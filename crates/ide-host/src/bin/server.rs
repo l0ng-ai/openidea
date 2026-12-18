@@ -370,22 +370,21 @@ async fn run(base: PathBuf, mode: Mode) -> RunOutcome {
             let peer = Arc::new(OnceLock::new());
             let sink_peer = peer.clone();
             let plugins_data = data_dir.clone();
-            let host = Arc::new(
-                Host::new(HostConfig {
-                    config_dir,
-                    local_data_dir: data_dir.clone(),
-                    data_dir,
-                    languages,
-                    syntax: Arc::default(),
-                    sink_for: Box::new(move |window| rpc::event_sink(sink_peer.clone(), Some(window.to_owned()))),
-                    owner: |w| w,
-                    runtime: tokio::runtime::Handle::current(),
-                    project_environment: true,
-                })
-                // The client answers no svn prompts here: svn runs non-interactively.
-                .with_subversion(false)
-                .with_vcs_provider(ide_host::ops::vcs::p4::provider()),
-            );
+            let host = Host::new(HostConfig {
+                config_dir,
+                local_data_dir: data_dir.clone(),
+                data_dir,
+                languages,
+                syntax: Arc::default(),
+                sink_for: Box::new(move |window| rpc::event_sink(sink_peer.clone(), Some(window.to_owned()))),
+                owner: |w| w,
+                runtime: tokio::runtime::Handle::current(),
+                project_environment: true,
+            })
+            // The client answers no svn prompts here: svn runs non-interactively.
+            .with_subversion(false)
+            .with_vcs_provider(ide_host::ops::vcs::p4::provider())
+            .shared();
             start_mcp(&host, &base);
             let plugins = start_plugins(&plugins_data, &host, peer.clone());
             inherit_trust(&host);
@@ -396,7 +395,7 @@ async fn run(base: PathBuf, mode: Mode) -> RunOutcome {
             RunOutcome::exit(0)
         }
         Mode::Scheduler => {
-            let host = Arc::new(Host::new(HostConfig {
+            let host = Host::new(HostConfig {
                 config_dir,
                 local_data_dir: data_dir.clone(),
                 data_dir,
@@ -406,7 +405,8 @@ async fn run(base: PathBuf, mode: Mode) -> RunOutcome {
                 owner: |w| w,
                 runtime: tokio::runtime::Handle::current(),
                 project_environment: true,
-            }));
+            })
+            .shared();
             start_mcp(&host, &base);
             inherit_trust(&host);
             host.automations.set_headless_worker_mode(true);
@@ -464,22 +464,21 @@ async fn run(base: PathBuf, mode: Mode) -> RunOutcome {
                 phones.enable_serve_mode();
             }
             let recent = Arc::new(ide_workspace::RecentProjects::load(&config_dir));
-            let host = Arc::new(
-                Host::new(HostConfig {
-                    config_dir,
-                    local_data_dir: data_dir.clone(),
-                    data_dir,
-                    languages,
-                    syntax: Arc::default(),
-                    sink_for: Box::new(move |window| sink_clients.sink(window.to_owned())),
-                    owner: |w| w,
-                    runtime: tokio::runtime::Handle::current(),
-                    project_environment: true,
-                })
-                // The client answers no svn prompts here: svn runs non-interactively.
-                .with_subversion(false)
-                .with_vcs_provider(ide_host::ops::vcs::p4::provider()),
-            );
+            let host = Host::new(HostConfig {
+                config_dir,
+                local_data_dir: data_dir.clone(),
+                data_dir,
+                languages,
+                syntax: Arc::default(),
+                sink_for: Box::new(move |window| sink_clients.sink(window.to_owned())),
+                owner: |w| w,
+                runtime: tokio::runtime::Handle::current(),
+                project_environment: true,
+            })
+            // The client answers no svn prompts here: svn runs non-interactively.
+            .with_subversion(false)
+            .with_vcs_provider(ide_host::ops::vcs::p4::provider())
+            .shared();
             start_mcp(&host, &base);
             let plugins = start_plugins(&plugins_data, &host, clients.clone());
             inherit_trust(&host);

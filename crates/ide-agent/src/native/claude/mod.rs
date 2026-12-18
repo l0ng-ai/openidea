@@ -254,14 +254,39 @@ struct State {
     titled: bool,
     /// A title is being read or generated.
     titling: bool,
+    /// The CLI reports when a queued message starts (`msg_lifecycle_v1`).
+    tracks_steers: bool,
+    /// The CLI runs a queued message at once when asked (`interrupt_send_now_v1`).
+    sends_now: bool,
 }
 
 struct Turn {
     /// The uuids of its messages: the prompt, then steers.
     uuids: Vec<String>,
+    /// The uuids of the messages the CLI finished.
+    finished: Vec<String>,
+    /// Steers the CLI has not started yet.
+    waiting: Vec<Waiting>,
     done: Option<oneshot::Sender<TurnEnd>>,
     cancelled: bool,
     failure: Option<TurnEnd>,
+}
+
+struct Waiting {
+    uuid: String,
+    /// The client's id for it.
+    id: String,
+    /// The CLI was asked to run it at once.
+    now: bool,
+}
+
+impl Turn {
+    /// Whether the turn is over once message `uuid` is done: every steer started (unless the
+    /// turn was stopped), and the messages sent after it are done too.
+    fn over_after(&self, uuid: &str) -> bool {
+        let Some(i) = self.uuids.iter().position(|u| u == uuid) else { return false };
+        (self.cancelled || self.waiting.is_empty()) && self.uuids[i + 1..].iter().all(|u| self.finished.contains(u))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -380,6 +405,13 @@ impl Shim {
         for u in updates {
             let _ = client.notify("session/update", json!({ "sessionId": u.session, "update": u.update }));
         }
+    }
+
+    /// Tells the client that the CLI took (or dropped) the steer it sent as `id`.
+    fn notify_steer(&self, session: &str, taken: bool, id: &str) {
+        let Some(client) = self.client.get() else { return };
+        let method = if taken { crate::STEER_TAKEN_NOTIFICATION } else { crate::STEER_DROPPED_NOTIFICATION };
+        let _ = client.notify(method, json!({ "sessionId": session, "id": id }));
     }
 
     fn session(&self, params: &Value) -> Result<Arc<Session>, (i64, String, Option<Value>)> {
@@ -502,6 +534,8 @@ impl Shim {
                 terminal_only: Vec::new(),
                 titled: false,
                 titling: false,
+                tracks_steers: false,
+                sends_now: false,
             }),
             cwd,
             starting: tokio::sync::Mutex::new(()),
@@ -544,7 +578,7 @@ impl Shim {
                         "promptCapabilities": { "image": true, "embeddedContext": true },
                         "sessionCapabilities": { "fork": {}, "additionalDirectories": {} },
                         "mcpCapabilities": { "stdio": true, "http": true, "sse": true },
-                        "_meta": { "openidea": { "rollback": true, "steer": true, "backgroundTasks": true, "contextUsage": true } },
+                        "_meta": { "openidea": { "rollback": true, "steer": true, "steerWaits": true, "backgroundTasks": true, "contextUsage": true } },
                     },
                     "agentInfo": { "name": "claude", "title": "Claude Code", "version": self.version() },
                     "authMethods": [],
@@ -670,8 +704,19 @@ impl Shim {
             }
             "_openidea/steer" => {
                 let session = self.session(&params)?;
-                session.steer(params.get("prompt").cloned().unwrap_or_default()).map_err(invalid)?;
-                Ok(json!({}))
+                let id = params.get("id").and_then(Value::as_str).map(str::to_owned);
+                let now = params.get("now").and_then(Value::as_bool) == Some(true);
+                let waits =
+                    session.steer(params.get("prompt").cloned().unwrap_or_default(), id, now).map_err(invalid)?;
+                Ok(json!({ "waits": waits }))
+            }
+            "_openidea/steer_now" => {
+                let session = self.session(&params)?;
+                let id = params.get("id").and_then(Value::as_str).ok_or_else(|| invalid("no id"))?;
+                // Taken, dropped or asked for already: the client hears how it settles.
+                let Some((proc, uuid)) = session.send_now(id).map_err(invalid)? else { return Ok(json!({})) };
+                rt.block_on(proc.control(json!({ "subtype": "interrupt", "send_now": true, "message_uuid": uuid })))
+                    .map_err(internal)
             }
             "_openidea/usage_limits" => {
                 let session = self.session(&params)?;
@@ -838,6 +883,13 @@ impl Session {
 
     fn fail_turn(&self, message: &str) {
         let turn = self.st.lock().turn.take();
+        if let Some(t) = &turn
+            && let Some(shim) = self.shim()
+        {
+            for w in &t.waiting {
+                shim.notify_steer(&self.id, false, &w.id);
+            }
+        }
         if let Some(mut t) = turn
             && let Some(done) = t.done.take()
         {
@@ -1096,7 +1148,14 @@ impl Session {
                 return Ok(TurnEnd::Stop("cancelled"));
             }
             let (tx, rx) = oneshot::channel();
-            st.turn = Some(Turn { uuids: vec![uuid], done: Some(tx), cancelled: false, failure: None });
+            st.turn = Some(Turn {
+                uuids: vec![uuid],
+                finished: Vec::new(),
+                waiting: Vec::new(),
+                done: Some(tx),
+                cancelled: false,
+                failure: None,
+            });
             if !proc.send(&message) {
                 st.turn = None;
                 return Err(internal("Claude Code is not running"));
@@ -1106,18 +1165,39 @@ impl Session {
         Ok(rx.await.unwrap_or_else(|_| TurnEnd::Fail { message: "Claude Code exited.".into(), data: None }))
     }
 
-    fn steer(&self, prompt: Value) -> Result<(), String> {
+    /// Sends `prompt` into the running turn: at Claude's next step, or `now`. Whether the
+    /// client hears (by `id`) when the CLI takes or drops it.
+    fn steer(&self, prompt: Value, id: Option<String>, now: bool) -> Result<bool, String> {
         let uuid = new_uuid(true);
         let mut message = user_message(&prompt, &uuid, true);
-        message["priority"] = json!("next");
+        message["priority"] = json!(if now { "now" } else { "next" });
         let mut st = self.st.lock();
+        let st = &mut *st;
         let proc = st.proc.clone().ok_or("Claude Code is not running")?;
         let turn = st.turn.as_mut().filter(|t| !t.cancelled).ok_or("no turn is running")?;
-        turn.uuids.push(uuid);
+        let id = id.filter(|_| st.tracks_steers);
+        turn.uuids.push(uuid.clone());
         if !proc.send(&message) {
             return Err("Claude Code is not running".into());
         }
-        Ok(())
+        let waits = id.is_some();
+        turn.waiting.extend(id.map(|id| Waiting { uuid, id, now: false }));
+        Ok(waits)
+    }
+
+    /// The process and the uuid to run steer `id` at once, when it still waits and the CLI
+    /// was not asked yet.
+    fn send_now(&self, id: &str) -> Result<Option<(Arc<Proc>, String)>, String> {
+        let mut st = self.st.lock();
+        if !st.sends_now {
+            return Err("Claude Code can't take a waiting message at once".into());
+        }
+        let proc = st.proc.clone().ok_or("Claude Code is not running")?;
+        let waiting = st.turn.as_mut().and_then(|t| t.waiting.iter_mut().find(|w| w.id == id && !w.now));
+        Ok(waiting.map(|w| {
+            w.now = true;
+            (proc, w.uuid.clone())
+        }))
     }
 
     fn cancel(&self) {
@@ -1228,6 +1308,7 @@ impl Session {
             _ => {}
         }
         let mut updates = Vec::new();
+        let mut steers = Vec::new();
         let mut finished = None;
         let mut read_title = false;
         let mut refresh_usage = false;
@@ -1253,6 +1334,9 @@ impl Session {
                     }
                     Some("init") => {
                         st.terminal_only = strings(msg.get("terminal_slash_commands"));
+                        let capabilities = strings(msg.get("capabilities"));
+                        st.tracks_steers = capabilities.iter().any(|c| c == "msg_lifecycle_v1");
+                        st.sends_now = capabilities.iter().any(|c| c == "interrupt_send_now_v1");
                     }
                     Some("status") => {
                         if let Some(mode) = msg.get("permissionMode").and_then(Value::as_str)
@@ -1298,8 +1382,23 @@ impl Session {
                 "command_lifecycle" => {
                     let uuid = msg.get("command_uuid").and_then(Value::as_str);
                     let state = msg.get("state").and_then(Value::as_str);
-                    let last = st.turn.as_ref().and_then(|t| t.uuids.last()).map(String::as_str);
-                    if uuid.is_some() && uuid == last && matches!(state, Some("completed" | "cancelled")) {
+                    let taken = match state {
+                        Some("started" | "completed") => Some(true),
+                        Some("cancelled") => Some(false),
+                        _ => None,
+                    };
+                    let done = matches!(state, Some("completed" | "cancelled"));
+                    if let (Some(uuid), Some(turn)) = (uuid, st.turn.as_mut()) {
+                        if let Some(taken) = taken
+                            && let Some(i) = turn.waiting.iter().position(|w| w.uuid == uuid)
+                        {
+                            steers.push((taken, turn.waiting.remove(i).id));
+                        }
+                        if done && turn.uuids.iter().any(|u| u == uuid) {
+                            turn.finished.push(uuid.to_owned());
+                        }
+                    }
+                    if done && uuid.is_some_and(|uuid| st.turn.as_ref().is_some_and(|t| t.over_after(uuid))) {
                         let stop = if state == Some("cancelled") || st.turn.as_ref().is_some_and(|t| t.cancelled) {
                             "cancelled"
                         } else {
@@ -1347,8 +1446,22 @@ impl Session {
                 _ => updates.extend(st.tr.on_message(&msg)),
             }
         }
+        // Steers the CLI still holds when the turn ends must not run on their own later.
+        let left = finished.as_mut().map(|(turn, _): &mut (Turn, TurnEnd)| std::mem::take(&mut turn.waiting));
+        for Waiting { uuid, id, .. } in left.into_iter().flatten() {
+            let proc = proc.clone();
+            tokio::spawn(async move {
+                if let Err(e) = proc.control(json!({ "subtype": "cancel_async_message", "message_uuid": uuid })).await {
+                    tracing::debug!("cancelling a steer claude did not take: {e}");
+                }
+            });
+            steers.push((false, id));
+        }
         if let Some(shim) = self.shim() {
             shim.notify(updates);
+            for (taken, id) in steers {
+                shim.notify_steer(&self.id, taken, &id);
+            }
         }
         if let Some((mut turn, end)) = finished
             && let Some(done) = turn.done.take()
@@ -1611,8 +1724,8 @@ fn autonomous_state(msg: &Value) -> Option<bool> {
     }
 }
 
-/// Whether `result` ends `turn`: it answers the turn's last message, or (stopped) any of
-/// its messages, or names none (the CLI's own error before the turn began).
+/// Whether `result` ends `turn`: it answers a message after which the turn is over, or
+/// (stopped) any of its messages, or names none (the CLI's own error before the turn began).
 fn belongs(turn: &Turn, result: &Value) -> bool {
     // Prompts are sent with the origin `human`, and their results echo it.
     if result.get("origin").is_some_and(|o| !o.is_null() && o.get("kind").and_then(Value::as_str) != Some("human")) {
@@ -1623,8 +1736,7 @@ fn belongs(turn: &Turn, result: &Value) -> bool {
     if uuids.is_empty() {
         return true;
     }
-    let last = turn.uuids.last();
-    uuids.iter().any(|u| Some(u) == last) || turn.cancelled && uuids.iter().any(|u| turn.uuids.contains(u))
+    uuids.iter().any(|u| turn.over_after(u)) || turn.cancelled && uuids.iter().any(|u| turn.uuids.contains(u))
 }
 
 /// How `result` ends `turn`.

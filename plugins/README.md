@@ -200,6 +200,20 @@ command = "arthas.watch"
 submenu = "Arthas"
 ```
 
+To expand a Tools command into a submenu, list its children in display order.
+All commands must belong to the same plugin. Hosts without `toolsSubmenus`
+support still run the parent command, which can open a command picker.
+
+```toml
+[[contributes.menus]]
+menu = "tools"
+command = "notes"
+
+[[contributes.toolsSubmenus]]
+command = "notes"
+commands = ["new-note", "find-note"]
+```
+
 Declared contributions are live as soon as the plugin is enabled — commands
 show in Find Action, menus and the status bar, shortcuts work, themes and icon
 themes can be applied, settings pages are there — **before** any plugin code
@@ -485,6 +499,29 @@ Use the [change-review provider](#read-only-change-reviews) to display a native
 file tree, diff preview and read-only snapshots. For inline discussions, see
 [reviewable diffs](#reviewable-diffs).
 
+- **Native input-method actions (`ide.commands`).** A plugin with the `ide.commands`
+  capability can call these **hidden stable actions** through
+  `host::execute_command(id, arg)` to switch the local operating system's input language
+  (Windows only):
+
+  | Action id                     | `arg`               | Effect                                              |
+  | ----------------------------- | ------------------- | --------------------------------------------------- |
+  | `inputMethod.switchToEnglish` | `EN=<hkl>,CN=<hkl>` | Switch to an English layout.                        |
+  | `inputMethod.switchToChinese` | `EN=<hkl>,CN=<hkl>` | Switch to a Chinese layout or open the Chinese IME. |
+  | `inputMethod.toggle`          | `EN=<hkl>,CN=<hkl>` | Toggle between English and Chinese.                 |
+
+  `EN` and `CN` are optional Win32 HKL handles in hex (for example `EN=0409,CN=08040804`).
+  An omitted value is discovered from the installed layouts; `CN` can be omitted when
+  no Chinese layout is installed. The switch is performed in the desktop process on
+  the UI thread, including from a remote project window, because the OS input state
+  is local to that desktop. These actions have no default shortcut and are hidden
+  from Find Action. On macOS/Linux the underlying commands return `unavailable`;
+  a plugin should treat that as "switching not supported here" and keep any
+  reminder or status display it already shows.
+
+  An IDE action that is registered but currently disabled returns `Error::Failed`
+  (`Action unavailable: <id>`) to the plugin; an unknown action id stays not-found.
+
 - **Project Structure from a plugin (`project.structure`).** A build-tool plugin (Bazel,
   Buck, Pants) gives the IDE the project model it knows with
   `Project::set_structure(&ProjectStructure)` (`project-structure.set`): source, test and
@@ -499,24 +536,6 @@ file tree, diff preview and read-only snapshots. For inline discussions, see
   plugin removes it. A folder outside the project, a duplicate library, an unknown scope, a
   dependency on a library the contribution doesn't define, or a JDK `Project::sdks(Some("jdk"))` doesn't list is `Error::Invalid`. High risk; trusted
   projects only.
-  A plugin with the `ide.commands` capability can call these **hidden stable actions**
-  through `host::execute_command(id, arg)` to switch the local operating system's
-  input language (Windows only):
-
-| Action id                     | `arg`               | Effect                                              |
-| ----------------------------- | ------------------- | --------------------------------------------------- |
-| `inputMethod.switchToEnglish` | `EN=<hkl>,CN=<hkl>` | Switch to an English layout.                        |
-| `inputMethod.switchToChinese` | `EN=<hkl>,CN=<hkl>` | Switch to a Chinese layout or open the Chinese IME. |
-| `inputMethod.toggle`          | `EN=<hkl>,CN=<hkl>` | Toggle between English and Chinese.                 |
-
-`EN` and `CN` are optional Win32 HKL handles in hex (for example `EN=0409,CN=08040804`).
-An omitted value is discovered from the installed layouts; `CN` can be omitted when
-no Chinese layout is installed. The switch is performed in the desktop process on
-the UI thread, including from a remote project window, because the OS input state
-is local to that desktop. These actions have no default shortcut and are hidden
-from Find Action. On macOS/Linux the underlying commands return `unavailable`;
-a plugin should treat that as "switching not supported here" and keep any
-reminder or status display it already shows.
 
 ### API 1.23
 
@@ -1255,7 +1274,7 @@ and preserves complete characters. Disabling, unloading, reclaiming or stopping 
 plugin ends its children, as does closing the window that started them.
 
 `run-command` receives an optional string argument: `executeAction("plugin.<plugin id>.<command id>", "arg")`
-from another feature, or nothing when run from Search Everywhere / a shortcut. `ctx.selected_paths()` lists the files and folders a Project view or editor tab menu ran the command on (the argument is the first of them); it is empty otherwise. No capability is needed.
+from another feature. `ctx.selected_paths()` lists the files and folders a Project view or editor tab menu ran the command on (the argument is the first of them). A shortcut for a `projectView.context` resource command also receives the selected paths while the Project view has focus. Without a supplied selection, the list is empty. No capability is needed.
 
 ### Reading a file's bytes
 

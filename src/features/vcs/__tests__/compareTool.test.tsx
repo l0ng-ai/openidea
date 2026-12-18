@@ -490,6 +490,113 @@ describe("CompareToolWindow", () => {
     expect(screen.queryByRole("button", { name: "Get" })).toBeNull();
   });
 
+  const revisionFile = (name: string) => {
+    const path = `/workspace/client/src/${name}`;
+    return { path, from: { path, rev: "main" } };
+  };
+
+  it("gets every file under a right-clicked folder from the compared revision", async () => {
+    mocks.getFiles.mockResolvedValue(true);
+    render(
+      <>
+        <CompareToolWindow />
+        <ContextMenuHost />
+      </>,
+    );
+    await screen.findByText("app.ts");
+    fireEvent.contextMenu(screen.getByText("src"));
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Get"]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Get" }));
+    // The added file is deleted; the others take the revision's content.
+    expect(mocks.getFiles).toHaveBeenCalledWith([
+      revisionFile("app.ts"),
+      { path: "/workspace/client/src/new.ts" },
+      revisionFile("old.ts"),
+    ]);
+    await waitFor(() => expect(mocks.worktree).toHaveBeenCalledTimes(2));
+  });
+
+  it("gets the files under a selected folder from the toolbar, and nothing after the reload", async () => {
+    mocks.getFiles.mockResolvedValue(true);
+    render(<CompareToolWindow />);
+    await screen.findByText("app.ts");
+    const get = screen.getByRole("button", { name: "Get" });
+    fireEvent.mouseDown(screen.getByText("src"), { button: 0 });
+    expect(get).toBeEnabled();
+    fireEvent.click(get);
+    await waitFor(() => expect(mocks.worktree).toHaveBeenCalledTimes(2));
+    expect(mocks.getFiles.mock.calls[0]![0]).toHaveLength(3);
+    expect(screen.getByRole("button", { name: "Get" })).toBeDisabled();
+  });
+
+  it("gets all selected files from a file's context menu, and only the clicked one outside the selection", async () => {
+    mocks.getFiles.mockResolvedValue(false);
+    render(
+      <>
+        <CompareToolWindow />
+        <ContextMenuHost />
+      </>,
+    );
+    fireEvent.mouseDown(await screen.findByText("app.ts"), { button: 0 });
+    fireEvent.mouseDown(screen.getByText("old.ts"), { button: 0, metaKey: true });
+    fireEvent.contextMenu(screen.getByText("old.ts"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Get" }));
+    expect(mocks.getFiles).toHaveBeenLastCalledWith([revisionFile("app.ts"), revisionFile("old.ts")]);
+    fireEvent.click(screen.getByRole("button", { name: "Get" }));
+    expect(mocks.getFiles).toHaveBeenLastCalledWith([revisionFile("app.ts"), revisionFile("old.ts")]);
+    fireEvent.contextMenu(screen.getByText("new.ts"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Get" }));
+    expect(mocks.getFiles).toHaveBeenLastCalledWith([{ path: "/workspace/client/src/new.ts" }]);
+  });
+
+  it("gets only the right-clicked repository's files in a multi-repository comparison", async () => {
+    const roots = ["/workspace/client", "/workspace/server"];
+    useVcs.setState({ roots, repo: "/workspace/client" });
+    useCompareTool.getState().show(from, null, roots);
+    mocks.worktree.mockResolvedValue({ status: "ok", data: [modified] });
+    mocks.getFiles.mockResolvedValue(false);
+    render(
+      <>
+        <CompareToolWindow />
+        <ContextMenuHost />
+      </>,
+    );
+    await screen.findAllByText("app.ts");
+    fireEvent.contextMenu(screen.getByText("server"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Get" }));
+    const path = "/workspace/server/src/app.ts";
+    expect(mocks.getFiles).toHaveBeenCalledWith([{ path, from: { path, rev: "main" } }]);
+  });
+
+  it("has no folder context menu between two revisions", async () => {
+    mocks.revisions.mockResolvedValue({ status: "ok", data: [modified] });
+    act(() => useCompareTool.getState().show(from, { rev: "next", label: "next" }));
+    render(
+      <>
+        <CompareToolWindow />
+        <ContextMenuHost />
+      </>,
+    );
+    await screen.findByText("app.ts");
+    fireEvent.contextMenu(screen.getByText("src"));
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(mocks.getFiles).not.toHaveBeenCalled();
+  });
+
+  it("gets the files under a selected folder from the comparison dialog", async () => {
+    mocks.getFiles.mockResolvedValue(true);
+    render(<ChangesBetweenDialog from={from} to={null} repo="/workspace/client" onClose={() => {}} native />);
+    await screen.findByText("app.ts");
+    const get = screen.getByRole("button", { name: "Get" });
+    expect(get).toBeDisabled();
+    fireEvent.mouseDown(screen.getByText("src"), { button: 0 });
+    expect(get).toBeEnabled();
+    fireEvent.click(get);
+    await waitFor(() => expect(mocks.worktree).toHaveBeenCalledTimes(2));
+    expect(mocks.getFiles.mock.calls[0]![0]).toHaveLength(3);
+    expect(screen.getByRole("button", { name: "Get" })).toBeDisabled();
+  });
+
   it("has no Jump to Source for a file deleted from the working tree", async () => {
     render(<CompareToolWindow />);
     fireEvent.mouseDown(await screen.findByText("old.ts"), { button: 0 });

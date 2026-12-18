@@ -6,7 +6,7 @@ import { BarButton, Button, Icon, IconButton, Popup, T, fileIconName } from "@/u
 import { useEditorRegistry } from "@/editor/api";
 import { call, commands, isTauri, type ServerId } from "@/platform/ipc";
 import { downloadJdkActions } from "@/platform/jdk";
-import { relativePath, useProject } from "@/platform/project";
+import { basename, relativePath, useProject } from "@/platform/project";
 import {
   STATUS_LABEL,
   canStop,
@@ -53,6 +53,7 @@ export function ServerStatus() {
   const canInstall = !!getAction("tools.install");
   const canConfigure = !!getAction("tools.languageServers");
   const latestVersions = useToolUpdates((s) => s.latest);
+  const installableTools = useToolUpdates((s) => s.canInstall);
   // Installed servers with a newer version; the same tool can back several servers.
   const updatable = canInstall ? servers.filter((s) => latestVersions[s.name]) : [];
   const label = currentSummary ? tx`Language servers: ${currentSummary.text}` : tx("Language servers");
@@ -69,7 +70,10 @@ export function ServerStatus() {
       >
         <span className={styles.widgetIcons} aria-hidden>
           {/* Servers have no icons of their own: one icon for the file however many serve it; the popup names them. */}
-          <Icon name={current.length && active ? fileIconName(active.path) : "file-json"} size={14} />
+          <Icon
+            name={current.length && active ? fileIconName(basename(active.path), active.path) : "file-json"}
+            size={14}
+          />
           {summary && <span className={clsx(styles.dot, styles.indicator, styles[summary.tone])} />}
         </span>
         {updateLabel && <Icon name="update-available" size={12} className={styles.updateBadge} />}
@@ -136,7 +140,7 @@ export function ServerStatus() {
                               <T>Update</T>
                             </Button>
                           )}
-                          {s.status === "missing" && canInstall && (
+                          {s.status === "missing" && canInstall && installableTools[s.name] === true && (
                             <Button
                               size="small"
                               aria-label={tx`Install ${s.name}`}

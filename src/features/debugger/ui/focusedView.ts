@@ -1,6 +1,6 @@
 /**
  * The debugger view (Frames or Variables) that has keyboard focus, so view-local
- * actions bound to global keys (F2 Set Value, F4 Jump to Source) reach it, like
+ * actions bound to global keys (F2 Set Value, F4 Jump to Source, ⌥F8 Evaluate) reach it, like
  * IDEA's per-component shortcuts.
  */
 import { setContext } from "@/platform/context";
@@ -9,6 +9,13 @@ export interface DebugViewCommands {
   view: "frames" | "variables";
   setValue?: () => void;
   jumpToSource?: () => void;
+  jumpToTypeSource?: () => void;
+  /** Move Watch Up (-1) / Down (1) on the selected watch. */
+  moveWatch?: (delta: -1 | 1) => void;
+  /** Mark or unmark the selected JVM object instance. */
+  markObject?: () => void;
+  /** What Evaluate Expression (⌥F8) opens with: the selected value's expression, if it has one. */
+  evaluateSeed?: () => string | undefined;
 }
 
 let current: DebugViewCommands | null = null;

@@ -24,9 +24,8 @@ import { executeAction, getAction } from "@/platform/actions";
 import { evaluateWhen, getContext, useContextKeys } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { isMacHost, registerExtensionBindings } from "@/platform/keymap";
-import { addFileIconProvider, bumpFileIconRevision, fileIconName, registerExternalIcons, type MenuItem } from "@/ui";
+import { addFileIconProvider, bumpFileIconRevision, registerExternalIcons, type MenuItem } from "@/ui";
 import {
-  addContributedFileTemplate,
   registerDatabaseColumnMenuProvider,
   registerDatabaseSchemaMenuProvider,
   registerDatabaseSourceMenuProvider,
@@ -37,7 +36,6 @@ import {
   type DatabaseTableContext,
 } from "@/workbench/contributions";
 import {
-  addContributedSnippets,
   registerEditorKind,
   registerExternalOpenSuppression,
   firstFileEditorCandidate,
@@ -58,6 +56,7 @@ import {
 import { projectViewPaneId, registerProjectViewPane } from "@/workbench/projectViewPanes";
 import { registerGitBranchAction } from "@/workbench/gitActions";
 import { pluginsBackend } from "./backend";
+import { matchesPattern } from "./fileMatch";
 import { pluginIconName } from "./pluginIcon";
 import { projectMarkerIcon, type MarkerIconDecl } from "./markerIcons";
 import { usePlugins } from "./store";
@@ -65,6 +64,7 @@ import { pluginActionId } from "./points";
 import { defineUiPoint } from "./projection";
 import { declareStatusItem } from "./runtimeUi";
 import { addEscapeBinding, escapeBindings } from "./escapeBindings";
+import { defineTemplateUiPoints } from "./templatePoints";
 import { registerWindowView } from "./views/viewWindows";
 import {
   CUSTOM_EDITOR_KIND,
@@ -72,7 +72,6 @@ import {
   basename,
   customEditorDocument,
   customEditorInput,
-  matchesPattern,
   type CustomEditorDecl,
 } from "./views/customEditor";
 import { customEditorToolbarSlot, layoutActions, layoutWrapper, registerTabsCustomEditor } from "./views/editorLayout";
@@ -674,29 +673,6 @@ interface FileIconDecl {
   revision?: string;
 }
 
-interface FileTemplateDecl {
-  fileName?: string | null;
-  variables?: { name: string; prompt: string }[];
-  id: string;
-  name: string;
-  extension: string;
-  body: string;
-}
-
-/** A new file's icon: the plugin's own file icon for it, else the built-in one. */
-function templateIcon(pluginId: string, extension: string, fileName?: string | null): string {
-  const file = fileName ?? `untitled.${extension}`;
-  const own = usePlugins
-    .getState()
-    .ui.find(
-      (c) =>
-        c.pluginId === pluginId &&
-        c.point === "fileIcons" &&
-        (c.decl as FileIconDecl).patterns.some((p) => matchesPattern(p, file)),
-    );
-  return own ? `ext:fileIcon/${pluginId}/${(own.decl as FileIconDecl).id}` : fileIconName(file);
-}
-
 /** Registers a plugin's file icon (fetched first) and resolves matching files to it. */
 function projectFileIcon(pluginId: string, decl: FileIconDecl): () => void {
   let disposed = false;
@@ -823,6 +799,15 @@ export function defineViewUiPoints(): () => void {
       title: "Menus",
       project: ({ pluginId, decl }, { plugin }) => projectMenu(pluginId, decl, plugin),
     }),
+    defineUiPoint<{ command: string; commands: string[] }>("toolsSubmenus", {
+      project: ({ pluginId, decl }) => {
+        const slot = `pluginTools/${pluginActionId(pluginId, decl.command)}`;
+        const dispose = decl.commands.map((id) =>
+          registerMenuSlotItem(slot, { action: pluginActionId(pluginId, id), label: id, verbatim: true }),
+        );
+        return () => dispose.forEach((off) => off());
+      },
+    }),
     defineUiPoint<KeymapDecl>("keymaps", {
       title: "Shortcuts",
       project: ({ pluginId, decl }) =>
@@ -934,39 +919,7 @@ export function defineViewUiPoints(): () => void {
       title: "Commit Checks",
       project: ({ pluginId, decl }) => projectCommitCheck(pluginId, decl),
     }),
-    defineUiPoint<{
-      source: string;
-      language: string;
-      entries: { name: string; prefixes: string[]; body: string; description: string }[];
-    }>("snippets", {
-      title: "Snippets",
-      project: ({ pluginId, decl }, { plugin }) =>
-        addContributedSnippets(
-          decl.entries.map((s, i) => ({
-            id: `plugin-snippet:${pluginId}:${decl.source}:${i}`,
-            pluginName: plugin.name,
-            language: decl.language,
-            prefixes: s.prefixes,
-            body: s.body,
-            description: s.description,
-          })),
-        ),
-    }),
-    defineUiPoint<FileTemplateDecl>("fileTemplates", {
-      title: "File Templates",
-      project: ({ pluginId, decl }) =>
-        addContributedFileTemplate({
-          id: `plugin.${pluginId}.${decl.id}`,
-          name: decl.name,
-          icon: templateIcon(pluginId, decl.extension, decl.fileName),
-          extension: decl.extension,
-          nameStyle: "asis",
-          fileName: decl.fileName ?? undefined,
-          variables: decl.variables,
-          inferPackage: true,
-          kinds: [{ id: "file", label: decl.name, body: decl.body }],
-        }),
-    }),
+    defineTemplateUiPoints(),
   ];
   return () => disposers.reverse().forEach((d) => d());
 }

@@ -43,11 +43,11 @@ function location(path: string, text: string, from: number, to: number, name?: s
   return { path, range: offsetsToRange(Text.of(text.split("\n")), from, to), name };
 }
 
+const APPLICATION_CONFIGS = ["application.properties", "application.yml", "application.yaml"] as const;
+
 /** The Spring Boot `application.properties` / `.yml` text in the `resources` folder. */
 async function applicationConfig(resources: string): Promise<ApplicationConfig> {
-  const [properties, ...yaml] = await Promise.all(
-    ["application.properties", "application.yml", "application.yaml"].map((name) => read(`${resources}/${name}`)),
-  );
+  const [properties, ...yaml] = await Promise.all(APPLICATION_CONFIGS.map((name) => read(`${resources}/${name}`)));
   return { properties: properties ?? "", yaml: yaml.map((text) => text ?? "") };
 }
 
@@ -84,6 +84,10 @@ async function messageTargets(root: string, key: string): Promise<Array<Location
 const SOURCE = "thymeleaf-references";
 const INSPECT_DELAY = 600;
 
+function inDir(candidate: string, dir: string): boolean {
+  return candidate === dir || candidate.startsWith(`${dir}/`);
+}
+
 /** Warns about template and fragment references that resolve to nothing; re-checked on edits and file changes. */
 function unresolvedReferences(ctx: EditorDocContext): Extension {
   return ViewPlugin.define((view: EditorView) => {
@@ -91,8 +95,12 @@ function unresolvedReferences(ctx: EditorDocContext): Extension {
     const spring = path.lastIndexOf("/src/main/resources/templates/");
     if (ctx.virtual || !TEMPLATE_FILE.test(path) || spring < 0 || !isTauri()) return {};
     const resources = path.slice(0, spring + "/src/main/resources".length);
+    const templates = `${resources}/templates`;
+    const configs = new Set(APPLICATION_CONFIGS.map((name) => `${resources}/${name}`));
+    const affectsTarget = (p: string) => p !== path && (inDir(p, templates) || configs.has(p));
     let timer: ReturnType<typeof setTimeout> | undefined;
     let seq = 0;
+    let lastKey = "";
     const run = async () => {
       const mine = ++seq;
       const doc = view.state.doc;
@@ -108,20 +116,22 @@ function unresolvedReferences(ctx: EditorDocContext): Extension {
             )
           : [];
       if (mine !== seq) return;
-      setFileDiagnostics(
-        path,
-        SOURCE,
-        refs.map((r) => ({
-          range: offsetsToRange(doc, r.from, r.to),
-          severity: "warning",
-          message:
-            r.kind === "fragment"
-              ? tx`Cannot resolve fragment '${r.fragment}'`
-              : tx`Cannot resolve template '${r.template}'`,
-          source: "Thymeleaf",
-          code: null,
-        })),
-      );
+      const diagnostics = refs.map((r) => ({
+        range: offsetsToRange(doc, r.from, r.to),
+        severity: "warning" as const,
+        message:
+          r.kind === "fragment"
+            ? tx`Cannot resolve fragment '${r.fragment}'`
+            : tx`Cannot resolve template '${r.template}'`,
+        source: "Thymeleaf",
+        code: null,
+      }));
+      const key = diagnostics
+        .map((d) => `${d.range.start.line}:${d.range.start.col}-${d.range.end.line}:${d.range.end.col}:${d.message}`)
+        .join("\n");
+      if (key === lastKey) return;
+      lastKey = key;
+      setFileDiagnostics(path, SOURCE, diagnostics);
     };
     const schedule = () => {
       clearTimeout(timer);
@@ -129,7 +139,11 @@ function unresolvedReferences(ctx: EditorDocContext): Extension {
     };
     schedule();
     const offFs = onIdeEvent("fsChanged", (e) => {
-      if (e.created.length || e.removed.length || e.modified.some((p) => p !== path && p.startsWith(resources)))
+      if (
+        e.created.some((p) => affectsTarget(p) || inDir(templates, p)) ||
+        e.removed.some((p) => affectsTarget(p) || inDir(templates, p)) ||
+        e.modified.some(affectsTarget)
+      )
         schedule();
     });
     return {
@@ -140,7 +154,10 @@ function unresolvedReferences(ctx: EditorDocContext): Extension {
         clearTimeout(timer);
         offFs();
         seq++;
-        setFileDiagnostics(path, SOURCE, []);
+        if (lastKey) {
+          lastKey = "";
+          setFileDiagnostics(path, SOURCE, []);
+        }
       },
     };
   });

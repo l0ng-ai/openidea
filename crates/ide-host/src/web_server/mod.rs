@@ -7,7 +7,7 @@
 pub mod commands;
 
 use crate::plugins::remote::{RemotePluginLanguages, SYNC_COMMAND};
-use crate::rpc::{self, ChannelSignal, ChannelSink, Dispatcher, ServerInfo};
+use crate::rpc::{self, ChannelSignal, Dispatcher, ServerInfo};
 use crate::{Host, HostConfig};
 use bytes::Bytes;
 use commands::WebShellState;
@@ -233,6 +233,7 @@ struct ServerState {
     /// Stop never authenticates after a Start.
     session: String,
     instance: String,
+    shutdown: tokio::sync::watch::Receiver<bool>,
 }
 
 /// Starts the web server bound to `config.host:config.port` and returns a handle immediately.
@@ -308,6 +309,7 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
         TcpListener::bind(&bind_addr).await.map_err(|e| IdeError::internal(format!("cannot bind {bind_addr}: {e}")))?;
     let addr = listener.local_addr().map_err(|e| IdeError::internal(e.to_string()))?;
 
+    let (conn_shutdown_tx, conn_shutdown_rx) = tokio::sync::watch::channel(false);
     let state = Arc::new(ServerState {
         host: host.clone(),
         dispatcher,
@@ -320,6 +322,7 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
         login_attempts: LoginAttempts::default(),
         session: generate_token()[..32].to_owned(),
         instance: generate_token()[..16].to_owned(),
+        shutdown: conn_shutdown_rx,
     });
 
     if state.auth_token.is_none() && !addr.ip().is_loopback() {
@@ -331,10 +334,12 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
 
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
     let join = tokio::spawn(async move {
+        let mut connections = tokio::task::JoinSet::new();
         loop {
             tokio::select! {
                 _ = &mut shutdown_rx => break,
                 accepted = listener.accept() => {
+                    while connections.try_join_next().is_some() {}
                     let (stream, peer_addr) = match accepted {
                         Ok(pair) => pair,
                         Err(e) => {
@@ -343,19 +348,36 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
                         }
                     };
                     let state = state.clone();
-                    tokio::spawn(async move {
+                    connections.spawn(async move {
                         let io = TokioIo::new(stream);
+                        let mut conn_shutdown = state.shutdown.clone();
                         let svc = service_fn(move |req| {
                             let state = state.clone();
                             let peer_addr = peer_addr;
                             async move { Ok::<_, std::convert::Infallible>(handle_http(req, peer_addr, state).await) }
                         });
-                        if let Err(e) = http1::Builder::new().serve_connection(io, svc).with_upgrades().await {
-                            tracing::debug!("HTTP connection {peer_addr} ended: {e}");
+                        let conn = http1::Builder::new().serve_connection(io, svc).with_upgrades();
+                        let mut conn = std::pin::pin!(conn);
+                        tokio::select! {
+                            res = conn.as_mut() => {
+                                if let Err(e) = res {
+                                    tracing::debug!("HTTP connection {peer_addr} ended: {e}");
+                                }
+                            }
+                            _ = wait_for_shutdown(&mut conn_shutdown) => {
+                                conn.as_mut().graceful_shutdown();
+                                let _ = tokio::time::timeout(Duration::from_secs(2), conn).await;
+                            }
                         }
                     });
                 }
             }
+        }
+        drop(listener);
+        let _ = conn_shutdown_tx.send(true);
+        let drain = async { while connections.join_next().await.is_some() {} };
+        if tokio::time::timeout(Duration::from_secs(2), drain).await.is_err() {
+            connections.abort_all();
         }
         host.mcp.stop(&host);
         if tokio::time::timeout(Duration::from_secs(10), host.shutdown()).await.is_err() {
@@ -398,6 +420,10 @@ pub async fn run(config: WebServerConfig, base: PathBuf) -> i32 {
     tracing::info!("shutting down openidea-server web mode");
     running.shutdown().await;
     0
+}
+
+async fn wait_for_shutdown(rx: &mut tokio::sync::watch::Receiver<bool>) {
+    let _ = rx.wait_for(|&stopped| stopped).await;
 }
 
 async fn wait_for_shutdown_signal() {
@@ -630,17 +656,17 @@ fn check_auth(req: &Request<Incoming>, expected: Option<&str>, session: &str) ->
     {
         return AuthStatus::Authorized;
     }
+    if let Some(qtok) = query_param(req.uri().query(), "token")
+        && constant_time_eq(&qtok, expected)
+    {
+        return AuthStatus::QueryTokenValid;
+    }
     // A sign-in cookie carries the per-run session credential, not the fixed
     // token: it must stop working when the server restarts.
     if let Some(cookie) = cookie_value(req, AUTH_COOKIE_NAME)
         && (constant_time_eq(&cookie, expected) || constant_time_eq(&cookie, session))
     {
         return AuthStatus::Authorized;
-    }
-    if let Some(qtok) = query_param(req.uri().query(), "token")
-        && constant_time_eq(&qtok, expected)
-    {
-        return AuthStatus::QueryTokenValid;
     }
     AuthStatus::Unauthorized
 }
@@ -1054,28 +1080,6 @@ fn handle_ws_upgrade(req: Request<Incoming>, state: Arc<ServerState>) -> Respons
         .unwrap()
 }
 
-fn collect_arg_channels(val: &Value, out: &mut Vec<u64>) {
-    match val {
-        Value::Object(map) => {
-            if map.len() == 1
-                && let Some(id) = map.get("$channel").and_then(Value::as_u64)
-            {
-                out.push(id);
-                return;
-            }
-            for v in map.values() {
-                collect_arg_channels(v, out);
-            }
-        }
-        Value::Array(items) => {
-            for v in items {
-                collect_arg_channels(v, out);
-            }
-        }
-        _ => {}
-    }
-}
-
 async fn serve_ws_session<S>(ws: WebSocketStream<S>, state: Arc<ServerState>)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -1124,10 +1128,12 @@ where
 
     let mut window_label: Option<String> = None;
     let mut sub_id: Option<u64> = None;
+    let mut shutdown_rx = state.shutdown.clone();
 
     loop {
         let frame = tokio::select! {
             _ = &mut superseded_rx => break,
+            _ = wait_for_shutdown(&mut shutdown_rx) => break,
             next = ws_rx.next() => match next {
                 Some(f) => f,
                 None => break,
@@ -1189,8 +1195,7 @@ where
                         label
                     }
                 };
-                let mut arg_channels = Vec::new();
-                collect_arg_channels(&args, &mut arg_channels);
+                let channels = rpc::ArgChannels::nested(&args);
                 let req_id = args.get("request").and_then(|v| serde_json::from_value::<RequestId>(v.clone()).ok());
                 if let Some(req) = req_id {
                     active_requests.lock().insert(req);
@@ -1199,13 +1204,9 @@ where
                 let tx = out_tx.clone();
                 let active_requests = active_requests.clone();
                 tokio::spawn(async move {
-                    let opened_channels: Arc<Mutex<HashSet<u64>>> = Arc::new(Mutex::new(HashSet::new()));
                     let ch_tx = tx.clone();
-                    let opened_for_sink = opened_channels.clone();
-                    let channel_sink: ChannelSink = Arc::new(move |signal: ChannelSignal| match signal {
-                        ChannelSignal::Opened(cid) => {
-                            opened_for_sink.lock().insert(cid);
-                        }
+                    let channel_sink = channels.sink(move |signal: ChannelSignal| match signal {
+                        ChannelSignal::Opened(_) => {}
                         ChannelSignal::Data(msg) => {
                             let _ = ch_tx.send(ServerMessage::Channel { id: msg.id, data: msg.data });
                         }
@@ -1222,13 +1223,8 @@ where
                         active_requests.lock().remove(&req);
                     }
                     // Close any channel arguments the command never claimed (e.g. validation or trust error).
-                    if !arg_channels.is_empty() {
-                        let opened = opened_channels.lock();
-                        for cid in arg_channels {
-                            if !opened.contains(&cid) {
-                                let _ = tx.send(ServerMessage::ChannelEnd { id: cid });
-                            }
-                        }
+                    for cid in channels.unclaimed() {
+                        let _ = tx.send(ServerMessage::ChannelEnd { id: cid });
                     }
                     let _ = tx.send(reply);
                 });
@@ -2317,5 +2313,95 @@ mod tests {
         assert!(cookie.contains("HttpOnly"), "cookie={cookie}");
 
         server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn shutdown_closes_idle_keep_alive_and_websocket_connections() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let web_dir = tmp.path().join("dist");
+        let home_dir = tmp.path().join("home");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<!doctype html><html><head></head><body>ok</body></html>").unwrap();
+
+        let server1 = start(
+            WebServerConfig {
+                host: "127.0.0.1".into(),
+                port: 0,
+                base_path: None,
+                web_dir: web_dir.clone(),
+                project: None,
+                trust_project: true,
+                auth_token: Some("token-run-1".into()),
+                credentials: None,
+            },
+            home_dir.clone(),
+        )
+        .await
+        .unwrap();
+        let port = server1.addr.port();
+
+        // Keep an HTTP/1.1 keep-alive connection open to server1 (mirrors a browser's connection pool).
+        let mut keep_alive = tokio::net::TcpStream::connect(server1.addr).await.unwrap();
+        let req = format!(
+            "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {AUTH_COOKIE_NAME}=token-run-1\r\nConnection: keep-alive\r\n\r\n"
+        );
+        keep_alive.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = [0u8; 4096];
+        let n = keep_alive.read(&mut buf).await.unwrap();
+        let resp = String::from_utf8_lossy(&buf[..n]);
+        assert!(resp.starts_with("HTTP/1.1 200"), "first request on keep-alive should succeed: {resp}");
+
+        // Also hold an active WebSocket connection to server1.
+        let mut ws_req = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(format!(
+            "ws://127.0.0.1:{port}/api/ws"
+        ))
+        .unwrap();
+        ws_req.headers_mut().insert(header::COOKIE, HeaderValue::from_static("openidea_token=token-run-1"));
+        let (mut ws, _) = tokio_tungstenite::connect_async(ws_req).await.unwrap();
+
+        server1.shutdown().await;
+
+        // The idle keep-alive TCP socket must be closed by shutdown so a browser cannot reuse it
+        // against the stopped instance after a restart on the same port.
+        let eof = tokio::time::timeout(Duration::from_secs(2), keep_alive.read(&mut buf)).await.unwrap();
+        assert!(matches!(eof, Ok(0) | Err(_)), "keep-alive socket should be closed after shutdown, got {eof:?}");
+
+        // The active WebSocket must also terminate on shutdown.
+        let ws_end = tokio::time::timeout(Duration::from_secs(2), ws.next()).await.unwrap();
+        assert!(
+            matches!(ws_end, None | Some(Ok(WsMessage::Close(_))) | Some(Err(_))),
+            "websocket should close after shutdown, got {ws_end:?}"
+        );
+
+        // Restarting on the same port with a new token works cleanly even when the client still sends the old cookie.
+        let server2 = start(
+            WebServerConfig {
+                host: "127.0.0.1".into(),
+                port,
+                base_path: None,
+                web_dir,
+                project: None,
+                trust_project: true,
+                auth_token: Some("token-run-2".into()),
+                credentials: None,
+            },
+            home_dir,
+        )
+        .await
+        .unwrap();
+
+        let (status, headers, _) =
+            http_get(server2.addr, "/?token=token-run-2", &[("Cookie", "openidea_token=token-run-1")]).await;
+        assert_eq!(status, 302);
+        assert!(headers.get("set-cookie").is_some_and(|c| c.contains("openidea_token=token-run-2")));
+
+        // Even with an already-valid cookie, a valid ?token= URL still redirects to strip the token from the address bar.
+        let (status, _, _) =
+            http_get(server2.addr, "/?token=token-run-2", &[("Cookie", "openidea_token=token-run-2")]).await;
+        assert_eq!(status, 302);
+
+        server2.shutdown().await;
     }
 }

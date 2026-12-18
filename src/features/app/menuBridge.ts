@@ -173,9 +173,11 @@ export function dynamicMenuItems(): Record<string, DynamicItem[]> {
   const slots = Object.fromEntries(
     Object.entries(useMenuSlotItems.getState().slots).map(([slot, items]) => [
       slot,
-      [...items]
-        .map((i) => ({ action: i.action, arg: i.arg ?? null, label: i.verbatim ? i.label : tx(i.label) }))
-        .sort((a, b) => a.label.localeCompare(b.label)),
+      slot.startsWith("pluginTools/")
+        ? items.map(({ action, label }) => ({ action, arg: null, label: getAction(action)?.title ?? label }))
+        : items
+            .map((i) => ({ action: i.action, arg: i.arg ?? null, label: i.verbatim ? i.label : tx(i.label) }))
+            .sort((a, b) => a.label.localeCompare(b.label)),
     ]),
   );
   return { ...slots, toolWindows, toolWindowLayouts: namedLayouts, statusBarWidgets: statusBarWidgetItems() };

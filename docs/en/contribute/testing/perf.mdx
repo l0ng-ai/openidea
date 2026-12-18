@@ -1,15 +1,16 @@
 ---
 title: "Performance tests"
-description: "Measuring UI interaction latency, frames and leaks with pnpm perf, backend benchmarks with pnpm perf:rust, the budgets in perf/budgets.json, and the external IDE comparison in perf/compare."
+description: "Measuring UI interaction latency, frames and leaks with pnpm perf, backend benchmarks with pnpm perf:rust, C# and Unity timings with pnpm perf:csharp, the budgets in perf/budgets.json, and the external IDE comparison in perf/compare."
 ---
 
-There are three performance tools, all run locally (CI doesn't run them):
+There are four performance tools, all run locally (CI doesn't run them):
 
-| Tool                    | Measures                                                                                        | Checked against                                       |
-| ----------------------- | ----------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| `pnpm perf`             | UI interaction latency, dropped frames, main-thread time, heap and DOM size, leaks, bundle size | `perf/budgets.json` › `ui`, and your local baseline   |
-| `pnpm perf:rust`        | Criterion benchmarks of the crates on the interactive path                                      | `perf/budgets.json` › `rust`, and your local baseline |
-| `perf/compare/bench.py` | Startup, readiness, memory and CPU of whole IDEs, from the outside                              | Nothing: a report comparing the apps                  |
+| Tool                    | Measures                                                                                        | Checked against                                        |
+| ----------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `pnpm perf`             | UI interaction latency, dropped frames, main-thread time, heap and DOM size, leaks, bundle size | `perf/budgets.json` › `ui`, and your local baseline    |
+| `pnpm perf:rust`        | Criterion benchmarks of the crates on the interactive path                                      | `perf/budgets.json` › `rust`, and your local baseline  |
+| `pnpm perf:csharp`      | C# and Unity completion, solution readiness, Roslyn memory and GUID navigation                  | Nothing: a report with medians and spread over 5+ runs |
+| `perf/compare/bench.py` | Startup, readiness, memory and CPU of whole IDEs, from the outside                              | Nothing: a report comparing the apps                   |
 
 When you change something on the interactive path (typing, completion, scrolling, opening files, indexing, search), run them before and after the change and include the numbers in the PR's verification section.
 
@@ -83,6 +84,29 @@ Nine IDs are observe-only (required finite measurements, without an absolute bud
 Normal runs write isolated `<Criterion root>/runs/run-*/criterion` artifacts, a `run.json` manifest and Cargo logs. `CRITERION_HOME` and `CARGO_TARGET_DIR` are passed consistently to Cargo. Both artifact files must fall within the recorded run window; future timestamps fail. `--no-run` inspects the newest recorded run covering the selected packages, retaining original artifact dates and any recorded failure; pre-manifest output is explicitly labelled legacy inspection, not current execution.
 
 Cargo has a 60-minute deadline including cold compilation (`PERF_RUST_TIMEOUT_MS` overrides milliseconds), followed by bounded process-tree termination. Cargo, artifact and manifest failures write fresh `report-rust.json` and Markdown with partial evidence.
+
+## C# and Unity: `pnpm perf:csharp`
+
+`perf/csharp/run.ts` measures a real `roslyn-language-server` on the `unity-app` fixture and on a generated large multi-project solution. Every attempt uses a fresh project copy, Roslyn process and `openidea-server`, and checks that completion and go-to-definition resolve the expected symbols and GUID asset before reporting timings.
+
+```sh
+pnpm perf:csharp                          # both targets, 5 measured runs + 1 warmup
+pnpm perf:csharp -- --target unity        # Unity fixture only
+pnpm perf:csharp -- --target large --large-projects 30 --large-files 40
+pnpm perf:csharp -- --runs 8 --warmup 0 --settle-ms 3000
+```
+
+The default `--runs` is 5 and must be at least 5; `--warmup` defaults to 1, `--settle-ms` to 2000, and `--out` to `target/perf-csharp`. `--large-projects` and `--large-files` size the generated solution (20 each by default). Pass `--roslyn <path>` or set `ROSLYN_LANGUAGE_SERVER` to use an existing Roslyn tool; otherwise the command installs it under `target/perf-csharp/tools/roslyn-language-server` on first use (needs the .NET 10 SDK and network). Pass `--openidea-server <path>` or set `OPENIDEA_SERVER` to use an existing server binary; otherwise a release `target/release/openidea-server` is built on first use. `--no-build` disables implicit installation and building. `--keep-work` keeps temporary project copies for debugging.
+
+Each report records medians and spread over the measured runs for:
+
+- `firstCompletionMs`: spawn to the first completion containing the expected item.
+- `solutionReadyMs`: spawn to Roslyn's `workspace/projectInitializationComplete`;
+- `completionTypingMs` and `completionTypingP95Ms`: per-keystroke document change plus completion requests after the project is ready;
+- `roslynPeakRssMb` and `roslynSettledRssMb`: peak and settled RSS summed over the Roslyn process tree, sampled every 100 ms and settled after `--settle-ms` idle;
+- `guidDefinitionFirstMs` and `guidDefinitionWarmMs`: first and median follow-up `lsp_goto` on a Unity `guid:` reference through `openidea-server`.
+
+The machine (`os`, CPU, cores, RAM) and tool versions (.NET SDK, Roslyn, Node, `openidea-server`) are recorded in `report.json` and `report.md`. `report.json` retains per-trial metrics, raw per-keystroke/GUID latencies, correctness checks and errors; a failed warmup or measured trial makes the command exit nonzero. Compare before and after on the same machine and with the same target sizes. See [`perf/csharp/README.md`](https://github.com/l0ng-ai/openidea/blob/main/perf/csharp/README.md) for the report format.
 
 ## Code intelligence: `pnpm eval`
 

@@ -6,6 +6,7 @@
   align-items: center;
   justify-content: center;
   border-radius: var(--radius-small);
+  cursor: pointer;
 }
 
 /* An icon that only informs (recursive calls): no click action. */
@@ -28,6 +29,7 @@
   border: 0;
   border-radius: var(--radius-small);
   background: transparent;
+  cursor: pointer;
 }
 
 .stubMarker:hover,

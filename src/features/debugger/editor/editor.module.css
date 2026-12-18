@@ -172,6 +172,20 @@
   text-decoration: underline;
 }
 
+.inlineMark {
+  padding: 0 var(--space-0-5);
+  border-radius: var(--radius-small);
+  background: var(--accent-soft);
+  color: var(--link);
+  font-family: var(--font-ui);
+  font-weight: 500;
+}
+
+:global(:root[data-theme^="dark"]) .execLine .inlineMark {
+  background: color-mix(in srgb, var(--bg-app) 45%, transparent);
+  color: var(--fg-strong);
+}
+
 .inlineShow {
   margin-left: 2px;
   padding: 0;
@@ -346,6 +360,13 @@
 }
 .valueType {
   color: var(--fg-subtle);
+}
+.valueMark {
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-small);
+  background: var(--accent-soft);
+  color: var(--link);
+  font-weight: 500;
 }
 
 /* Smart Step Into: calls on the paused line framed, the selected one filled. */

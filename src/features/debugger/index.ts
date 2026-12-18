@@ -73,7 +73,8 @@ const useAnyOverlay = () =>
         s.smartStep ||
         s.streamChooser ||
         s.streamAbort != null ||
-        s.tableView
+        s.tableView ||
+        s.markObject
       ),
   );
 
@@ -195,7 +196,7 @@ export function activate(): () => void {
     useProject.subscribe((s, prev) => {
       const root = s.project?.root ?? null;
       if (root !== (prev.project?.root ?? null) || s.project?.trusted !== prev.project?.trusted) {
-        useOverlays.setState({ attach: null });
+        useOverlays.setState({ attach: null, markObject: null });
         resetSessions();
         loadWatches(root);
         loadBreakpoints(root);

@@ -14,6 +14,7 @@ import { useContributedSchemes } from "@/platform/themes";
 import {
   EDITOR_TAB_MIME,
   maybeEditorService,
+  notifyTabTitlesChanged,
   provideEmbeddedTerminal,
   registerAgentContextSource,
   registerEditorDropHandler,
@@ -27,11 +28,12 @@ import {
   CLI_KIND,
   CliDoneMark,
   TERMINAL_TAB_MIME,
-  cliData,
   cliEditorPayload,
+  cliTitle,
   moveEditorToTerminal,
   moveTerminalToEditor,
   openNewTerminalInEditor,
+  renameCli,
   splitCliTab,
   useClis,
 } from "./cli";
@@ -180,7 +182,8 @@ export function activate(): () => void {
     registerEditorKind({
       kind: CLI_KIND,
       component: lazyComponent(() => loadTerminalRuntime().then((rt) => rt.CliEditor)),
-      title: (input) => cliData(input)?.name ?? "Terminal",
+      title: cliTitle,
+      rename: renameCli,
       icon: () => "terminal",
       // A finished command not seen yet (#3712).
       trailing: (input) => createElement(CliDoneMark, { inputKey: input.key }),
@@ -483,6 +486,7 @@ export function activate(): () => void {
       () => {
         terminalRuntime()?.applySettingsToAll();
         terminalRuntime()?.applySettingsToClis();
+        notifyTabTitlesChanged();
       },
     ),
     // Font "same as editor" follows Editor › Font.

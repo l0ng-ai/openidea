@@ -6,6 +6,8 @@ import { describe, expect, it } from "vitest";
 import { getIndentation } from "@codemirror/language";
 import { highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
 import { TreeFragment } from "@lezer/common";
+import { registerLanguageMode } from "@/editor/api";
+import { httpLanguage, httpLanguageDescription } from "@/features/http-client/language";
 import { logWarning, rustMacro, rustSelf } from "./highlight";
 import { commentTokens, fencedCodeMode, findLanguageDescription, loadSupport } from "./languages";
 
@@ -205,29 +207,48 @@ describe("language modes", () => {
     ]);
   });
 
-  it("parses YAML into large tree buffers and highlights mappings after comment lines", async () => {
-    await Promise.all(
-      ["/p/application.yml", "/p/compose.yaml"].map(async (path) => {
-        const support = await loadSupport(findLanguageDescription("YAML", path)!);
-        // @lezer/yaml can invert a node's range on a tree buffer boundary; one buffer avoids it.
-        expect((support!.language.parser as unknown as { bufferLength: number }).bufferLength).toBe(1 << 16);
-      }),
-    );
+  it.each([
+    ["a long sequence", 20_000, (length: number) => Array.from({ length }, (_, i) => `- item${i}\n`).join("")],
+    // Distinct single-character keys pack four nodes into every two characters.
+    [
+      "a dense flow mapping",
+      5_000,
+      (length: number) => `{${Array.from({ length }, (_, i) => String.fromCharCode(0x4e00 + i)).join(",")}}`,
+    ],
+  ] as const)("traverses every YAML literal in %s", async (_, count, source) => {
+    const support = await loadSupport(findLanguageDescription("YAML", "/p/compose.yaml")!);
+    const cursor = support!.language.parser.parse(source(count)).cursor();
+    let visits = 0;
+    let literals = 0;
+    while (cursor.next()) {
+      // A wrapped TreeBuffer index can make next() revisit the same nodes forever.
+      if (++visits > 5 * count) throw new Error("YAML tree traversal did not finish");
+      if (cursor.type?.name === "Literal") literals++;
+    }
+    expect(literals).toBe(count);
+  });
+
+  it("highlights YAML mappings after comment lines across the default buffer boundary", async () => {
     const support = await loadSupport(findLanguageDescription("YAML", "/p/application.yml")!);
-    const source = "spring:\n  datasource:\n  # driver: a\n  # url: b\n    driver: c # d\n    url: e\n";
+    // Put the mapping on the default 1024-character buffer boundary (#1489).
+    const source = `spring:\n  datasource:\n  # driver: a\n  # url: b\n    driver: c # d\n    url: ${"e".repeat(966)}\n`;
     const found: Array<[string, string]> = [];
     highlightTree(
       support!.language.parser.parse(source),
       tagHighlighter([
         { tag: t.lineComment, class: "comment" },
-        { tag: t.definition(t.propertyName), class: "key" },
+        { tag: t.keyword, class: "key" },
       ]),
       (from, to, style) => found.push([source.slice(from, to), style]),
     );
-    expect(found.filter(([, style]) => style === "comment").map(([text]) => text)).toEqual([
-      "# driver: a",
-      "# url: b",
-      "# d",
+    expect(found).toEqual([
+      ["spring", "key"],
+      ["datasource", "key"],
+      ["# driver: a", "comment"],
+      ["# url: b", "comment"],
+      ["driver", "key"],
+      ["# d", "comment"],
+      ["url", "key"],
     ]);
   });
 
@@ -897,6 +918,60 @@ describe("language modes", () => {
     ]);
   });
 
+  it("honours backslash escapes in properties keys and at the end of a value", async () => {
+    const support = await loadSupport(findLanguageDescription("Properties files", "/p/app.properties")!);
+    const source = [
+      // `Properties.store` escapes `:` and `=` in keys.
+      "http\\://example.com\\=1=home",
+      // An escaped backslash before the separator does not escape it.
+      "a\\\\=b",
+      // An escaped backslash ends the value; an odd one continues it.
+      "dir=C:\\\\",
+      "next=1",
+      "odd=a\\\\\\",
+      "  b",
+      "last=\\",
+      "  \\\\",
+      "z=2",
+      // An escaped `#` starts a key, not a comment; a comment never continues.
+      "\\#k=v",
+      "# note\\",
+      "y=3",
+    ].join("\n");
+    expect(highlightProperties(support!.language, source)).toEqual([
+      ["http\\://example.com\\=1", "keyword"],
+      ["=", "operator"],
+      ["home", "string"],
+      ["a\\\\", "keyword"],
+      ["=", "operator"],
+      ["b", "string"],
+      ["dir", "keyword"],
+      ["=", "operator"],
+      ["C:\\\\", "string"],
+      ["next", "keyword"],
+      ["=", "operator"],
+      ["1", "string"],
+      ["odd", "keyword"],
+      ["=", "operator"],
+      ["a\\\\\\", "string"],
+      ["  b", "string"],
+      ["last", "keyword"],
+      ["=", "operator"],
+      ["\\", "string"],
+      ["  \\\\", "string"],
+      ["z", "keyword"],
+      ["=", "operator"],
+      ["2", "string"],
+      ["\\#k", "keyword"],
+      ["=", "operator"],
+      ["v", "string"],
+      ["# note\\", "comment"],
+      ["y", "keyword"],
+      ["=", "operator"],
+      ["3", "string"],
+    ]);
+  });
+
   it("colours properties keys in ```ini and ```properties code blocks", async () => {
     await Promise.all(
       ["ini", "properties"].map(async (info) => {
@@ -1036,5 +1111,30 @@ describe("Slint indentation", () => {
     expect(enter(`${app}\n    Text {\n    }\n    Rectangle {`)).toBe(
       `${app}\n    Text {\n    }\n    Rectangle {\n        `,
     );
+  });
+});
+
+describe("language mode cache", () => {
+  it("keeps the HTTP client mode for .http files after a Markdown http block", async () => {
+    const unregister = registerLanguageMode(httpLanguageDescription);
+    try {
+      const block = fencedCodeMode("http")!.language;
+      if (block instanceof LanguageDescription) await block.load();
+      const support = await loadSupport(findLanguageDescription("HTTP", "/p/requests.http")!);
+      expect(support?.language).toBe(httpLanguage);
+    } finally {
+      unregister();
+    }
+  });
+
+  it("gives .http files the HTTP client mode when it registers after one was loaded", async () => {
+    await loadSupport(findLanguageDescription("HTTP", "/p/a.http")!);
+    const unregister = registerLanguageMode(httpLanguageDescription);
+    try {
+      const support = await loadSupport(findLanguageDescription("HTTP", "/p/b.http")!);
+      expect(support?.language).toBe(httpLanguage);
+    } finally {
+      unregister();
+    }
   });
 });

@@ -380,10 +380,10 @@ fn create_workspace(
         if open || !replace {
             return Ok(WorkspaceCreated::Exists { root: root.clone().into(), workspace: workspace.clone(), open });
         }
-        // Its folder may already be trusted, so the projects it gains are checked here.
-        for project in projects.iter().filter(|p| !workspace.projects.contains(p)) {
-            require_attachment_trust(host, project)?;
-        }
+    }
+    // Trusting the workspace's folder lets its projects run code, so each one it gains needs trust.
+    for project in projects.iter().filter(|p| !existing.as_ref().is_some_and(|w| w.projects.contains(p))) {
+        require_attachment_trust(host, project)?;
     }
     ide_workspace::workspace::Workspace::save(path, name, projects, existing.is_none())?;
     let root = dunce::canonicalize(path)?;
@@ -517,7 +517,6 @@ pub fn set_settings(
     let current = host.project(window).ok();
     // A LightEdit window has no project layer: its values are global.
     let project_scope = matches!(scope, SettingsScope::Project) && current.as_ref().is_some_and(|p| !p.light);
-    let is_proxy = key == "proxy" || key.starts_with("proxy.");
     let Some(value) = host.take_proxy_password(key, value)? else {
         host.apply_proxy();
         return Ok(SettingsApplied { settings: settings_get(host, window), project_scope, roots_changed: None });
@@ -553,6 +552,23 @@ pub fn set_settings(
         }
         None => host.global_settings.set(SettingsScope::Global, key, value)?,
     };
+    Ok(apply_written(host, current, project_scope, key, settings, variants_before))
+}
+
+/// Each project's selected Android build variants: what [`apply_written`] compares them with.
+type VariantsBefore = Vec<(std::path::PathBuf, std::collections::BTreeMap<String, String>)>;
+
+/// Applies `key`, just written to `current`'s project file (`project_scope`) or the user file,
+/// to the open projects; `settings` are the effective settings of `current` (else the global ones).
+fn apply_written(
+    host: &Host,
+    current: Option<Arc<Project>>,
+    project_scope: bool,
+    key: &str,
+    settings: Settings,
+    variants_before: VariantsBefore,
+) -> SettingsApplied {
+    let is_proxy = key == "proxy" || key.starts_with("proxy.");
     if let Some(p) = &current {
         p.documents.set_settings_defaults(ide_workspace::FileDefaults::from_settings(&settings, Some(&p.root)));
     }
@@ -742,6 +758,10 @@ pub fn set_settings(
         host.runtime.spawn_blocking(move || {
             for project in affected {
                 project.refresh_index_scope();
+                // An added content root or linked module may be a repository of its own.
+                if roots_changed {
+                    project.refresh_repositories();
+                }
                 if notify {
                     project.sink.emit(IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
                 }
@@ -755,11 +775,59 @@ pub fn set_settings(
     }
     let roots_changed = current.as_ref().filter(|_| roots_changed && project_scope).map(|p| p.root.clone().into());
     let settings = current.as_ref().map_or(settings, |p| p.settings.own());
-    Ok(SettingsApplied {
+    SettingsApplied {
         settings: host.with_settings_sync_password(host.with_proxy_password(settings)),
         project_scope,
         roots_changed,
-    })
+    }
+}
+
+/// The project at `root` may have a new `.openidea/settings.toml`, changed outside the Settings
+/// UI: by hand, by a `git pull` or by a tool. Applies it off the watcher's thread.
+pub(crate) fn project_settings_file_changed(host: &Arc<Host>, root: &Path) {
+    let (h, root) = (host.clone(), root.to_path_buf());
+    host.runtime.spawn_blocking(move || {
+        if let Some(project) = h.projects().into_iter().find(|p| p.root == root && !p.light) {
+            apply_project_settings_file(&h, &project);
+        }
+    });
+}
+
+/// Applies each top-level key that changed in the project's settings file as `settings_set`
+/// does (pushed to the language servers, a server restarted for a new environment, roots
+/// refreshed), and tells the project's windows. The Settings UI's own writes are already in
+/// effect; a file that isn't valid is logged and the settings in effect stay.
+fn apply_project_settings_file(host: &Arc<Host>, project: &Arc<Project>) {
+    let (before, after) = match project.settings.reload_project_file() {
+        Ok(Some(change)) => change,
+        Ok(None) => return,
+        Err(e) => {
+            tracing::warn!("{e}");
+            return;
+        }
+    };
+    let (Ok(serde_json::Value::Object(old)), Ok(serde_json::Value::Object(new))) =
+        (serde_json::to_value(&before), serde_json::to_value(&after))
+    else {
+        return;
+    };
+    let changed: Vec<&String> =
+        new.iter().filter(|(key, value)| old.get(*key) != Some(value)).map(|(k, _)| k).collect();
+    for key in changed {
+        let variants_before = if crate::android_env::affects_setting(key, "languages.android.buildVariants") {
+            vec![(project.root.clone(), before.languages.android.build_variants.clone())]
+        } else {
+            Vec::new()
+        };
+        let applied = apply_written(host, Some(project.clone()), true, key, after.clone(), variants_before);
+        if let Some(window) = project.views.windows().first() {
+            apply_setting(host, window, key);
+        }
+        project.sink.emit(IdeEvent::SettingsChanged { key: key.clone() });
+        if let Some(root) = applied.roots_changed {
+            project.sink.emit(IdeEvent::ProjectRootsChanged { root });
+        }
+    }
 }
 
 /// Applies a changed Project Structure no settings file holds (what plugins contribute) as

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lifecycleMappingMetadata>
+  <pluginExecutions>
+    <pluginExecution>
+      <pluginExecutionFilter>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <versionRange>[2.0,)</versionRange>
+        <goals><goal>compile</goal></goals>
+      </pluginExecutionFilter>
+      <action><configurator><id>ai.openidea.maven.java8Environment</id></configurator></action>
+    </pluginExecution>
+  </pluginExecutions>
+</lifecycleMappingMetadata>

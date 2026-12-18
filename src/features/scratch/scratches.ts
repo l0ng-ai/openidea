@@ -6,7 +6,7 @@
  * files in the same folder, creating each one only when it is missing.
  */
 import { toBase64 } from "@/platform/base64";
-import { call, commands, emitLocalIdeEvent, isTauri } from "@/platform/ipc";
+import { call, commands, emitLocalIdeEvent, isErrorKind, isTauri } from "@/platform/ipc";
 import { scratchesDir as hostScratchesDir } from "@/platform/scratchesDir";
 import { editorService, notifications } from "@/workbench/contributions";
 import {
@@ -58,15 +58,25 @@ export async function scratchesDir(): Promise<string> {
 
 export const scratchesAvailable = () => isTauri() || backend !== tauriScratchBackend;
 
+/** Creates `name`, or the next free name when another window or a repeated shortcut took it after `dir` was read. */
+async function createFreeFile(dir: string, name: string, ext: string, text: string): Promise<string> {
+  try {
+    await backend.createFile(`${dir}/${name}`, text);
+    return `${dir}/${name}`;
+  } catch (e) {
+    const next = isErrorKind(e, "alreadyExists") ? scratchFileName(await backend.listNames(dir), ext) : name;
+    if (next === name) throw e;
+    return createFreeFile(dir, next, ext, text);
+  }
+}
+
 /** Creates `scratch[_n].<ext>` from selected text or the language template, and opens it. */
 export async function createScratch(lang: ScratchLanguage, initialText?: string): Promise<string | null> {
   try {
     const dir = await scratchesDir();
-    const name = scratchFileName(await backend.listNames(dir), lang.ext);
-    const path = `${dir}/${name}`;
     const { text, caret } =
       initialText === undefined ? scratchContent(lang.template) : { text: initialText, caret: null };
-    await backend.createFile(path, text);
+    const path = await createFreeFile(dir, scratchFileName(await backend.listNames(dir), lang.ext), lang.ext, text);
     // The file watcher covers the project only: tell the project view.
     emitLocalIdeEvent({ type: "fsChanged", created: [path], modified: [], removed: [] });
     await backend.open(path, caret);
@@ -109,7 +119,12 @@ export async function newScratchBuffer(): Promise<string | null> {
     const existing = new Map((await backend.listNames(dir)).map((n) => [n.toLowerCase(), n]));
     const path = `${dir}/${existing.get(name.toLowerCase()) ?? name}`;
     if (!existing.has(name.toLowerCase())) {
-      await backend.createFile(path, "");
+      try {
+        await backend.createFile(path, "");
+      } catch (e) {
+        // Another window created the buffer after the folder was read: open that one.
+        if (!isErrorKind(e, "alreadyExists")) throw e;
+      }
       // The file watcher covers the project only: tell the project view.
       emitLocalIdeEvent({ type: "fsChanged", created: [path], modified: [], removed: [] });
     }

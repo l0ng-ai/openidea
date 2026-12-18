@@ -1401,6 +1401,8 @@ export const commands = {
 	jupyterServerRemove: (url: string) => typedError<null, IdeError>(__TAURI_INVOKE("jupyter_server_remove", { url })),
 	/**  The saved servers and their kernel specs; a server that cannot be reached has none. */
 	jupyterServers: () => typedError<JupyterServer[], IdeError>(__TAURI_INVOKE("jupyter_servers")),
+	/**  Reads the declared type of each `.class` path (a plain file or an archive entry). */
+	jvmClassKinds: (paths: string[]) => typedError<(ClassKind | null)[], IdeError>(__TAURI_INVOKE("jvm_class_kinds", { paths })),
 	jvmFilePresentations: (paths: string[]) => typedError<JvmFilePresentation_Serialize[], IdeError>(__TAURI_INVOKE("jvm_file_presentations", { paths })),
 	languages: () => __TAURI_INVOKE<LanguageInfo_Serialize[]>("languages"),
 	/**
@@ -1723,8 +1725,8 @@ export const commands = {
 } | null, IdeError>(__TAURI_INVOKE("maven_goto_declaration", { pom, pos })),
 	/**
 	 *  Settings › Build Tools › Maven: the local repository the field's placeholder shows —
-	 *  the `<localRepository>` of the user settings file (the configured one, else
-	 *  `~/.m2/settings.xml`), then of the Maven home's global `conf/settings.xml`, then
+	 *  the `<localRepository>` of the user settings file (the configured one, else the one `-s` in
+	 *  `.mvn/maven.config` names, else `~/.m2/settings.xml`), then of the Maven home's global `conf/settings.xml`, then
 	 *  `~/.m2/repository`. Reads files only; `home` may name `bin` or the `mvn` executable.
 	 */
 	mavenLocalRepository: (home: string | null, userSettings: string | null) => typedError<string | null, IdeError>(__TAURI_INVOKE("maven_local_repository", { home, userSettings })),
@@ -1736,6 +1738,12 @@ export const commands = {
 	mavenManagedDeclarations: (pom: string, request: RequestId) => typedError<PomManagedDeclaration[], IdeError>(__TAURI_INVOKE("maven_managed_declarations", { pom, request })),
 	/**  Resolve the current POM's Spring Initializr choices only when Edit Starters is invoked. */
 	mavenSpringStarters: (path: string, request: RequestId) => typedError<SpringStarters, IdeError>(__TAURI_INVOKE("maven_spring_starters", { path, request })),
+	/**
+	 *  Open settings.xml: the user `settings.xml` this project's Maven runs read — Settings › Maven ›
+	 *  User settings file, else the one `-s` in `.mvn/maven.config` names, else `~/.m2/settings.xml`.
+	 *  The file may not exist yet.
+	 */
+	mavenUserSettingsFile: () => typedError<string | null, IdeError>(__TAURI_INVOKE("maven_user_settings_file")),
 	/**  The user closed the Run tool window tab of an agent command (`run_command`). */
 	mcpAgentRunClosed: (name: string) => typedError<null, IdeError>(__TAURI_INVOKE("mcp_agent_run_closed", { name })),
 	/**
@@ -5631,6 +5639,8 @@ export type AgentSettings_Deserialize = {
 	smoothText?: boolean,
 	/**  Conversations and the composer expand to the full width of the pane instead of staying in a centred column. */
 	fitWindowWidth?: boolean,
+	/**  The prompt shows the Optimize Prompt button left of Send. */
+	optimizePromptButton?: boolean,
 	/**  The prompt shows a microphone that starts the system's dictation (Edit › Start Dictation). */
 	dictationButton?: boolean,
 	/**  Read Aloud voice by name, as the system lists it; empty picks one for each passage's language. */
@@ -5734,6 +5744,8 @@ export type AgentSettings_Serialize = {
 	smoothText: boolean,
 	/**  Conversations and the composer expand to the full width of the pane instead of staying in a centred column. */
 	fitWindowWidth: boolean,
+	/**  The prompt shows the Optimize Prompt button left of Send. */
+	optimizePromptButton: boolean,
 	/**  The prompt shows a microphone that starts the system's dictation (Edit › Start Dictation). */
 	dictationButton: boolean,
 	/**  Read Aloud voice by name, as the system lists it; empty picks one for each passage's language. */
@@ -6204,6 +6216,8 @@ export type AgentTask_Deserialize = {
 	usage: AgentUsage | null,
 	/**  Messages waiting for the current turn to end, oldest first. */
 	queue: AgentQueued_Deserialize[],
+	/**  Messages sent into the running turn that the agent has not taken yet, oldest first. */
+	steering?: AgentQueued_Deserialize[],
 	capabilities?: AgentCapabilities_Deserialize,
 	/**  When a [`AgentStatus::Limited`] task's limit resets (ms since the epoch), if the agent said. */
 	resetsMs?: number | null,
@@ -6286,6 +6300,8 @@ export type AgentTask_Serialize = {
 	usage: AgentUsage | null,
 	/**  Messages waiting for the current turn to end, oldest first. */
 	queue: AgentQueued_Serialize[],
+	/**  Messages sent into the running turn that the agent has not taken yet, oldest first. */
+	steering?: AgentQueued_Serialize[],
 	capabilities: AgentCapabilities_Serialize,
 	/**  When a [`AgentStatus::Limited`] task's limit resets (ms since the epoch), if the agent said. */
 	resetsMs: number | null,
@@ -7444,12 +7460,14 @@ export type BuildResult = {
 	messages: BuildMessage[],
 };
 
-/**  Build, Execution, Deployment › Compiler (Build tool window behaviour). */
+/**  Build, Execution, Deployment › Compiler. */
 export type BuildSettings = {
 	/**  When to open the Build tool window: `always` | `onError` | `never`. */
 	openToolWindow?: string,
 	/**  When to focus the Build tool window: `always` | `onError` | `never`. */
 	focusToolWindow?: string,
+	/**  Maximum heap (MB) for the IDE's resident javac server. Unset keeps the project's JVM options. */
+	javacHeapMb?: number | null,
 	/**
 	 *  Build an Xcode project in the background when xcode-build-server has no build log to read
 	 *  yet, so cross-file code insight works before the first Run.
@@ -7846,6 +7864,13 @@ export type ClassInheritance = {
 	bases: string[],
 };
 
+/**
+ *  The declared type of a `.class` file, read from its `access_flags` (JVMS §4.1).
+ *  Unlike [`jvm_file_presentations`] this needs no source, index or language
+ *  server, so library class files get their real icon before any document opens.
+ */
+export type ClassKind = "class" | "interface" | "enum" | "annotation" | "abstractClass";
+
 export type ClassifiedReference = {
 	/**  Optional for older Java extensions; missing means unclassified. */
 	access?: ReferenceAccess | null,
@@ -8236,6 +8261,12 @@ export type Commit_Deserialize = {
 	graphBoundaryParents?: string[],
 	/**  Reachability from HEAD, computed independently of the visible filters. */
 	onCurrentBranch?: boolean | null,
+	/**
+	 *  Local and remote branches whose tip reaches this commit, computed without the visible
+	 *  filters. The graph colours a commit by the highest-priority branch here, so a stretch two
+	 *  branches share takes the colour of the branch that outranks the other.
+	 */
+	containingBranches?: string[],
 	author: string,
 	email: string,
 	committer?: string,
@@ -8267,6 +8298,12 @@ export type Commit_Serialize = {
 	graphBoundaryParents?: string[],
 	/**  Reachability from HEAD, computed independently of the visible filters. */
 	onCurrentBranch?: boolean | null,
+	/**
+	 *  Local and remote branches whose tip reaches this commit, computed without the visible
+	 *  filters. The graph colours a commit by the highest-priority branch here, so a stretch two
+	 *  branches share takes the colour of the branch that outranks the other.
+	 */
+	containingBranches?: string[],
 	author: string,
 	email: string,
 	committer: string,
@@ -10847,6 +10884,8 @@ export type EditorAppearanceSettings = {
 	/**  Gutter numbering: `absolute` | `relative` | `hybrid` (absolute on the caret line, distances elsewhere). */
 	lineNumberMode?: string,
 	methodSeparators?: boolean,
+	/**  Paint color values in style sheets with their own color behind the text. */
+	colorPreviewBackground?: boolean,
 	/**  Sub-options of `editor.showWhitespace`. */
 	whitespaceLeading?: boolean,
 	whitespaceInner?: boolean,
@@ -11106,6 +11145,8 @@ export type EditorTabsSettings = {
 	/**  One row that doesn't fit: `scroll` the tabs panel | `squeeze` the tabs. */
 	oneRowOverflow?: string,
 	pinnedSeparateRow?: boolean,
+	/**  Tab titles in the small UI font. */
+	smallLabels?: boolean,
 	showFileIcon?: boolean,
 	showExtension?: boolean,
 	showDirectoryForNonUnique?: boolean,
@@ -12400,6 +12441,8 @@ export type GradleModel = {
 	syncedAt: number | null,
 	stale: boolean,
 	syncError: string | null,
+	/**  Linked in IntelliJ IDEA (`.idea/gradle.xml`) and not found by discovery. */
+	linkedInIdea?: boolean,
 };
 
 export type GradleProject = {

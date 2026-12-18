@@ -843,8 +843,8 @@ export function newConfigOfType(
     local: true,
     ...(folder ? { folder } : {}),
   };
-  // A new Shell Script runs in a terminal, as IDEA's "Execute in the terminal" does by default.
-  if (type.id === "shell") base.emulateTerminal = true;
+  // New Shell Script and npm configurations run in a terminal by default so interactive prompts work.
+  if (type.id === "shell" || type.id === "npm") base.emulateTerminal = true;
   const copied: Partial<RunConfig> = {};
   if (template) {
     for (const key of TEMPLATE_KEYS) {

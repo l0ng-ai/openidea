@@ -114,6 +114,7 @@ pub struct Connection {
     /// its own channels, a settings window shares this connection with its parent, and paired
     /// phones' windows use it too).
     channels: Channels,
+    settings_dialogs: SettingsDialogs,
     next_channel: std::sync::atomic::AtomicU64,
     /// Paired phones' windows on this project (`mobile.rs`). The server knows them by these
     /// labels, as views of the same project, and its events for them go to the phone.
@@ -413,6 +414,17 @@ impl Connections {
         true
     }
 
+    /// Whether the server's events on the connection `attempt` made for `window` still go to the
+    /// window: it is the window's connection, or it is still starting and no later connect, nor a
+    /// disconnect or the window's close, has superseded it. The window's label can be reused by
+    /// then, so a superseded attempt's events would land in another project's window.
+    pub(crate) fn serves(&self, window: &str, attempt: u64, connection: Option<&Arc<Connection>>) -> bool {
+        // Lock order: `attempts` -> `windows` (matches `publish`).
+        let attempts = self.attempts.lock();
+        attempts.get(window).copied() == Some(attempt)
+            || connection.is_some_and(|c| self.windows.lock().get(window).is_some_and(|w| Arc::ptr_eq(w, c)))
+    }
+
     /// Tracks an in-flight connect attempt until dropped (whether it publishes or fails).
     pub(crate) fn track_in_flight(&self, window: &str) -> ConnectGuard<'_> {
         *self.in_flight.lock().entry(window.to_owned()).or_insert(0) += 1;
@@ -603,9 +615,52 @@ pub struct RemoteProject {
     pub project: ide_host::ops::project::ProjectInfo,
 }
 
+// The server sees one project window for both the workbench and its Settings window.
+// Only the initiating plugin's modal dialogs and their replies belong in Settings.
+#[derive(Default)]
+struct SettingsDialogs(Mutex<HashMap<(String, String), usize>>);
+
+struct SettingsDialogCall<'a>(&'a SettingsDialogs, Vec<(String, String)>);
+
+impl SettingsDialogs {
+    fn begin(&self, plugin: &str, views: impl Iterator<Item = String>) -> SettingsDialogCall<'_> {
+        let keys: Vec<_> = views.map(|view| (plugin.to_owned(), view)).collect();
+        let mut active = self.0.lock();
+        for key in &keys {
+            *active.entry(key.clone()).or_default() += 1;
+        }
+        SettingsDialogCall(self, keys)
+    }
+
+    fn accepts(&self, event: &ide_host::plugins::PluginEvent) -> bool {
+        use ide_host::plugins::PluginEvent;
+        match event {
+            PluginEvent::RevealView { plugin_id, view } | PluginEvent::ViewMessage { plugin_id, view, .. } => {
+                self.0.lock().contains_key(&(plugin_id.clone(), view.clone()))
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Drop for SettingsDialogCall<'_> {
+    fn drop(&mut self) {
+        let mut active = self.0.0.lock();
+        for key in &self.1 {
+            if let Some(count) = active.get_mut(key) {
+                *count -= 1;
+                if *count == 0 {
+                    active.remove(key);
+                }
+            }
+        }
+    }
+}
+
 struct ClientHandler {
     app: AppHandle,
     window: String,
+    attempt: u64,
     channels: Channels,
     connection: Arc<std::sync::OnceLock<std::sync::Weak<Connection>>>,
     taken_over: Arc<AtomicBool>,
@@ -643,6 +698,12 @@ impl ClientHandler {
         }
     }
 
+    /// Whether the window still takes this connection's events (see [`Connections::serves`]).
+    fn serves(&self) -> bool {
+        let connection = self.connection.get().and_then(std::sync::Weak::upgrade);
+        self.app.state::<AppState>().remote_dev.serves(&self.window, self.attempt, connection.as_ref())
+    }
+
     /// Whether this machine trusts the connection's project. Until it does, the server may not
     /// reach this machine's plugin keychain, OAuth listeners or plugin UI.
     fn trusted(&self) -> bool {
@@ -662,18 +723,31 @@ impl Handler for ClientHandler {
         match method {
             "event" => match serde_json::from_value::<EventMessage>(params) {
                 Ok(m) => {
-                    if ide_host::rpc::client_accepts(&m.event, self.trusted()) {
+                    if self.serves() && ide_host::rpc::client_accepts(&m.event, self.trusted()) {
                         self.deliver(m);
                     }
                 }
                 Err(e) => tracing::warn!("remote event: {e}"),
             },
             // Plugin code of this window's project runs on the server.
-            ide_host::plugins::remote_host::EVENT_NOTIFICATION if self.trusted() => {
+            ide_host::plugins::remote_host::EVENT_NOTIFICATION if self.trusted() && self.serves() => {
                 match serde_json::from_value::<ide_host::plugins::remote_host::PluginEventMessage>(params) {
                     Ok(m) => {
                         if let Some(event) = ide_host::plugins::remote_host::sanitize_forwarded(m.event) {
-                            crate::commands::plugin::deliver_to(&self.window, event);
+                            let settings = m.window.is_some()
+                                && self
+                                    .connection
+                                    .get()
+                                    .and_then(std::sync::Weak::upgrade)
+                                    .is_some_and(|c| c.settings_dialogs.accepts(&event));
+                            if settings {
+                                crate::commands::plugin::deliver_to(
+                                    &crate::windows::settings_label(&self.window),
+                                    event,
+                                );
+                            } else {
+                                crate::commands::plugin::deliver_to(&self.window, event);
+                            }
                         }
                     }
                     Err(e) => tracing::warn!("remote plugin event: {e}"),
@@ -688,6 +762,12 @@ impl Handler for ClientHandler {
                 }
                 Err(e) => tracing::warn!("remote channel: {e}"),
             },
+            // The server no longer sends on it: drop the receiver, and with it the window's callback.
+            ide_host::rpc::CHANNEL_END => {
+                if let Some(id) = params.get("id").and_then(Value::as_u64) {
+                    self.channels.lock().remove(&id);
+                }
+            }
             _ => {}
         }
     }
@@ -1145,6 +1225,7 @@ pub async fn remote_connect(
     let handler = Arc::new(ClientHandler {
         app: window.app_handle().clone(),
         window: label.clone(),
+        attempt,
         channels: channels.clone(),
         connection: connection_slot.clone(),
         taken_over: taken_over.clone(),
@@ -1241,6 +1322,7 @@ pub async fn remote_connect(
         server_mismatch: server_mismatch.clone(),
         commands: commands.clone(),
         channels,
+        settings_dialogs: SettingsDialogs::default(),
         next_channel: std::sync::atomic::AtomicU64::new(1),
         phones: Mutex::default(),
         session,
@@ -2412,6 +2494,27 @@ pub async fn remote_invoke(
             }
         }
     }
+    let _settings_call = if matches!(cmd.as_str(), "plugin_run_command" | "plugin_view_event")
+        && window.label() == crate::windows::settings_label(&label)
+        && let Some(plugin) = args["pluginId"].as_str()
+    {
+        let view = args["view"].as_str();
+        Some(
+            c.settings_dialogs.begin(
+                plugin,
+                state
+                    .plugins
+                    .ui_items("dialogs")
+                    .into_iter()
+                    .filter(|item| {
+                        item.plugin_id == plugin && item.decl["modeless"] != true && view.is_none_or(|v| v == item.key)
+                    })
+                    .map(|item| item.key),
+            ),
+        )
+    } else {
+        None
+    };
     let mirrored = (cmd == "doc_edit").then(|| args.clone());
     let web_url = cmd == "web_url";
     let call = Invoke { window: SERVER_WINDOW.into(), cmd, args };
@@ -2619,6 +2722,25 @@ async fn invoke_reply(peer: &Peer, call: Invoke, snapshot_timeout: std::time::Du
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_dialog_routes_are_scoped_to_the_call_and_plugin() {
+        use ide_host::plugins::PluginEvent;
+        let routes = SettingsDialogs::default();
+        let reveal = |id: &str, view: &str| PluginEvent::RevealView { plugin_id: id.into(), view: view.into() };
+        let reply =
+            PluginEvent::ViewMessage { plugin_id: "notes".into(), view: "password".into(), message: "ok".into() };
+        let outer = routes.begin("notes", std::iter::once("password".into()));
+        assert!(routes.accepts(&reveal("notes", "password")));
+        assert!(!routes.accepts(&reveal("notes", "editor")));
+        assert!(!routes.accepts(&reveal("other", "password")));
+        let inner = routes.begin("notes", std::iter::once("password".into()));
+        drop(outer);
+        assert!(routes.accepts(&reply));
+        drop(inner);
+        assert!(!routes.accepts(&reply));
+        assert!(!routes.accepts(&reveal("notes", "password")));
+    }
 
     #[test]
     fn servers_verify_against_the_updater_key_from_the_app_config() {
@@ -2851,6 +2973,7 @@ mod tests {
             server_mismatch: None,
             commands: Vec::new(),
             channels: Arc::default(),
+            settings_dialogs: SettingsDialogs::default(),
             next_channel: std::sync::atomic::AtomicU64::new(1),
             phones: Mutex::default(),
             session: None,
@@ -2898,6 +3021,50 @@ mod tests {
         assert!(!connections.publish("main", replacement_attempt, replacement.clone()));
         assert!(Arc::ptr_eq(&connections.get("main").unwrap(), &active));
 
+        active.peer.kill();
+        replacement.peer.kill();
+    }
+
+    #[tokio::test]
+    async fn a_superseded_attempt_no_longer_serves_the_window() {
+        let connections = Connections::default();
+        // The connect of a tab closed while it was starting the server; the next tab reuses its label.
+        let closed = connections.begin("project-2");
+        assert!(connections.serves("project-2", closed, None));
+        connections.disconnect("project-2");
+        assert!(!connections.serves("project-2", closed, None));
+        let reopened = connections.begin("project-2");
+        assert!(!connections.serves("project-2", closed, None));
+        let stale = Arc::new(connected(RemoteTarget::Ssh { config: "box".into() }, "/home/dev/project/sub"));
+        assert!(!connections.publish("project-2", closed, stale.clone()));
+        assert!(!connections.serves("project-2", closed, Some(&stale)));
+        // The newer connect gets its events before and after it publishes.
+        assert!(connections.serves("project-2", reopened, None));
+        let current = Arc::new(connected(RemoteTarget::Ssh { config: "box".into() }, "/home/dev/project"));
+        assert!(connections.publish("project-2", reopened, current.clone()));
+        assert!(connections.serves("project-2", reopened, Some(&current)));
+        // Other windows are not affected.
+        assert!(!connections.serves("project-3", reopened, Some(&current)));
+        stale.peer.kill();
+        current.peer.kill();
+    }
+
+    #[tokio::test]
+    async fn a_published_connection_serves_the_window_until_replaced_or_dropped() {
+        let connections = Connections::default();
+        let first = connections.begin("main");
+        let active = Arc::new(connected(RemoteTarget::Ssh { config: "box".into() }, "/srv/app"));
+        assert!(connections.publish("main", first, active.clone()));
+        // A replacement (the P2P switch, Reconnect) is starting: the published connection keeps the window.
+        let second = connections.begin("main");
+        assert!(connections.serves("main", first, Some(&active)));
+        assert!(connections.serves("main", second, None));
+        let replacement = Arc::new(connected(RemoteTarget::Iroh { host: "box".into() }, "/srv/app"));
+        assert!(connections.publish("main", second, replacement.clone()));
+        assert!(!connections.serves("main", first, Some(&active)));
+        assert!(connections.serves("main", second, Some(&replacement)));
+        connections.disconnect("main");
+        assert!(!connections.serves("main", second, Some(&replacement)));
         active.peer.kill();
         replacement.peer.kill();
     }

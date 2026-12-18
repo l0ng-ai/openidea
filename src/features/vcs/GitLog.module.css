@@ -371,14 +371,13 @@
   background: var(--log-row-bg);
 }
 /* The sticky header stays opaque under the pointer; a translucent tint would let rows show through it. */
-.row:not(.columnHeader):hover {
+.row:not(.columnHeader, .selected):hover {
   background: var(--bg-tree-hover);
 }
-.list[data-hover-paused] .row:not(.columnHeader):hover {
+.list[data-hover-paused] .row:not(.columnHeader, .selected):hover {
   background: var(--log-row-bg, transparent);
 }
-.selected,
-.selected:hover {
+.selected {
   --log-row-bg: var(--bg-tree-selected-inactive);
   background: var(--log-row-bg);
 }

@@ -179,6 +179,7 @@
   align-items: center;
   justify-content: center;
   border-radius: var(--radius-small);
+  cursor: pointer;
 }
 
 .fieldRow {

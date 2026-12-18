@@ -45,7 +45,7 @@ async function copy(text: string) {
 /**
  * What a run without targets (a shortcut, Find Action) copies: the Project view's selection while
  * it has focus, folders with a trailing slash; otherwise the active editor's file with the selected
- * lines, or the caret's line, as the editor's menu does.
+ * lines, or a plain path when only a caret is placed, as the editor's menu does.
  */
 async function contextTargets(): Promise<ReferenceTarget[]> {
   if (getContext().projectViewFocus) {
@@ -60,7 +60,9 @@ async function contextTargets(): Promise<ReferenceTarget[]> {
   const first = doc.lineAt(from).number;
   // A selection ending at a line start does not include that line.
   const last = Math.max(first, doc.lineAt(to).number - (to > from && doc.lineAt(to).from === to ? 1 : 0));
-  return [{ path: handle.ctx.path, lines: { from: first, to: last } }];
+  // A plain path without lines unless there is a real selection: a caret line (`@p:12`) confuses
+  // ChatGPT / Antigravity, which cannot resolve the `:line` suffix (#11195).
+  return [{ path: handle.ctx.path, lines: to > from ? { from: first, to: last } : undefined }];
 }
 
 export const copyAgentReferenceActions: Action[] = [
@@ -85,12 +87,13 @@ export function registerCopyAgentReference(): () => void {
   return registerMenuGroup({
     id: "agents.copyAgentReference",
     menus: ["copyPath"],
-    items: (_menu, { paths, dirs, line, endLine }) => {
+    items: (_menu, { paths, dirs, line, endLine, editorSelection }) => {
       if (!paths.length) return [];
       const targets: ReferenceTarget[] = paths.map((path, i) => ({
         path: dirs?.[i] ? `${path}/` : path,
-        // A selection's 1-based range; the caret's line alone when nothing is selected.
-        lines: line === undefined ? undefined : { from: line + 1, to: (endLine ?? line) + 1 },
+        // A selection's 1-based range; omit the caret line when nothing is selected (#11195).
+        lines:
+          line === undefined || editorSelection === false ? undefined : { from: line + 1, to: (endLine ?? line) + 1 },
       }));
       const text = agentReferences(targets);
       if (!text) return [];

@@ -114,6 +114,10 @@ interface InspectState {
   profile: ProfileId | null;
   /** Problems excluded from the results (⌫), by `problemId`. */
   excluded: ReadonlySet<string>;
+  /** Groups opened (true) or closed by hand, by tree key; they override `expandAll`. */
+  toggled: ReadonlyMap<string, boolean>;
+  /** Expand All (true) or Collapse All (false) in this run; null: groups open to the default depth. */
+  expandAll: boolean | null;
 }
 
 const initialInspection = (): InspectState => ({
@@ -128,6 +132,8 @@ const initialInspection = (): InspectState => ({
   last: null,
   profile: null,
   excluded: new Set(),
+  toggled: new Map(),
+  expandAll: null,
 });
 
 /** Stable identity of a problem across regroupings. */
@@ -204,6 +210,8 @@ export async function runInspection(choice: ScopeChoice, profileId: ProfileId = 
     last: choice.kind === "file" && scope.kind === "files" ? { ...choice, file: scope.paths[0] } : choice,
     profile: profileId,
     excluded: new Set(),
+    toggled: new Map(),
+    expandAll: null,
   });
   toolWindowService().show("inspection");
   if (!isTauri()) {

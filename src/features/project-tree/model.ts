@@ -3,10 +3,11 @@
  * nodes (filtering, sorting, IDEA's "Compact Middle Packages") and plans the
  * incremental refresh for `fsChanged` events. No React, no IPC.
  */
-import type { FileEntry, OutlineItem } from "@/bindings";
+import type { ClassKind, FileEntry, OutlineItem } from "@/bindings";
 import { isIgnoredName } from "@/platform/ignoredNames";
 import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
+import type { MenuItem } from "@/ui/Menu";
 import {
   ancestorsWithin,
   insideAnyOf,
@@ -83,10 +84,22 @@ export interface ProjectNode {
   virtualFolderId?: string;
   /** A group node: the file whose context-menu groups its menu shows (a solution's `.sln`). */
   menuPath?: string;
+  /** A group node: its own context menu (a project's Dependencies). */
+  menuItems?: MenuItem[];
   /** Library sources: no new / rename / move / delete. */
   readOnly?: boolean;
   /** A declaration of the file itself ("Show Members"); navigating lands on its `selection_range`. */
   member?: OutlineItem;
+  /** A nested class row under a read-only library class file. */
+  classChild?: boolean;
+  /** Declared type of a library class row, from access flags or the outline. */
+  classKind?: ClassKind | null;
+  /** Real `.class` file path of a nested row (`path` points at the navigation target instead). */
+  classFilePath?: string;
+  /** Outer `.class` file of a nested row; resolve it to source before navigating. */
+  classOuterPath?: string;
+  /** Nested type chain, outer type first (matches outline symbol names). */
+  classChain?: readonly string[];
 }
 
 export interface TreeModel {
@@ -381,6 +394,8 @@ export interface ExtraRoot {
   leaf?: boolean;
   /** A group node: the file whose context-menu groups the node shows. */
   menuPath?: string;
+  /** A group node: its own context menu. */
+  menuItems?: MenuItem[];
   readOnly?: boolean;
   /** Listed above the project folder (IDEA's module group of the build). */
   beforeProject?: boolean;
@@ -637,6 +652,7 @@ export function withExtraRoots(
       note: extra.note,
       group: true,
       menuPath: extra.menuPath,
+      menuItems: extra.menuItems,
       readOnly: true,
     };
     out.byKey.set(key, node);

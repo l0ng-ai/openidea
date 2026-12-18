@@ -112,10 +112,14 @@ export interface OverlayContribution {
 }
 
 /**
- * The newer version of each installed language server or debugger that has one, by tool name:
- * published by features/tools, shown where servers are listed (the status bar's Language Servers).
+ * The newer version of each installed language server or debugger that has one, and whether
+ * each known tool can be installed automatically, by tool name: published by features/tools,
+ * shown where servers are listed (the status bar's Language Servers).
  */
-export const useToolUpdates = create<{ latest: Readonly<Record<string, string>> }>(() => ({ latest: {} }));
+export const useToolUpdates = create<{
+  latest: Readonly<Record<string, string>>;
+  canInstall: Readonly<Record<string, boolean>>;
+}>(() => ({ latest: {}, canInstall: {} }));
 
 export interface WorkbenchBannerContribution {
   id: string;

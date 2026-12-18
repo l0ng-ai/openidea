@@ -357,6 +357,8 @@ struct Usage {
     initialization_options: Option<String>,
     alternatives: Vec<String>,
     companion: bool,
+    requires_env: Vec<String>,
+    env: BTreeMap<String, String>,
 }
 
 fn usages(langs: &[LanguageConfig]) -> BTreeMap<String, Usage> {
@@ -408,6 +410,8 @@ fn usages(langs: &[LanguageConfig]) -> BTreeMap<String, Usage> {
             u.args = s.args.clone();
             u.initialization_options =
                 s.initialization_options.as_ref().and_then(|v| serde_json::to_value(v).ok()).map(|v| v.to_string());
+            u.requires_env = s.requires_env.clone();
+            u.env = s.env.clone();
         }
     }
     for l in langs {
@@ -878,11 +882,39 @@ impl Tools {
         let spec = registry::find(name);
         let languages = usage.map(|u| u.languages.clone()).unwrap_or_default();
         let install_hint = usage.and_then(|u| u.install_hint.clone());
-        let Some(spec) = spec else {
+        let env_ok = usage.is_none_or(|u| self.required_env_set(u));
+        let info = if let Some(spec) = spec {
+            let (status, path, version) = self.detect(spec);
+            let unavailable_reason = self.unavailable_reason(spec);
+            let bundled = matches!(spec.method, Method::Bundled { .. });
+            let can_uninstall = status == ToolStatus::Installed && !bundled;
+            let info = ToolInfo {
+                name: spec.name.to_string(),
+                display_name: spec.display.to_string(),
+                kind: spec.kind,
+                command: usage.and_then(|u| u.command.clone()).unwrap_or_else(|| spec.commands[0].to_string()),
+                languages,
+                status,
+                path: path.map(Into::into),
+                version,
+                install_method: Some(self.method_label(self.install_method(spec)).to_string()),
+                can_install: unavailable_reason.is_none() && !bundled,
+                unavailable_reason,
+                can_uninstall,
+                install_hint,
+                homepage: Some(spec.homepage.to_string()),
+                custom_error: None,
+                default_args: usage.map(|u| u.args.clone()).unwrap_or_default(),
+                default_initialization_options: usage.and_then(|u| u.initialization_options.clone()),
+                alternatives: usage.map(|u| u.alternatives.clone()).unwrap_or_default(),
+                companion: usage.is_some_and(|u| u.companion),
+            };
+            self.apply_custom(info, Some(spec))
+        } else {
             let u = usage?;
             let command = u.command.clone()?;
             let path = self.which_or_found(&command);
-            return Some(ToolInfo {
+            let info = ToolInfo {
                 name: name.to_string(),
                 display_name: name.to_string(),
                 kind: u.kind.unwrap_or(ToolKind::LanguageServer),
@@ -902,35 +934,23 @@ impl Tools {
                 default_initialization_options: u.initialization_options.clone(),
                 alternatives: u.alternatives.clone(),
                 companion: u.companion,
-            })
-            .map(|info| self.apply_custom(info, None));
+            };
+            self.apply_custom(info, None)
         };
-        let (status, path, version) = self.detect(spec);
-        let unavailable_reason = self.unavailable_reason(spec);
-        let bundled = matches!(spec.method, Method::Bundled { .. });
-        let can_uninstall = status == ToolStatus::Installed && !bundled;
-        Some(ToolInfo {
-            name: spec.name.to_string(),
-            display_name: spec.display.to_string(),
-            kind: spec.kind,
-            command: usage.and_then(|u| u.command.clone()).unwrap_or_else(|| spec.commands[0].to_string()),
-            languages,
-            status,
-            path: path.map(Into::into),
-            version,
-            install_method: Some(self.method_label(self.install_method(spec)).to_string()),
-            can_install: unavailable_reason.is_none() && !bundled,
-            unavailable_reason,
-            can_uninstall,
-            install_hint,
-            homepage: Some(spec.homepage.to_string()),
-            custom_error: None,
-            default_args: usage.map(|u| u.args.clone()).unwrap_or_default(),
-            default_initialization_options: usage.and_then(|u| u.initialization_options.clone()),
-            alternatives: usage.map(|u| u.alternatives.clone()).unwrap_or_default(),
-            companion: usage.is_some_and(|u| u.companion),
+        if !env_ok {
+            return Some(ToolInfo { status: ToolStatus::Missing, path: None, version: None, ..info });
+        }
+        Some(info)
+    }
+
+    fn required_env_set(&self, u: &Usage) -> bool {
+        u.requires_env.iter().all(|key| match u.env.get(key) {
+            Some(value) => !value.is_empty(),
+            None => match &self.work_dir {
+                Some(root) => ide_core::process::host_var_os_in(root, key).is_some_and(|v| !v.is_empty()),
+                None => ide_core::process::host_var_os(key).is_some_and(|v| !v.is_empty()),
+            },
         })
-        .map(|info| self.apply_custom(info, Some(spec)))
     }
 
     /// Overrides the detected location with the executable chosen in settings.

@@ -168,7 +168,7 @@ export class ConsoleModel {
 
   clear() {
     this.lines = [];
-    this.paused = null;
+    this.paused = this.paused ? [] : null;
     this.chars = 0;
     this.dropped = 0;
     this.open = null;

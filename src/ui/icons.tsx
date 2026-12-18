@@ -424,6 +424,7 @@ const ICONS = {
   "zoom-out": "openidea/general/zoomOut",
   "actual-size": "openidea/general/actualZoom",
   chessboard: "openidea/general/chessboard",
+  grid: "openidea/general/grid",
   eyedropper: "openidea/general/eyedropper",
   archive: "openidea/general/archive",
   minimize: "general/openInToolWindow",
@@ -1389,6 +1390,7 @@ const EXT_ICONS = table({
   "file-font": "ttf otf woff woff2",
   "file-patch": "patch diff rej",
   "file-java": "java",
+  class: "class",
   "file-kotlin": "kt",
   "file-kotlin-script": "kts",
   "file-groovy": "groovy gvy gy gsh",
@@ -1442,7 +1444,7 @@ const EXT_ICONS = table({
   "file-http": "http rest",
   "file-regexp": "regexp",
   "file-idl": "idl",
-  "file-binary": "class bin dat so dylib dll o a wasm pyc",
+  "file-binary": "bin dat so dylib dll o a wasm pyc",
 });
 
 /** Source files for languages without a file-type icon. */

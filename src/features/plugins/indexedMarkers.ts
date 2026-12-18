@@ -90,6 +90,7 @@ const INDEXED_MARKERS_THEME = EditorView.baseTheme({
     padding: "0 2px",
     background: "transparent",
     color: "inherit",
+    cursor: "pointer",
     height: "100%",
     display: "flex",
     alignItems: "center",

@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, openFromTree, test } from "./fixtures";
+import { expect, openFromTree, test, testWindows } from "./fixtures";
 
 test("opens a file from the project tree and types into it", async ({ workbench: page }) => {
   const editor = await openFromTree(page, "build.gradle.kts");
@@ -1324,6 +1324,10 @@ test("drags selected text to move it, and copies it with Option held", async ({ 
     // Option is pressed once the drag is under way: Option+press itself starts a column selection.
     if (copy) await page.keyboard.down("Alt");
     await page.mouse.move(to.x, to.y, { steps: 4 });
+    // The cursor follows the drop: the plain arrow while it moves, `copy` with the modifier.
+    await expect
+      .poll(() => page.evaluate(() => getComputedStyle(document.documentElement).cursor))
+      .toBe(copy ? "copy" : "default");
     await expect(editor.locator(".cm-openidea-textDropLayer .cm-dropCursor")).toHaveCount(1);
     await page.mouse.up();
     if (copy) await page.keyboard.up("Alt");
@@ -1346,4 +1350,39 @@ test("drags selected text to move it, and copies it with Option held", async ({ 
   await expect.poll(docText).toBe("alpha beta");
   await page.keyboard.type("X");
   await expect.poll(docText).toBe("alXpha beta");
+});
+
+testWindows("Ctrl held from the press drags a copy, as in VS Code", async ({ workbench: page }) => {
+  const editor = await openFromTree(page, "build.gradle.kts");
+  const content = editor.locator(".cm-content");
+  const [grab, target] = (await content.evaluate(async (el) => {
+    const viewModule = "/node_modules/.vite/deps/@codemirror_view.js";
+    const { EditorView } = await import(/* @vite-ignore */ viewModule);
+    const view = EditorView.findFromDOM(el as HTMLElement)!;
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "alpha beta\ngamma\ndelta" } });
+    view.dispatch({ selection: { anchor: 0, head: 5 } });
+    view.focus();
+    return [2, 17].map((p) => {
+      const c = view.coordsAtPos(p, 1)!;
+      return { x: c.left + 1, y: (c.top + c.bottom) / 2 };
+    });
+  })) as [{ x: number; y: number }, { x: number; y: number }];
+  await page.keyboard.down("Control");
+  await page.mouse.move(grab.x, grab.y);
+  await page.mouse.down();
+  await page.mouse.move(target.x, target.y, { steps: 4 });
+  // Ctrl held from the press: the cursor is `copy` for the whole drag.
+  await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).cursor)).toBe("copy");
+  await expect(editor.locator(".cm-openidea-textDropLayer .cm-dropCursor")).toHaveCount(1);
+  await page.mouse.up();
+  await page.keyboard.up("Control");
+  await expect
+    .poll(() =>
+      content.evaluate(async (el) => {
+        const viewModule = "/node_modules/.vite/deps/@codemirror_view.js";
+        const { EditorView } = await import(/* @vite-ignore */ viewModule);
+        return EditorView.findFromDOM(el as HTMLElement)!.state.doc.toString();
+      }),
+    )
+    .toBe("alpha beta\ngamma\nalphadelta");
 });

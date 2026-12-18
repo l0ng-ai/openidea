@@ -471,8 +471,8 @@ fn apply_source_encodings(project: &Project, model: &BuildModel) {
 }
 
 /// Settings › Build Tools › Maven: the local repository the field's placeholder shows —
-/// the `<localRepository>` of the user settings file (the configured one, else
-/// `~/.m2/settings.xml`), then of the Maven home's global `conf/settings.xml`, then
+/// the `<localRepository>` of the user settings file (the configured one, else the one `-s` in
+/// `.mvn/maven.config` names, else `~/.m2/settings.xml`), then of the Maven home's global `conf/settings.xml`, then
 /// `~/.m2/repository`. Reads files only; `home` may name `bin` or the `mvn` executable.
 #[command(trust = always)]
 pub async fn maven_local_repository(
@@ -497,6 +497,20 @@ pub async fn maven_local_repository(
             .or_else(|| global.and_then(|settings| local_repository_of(&settings)))
             .or_else(default_local_repo);
         Ok(repository.map(|p| ide_core::ipc_path::to_ipc(&p)))
+    })
+    .await
+}
+
+/// Open settings.xml: the user `settings.xml` this project's Maven runs read — Settings › Maven ›
+/// User settings file, else the one `-s` in `.mvn/maven.config` names, else `~/.m2/settings.xml`.
+/// The file may not exist yet.
+#[command(trust = always)]
+pub async fn maven_user_settings_file(host: &Host, window: &str) -> IdeResult<Option<String>> {
+    let project = host.project(window)?;
+    let root = project.root.clone();
+    let settings = project.settings.effective();
+    blocking(move || {
+        Ok(user_settings_file(&root, &settings.languages.java.maven).map(|p| ide_core::ipc_path::to_ipc(&p)))
     })
     .await
 }
@@ -2229,6 +2243,7 @@ pub async fn build_run(
                             roots: &roots,
                             jdk,
                             language_level: &settings.languages.java.language_level,
+                            javac_heap_mb: settings.build.javac_heap_mb,
                             cache: &cache,
                             jar: &jar,
                             service: &service,
@@ -3551,6 +3566,7 @@ ide_command::domain!(
     maven_local_repository,
     maven_managed_declarations,
     maven_spring_starters,
+    maven_user_settings_file,
     sbt_link_projects,
     sbt_sync,
     sbt_unlink_projects,

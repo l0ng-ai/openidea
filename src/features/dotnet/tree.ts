@@ -129,6 +129,7 @@ export function dependencies(
           detail: project.frameworks.length > 1 ? (project.evaluatedFramework ?? project.frameworks[0]) : undefined,
           icon: "library",
           children: groups,
+          menuItems: [{ kind: "action", action: "dotnet.managePackages", arg: project.path }],
         },
       ]
     : [];

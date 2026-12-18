@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChangeSet, EditorState, StateEffect } from "@codemirror/state";
-import { showTooltip, type Tooltip } from "@codemirror/view";
+import { EditorView, showTooltip, type Tooltip } from "@codemirror/view";
 import { foldedRanges, indentUnit, language as languageFacet } from "@codemirror/language";
 import {
   HEAVY_LIMIT,
@@ -834,6 +834,85 @@ describe("DocumentManager + slots", () => {
     }
   });
 
+  it("keeps External Libraries archive sources uneditable even when the backend reports them writable", async () => {
+    const archiveRoot = "/m2/lib.jar!";
+    const removeLibraryRoots = setLibraryRoots("test", [archiveRoot]);
+    const path = `${archiveRoot}/com/acme/API.java`;
+    const { backend, manager, frame } = setup({ [path]: "class API {}" });
+    // A library archive entry can be reported writable by a provider; the editor must still
+    // force it read-only so its code cannot be edited, matching IDEA's External Libraries.
+    vi.spyOn(backend, "open").mockImplementation(async (p) => ({
+      ...(await createMemoryBackend({ [p]: "class API {}" }).open(p)),
+      readOnly: false,
+    }));
+    try {
+      const model = await manager.acquire(path);
+      const slot = new EditorSlot(model, "t-archive", host);
+      expect(model.getMeta().readOnly).toBe(true);
+      expect(slot.currentState().readOnly).toBe(true);
+      // Like IDEA: the caret stays visible/focusable, but every edit is refused.
+      expect(slot.currentState().facet(EditorView.editable)).toBe(true);
+      expect(slot.currentState().readOnly).toBe(true);
+      expect(useDocMeta.getState()[path]).toMatchObject({ readOnly: true });
+      slot.dispose();
+      await frame();
+    } finally {
+      removeLibraryRoots();
+      manager.releaseProjectDocuments();
+      manager.stop();
+    }
+  });
+
+  it("keeps java-analyzer materialized library sources uneditable even when the backend reports them writable", async () => {
+    // JDK / Maven sources and decompiled stubs are extracted to real, writable files in the
+    // cache. They must stay read-only without relying on the navigation path marking them.
+    const srcPath = "/Users/u/Library/Caches/java-analyzer/sources/src/0123456789abcdef/org/demo/Bar.java";
+    const stubPath = "/Users/u/Library/Caches/java-analyzer/sources/stubs/fedcba9876543210/module-info.java";
+    const { backend, manager, frame } = setup({ [srcPath]: "class Bar {}", [stubPath]: "module demo {}" });
+    // The cache files are ordinary files on disk: the backend has no reason to mark them read-only.
+    vi.spyOn(backend, "open").mockImplementation(async (p) => ({
+      ...(await createMemoryBackend({ [p]: "source" }).open(p)),
+      readOnly: false,
+    }));
+    try {
+      const src = await manager.acquire(srcPath);
+      const stub = await manager.acquire(stubPath);
+      const srcSlot = new EditorSlot(src, "t-src", host);
+      const stubSlot = new EditorSlot(stub, "t-stub", host);
+      expect(src.getMeta().readOnly).toBe(true);
+      expect(stub.getMeta().readOnly).toBe(true);
+      expect(srcSlot.currentState().readOnly).toBe(true);
+      expect(stubSlot.currentState().readOnly).toBe(true);
+      // IDEA style: the caret stays visible and focusable, every edit is still refused.
+      expect(srcSlot.currentState().facet(EditorView.editable)).toBe(true);
+      expect(stubSlot.currentState().facet(EditorView.editable)).toBe(true);
+      // Library sources carry no "File is read-only" banner; the status-bar lock shows it.
+      expect(useDocMeta.getState()[srcPath]).toMatchObject({ readOnly: true, banner: null });
+      expect(useDocMeta.getState()[stubPath]).toMatchObject({ readOnly: true, banner: null });
+      srcSlot.dispose();
+      stubSlot.dispose();
+      await frame();
+    } finally {
+      manager.releaseProjectDocuments();
+      manager.stop();
+    }
+  });
+
+  it("keeps materialized library sources read-only when the backend later reports them writable", async () => {
+    const path = "/Users/u/Library/Caches/java-analyzer/sources/src/0123456789abcdef/java/util/ArrayList.java";
+    const { manager } = setup({ [path]: "class ArrayList {}" });
+    try {
+      const model = await manager.acquire(path);
+      expect(model.getMeta().readOnly).toBe(true);
+      // A permission change / reload announcing a writable cache file must not unlock the copy.
+      model.onBackendReadOnly(false);
+      expect(model.getMeta().readOnly).toBe(true);
+    } finally {
+      manager.releaseProjectDocuments();
+      manager.stop();
+    }
+  });
+
   it("follows a file made read-only or writable outside the IDE", async () => {
     const { backend, manager } = setup({ "/p/a.txt": "abc", "/lib/Dep.java": "class Dep {}" });
     let handler: Parameters<NonNullable<typeof backend.onReadOnly>>[0] = () => {};
@@ -851,9 +930,12 @@ describe("DocumentManager + slots", () => {
       handler({ doc: model.doc, readOnly: true });
       expect(useDocMeta.getState()["/p/a.txt"]).toMatchObject({ readOnly: true, banner: "readOnly" });
       expect(slot.currentState().readOnly).toBe(true);
+      // Read-only files keep a visible caret; editing is refused at the command/DOM level.
+      expect(slot.currentState().facet(EditorView.editable)).toBe(true);
       handler({ doc: model.doc, readOnly: false });
       expect(useDocMeta.getState()["/p/a.txt"]).toMatchObject({ readOnly: false, banner: null });
       expect(slot.currentState().readOnly).toBe(false);
+      expect(slot.currentState().facet(EditorView.editable)).toBe(true);
       // Library sources stay read-only whatever their files allow, as when they open.
       handler({ doc: library.doc, readOnly: false });
       expect(library.getMeta().readOnly).toBe(true);

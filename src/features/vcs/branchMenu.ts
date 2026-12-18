@@ -101,6 +101,44 @@ function worktreeDiffItem(rev: string, label: string, run: Run, repositories?: r
   };
 }
 
+/**
+ * IDEA's Compare Branches: exactly two branches selected in the Branches pane, compared with each other in the
+ * repositories both were picked in; the upper one in the pane takes the place of the current branch.
+ */
+function compareSelectedItems(
+  selected: readonly BranchUpdateTarget[],
+  run: Run,
+  fallbackRepo?: string | null,
+): MenuItem[] {
+  if (selected.some((target) => !target.branch)) return [];
+  const refs = new Map<string, { name: string; rev: string; repos: Set<string | null> }>();
+  for (const { branch, repo } of selected) {
+    const rev = branchRef(branch!.name, branch!.remote);
+    const entry = refs.get(rev) ?? { name: branch!.name, rev, repos: new Set() };
+    entry.repos.add(repo ?? fallbackRepo ?? currentRepoRoot());
+    refs.set(rev, entry);
+  }
+  const [base, other, ...rest] = refs.values();
+  if (!base || !other || rest.length) return [];
+  const repositories = [...base.repos].filter((repo): repo is string => !!repo && other.repos.has(repo));
+  return [
+    {
+      label: "Compare Branches",
+      icon: "diff",
+      disabled: !repositories.length,
+      hint: repositories.length ? undefined : tx("Select branches from the same repository"),
+      run: run(() =>
+        executeAction("vcs.log.compareBranches", {
+          name: other.name,
+          rev: other.rev,
+          base: { name: base.name, rev: base.rev },
+          repositories,
+        }),
+      ),
+    },
+  ];
+}
+
 function worktreeMenuItem(branch: Pick<Branch, "name" | "remote" | "current">, run: Run, repo?: string): MenuItem {
   return {
     label: tx`New Worktree from '${branch.name}'…`,
@@ -164,6 +202,7 @@ export function branchMenu(
         };
   const history = historyMenuItem(b.name, run);
   const worktreeDiff = worktreeDiffItem(branchRef(b.name, b.remote), b.name, run);
+  const compareSelected = compareSelectedItems(selected, run, repo);
   const upstream = !b.remote && b.upstream ? branches.find((ref) => ref.remote && ref.name === b.upstream) : undefined;
   const trackedActions: MenuItem[] = upstream
     ? [
@@ -178,6 +217,7 @@ export function branchMenu(
       { label: tx`New Branch from '${b.name}'…`, icon: "branch", run: run(() => newBranch(b)) },
       newWorktree,
       { kind: "separator" },
+      ...compareSelected,
       worktreeDiff,
       { kind: "separator" },
       update,
@@ -222,6 +262,7 @@ export function branchMenu(
       icon: "diff",
       run: run(() => executeAction("vcs.log.compareBranches", { name: b.name, rev: branchRef(b.name, b.remote) })),
     },
+    ...compareSelected,
     worktreeDiff,
     history,
     { kind: "separator" },
@@ -360,6 +401,7 @@ export function commonBranchMenu(
       newFrom,
       worktree,
       { kind: "separator" },
+      ...compareSelectedItems(selected, run),
       worktreeDiff,
       { kind: "separator" },
       update,
@@ -414,6 +456,7 @@ export function commonBranchMenu(
         }),
       ),
     },
+    ...compareSelectedItems(selected, run),
     ...(current || roots.length === 1 ? [worktreeDiff] : []),
     {
       label: tx`Rebase Current onto '${b.name}'`,

@@ -727,11 +727,13 @@ export function BranchesPanel() {
               : n?.kind === "remote" || (n?.kind === "group" && n.key.endsWith("g:remote"))
                 ? REMOTES_MENU
                 : [];
-            // Update Selected and Delete scope each selected target themselves and must preserve the original focus.
+            // Update Selected, Delete and Compare Branches scope each selected target themselves and must preserve the original focus.
             const items =
               repo && repo !== currentRepository
                 ? menu.flatMap((item) =>
-                    n?.branch && "label" in item && (item.label === "Delete" || item.label === "Update Selected")
+                    n?.branch &&
+                    "label" in item &&
+                    (item.label === "Delete" || item.label === "Update Selected" || item.label === "Compare Branches")
                       ? [item]
                       : inRepo(repo, [item]),
                   )

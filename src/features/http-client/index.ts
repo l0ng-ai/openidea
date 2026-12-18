@@ -58,6 +58,7 @@ import { moduleDir } from "./endpointsWindow/model";
 import { installEndpointsStore, refreshEndpoints } from "./endpointsWindow/store";
 import type { EndpointEntry } from "@/workbench/contributions";
 import { registerAspnetEndpointProvider } from "./aspnet/routeIndex";
+import { registerJaxrsEndpointProvider } from "./jaxrs/routeIndex";
 import { registerPhpEndpointProvider } from "./php/routeIndex";
 import { registerPythonEndpointProvider } from "./python/routeIndex";
 import { registerSpringEndpointProvider } from "./spring/routeIndex";
@@ -172,6 +173,7 @@ export function activate(): () => void {
       headerMenu: useEndpointsHeaderMenu,
     }),
     registerSpringEndpointProvider(),
+    registerJaxrsEndpointProvider(),
     registerPythonEndpointProvider(),
     registerPhpEndpointProvider(),
     registerAspnetEndpointProvider(),

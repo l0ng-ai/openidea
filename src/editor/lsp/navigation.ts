@@ -78,7 +78,8 @@ import {
   workingCopyTarget,
 } from "./lsp";
 import { offsetToPos, offsetsToRange, rangeContains, rangeToOffsets } from "./positions";
-import { componentRegistration, tagNameAt } from "./vueComponentRegistration";
+import { componentRegistration, globalComponentRegistration, tagNameAt } from "./vueComponentRegistration";
+import { cancelRequest, streamSearch } from "@/platform/textSearch";
 import { javaPackageAt, javaPackageDir } from "./javaPackageNavigation";
 import { propertyKeyAt, propertyKeyTargets } from "./propertyKeyNavigation";
 import {
@@ -754,6 +755,107 @@ function componentRegistrationTarget(view: EditorView, doc: EditorDocContext, of
   return at ? [{ path: doc.path, range: offsetsToRange(view.state.doc, at.from, at.to) }] : [];
 }
 
+/**
+ * Vue 2 global registration: `Vue.component(tag, Component)` — in this file or any project
+ * script (`main.js`, a Vue plugin's `install()`) — answers a tag the local
+ * `components: { … }` and the server both miss. The registration's second argument is the
+ * binding the component is imported as.
+ */
+async function globalComponentTargets(
+  view: EditorView,
+  doc: EditorDocContext,
+  offset: number,
+): Promise<DeclarationTarget[]> {
+  const text = view.state.doc.toString();
+  const tag = tagNameAt(text, offset);
+  if (!tag) return [];
+  // Registered in this file (`main.js` itself): its own import names the component.
+  const own = globalComponentRegistration(text, tag.name);
+  const ownTarget = own && (await importedComponentTarget(doc.path, text, own.binding));
+  if (ownTarget) return [ownTarget];
+  for (const found of await projectGlobalRegistrations(doc.path, tag.name)) {
+    // oxlint-disable-next-line no-await-in-loop -- in order: the first registration that resolves wins
+    const target = await importedComponentTarget(found.path, found.text, found.binding);
+    if (target) return [target];
+  }
+  return [];
+}
+
+/** Files where a global `Vue.component(…)` appears, with the tag's registration binding. */
+async function projectGlobalRegistrations(
+  path: string,
+  tag: string,
+): Promise<Array<{ path: string; text: string; binding: string }>> {
+  const request = nextRequestId();
+  const files = new Set<string>();
+  try {
+    await streamSearch(
+      request,
+      {
+        pattern: "Vue.component",
+        isRegex: false,
+        caseSensitive: true,
+        wholeWord: false,
+        include: ["*.js", "*.mjs", "*.cjs", "*.ts", "*.mts", "*.cts", "*.jsx", "*.tsx", "*.vue"],
+        exclude: [],
+        scope: { kind: "project" },
+        maxMatches: 100,
+        skipLargeFiles: true,
+      },
+      (f) => files.add(f.path),
+    );
+  } catch {
+    return [];
+  }
+  cancelRequest(request);
+  const candidates = [...files].filter((p) => p !== path).slice(0, 10);
+  const texts = await call(commands.fsReadTexts(candidates)).catch(() => null);
+  const found: Array<{ path: string; text: string; binding: string }> = [];
+  candidates.forEach((p, i) => {
+    const text = texts?.[i];
+    const registration = text ? globalComponentRegistration(text, tag) : null;
+    if (text && registration) found.push({ path: p, text, binding: registration.binding });
+  });
+  return found;
+}
+
+/** The component file the import binding `binding` of `text` (at `path`) names. */
+async function importedComponentTarget(path: string, text: string, binding: string): Promise<DeclarationTarget | null> {
+  const specifier = importSpecifier(text, binding);
+  const file = specifier && (await resolveComponentFile(path, specifier));
+  const start = { line: 0, col: 0 };
+  return file ? { path: file, range: { start, end: start } } : null;
+}
+
+/** The module specifier `binding` is imported from in `text`, if it is. */
+function importSpecifier(text: string, binding: string): string | null {
+  return new RegExp(`\\bimport\\s+${binding}\\s+from\\s*(['"])([^'"]+)\\1`).exec(text)?.[2] ?? null;
+}
+
+/** The project file a component import names relative to the importing `path`; `@/` is its `src`. */
+async function resolveComponentFile(path: string, specifier: string): Promise<string | null> {
+  const dir = path.slice(0, path.lastIndexOf("/"));
+  const root = useProject.getState().project?.root ?? "";
+  const base = specifier.startsWith("@/") && root ? `${root}/src/${specifier.slice(2)}` : `${dir}/${specifier}`;
+  const stem = base.replace(/\.(vue|jsx?|tsx?)$/, "");
+  for (const candidate of [
+    base,
+    `${stem}.vue`,
+    `${stem}.ts`,
+    `${stem}.tsx`,
+    `${stem}.js`,
+    `${stem}.jsx`,
+    `${stem}/index.vue`,
+    `${stem}/index.ts`,
+    `${stem}/index.js`,
+  ]) {
+    // oxlint-disable-next-line no-await-in-loop -- the first candidate that exists wins
+    const probe = await call(commands.fsProbe(candidate)).catch(() => null);
+    if (probe && !probe.tooLarge) return candidate;
+  }
+  return null;
+}
+
 /** `more` after `first`, without a target whose declaration line is already there. */
 function mergeTargets(first: readonly DeclarationTarget[], more: readonly DeclarationTarget[]): DeclarationTarget[] {
   return dedupeLocations([
@@ -895,6 +997,7 @@ async function gotoResolved(
   if (declaration && doc.language === "python") locs = await withImportedDeclaration(view, doc, offset, locs);
   if (declaration && doc.language === "vue") {
     if (!locs.length && !fromSyntax) locs = componentRegistrationTarget(view, doc, offset);
+    if (!locs.length) locs = await globalComponentTargets(view, doc, offset);
     locs = await throughLocalAliases(view, doc, offset, locs);
   }
   if (graphTargets) locs = mergeTargets(locs, await graphTargets);

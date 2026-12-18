@@ -341,6 +341,27 @@ pub(super) fn configurations_declaration(
 }
 
 impl PluginHost {
+    /// Whether the caller is currently executing on `plugin`'s actor thread.
+    pub(crate) fn on_plugin_thread(&self, plugin: &str) -> bool {
+        let Ok(loaded) = self.get(plugin) else { return false };
+        loaded.runtime.lock().as_ref().is_some_and(|actor| actor.is_current_thread())
+    }
+
+    fn plugin_declares_run_configurations(&self, plugin: &str, root: &std::path::Path) -> bool {
+        if !self.shared.workspace().is_some_and(|w| w.trusted(root)) {
+            return false;
+        }
+        let Ok(loaded) = self.get(plugin) else { return false };
+        if loaded.dev_root.as_deref().is_some_and(|r| r != root) {
+            return false;
+        }
+        self.ui.items("runConfigurations", Some(plugin)).into_iter().any(|d| {
+            d.decl["files"]
+                .as_array()
+                .is_some_and(|files| files.iter().filter_map(|f| f.as_str()).any(|f| root.join(f).is_file()))
+        })
+    }
+
     /// Refreshes configuration exports on the same listing path as static detectors.
     pub fn refresh_run_configurations(&self, root: &std::path::Path) {
         if !self.shared.workspace().is_some_and(|w| w.trusted(root)) {
@@ -362,21 +383,48 @@ impl PluginHost {
         drop(plugins);
         self.shared.run_configurations.write().retain(|(p, r), _| r != root || owners.contains(p));
         for plugin in owners {
-            let project = root.to_path_buf();
-            let invocation = ide_plugin::Invocation { workspace_root: Some(project.clone()), ..Default::default() };
-            let result = self.code_call(&plugin, invocation, "run-configurations", |rt, ctx| {
-                rt.run_configurations(
-                    ctx.workspace_root.unwrap().to_string_lossy().into_owned(),
-                    Duration::from_secs(2),
-                )
-            });
-            let Ok(items) = result else { continue };
-            if let Err(error) = validate_configurations(root, &items) {
-                tracing::warn!(%plugin, %error, "invalid run configurations");
-                continue;
-            }
-            self.shared.run_configurations.write().insert((plugin, project), items);
+            self.refresh_plugin_run_configurations_unchecked(&plugin, root);
         }
+    }
+
+    /// Refreshes a single plugin's dynamic run configurations for `root` if it declares matching
+    /// `runConfigurations` for that trusted project. Skips when already on `plugin`'s actor thread.
+    pub fn refresh_plugin_run_configurations(&self, plugin: &str, root: &std::path::Path) {
+        if !self.plugin_declares_run_configurations(plugin, root) {
+            self.shared.run_configurations.write().remove(&(plugin.to_owned(), root.to_path_buf()));
+            return;
+        }
+        if self.on_plugin_thread(plugin) {
+            return;
+        }
+        self.refresh_plugin_run_configurations_unchecked(plugin, root);
+    }
+
+    /// Populates `plugin`'s dynamic run configurations for `root` once if the cache is empty,
+    /// so `run.start` / `run.start-with-options` inside a subsequent plugin call resolves them
+    /// without needing a prior frontend listing or re-entering the plugin's actor thread.
+    pub(crate) fn ensure_run_configurations_cached(&self, plugin: &str, root: &std::path::Path) {
+        if self.ui.items("runConfigurations", Some(plugin)).is_empty() {
+            return;
+        }
+        if self.shared.run_configurations.read().contains_key(&(plugin.to_owned(), root.to_path_buf())) {
+            return;
+        }
+        self.refresh_plugin_run_configurations(plugin, root);
+    }
+
+    fn refresh_plugin_run_configurations_unchecked(&self, plugin: &str, root: &std::path::Path) {
+        let project = root.to_path_buf();
+        let invocation = ide_plugin::Invocation { workspace_root: Some(project.clone()), ..Default::default() };
+        let result = self.code_call(plugin, invocation, "run-configurations", |rt, ctx| {
+            rt.run_configurations(ctx.workspace_root.unwrap().to_string_lossy().into_owned(), Duration::from_secs(2))
+        });
+        let Ok(items) = result else { return };
+        if let Err(error) = validate_configurations(root, &items) {
+            tracing::warn!(%plugin, %error, "invalid run configurations");
+            return;
+        }
+        self.shared.run_configurations.write().insert((plugin.to_owned(), project), items);
     }
     /// Resolves only an owned plugin test configuration in the client's trusted project.
     fn test_configuration(

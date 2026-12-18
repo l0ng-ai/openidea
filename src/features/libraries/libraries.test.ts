@@ -151,9 +151,37 @@ describe("External Libraries", () => {
         group("maven", "/m2/guava.jar!"),
         group("nodeModules", "/p/node_modules/java"),
         group("library", "/p/lib/classes"),
-        group("jdk", "/jdk", "/jdk/lib/src.zip!"),
+        group("jdk", "/jdk", "/jdk/lib/src.zip!", "/jdk/lib/src.zip!/java.base"),
       ]),
-    ).toEqual(["/jdk/lib/src.zip!", "/m2/guava.jar!", "/p/lib/classes"]);
+    ).toEqual(["/jdk/lib/src.zip!", "/jdk/lib/src.zip!/java.base", "/m2/guava.jar!", "/p/lib/classes"]);
+  });
+
+  it("lists JDK modules directly under the full-name group, with no home / src.zip container", () => {
+    // The backend emits one root per src.zip module; IDEA shows them straight under `< SDK name >`.
+    const root = librariesRoot([
+      {
+        name: "temurin-21",
+        kind: "jdk",
+        roots: [
+          { name: "java.base", path: "/jdk/lib/src.zip!/java.base" },
+          { name: "java.desktop", path: "/jdk/lib/src.zip!/java.desktop" },
+        ],
+      },
+    ])!;
+    expect(root.children?.[0]).toMatchObject({ label: "< temurin-21 >", icon: "file-java" });
+    expect(root.children?.[0]?.children?.map((c) => c.label)).toEqual(["java.base", "java.desktop"]);
+    expect(root.children?.[0]?.children?.every((c) => c.icon === "folder-library")).toBe(true);
+  });
+
+  it("does not duplicate a JDK archive already listed as module roots", () => {
+    const uri =
+      "jdt://contents/src.zip/java.base/java/lang/String.class?=demo/%5C/jdk%5C/lib%5C/src.zip%3Cjava.base%28String.class";
+    const jdk = {
+      name: "temurin-21",
+      kind: "jdk",
+      roots: [{ name: "java.base", path: "/jdk/lib/src.zip!/java.base" }],
+    };
+    expect(openedLibraryGroup(uri, [jdk])).toBeNull();
   });
 
   it("adds the classifier jar opened from a library class when the build model omits it", () => {
