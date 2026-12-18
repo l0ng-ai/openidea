@@ -10,6 +10,7 @@ import { phpReplaceQuotesIntentions } from "./replaceQuotes";
 const STYLE = {
   namedArgument: "cm-sem-php-named-argument",
   this: "cm-sem-php-this",
+  variable: "cm-sem-variable",
   promotedProperty: "cm-sem-php-promoted-property",
   enumCase: "cm-sem-php-enum-case",
   classConstant: "cm-sem-php-class-constant",
@@ -71,6 +72,7 @@ const phpSemantics: LanguageSemantics = {
         case "parameter":
         case "field":
         case "staticField":
+        case "variable":
           if (!classes.length) classes.push(STYLE[style]);
           break;
         default:
