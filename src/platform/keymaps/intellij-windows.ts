@@ -498,6 +498,7 @@ export const intellijWindows: Record<string, string[]> = {
   "image.actualSize": ["Ctrl+/"],
   "image.fitToWindow": [],
   "image.toggleChessboard": [],
+  "image.toggleGrid": [],
   "image.copyImage": [],
   "image.showColorPicker": [],
   "markdown.editorOnly": [],
