@@ -203,6 +203,7 @@ html[data-os="windows"] {
   --syn-python-constant: var(--syn-constant);
   --syn-python-property: var(--syn-property);
   --syn-python-type-parameter: var(--syn-type);
+  --syn-java-type-parameter: #16baac;
   --syn-python-parentheses: var(--syn-punct);
   --syn-python-brackets: var(--syn-punct);
   --syn-python-braces: var(--syn-punct);
@@ -765,6 +766,7 @@ html[data-os="windows"] {
   --syn-python-constant: var(--syn-constant);
   --syn-python-property: var(--syn-property);
   --syn-python-type-parameter: var(--syn-type);
+  --syn-java-type-parameter: #007e8a;
   --syn-python-parentheses: var(--syn-punct);
   --syn-python-brackets: var(--syn-punct);
   --syn-python-braces: var(--syn-punct);
@@ -1097,6 +1099,7 @@ html[data-os="windows"] {
   --syn-python-constant: var(--syn-constant);
   --syn-python-property: var(--syn-property);
   --syn-python-type-parameter: var(--syn-type);
+  --syn-java-type-parameter: #37cccc;
   --syn-python-parentheses: var(--syn-punct);
   --syn-python-brackets: var(--syn-punct);
   --syn-python-braces: var(--syn-punct);
@@ -1509,6 +1512,7 @@ html[data-os="windows"] {
   --syn-python-constant: var(--syn-constant);
   --syn-python-property: var(--syn-property);
   --syn-python-type-parameter: var(--syn-type);
+  --syn-java-type-parameter: var(--syn-type);
   --syn-python-parentheses: var(--syn-punct);
   --syn-python-brackets: var(--syn-punct);
   --syn-python-braces: var(--syn-punct);
