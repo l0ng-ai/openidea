@@ -569,6 +569,9 @@ impl Handler for FakeAgent {
                     self.say(&session, "noted");
                     return Ok(json!({"stopReason": "end_turn"}));
                 }
+                if text == "silent" {
+                    return Ok(json!({"stopReason": "end_turn"}));
+                }
                 if text == "again" || text == "@build-01 again" {
                     if self.v2 {
                         self.update(&session, json!({"sessionUpdate": "state_update", "state": "running"}));
@@ -1250,7 +1253,6 @@ async fn text_the_agent_sends_before_the_prompt_is_not_part_of_the_reply() {
             prompt: text("again"),
             provider: "claude".into(),
             isolation: Isolation::Local,
-            ephemeral: true,
             ..Default::default()
         })
         .await
@@ -1267,6 +1269,36 @@ async fn text_the_agent_sends_before_the_prompt_is_not_part_of_the_reply() {
         .collect();
     assert_eq!(replies.last().map(String::as_str), Some("second turn"));
     assert!(replies.iter().any(|t| t.starts_with("pi v1.5.2")));
+    shut_down(&mgr, &agent).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ephemeral_task_drops_text_sent_before_the_prompt() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    *agent.startup_notice.lock() = Some("pi v1.8.0\n---\n## Context\n- AGENTS.md\n".into());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("silent"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ephemeral: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let replies: Vec<String> = mgr
+        .entries(&task.id, None)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e {
+            AgentEntry::Agent { text } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert!(replies.is_empty(), "expected no reply when prompt produced nothing, got {replies:?}");
     shut_down(&mgr, &agent).await;
 }
 
