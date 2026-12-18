@@ -130,6 +130,8 @@ export interface Produced {
   debug?: { build: RunConfig; config: RunConfig };
   /** Among several choices: the configuration it derives from (`npm run test:unit`). */
   detail?: string;
+  /** Stable identity of the test configuration before narrowing it to a file or element. */
+  baseId?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -1415,7 +1417,7 @@ export function produceContextChoices(input: ContextInput, env: ToolEnv): Produc
       : testConfigFor(rel, [...input.configs], base, input.content);
     const config = found && goTestNamed(found, input, element?.name);
     if (!config || out.some((o) => o.config?.id === config.id)) continue;
-    out.push({ name: config.name, scope: produced.scope, config, detail: base.name });
+    out.push({ name: config.name, scope: produced.scope, config, detail: base.name, baseId: base.id });
   }
   return out.length > 1 ? out : [produced];
 }
