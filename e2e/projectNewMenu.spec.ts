@@ -116,14 +116,20 @@ test("judges non-member directories by their nearest project-marker ancestor", a
       "/work/frontend": ["package.json", "vue.config.js"],
       "/work/src-tauri": ["Cargo.toml"],
     };
-    window.__ipc.handlers.fs_read_dir = ({ path }) =>
-      (markers[String(path)] ?? []).map((name) => ({
-        name,
-        path: `${path}/${name}`,
-        kind: "file",
-        size: 0,
-        mtimeMs: 0,
-      }));
+    const entry = (dir: string, name: string, kind: string) => ({
+      name,
+      path: `${dir}/${name}`,
+      kind,
+      size: 0,
+      mtimeMs: 0,
+    });
+    window.__ipc.handlers.fs_read_dir = ({ path }) => {
+      const files = (markers[String(path)] ?? []).map((name) => entry(String(path), name, "file"));
+      // The subprojects are folders of the window's one project, not workspace members.
+      return path === "/work"
+        ? [entry("/work", "frontend", "dir"), entry("/work", "src-tauri", "dir"), ...files]
+        : files;
+    };
     window.__ipc.handlers.run_configs = () => [];
     window.__ipc.handlers.project_roots = () => ({ folders: [] });
     const module = "/src/platform/project.ts";
