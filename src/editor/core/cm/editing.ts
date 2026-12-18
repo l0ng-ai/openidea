@@ -1126,6 +1126,43 @@ function endLineComment(state: EditorState, tree: Tree, line: Line): EndComment 
   return null;
 }
 
+/** The line comment (`//`, `#`, `--`) the parser sees around `pos` on `line`, not a block comment. */
+function lineCommentAt(state: EditorState, tree: Tree, line: Line, pos: number, side: -1 | 1): Node | null {
+  for (let n: Node | null = tree.resolveInner(pos, side); n; n = n.parent) {
+    if (!/comment/i.test(n.type.name)) continue;
+    const text = state.sliceDoc(n.from, n.to);
+    const block = blockCommentTokens(state, n.from);
+    return n.from >= line.from && /^(?:\/\/|#|--)/.test(text) && !(block && text.startsWith(block.open)) ? n : null;
+  }
+  return null;
+}
+
+/**
+ * Whether joining `next` to `cur` continues a line comment, so the next line's marker goes. With a parsed
+ * tree, only a line comment ending `cur` followed by a comment line counts: not `#define`, a Markdown
+ * `#123` or a `"#"` string.
+ */
+function continuesLineComment(
+  state: EditorState,
+  tree: Tree,
+  cur: Line,
+  next: Line,
+  lead: number,
+  carried: boolean,
+  curTrim: string,
+  marker: string,
+): boolean {
+  if (state.facet(languageFacet) && tree.length >= next.to) {
+    const start = next.from + lead;
+    return (
+      !carried &&
+      !!lineCommentAt(state, tree, cur, cur.from + curTrim.length, -1) &&
+      lineCommentAt(state, tree, next, start, 1)?.from === start
+    );
+  }
+  return new RegExp(`(^|\\s)${marker.replace(/[-/#]/g, "\\$&")}`).test(curTrim);
+}
+
 /** The end comments of lines `first`..`last` that would turn code joined after them into comment text. */
 function commentsBeforeCode(state: EditorState, tree: Tree, first: number, last: number): Map<number, EndComment> {
   const found = new Map<number, EndComment>();
@@ -1162,6 +1199,7 @@ interface JoinedRange {
 
 function joinRange(
   state: EditorState,
+  tree: Tree,
   r: SelectionRange,
   first: Line,
   last: Line,
@@ -1202,7 +1240,9 @@ function joinRange(
     // Drop the comment marker of a joined line comment (`// a` + `// b` → `// a b`).
     const marker = carry.has(n + 1) ? null : /^(\/\/+|#+|--)\s?/.exec(nextText);
     const skip =
-      marker && new RegExp(`(^|\\s)${marker[1]!.replace(/[-/#]/g, "\\$&")}`).test(curTrim) ? marker[0].length : 0;
+      marker && continuesLineComment(state, tree, cur, next, lead, carry.has(n), curTrim, marker[1]!)
+        ? marker[0].length
+        : 0;
     const sep =
       !curTrim.trim().length || !nextText.length || /[([{]$/.test(curTrim) || /^[)\]}.,;]/.test(nextText.slice(skip))
         ? ""
@@ -1262,7 +1302,7 @@ export const joinLines: Command = (view) => {
     const comments = commentsBeforeCode(state, tree, first.number, last.number);
     const carry = new Map<number, Carry>();
     for (const [n, c] of comments) carry.set(n, blockCommentTokens(state, c.from) ? "block" : "end");
-    let joined = joinRange(state, r, first, last, comments, carry);
+    let joined = joinRange(state, tree, r, first, last, comments, carry);
     // Ruby's `=begin` needs a line of its own, and Lua's mode closes block comments with `]]--`,
     // which starts a line comment: such a comment moves to the end instead. One that would land in
     // a string there (the last line opens a multi-line string) stays where it was.
@@ -1273,7 +1313,7 @@ export const joinLines: Command = (view) => {
         if (carry.get(n) === "block") carry.set(n, "end");
         else carry.delete(n);
       }
-      joined = joinRange(state, r, first, last, comments, carry);
+      joined = joinRange(state, tree, r, first, last, comments, carry);
     }
     const { changes, caret, end } = joined;
     return {
