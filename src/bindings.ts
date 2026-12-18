@@ -10847,6 +10847,8 @@ export type EditorAppearanceSettings = {
 	/**  Gutter numbering: `absolute` | `relative` | `hybrid` (absolute on the caret line, distances elsewhere). */
 	lineNumberMode?: string,
 	methodSeparators?: boolean,
+	/**  Paint color values in style sheets with their own color behind the text. */
+	colorPreviewBackground?: boolean,
 	/**  Sub-options of `editor.showWhitespace`. */
 	whitespaceLeading?: boolean,
 	whitespaceInner?: boolean,
