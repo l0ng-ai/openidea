@@ -141,8 +141,8 @@ export interface MenuGroupContext {
   /** Per path: whether it is a directory (project view). */
   dirs?: boolean[];
   projectView?: ProjectViewMenuContext;
-  /** New menu: the detected type of the project owning the target directory. */
-  projectType?: ProjectType;
+  /** New menu: the types of the nearest directory with project markers at or above the target. */
+  projectTypes?: readonly ProjectType[];
   /** The document text, when the menu is for an open document. */
   text?: string;
   /** Editor menu: 0-based caret line; gutter menu: the clicked line. */
