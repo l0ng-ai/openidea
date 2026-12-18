@@ -1,5 +1,5 @@
 diff --git a/vim.js b/vim.js
-index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..6c116e897bd22bc2d43c351f5ca21560fda5615b 100644
+index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..5a63a2e5d2ff475c881093df50a0c95c091fc1df 100644
 --- a/vim.js
 +++ b/vim.js
 @@ -236,6 +236,8 @@ export function initVim(CM) {
@@ -32,7 +32,7 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..6c116e897bd22bc2d43c351f5ca21560
        } else {
          /**@type{import("./types").PromptOptions} */
          var promptOptions = {
-@@ -2416,14 +2425,21 @@
+@@ -2416,14 +2425,21 @@ export function initVim(CM) {
            vim.lastHPos = endCh;
        }
        var repeat = motionArgs.repeat+(motionArgs.repeatOffset||0);
@@ -69,13 +69,16 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..6c116e897bd22bc2d43c351f5ca21560
      textObjectManipulation: function(cm, head, motionArgs, vim) {
        // TODO: lots of possible exceptions that can be thrown here. Try da(
        //     outside of a () block.
-@@ -2956,3 +2974,6 @@
+@@ -2955,6 +2973,9 @@ export function initVim(CM) {
+       }
        var repeat = actionArgs.repeat || 1;
        var forward = actionArgs.forward;
 +      var request = { forward: forward, repeat: repeat, handled: false };
 +      CM.signal(cm, 'openidea-vim-jump-walk', request);
 +      if (request.handled) return;
        var jumpList = vimGlobalState.jumpList;
+ 
+       var mark = jumpList.move(cm, forward ? repeat : -repeat);
 @@ -3423,6 +3444,8 @@ export function initVim(CM) {
          cm.replaceSelection(text);
        }
@@ -85,12 +88,86 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..6c116e897bd22bc2d43c351f5ca21560
      oneNormalCommand: function(cm, actionArgs, vim) {
        exitInsertMode(cm, true);
        vim.insertModeReturn = true;
-@@ -4139,3 +4162,4 @@
+@@ -4138,6 +4161,7 @@ export function initVim(CM) {
+   function recordJumpPosition(cm, oldCur, newCur) {
      if (!cursorEqual(oldCur, newCur)) {
        vimGlobalState.jumpList.add(cm, oldCur, newCur);
 +      CM.signal(cm, 'openidea-vim-jump', oldCur);
      }
-@@ -5870,6 +5894,15 @@ export function initVim(CM) {
+   }
+ 
+@@ -5024,6 +5048,11 @@ export function initVim(CM) {
+ 
+   // Search functions
+   defineOption('pcre', true, 'boolean');
++  // As in Vim: searches and :s match case unless 'ignorecase' is on; 'smartcase' then matches
++  // case again for a pattern with an uppercase letter. \c / \C in a pattern and the :s flags
++  // i / I override both.
++  defineOption('ignorecase', false, 'boolean', ['ic']);
++  defineOption('smartcase', false, 'boolean', ['scs']);
+   
+   /**@type {SearchStateInterface} */
+   class SearchState {
+@@ -5243,7 +5272,7 @@ export function initVim(CM) {
+     // the regex string in the form /regex/flags
+     var slashes = findUnescapedSlashes(query);
+     var regexPart;
+-    var forceIgnoreCase;
++    var forceCase;
+     if (!slashes.length) {
+       // Query looks like 'regexp'
+       regexPart = query;
+@@ -5251,19 +5280,45 @@ export function initVim(CM) {
+       // Query looks like 'regexp/...'
+       regexPart = query.substring(0, slashes[0]);
+       var flagsPart = query.substring(slashes[0]);
+-      forceIgnoreCase = (flagsPart.indexOf('i') != -1);
++      // :s flags: i ignores case, I matches it.
++      var caseFlag = /[iI](?=[^iI]*$)/.exec(flagsPart.replace(/^\/[^\/]*\//, '/'));
++      if (caseFlag) forceCase = caseFlag[0] == 'I' ? 'match' : 'ignore';
+     }
+     if (!regexPart) {
+       return null;
+     }
++    // \c / \C anywhere in the pattern (not escaped itself) ignore or match case.
++    var stripped = '';
++    for (var i = 0; i < regexPart.length; i++) {
++      var ch = regexPart.charAt(i);
++      if (ch == '\\' && i + 1 < regexPart.length) {
++        var next = regexPart.charAt(i + 1);
++        if (next == 'c' || next == 'C') {
++          forceCase = forceCase || (next == 'c' ? 'ignore' : 'match');
++        } else {
++          stripped += ch + next;
++        }
++        i++;
++      } else {
++        stripped += ch;
++      }
++    }
++    regexPart = stripped;
++    if (!regexPart) {
++      return null;
++    }
+     if (!getOption('pcre')) {
+       regexPart = translateRegex(regexPart);
+     }
+-    if (smartCase) {
++    // `smartCase` is false for * and #, which use 'ignorecase' but not 'smartcase' (as in Vim).
++    ignoreCase = !!getOption('ignorecase');
++    if (ignoreCase && smartCase && getOption('smartcase')) {
+       ignoreCase = (/^[^A-Z]*$/).test(regexPart);
+     }
+-    var regexp = new RegExp(regexPart,
+-        (ignoreCase || forceIgnoreCase) ? 'im' : 'm');
++    if (forceCase) {
++      ignoreCase = forceCase == 'ignore';
++    }
++    var regexp = new RegExp(regexPart, ignoreCase ? 'im' : 'm');
+     return regexp;
+   }
+ 
+@@ -5870,6 +5925,15 @@ export function initVim(CM) {
            };
          }
        } else {
