@@ -331,6 +331,23 @@ fn no_merges_on_concurrent_pull_requests_loads_its_first_page_quickly() {
 }
 
 #[test]
+fn no_merges_with_hundreds_of_open_pull_requests_links_only_the_newest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let features = pull_request_history_from(tmp.path(), 3000, 300);
+    let repo = Repo::discover(tmp.path()).unwrap().unwrap();
+    let started = std::time::Instant::now();
+    let out = repo
+        .log(&LogQuery { branches: vec!["main".into()], no_merges: true, limit: 100, ..Default::default() })
+        .unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(ids(&out)[..3], features[..3]);
+    // Every one of the 300 features merged before its base is still open there; the graph links
+    // to the eight newest of them.
+    assert_eq!(parents_of(&out, &features[0]), features[300..308].iter().rev().cloned().collect::<Vec<_>>());
+    assert!(elapsed < std::time::Duration::from_secs(5), "took {elapsed:?}");
+}
+
+#[test]
 fn no_merges_on_a_long_pull_request_history_links_each_feature_to_the_previous_one() {
     let tmp = tempfile::tempdir().unwrap();
     let features = pull_request_history(tmp.path(), 3000);
