@@ -1976,6 +1976,63 @@ impl Cli for AsRoot {
     }
 }
 
+/// A CLI whose `initialize` handshake fails with `subtype: "error"`.
+struct InitHandshakeFails {
+    kills: Mutex<Vec<CancellationToken>>,
+}
+
+impl Cli for InitHandshakeFails {
+    fn launch(&self, _: &Launch, _: OnStderr) -> std::io::Result<cli::CliIo> {
+        let (shim_in, cli_in) = tokio::io::duplex(1 << 16);
+        let (mut cli_out, shim_out) = tokio::io::duplex(1 << 16);
+        let kill = CancellationToken::new();
+        self.kills.lock().push(kill.clone());
+        let token = kill.clone();
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(cli_in).lines();
+            loop {
+                let line = tokio::select! {
+                    l = lines.next_line() => l,
+                    _ = token.cancelled() => break,
+                };
+                let Ok(Some(line)) = line else { break };
+                let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+                if msg["type"] != "control_request" || msg["request"]["subtype"] != "initialize" {
+                    continue;
+                }
+                let reply = json!({ "type": "control_response",
+                    "response": { "subtype": "error", "request_id": msg["request_id"], "error": "init failed" } });
+                if cli_out.write_all(format!("{reply}\n").as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_initialize_cancels_the_process() {
+    let cli = Arc::new(InitHandshakeFails { kills: Mutex::new(Vec::new()) });
+    let config = tempfile::tempdir().unwrap();
+    let pending = tempfile::tempdir().unwrap();
+    let h = Harness::connect(
+        cli.clone(),
+        config.path().to_path_buf(),
+        pending.path().to_path_buf(),
+        std::env::temp_dir(),
+        Vec::new(),
+    )
+    .await;
+    let result = h.request("session/new", json!({ "cwd": h.cwd, "mcpServers": [] })).await;
+    assert!(matches!(&result, Err(RpcError::Server { message, .. }) if message == "init failed"), "{result:?}");
+    let kills = cli.kills.lock().clone();
+    assert_eq!(kills.len(), 1, "one process was started");
+    tokio::time::timeout(Duration::from_secs(5), kills[0].cancelled())
+        .await
+        .expect("the process kill token was cancelled after a failed launch");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn as_root_starts_without_bypass_mode() {
     let cli = Arc::new(AsRoot { launched: Mutex::new(Vec::new()) });
