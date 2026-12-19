@@ -1,9 +1,9 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AppMetrics } from "@/platform/ipc";
+import type { AppMetrics, HostMetrics } from "@/platform/ipc";
 import { TOOLTIP_DELAY, TooltipHost } from "@/ui";
-import { MemoryDetails } from "../MemoryStatus";
+import { MemoryDetails, MemoryStatus } from "../MemoryStatus";
 import { PerfOverlay } from "../PerfOverlay";
 import { usePerf } from "../store";
 import { perfActions } from "../actions";
@@ -13,6 +13,29 @@ afterEach(() => {
 });
 
 const MB = 1024 * 1024;
+const GB = 1024 * MB;
+
+const localHost: HostMetrics = {
+  cpuPercent: 28,
+  cpuCores: 12,
+  loadAverage: [2.1, 1.85, 1.4],
+  memoryUsedBytes: 9 * GB,
+  memoryTotalBytes: 16 * GB,
+  netRxBytesPerSec: 1024,
+  netTxBytesPerSec: 512,
+  diskReadBytesPerSec: 0,
+  diskWriteBytesPerSec: 0,
+  diskAvailableBytes: 220 * GB,
+  diskTotalBytes: 512 * GB,
+  uptimeMs: 303_000,
+  processes: [],
+  externalProcesses: [],
+};
+
+afterEach(() => {
+  usePerf.setState({ metrics: null, host: null, history: [], error: null, popupOpen: false, overlayOpen: false });
+  clearMocks();
+});
 
 const metrics: AppMetrics = {
   rssBytes: 412 * MB,
@@ -300,5 +323,64 @@ describe("perf views", () => {
       "perf.toggleMemoryIndicator",
       "perf.toggleOverlay",
     ]);
+  });
+
+  it("renders local CPU/Memory sparkline cards and Disk capacity strip without remote-only chrome", () => {
+    render(
+      <MemoryDetails
+        metrics={metrics}
+        host={localHost}
+        history={[
+          { cpuPercent: 18, memoryPercent: 55 },
+          { cpuPercent: 28, memoryPercent: 57.5 },
+        ]}
+      />,
+    );
+
+    const cpuCard = screen.getByRole("group", { name: "CPU" });
+    expect(cpuCard.textContent).toContain("28%");
+    expect(cpuCard.textContent).toContain("12 cores · load 2.10 · 1.85 · 1.40");
+    expect(cpuCard.querySelector("svg path")).not.toBeNull();
+
+    const memCard = screen.getByRole("group", { name: "Memory" });
+    expect(memCard.textContent).toContain("9G / 16G");
+    expect(memCard.textContent).toContain("56% · 7 GB free");
+    expect(memCard.querySelector("svg path")).not.toBeNull();
+
+    const diskStrip = screen.getByRole("group", { name: "Disk" });
+    expect(diskStrip.textContent).toContain("292G / 512G");
+    expect(diskStrip.textContent).toContain("220 GB free");
+
+    // Local view omits remote-specific Network card, RTT badge and remote control buttons.
+    expect(screen.queryByRole("group", { name: "Network" })).toBeNull();
+    expect(screen.queryByText(/RTT/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Stop Backend" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reload Environment" })).toBeNull();
+  });
+
+  it("shows micro-meter and low-disk badge on MemoryStatus pill and opens the resource dashboard", async () => {
+    mockIPC((cmd) => {
+      if (cmd === "app_metrics") return metrics;
+      if (cmd === "host_metrics") return localHost;
+      return null;
+    });
+
+    render(<MemoryStatus />);
+    const pill = await screen.findByRole("button", { name: /Memory: OpenIDEA 360 MB/ });
+    expect(pill.textContent).toContain("OpenIDEA 360M");
+    expect(pill.textContent).not.toContain("Disk");
+    expect(pill.getAttribute("aria-label")).toContain("CPU 28%");
+
+    // Low disk space surfaces the Disk badge on the status bar pill.
+    act(() => {
+      usePerf.setState({ host: { ...localHost, diskAvailableBytes: 800 * MB, diskTotalBytes: 512 * GB } });
+    });
+    expect(pill.textContent).toContain("Disk");
+
+    fireEvent.click(pill);
+    const dialog = screen.getByRole("dialog", { name: "Memory and diagnostics" });
+    expect(within(dialog).getByRole("group", { name: "CPU" })).toBeTruthy();
+    expect(within(dialog).getByRole("group", { name: "Memory" })).toBeTruthy();
+    expect(within(dialog).getByRole("group", { name: "Disk" })).toBeTruthy();
   });
 });
