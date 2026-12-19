@@ -171,9 +171,11 @@ async function reopen(path: string) {
     write(SESSION_KEY, opened);
     windowProject(opened);
   } catch (e) {
+    // Cancelling already cleared both records; they may now hold a project opened since.
+    if (reopenEpoch !== epoch) return;
     write(SESSION_KEY, null);
     windowProject(null);
-    if (reopenEpoch !== epoch || isCancelled(e)) return;
+    if (isCancelled(e)) return;
     notifications().notify({
       level: "warning",
       title: `Cannot reopen ${name}`,
