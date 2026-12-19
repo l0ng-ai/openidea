@@ -14,6 +14,8 @@ mod commands;
 #[cfg(debug_assertions)]
 mod dev;
 mod dictation;
+#[cfg(target_os = "macos")]
+mod dock_menu;
 mod events;
 mod jump_list;
 #[cfg(any(target_os = "linux", test))]
@@ -277,6 +279,8 @@ pub fn run() {
         system_notifications::init(app.handle());
         #[cfg(target_os = "macos")]
         macos::intercept_system_quit(app.handle());
+        #[cfg(target_os = "macos")]
+        dock_menu::install(app.handle());
         #[cfg(target_os = "macos")]
         if let Some(mtm) = objc2::MainThreadMarker::new() {
             macos::prepare_window_tabbing(mtm);

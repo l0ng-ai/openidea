@@ -179,7 +179,11 @@ export function routeToDesktop(session: PhoneSession) {
     }
     if (cmd === "user_font_data") {
       if (isAndroid()) {
-        return Promise.reject({ kind: "unavailable", message: "Desktop fonts are not loaded on Android", data: null });
+        return Promise.reject({
+          kind: "unavailable",
+          message: tx("Desktop fonts are not loaded on Android"),
+          data: null,
+        });
       }
       if (session.transport === "iroh") {
         // Multi-megabyte font downloads over a relay stall every other request on the connection.
