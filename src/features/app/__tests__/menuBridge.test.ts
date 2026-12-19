@@ -262,6 +262,36 @@ describe("menu state from the frontend", () => {
       vi.restoreAllMocks();
     }
   });
+
+  it("skips duplicate menuConfigure IPC when the config is unchanged, but still pushes on focus", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(ipc, "isTauri").mockReturnValue(true);
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.spyOn(ipc.commands, "appBuildInfo").mockRejectedValue(new Error("No build info in tests"));
+    const configure = vi.spyOn(ipc.commands, "menuConfigure").mockResolvedValue();
+    vi.spyOn(ipc.commands, "menuModel").mockResolvedValue([]);
+    vi.spyOn(ipc.commands, "menuSetDisabled").mockResolvedValue();
+    const dispose = installMenuBridge();
+    try {
+      await vi.advanceTimersByTimeAsync(120);
+      expect(configure).toHaveBeenCalledTimes(1);
+      configure.mockClear();
+
+      // A store update that produces the exact same MenuConfig does not resend IPC.
+      useKeymap.setState({ overrides: {} });
+      await vi.advanceTimersByTimeAsync(60);
+      expect(configure).not.toHaveBeenCalled();
+
+      // Window focus still forces a push for the shared macOS menu bar.
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(60);
+      expect(configure).toHaveBeenCalledTimes(1);
+    } finally {
+      dispose();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
 });
 
 afterEach(() => {

@@ -590,10 +590,15 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
               const atPrompt = program && item.index === rowCount - 1;
               const l = lines?.[item.index] ?? (atPrompt ? EMPTY_LINE : undefined);
               if (!l) return null;
-              // As in the Run console: a whole-line rule replaces the level colour.
+              // As in the Run console: a whole-line rule replaces the level colour, and a line the
+              // program coloured itself keeps its own colours.
               const ruled = matchConsoleRules(l.text, l.category, consoleRules);
               const pluginLinks = matchConsoleLinks(l.text, l.category, consoleLinks);
-              const color = ruled?.line ? ruled.line.fg : logLineColor(l.text, l.category, logColors);
+              const color = ruled?.line
+                ? ruled.line.fg
+                : l.spans.some((s) => s.fg)
+                  ? undefined
+                  : logLineColor(l.text, l.category, logColors);
               return (
                 <span
                   key={item.key}

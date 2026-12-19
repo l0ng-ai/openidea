@@ -336,6 +336,58 @@ impl ConfigRunLaunch {
     }
 }
 
+/// Run configuration parameter naming an MCP capture that must outlive the start-time client.
+pub const PROCESS_CAPTURE_PARAM: &str = "mcp.processCapture";
+
+type CaptureFn = Box<dyn FnMut(&str) + Send>;
+
+struct ProcessCaptureState {
+    append: Mutex<CaptureFn>,
+}
+static CAPTURES: LazyLock<Mutex<HashMap<u64, Arc<ProcessCaptureState>>>> = LazyLock::new(Default::default);
+static NEXT_CAPTURE: AtomicU64 = AtomicU64::new(1);
+
+/// Capture for an MCP-started run whose console client may later be replaced.
+pub(crate) struct ProcessCaptureLaunch {
+    output: Arc<ProcessCaptureState>,
+}
+
+pub(crate) struct ForgetCapture(u64);
+impl Drop for ForgetCapture {
+    fn drop(&mut self) {
+        CAPTURES.lock().remove(&self.0);
+    }
+}
+
+/// Registers `append` as a start-time output tap and names it on `config`.
+pub(crate) fn attach_process_capture(
+    config: &mut RunConfig,
+    append: impl FnMut(&str) + Send + 'static,
+) -> ForgetCapture {
+    let token = NEXT_CAPTURE.fetch_add(1, Ordering::Relaxed);
+    CAPTURES.lock().insert(token, Arc::new(ProcessCaptureState { append: Mutex::new(Box::new(append)) }));
+    config.extras.params.insert(PROCESS_CAPTURE_PARAM.into(), token.to_string());
+    ForgetCapture(token)
+}
+
+pub(crate) fn process_capture_launch(config: &RunConfig) -> Option<ProcessCaptureLaunch> {
+    let token = config.extras.params.get(PROCESS_CAPTURE_PARAM)?.parse().ok()?;
+    let output = CAPTURES.lock().get(&token)?.clone();
+    Some(ProcessCaptureLaunch { output })
+}
+
+impl ProcessCaptureLaunch {
+    pub(crate) fn wrap_output(&self, on_output: crate::ops::Emit<OutputChunk>) -> crate::ops::Emit<OutputChunk> {
+        let output = self.output.clone();
+        Arc::new(move |chunk: OutputChunk| {
+            if let OutputChunk::Stdout { text } | OutputChunk::Stderr { text } = &chunk {
+                (output.append.lock())(text);
+            }
+            on_output(chunk);
+        })
+    }
+}
+
 /// Starts `config` in the Run tool window, as the user's Run would: a tab with its console and
 /// Stop. Its before launch tasks already ran.
 async fn start_in_run_window(
@@ -404,16 +456,6 @@ pub(super) async fn wait_exit(call: &Call, id: RunId, deadline: Option<Instant>)
     }
 }
 
-/// An output callback that skips the IDE's own lines (`Process finished…`), as JetBrains
-/// skips `ProcessOutputType.SYSTEM`.
-fn process_output(mut f: impl FnMut(&str) + Send + 'static) -> crate::ops::Channel<OutputChunk> {
-    let f = Mutex::new(move |t: &str| f(t));
-    crate::ops::Channel::new(move |chunk: OutputChunk| match &chunk {
-        OutputChunk::Stdout { text } | OutputChunk::Stderr { text } => (f.lock())(text),
-        OutputChunk::System { .. } => {}
-    })
-}
-
 /// What failed before launch (JetBrains' `RunConfigurationBuildErrors`): build errors as
 /// `path:line: message`, else the output of before-launch processes that failed.
 #[derive(Default)]
@@ -438,7 +480,14 @@ impl BuildErrors {
 async fn run_to_end(call: &Call, config: RunConfig, errors: &mut BuildErrors) -> IdeResult<bool> {
     let tail = Arc::new(Mutex::new(String::new()));
     let sink = tail.clone();
-    let emit = process_output(move |text| {
+    let mut config = match resolve_jvm_application(call, config, errors).await? {
+        Ok(config) => config,
+        Err(reason) => {
+            errors.process_outputs.push(reason);
+            return Ok(false);
+        }
+    };
+    let _capture = attach_process_capture(&mut config, move |text| {
         let mut t = sink.lock();
         t.push_str(text);
         if t.len() > 2 * MAX_PROCESS_OUTPUT_LENGTH {
@@ -449,13 +498,7 @@ async fn run_to_end(call: &Call, config: RunConfig, errors: &mut BuildErrors) ->
             t.drain(..cut);
         }
     });
-    let config = match resolve_jvm_application(call, config, errors).await? {
-        Ok(config) => config,
-        Err(reason) => {
-            errors.process_outputs.push(reason);
-            return Ok(false);
-        }
-    };
+    let emit = crate::ops::Channel::new(|_| {});
     let info = crate::ops::run::run_start(&call.host(), call.window(), config, emit, None).await?;
     let exit = wait_exit(call, info.id, None).await?.flatten();
     if exit == Some(0) {
@@ -906,8 +949,10 @@ one by one",
                 start_in_run_window(&call, config, collector.clone()).await
             } else {
                 // A project loaded for MCP alone has no Run tool window to show it in.
+                let mut config = config;
                 let sink = collector.clone();
-                let emit = process_output(move |text| sink.lock().append(text));
+                let _capture = attach_process_capture(&mut config, move |text| sink.lock().append(text));
+                let emit = crate::ops::Channel::new(|_| {});
                 crate::ops::run::run_start(&call.host(), call.window(), config, emit, None).await
             };
             let info = match started {

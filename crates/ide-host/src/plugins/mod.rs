@@ -747,8 +747,18 @@ impl PluginHost {
                 to_start.extend(self.register_dir(&dir, PluginSource::Linked, None).1);
             }
         }
-        for plugin in self.in_start_order(to_start) {
-            let _ = self.start(&plugin);
+        let mut ledger_dirty = false;
+        let to_start = self.in_start_order(to_start);
+        let started_any = !to_start.is_empty();
+        for plugin in to_start {
+            ledger_dirty |= self.start_inner(&plugin, true).1;
+        }
+        if ledger_dirty {
+            let ledger = self.ledger.lock();
+            self.save_ledger(&ledger);
+        } else if started_any {
+            let ledger = self.ledger.lock();
+            self.refresh_pins(&ledger);
         }
         self.watch_linked();
         let (done, cv) = &self.initial_load;
@@ -3755,15 +3765,19 @@ impl PluginHost {
     /// Validates, checks grants and commits the contributions; activates code
     /// whose activation event already fired.
     fn start(&self, plugin: &Arc<LoadedPlugin>) -> Option<IdeError> {
+        self.start_inner(plugin, false).0
+    }
+
+    fn start_inner(&self, plugin: &Arc<LoadedPlugin>, batch: bool) -> (Option<IdeError>, bool) {
         if let Err(e) = self.check_not_uninstalling(plugin) {
             if !plugin.meta.lock().uninstalling {
                 self.set_failed(plugin, e.message);
             }
-            return None;
+            return (None, false);
         }
         if let Some(reason) = self.blocked_reason(plugin) {
             self.set_blocked(plugin, &reason);
-            return None;
+            return (None, false);
         }
         self.registry.dispose_plugin(plugin.id());
         self.clear_provider_diagnostics(plugin.id());
@@ -3771,7 +3785,7 @@ impl PluginHost {
             && let Some(reason) = self.revoked_reason(plugin.id(), &plugin.manifest().version, plugin.dir())
         {
             self.set_failed(plugin, format!("revoked: {reason}"));
-            return None;
+            return (None, false);
         }
         if plugin.source == PluginSource::Installed {
             let publisher = self.verified_publisher(plugin.dir());
@@ -3781,16 +3795,22 @@ impl PluginHost {
             Ok(set) => set,
             Err(e) => {
                 self.set_failed(plugin, e);
-                return None;
+                return (None, false);
             }
         };
         let hash = self.package_hash_of(plugin);
         let request = request_for(&plugin.subject(), plugin.manifest(), &hash, &set.capabilities);
-        let decision = {
+        let (decision, ledger_changed) = {
             let mut ledger = self.ledger.lock();
-            let d = ledger.decide(&request);
-            self.save_ledger(&ledger);
-            d
+            let (d, changed) = ledger.decide_with_change(&request);
+            if !batch {
+                if changed {
+                    self.save_ledger(&ledger);
+                } else {
+                    self.refresh_pins(&ledger);
+                }
+            }
+            (d, changed)
         };
         {
             let mut meta = plugin.meta.lock();
@@ -3805,12 +3825,12 @@ impl PluginHost {
                 meta.status = PluginStatus::NeedsConsent;
                 meta.pending = new;
                 meta.granted.clear();
-                return None;
+                return (None, ledger_changed);
             }
         };
         if let Err(e) = self.registry.commit(set) {
             self.set_failed(plugin, e);
-            return None;
+            return (None, ledger_changed);
         }
         // Setting-derived network grants materialize their approved host while
         // the setting holds it: `net:setting:server` acts as `net:<host>`, so
@@ -3842,9 +3862,13 @@ impl PluginHost {
                         && plugin.manifest().activation.iter().any(|a| activation_matches(a, event))
                 }));
         if eager && plugin.manifest().wasm.is_some() {
-            return self.ensure_active(plugin, None).err();
+            if batch {
+                // An event fired while the batch loads: the plugin may start a program as it activates.
+                self.refresh_pins(&self.ledger.lock());
+            }
+            return (self.ensure_active(plugin, None).err(), ledger_changed);
         }
-        None
+        (None, ledger_changed)
     }
 
     fn confirm_install(&self, plugin: &LoadedPlugin) {
@@ -4239,6 +4263,9 @@ impl PluginHost {
     fn package_hash_of(&self, plugin: &LoadedPlugin) -> String {
         if plugin.source != PluginSource::Installed {
             return String::new();
+        }
+        if let Some(digest) = plugin.pkg.digest.as_deref() {
+            return digest.to_owned();
         }
         let file = plugin.dir().join(install::HASH_FILE);
         if let Ok(h) = std::fs::read_to_string(&file) {

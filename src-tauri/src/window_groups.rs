@@ -1483,8 +1483,11 @@ pub async fn restore(app: &AppHandle, caller: &str) -> IdeResult<()> {
     let Some(root) = windows::window_project_path(app, caller) else {
         return Ok(());
     };
-    let settings = ide_host::ops::project::settings_get(&host.host, caller);
-    if !settings.general.reopen_last_project || state.groups_restored.swap(true, Ordering::SeqCst) {
+    let reopen_last_project = match host.host.project(caller) {
+        Ok(project) => project.settings.read_effective(|s| s.general.reopen_last_project),
+        Err(_) => host.host.global_settings.read_effective(|s| s.general.reopen_last_project),
+    };
+    if !reopen_last_project || state.groups_restored.swap(true, Ordering::SeqCst) {
         return Ok(());
     }
     let saved = {
@@ -1676,6 +1679,7 @@ pub fn hibernate(app: &AppHandle, label: &str) -> IdeResult<()> {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let _ = persist(&app).await;
+        ide_core::memory::release_free_pages_soon();
     });
     Ok(())
 }
