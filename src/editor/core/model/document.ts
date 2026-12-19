@@ -1512,14 +1512,23 @@ export class DocumentManager {
     }
   }
 
-  /** Saves dirty documents; failures are notified, and an explicit Save All also rejects with them. */
-  async saveAll(reason: "explicit" | "auto", skipUntitled = false) {
+  /**
+   * Saves dirty documents; failures are notified, and an explicit Save All also rejects with them.
+   * With `refused`, an explicit save leaves a file changed on disk since it was edited alone and adds
+   * its document there.
+   */
+  async saveAll(reason: "explicit" | "auto", skipUntitled = false, refused?: Set<DocModel>) {
     const errors: unknown[] = [];
     await Promise.all(
       [...this.byId.values()]
         .filter((m) => !(skipUntitled && isUntitledUri(m.path)))
         .map((m) =>
-          m.save(reason).catch((e) => {
+          (reason === "explicit" && refused
+            ? m.save(reason, { keepDiskChanges: true }).then((written) => {
+                if (!written) refused.add(m);
+              })
+            : m.save(reason)
+          ).catch((e) => {
             // The notification shows the message only; the log keeps the stack for reports.
             logError(`saving ${m.path} failed`, e);
             errors.push(e);
