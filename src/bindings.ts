@@ -285,6 +285,11 @@ export const commands = {
 	text: string,
 	files: IpcPath[],
 	images: AgentImage[],
+	/**
+	 *  The file open in the editor when the message was sent. Only a hint of where the user
+	 *  is looking; unlike `files`, its text is never embedded.
+	 */
+	editor?: EditorContext | null,
 } | null, IdeError>(__TAURI_INVOKE("agent_rollback", { task, turns, files })),
 	/**  Rollback: the task's changed files among `paths` (all without) back as `view` compares them. */
 	agentRollbackChanges: (task: string, paths: string[] | null, view: 
@@ -389,9 +394,13 @@ export const commands = {
 	agentSwarmMoveMember: (swarm: string, member: string, machine: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_swarm_move_member", { swarm, member, machine })),
 	/**  Takes a member off the swarm. Its task and branch stay. */
 	agentSwarmRemoveMember: (swarm: string, member: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_swarm_remove_member", { swarm, member })),
+	/**  Renames a swarm. */
+	agentSwarmRename: (swarm: string, title: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_swarm_rename", { swarm, title })),
 	agentSwarmResume: (swarm: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_swarm_resume", { swarm })),
 	/**  Stops every member's turn; nobody is woken until the swarm is resumed. */
 	agentSwarmStop: (swarm: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_swarm_stop", { swarm })),
+	/**  Switches a swarm member's model, effort, or agent in place while keeping its conversation. */
+	agentSwarmSwitchModel: (swarm: string, member: string, agent: string | null, model: string | null, effort: string | null, reason: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("agent_swarm_switch_model", { swarm, member, agent, model, effort, reason })),
 	/**  Explicit, potentially billable test of one model. */
 	agentTestModel: (service: AiService, model: AiModel) => typedError<null, IdeError>(__TAURI_INVOKE("agent_test_model", { service, model })),
 	/**  Lists models without sending a prompt or saving edits. */
@@ -506,9 +515,10 @@ export const commands = {
 	appCliUninstall: () => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("app_cli_uninstall")),
 	appInfo: () => __TAURI_INVOKE<AppInfo>("app_info"),
 	/**
-	 *  Downloads and installs the available update, streaming progress to `on_progress`.
-	 *  Cancellable through `request` until the download completes; the UI then restarts
-	 *  with `app_restart`. One install runs at a time.
+	 *  Downloads and installs the available update, streaming progress to `on_progress` and
+	 *  broadcasting app-wide status to every open window. Cancellable through `request` until
+	 *  the download completes; a waiting window then restarts with `app_restart`, the others
+	 *  offer it. One install runs at a time; concurrent callers join it.
 	 */
 	appInstallUpdate: (source: UpdateSource, request: RequestId, onProgress: Channel<UpdateProgress>) => typedError<null, IdeError>(__TAURI_INVOKE("app_install_update", { source, request, onProgress })),
 	appLogLocation: () => typedError<LogLocation, IdeError>(__TAURI_INVOKE("app_log_location")),
@@ -4526,7 +4536,9 @@ form?: AgentForm | null;
  */
 urlElicitation?: AgentUrlElicitation | null; 
 /**  Name of the chosen option, or `None` while pending. Cancelled requests read "Cancelled". */
-chosen: string | null } | { type: "error"; message: string };
+chosen: string | null } | { type: "error"; message: string; 
+/**  A notice the agent reported (a config warning) rather than a failure. */
+warning?: boolean };
 
 /**  Streamed to the window that subscribed (`AgentManager::subscribe_as`). */
 export type AgentEvent = AgentEvent_Serialize | AgentEvent_Deserialize;
@@ -5501,6 +5513,11 @@ export type AgentPrompt_Deserialize = {
 	text: string,
 	files: IpcPath[],
 	images: AgentImage[],
+	/**
+	 *  The file open in the editor when the message was sent. Only a hint of where the user
+	 *  is looking; unlike `files`, its text is never embedded.
+	 */
+	editor?: EditorContext | null,
 };
 
 /**  A message to the agent: text, plus files to look at and images. */
@@ -5514,6 +5531,11 @@ export type AgentPrompt_Serialize = {
 	text: string,
 	files: IpcPath[],
 	images: AgentImage[],
+	/**
+	 *  The file open in the editor when the message was sent. Only a hint of where the user
+	 *  is looking; unlike `files`, its text is never embedded.
+	 */
+	editor?: EditorContext | null,
 };
 
 export type AgentProvider = AgentProvider_Serialize | AgentProvider_Deserialize;
@@ -5750,6 +5772,8 @@ export type AgentSettings_Deserialize = {
 	 *  send it into the turn.
 	 */
 	whileRunning?: WhileRunning,
+	/**  Show the open editor file in the composer and include its path with prompts. */
+	attachOpenFile?: boolean,
 	/**
 	 *  Whether new tasks start in the agent's mode that approves everything (Claude Code's
 	 *  bypass permissions, Codex's full access) or in one that asks. User settings only.
@@ -5855,6 +5879,8 @@ export type AgentSettings_Serialize = {
 	 *  send it into the turn.
 	 */
 	whileRunning: WhileRunning,
+	/**  Show the open editor file in the composer and include its path with prompts. */
+	attachOpenFile: boolean,
 	/**
 	 *  Whether new tasks start in the agent's mode that approves everything (Claude Code's
 	 *  bypass permissions, Codex's full access) or in one that asks. User settings only.
@@ -11153,6 +11179,15 @@ export type EditorConfigProps = {
 	trimTrailingWhitespace: boolean | null,
 	insertFinalNewline: boolean | null,
 	maxLineLength: number | null,
+};
+
+/**  The editor state the user's message was sent from. */
+export type EditorContext = {
+	path: IpcPath,
+	/**  The file's tab was shown; `false` while another tab (this chat) was. */
+	visible: boolean,
+	/**  The editor holds changes that are not saved to the file. */
+	dirty: boolean,
 };
 
 /**  Editor › General (mouse, scrolling, soft wraps, virtual space, saving). */
@@ -21535,6 +21570,8 @@ export type SwarmMember_Deserialize = {
 	postSeq?: number,
 	/**  Taken off the swarm; its task and branch stay. */
 	removed?: boolean,
+	/**  The post that recorded its removal, if removed. */
+	removedSeq?: number | null,
 	/**  The member that added it as a helper; `None` for the coordinator's members. */
 	parent?: string | null,
 	/**  Where it was asked to run: [`LOCAL_HANDLE`], a machine's id, or anywhere (`None`). */
@@ -21566,6 +21603,8 @@ export type SwarmMember_Serialize = {
 	postSeq: number,
 	/**  Taken off the swarm; its task and branch stay. */
 	removed: boolean,
+	/**  The post that recorded its removal, if removed. */
+	removedSeq?: number | null,
 	/**  The member that added it as a helper; `None` for the coordinator's members. */
 	parent?: string | null,
 	/**  Where it was asked to run: [`LOCAL_HANDLE`], a machine's id, or anywhere (`None`). */

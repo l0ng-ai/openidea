@@ -126,8 +126,10 @@ agent_swarm_machine_agents                   trusted            project_host bin
 agent_swarm_machines                         always             project_host bindings sync
 agent_swarm_move_member                      trusted            project_host bindings async
 agent_swarm_remove_member                    always             project_host bindings sync
+agent_swarm_rename                           always             project_host bindings sync
 agent_swarm_resume                           trusted            project_host bindings sync
 agent_swarm_stop                             always             project_host bindings sync
+agent_swarm_switch_model                     trusted            project_host bindings async
 agent_test_model                             trusted            project_host bindings async
 agent_test_model_service                     trusted            project_host bindings async
 agent_unaccept_changes                       trusted            project_host bindings async
@@ -931,10 +933,10 @@ spell_suggest                                always             project_host bin
 spring_route_sources                         trusted            desktop      bindings async
 ssh_askpass_answer                           always             desktop      bindings sync
 ssh_legacy_passwords                         always             project_host bindings async
-ssh_needs_secret                             always             project_host bindings sync
+ssh_needs_secret                             always             project_host bindings async
 ssh_open_terminal                            always             desktop      bindings async
-ssh_password_saved                           always             project_host bindings sync
-ssh_set_secret                               always             project_host bindings sync
+ssh_password_saved                           always             project_host bindings async
+ssh_set_secret                               always             project_host bindings async
 ssh_test                                     always             project_host bindings async
 ssh_trust_host                               always             project_host bindings async
 structural_languages                         always             project_host bindings async

@@ -10,6 +10,7 @@ import {
   EmptyState,
   Icon,
   IconButton,
+  Input,
   Select,
   SearchField,
   showContextMenu,
@@ -27,11 +28,13 @@ import {
   loadBoard,
   moveSwarmMember,
   removeSwarmMember,
+  renameSwarm,
   resumeSwarm,
   stateOfMember,
   stopSwarm,
   swarmMachines,
   swarmProgress,
+  switchSwarmMemberModel,
   useBoard,
   useSwarm,
   type MemberState,
@@ -85,19 +88,58 @@ function SwarmPanel({ swarmId, reader }: { swarmId: string; reader: string }) {
       live = false;
     };
   }, [connected, swarmId]);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
   if (error && !posts) return <EmptyState title="Couldn’t load Swarm">{error}</EmptyState>;
   if (!swarm) return <EmptyState title="Loading…" />;
   const progress = swarmProgress(swarm, tasks);
   const workers = swarm.members.filter((m) => m.name !== "coordinator");
+  const needsInputMembers = swarm.members.filter(
+    (m) => !m.removed && m.task && stateOfMember(m, tasks) === "needsInput",
+  );
+  const beginRename = () => {
+    setTitleDraft(swarm.title);
+    setEditingTitle(true);
+  };
+  const commitRename = () => {
+    const next = titleDraft.trim();
+    setEditingTitle(false);
+    if (next && next !== swarm.title) void renameSwarm(swarm.id, next).catch(failed);
+  };
+  const openMemberConversation = (name: string) => {
+    const task = swarm.members.find((m) => m.name === name)?.task;
+    if (task) openTask(task);
+  };
   return (
     <section className={styles.panel} aria-label={tx("Swarm")}>
       <header className={styles.header}>
         <Icon name="swarm" size={14} />
-        <span className={styles.title} title={swarm.title}>
-          {swarm.title}
-        </span>
-        <StateBadge swarm={swarm} />
-        <span className={styles.spacer} />
+        {editingTitle ? (
+          <div className={styles.titleEdit}>
+            <Input
+              className={styles.titleInput}
+              aria-label={tx("Swarm title")}
+              value={titleDraft}
+              autoFocus
+              onChange={(e) => setTitleDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") commitRename();
+                else if (e.key === "Escape") setEditingTitle(false);
+              }}
+            />
+            <IconButton size="small" icon="check" title="Save title" onClick={commitRename} />
+            <IconButton size="small" icon="close" title="Cancel" onClick={() => setEditingTitle(false)} />
+          </div>
+        ) : (
+          <>
+            <span className={styles.title} title={swarm.title} onDoubleClick={beginRename}>
+              {swarm.title}
+            </span>
+            <IconButton size="small" icon="edit" title="Rename Swarm" onClick={beginRename} />
+            <StateBadge swarm={swarm} />
+            <span className={styles.spacer} />
+          </>
+        )}
         {swarm.state === "running" && workers.length > 0 && (
           <Button size="small" icon="stop" onClick={() => void stopSwarm(swarm.id).catch(failed)}>
             <T>Stop All</T>
@@ -109,6 +151,19 @@ function SwarmPanel({ swarmId, reader }: { swarmId: string; reader: string }) {
           </Button>
         )}
       </header>
+      {needsInputMembers.length > 0 && (
+        <div className={styles.needsInputBar} role="status">
+          <Icon name="warning" size={13} />
+          <span>
+            <T>Waiting for approval:</T>
+          </span>
+          {needsInputMembers.map((m) => (
+            <Button key={m.name} size="small" variant="secondary" onClick={() => m.task && openTask(m.task)}>
+              {m.name}
+            </Button>
+          ))}
+        </div>
+      )}
       {progress.total > 0 && (
         <p className={styles.summary} role="status">
           {summaryText(tx, progress)}
@@ -164,6 +219,7 @@ function SwarmPanel({ swarmId, reader }: { swarmId: string; reader: string }) {
               setThread(name);
               setTab("overview");
             }}
+            onOpenMember={openMemberConversation}
             swarm={swarm}
             posts={posts ?? []}
             onJump={showPost}
@@ -217,10 +273,10 @@ function StateBadge({ swarm }: { swarm: AgentSwarm }) {
 // ---------------------------------------------------------------------------------------------
 // The board
 
-const LABELS = ["done", "error", "blocked", "silent", "approved"] as const;
+const LABELS = ["done", "error", "blocked", "silent", "stall", "approved"] as const;
 
 function postLabel(text: string): (typeof LABELS)[number] | null {
-  const match = /\[(done|error|blocked|silent|approved)\]/.exec(text.slice(0, 200));
+  const match = /\[(done|error|blocked|silent|stall|approved)\]/.exec(text.slice(0, 200));
   return match ? (match[1] as (typeof LABELS)[number]) : null;
 }
 
@@ -384,10 +440,11 @@ function PostRow({
 
 // Members
 
-/** Where a member can go: the other machines turned on for swarms, and anywhere with room. */
+/** Where a member can go or switch: another model/agent, another machine, or removal. */
 async function memberMenu(
   swarm: AgentSwarm,
   member: SwarmMember,
+  task: AgentTask | undefined,
   state: MemberState,
   remove: () => Promise<void>,
 ): Promise<MenuItem[]> {
@@ -396,6 +453,53 @@ async function memberMenu(
   const move = (machine: SwarmMachineInfo | null) => () =>
     void moveSwarmMember(swarm.id, member.name, machine ? machine.handle : null).catch(failed);
   const items: MenuItem[] = [];
+  const canSwitch = member.task && state !== "working" && state !== "starting" && state !== "queued";
+  if (canSwitch) {
+    const { modelCatalogs, providers } = useAgents.getState();
+    const currentModel = task?.model ?? member.model ?? "";
+    const options =
+      task?.config ??
+      modelCatalogs.get(member.provider)?.config ??
+      providers.find((p) => p.id === member.provider)?.config ??
+      [];
+    const modelOption = options.find((o) => o.category === "model");
+    if (modelOption && modelOption.values.length > 1) {
+      items.push({
+        id: "switch-model",
+        label: "Switch Model",
+        submenu: modelOption.values.map((v) => ({
+          id: `model:${v.value}`,
+          label: v.name || v.value,
+          verbatim: true,
+          checked: v.value === currentModel,
+          disabled: v.value === currentModel,
+          run: () =>
+            void switchSwarmMemberModel(swarm.id, member.name, {
+              model: v.value,
+              reason: state === "limited" ? "usage limit" : "user request",
+            }).catch(failed),
+        })),
+      });
+    }
+    const otherAgents = providers.filter((p) => p.installed && p.id !== member.provider);
+    if (otherAgents.length > 0) {
+      items.push({
+        id: "switch-agent",
+        label: "Switch Agent",
+        submenu: otherAgents.map((p) => ({
+          id: `agent:${p.id}`,
+          label: p.name,
+          verbatim: true,
+          run: () =>
+            void switchSwarmMemberModel(swarm.id, member.name, {
+              agent: p.id,
+              reason: state === "limited" ? "usage limit" : "user request",
+            }).catch(failed),
+        })),
+      });
+    }
+    if (items.length > 0) items.push({ kind: "separator" });
+  }
   if (member.task && state !== "queued" && machines.length > 1) {
     items.push({
       id: "move",
@@ -450,7 +554,7 @@ function Members({
   const tx = useTx();
   const [query, setQuery] = useState("");
   const [removedOpen, setRemovedOpen] = useState(false);
-  const latest = useMemo(() => new Map(posts.map((p) => [p.author, p])), [posts]);
+  const latest = useMemo(() => new Map(posts.filter((p) => !p.workItems?.length).map((p) => [p.author, p])), [posts]);
   const needle = query.trim().toLowerCase();
   const rows = swarm.members
     .map((member) => ({
@@ -550,12 +654,20 @@ function MemberRow({
   const providers = useAgents((s) => s.providers);
   const provider = providers.find((p) => p.id === member.provider);
   const coordinator = member.name === "coordinator";
+  const workspaceLabel =
+    !coordinator && member.workspace === "shared"
+      ? tx("shared folder")
+      : !coordinator && member.workspace === "scratch"
+        ? tx("scratch")
+        : null;
   const facts = [
     coordinator ? tx(GROUP_LABELS[state]) : null,
     member.parent ? formatMessage(tx("helper of {name}"), { name: member.parent }) : null,
     member.machineLabel ? formatMessage(tx("runs on {machine}"), { machine: member.machineLabel }) : null,
     provider?.name ?? member.provider,
     task?.model ?? member.model,
+    member.effort ? formatMessage(tx("effort {effort}"), { effort: member.effort }) : null,
+    workspaceLabel,
     task?.branch,
   ].filter(Boolean);
   const remove = async () => {
@@ -611,7 +723,7 @@ function MemberRow({
           title="More Actions"
           onClick={(e) => {
             const at = e.currentTarget.getBoundingClientRect();
-            void memberMenu(swarm, member, state, remove).then((items) =>
+            void memberMenu(swarm, member, task, state, remove).then((items) =>
               showContextMenu({ clientX: at.left, clientY: at.bottom }, items),
             );
           }}

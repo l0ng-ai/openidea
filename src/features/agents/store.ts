@@ -37,6 +37,7 @@ import { basename, useProject } from "@/platform/project";
 import { isRemoteWindow, projectLocation } from "@/platform/remote";
 import { defaultTaskProject } from "./project";
 import { call, commands, isTauri, nextRequestId } from "@/platform/ipc";
+import { editorContext } from "./composerContext";
 import { editorService, notifications, notifyTabTitlesChanged, toolWindowService } from "@/workbench/contributions";
 import { tx } from "@/platform/i18n";
 import { confirm, showError } from "@/workbench/messages";
@@ -424,7 +425,7 @@ export function deleteStashedPrompt(stashId: string) {
 }
 
 /** An acknowledgement consumes only the submitted revision, in the same project connection. */
-function clearSubmittedComposer(key: string, submitted: ComposerDraft, started: number) {
+function clearSubmittedComposer(key: string, submitted: ComposerDraft, started: number, nextKey = key) {
   useAgents.setState((s) => {
     if (generation !== started) return s;
     const queuedEdit = s.queuedEdits.get(key);
@@ -435,6 +436,12 @@ function clearSubmittedComposer(key: string, submitted: ComposerDraft, started: 
     }
     const composers = new Map(s.composers);
     composers.set(key, queuedEdit?.stashed ?? emptyDraft());
+    if (submitted.removedEditor && !queuedEdit?.stashed && (nextKey === key || !composers.has(nextKey))) {
+      composers.set(nextKey, {
+        ...emptyDraft(),
+        removedEditor: { path: submitted.removedEditor.path, untilSend: false },
+      });
+    }
     saveComposerDraftsImmediate(composers);
     return { composers, queuedEdits };
   });
@@ -1885,7 +1892,7 @@ export async function startTask(
     const task = await call(
       commands.agentCreate({
         projectRoot,
-        prompt: promptOf(HOME, sent),
+        prompt: outgoingPrompt(HOME, sent),
         provider: providerId,
         config,
         isolation,
@@ -1907,7 +1914,7 @@ export async function startTask(
     // Each swarm is chosen on purpose: it costs several agents' usage.
     updateDraft({ projectRoot, worktreePath: null, swarm: false });
     remember(composer.text.trim());
-    clearSubmittedComposer(HOME, composer, started);
+    clearSubmittedComposer(HOME, composer, started, task.id);
     const closed = await editorService().closeInput?.(HOME_KEY);
     if (generation === started && closed !== false) openTask(task.id);
     if (command !== null && generation === started)
@@ -2013,7 +2020,7 @@ export async function startCompareTasks(
     const created = await call(
       commands.agentCreateBatch({
         projectRoot,
-        prompt: promptOf(HOME, composer),
+        prompt: outgoingPrompt(HOME, composer),
         isolation,
         base: isolation === "worktree" ? draft.base : null,
         targets: builtTargets,
@@ -2031,7 +2038,12 @@ export async function startCompareTasks(
     });
     updateDraft({ projectRoot, worktreePath: null });
     remember(composer.text.trim());
-    clearSubmittedComposer(HOME, composer, started);
+    clearSubmittedComposer(
+      HOME,
+      composer,
+      started,
+      created.tasks.length > 1 || builtJudge ? compareKey(created.batchId) : created.tasks[0]?.id,
+    );
     if (created.failures.length > 0) {
       notifications().notify({
         level: "warning",
@@ -2069,7 +2081,7 @@ export async function sendComparisonPrompt(
   const composer = composerDraft(composerKey);
   if (!canSend(composer)) return;
   const started = generation;
-  const prompt = toPrompt(composer);
+  const prompt = outgoingPrompt(composerKey, composer);
   const clearPreviews = taskIds.map((id) => previewSubmittedPrompt(id, prompt));
   const results = await Promise.allSettled(taskIds.map((id) => call(commands.agentPrompt(id, prompt, now))));
   const failures: string[] = [];
@@ -2246,6 +2258,12 @@ export function replySettings(task: AgentTask, composer: ComposerDraft) {
   const choices =
     composer.targetConfig ?? (queued && queued.targetProvider === recipient ? queued.targetConfig : undefined) ?? [];
   return { target, recipient, handoff, choices };
+}
+
+function outgoingPrompt(key: string, draft: ComposerDraft): AgentPrompt {
+  const prompt = promptOf(key, draft);
+  const editor = editorContext(key);
+  return editor ? { ...prompt, editor } : prompt;
 }
 
 /** The prompt of composer `key`. */
@@ -2550,7 +2568,7 @@ export async function sendMessage(task: string, now: boolean): Promise<void> {
       ? { ...composer, text: typedSwarm, swarm: swarm || undefined }
       : { ...composer, swarm: swarm || undefined };
   if (typedSwarm !== null && !canSend(sent)) return;
-  const prompt = promptOf(task, sent);
+  const prompt = outgoingPrompt(task, sent);
   const clearPreview = previewSubmittedPrompt(task, prompt);
   const taken = takeSubmittedComposer(task, composer);
   try {
@@ -2883,6 +2901,42 @@ export function addReferences(targets: readonly ReferenceTarget[]): number {
     (mentions, text) => mentions.filter((m, i) => !hasMention(text, m) && mentions.indexOf(m) === i).join(" "),
     targets,
   );
+}
+
+/** Whether `path` can be an `@` reference: inside the task's folder or one of this window's projects. */
+export function canReference(path: string): boolean {
+  const { roots } = composerReferenceContext();
+  return !!roots.root && !!referenceOf(roots, path);
+}
+
+/**
+ * Adds code from a file no `@` reference reaches (a library's source, the standard library) to
+ * the agent message typed last, as a fenced block under its `path:from-to`.
+ */
+export function addSnippet(path: string, lines: { from: number; to: number }, code: string): void {
+  const longest = Math.max(0, ...(code.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = "`".repeat(Math.max(3, longest + 1));
+  const where = lines.from === lines.to ? `${lines.from}` : `${lines.from}-${lines.to}`;
+  appendToComposer(() => `${path}:${where}\n${fence}\n${code.replace(/\n$/, "")}\n${fence}`);
+}
+
+/**
+ * Attaches a whole file no `@` reference reaches to the agent message typed last, as dropping
+ * it on the message does. A remote window can't attach a desktop file: it shows a notice.
+ */
+export function attachOutsideFile(path: string): boolean {
+  if (isRemoteWindow()) {
+    notifications().notify({ level: "info", title: tx("Only files of this window's projects can be referenced") });
+    return false;
+  }
+  const { key, task } = composerReferenceContext();
+  const current = composerDraft(key);
+  if (!current.files.some((f) => f.path === path))
+    updateComposer(key, { files: [...current.files, { path, rel: basename(path), attached: true }] });
+  if (task) openTask(task.id);
+  else openHome();
+  focusComposer(key);
+  return true;
 }
 
 /**

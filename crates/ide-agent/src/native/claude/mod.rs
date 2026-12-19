@@ -38,7 +38,7 @@ use crate::provider::ProviderSpec;
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long command and model discovery may take. Claude Code loads its plugins, hooks and
 /// settings before it answers `initialize`, which takes well over five seconds on some setups.
-const DISCOVER_TIMEOUT: Duration = Duration::from_secs(60);
+const DISCOVER_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(15) } else { Duration::from_secs(60) };
 /// A stop that arrives this long before its prompt (the two race) still stops it.
 const EARLY_CANCEL: Duration = Duration::from_secs(2);
 
@@ -68,6 +68,7 @@ pub(crate) fn connect(
         config_dir: cli::config_dir(&spec.env),
         pending_dir: ide_core::private_temp::dir("claude")?,
         cwd: cwd.to_path_buf(),
+        remote: false,
     };
     let shim = Shim::new(config, Arc::new(cli::Process), Arc::from(on_stderr));
     Ok(super::serve(shim, client))
@@ -89,6 +90,7 @@ pub(crate) fn connect_remote(
         config_dir: None,
         pending_dir: ide_core::private_temp::dir("claude")?,
         cwd: PathBuf::from(cwd),
+        remote: true,
     };
     let shim = Shim::new(config, Arc::new(cli::Remote(start)), Arc::from(on_stderr));
     Ok(super::serve(shim, client))
@@ -186,6 +188,28 @@ async fn control(
     Err("Claude Code exited".into())
 }
 
+/// Arguments before the claude entry script when the program is `node`.
+fn node_version_prefix(program: &str, args: &[String]) -> Vec<String> {
+    if Path::new(program).file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case("node")) {
+        let prefix_len = args.iter().take_while(|arg| arg.starts_with('-')).count();
+        args.get(..=prefix_len).map(<[String]>::to_vec).unwrap_or_default()
+    } else {
+        Vec::new()
+    }
+}
+
+fn version_probe_env(cwd: &Path, extra: &[(String, String)]) -> Vec<(String, String)> {
+    let mut env: HashMap<String, String> = ide_core::process::shell_env_in(cwd)
+        .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
+        .collect();
+    for (k, v) in extra {
+        env.insert(k.clone(), v.clone());
+    }
+    let mut pairs: Vec<_> = env.into_iter().collect();
+    pairs.sort();
+    pairs
+}
+
 struct Config {
     pub program: String,
     /// Extra arguments (a custom agent's), before the session's own.
@@ -196,6 +220,8 @@ struct Config {
     /// Pending starts of sessions not written yet.
     pub pending_dir: PathBuf,
     pub cwd: PathBuf,
+    /// `true` when the CLI runs on another machine ([`connect_remote`]).
+    pub remote: bool,
 }
 
 pub(super) struct Shim {
@@ -578,18 +604,30 @@ impl Shim {
     /// `claude --version`: "2.1.312 (Claude Code)" → "2.1.312". Sessions start their own
     /// processes later, so `initialize` asks the CLI directly.
     fn version(&self) -> Option<String> {
+        let key = super::TextVersionCacheKey::new(
+            self.config.remote,
+            self.config.program.clone(),
+            node_version_prefix(&self.config.program, &self.config.args),
+            self.config.cwd.clone(),
+            version_probe_env(&self.config.cwd, &self.config.env),
+        );
+        super::cached_text_version(key, || self.probe_version())
+    }
+
+    fn probe_version(&self) -> Option<String> {
         let mut cmd = std::process::Command::new(&self.config.program);
-        if Path::new(&self.config.program).file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case("node")) {
-            let prefix_len = self.config.args.iter().take_while(|arg| arg.starts_with('-')).count();
-            if let Some(prefix) = self.config.args.get(..=prefix_len) {
-                cmd.args(prefix);
-            }
-        }
-        cmd.current_dir(&self.config.cwd)
+        cmd.args(node_version_prefix(&self.config.program, &self.config.args))
+            .current_dir(&self.config.cwd)
             .envs(ide_core::process::shell_env_in(&self.config.cwd))
             .envs(self.config.env.iter().map(|(key, value)| (key, value)));
         ide_core::process::prepare_tool(&mut cmd, None);
-        let out = cmd.arg("--version").output().ok()?;
+        let out = super::bounded_command_output(
+            ide_core::process::own_group(&mut cmd)
+                .arg("--version")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped()),
+        )?;
         let text = ide_core::output_encoding::decode_tool_output(&out.stdout);
         text.split_whitespace().next().filter(|v| out.status.success() && !v.is_empty()).map(str::to_owned)
     }

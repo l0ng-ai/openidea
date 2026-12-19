@@ -9,6 +9,7 @@ import { executeAction, type Action } from "@/platform/actions";
 import { editorPrefs } from "@/platform/editorSettings";
 import { uiFontFamily, uiIconFaces } from "@/platform/fonts";
 import { call, commands, isTauri } from "@/platform/ipc";
+import { hasMachineRoute } from "@/platform/tauriCore";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { loadSystemFonts, useSystemFontStore } from "@/platform/systemFonts";
@@ -189,6 +190,7 @@ export function applyLigatures(raw: unknown, root: HTMLElement = document.docume
 let lastZoom = 100;
 
 function applyZoom(percent: number, root: HTMLElement) {
+  if (hasMachineRoute()) return;
   if (percent === lastZoom && (isTauri() || !root.style.zoom)) return;
   lastZoom = percent;
   if (isTauri()) {

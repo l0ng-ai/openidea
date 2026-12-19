@@ -8,6 +8,7 @@ import { IssueText } from "../issueLinks";
 import { type LogOptions } from "../logOptions";
 import { selectedCommits } from "../logStore";
 import { commitKey, commitRepo } from "../multiRoot";
+import { CommitHoverCardContext } from "../logContext";
 import { useVcs } from "../store";
 import { CommitMessage, RefLabels } from "./CommitMessage";
 import { GraphCell } from "./GraphCell";
@@ -154,6 +155,8 @@ function CommitRowView({
         {opts.refsOnLeft && refs}
         <span
           ref={subjectRef}
+          // The hover card below shows the whole summary: no plain ellipsis tooltip over it.
+          data-no-tooltip
           className={clsx(
             styles.subject,
             head && styles.headSubject,
@@ -183,6 +186,8 @@ function CommitRowView({
       >
         <div
           ref={tooltipBody}
+          // Text cut off inside the card is read in the card itself; no second plain tooltip.
+          data-no-tooltip
           onPointerEnter={() => clearTimeout(tooltipTimer.current)}
           onPointerLeave={leaveTooltip}
           // The card's links and buttons sit in the row: clicks would select it, keys would search the log.
@@ -199,61 +204,63 @@ function CommitRowView({
     </span>
   );
   return (
-    <div
-      id={id}
-      role="option"
-      aria-selected={selected}
-      className={clsx(
-        styles.row,
-        onBranch && styles.currentBranch,
-        selected && styles.selected,
-        opts.showColumnDividers && styles.showDividers,
-      )}
-      style={{ top, height }}
-      onMouseDown={(e) => {
-        if (e.shiftKey) e.preventDefault(); // no text selection on range clicks
-        onPick(commitKey(c), e);
-      }}
-      onContextMenu={(e) => {
-        e.preventDefault();
-        showContextMenu(e, commitMenu(c, selectedCommits(), fileHistoryTarget));
-      }}
-    >
-      {repository && (
-        <RootCell
-          root={commitRepo(c)!}
-          segment={rootSegment}
-          names={opts.showRootNames}
-          showName={rootName}
-          width={repositoryWidth}
-        />
-      )}
-      {visibleIds.map((cid, _index, ids) => {
-        if (cid === SUBJECT_COLUMN.id) return subjectCell;
-        const column = columns.find((col) => col.id === cid);
-        if (!column) return null;
-        const width = opts.columnWidths[column.id] ?? column.width ?? 120;
-        return (
-          <span
-            key={cid}
-            className={clsx(
-              styles.columnCell,
-              // Dimmed with the subject: merge commits and commits outside the cherry-pick selection.
-              (merge || outsideUnpicked) && styles.muted,
-              column.id === "author" && mine && styles.mine,
-              column.id === "hash" && styles.hash,
-            )}
-            style={{ width }}
-            title={column.id === "author" ? authorLabel(c.author, c.email) : undefined}
-          >
-            {column.render(c)}
-            <RowResizeHandle
-              target={{ id: column.id, width, ...columnPrev(ids, column.id, opts, columns, repositoryNames) }}
-            />
-          </span>
-        );
-      })}
-    </div>
+    <CommitHoverCardContext.Provider value={tooltip}>
+      <div
+        id={id}
+        role="option"
+        aria-selected={selected}
+        className={clsx(
+          styles.row,
+          onBranch && styles.currentBranch,
+          selected && styles.selected,
+          opts.showColumnDividers && styles.showDividers,
+        )}
+        style={{ top, height }}
+        onMouseDown={(e) => {
+          if (e.shiftKey) e.preventDefault(); // no text selection on range clicks
+          onPick(commitKey(c), e);
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          showContextMenu(e, commitMenu(c, selectedCommits(), fileHistoryTarget));
+        }}
+      >
+        {repository && (
+          <RootCell
+            root={commitRepo(c)!}
+            segment={rootSegment}
+            names={opts.showRootNames}
+            showName={rootName}
+            width={repositoryWidth}
+          />
+        )}
+        {visibleIds.map((cid, _index, ids) => {
+          if (cid === SUBJECT_COLUMN.id) return subjectCell;
+          const column = columns.find((col) => col.id === cid);
+          if (!column) return null;
+          const width = opts.columnWidths[column.id] ?? column.width ?? 120;
+          return (
+            <span
+              key={cid}
+              className={clsx(
+                styles.columnCell,
+                // Dimmed with the subject: merge commits and commits outside the cherry-pick selection.
+                (merge || outsideUnpicked) && styles.muted,
+                column.id === "author" && mine && styles.mine,
+                column.id === "hash" && styles.hash,
+              )}
+              style={{ width }}
+              title={column.id === "author" && !tooltip ? authorLabel(c.author, c.email) : undefined}
+            >
+              {column.render(c)}
+              <RowResizeHandle
+                target={{ id: column.id, width, ...columnPrev(ids, column.id, opts, columns, repositoryNames) }}
+              />
+            </span>
+          );
+        })}
+      </div>
+    </CommitHoverCardContext.Provider>
   );
 }
 

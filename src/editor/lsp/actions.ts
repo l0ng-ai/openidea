@@ -39,6 +39,7 @@ import {
   formatAttachedDocument,
   formatDocument,
   reformatDialog,
+  snapshotImportsCleanup,
   vcsChangedRanges,
   type FormatResult,
 } from "./format";
@@ -193,12 +194,25 @@ export async function optimizeSnapshotImports(view: EditorView, path: string): P
       text = step.apply(text);
     }
   } catch (e) {
-    reportLspError(view, e, true);
+    // Without the server, the local clean-ups still apply; report only when they changed nothing.
+    if (!cleanUpSnapshotImports(view)) reportLspError(view, e, true);
     return;
   }
   // Typed over while the server worked: the edits no longer fit.
-  if (view.state.doc !== start || changes.empty) return;
-  view.dispatch({ changes, userEvent: "input.format" });
+  if (view.state.doc === start && !changes.empty) view.dispatch({ changes, userEvent: "input.format" });
+  cleanUpSnapshotImports(view);
+}
+
+/** Runs the `snapshotImportsCleanup` steps on the current text; true when one changed it. */
+function cleanUpSnapshotImports(view: EditorView): boolean {
+  let changed = false;
+  for (const cleanUp of view.state.facet(snapshotImportsCleanup)) {
+    const spec = cleanUp(view.state);
+    if (!spec) continue;
+    view.dispatch({ ...spec, userEvent: "input.format" });
+    changed = true;
+  }
+  return changed;
 }
 
 /** Languages Rearrange Code arranges (backend `doc_rearrange`). */
