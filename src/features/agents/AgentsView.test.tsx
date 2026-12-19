@@ -482,6 +482,14 @@ describe("Agents bulk actions", () => {
     disposeNewTask();
   });
 
+  it("leaves Shift+F10 in the search field to the field", () => {
+    setup();
+    select("one");
+    const search = screen.getByRole("textbox", { name: "Search tasks" });
+    expect(fireEvent.keyDown(search, { key: "F10", shiftKey: true })).toBe(true);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
   it("unarchives only archived tasks in a mixed selection", async () => {
     const tasks = [task("one"), task("two", "archived"), task("three", "archived")];
     useAgents.setState({ tasks: new Map(tasks.map((t) => [t.id, t])) });

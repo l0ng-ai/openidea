@@ -698,6 +698,8 @@ function AgentsDesktopView() {
       // The context-menu key / Shift+F10 opens the menu of the row the tree is on.
       onKeyDown={(e) => {
         if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) return;
+        // The search field and the row buttons keep their own menu.
+        if ((e.target as Element).closest("button, input, textarea")) return;
         const lead = treeRef.current?.leadKey();
         const row = lead && e.currentTarget.querySelector(`[data-tree-key="${CSS.escape(lead)}"]`);
         if (!row) return;
