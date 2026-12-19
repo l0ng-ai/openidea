@@ -41,6 +41,10 @@ impl RequestBody {
         &self.chunks
     }
 
+    pub(crate) fn has_binary(&self) -> bool {
+        self.chunks.iter().any(|c| matches!(c, BodyChunk::Binary { .. }))
+    }
+
     /// The bytes to send.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::new();

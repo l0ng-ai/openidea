@@ -122,7 +122,7 @@ pub(crate) fn prepare_with(raw: &RawRequest, sub: &Substitution<'_>) -> IdeResul
     let resolver = resolver_for(sub, raw);
     let mut missing = BTreeSet::new();
     let url = resolver.substitute(&raw.block.url, &mut missing);
-    let headers = substituted_headers(raw, &resolver, &mut missing);
+    let mut headers = substituted_headers(raw, &resolver, &mut missing);
     resolver.budget.check()?;
     let body = fill_body(&raw.body, &headers, &resolver, sub.base_dir, &mut missing, false)?;
     resolver.budget.check()?;
@@ -132,6 +132,9 @@ pub(crate) fn prepare_with(raw: &RawRequest, sub: &Substitution<'_>) -> IdeResul
         return Err(IdeError::invalid(format!("unresolved variable(s): {}{hint}", names.join(", "))));
     }
     let url = finalize_url(&url, &headers)?;
+    if !raw.body.is_empty() {
+        validate_json_body(raw, &mut headers, &body)?;
+    }
     Ok(PreparedRequest {
         name: raw.block.name.clone(),
         method: raw.block.method.clone(),
@@ -139,6 +142,59 @@ pub(crate) fn prepare_with(raw: &RawRequest, sub: &Substitution<'_>) -> IdeResul
         headers,
         body: (!raw.body.is_empty()).then_some(body),
     })
+}
+
+fn validate_json_body(raw: &RawRequest, headers: &mut Vec<(String, String)>, body: &RequestBody) -> IdeResult<()> {
+    let has_content_type = headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type"));
+    if has_content_type {
+        let media = media_type(headers);
+        if !crate::json::is_json_media_type(&media) {
+            return Ok(());
+        }
+        if body.has_binary() {
+            return Err(IdeError::invalid("invalid JSON body: binary content is not valid JSON"));
+        }
+        let text = body.display();
+        if text.trim().is_empty() {
+            return Ok(());
+        }
+        return crate::json::validate(&text).map_err(|err| format_json_error(raw, &text, &err));
+    }
+    if raw.block.method.eq_ignore_ascii_case("GRAPHQL")
+        || body.has_binary()
+        || raw.body.iter().any(|p| matches!(p, BodyPart::File(_)))
+    {
+        return Ok(());
+    }
+    let text = body.display();
+    if !crate::json::looks_like_json(&text) {
+        return Ok(());
+    }
+    crate::json::validate(&text).map_err(|err| format_json_error(raw, &text, &err))?;
+    headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
+    Ok(())
+}
+
+fn format_json_error(raw: &RawRequest, body_text: &str, err: &crate::json::JsonError) -> IdeError {
+    if let [BodyPart::File(path)] = raw.body.as_slice() {
+        return IdeError::invalid(format!(
+            "invalid JSON body in `{path}` (line {}, column {}): {}",
+            err.line, err.col, err.message
+        ));
+    }
+    let all_text = raw.body.iter().all(|part| matches!(part, BodyPart::Text(_)));
+    if all_text
+        && let Some(start_line) = raw.body_start_line
+        && body_text.split('\n').count() == raw.body.len()
+    {
+        return IdeError::invalid(format!(
+            "invalid JSON body (line {}, column {}): {}",
+            start_line as usize + err.line,
+            err.col,
+            err.message
+        ));
+    }
+    IdeError::invalid(format!("invalid JSON body (body line {}, column {}): {}", err.line, err.col, err.message))
 }
 
 fn resolver_for<'a>(sub: &'a Substitution<'_>, raw: &RawRequest) -> Resolver<'a> {
