@@ -19,9 +19,8 @@ import type { Diagnostic, MergeSides } from "@/bindings";
 import { embeddedEditorExtensions, scrollbarMarks, type ScrollbarMark } from "@/editor/api";
 import { setFindOpen } from "@/editor/core/cm/find";
 import { FindPanel, searchAgain, seedFind, type FindTarget } from "@/editor/core/view/FindBar";
-import { optimizeSnapshotImports } from "@/editor/lsp/actions";
 import { diagnosticMarks, diagnosticsExtension, toLintDiagnostics, type ProblemMark } from "@/editor/lsp/diagnostics";
-import { formatAsFile } from "@/editor/lsp/format";
+import { formatAsFile, snapshotImportsCleanup } from "@/editor/lsp/format";
 import { hoverExtension } from "@/editor/lsp/hover";
 import { lspTheme } from "@/editor/lsp/theme";
 import { javaUnresolvedTypeClass } from "@/editor/lsp/unresolvedTypes";
@@ -256,23 +255,6 @@ export function mergeResultDiagnostics(path: string, isJava: boolean, delay = RE
   ];
 }
 
-/**
- * Optimizes imports in the merge result pane: runs the language server's snapshot organize-imports
- * action, then deduplicates any remaining duplicate Java imports locally (e.g. when the server
- * could not organize due to errors in the merge result or no server is running).
- */
-export async function optimizeMergeResultImports(
-  view: EditorView,
-  path: string,
-  isJava: boolean,
-  isStale?: () => boolean,
-): Promise<void> {
-  await optimizeSnapshotImports(view, path);
-  if (!isJava || isStale?.()) return;
-  const spec = deduplicateJavaImports(view.state);
-  if (spec) view.dispatch({ ...spec, userEvent: "input.format" });
-}
-
 /** Whether `e` is one of the strokes bound to `actionId`. */
 function isStrokeOf(e: React.KeyboardEvent, actionId: string): boolean {
   const stroke = strokeOf(e.nativeEvent);
@@ -315,7 +297,6 @@ export function MergeEditor({ input }: { input: EditorInput }) {
   const leftHandleRef = useRef<HTMLDivElement>(null);
   const rightHandleRef = useRef<HTMLDivElement>(null);
   const resultView = useRef<EditorView | null>(null);
-  const resultEditSeq = useRef(0);
   const [navigation] = useState(() => new MergeNavigation());
   const oursView = useRef<EditorView | null>(null);
   const theirsView = useRef<EditorView | null>(null);
@@ -476,13 +457,13 @@ export function MergeEditor({ input }: { input: EditorInput }) {
         embeddedEditorExtensions(path),
         formatAsFile.of(path),
         mergeResultDiagnostics(path, supportsImportResolve),
+        supportsImportResolve ? snapshotImportsCleanup.of(deduplicateJavaImports) : [],
         lang,
         resultMarks(words),
         mergeStripe("result"),
         resultControls(controls),
         mergeTheme,
         EditorView.updateListener.of((u) => {
-          if (u.docChanged && !u.transactions.some((tr) => tr.isUserEvent("input.format"))) resultEditSeq.current++;
           if (u.selectionSet || mergeChanged(u)) refreshMergeActions(actionHost);
           if (!mergeChanged(u)) return;
           const changes = u.state.field(mergeField);
@@ -908,17 +889,6 @@ export function MergeEditor({ input }: { input: EditorInput }) {
     seedFind(findTarget, withReplace);
     setFind((f) => ({ pane, replace: withReplace, seq: (f?.seq ?? 0) + 1 }));
   };
-  const optimizeResultImports = () => {
-    const view = resultView.current;
-    if (!view) return;
-    const seq = resultEditSeq.current;
-    void optimizeMergeResultImports(
-      view,
-      path,
-      supportsImportResolve,
-      () => resultView.current !== view || resultEditSeq.current !== seq,
-    );
-  };
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.defaultPrevented) return;
     if (isStrokeOf(e, "find.inFile")) openFind(false);
@@ -927,24 +897,17 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       if (!findOpen.current) findPane.current = paneRef.current;
       if (!searchAgain(findTarget, isStrokeOf(e, "find.next"))) openFind(false);
     } else if (e.key === "Escape" && findOpen.current) closeFind();
-    else if (resultRef.current?.contains(e.target as Node) && isStrokeOf(e, "code.optimizeImports"))
-      optimizeResultImports();
     else return;
     e.preventDefault();
     e.stopPropagation();
   };
 
-  // The IDE's Find would search the editor tab last active; Optimize Imports in the result pane
-  // also runs local Java import deduplication after the LSP snapshot source action.
+  // The IDE's Find would search the editor tab last active: keep the keys for this merge.
   useEffect(
     () =>
       registerKeyClaim((e, stroke) => {
         if (!(e.target instanceof Node) || !rootRef.current?.contains(e.target)) return false;
-        if (FIND_ACTIONS.some((id) => bindingsFor(id).some((b) => normalizeBinding(b) === stroke))) return true;
-        return (
-          !!resultRef.current?.contains(e.target) &&
-          bindingsFor("code.optimizeImports").some((b) => normalizeBinding(b) === stroke)
-        );
+        return FIND_ACTIONS.some((id) => bindingsFor(id).some((b) => normalizeBinding(b) === stroke));
       }),
     [],
   );
