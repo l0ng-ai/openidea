@@ -14690,3 +14690,64 @@ async fn svelte_server_edits_join_a_file_move() {
     assert!(edits(&to).is_empty());
     h.mgr.shutdown_all().await;
 }
+
+/// A notification delayed until after its instance is cleaned up must not mark the
+/// restarted server Busy or revive diagnostics of a file the new instance never publishes.
+#[tokio::test(flavor = "multi_thread")]
+async fn stale_generation_notifications_do_not_revive_busy_or_closed_file_diagnostics() {
+    let h = harness(&[("mock", incremental_caps())]);
+    let (_open, open_path) = h.open("open.mk", "let x = 1;\n");
+    let (closed, closed_path) = h.open("closed.mk", "let y = 2;\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let s = h.launcher.state("mock");
+    h.mgr.did_close(closed);
+    eventually(|| !s.docs.lock().contains_key(&uri_of(&closed_path))).await;
+
+    let id = h.mgr.servers()[0].id;
+    let hold = h.mgr.hold_notifications(id).expect("server running");
+    let batch: Vec<Value> = (0..200)
+        .map(|line| {
+            json!({
+                "range": {"start":{"line": 0, "character": 0},"end":{"line": 0, "character": 1}},
+                "message": format!("batch {line}")
+            })
+        })
+        .collect();
+    s.peer()
+        .notify("textDocument/publishDiagnostics", json!({ "uri": uri_of(&open_path), "diagnostics": batch }))
+        .unwrap();
+    eventually(|| hold.entered()).await;
+    s.peer()
+        .notify("$/progress", json!({ "token": "index", "value": { "kind": "begin", "title": "Indexing" } }))
+        .unwrap();
+    s.peer()
+        .notify(
+            "textDocument/publishDiagnostics",
+            json!({ "uri": uri_of(&closed_path), "diagnostics": [{
+                "range": {"start":{"line":0,"character":0},"end":{"line":0,"character":1}},
+                "message": "closed file"
+            }] }),
+        )
+        .unwrap();
+    // The reader queues notifications; give it time to enqueue the two that follow the held one.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    s.peer().kill();
+
+    eventually(|| s.launches.load(Ordering::SeqCst) == 2).await;
+    h.wait_status("mock", ServerStatus::Ready).await;
+    assert_eq!(h.mgr.servers()[0].status, ServerStatus::Ready);
+
+    hold.open();
+    eventually(|| hold.handled() >= 3).await;
+    assert_eq!(
+        h.mgr.servers()[0].status,
+        ServerStatus::Ready,
+        "a delayed progress begin from the closed generation must not keep the restarted server Busy"
+    );
+    let closed_shown = shown(&h, &closed_path, "mock").unwrap_or_default();
+    assert!(
+        closed_shown.is_empty(),
+        "a delayed publishDiagnostics for a closed file must not revive problems: {closed_shown:?}"
+    );
+    h.mgr.shutdown_all().await;
+}
