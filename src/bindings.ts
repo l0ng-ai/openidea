@@ -1209,6 +1209,11 @@ export const commands = {
 	/**  Size and text/binary classification, from the file's head only. */
 	fsProbe: (path: string) => typedError<FileProbe, IdeError>(__TAURI_INVOKE("fs_probe", { path })),
 	fsReadDir: (path: string) => typedError<FileEntry[], IdeError>(__TAURI_INVOKE("fs_read_dir", { path })),
+	/**
+	 *  Reads only the requested lines of each file, as `fs_read_text` reads each file: `None` for a
+	 *  file that can't be read, and `None` for a line past the end. Cancellable with `cancel_request`.
+	 */
+	fsReadFileLines: (request: RequestId, files: FileLinesQuery[]) => typedError<((string | null)[] | null)[], IdeError>(__TAURI_INVOKE("fs_read_file_lines", { request, files })),
 	/**  An image file as a `data:` URL. */
 	fsReadImage: (path: string) => typedError<string, IdeError>(__TAURI_INVOKE("fs_read_image", { path })),
 	/**  Up to `len` bytes from `offset` (capped per call), base64-encoded. */
@@ -12036,6 +12041,12 @@ export type FileLineStats = {
 	oldPath: string | null,
 	added: number,
 	removed: number,
+};
+
+/**  Path and 0-based line numbers to read for a preview. */
+export type FileLinesQuery = {
+	path: string,
+	lines: number[],
 };
 
 /**  The resolved gutter markers of one file. */

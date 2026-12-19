@@ -23,6 +23,7 @@ import {
   hint,
   lspRequest,
   openLocation,
+  readLinesAt,
   readManyFileLines,
   reportError,
   withDocument,
@@ -263,10 +264,16 @@ interface FetchedUsages {
   librariesSearched?: boolean;
 }
 
-/** Paths whose lines are read to show these usages: not those the server gave along. */
-function pathsToRead(locs: readonly Location[], classified: readonly ClassifiedReference[]): string[] {
+/** Locations whose lines are read to show these usages: not those the server gave along. */
+function locationsToRead(locs: readonly Location[], classified: readonly ClassifiedReference[]): Location[] {
   const given = new Set(classified.filter((r) => r.text != null).map((r) => usageLocationKey(r.location)));
-  return locs.filter((l) => !given.has(usageLocationKey(l))).map((l) => l.path);
+  return locs.filter((l) => !given.has(usageLocationKey(l)));
+}
+
+function sparseLines(cached: ReadonlyMap<number, string>): string[] {
+  const lines: string[] = [];
+  for (const [line, text] of cached) lines[line] = text;
+  return lines;
 }
 
 /**
@@ -297,27 +304,50 @@ export async function fetchUsages(
   // Names the server doesn't connect (pytest fixtures): their provider answers instead.
   const contributed = await contributedUsages({ doc: c.doc, path: c.path, pos: { line: c.line, col: c.col } }, request);
   if (contributed) {
-    const lines = await readManyFileLines(contributed.map((l) => l.path));
+    const lines = await readLinesAt(contributed);
     return { groups: groupUsages(contributed, lines, []), note: null, librariesSkipped: false };
   }
   let settled = false;
   // Partial results repeat those found before: lines read from disk are kept for the search.
-  const fromDisk = new Map<string, string[]>();
+  const fromDisk = new Map<string, Map<number, string>>();
   let reading: Promise<unknown> | null = null;
-  const readLines = (paths: readonly string[]) => {
-    const unique = [...new Set(paths)];
+  const readLines = (locs: readonly Location[]) => {
+    const unique = [...new Set(locs.map((l) => l.path))];
     // Virtual documents are read as before: their own requests are shared while in flight.
     const virtual = readManyFileLines(unique.filter(isVirtualUri));
     // One result at a time, so each reads only what those before it did not.
     const read = (reading ?? Promise.resolve()).then(async () => {
-      const files = await readManyFileLines(unique.filter((p) => !isVirtualUri(p) && !fromDisk.has(p)));
-      for (const [p, lines] of files) if (lines && !editorsFor(p)[0]) fromDisk.set(p, lines);
-      const out = new Map([...(await virtual), ...files]);
+      const need = locs.filter((l) => {
+        if (isVirtualUri(l.path)) return false;
+        return !fromDisk.get(l.path)?.has(l.range.start.line);
+      });
+      const files = await readLinesAt(need);
+      for (const l of need) {
+        const lines = files.get(l.path);
+        const text = lines?.[l.range.start.line];
+        if (lines && text !== undefined && !editorsFor(l.path)[0]) {
+          let cached = fromDisk.get(l.path);
+          if (!cached) fromDisk.set(l.path, (cached = new Map()));
+          cached.set(l.range.start.line, text);
+        }
+      }
+      const virtualFiles = await virtual;
+      const out = new Map(virtualFiles);
       // An open editor's text is taken afresh: it may have changed since the last result.
       for (const p of unique) {
-        if (out.has(p)) continue;
+        if (virtualFiles.has(p)) continue;
+        if (files.has(p)) {
+          const cached = fromDisk.get(p);
+          out.set(p, cached ? sparseLines(cached) : (files.get(p) ?? null));
+          continue;
+        }
         const editor = editorsFor(p)[0];
-        out.set(p, editor ? editor.view.state.doc.toJSON() : (fromDisk.get(p) ?? null));
+        if (editor) {
+          out.set(p, editor.view.state.doc.toJSON());
+          continue;
+        }
+        const cached = fromDisk.get(p);
+        out.set(p, cached ? sparseLines(cached) : null);
       }
       return out;
     });
@@ -327,7 +357,7 @@ export async function fetchUsages(
   const channel = new Channel<References>();
   channel.onmessage = (refs) => {
     if (!onPartial) return;
-    void readLines(pathsToRead(refs.locations, refs.classified ?? [])).then((files) => {
+    void readLines(locationsToRead(refs.locations, refs.classified ?? [])).then((files) => {
       if (settled) return;
       onPartial({
         groups: groupUsages(refs.locations, files, refs.classified ?? []),
@@ -374,8 +404,8 @@ export async function fetchUsages(
     note = fb.note;
   }
   if (!indexed) note ??= tx("May be incomplete: plugin indexes are still updating");
-  const paths = pathsToRead(locs, classified);
-  const files = await (reading ? readLines(paths) : readManyFileLines(paths));
+  const needed = locationsToRead(locs, classified);
+  const files = await (reading ? readLines(needed) : readLinesAt(needed));
   return { groups: groupUsages(locs, files, classified), note, librariesSkipped, librariesSearched };
 }
 
@@ -532,7 +562,7 @@ export async function showUsageResults(arg: unknown) {
   openUsageTab({ ...base, loading: true, groups: [], error: null, note: null });
   toolWindowService().show("usages");
   clearLineTokens();
-  const files = await readManyFileLines(locs.map((l) => l.path));
+  const files = await readLinesAt(locs);
   replaceUsageTab(id, {
     ...base,
     loading: false,

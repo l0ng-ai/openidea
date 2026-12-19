@@ -1,6 +1,6 @@
 /** Reading other files' text for previews (definitions, choosers), and backend documents for them. */
 import { editorsFor } from "@/editor/api";
-import { call, commands, isTauri } from "@/platform/ipc";
+import { call, commands, isCancelled, isTauri, nextRequestId } from "@/platform/ipc";
 import { isVirtualUri, virtualDocument } from "@/platform/virtualDocs";
 
 /**
@@ -61,6 +61,62 @@ export async function readManyFileLines(
     }
   };
   await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, worker));
+  return out;
+}
+
+/** A location whose start line is needed for a preview. */
+type LineLocation = { path: string; range: { start: { line: number } } };
+
+/**
+ * Start lines of `locations`, keyed like {@link readManyFileLines}: an open editor's text
+ * (unsaved edits included), a virtual document in full, otherwise only the requested lines
+ * from disk. Missing files map to `null`; a line past the end is absent.
+ */
+export async function readLinesAt(locations: readonly LineLocation[]): Promise<Map<string, string[] | null>> {
+  const wanted = new Map<string, Set<number>>();
+  for (const l of locations) {
+    let lines = wanted.get(l.path);
+    if (!lines) wanted.set(l.path, (lines = new Set()));
+    lines.add(l.range.start.line);
+  }
+  const out = new Map<string, string[] | null>();
+  const onDisk: { path: string; lines: number[] }[] = [];
+  const local: string[] = [];
+  for (const [path, lines] of wanted) {
+    if (isTauri() && !editorsFor(path)[0] && !isVirtualUri(path)) onDisk.push({ path, lines: [...lines] });
+    else local.push(path);
+  }
+  if (onDisk.length) {
+    try {
+      const got = await call(commands.fsReadFileLines(nextRequestId(), onDisk));
+      onDisk.forEach((query, i) => {
+        const open = editorsFor(query.path)[0];
+        if (open) {
+          out.set(query.path, open.view.state.doc.toJSON());
+          return;
+        }
+        const lines = got[i];
+        if (lines == null) {
+          out.set(query.path, null);
+          return;
+        }
+        const sparse: string[] = [];
+        query.lines.forEach((line, j) => {
+          const text = lines[j];
+          if (text != null) sparse[line] = text;
+        });
+        out.set(query.path, sparse);
+      });
+    } catch (e) {
+      if (isCancelled(e)) throw e;
+      local.push(...onDisk.map((q) => q.path));
+    }
+  }
+  await Promise.all(
+    local.map(async (path) => {
+      out.set(path, await readFileLines(path));
+    }),
+  );
   return out;
 }
 
