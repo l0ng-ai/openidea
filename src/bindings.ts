@@ -9143,6 +9143,8 @@ export type DataSource_Deserialize = {
 	driver?: DbDriver,
 	/**  An app-wide driver profile id; classpaths never come from a project. */
 	jdbcDriver?: string,
+	/**  JDK home the JDBC driver process runs on, on the database host; empty: detect one. */
+	jdkHome?: string,
 	host?: string,
 	port?: number | null,
 	database?: string,
@@ -9192,6 +9194,8 @@ export type DataSource_Serialize = {
 	driver: DbDriver,
 	/**  An app-wide driver profile id; classpaths never come from a project. */
 	jdbcDriver?: string,
+	/**  JDK home the JDBC driver process runs on, on the database host; empty: detect one. */
+	jdkHome?: string,
 	host: string,
 	port: number | null,
 	database: string,

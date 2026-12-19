@@ -535,6 +535,9 @@
 .form > * {
   min-width: 0;
 }
+.formFlush {
+  padding: 0;
+}
 .formLabel {
   color: var(--fg-secondary);
   text-align: right;
