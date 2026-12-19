@@ -5586,6 +5586,8 @@ export type AgentProvider_Deserialize = {
 	base?: string | null,
 	/**  A built-in agent, of which another instance can be added. */
 	canDuplicate?: boolean,
+	/**  It takes model IDs it doesn't list, so one can be typed in. */
+	acceptsAnyModel?: boolean,
 	/**  Environment variables it starts with (from its agent file). */
 	env: { [key in string]: string },
 	/**  Settings (models, modes…) the agent offered last time it ran; empty before its first session. */
@@ -5625,6 +5627,8 @@ export type AgentProvider_Serialize = {
 	base?: string | null,
 	/**  A built-in agent, of which another instance can be added. */
 	canDuplicate: boolean,
+	/**  It takes model IDs it doesn't list, so one can be typed in. */
+	acceptsAnyModel: boolean,
 	/**  Environment variables it starts with (from its agent file). */
 	env: { [key in string]: string },
 	/**  Settings (models, modes…) the agent offered last time it ran; empty before its first session. */
@@ -5808,6 +5812,11 @@ export type AgentSettings_Deserialize = {
 	/**  Settings new tasks of an agent start with: agent id → option id → value. */
 	defaults?: { [key in string]: { [key in string]: string } },
 	/**
+	 *  Model IDs typed in for an agent that doesn't list them (relay services): agent id → IDs.
+	 *  User settings only.
+	 */
+	customModels?: { [key in string]: string[] },
+	/**
 	 *  MCP servers passed to coding agents in `session/new`, `session/load` and `session/fork`,
 	 *  keyed by server name (`[agents.mcpServers.<name>]`).
 	 */
@@ -5914,6 +5923,11 @@ export type AgentSettings_Serialize = {
 	idleReleaseMinutes: number,
 	/**  Settings new tasks of an agent start with: agent id → option id → value. */
 	defaults: { [key in string]: { [key in string]: string } },
+	/**
+	 *  Model IDs typed in for an agent that doesn't list them (relay services): agent id → IDs.
+	 *  User settings only.
+	 */
+	customModels: { [key in string]: string[] },
 	/**
 	 *  MCP servers passed to coding agents in `session/new`, `session/load` and `session/fork`,
 	 *  keyed by server name (`[agents.mcpServers.<name>]`).

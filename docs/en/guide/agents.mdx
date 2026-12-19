@@ -68,6 +68,8 @@ Codex keeps its own project trust decision. If it disables the current project's
 
     Available models depend on the installed agent and account. If a selected model is removed, choose another before starting. Refreshing does not change running tasks.
 
+    Claude Code and Codex also run models they don't list, such as those of a relay service: type the model ID in the model picker, or under **New Tasks** in **Settings › Agents › Coding Agents**, and press Enter. The ID is sent as typed and stays in the list. If the agent or service refuses it, the task shows their error.
+
     The version below the prompt is reported by a fresh agent initialization when this page is shown or the window regains focus. After updating a CLI, return to this page to refresh it. This does not restart running tasks; an already running agent process keeps its original version until it exits.
 
   </Step>

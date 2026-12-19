@@ -64,6 +64,7 @@ import {
   retryParts,
   untilReset,
   type ComposerDraft,
+  withCustomModels,
 } from "../composerModel";
 import { formatDuration } from "../conversation";
 import { useEffortFocus } from "../effortFocus";
@@ -79,6 +80,7 @@ import {
   replySettings,
   promptOf,
   NO_COMMANDS,
+  customModels,
   draftConfig,
   refreshModelsForProvider,
   removeQueued,
@@ -578,7 +580,11 @@ export function SessionComposer({
   const catalog = useAgents((s) => s.modelCatalogs.get(replyProvider));
   const requestingModels = useAgents((s) => s.modelRequests.has(replyProvider));
   const model = task.config.find((o) => o.category === "model");
-  const catalogModel = (catalog?.config ?? provider?.config)?.find((o) => o.category === "model");
+  const typedModels = useProject((s) => customModels(provider, s.settings));
+  const catalogModel = useMemo(
+    () => withCustomModels(catalog?.config ?? provider?.config ?? [], typedModels).find((o) => o.category === "model"),
+    [catalog?.config, provider?.config, typedModels],
+  );
   const canRefreshModels =
     !changingAgent &&
     task.status !== "archived" &&

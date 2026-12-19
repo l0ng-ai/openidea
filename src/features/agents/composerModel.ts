@@ -715,6 +715,27 @@ export function modelConfigOptions(config: readonly AgentConfigOption[]): AgentC
   return config.filter(isModelConfig);
 }
 
+/** Adds the model IDs typed in for the agent to the models it lists. */
+export function withCustomModels(
+  config: readonly AgentConfigOption[],
+  models: readonly string[],
+): readonly AgentConfigOption[] {
+  if (!models.length) return config;
+  return config.map((o) =>
+    o.category === "model"
+      ? {
+          ...o,
+          values: [
+            ...o.values,
+            ...models
+              .filter((id) => !o.values.some((v) => v.value === id))
+              .map((id) => ({ value: id, name: id, description: null })),
+          ],
+        }
+      : o,
+  );
+}
+
 /** The settings shown in the composer, in toolbar order. */
 export function mainOptions(config: readonly AgentConfigOption[]): AgentConfigOption[] {
   return [

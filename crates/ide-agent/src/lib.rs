@@ -776,12 +776,22 @@ impl Shared {
         self.config_for_new_task(config, provider)
     }
 
+    fn accepts_any_model(&self, provider: &str) -> bool {
+        self.spec(provider).is_some_and(|spec| spec.driver.accepts_any_model())
+    }
+
     fn session_config(&self, provider: &str, wanted: &[AgentConfigChoice]) -> Vec<AgentConfigOption> {
         let catalog = self.paths.catalogs.cached(self, provider);
         let mut levels = self.thought_levels_for_new_task(catalog.thought_levels, provider);
         let mut config = self.config_for_new_task(catalog.config, provider);
         for choice in wanted {
             if let Some(o) = config.iter_mut().find(|o| o.id == choice.id) {
+                if o.category.as_deref() == Some("model")
+                    && !o.values.iter().any(|v| v.value == choice.value)
+                    && self.accepts_any_model(provider)
+                {
+                    o.values.push(config::unlisted_model(&choice.value));
+                }
                 o.current = Some(choice.value.clone());
             }
         }
@@ -7833,9 +7843,11 @@ impl Task {
 
     async fn switch_discovered_model(&self, target: AgentConfigOption, value: String) -> IdeResult<()> {
         let provider = self.state.lock().task.provider.clone();
-        let candidate = self.shared.paths.catalogs.listed_model(&self.shared, &provider, &value).ok_or_else(|| {
-            IdeError::invalid(format!("{} has no value {value} in the current model catalog", target.name))
-        })?;
+        let candidate =
+            self.shared.paths.catalogs.selectable_model(&self.shared, &provider, &value).ok_or_else(|| {
+                IdeError::invalid(format!("{} has no value {value} in the current model catalog", target.name))
+            })?;
+        let unlisted = self.shared.paths.catalogs.is_unlisted(&self.shared, &provider, &value);
         let selection = {
             let mut s = self.state.lock();
             if s.task.status == AgentStatus::Archived {
@@ -7861,6 +7873,9 @@ impl Task {
         let result = if let Some(live) = live.as_ref().filter(|l| !l.peer.is_closed()) {
             let (method, mut params) = config::set_request(&target, &value);
             params["sessionId"] = json!(live.session);
+            if unlisted {
+                set_openidea_meta(&mut params, "unlistedModel", json!(true));
+            }
             match live.peer.request::<_, Value>(method, params, None).await {
                 Ok(reply) if config::accepts_model(&reply, &target.id, &value) => Ok(Some(reply)),
                 Ok(_) => Err(format!("The agent did not switch to model {value}.")),
@@ -7915,6 +7930,11 @@ impl Task {
             let s = self.state.lock();
             if s.model_choice != model_choice {
                 return Ok(());
+            }
+            // Reopening the session helps when its list is older than the catalog. The agent
+            // never listed this model, so its answer stands.
+            if unlisted && let Err(error) = refused {
+                return Err(IdeError::unavailable(error));
             }
             if s.session_id.is_none()
                 || live.as_ref().is_some_and(|l| !l.resumable)
@@ -9432,7 +9452,14 @@ impl Task {
             // per-model choice missing from the stale list to reach `set_config`, which refreshes
             // the catalog once before rejecting an unknown value.
             let copilot_stale_probe = spec.driver == provider::Driver::Copilot && (pending_missing || explicit_missing);
-            if pending_missing && !copilot_stale_probe {
+            // The agent decides about a model it doesn't list, and its refusal reaches the user.
+            let unlisted_model = self.shared.paths.catalogs.is_unlisted(&self.shared, provider_id, &choice.value)
+                && options.iter().any(|o| {
+                    o.id == choice.id
+                        && o.category.as_deref() == Some("model")
+                        && !o.values.iter().any(|v| v.value == choice.value)
+                });
+            if pending_missing && !copilot_stale_probe && !unlisted_model {
                 return Err(SessionOpenError::no_fallback(format!(
                     "The reloaded session does not offer model {}.",
                     choice.value
@@ -9473,13 +9500,17 @@ impl Task {
             // even when it currently looks the same, so subsequent turns receive the override.
             let already =
                 o.id != "service_tier" && (known || explicit) && o.current.as_deref() == Some(choice.value.as_str());
-            if already || (!copilot_stale_probe && !o.values.iter().any(|v| v.value == choice.value)) {
+            if already || (!copilot_stale_probe && !unlisted_model && !o.values.iter().any(|v| v.value == choice.value))
+            {
                 continue;
             }
             let required_ceiling_opt = ceiling_active && config::is_approval_option(&o);
             self.config_sent.lock().insert((choice.id.clone(), choice.value.clone()));
             let (method, mut params) = config::set_request(&o, &choice.value);
             params["sessionId"] = json!(session_id);
+            if unlisted_model {
+                set_openidea_meta(&mut params, "unlistedModel", json!(true));
+            }
             match peer.request::<_, Value>(method, params, None).await {
                 Ok(reply) => {
                     let observed = client.take_opening_config();
@@ -9541,7 +9572,7 @@ impl Task {
                         choice.id, choice.value
                     )));
                 }
-                Err(e) if optimizing || pending || explicit || handoff || required_ceiling_opt => {
+                Err(e) if optimizing || pending || explicit || handoff || required_ceiling_opt || unlisted_model => {
                     return Err(SessionOpenError::no_fallback(self.describe(e)));
                 }
                 Err(e) => tracing::warn!("agent task {}: setting {} to {} failed: {e}", self.id, o.id, choice.value),

@@ -40,7 +40,7 @@ import { ConfigPickers } from "./ConfigPickers";
 import { McpPicker } from "./McpPicker";
 import { MemoryPicker } from "./MemoryPicker";
 import { SkillsPicker } from "./SkillsPicker";
-import { isPerModelOption, isPerModelOptionId, TASK_ONLY_APPROVAL } from "./composerModel";
+import { isPerModelOption, isPerModelOptionId, TASK_ONLY_APPROVAL, withCustomModels } from "./composerModel";
 import {
   closeAutomationDialog,
   confirmDiscardAutomationPrompt,
@@ -55,7 +55,7 @@ import {
 import { useAgentSettings } from "@/platform/agentSettings";
 import { providerIcon } from "./model";
 import { providerOptions as buildProviderOptions } from "./providerOptions";
-import { draftModelSettings, refreshModelsForProvider, useAgents } from "./store";
+import { customModels, draftModelSettings, refreshModelsForProvider, useAgents } from "./store";
 import styles from "./Automations.module.css";
 
 type TriggerKind = AutomationTrigger["kind"];
@@ -506,6 +506,8 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
     [selectedProvider, agentSettings.defaults],
   );
 
+  const typedModels = useProject((s) => customModels(selectedProvider, s.settings));
+
   // Exclude interactive permission/approval controls here so they don't conflict with Unattended Permissions.
   const providerConfig = useMemo<AgentConfigOption[]>(() => {
     const offered = catalog?.config ?? selectedProvider?.config ?? [];
@@ -514,7 +516,9 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
       priorModel && configChoices.base[priorModel.id] !== undefined && !offered.some((o) => o.category === "model")
         ? [...offered, { ...priorModel, values: [] }]
         : offered;
-    const base = source.filter((o) => !isPerModelOption(o) && !isExcludedAutomationOption(o));
+    const base = withCustomModels(source, typedModels).filter(
+      (o) => !isPerModelOption(o) && !isExcludedAutomationOption(o),
+    );
     const resolved = base.map((o) => {
       const explicit = configChoices.base[o.id];
       const choice = explicit ?? providerDefaultsMap[o.id];
@@ -547,7 +551,7 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
       );
     }
     return resolved;
-  }, [catalog, selectedProvider, configChoices, providerDefaultsMap]);
+  }, [catalog, selectedProvider, configChoices, providerDefaultsMap, typedModels]);
 
   const modelOption = providerConfig.find((o) => o.category === "model");
   const selectedModel = modelOption?.current ?? null;
@@ -575,7 +579,10 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
     selectedModel && Object.hasOwn((catalog ?? selectedProvider)?.thoughtLevels ?? {}, selectedModel),
   );
   const unknownModelSettings = Boolean(
-    selectedModel && modelOption?.values.some((v) => v.value === selectedModel) && !thoughtLevelsLoaded,
+    selectedModel &&
+    modelOption?.values.some((v) => v.value === selectedModel) &&
+    !typedModels.includes(selectedModel) &&
+    !thoughtLevelsLoaded,
   );
   useEffect(() => {
     if (!selectedProviderId || !canRefreshModels || !selectedModel || !unknownModelSettings) return;
@@ -839,6 +846,7 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
             <div className={styles.promptBar}>
               <ConfigPickers
                 key={providerId}
+                provider={providerId}
                 config={providerConfig}
                 onChange={handleConfigChange}
                 modelRefresh={

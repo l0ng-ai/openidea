@@ -1701,6 +1701,26 @@ describe("the agent list", () => {
     expect(screen.getByRole("button", { name: "Model" })).toHaveTextContent("Opus");
   });
 
+  it("stages a typed model as the default and keeps it selectable", async () => {
+    const commands = new FakeCommands();
+    commands.list = [{ ...claudeProvider("claude"), acceptsAnyModel: true, config: [model] }];
+    await open(commands);
+    const type = (id: string) => {
+      fireEvent.click(screen.getByRole("button", { name: "Model" }));
+      const search = screen.getByPlaceholderText("Search or enter a model ID");
+      fireEvent.change(search, { target: { value: id } });
+      fireEvent.keyDown(search, { key: "Enter" });
+    };
+    type("  ");
+    expect(screen.getByRole("button", { name: "Model" })).toHaveTextContent("Agent's default (Sonnet)");
+    type(" relay/glm-6 ");
+    expect(screen.getByRole("button", { name: "Model" })).toHaveTextContent(/^relay\/glm-6$/);
+    type("opus");
+    expect(screen.getByRole("button", { name: "Model" })).toHaveTextContent("Opus");
+    fireEvent.click(screen.getByRole("button", { name: "Model" }));
+    expect(screen.getByRole("option", { name: "relay/glm-6" })).toBeInTheDocument();
+  });
+
   it("shows Cursor per-model defaults, prunes stale choices on model switch, and fetches unknown models", async () => {
     const commands = new FakeCommands();
     const refreshModels = vi.fn().mockResolvedValue({
