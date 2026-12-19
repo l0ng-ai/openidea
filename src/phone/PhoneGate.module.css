@@ -417,6 +417,23 @@
   font-size: var(--fs-small);
   color: var(--fg-secondary);
 }
+.widget small.relayed {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.widget small.relayed > span:last-child {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.relayDot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warning);
+}
 :global(html[data-phone-scanning]),
 :global(html[data-phone-scanning]) body,
 :global(html[data-phone-scanning]) .panel,

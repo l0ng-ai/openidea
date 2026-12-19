@@ -8062,5 +8062,6 @@
   "Project data sources found": "Project data sources found",
   ".idea/dataSources.xml lists data sources this project doesn't have: {names}": ".idea/dataSources.xml lists data sources this project doesn't have: {names}",
   "Cannot import data sources": "Cannot import data sources",
-  "Requesting file information from {host}…": "Requesting file information from {host}…"
+  "Requesting file information from {host}…": "Requesting file information from {host}…",
+  "Desktop fonts are not loaded over a relay": "Desktop fonts are not loaded over a relay"
 }
