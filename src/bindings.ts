@@ -90,6 +90,11 @@ export const commands = {
 	 *  file; refuses built-in and ACP Registry ids and taken ids.
 	 */
 	agentCustomSave: (input: CustomAgentInput) => typedError<null, IdeError>(__TAURI_INVOKE("agent_custom_save", { input })),
+	/**
+	 *  Sets the SVG or PNG file (a path on this host) shown as custom agent `id`'s logo, or with `dark`
+	 *  its logo in dark themes; `None` clears it.
+	 */
+	agentCustomSetIcon: (id: string, dark: boolean, icon: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_custom_set_icon", { id, dark, icon })),
 	/**  `delete_session`: also move the agent CLI's own record of the session to the trash. */
 	agentDelete: (task: string, removeWorktree: boolean, deleteSession: boolean | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_delete", { task, removeWorktree, deleteSession })),
 	/**  Clears a task's interrupted state without sending a continuation prompt. */
@@ -4677,6 +4682,18 @@ export type AgentFormOption = {
 	description?: string,
 };
 
+/**  An agent's own logo. Images are `data:` or HTTPS URLs, to be shown only as an `<img>`. */
+export type AgentIcon = {
+	/**  The files its own agent file names (`icon`, `iconDark`). */
+	file: string | null,
+	fileDark: string | null,
+	/**  The images in those files; `None` for one that cannot be used. */
+	url: string | null,
+	urlDark: string | null,
+	/**  The ACP Registry's single-colour icon, drawn in black. */
+	registryUrl: string | null,
+};
+
 export type AgentImage = {
 	mimeType: string,
 	/**  Base64, without a `data:` prefix. */
@@ -5587,6 +5604,8 @@ export type AgentProvider_Deserialize = {
 	canCheckCliUpdate?: boolean,
 	/**  The built-in agent this one is an instance of. */
 	base?: string | null,
+	/**  The logo its agent file or the ACP Registry gives it. */
+	icon?: AgentIcon | null,
 	/**  A built-in agent, of which another instance can be added. */
 	canDuplicate?: boolean,
 	/**  It takes model IDs it doesn't list, so one can be typed in. */
@@ -5628,6 +5647,8 @@ export type AgentProvider_Serialize = {
 	canCheckCliUpdate: boolean,
 	/**  The built-in agent this one is an instance of. */
 	base?: string | null,
+	/**  The logo its agent file or the ACP Registry gives it. */
+	icon?: AgentIcon | null,
 	/**  A built-in agent, of which another instance can be added. */
 	canDuplicate: boolean,
 	/**  It takes model IDs it doesn't list, so one can be typed in. */
@@ -9092,6 +9113,9 @@ export type CustomAgentInput = {
 	command: string,
 	args?: string[],
 	env?: { [key in string]: string },
+	/**  SVG or PNG files on the machine that runs the agent, shown as its logo. */
+	icon?: string | null,
+	iconDark?: string | null,
 };
 
 /**  Imported editor colour scheme on top of a built-in base. */
@@ -18947,6 +18971,8 @@ export type RegistryAgent = {
 	website: string | null,
 	authors: string[],
 	license: string | null,
+	/**  Its single-colour icon, over HTTPS. */
+	iconUrl: string | null,
 	/**
 	 *  How it installs here; `None` when it no longer can (an installed agent whose
 	 *  runtime went away).

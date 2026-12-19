@@ -69,9 +69,10 @@ import {
 } from "../composerModel";
 import { formatDuration } from "../conversation";
 import { useEffortFocus } from "../effortFocus";
-import { age, interruptionBannerText, isBusy, isInterrupted, isWaitingForNetwork, providerIcon } from "../model";
+import { age, interruptionBannerText, isBusy, isInterrupted, isWaitingForNetwork, providerLogo } from "../model";
 import { asksInCard, type PermissionEntry } from "../permission";
 import {
+  agentIcon,
   cancelQueuedEdit,
   clearQueuedEdit,
   dismissInterruptedTask,
@@ -574,7 +575,7 @@ export function SessionComposer({
     .map((p) => ({
       value: p.id,
       label: p.name,
-      icon: providerIcon(p.id, p.base),
+      icon: providerLogo(p),
       verbatim: true,
       disabled: !p.installed,
     }));
@@ -985,7 +986,7 @@ export function SessionComposer({
                       phone ? (
                         (option?.label ?? replyProvider)
                       ) : (
-                        <Icon name={option?.icon ?? providerIcon(replyProvider)} size={14} />
+                        <Icon name={option?.icon ?? agentIcon(replyProvider, providers)} size={14} />
                       )
                     }
                     onChange={(id) => void executeAction("agents.chooseReplyAgent", { task: task.id, provider: id })}

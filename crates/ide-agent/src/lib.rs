@@ -2139,6 +2139,14 @@ impl AgentManager {
         Ok(())
     }
 
+    /// Sets or clears a custom agent's icon file (`dark`: the one for dark themes).
+    pub fn set_custom_agent_icon(&self, id: &str, dark: bool, icon: Option<&str>) -> IdeResult<()> {
+        let Some(dir) = self.shared.paths.custom_agents_dir.as_deref() else {
+            return Err(IdeError::unavailable("there is no custom agents directory"));
+        };
+        provider::set_custom_icon(dir, id, dark, icon)
+    }
+
     /// Removes a custom agent's file (registry installs go through `registry_remove`).
     pub fn remove_custom_agent(&self, id: &str) -> IdeResult<()> {
         let Some(dir) = self.shared.paths.custom_agents_dir.clone() else {

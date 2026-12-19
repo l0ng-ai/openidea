@@ -31,6 +31,7 @@ agent_create_batch                           trusted            project_host bin
 agent_custom_import                          trusted            project_host bindings async
 agent_custom_remove                          trusted            project_host bindings async
 agent_custom_save                            trusted            project_host bindings async
+agent_custom_set_icon                        trusted            project_host bindings async
 agent_delete                                 trusted            project_host bindings async
 agent_dismiss_interrupted                    always             project_host bindings async
 agent_entries                                always             project_host bindings async

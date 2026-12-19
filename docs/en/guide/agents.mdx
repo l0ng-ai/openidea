@@ -230,6 +230,7 @@ Any agent that speaks ACP over stdio can be added with an agent file, `agents/<i
 name = "My Agent"
 command = "/usr/local/bin/my-agent"
 args = ["--acp"]
+icon = "~/icons/my-agent.svg"
 
 [env]
 MY_AGENT_LOG = "info"
@@ -248,6 +249,14 @@ MY_AGENT_LOG = "info"
   Extra environment variables for the agent process. OpenIDEA moves their values to the OS credential store the next
   time it reads the file, and keeps only the names in it (with empty values). An agent installed from the ACP Registry
   keeps the environment its registry entry sets in the file.
+</ParamField>
+<ParamField path="icon" type="string">
+  An SVG or PNG file shown as the agent's logo: an absolute path, or one starting with `~/`, on the machine the agent
+  runs on, up to 64 KiB. Put it above `[env]`. You can also set it in **Settings › Agents › Coding Agents**. If the file
+  can't be used, OpenIDEA logs a warning and shows the default icon; the agent still starts.
+</ParamField>
+<ParamField path="iconDark" type="string">
+  The logo in dark themes. Defaults to `icon`.
 </ParamField>
 <ParamField path="driver" type="string" default="acp">
   `acp` for an ACP agent. `claude` and `codex` use the Claude Code and Codex protocols instead.

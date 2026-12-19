@@ -463,6 +463,21 @@ pub async fn agent_custom_save(host: &Host, window: &str, input: CustomAgentInpu
     Ok(())
 }
 
+/// Sets the SVG or PNG file (a path on this host) shown as custom agent `id`'s logo, or with `dark`
+/// its logo in dark themes; `None` clears it.
+#[command(trust = trusted)]
+pub async fn agent_custom_set_icon(
+    host: &Host,
+    window: &str,
+    id: String,
+    dark: bool,
+    icon: Option<String>,
+) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.set_custom_agent_icon(&id, dark, icon.as_deref())).await
+}
+
 /// Removes a custom agent's file (registry installs go through `agent_registry_remove`).
 #[command(trust = trusted)]
 pub async fn agent_custom_remove(host: &Host, window: &str, id: String) -> IdeResult<()> {
@@ -3937,6 +3952,7 @@ ide_command::domain!(
     agent_custom_import,
     agent_custom_remove,
     agent_custom_save,
+    agent_custom_set_icon,
     agent_delete,
     agent_dismiss_interrupted,
     agent_entries,

@@ -17,8 +17,9 @@ import { useRowHeight } from "@/ui/density";
 import { hasPrimaryModifier } from "@/platform/keymap";
 import { relativePath, useProject } from "@/platform/project";
 import { useTx } from "@/platform/i18n";
-import { age, providerIcon } from "./model";
+import { age } from "./model";
 import {
+  agentIcon,
   externalKey,
   forkExternalSessions,
   hideImportSessions,
@@ -289,7 +290,7 @@ function ImportSessionsDialog() {
               }
               renderItem={(r) => (
                 <span className={styles.chooserRow} {...tooltipAttrs(sessionTooltip(r, tx), undefined, true)}>
-                  <Icon name={providerIcon(r.provider)} size={16} label={providerName(r.provider)} />
+                  <Icon name={agentIcon(r.provider, providers)} size={16} label={providerName(r.provider)} />
                   <span className={styles.title}>{r.title}</span>
                   {r.folder && <span className={styles.chooserFolder}>{r.folder}</span>}
                   {r.inUse && (

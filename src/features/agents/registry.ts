@@ -53,6 +53,10 @@ export interface CommandsBackend {
   /** The installs agent `id`'s Executable can choose; probes each one's `--version`. */
   executables?(id: string): Promise<AgentExecutables>;
   saveCustom(input: CustomAgentInput): Promise<void>;
+  /** Sets custom agent `id`'s icon file (`dark`: the one for dark themes); `null` clears it. */
+  setCustomIcon(id: string, dark: boolean, icon: string | null): Promise<void>;
+  /** An SVG or PNG file on the machine that runs the agents. */
+  chooseIcon(title: string, current?: string): Promise<string | null>;
   removeCustom(id: string): Promise<void>;
   importAcp(text: string): Promise<AcpImportOutcome[]>;
   pickAcpJson(): Promise<string | null>;
@@ -114,6 +118,16 @@ export const tauriCommands: CommandsBackend = {
   saveCustom: async (input) => {
     await call(commands.agentCustomSave(input));
   },
+  setCustomIcon: async (id, dark, icon) => {
+    await call(commands.agentCustomSetIcon(id, dark, icon));
+  },
+  chooseIcon: (title, current) =>
+    choosePath({
+      title,
+      defaultPath: current,
+      directory: false,
+      filters: [{ name: tx("Image files"), extensions: ["svg", "png"] }],
+    }),
   removeCustom: async (id) => {
     await call(commands.agentCustomRemove(id));
   },
