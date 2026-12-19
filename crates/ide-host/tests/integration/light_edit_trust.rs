@@ -493,6 +493,40 @@ async fn an_untitled_buffer_a_saved_one_and_a_renamed_file_start_untrusted() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn renaming_in_a_trusted_file_leaves_the_notebooks_around_it_alone() {
+    let f = Fixture::new();
+    let cell = serde_json::json!({
+        "cell_type": "code", "execution_count": null, "id": "a", "metadata": {}, "outputs": [],
+        "source": ["from model import db_url\n"],
+    });
+    let notebook = serde_json::json!({ "cells": [cell], "metadata": {}, "nbformat": 4, "nbformat_minor": 5 });
+    write(&f.file("other.ipynb"), &notebook.to_string());
+    write(&f.file("model.py"), "db_url = 1\n");
+    f.open(&f.file("model.py")).await;
+    f.trust(&f.file("model.py"), true, false).await;
+    let range = ide_core::Range::new(ide_core::Pos::new(0, 0), ide_core::Pos::new(0, 6));
+    let edit = ide_core::WorkspaceEdit {
+        files: vec![ide_core::FileEdit::Edit {
+            path: f.file("model.py").into(),
+            edits: vec![TextEdit { range, new_text: "url".into() }],
+            version: None,
+        }],
+        ..Default::default()
+    };
+    let rename = |window: &'static str, id| {
+        let (host, edit) = (f.host.clone(), edit.clone());
+        async move {
+            let (old, new) = ("db_url".to_owned(), "url".to_owned());
+            ops::refactor::refactor_python_notebook_rename(&host, window, id, old, new, edit).await.unwrap().files.len()
+        }
+    };
+    assert_eq!(rename("main", ide_core::RequestId(1)).await, 1);
+    f.host.open_project("project", &f.dir).unwrap();
+    assert_eq!(rename("project", ide_core::RequestId(2)).await, 2, "a project's notebooks are renamed");
+    f.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_trusted_file_opens_nothing_beyond_its_language_features() {
     let f = Fixture::new();
     let doc = f.open(&f.file("page.html")).await;
