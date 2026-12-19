@@ -996,8 +996,14 @@ export class DocModel {
 
   // --- saving -----------------------------------------------------------------
 
-  save(reason: "explicit" | "auto" | "exact"): Promise<void> {
-    const run = async () => {
+  /**
+   * `keepDiskChanges`: like autosave, leave a file changed on disk since this buffer was edited alone,
+   * and resolve `false` instead of writing it.
+   */
+  save(reason: "explicit", opts: { keepDiskChanges: true }): Promise<boolean>;
+  save(reason: "explicit" | "auto" | "exact"): Promise<void>;
+  save(reason: "explicit" | "auto" | "exact", opts?: { keepDiskChanges?: boolean }): Promise<boolean | void> {
+    const run = async (): Promise<boolean | void> => {
       // `dirty` can lag behind the buffer: a dropped backend event or a reused model. Only a buffer
       // with nothing left to send is a real no-op — otherwise Ctrl+S would silently write nothing.
       if (this.closed || this.meta.readOnly || (!this.meta.dirty && this.sync.idle)) return;
@@ -1058,8 +1064,8 @@ export class DocModel {
       const version = this.sync.serverVersion;
       const observedDirty = this.backendDirty;
       // Autosave never overwrites external changes made after the buffer was edited.
-      if (reason === "auto" && backend.autosave) {
-        if (!(await backend.autosave(this.doc))) return;
+      if ((reason === "auto" || opts?.keepDiskChanges) && backend.autosave) {
+        if (!(await backend.autosave(this.doc))) return false;
       } else await backend.save(this.doc);
       // The reply does not identify what was saved. It only confirms the version
       // we sent if the buffer and the observed backend dirty state haven't moved on.
@@ -1067,8 +1073,12 @@ export class DocModel {
         this.markClean(version);
       _emitEditorEvent({ type: "docSaved", doc: this.doc, path: this.path });
     };
-    this.saving = this.saving.then(run, run);
-    return this.saving;
+    const saved = this.saving.then(run, run);
+    this.saving = saved.then(
+      () => {},
+      () => {},
+    );
+    return saved.then((written) => written !== false);
   }
 
   /** Save As turned this untitled buffer into the file `info` points at. */

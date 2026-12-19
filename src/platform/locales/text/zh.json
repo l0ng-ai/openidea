@@ -14923,5 +14923,6 @@
   "Select an icon": "选择图标",
   "Select an icon for {name}": "为 {name} 选择图标",
   "uses {name} in trusted projects, else bundled": "受信任项目中使用 {name}，否则使用捆绑版本",
-  "uses node_modules/typescript in trusted projects, else bundled": "受信任项目中使用 node_modules/typescript，否则使用捆绑版本"
+  "uses node_modules/typescript in trusted projects, else bundled": "受信任项目中使用 node_modules/typescript，否则使用捆绑版本",
+  "The file was changed or deleted on disk after you edited it. Save it, or load the changes from disk, then try again.": "该文件在你编辑后已在磁盘上被修改或删除。请先保存，或从磁盘载入更改，然后重试。"
 }
