@@ -372,6 +372,11 @@ function agentDefaults(v: unknown): Record<string, Record<string, string>> {
   return Object.fromEntries(Object.entries(obj(v)).map(([agent, options]) => [agent, stringMap(options)]));
 }
 
+/** Agent id → model IDs typed in for it. */
+function agentCustomModels(v: unknown): Record<string, string[]> {
+  return Object.fromEntries(Object.entries(obj(v)).map(([agent, models]) => [agent, stringList(models)]));
+}
+
 function agentMcpServers(v: unknown): Required<AgentSettings>["mcpServers"] {
   const out: Required<AgentSettings>["mcpServers"] = {};
   for (const [name, raw] of Object.entries(obj(v))) {
@@ -704,6 +709,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       confirmTerminateOnClose: bool(agents.confirmTerminateOnClose, d.agents.confirmTerminateOnClose),
       idleReleaseMinutes: num(agents.idleReleaseMinutes, d.agents.idleReleaseMinutes, AGENT_IDLE_RELEASE_LIMITS, true),
       defaults: agentDefaults(agents.defaults),
+      customModels: agentCustomModels(agents.customModels),
       mcpServers: agentMcpServers(agents.mcpServers),
       mcpRegistryUrl: typeof agents.mcpRegistryUrl === "string" ? agents.mcpRegistryUrl.trim() : "",
       skills: agentSkillPolicies(agents.skills),

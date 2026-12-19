@@ -35,6 +35,7 @@ import {
   HOME,
   NO_COMMANDS,
   clearCompareTargets,
+  customModels,
   draftConfig,
   focusComposer,
   refreshProviders,
@@ -246,6 +247,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const unknownModelSettings =
     !!selectedModel &&
     !!model?.values.some((v) => v.value === selectedModel) &&
+    !customModels(provider)?.includes(selectedModel) &&
     !Object.hasOwn((catalog ?? provider)?.thoughtLevels ?? {}, selectedModel);
   useEffect(() => {
     if (!provider?.installed || !selectedModel || !unknownModelSettings) return;
