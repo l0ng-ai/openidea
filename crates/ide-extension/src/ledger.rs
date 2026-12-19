@@ -613,6 +613,26 @@ mod tests {
         assert!(matches!(l.decide(&r3), Decision::NeedsConfirmation { .. }));
     }
 
+    /// Startup saves the ledger only when a decision changed it.
+    #[test]
+    fn decide_reports_whether_the_grant_changed() {
+        let mut l = Ledger::in_memory();
+        let r = req("1.0.0", "h", &["net:ask"], &["net:setting:server"]);
+        assert!(!l.decide_with_change(&r).1, "no grant yet");
+        l.confirm(&r, &["net:setting:server".parse().unwrap()], BTreeMap::new());
+        assert!(!l.decide_with_change(&r).1, "same package");
+        assert!(l.decide_with_change(&req("1.1.0", "h2", &["net:ask"], &["net:setting:server"])).1, "update");
+
+        l.remember_net_host(&r.subject, "api.example.com");
+        l.remember_setting_host(&r.subject, &"net:setting:server".parse().unwrap(), "gitlab.example");
+        let without_ask = req("1.1.0", "h2", &[], &["net:setting:server"]);
+        assert!(l.decide_with_change(&without_ask).1, "net:ask hosts dropped");
+        assert!(!l.decide_with_change(&without_ask).1);
+        let without_setting = req("1.1.0", "h2", &[], &[]);
+        assert!(l.decide_with_change(&without_setting).1, "setting host dropped");
+        assert!(!l.decide_with_change(&without_setting).1);
+    }
+
     #[test]
     fn net_ask_hosts_persist_revoke_and_drop_with_the_capability() {
         let tmp = tempfile::tempdir().unwrap();

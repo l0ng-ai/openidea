@@ -3862,6 +3862,10 @@ impl PluginHost {
                         && plugin.manifest().activation.iter().any(|a| activation_matches(a, event))
                 }));
         if eager && plugin.manifest().wasm.is_some() {
+            if batch {
+                // An event fired while the batch loads: the plugin may start a program as it activates.
+                self.refresh_pins(&self.ledger.lock());
+            }
             return (self.ensure_active(plugin, None).err(), ledger_changed);
         }
         (None, ledger_changed)
