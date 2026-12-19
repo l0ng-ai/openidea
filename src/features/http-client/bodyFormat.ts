@@ -6,6 +6,7 @@
 import { getIndentUnit } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
 import type { ContributedFormatter } from "@/editor/api";
+import { isJsonMediaType } from "./jsonValidation";
 
 interface Block {
   /** 0-based request line. */
@@ -117,7 +118,7 @@ function bodyRange(state: EditorState, block: Block): { from: number; to: number
     end = n;
   }
   if (!first) return null;
-  const json = contentType === null || contentType.includes("json");
+  const json = contentType === null || isJsonMediaType(contentType);
   return { from: doc.line(first).from, to: doc.line(end).to, json };
 }
 

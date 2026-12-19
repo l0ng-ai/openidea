@@ -3039,6 +3039,17 @@ mod tests {
     }
 
     #[test]
+    fn alternate_row_colors_is_off_in_older_settings_and_round_trips() {
+        let old: Settings = serde_json::from_str(r#"{"database":{"inEditorResults":true}}"#).unwrap();
+        assert!(!old.database.alternate_row_colors);
+
+        let on: Settings = serde_json::from_str(r#"{"database":{"alternateRowColors":true}}"#).unwrap();
+        assert!(on.database.alternate_row_colors);
+        let saved = serde_json::to_value(&on).unwrap();
+        assert_eq!(saved["database"]["alternateRowColors"], true);
+    }
+
+    #[test]
     fn database_output_destination_defaults_and_round_trips() {
         let old: Settings = serde_json::from_str(r#"{"database":{"inEditorResults":true}}"#).unwrap();
         assert_eq!(old.database.output_destination, DatabaseOutputDestination::DatabaseOutput);

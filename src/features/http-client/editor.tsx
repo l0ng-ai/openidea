@@ -8,6 +8,7 @@ import { EditorView, GutterMarker, ViewPlugin, gutter, showPanel, type Panel, ty
 import { useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { activeEditor, CONTRIBUTED_FORMAT, mapLineStart, type EditorDocContext } from "@/editor/api";
+import { setFileDiagnostics } from "@/editor/lsp/diagnostics";
 import { tx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
 import { isVirtualUri } from "@/platform/virtualDocs";
@@ -28,6 +29,7 @@ import {
   useHttpClient,
 } from "./store";
 import { httpBodyFormatter } from "./bodyFormat";
+import { HTTP_JSON_BODY_PRODUCER, httpJsonBodyDiagnostics } from "./jsonValidation";
 import { isDirectivePosition } from "./scriptScan";
 import styles from "./HttpClient.module.css";
 
@@ -313,6 +315,38 @@ function toolbarPanel(path: string | null) {
 
 const DEBOUNCE = 300;
 
+/** Open non-virtual editors per `.http` path so closing one split keeps diagnostics for the other. */
+const jsonDiagnosticViewers = new Map<string, number>();
+
+function jsonBodyDiagnosticsExtension(path: string | null): Extension {
+  if (!path) return [];
+  const filePath = path;
+  return ViewPlugin.fromClass(
+    class {
+      constructor(readonly view: EditorView) {
+        jsonDiagnosticViewers.set(filePath, (jsonDiagnosticViewers.get(filePath) ?? 0) + 1);
+        const blocks = currentRequests(view.state);
+        if (blocks.length) this.publish(view.state, blocks);
+      }
+      update(u: ViewUpdate) {
+        if (!u.transactions.some((tr) => tr.effects.some((e) => e.is(setRequests)))) return;
+        this.publish(u.state, currentRequests(u.state));
+      }
+      publish(state: EditorState, blocks: readonly HttpRequestBlock[]) {
+        setFileDiagnostics(filePath, HTTP_JSON_BODY_PRODUCER, httpJsonBodyDiagnostics(state.doc, blocks));
+      }
+      destroy() {
+        const remaining = (jsonDiagnosticViewers.get(filePath) ?? 1) - 1;
+        if (remaining > 0) jsonDiagnosticViewers.set(filePath, remaining);
+        else {
+          jsonDiagnosticViewers.delete(filePath);
+          setFileDiagnostics(filePath, HTTP_JSON_BODY_PRODUCER, []);
+        }
+      }
+    },
+  );
+}
+
 const CURL = /^\s*curl\s/;
 
 /** A pasted `curl …` command becomes the request it sends. */
@@ -364,6 +398,7 @@ export function httpEditorExtension(ctx: EditorDocContext): Extension {
     requestsField,
     EditorState.languageData.of(() => [{ [CONTRIBUTED_FORMAT]: format }]),
     detector,
+    jsonBodyDiagnosticsExtension(path),
     curlPaste,
     showPanel.of(toolbarPanel(path)),
     gutter({

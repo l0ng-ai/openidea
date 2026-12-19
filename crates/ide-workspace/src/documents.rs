@@ -111,6 +111,56 @@ pub struct Documents {
     editorconfig: EditorConfig,
     /// Shared so readers get a cheap snapshot; writers copy it only when a reader still holds it.
     defaults: RwLock<Arc<FileDefaults>>,
+    /// Integration-test stall of the next save's disk write. Empty in production.
+    save_io_block: Mutex<Option<SaveIoBlock>>,
+}
+
+/// Holds the next [`Documents::save`] in its disk write until `release` delivers a message.
+#[doc(hidden)]
+pub struct SaveIoBlock {
+    pub entered: std::sync::mpsc::Sender<()>,
+    pub release: std::sync::mpsc::Receiver<()>,
+}
+
+/// Buffer identity and bytes captured under the documents lock before a save writes.
+struct PendingSave {
+    path: PathBuf,
+    version: u32,
+    observed: bool,
+    text: String,
+    native_to_ascii: bool,
+    bytes: Option<Vec<u8>>,
+    properties_text: Option<String>,
+}
+
+impl PendingSave {
+    fn capture(st: &DocState) -> IdeResult<Self> {
+        let (bytes, properties_text) = if st.native_to_ascii {
+            (None, Some(st.doc.text_for_save()))
+        } else {
+            (Some(st.bytes_for_save(&st.doc)?), None)
+        };
+        Ok(Self {
+            path: st.path.clone(),
+            version: st.doc.version(),
+            observed: st.observed,
+            // Only observers read it.
+            text: if st.observed { st.doc.text() } else { String::new() },
+            native_to_ascii: st.native_to_ascii,
+            bytes,
+            properties_text,
+        })
+    }
+
+    fn write(&self) -> IdeResult<(f64, Vec<u8>)> {
+        if self.native_to_ascii {
+            let text = self.properties_text.as_deref().expect("properties save text");
+            ide_vfs::save_properties_text(&self.path, text)
+        } else {
+            let bytes = self.bytes.as_deref().expect("encoded save bytes");
+            Ok((ide_vfs::save_file(&self.path, bytes)?, bytes.to_vec()))
+        }
+    }
 }
 
 /// Hook so other subsystems (LSP sync, local history) observe document life-cycle
@@ -376,6 +426,21 @@ impl Documents {
             detect_ui_mode: Box::new(|_, _| None),
             editorconfig: EditorConfig::new(),
             defaults: RwLock::default(),
+            save_io_block: Mutex::new(None),
+        }
+    }
+
+    /// Stalls the next save's disk write. For integration tests only.
+    #[doc(hidden)]
+    pub fn test_block_save_io(&self, block: SaveIoBlock) {
+        *self.save_io_block.lock() = Some(block);
+    }
+
+    fn wait_save_io_block(&self) {
+        let block = self.save_io_block.lock().take();
+        if let Some(block) = block {
+            let _ = block.entered.send(());
+            let _ = block.release.recv();
         }
     }
 
@@ -1213,19 +1278,69 @@ impl Documents {
     /// Writes the document with its original encoding, BOM and line ending.
     /// A clean document is not rewritten.
     pub fn save(&self, doc: DocId) -> IdeResult<()> {
-        self.with_doc(doc, |st| self.write(doc, st)).map(|_| ())
+        self.save_document(doc, false).map(|_| ())
     }
 
     /// An automatic save (switching tabs, the window losing focus): `false` when the file changed
     /// on disk after this buffer was edited, which only an explicit save may overwrite.
     pub fn autosave(&self, doc: DocId) -> IdeResult<bool> {
-        self.with_doc(doc, |st| {
-            self.check_disk_conflict(doc, st);
-            if st.dirty && st.disk_conflict {
-                return Ok(false);
+        self.save_document(doc, true)
+    }
+
+    /// Snapshots under `operations`, writes with only the document lock held, then records the save.
+    fn save_document(&self, doc: DocId, autosave: bool) -> IdeResult<bool> {
+        let slot;
+        let pending;
+        let st;
+        {
+            let _operation = self.operations.lock();
+            slot = self.slot(doc)?;
+            let mut locked = slot.lock();
+            if locked.closed {
+                return Err(IdeError::not_found(format!("document {doc} is not open")));
             }
-            self.write(doc, st).map(|_| true)
-        })
+            if autosave {
+                self.check_disk_conflict(doc, &mut locked);
+                if locked.dirty && locked.disk_conflict {
+                    return Ok(false);
+                }
+            }
+            if !locked.dirty || locked.uri.is_some() {
+                return Ok(true);
+            }
+            pending = PendingSave::capture(&locked)?;
+            st = locked;
+        }
+        self.wait_save_io_block();
+        let written = pending.write();
+        drop(st);
+        let (mtime, bytes) = written?;
+        self.record_save(doc, &slot, &pending, mtime, &bytes)?;
+        Ok(true)
+    }
+
+    /// Records stamp, dirty flag and observers after the disk write. Re-takes `operations` first
+    /// so the document lock is acquired in the same order as every other operation.
+    fn record_save(&self, doc: DocId, slot: &Slot, pending: &PendingSave, mtime: f64, bytes: &[u8]) -> IdeResult<()> {
+        let _operation = self.operations.lock();
+        let mut st = slot.lock();
+        if st.closed || st.path != pending.path {
+            return Ok(());
+        }
+        let len = disk_len(&st.path);
+        if st.doc.version() == pending.version {
+            st.synced(mtime, len);
+            self.set_dirty(doc, &mut st, false);
+        } else {
+            st.disk_mtime = mtime;
+            st.disk_len = len;
+        }
+        if pending.observed {
+            for o in self.observers() {
+                o.saved(doc, &pending.path, &pending.text, bytes);
+            }
+        }
+        Ok(())
     }
 
     /// An unsaved buffer whose file another program wrote or deleted: the watcher event may not
@@ -2141,10 +2256,12 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     fn set_before_canonicalize(hook: impl FnMut(&Path) + 'static) {
         BEFORE_CANONICALIZE.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
     }
 
+    #[cfg(unix)]
     fn clear_before_canonicalize() {
         BEFORE_CANONICALIZE.with(|slot| *slot.borrow_mut() = None);
     }

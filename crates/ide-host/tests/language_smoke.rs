@@ -537,7 +537,7 @@ impl Smoke {
             Indent::Spaces(n) => (n, true),
             Indent::Tabs => (4, false),
         };
-        let options = FormatOptions { tab_size, insert_spaces, on_save: false, tool: None };
+        let options = FormatOptions { tab_size, insert_spaces, on_save: false, tool: None, lsp_only: false };
         let text = self
             .retry("format", self.warm_up, || async {
                 let edits = ops::lsp::lsp_format(&self.host, WINDOW, doc, None, options.clone()).await;

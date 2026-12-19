@@ -3363,7 +3363,8 @@ export const commands = {
 	vcsClone: (request: RequestId, url: string, dest: string, depth: number | null, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_clone", { request, url, dest, depth, onOutput })),
 	/**  Moves a running clone/checkout task to the background so closing its dialog does not cancel it. */
 	vcsCloneBackground: (request: RequestId) => __TAURI_INVOKE<void>("vcs_clone_background", { request }),
-	vcsCommit: (repo: string | null, message: string, options: CommitOptions_Deserialize) => typedError<string, IdeError>(__TAURI_INVOKE("vcs_commit", { repo, message, options })),
+	/**  Commit hooks may run for a long time. Cancel with `cancel_request(request)`. */
+	vcsCommit: (repo: string | null, message: string, options: CommitOptions_Deserialize, request: RequestId) => typedError<string, IdeError>(__TAURI_INVOKE("vcs_commit", { repo, message, options, request })),
 	vcsCommitCrlfPaths: (repo: string, paths: string[], options: CommitOptions_Deserialize, request: RequestId) => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("vcs_commit_crlf_paths", { repo, paths, options, request })),
 	/**
 	 *  What `commit` did to one file (`path`, relative to the repository), without listing the
@@ -9299,8 +9300,10 @@ export type DataSource_Serialize = {
 /**  Database › Query Output: where SQL results open. */
 export type DatabaseOutputDestination = "databaseOutput" | "services";
 
-/**  Database settings: Query Execution and SQL Resolution Scopes. */
+/**  Database settings: Data Editor and Viewer, Query Execution and SQL Resolution Scopes. */
 export type DatabaseSettings = {
+	/**  Data grids shade every second row (IDEA's Data Editor and Viewer › Alternate row colors). */
+	alternateRowColors?: boolean,
 	/**
 	 *  A console's result sets show under the statements that produced them, in the editor,
 	 *  instead of in the output window's result tabs.
@@ -12337,6 +12340,8 @@ export type FormatOptions = {
 	onSave?: boolean,
 	/**  External formatter to run whatever the settings select. */
 	tool?: ExternalFormatter | null,
+	/**  Run only the language server (skip external and plugin formatters), without waiting for startup. */
+	lspOnly?: boolean,
 };
 
 export type FormatterChoice = {
@@ -13359,6 +13364,11 @@ export type HttpRequestBlock = {
 	endLine: number,
 	/**  `"request"` or `"run"`. */
 	kind: string,
+	/**  First and last line (0-based, inclusive) of an inline-only body; absent when empty, non-contiguous, or containing `< file` includes. */
+	bodyStartLine?: number | null,
+	bodyEndLine?: number | null,
+	/**  Value of the first `Content-Type` header as written (variables not substituted). */
+	contentType?: string | null,
 };
 
 export type HttpResponse = {
@@ -20870,6 +20880,8 @@ export type SmartKeysSettings = {
 	semicolonAtStatementEnd?: boolean,
 	/**  Simultaneous `<tag></tag>` editing: renaming a tag renames its matching tag. */
 	simultaneousTagEditing?: boolean,
+	/**  Reformat a multi-line block when typing its closing `}`. */
+	reformatBlockOnTypingBrace?: boolean,
 	/**  Reformat on paste: `none` | `indentBlock` | `indentEachLine`. */
 	reformatOnPaste?: string,
 	/**  Advanced Settings: Copy/Cut without a selection copies the whole caret lines. */

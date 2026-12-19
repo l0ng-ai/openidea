@@ -46,6 +46,7 @@ import { selectionMarks } from "./selectionMarks";
 import { seamlessSelection } from "./selectionLayer";
 import { changeMarkerDisplay, useEditorRegistry } from "@/editor/api";
 import { editorPrefs, gutterIconGroupOn, type EditorExtras } from "@/platform/editorSettings";
+import { reformatOnBrace } from "./reformatOnBrace";
 import { openideaHighlightStyle } from "./highlight";
 import {
   cursorHumpLeft,
@@ -998,6 +999,22 @@ export function prefsExtension(o: PrefsOptions): Extension {
   // templates, JSP, Django, Razor and Astro; Angular templates carry the `html` backend id),
   // and JSX / TSX. ERB is token-based (no syntax tree), so it stays out.
   if (!o.readOnly && k.simultaneousTagEditing && LINKED_TAG_LANGUAGES.has(o.language ?? "")) out.push(linkedTags);
+  if (!o.readOnly && k.reformatBlockOnTypingBrace) {
+    const cs = prefs.codeStyle;
+    out.push(
+      reformatOnBrace({
+        path: o.path,
+        language: o.language,
+        guard: {
+          doNotFormat: cs.doNotFormat,
+          formatterTagsEnabled: cs.formatterTagsEnabled,
+          formatterOffTag: cs.formatterOffTag,
+          formatterOnTag: cs.formatterOnTag,
+          formatterTagsRegexp: cs.formatterTagsRegexp,
+        },
+      }),
+    );
+  }
   if (o.commentStyle) out.push(lineCommentStyle.of(o.commentStyle));
 
   const keys = [];

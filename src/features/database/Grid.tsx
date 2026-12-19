@@ -39,6 +39,7 @@ import {
 import { copyAggregate, registerCellGrid, type CellActions } from "./cellActions";
 import { AGGREGATE_ROWS, aggregateText, aggregates } from "./resultView";
 import { useProject } from "@/platform/project";
+import { alternateRowColors } from "./store";
 import type { DbDriver } from "@/platform/ipc";
 
 export interface GridColumn {
@@ -300,6 +301,7 @@ export function Grid(props: GridProps) {
   } = props;
   const scrollRef = useRef<HTMLDivElement>(null);
   const rowH = gridRowHeight(useProject((s) => s.settings?.editor?.fontSize) ?? undefined);
+  const striped = useProject((s) => alternateRowColors(s.settings));
   const numberWidth = Math.max(40, String(firstRowNumber + rowCount - 1).length * 8 + 8);
   const [rawSel, setSel] = useState<Sel | null>(null);
   const sel = useMemo(() => boundSelection(rawSel, rowCount, columns.length), [rawSel, rowCount, columns.length]);
@@ -957,7 +959,7 @@ export function Grid(props: GridProps) {
   return (
     <div
       ref={scrollRef}
-      className={styles.grid}
+      className={clsx(styles.grid, striped && styles.gridStriped)}
       tabIndex={0}
       role="grid"
       data-db-cell-grid=""
@@ -1122,6 +1124,7 @@ export function Grid(props: GridProps) {
               role="row"
               className={clsx(
                 styles.gridRow,
+                striped && r % 2 === 1 && styles.rowStripe,
                 state === "deleted" && styles.rowDeleted,
                 state === "inserted" && styles.rowInserted,
               )}
