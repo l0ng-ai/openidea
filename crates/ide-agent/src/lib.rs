@@ -7389,7 +7389,7 @@ impl Task {
                         .insert(0, AgentQueued { id: uuid::Uuid::new_v4().simple().to_string(), prompt, scheduled });
                     s.change_status(AgentStatus::Failed, Some(reason.clone()));
                 }
-                self.push_entry(AgentEntry::Error { message: reason });
+                self.push_entry(AgentEntry::Error { message: reason, warning: false });
                 self.persist_for_epoch(epoch);
                 self.emit_task();
                 return;
@@ -7410,7 +7410,7 @@ impl Task {
                         .insert(0, AgentQueued { id: uuid::Uuid::new_v4().simple().to_string(), prompt, scheduled });
                     s.change_status(AgentStatus::Failed, Some(reason.clone()));
                 }
-                self.push_entry(AgentEntry::Error { message: reason });
+                self.push_entry(AgentEntry::Error { message: reason, warning: false });
                 self.persist_for_epoch(epoch);
                 self.emit_task();
                 return;
@@ -7582,7 +7582,7 @@ impl Task {
                 if self.shared.shut_down_since(epoch) {
                     return;
                 }
-                self.push_entry(AgentEntry::Error { message: message.into() });
+                self.push_entry(AgentEntry::Error { message: message.into(), warning: false });
             }
             match (next, result) {
                 (Some(queued), _) => {
@@ -8143,7 +8143,11 @@ impl Task {
         let dirty = {
             let mut s = self.state.lock();
             let mut dirty = if gone { s.history.conversation.settle(now_ms()) } else { Vec::new() };
-            let i = s.history.conversation.main.push(AgentEntry::Error { message: failure.message.clone() });
+            let i = s
+                .history
+                .conversation
+                .main
+                .push(AgentEntry::Error { message: failure.message.clone(), warning: false });
             dirty.push((None, i));
             s.task.background.clear();
             s.requeue_steering();
@@ -10561,7 +10565,7 @@ impl Handler for Client {
                 && !task.shared.shut_down_since(self.epoch)
                 && let Some(message) = params.get("message").and_then(Value::as_str).filter(|s| !s.trim().is_empty())
             {
-                task.push_entry(AgentEntry::Error { message: message.to_owned() });
+                task.push_entry(AgentEntry::Error { message: message.to_owned(), warning: true });
                 task.persist_soon_for_epoch(self.epoch);
             }
             return;

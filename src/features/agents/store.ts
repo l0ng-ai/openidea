@@ -2903,6 +2903,42 @@ export function addReferences(targets: readonly ReferenceTarget[]): number {
   );
 }
 
+/** Whether `path` can be an `@` reference: inside the task's folder or one of this window's projects. */
+export function canReference(path: string): boolean {
+  const { roots } = composerReferenceContext();
+  return !!roots.root && !!referenceOf(roots, path);
+}
+
+/**
+ * Adds code from a file no `@` reference reaches (a library's source, the standard library) to
+ * the agent message typed last, as a fenced block under its `path:from-to`.
+ */
+export function addSnippet(path: string, lines: { from: number; to: number }, code: string): void {
+  const longest = Math.max(0, ...(code.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = "`".repeat(Math.max(3, longest + 1));
+  const where = lines.from === lines.to ? `${lines.from}` : `${lines.from}-${lines.to}`;
+  appendToComposer(() => `${path}:${where}\n${fence}\n${code.replace(/\n$/, "")}\n${fence}`);
+}
+
+/**
+ * Attaches a whole file no `@` reference reaches to the agent message typed last, as dropping
+ * it on the message does. A remote window can't attach a desktop file: it shows a notice.
+ */
+export function attachOutsideFile(path: string): boolean {
+  if (isRemoteWindow()) {
+    notifications().notify({ level: "info", title: tx("Only files of this window's projects can be referenced") });
+    return false;
+  }
+  const { key, task } = composerReferenceContext();
+  const current = composerDraft(key);
+  if (!current.files.some((f) => f.path === path))
+    updateComposer(key, { files: [...current.files, { path, rel: basename(path), attached: true }] });
+  if (task) openTask(task.id);
+  else openHome();
+  focusComposer(key);
+  return true;
+}
+
 /**
  * Appends text to the agent message typed last (a task's or New Task's) and opens it; nothing is
  * sent. `compose` gets the `@` mentions of `targets` (those inside this window's projects, which

@@ -9,7 +9,7 @@ import {
   type PointerEvent,
   type ReactNode,
 } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { useFormFactor } from "@/platform/formFactor";
 import clsx from "clsx";
 import { usePlatform } from "@/platform/platformInfo";
@@ -501,7 +501,8 @@ function DialogInner({
         if (topPopupElement() !== el) return null;
         return phoneBottomSheet ? el : el.closest<HTMLElement>("[data-dialog-backdrop]");
       },
-      complete: () => (buttonsRef.current?.find((b) => b.role === "cancel")?.onClick ?? onCloseRef.current)(),
+      complete: () =>
+        flushSync(() => (buttonsRef.current?.find((b) => b.role === "cancel")?.onClick ?? onCloseRef.current)()),
     });
   }, [sheet, phoneBottomSheet]);
   const takesFocusRef = useRef(takesFocus);

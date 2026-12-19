@@ -1013,6 +1013,15 @@ pub struct StyledDecoration {
     pub markdown_hover: Option<String>,
     pub colors: Option<DecorationColors>,
 }
+/// A short label drawn over the text at `position` (API 1.25), for jump labels such as
+/// EasyMotion's: it covers the characters under it rather than pushing them aside.
+/// `text` is one line of 1-8 characters; absent colors keep the label's accent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineLabel {
+    pub position: Position,
+    pub text: String,
+    pub colors: Option<DecorationColors>,
+}
 /// A hover-card action button (API 1.21): runs one of this plugin's declared commands
 /// as if the user ran it from Find Action, then closes the card. No new capability.
 #[derive(Clone, Debug, PartialEq, Eq)]
