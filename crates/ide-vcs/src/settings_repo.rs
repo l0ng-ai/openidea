@@ -38,8 +38,9 @@ const IDENTITY: [(&str, &str); 4] = [
     ("GIT_COMMITTER_EMAIL", "settings-sync@openidea.invalid"),
 ];
 
-/// The clone's record of the folder its merge base belongs to.
-const FOLDER_KEY: &str = "openidea.folder";
+/// The clone's record of the folder its merge base belongs to. A file, not git config: git
+/// precomposes Unicode arguments on macOS, so a value read back from it may not match the input.
+const FOLDER_FILE: &str = "openidea-folder";
 
 /// `folder` as a path inside the repository (`a/b`, without the slashes around it), or an
 /// error for one that is absolute or leaves the repository.
@@ -52,7 +53,7 @@ pub fn settings_folder(folder: &str) -> IdeResult<String> {
         || ide_core::real_path::names_git_dir(Path::new(folder));
     if !given.is_empty() && invalid {
         return Err(IdeError::invalid(format!(
-            "invalid settings folder \"{folder}\": use a relative path inside the repository, such as openidea/settings"
+            "invalid settings folder \"{given}\": use a relative path inside the repository, such as openidea/settings"
         )));
     }
     Ok(folder.to_owned())
@@ -128,21 +129,16 @@ impl SettingsRepo {
         std::fs::create_dir_all(dir)?;
         run(dir, &["init", "--bare", "-q"], None)?;
         bare_run(dir, &["remote", "add", "--", "origin", url], None)?;
-        bare_run(dir, &["config", FOLDER_KEY, &folder], None)?;
+        std::fs::write(dir.join(FOLDER_FILE), &folder)?;
         Ok(repo)
     }
 
     /// The folder the clone in `dir` syncs; a clone made before folders existed syncs the root.
     fn synced_folder(dir: &Path) -> IdeResult<String> {
-        let args = ["config", "--local", "--get", FOLDER_KEY];
-        let out = bare_run_raw(dir, &args, None)?;
-        match out.code {
-            Some(0) => {
-                let value = out.stdout_str();
-                Ok(value.strip_suffix('\n').unwrap_or(&value).to_owned())
-            }
-            Some(1) => Ok(String::new()),
-            _ => Err(crate::cli::failure(&args, &out.stderr, &out.stdout, out.code)),
+        match std::fs::read_to_string(dir.join(FOLDER_FILE)) {
+            Ok(folder) => Ok(folder),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            Err(e) => Err(e.into()),
         }
     }
 
@@ -301,9 +297,17 @@ mod tests {
         root.fetch().unwrap();
         assert_eq!(root.files(&second, &["editor.json".into(), "keymaps.json".into()]).unwrap(), editor);
 
+        // A decomposed name (as macOS file names can be) keeps its merge base too.
+        let cafe = "cafe\u{301}";
+        let c = SettingsRepo::open(&tmp.path().join("c"), &url, cafe, false).unwrap();
+        let tip = c.fetch().unwrap();
+        let synced = c.publish(&tip, &keymaps, "Sync settings").unwrap();
+        let c = SettingsRepo::open(&tmp.path().join("c"), &url, cafe, false).unwrap();
+        assert_eq!(c.synced().as_deref(), Some(synced.as_str()));
+
         // A clone made before folders existed keeps its merge base at the root.
         let old = root.synced().unwrap();
-        run(&tmp.path().join("root"), &["--git-dir=.", "config", "--unset", FOLDER_KEY], None).unwrap();
+        std::fs::remove_file(tmp.path().join("root").join(FOLDER_FILE)).unwrap();
         let root = SettingsRepo::open(&tmp.path().join("root"), &url, "", false).unwrap();
         assert_eq!(root.synced().as_deref(), Some(old.as_str()));
 
@@ -339,6 +343,7 @@ mod tests {
             let error = settings_folder(folder).unwrap_err();
             assert_eq!(error.kind, ErrorKind::InvalidInput, "{folder}");
             assert!(error.message.contains("relative path inside the repository"), "{folder}");
+            assert!(error.message.contains(&format!("\"{}\"", folder.trim())), "{}", error.message);
         }
         let tmp = tempfile::tempdir().unwrap();
         assert!(SettingsRepo::open(&tmp.path().join("c"), "https://example.invalid/x.git", "../x", false).is_err());

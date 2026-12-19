@@ -146,7 +146,7 @@ function BackendFields() {
       <SettingText
         k="settingsSync.repositoryFolder"
         label="Folder"
-        hint="The folder of the repository the settings are kept in, such as openidea. Leave empty for the repository root. Settings outside the folder are left as they are."
+        hint="The folder of the repository the settings are kept in, such as openidea. Leave empty for the repository root, and for a Gist, which has no folders. Settings outside the folder are left as they are."
       />
     </>
   );

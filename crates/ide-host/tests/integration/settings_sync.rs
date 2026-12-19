@@ -150,7 +150,7 @@ async fn a_folder_of_the_repository_holds_the_settings() {
     let tree = || {
         let out = std::process::Command::new("git")
             .current_dir(&remote)
-            .args(["ls-tree", "-r", "--name-only", "main"])
+            .args(["ls-tree", "-r", "--format=%(path) %(objectname)", "main"])
             .output()
             .unwrap();
         String::from_utf8(out.stdout).unwrap()
@@ -175,7 +175,11 @@ async fn a_folder_of_the_repository_holds_the_settings() {
     let after = tree();
     let (inside, outside): (Vec<_>, Vec<_>) = after.lines().partition(|f| f.starts_with("ide/openidea/"));
     assert_eq!(outside.join("\n") + "\n", root_tree);
-    assert!(inside.contains(&"ide/openidea/editor.json") && inside.contains(&"ide/openidea/macros.json"), "{after}");
+    assert!(
+        inside.iter().any(|f| f.starts_with("ide/openidea/editor.json "))
+            && inside.iter().any(|f| f.starts_with("ide/openidea/macros.json ")),
+        "{after}"
+    );
 
     // A fresh machine with the same folder gets A's settings, not the root's.
     let b = machine(&tmp.path().join("b"), &remote, &in_folder("ide/openidea/", ""));
