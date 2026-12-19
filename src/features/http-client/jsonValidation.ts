@@ -8,15 +8,14 @@
  * unclosed strings/containers) before sending.
  */
 import type { Text } from "@codemirror/state";
-import type { Diagnostic } from "@/bindings";
+import type { Diagnostic, HttpRequestBlock } from "@/bindings";
 import { offsetsToRange } from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import { HTTP_JSON_BODY_PRODUCER } from "@/platform/inspections";
-import { INLINE_SCRIPT, METHODS, scriptEnd } from "./scriptScan";
 
 export { HTTP_JSON_BODY_PRODUCER };
 
-/** Skip live UI-thread validation on very large bodies; send-time Rust validation still applies. */
+/** Skip live UI-thread validation on very large bodies. */
 const MAX_JSON_VALIDATE_CHARS = 256_000;
 
 export interface JsonBodyError {
@@ -252,9 +251,8 @@ function looksLikeContainerAt(text: string, start: number, topLevel: boolean, de
 
 /**
  * Whether a headerless `.http` request body unambiguously looks like a JSON
- * object or array (valid or malformed), mirroring `ide-http::json::looks_like_json`
- * while ignoring a lone `{{variable}}` placeholder, GraphQL queries, TOML/INI,
- * numbered logs/checklists, and plain text.
+ * object or array (valid or malformed), ignoring a lone `{{variable}}`
+ * placeholder, GraphQL queries, TOML/INI, numbered logs/checklists, and plain text.
  */
 export function looksLikeJsonTemplate(text: string): boolean {
   return looksLikeContainerAt(text, skipWsAt(text, 0), true, 0);
@@ -570,199 +568,49 @@ export function validateJsonTemplate(text: string): JsonBodyError | null {
   }
 }
 
-const REQUEST_METHOD = new Set(METHODS);
-
-function looksLikeUrl(t: string): boolean {
-  return (
-    t.startsWith("http://") ||
-    t.startsWith("https://") ||
-    t.startsWith("{{") ||
-    (t.startsWith("/") && !t.startsWith("//"))
-  );
-}
-
-function looksLikeCustomTarget(t: string): boolean {
-  return /^(?:[\w+.-]+:\/\/|[\w.-]+:\d+(?:[/?#]|$)|\/(?!\/)|\{\{)/.test(t);
-}
-
-function isCustomMethod(s: string): boolean {
-  return /^[A-Z][A-Z0-9_-]*$/.test(s);
-}
-
-function isRequestLine(line: string): { method: string; target: string } | null {
-  const t = line.trim();
-  if (!t) return null;
-  const ws = /[ \t]/.exec(t);
-  const first = ws ? t.slice(0, ws.index) : t;
-  const rest = ws ? t.slice(ws.index).trim() : "";
-  if (REQUEST_METHOD.has(first)) {
-    return rest ? { method: first, target: stripHttpVersion(rest) } : null;
-  }
-  if (isCustomMethod(first) && looksLikeCustomTarget(rest)) {
-    return { method: first, target: stripHttpVersion(rest) };
-  }
-  if (looksLikeUrl(t)) {
-    return { method: "GET", target: stripHttpVersion(t) };
-  }
-  return null;
-}
-
-function stripHttpVersion(target: string): string {
-  const m = /\s+(HTTP\/\S+)$/.exec(target);
-  return m ? target.slice(0, m.index).trim() : target;
-}
-
-function isComment(line: string): boolean {
-  const t = line.trimStart();
-  return t.startsWith("#") || t.startsWith("//");
-}
-
-function isDirectiveLine(line: string): boolean {
-  const t = line.trimStart();
-  return /^@(?:[\w.-]+)\s*=/.test(t) || /^(?:import|run)\s+\S/.test(t) || t.startsWith("< ");
-}
-
 interface BodyLine {
   from: number;
   text: string;
 }
 
-interface ParsedBodyBlock {
-  lines: BodyLine[];
-  explicitJson: boolean;
-}
-
-/** Extracts inline JSON-eligible body ranges directly from a `.http` / `.rest` document. */
-function findJsonBodyBlocks(doc: Text): ParsedBodyBlock[] {
-  const out: ParsedBodyBlock[] = [];
-  const total = doc.lines;
-  let lineNo = 1;
-
-  while (lineNo <= total) {
-    // Collect one `###`-delimited block [blockStart..blockEnd].
-    const blockStart = lineNo;
-    while (lineNo <= total && !/^\s*###/.test(doc.line(lineNo).text)) lineNo++;
-    const blockEnd = lineNo - 1;
-    if (lineNo <= total) lineNo++; // consume separator
-
-    // 1. Preamble: find request line while skipping inline scripts, comments, directives.
-    let n = blockStart;
-    let reqMethod = "";
-    let reqTarget: string | null = null;
-    while (n <= blockEnd) {
-      const text = doc.line(n).text;
-      if (INLINE_SCRIPT.test(text)) {
-        const after = text.slice(INLINE_SCRIPT.exec(text)![0].length);
-        if (scriptEnd(after) < 0) {
-          n++;
-          while (n <= blockEnd && scriptEnd(doc.line(n).text) < 0) n++;
-        }
-        n++;
-        continue;
-      }
-      if (!text.trim() || isComment(text) || isDirectiveLine(text)) {
-        n++;
-        continue;
-      }
-      const req = isRequestLine(text);
-      if (req) {
-        reqMethod = req.method;
-        reqTarget = req.target;
-        n++;
-        break;
-      }
-      n++;
-    }
-    if (reqTarget === null) continue;
-
-    // 2. Indented URL continuation lines.
-    while (n <= blockEnd) {
-      const text = doc.line(n).text;
-      if (INLINE_SCRIPT.test(text)) break;
-      const trimmed = stripHttpVersion(text.trim());
-      const continues = reqTarget.endsWith("?") || reqTarget.endsWith("&") || /^[?&/]/.test(trimmed);
-      if (/^[ \t]/.test(text) && trimmed && continues) {
-        reqTarget += trimmed;
-        n++;
-      } else {
-        break;
-      }
-    }
-
-    // 3. Headers up to first blank line.
-    let contentType: string | null = null;
-    while (n <= blockEnd) {
-      const text = doc.line(n).text;
-      if (INLINE_SCRIPT.test(text)) {
-        const after = text.slice(INLINE_SCRIPT.exec(text)![0].length);
-        if (scriptEnd(after) < 0) {
-          n++;
-          while (n <= blockEnd && scriptEnd(doc.line(n).text) < 0) n++;
-        }
-        n++;
-        continue;
-      }
-      if (!text.trim()) {
-        n++;
-        break;
-      }
-      if (!isComment(text)) {
-        const colon = text.indexOf(":");
-        if (colon > 0) {
-          const name = text.slice(0, colon).trim();
-          if (name && !/\s/.test(name) && name.toLowerCase() === "content-type" && contentType === null) {
-            contentType = text.slice(colon + 1).trim();
-          }
-        }
-      }
-      n++;
-    }
-    if (n > blockEnd) continue;
+/** Splits an inline request body into JSON-eligible frames from backend-parsed `HttpRequestBlock`s. */
+function jsonBodyFrames(
+  doc: Text,
+  blocks: readonly HttpRequestBlock[],
+): Array<{ lines: BodyLine[]; explicitJson: boolean }> {
+  const out: Array<{ lines: BodyLine[]; explicitJson: boolean }> = [];
+  for (const block of blocks) {
+    if (block.kind !== "request") continue;
+    const bodyStart = block.bodyStartLine;
+    const bodyEnd = block.bodyEndLine;
+    if (bodyStart == null || bodyEnd == null || bodyStart > bodyEnd) continue;
+    const firstLineNo = bodyStart + 1;
+    const lastLineNo = Math.min(bodyEnd + 1, doc.lines);
+    if (firstLineNo < 1 || firstLineNo > doc.lines || firstLineNo > lastLineNo) continue;
 
     // Check only the media type before `;`, matching `ide-http::exec::media_type`:
     // a templated media type (`Content-Type: {{ct}}`) is unknown statically so skip it,
     // while templated parameters (`application/json; charset={{c}}`) still resolve statically.
+    const contentType = block.contentType ?? null;
+    const method = block.method.toUpperCase();
     let explicitJson = false;
     if (contentType !== null) {
       const media = (contentType.split(";")[0] ?? "").trim();
       if (media.includes("{{") || !isJsonMediaType(media)) continue;
       explicitJson = true;
-    } else if (reqMethod === "GRAPHQL") {
+    } else if (method === "GRAPHQL") {
       continue;
     }
 
-    // 4. Body lines up to handlers/scripts; skip blocks containing `< file` includes.
     const rawLines: BodyLine[] = [];
-    let hasFileInclude = false;
-    while (n <= blockEnd) {
+    for (let n = firstLineNo; n <= lastLineNo; n++) {
       const line = doc.line(n);
-      const text = line.text;
-      const trimmed = text.trimStart();
-      if (INLINE_SCRIPT.test(text)) {
-        const after = text.slice(INLINE_SCRIPT.exec(text)![0].length);
-        if (scriptEnd(after) < 0) {
-          n++;
-          while (n <= blockEnd && scriptEnd(doc.line(n).text) < 0) n++;
-        }
-        n++;
-        continue;
-      }
-      if (trimmed.startsWith("<>") || trimmed.startsWith(">>") || trimmed.startsWith("> ")) {
-        n++;
-        continue;
-      }
-      if (trimmed.startsWith("< ")) {
-        hasFileInclude = true;
-        break;
-      }
-      rawLines.push({ from: line.from, text });
-      n++;
+      rawLines.push({ from: line.from, text: line.text });
     }
-    if (hasFileInclude) continue;
 
     // WebSocket and client-streaming gRPC requests separate messages with `===` lines.
     const frames: BodyLine[][] = [];
-    if (reqMethod === "WEBSOCKET" || reqMethod === "GRPC") {
+    if (method === "WEBSOCKET" || method === "GRPC") {
       let current: BodyLine[] = [];
       for (const line of rawLines) {
         if (/^\s*===(?:\s|$)/.test(line.text)) {
@@ -806,10 +654,13 @@ function bodyOffsetToDoc(lines: BodyLine[], offset: number): number {
   return last.from + last.text.length;
 }
 
-/** Computes JSON body diagnostics for every applicable request in a `.http` / `.rest` document. */
-export function httpJsonBodyDiagnostics(doc: Text): Diagnostic[] {
+/**
+ * Computes JSON body diagnostics for every applicable request parsed by `ide-http`
+ * (`HttpRequestBlock[]` from `http_requests`).
+ */
+export function httpJsonBodyDiagnostics(doc: Text, blocks: readonly HttpRequestBlock[]): Diagnostic[] {
   const items: Diagnostic[] = [];
-  for (const block of findJsonBodyBlocks(doc)) {
+  for (const block of jsonBodyFrames(doc, blocks)) {
     const body = block.lines.map((l) => l.text).join("\n");
     if (!block.explicitJson && !looksLikeJsonTemplate(body)) continue;
     const error = validateJsonTemplate(body);

@@ -13340,6 +13340,11 @@ export type HttpRequestBlock = {
 	endLine: number,
 	/**  `"request"` or `"run"`. */
 	kind: string,
+	/**  First and last line (0-based, inclusive) of an inline-only body; absent when empty, non-contiguous, or containing `< file` includes. */
+	bodyStartLine?: number | null,
+	bodyEndLine?: number | null,
+	/**  Value of the first `Content-Type` header as written (variables not substituted). */
+	contentType?: string | null,
 };
 
 export type HttpResponse = {

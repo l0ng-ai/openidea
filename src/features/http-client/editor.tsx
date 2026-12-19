@@ -323,21 +323,19 @@ function jsonBodyDiagnosticsExtension(path: string | null): Extension {
   const filePath = path;
   return ViewPlugin.fromClass(
     class {
-      timer: ReturnType<typeof setTimeout> | undefined;
       constructor(readonly view: EditorView) {
         jsonDiagnosticViewers.set(filePath, (jsonDiagnosticViewers.get(filePath) ?? 0) + 1);
-        this.publish();
+        const blocks = currentRequests(view.state);
+        if (blocks.length) this.publish(view.state, blocks);
       }
       update(u: ViewUpdate) {
-        if (!u.docChanged) return;
-        clearTimeout(this.timer);
-        this.timer = setTimeout(() => this.publish(), DEBOUNCE);
+        if (!u.transactions.some((tr) => tr.effects.some((e) => e.is(setRequests)))) return;
+        this.publish(u.state, currentRequests(u.state));
       }
-      publish() {
-        setFileDiagnostics(filePath, HTTP_JSON_BODY_PRODUCER, httpJsonBodyDiagnostics(this.view.state.doc));
+      publish(state: EditorState, blocks: readonly HttpRequestBlock[]) {
+        setFileDiagnostics(filePath, HTTP_JSON_BODY_PRODUCER, httpJsonBodyDiagnostics(state.doc, blocks));
       }
       destroy() {
-        clearTimeout(this.timer);
         const remaining = (jsonDiagnosticViewers.get(filePath) ?? 1) - 1;
         if (remaining > 0) jsonDiagnosticViewers.set(filePath, remaining);
         else {

@@ -5,8 +5,52 @@ test("flags invalid JSON bodies in .http editors and clears them once fixed", as
   await page.evaluate(async (filePath) => {
     const backendPath = "/src/editor/core/backend.ts";
     const servicesPath = "/src/workbench/contributions.ts";
+    const tauriCorePath = "/src/platform/tauriCore.ts";
     const { docBackend } = await import(/* @vite-ignore */ backendPath);
     const { editorService } = await import(/* @vite-ignore */ servicesPath);
+    const { setInvokeRoute } = await import(/* @vite-ignore */ tauriCorePath);
+    const blocks = [
+      {
+        index: 0,
+        name: null,
+        method: "POST",
+        url: "https://api.example.com/users",
+        line: 0,
+        startLine: 0,
+        endLine: 6,
+        kind: "request",
+        bodyStartLine: 3,
+        bodyEndLine: 6,
+        contentType: "application/json",
+      },
+      {
+        index: 1,
+        name: "Headerless JSON with trailing comma",
+        method: "POST",
+        url: "https://api.example.com/orders",
+        line: 9,
+        startLine: 8,
+        endLine: 14,
+        kind: "request",
+        bodyStartLine: 11,
+        bodyEndLine: 14,
+        contentType: null,
+      },
+      {
+        index: 2,
+        name: "Plain text is untouched",
+        method: "POST",
+        url: "https://api.example.com/notes",
+        line: 17,
+        startLine: 16,
+        endLine: 20,
+        kind: "request",
+        bodyStartLine: 20,
+        bodyEndLine: 20,
+        contentType: "text/plain",
+      },
+    ];
+    setInvokeRoute((cmd: string) => (cmd === "http_requests" ? Promise.resolve(blocks) : null));
     docBackend().files.set(
       filePath,
       [

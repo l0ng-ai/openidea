@@ -1,6 +1,7 @@
 import { EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { HttpRequestBlock } from "@/bindings";
 import { diagnosticsFor, setFileDiagnostics } from "@/editor/lsp/diagnostics";
 import { diagnosticInspection, HTTP_JSON_BODY_INSPECTION } from "@/platform/inspections";
 import { httpEditorExtension } from "./editor";
@@ -11,14 +12,40 @@ import {
   looksLikeJsonTemplate,
   validateJsonTemplate,
 } from "./jsonValidation";
+import { parseRequests } from "./store";
 
 vi.mock("./store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./store")>()),
   parseRequests: vi.fn().mockResolvedValue([]),
 }));
 
+function reqBlock(
+  partial: Partial<HttpRequestBlock> & {
+    index: number;
+    method?: string;
+    bodyStartLine?: number | null;
+    bodyEndLine?: number | null;
+    contentType?: string | null;
+  },
+): HttpRequestBlock {
+  return {
+    name: null,
+    method: "POST",
+    url: "https://example.com",
+    line: 0,
+    startLine: 0,
+    endLine: partial.bodyEndLine ?? 0,
+    kind: "request",
+    bodyStartLine: null,
+    bodyEndLine: null,
+    contentType: null,
+    ...partial,
+  };
+}
+
 afterEach(() => {
   vi.useRealTimers();
+  vi.mocked(parseRequests).mockReset().mockResolvedValue([]);
   setFileDiagnostics("/project/requests.http", HTTP_JSON_BODY_PRODUCER, []);
   setFileDiagnostics("/project/virtual.http", HTTP_JSON_BODY_PRODUCER, []);
 });
@@ -170,7 +197,7 @@ describe("validateJsonTemplate", () => {
 });
 
 describe("httpJsonBodyDiagnostics", () => {
-  it("validates explicit JSON bodies and headerless JSON-like bodies across multi-request files", () => {
+  it("validates explicit JSON bodies and headerless JSON-like bodies from backend HttpRequestBlocks", () => {
     const src = [
       "@host = example.com",
       "POST https://{{host}}/one",
@@ -209,7 +236,22 @@ describe("httpJsonBodyDiagnostics", () => {
       "{\"name\": 'world'}",
     ].join("\n");
 
-    const diags = httpJsonBodyDiagnostics(Text.of(src.split("\n")));
+    const blocks: HttpRequestBlock[] = [
+      reqBlock({ index: 0, line: 1, bodyStartLine: 4, bodyEndLine: 6, contentType: "application/json" }),
+      reqBlock({ index: 1, line: 13, bodyStartLine: 15, bodyEndLine: 18 }),
+      reqBlock({ index: 2, line: 21, bodyStartLine: 23, bodyEndLine: 23 }),
+      reqBlock({
+        index: 3,
+        method: "PROPFIND",
+        line: 26,
+        bodyStartLine: 29,
+        bodyEndLine: 29,
+        contentType: "application/vnd.api+json; charset=utf-8",
+      }),
+      reqBlock({ index: 4, method: "GRPC", line: 32, bodyStartLine: 34, bodyEndLine: 34 }),
+    ];
+
+    const diags = httpJsonBodyDiagnostics(Text.of(src.split("\n")), blocks);
     expect(diags).toHaveLength(4);
     expect(diags[0]).toMatchObject({
       severity: "error",
@@ -236,7 +278,7 @@ describe("httpJsonBodyDiagnostics", () => {
     });
   });
 
-  it("ignores non-JSON Content-Types, NDJSON, GraphQL, file includes, and non-JSON text", () => {
+  it("ignores non-JSON Content-Types, NDJSON, GraphQL, file includes, run entries, and non-JSON text", () => {
     const src = [
       "POST https://example.com/ndjson",
       "Content-Type: application/x-ndjson",
@@ -316,7 +358,29 @@ describe("httpJsonBodyDiagnostics", () => {
       '{"name": "two"}',
     ].join("\n");
 
-    expect(httpJsonBodyDiagnostics(Text.of(src.split("\n")))).toEqual([]);
+    const blocks: HttpRequestBlock[] = [
+      reqBlock({ index: 0, bodyStartLine: 3, bodyEndLine: 4, contentType: "application/x-ndjson" }),
+      reqBlock({ index: 1, bodyStartLine: 10, bodyEndLine: 11, contentType: "application/stream+json" }),
+      reqBlock({ index: 2, bodyStartLine: 16, bodyEndLine: 16 }),
+      reqBlock({ index: 3, bodyStartLine: 22, bodyEndLine: 22, contentType: "application/x-www-form-urlencoded" }),
+      reqBlock({ index: 4, bodyStartLine: 28, bodyEndLine: 28, contentType: "text/plain" }),
+      // File include: backend omits bodyStartLine/bodyEndLine.
+      reqBlock({ index: 5, bodyStartLine: null, bodyEndLine: null, contentType: "application/json" }),
+      reqBlock({ index: 6, bodyStartLine: 40, bodyEndLine: 41, contentType: "{{contentType}}" }),
+      reqBlock({
+        index: 7,
+        bodyStartLine: 47,
+        bodyEndLine: 48,
+        contentType: "application/x-ndjson; charset={{charset}}",
+      }),
+      reqBlock({ index: 8, bodyStartLine: 54, bodyEndLine: 54, contentType: "text/plain; charset={{encoding}}" }),
+      reqBlock({ index: 9, method: "GRAPHQL", bodyStartLine: 59, bodyEndLine: 59 }),
+      reqBlock({ index: 10, method: "WEBSOCKET", bodyStartLine: 64, bodyEndLine: 68 }),
+      reqBlock({ index: 11, method: "GRPC", bodyStartLine: 73, bodyEndLine: 75 }),
+      reqBlock({ index: 12, kind: "run", method: "RUN" }),
+    ];
+
+    expect(httpJsonBodyDiagnostics(Text.of(src.split("\n")), blocks)).toEqual([]);
   });
 
   it("validates JSON bodies when Content-Type has templated parameters and per-frame in WebSocket/gRPC", () => {
@@ -334,7 +398,12 @@ describe("httpJsonBodyDiagnostics", () => {
       '{"type": "ping",}',
     ].join("\n");
 
-    const diags = httpJsonBodyDiagnostics(Text.of(src.split("\n")));
+    const blocks: HttpRequestBlock[] = [
+      reqBlock({ index: 0, bodyStartLine: 3, bodyEndLine: 3, contentType: "application/json; charset={{charset}}" }),
+      reqBlock({ index: 1, method: "WEBSOCKET", bodyStartLine: 8, bodyEndLine: 10 }),
+    ];
+
+    const diags = httpJsonBodyDiagnostics(Text.of(src.split("\n")), blocks);
     expect(diags).toHaveLength(2);
     expect(diags[0]).toMatchObject({
       range: { start: { line: 3, col: 0 }, end: { line: 3, col: 3 } },
@@ -356,10 +425,20 @@ describe("httpEditorExtension live JSON diagnostics", () => {
     virtual,
   });
 
-  it("publishes diagnostics immediately, updates after edits, and ref-counts split views", () => {
+  it("publishes diagnostics from backend parseRequests, updates after edits, clears on parse error, and ref-counts split views", async () => {
     vi.useFakeTimers();
     const path = "/project/requests.http";
     const badDoc = 'POST https://example.com\nContent-Type: application/json\n\n{"a": 1,}';
+    const parsedBlock = reqBlock({
+      index: 0,
+      line: 0,
+      startLine: 0,
+      endLine: 3,
+      bodyStartLine: 3,
+      bodyEndLine: 3,
+      contentType: "application/json",
+    });
+    vi.mocked(parseRequests).mockResolvedValue([parsedBlock]);
 
     const view1 = new EditorView({
       state: EditorState.create({ doc: badDoc, extensions: httpEditorExtension(ctx(path)) }),
@@ -369,6 +448,7 @@ describe("httpEditorExtension live JSON diagnostics", () => {
     });
 
     try {
+      await vi.advanceTimersByTimeAsync(0);
       expect(diagnosticsFor(path)).toEqual([
         expect.objectContaining({
           code: null,
@@ -381,16 +461,22 @@ describe("httpEditorExtension live JSON diagnostics", () => {
       view2.destroy();
       expect(diagnosticsFor(path)).toHaveLength(1);
 
-      // Removing the trailing comma clears the diagnostic after the debounce interval.
+      // Removing the trailing comma clears the diagnostic after the debounce + parseRequests round-trip.
       const comma = badDoc.indexOf(",");
       view1.dispatch({ changes: { from: comma, to: comma + 1 } });
-      vi.advanceTimersByTime(350);
+      await vi.advanceTimersByTimeAsync(350);
       expect(diagnosticsFor(path)).toEqual([]);
 
-      // Re-introducing an error re-publishes it, and destroying the last view clears it.
+      // Re-introducing an error re-publishes it.
       view1.dispatch({ changes: { from: comma, insert: "," } });
-      vi.advanceTimersByTime(350);
+      await vi.advanceTimersByTimeAsync(350);
       expect(diagnosticsFor(path)).toHaveLength(1);
+
+      // When backend parsing fails (e.g. unclosed pre-request script), stale diagnostics clear.
+      vi.mocked(parseRequests).mockRejectedValueOnce(new Error("pre-request script is not closed"));
+      view1.dispatch({ changes: { from: 0, insert: "\n" } });
+      await vi.advanceTimersByTimeAsync(350);
+      expect(diagnosticsFor(path)).toEqual([]);
     } finally {
       view1.destroy();
       view2.destroy();
@@ -400,8 +486,10 @@ describe("httpEditorExtension live JSON diagnostics", () => {
     expect(HTTP_JSON_BODY_PRODUCER).toBe("http-json-body");
   });
 
-  it("does not publish diagnostics for virtual editors", () => {
+  it("does not publish diagnostics for virtual editors", async () => {
+    vi.useFakeTimers();
     const path = "/project/virtual.http";
+    vi.mocked(parseRequests).mockResolvedValue([reqBlock({ index: 0, line: 0, bodyStartLine: 2, bodyEndLine: 2 })]);
     const view = new EditorView({
       state: EditorState.create({
         doc: 'POST https://example.com\n\n{"a": 1,}',
@@ -409,6 +497,7 @@ describe("httpEditorExtension live JSON diagnostics", () => {
       }),
     });
     try {
+      await vi.advanceTimersByTimeAsync(0);
       expect(diagnosticsFor(path)).toEqual([]);
     } finally {
       view.destroy();
