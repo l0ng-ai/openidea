@@ -29,6 +29,7 @@ import type {
 } from "@/bindings";
 import { useChangesOptions } from "./changesOptions";
 import { auxiliaryWindow, windowLabel } from "@/platform/auxWindow";
+import { flashTaskbarForRequest } from "./taskbarFlash";
 import { routeToWindow, taskWindowDraft, taskWindowFocused, updateTaskWindowDraft } from "./taskWindowRouting";
 import { clearAgentTaskFontZoom, resetAllAgentFontZoom } from "./fontZoom";
 import { clearDismissedAssets } from "./sessionAssetsModel";
@@ -1344,6 +1345,7 @@ function notifyAttention(taskId: string, reason: "finished" | "input" | "failed"
   // The project window remains responsible for task notifications.
   if (auxiliaryWindow() || useActiveWorkspace.getState().current) return;
   if (viewing(taskId) || useAgents.getState().quietTasks.has(taskId)) return;
+  if (reason === "input") flashTaskbarForRequest();
   const { tasks, providers } = useAgents.getState();
   const task = tasks.get(taskId);
   const title = task?.title ?? "Agent";

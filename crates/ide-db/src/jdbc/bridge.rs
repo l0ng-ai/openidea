@@ -1,4 +1,5 @@
 use ide_core::{CancellationToken, IdeError, IdeResult, error::ErrorKind};
+use ide_sdk::java::Jdk;
 use parking_lot::Mutex;
 use std::{
     collections::HashMap,
@@ -21,6 +22,56 @@ const LIMIT: usize = 16 * 1024 * 1024;
 const HEADER: usize = 16;
 const CANCEL_GRACE: Duration = Duration::from_secs(3);
 type Replies = Arc<Mutex<HashMap<u64, mpsc::Sender<Vec<u8>>>>>;
+
+/// The JDKs to try for the driver process, best first.
+pub(crate) type JdkCandidates = Arc<dyn Fn() -> Vec<Jdk> + Send + Sync>;
+
+#[derive(Clone)]
+pub(crate) struct JdkChoice {
+    /// The data source's own JDK home; used alone when not empty.
+    pub home: String,
+    pub candidates: JdkCandidates,
+}
+
+/// The oldest Java the bridge runs on.
+const MIN_JAVA: u32 = 17;
+
+fn runtime(home: &str, candidates: impl FnOnce() -> Vec<Jdk>) -> IdeResult<Jdk> {
+    let Some(path) = ide_sdk::apply::setting_path(Path::new(""), home) else {
+        let jdks = candidates();
+        return ide_sdk::java::java_runtime(&jdks, MIN_JAVA).cloned().ok_or_else(|| {
+            let mut found: Vec<u32> = jdks.iter().map(|jdk| jdk.major).collect();
+            found.sort_unstable();
+            found.dedup();
+            let found = if found.is_empty() {
+                "none found".to_owned()
+            } else {
+                format!("found Java {}", found.iter().map(u32::to_string).collect::<Vec<_>>().join(", "))
+            };
+            IdeError::invalid(format!(
+                "Custom JDBC drivers need Java {MIN_JAVA} or newer ({found}). Set the JDK home in the data \
+                 source's Advanced options, or choose a project JDK."
+            ))
+        });
+    };
+    let invalid = |why: String| Err(IdeError::invalid(format!("The data source's JDK home {} {why}", path.display())));
+    if !path.is_absolute() {
+        return invalid("must be an absolute path".into());
+    }
+    if !path.exists() {
+        return invalid("does not exist".into());
+    }
+    let Some(jdk) = ide_sdk::java::jdk_at_or_inside(&path) else {
+        return invalid("is not a Java home (no Java version or bin/java found)".into());
+    };
+    if jdk.major < MIN_JAVA {
+        return invalid(format!("is Java {}; custom JDBC drivers need Java {MIN_JAVA} or newer", jdk.major));
+    }
+    if ide_sdk::java::java_runtime(std::slice::from_ref(&jdk), MIN_JAVA).is_none() {
+        return invalid(format!("(Java {}) cannot run on this machine", jdk.major));
+    }
+    Ok(jdk)
+}
 
 pub(super) struct Bridge {
     closed: CancellationToken,
@@ -59,10 +110,8 @@ impl Pending<'_> {
 }
 
 impl Bridge {
-    pub(super) fn start(cache: &Path, jars: &[String]) -> IdeResult<Self> {
-        let jdks = ide_sdk::java::installed_jdks();
-        let java = ide_sdk::java::java_runtime(&jdks, 17)
-            .ok_or_else(|| IdeError::invalid("Install a Java 17 or newer runtime to use custom JDBC drivers"))?;
+    pub(super) fn start(cache: &Path, jars: &[String], jdk: &JdkChoice) -> IdeResult<Self> {
+        let java = runtime(&jdk.home, || (jdk.candidates)())?;
         let jar = ide_sdk::java::jdbc_bridge_jar(cache)
             .ok_or_else(|| IdeError::invalid("Cannot install the JDBC bridge in the application data directory"))?;
         let classpath = std::env::join_paths(std::iter::once(jar.as_path()).chain(jars.iter().map(Path::new)))
@@ -328,6 +377,59 @@ async fn read_frame(output: &mut (impl AsyncRead + Unpin)) -> IdeResult<Vec<u8>>
     let mut data = vec![0; n];
     output.read_exact(&mut data).await?;
     Ok(data)
+}
+
+#[cfg(all(test, unix))]
+mod runtime_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// A Java home whose `bin/java` only exits successfully.
+    fn home(root: &Path, name: &str, major: u32) -> Jdk {
+        let home = root.join(name);
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        let java = home.join("bin/java");
+        std::fs::write(&java, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(home.join("release"), format!("JAVA_VERSION=\"{major}.0.1\"\n")).unwrap();
+        ide_sdk::java::jdk_at(&home).unwrap()
+    }
+
+    fn error(path: &Path) -> String {
+        runtime(path.to_str().unwrap(), || panic!("a set JDK home never falls back")).unwrap_err().message
+    }
+
+    #[test]
+    fn a_set_jdk_home_is_used_or_reported_without_falling_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let good = home(tmp.path(), "jdk-21", 21);
+        let used = runtime(good.home.to_str().unwrap(), || panic!("not asked")).unwrap();
+        assert_eq!(used, good);
+
+        let missing = tmp.path().join("gone");
+        assert!(error(&missing).contains("gone does not exist"));
+        let plain = tmp.path().join("plain");
+        std::fs::create_dir(&plain).unwrap();
+        assert!(error(&plain).contains("plain is not a Java home"));
+        let old = home(tmp.path(), "jdk-8", 8);
+        let message = error(&old.home);
+        assert!(message.contains("jdk-8 is Java 8") && message.contains("Java 17 or newer"), "{message}");
+        assert!(error(Path::new("relative/jdk")).contains("must be an absolute path"));
+    }
+
+    #[test]
+    fn the_first_new_enough_candidate_wins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let old = home(tmp.path(), "project-11", 11);
+        let server = home(tmp.path(), "server-21", 21);
+        let installed = home(tmp.path(), "installed-17", 17);
+        let chain = vec![old.clone(), server.clone(), installed];
+        assert_eq!(runtime("", || chain).unwrap(), server);
+
+        let message = runtime("  ", || vec![old]).unwrap_err().message;
+        assert!(message.contains("found Java 11"), "{message}");
+        assert!(runtime("", Vec::new).unwrap_err().message.contains("none found"));
+    }
 }
 
 #[cfg(test)]

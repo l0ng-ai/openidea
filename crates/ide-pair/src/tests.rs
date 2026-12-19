@@ -471,3 +471,121 @@ async fn re_pairing_a_known_desktop_completes_the_new_request() {
     }
     assert_eq!(host.listener.devices().len(), 1);
 }
+
+#[tokio::test]
+async fn desktop_fs_stream_supports_metadata_streaming_transfers_and_cancellation() {
+    use crate::fs::{FsClient, FsErrorKind};
+    use tokio_util::sync::CancellationToken;
+
+    let host = desktop().await;
+    let ticket = host.listener.ticket(Duration::from_secs(60)).await.0;
+    let laptop = endpoint(vec![]).await;
+    let (conn, _) = connect_desktop(&laptop, ticket.addr, "MacBook", Some(&ticket.code)).await.unwrap();
+    let client = FsClient::connect(conn.clone()).await.unwrap();
+
+    let remote_root = tempfile::tempdir().unwrap();
+    let local_root = tempfile::tempdir().unwrap();
+    let root_str = remote_root.path().to_string_lossy().replace('\\', "/");
+
+    // Home & resolve.
+    assert!(!client.home().await.unwrap().is_empty());
+    assert_eq!(client.resolve(&root_str).await.unwrap(), root_str);
+
+    // Directory creation, write, stat, list sorting (dirs first, case-insensitive).
+    let sub = format!("{root_str}/nested/sub");
+    client.mkdir_all(&sub).await.unwrap();
+    let alpha_dir = format!("{root_str}/Alpha");
+    client.create_dir(&alpha_dir).await.unwrap();
+    let notes = format!("{root_str}/notes.txt");
+    client.write(&notes, b"hello p2p", None).await.unwrap();
+    let entries = client.list(&root_str).await.unwrap();
+    let names: Vec<_> = entries.iter().map(|e| (e.name.as_str(), e.is_dir)).collect();
+    assert_eq!(names, vec![("Alpha", true), ("nested", true), ("notes.txt", false)]);
+
+    let st = client.stat(&notes).await.unwrap().expect("stat notes.txt");
+    assert_eq!(st.size, 9);
+    assert!(!st.is_dir);
+    assert!(client.stat(&format!("{root_str}/missing.txt")).await.unwrap().is_none());
+
+    // Bounded reads enforce max_bytes before transferring oversized files.
+    assert_eq!(client.read_bounded(&notes, 9).await.unwrap(), b"hello p2p");
+    let too_big = client.read_bounded(&notes, 8).await.unwrap_err();
+    assert_eq!(too_big.kind, FsErrorKind::InvalidInput);
+
+    // Streaming multi-chunk upload (> 256 KiB), exclusive upload collision, atomic overwrite, and download.
+    let big_bytes: Vec<u8> = (0..(300 * 1024)).map(|i| (i % 251) as u8).collect();
+    let local_src = local_root.path().join("payload.bin");
+    std::fs::write(&local_src, &big_bytes).unwrap();
+    let remote_bin = format!("{root_str}/payload.bin");
+    let cancel = CancellationToken::new();
+    client.upload_cancellable(&local_src, &remote_bin, true, true, &cancel).await.unwrap();
+    assert_eq!(std::fs::read(remote_root.path().join("payload.bin")).unwrap(), big_bytes);
+
+    // Exclusive upload refuses to overwrite an existing file.
+    let dup = client.upload_cancellable(&local_src, &remote_bin, true, false, &cancel).await.unwrap_err();
+    assert_eq!(dup.kind, FsErrorKind::AlreadyExists);
+
+    // Cancelled upload leaves the existing remote file intact.
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    let local_alt = local_root.path().join("alt.bin");
+    std::fs::write(&local_alt, b"replacement").unwrap();
+    let err = client.upload_cancellable(&local_alt, &remote_bin, false, false, &cancelled).await.unwrap_err();
+    assert_eq!(err.kind, FsErrorKind::Cancelled);
+    assert_eq!(std::fs::read(remote_root.path().join("payload.bin")).unwrap(), big_bytes);
+
+    // Atomic overwrite replaces cleanly.
+    client.upload_cancellable(&local_alt, &remote_bin, false, false, &cancel).await.unwrap();
+    assert_eq!(std::fs::read(remote_root.path().join("payload.bin")).unwrap(), b"replacement");
+
+    // Download multi-chunk file and verify cancelled download leaves existing local file untouched.
+    client.upload_cancellable(&local_src, &remote_bin, false, false, &cancel).await.unwrap();
+    let local_dst = local_root.path().join("downloaded.bin");
+    client.download_cancellable(&remote_bin, &local_dst, &cancel).await.unwrap();
+    assert_eq!(std::fs::read(&local_dst).unwrap(), big_bytes);
+
+    std::fs::write(&local_dst, b"keep-me").unwrap();
+    let dl_err = client.download_cancellable(&remote_bin, &local_dst, &cancelled).await.unwrap_err();
+    assert_eq!(dl_err.kind, FsErrorKind::Cancelled);
+    assert_eq!(std::fs::read(&local_dst).unwrap(), b"keep-me");
+
+    // Rename and recursive remove (and symlink-to-dir remove only removes the symlink, not its target).
+    let renamed = format!("{root_str}/renamed.txt");
+    client.rename(&notes, &renamed).await.unwrap();
+    assert!(client.stat(&notes).await.unwrap().is_none());
+    assert!(client.stat(&renamed).await.unwrap().is_some());
+
+    #[cfg(unix)]
+    {
+        let link = format!("{root_str}/alpha-link");
+        client.symlink(&alpha_dir, &link).await.unwrap();
+        let sentinel = format!("{alpha_dir}/inside.txt");
+        client.write(&sentinel, b"safe", None).await.unwrap();
+        let listed = client.list(&root_str).await.unwrap();
+        let link_entry = listed.iter().find(|e| e.name == "alpha-link").expect("symlink entry");
+        assert!(link_entry.is_symlink && link_entry.is_dir);
+        client.remove(&link).await.unwrap();
+        assert!(client.stat(&sentinel).await.unwrap().is_some(), "removing symlink must not delete target contents");
+    }
+
+    client.remove(&format!("{root_str}/nested")).await.unwrap();
+    assert!(client.stat(&format!("{root_str}/nested")).await.unwrap().is_none());
+
+    client.close().await;
+    conn.close(0u32.into(), b"bye");
+    host.listener.close().await;
+}
+
+#[tokio::test]
+async fn mobile_peer_cannot_open_fs_stream() {
+    use crate::fs::FsClient;
+
+    let host = desktop().await;
+    let ticket = host.listener.ticket(Duration::from_secs(60)).await.0;
+    let phone = endpoint(vec![]).await;
+    let (conn, ..) = connect(&phone, ticket.addr, "iPhone", Some(&ticket.code)).await.unwrap();
+    let res = tokio::time::timeout(Duration::from_millis(400), FsClient::connect(conn.clone())).await;
+    assert!(res.is_err() || res.unwrap().is_err(), "mobile peer must not be allowed to open FS streams");
+    conn.close(0u32.into(), b"bye");
+    host.listener.close().await;
+}

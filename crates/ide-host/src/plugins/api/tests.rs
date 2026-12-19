@@ -1361,6 +1361,7 @@ mod workbench_tests {
             markdown_hover: None,
             colors: None,
             actions: vec![],
+            label: None,
         };
         api.decorations(Some(&path), "set", vec![item("highlight"), item("unknown")]).unwrap();
         assert_eq!(api.shared.decoration_sets()["test"][0].items.len(), 1);
@@ -1392,6 +1393,18 @@ mod workbench_tests {
             assert!(matches!(err, HostError::Invalid(ref m) if m.contains("#rrggbb")), "{bad}: {err}");
         }
         api.decorations(None, "styled", vec![]).unwrap();
+        // Inline labels (API 1.25) need no style, and their text is short and on one line.
+        let label = |text: &str| ide_plugin::Decoration { label: Some(text.into()), ..item("") };
+        api.decorations(Some(&path), "labels", vec![label("a"), label("界;")]).unwrap();
+        let labels = api.shared.decoration_sets()["test"].iter().find(|s| s.set_id == "labels").unwrap().items.clone();
+        assert_eq!(labels.len(), 2);
+        for bad in ["", " ", "123456789", "a\nb", "a\tb", "a\u{2028}b", "a\u{2029}b"] {
+            let err = api.decorations(Some(&path), "labels", vec![label(bad)]).unwrap_err();
+            assert!(matches!(err, HostError::Invalid(ref m) if m.contains("label")), "{bad:?}: {err}");
+        }
+        api.decorations(None, "labels", vec![]).unwrap();
+        // Items without a label serialize as before, so sets near the 4 MiB bound still fit.
+        assert!(!serde_json::to_string(&item("highlight")).unwrap().contains("label"));
         // Decorations follow the file: a path outside the open project is accepted too.
         api.decorations(Some(&root.join("../outside.txt")), "set", vec![]).unwrap();
         assert_eq!(api.shared.decoration_sets()["test"].len(), 2);

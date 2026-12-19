@@ -1,6 +1,6 @@
 import { flushSync } from "react-dom";
 import { reducedMotion } from "@/platform/motion";
-import "./phoneMotion.module.css";
+import "./phoneExit.css";
 
 export function phoneDetail(layer: HTMLElement): HTMLElement | undefined {
   const details = layer.querySelectorAll<HTMLElement>("[data-phone-detail]");
