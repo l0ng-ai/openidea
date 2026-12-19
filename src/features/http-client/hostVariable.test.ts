@@ -69,7 +69,7 @@ const cases: Case[] = [
   { name: "value with scheme", files: shared({ host: "https://api.example.com" }), expected: "{{host}}/users" },
   { name: "trailing slash", files: shared({ host: "localhost:9000/" }), expected: "http://{{host}}users" },
   { name: "scheme and slash", files: shared({ host: "https://api.example.com/" }), expected: "{{host}}users" },
-  { name: "several, dev", files: several, env: "dev", expected: "http://{{host}}/users" },
+  { name: "several, dev (prod has a scheme)", files: several, env: "dev", expected: "{{host}}/users" },
   { name: "several, prod", files: several, env: "prod", expected: "{{host}}/users" },
   { name: "several, none selected", files: several, expected: `${HOST}/users` },
   {
@@ -123,6 +123,57 @@ describe("generated request host", () => {
     await expect(applyHostVariable([`### users\nGET ${host}/users\n`], host)).resolves.toEqual([
       `### users\nGET ${c.expected}\n`,
     ]);
+  });
+
+  /** The URL a run in `env` sends: the value substituted, `http://` added to a bare address. */
+  const sent = (block: string, env: string) => {
+    const url = block
+      .split(" ")
+      .at(-1)!
+      .trim()
+      .replace(/\{\{(\w+)\}\}/g, (_, name: string) => {
+        for (const key of [env, "$shared"])
+          for (const path of [PRIVATE, PUBLIC]) {
+            const value = environments(path)[key]?.[name];
+            if (typeof value === "string") return value;
+          }
+        return `{{${name}}}`;
+      });
+    return url.includes("://") ? url : `http://${url}`;
+  };
+
+  const switches: [string, Record<string, string>, string?][] = [
+    ["no scheme to scheme", { dev: "localhost:9000", prod: "https://api.example.com" }],
+    ["scheme to no scheme", { dev: "https://api.example.com", prod: "localhost:9000" }],
+    ["all without a scheme", { dev: "localhost:9000", prod: "api.internal" }],
+    ["slash to no slash", { dev: "localhost:9000/", prod: "api.internal" }],
+    ["all with a slash", { dev: "localhost:9000/", prod: "https://api.example.com/" }],
+    ["context path in one value", { dev: "localhost:9000", prod: "https://api.example.com/shop" }, "/shop"],
+    ["https default, mixed schemes", { dev: "localhost:9000", prod: "http://api.internal" }, "https"],
+    ["$shared differs from an environment", { $shared: "localhost:9000", prod: "https://api.example.com" }],
+  ];
+
+  it.each(switches)("survives switching environments: %s", async (_, values, option) => {
+    const context = option?.startsWith("/") ? option : "";
+    const host = option === "https" ? "https://localhost:7001" : `${HOST}${context}`;
+    files = { [PUBLIC]: json(Object.fromEntries(Object.entries(values).map(([env, v]) => [env, { host: v }]))) };
+    vi.mocked(commands.httpEnvironments).mockImplementation(async () => ok(["dev", "prod"]));
+    for (const generatedIn of ["dev", "prod"]) {
+      useHttpClient.setState({ envByFile: { [SCRATCH]: generatedIn } });
+      // oxlint-disable-next-line no-await-in-loop -- the selection changes between runs
+      const [block] = await applyHostVariable([`GET ${host}/users\n`], host);
+      // Literal when no text fits every environment.
+      if (!block!.includes("{{")) {
+        expect(block).toBe(`GET ${host}/users\n`);
+        continue;
+      }
+      for (const env of ["dev", "prod"]) {
+        const value = (values[env] ?? values.$shared)!;
+        const origin = value.includes("://") ? value : `${option === "https" ? "https" : "http"}://${value}`;
+        const base = origin.replace(/\/+$/, "");
+        expect(sent(block!, env)).toBe(`${base}${base.endsWith(context) ? "" : context}/users`);
+      }
+    }
   });
 
   const route: EndpointEntry = {
