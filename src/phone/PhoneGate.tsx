@@ -55,6 +55,7 @@ import {
 } from "@/platform/phoneWorkspace";
 import {
   badgeLocation,
+  badgeVia,
   hostLabels,
   transportName,
   transportOf,
@@ -743,7 +744,7 @@ export function PhoneGate({
     window.addEventListener("openidea:android-back", android);
     window.addEventListener("keydown", key);
     const swipe =
-      isIOSDevice() && !operation?.initializing && gate.current
+      isIOSDevice() && screen.kind !== "home" && !operation?.initializing && gate.current
         ? installSwipe(gate.current, {
             axis: "x",
             accept: (touch, event) =>
@@ -757,7 +758,7 @@ export function PhoneGate({
       window.removeEventListener("openidea:android-back", android);
       window.removeEventListener("keydown", key);
     };
-  }, [showing, operation?.initializing]);
+  }, [showing, screen.kind, operation?.initializing]);
 
   const picking =
     screen.kind === "projects" ? catalog.entries.filter((e) => e.hostId === screen.host.id && !e.hidden) : [];
@@ -817,7 +818,12 @@ export function PhoneGate({
         title={detail}
         onClick={() => void executeAction("phone.projectsAndConnections")}
       >
-        <ProjectBadge name={current.name} path={badgeLocation(current)} />
+        <ProjectBadge
+          name={current.name}
+          path={badgeLocation(current)}
+          viaTransport={badgeVia(current)}
+          className={styles.widgetBadge}
+        />
         <span data-phone-project-text="">
           <strong>
             <span>{current.name}</span>

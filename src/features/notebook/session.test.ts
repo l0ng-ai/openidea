@@ -103,7 +103,12 @@ function model() {
         canUndo: true,
         cells: document.cells.map((cell) => (cell.id === edit.cell ? { ...cell, source: edit.source } : cell)),
       };
-      return structuredClone(document);
+      return {
+        version: document.version,
+        dirty: document.dirty,
+        canUndo: document.canUndo,
+        canRedo: document.canRedo,
+      };
     },
     save: async () => {
       document = { ...document, dirty: false };
@@ -920,6 +925,56 @@ describe("shared notebook mutation session", () => {
     m.backend.restart = async () => structuredClone(m.read());
     await session.restart();
     expect(session.getState().error).toBeNull();
+    await session.close();
+  });
+
+  it("keeps cell outputs when a source edit is acknowledged without a snapshot", async () => {
+    const m = model();
+    const outputs = [{ output_type: "display_data", data: { "image/png": "abc" }, metadata: {} }];
+    m.replace({
+      ...snapshot(),
+      cells: [{ ...snapshot().cells[0]!, outputs, executionCount: 1 }],
+    });
+    const session = new NotebookSession("/p/a.ipynb", m.backend, true);
+    await session.load();
+    session.edit({ type: "setSource", cell: "cell-a", source: "typed" });
+    await session.settled();
+    expect(session.getState().snapshot?.cells[0]?.source).toBe("typed");
+    expect(session.getState().snapshot?.cells[0]?.outputs).toEqual(outputs);
+    expect(session.getState().snapshot?.version).toBe(2);
+    expect(session.getState().snapshot?.canUndo).toBe(true);
+    await session.close();
+  });
+
+  it("refetches outputs when a source acknowledgement version moved because a cell ran", async () => {
+    const m = model();
+    const session = new NotebookSession("/p/a.ipynb", m.backend, true);
+    await session.load();
+    m.backend.edit = async (_id, _version, edit) => {
+      if (edit.type !== "setSource") throw new Error("expected a source edit");
+      m.replace({
+        ...m.read(),
+        version: 4,
+        dirty: true,
+        canUndo: true,
+        cells: [
+          {
+            ...m.read().cells[0]!,
+            source: edit.source,
+            executionCount: 1,
+            outputs: [{ output_type: "stream", name: "stdout", text: "ran\n" }],
+          },
+        ],
+      });
+      return { version: 4, dirty: true, canUndo: true, canRedo: false };
+    };
+    session.edit({ type: "setSource", cell: "cell-a", source: "typed while running" });
+    await session.settled();
+    expect(session.getState().snapshot?.version).toBe(4);
+    expect(session.getState().snapshot?.cells[0]?.source).toBe("typed while running");
+    expect(session.getState().snapshot?.cells[0]?.outputs).toEqual([
+      { output_type: "stream", name: "stdout", text: "ran\n" },
+    ]);
     await session.close();
   });
 });

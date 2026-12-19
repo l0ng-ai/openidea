@@ -264,6 +264,15 @@
 .stream:focus {
   outline: none;
 }
+/* Isolate the conversation stream from sibling layout queries (e.g. Composer's CodeMirror
+   IntersectionObserver measure) while the kept-alive tab is hidden, without blocking WebKit's
+   stale-selection flush when `[data-selection]` is set on the hidden tab. */
+.streamHidden {
+  content-visibility: hidden;
+}
+:global([data-selection]) .streamHidden {
+  content-visibility: visible;
+}
 .jumpToLatest {
   position: absolute;
   right: var(--space-3);

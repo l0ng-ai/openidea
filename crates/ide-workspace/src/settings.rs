@@ -89,6 +89,7 @@ const USER_ONLY: &[&[&str]] = &[
     &["agents", "idleReleaseMinutes"],
     // OS notification centre: machine-local; projects must not enable/disable.
     &["notifications", "systemNotifications"],
+    &["notifications", "flashTaskbarOnAgentRequest"],
     &["database", "globalSqlDialect"],
     // Web server auth and listener: a downloaded project must not set a known
     // password/token or widen the bind host of the machine's server.
@@ -760,6 +761,10 @@ impl SettingsStore {
             return Err(IdeError::invalid(format!("invalid settings key {key:?}")));
         }
         reject_sensitive_otlp_header_write(segments, &value)?;
+        // Each write reads the file, changes one key and writes it back: two at once would drop
+        // one of them. Every store of the process shares the global file, so the lock is global.
+        static WRITES: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+        let _writing = WRITES.lock();
         let defaults = defaults_json();
         let mut cursor = &defaults;
         let mut map_entry = false;
@@ -2690,6 +2695,56 @@ mod tests {
         std::fs::write(project.join(".openidea/settings.toml"), "[notifications]\nsystemNotifications = true\n")
             .unwrap();
         assert!(!settings.reload().notifications.system_notifications);
+    }
+
+    #[test]
+    fn concurrent_writes_to_the_same_file_keep_every_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let settings = std::sync::Arc::new(SettingsStore::load(tmp.path(), None));
+        let other = std::sync::Arc::new(SettingsStore::load(tmp.path(), None));
+        let keys = ["editor.fontSize", "editor.tabSize", "editor.lineHeight", "appearance.zoom"];
+        let values = [json!(15), json!(3), json!(1.5), json!(110)];
+        std::thread::scope(|scope| {
+            for round in 0..20 {
+                for (i, (key, value)) in keys.iter().zip(&values).enumerate() {
+                    let store = if (i + round) % 2 == 0 { settings.clone() } else { other.clone() };
+                    let value = value.clone();
+                    scope.spawn(move || store.set(SettingsScope::Global, key, value).unwrap());
+                }
+            }
+        });
+        let written = settings.reload();
+        assert_eq!(
+            (written.editor.font_size, written.editor.tab_size, written.appearance.zoom),
+            (15.0, 3, 110),
+            "{written:?}"
+        );
+    }
+
+    #[test]
+    fn flashing_the_taskbar_for_agent_requests_is_a_user_setting() {
+        const KEY: &str = "notifications.flashTaskbarOnAgentRequest";
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        // As written by the previous version: no key.
+        std::fs::write(config.join("settings.toml"), "[notifications]\nsystemNotifications = false\nsound = true\n")
+            .unwrap();
+        std::fs::write(
+            project.join(".openidea/settings.toml"),
+            "[notifications]\nflashTaskbarOnAgentRequest = false\n",
+        )
+        .unwrap();
+        let settings = SettingsStore::load(&config, Some(&project));
+        let notifications = settings.effective().notifications;
+        assert!(notifications.flash_taskbar_on_agent_request);
+        assert!(!notifications.system_notifications && notifications.sound);
+        assert!(settings.set(SettingsScope::Project, KEY, json!(false)).is_err());
+        settings.set(SettingsScope::Global, KEY, json!(false)).unwrap();
+        let restarted = SettingsStore::load(&config, Some(&project));
+        assert!(!restarted.effective().notifications.flash_taskbar_on_agent_request);
     }
 
     #[test]

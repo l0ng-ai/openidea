@@ -539,6 +539,7 @@ const ICONS = {
   artifact: "openidea/general/artifact",
   web: "openidea/general/web",
   remote: "openidea/general/remote",
+  "remote-hop": "openidea/general/remoteHop",
   p2p: "openidea/general/p2p",
   mobile: "openidea/general/mobile",
   "rotate-device": "openidea/general/rotateDevice",

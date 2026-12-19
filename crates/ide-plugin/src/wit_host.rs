@@ -4364,6 +4364,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                 markdown_hover: None,
                 colors: None,
                 actions: vec![],
+                label: None,
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -4384,6 +4385,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                 markdown_hover: d.markdown_hover,
                 colors: None,
                 actions: vec![],
+                label: None,
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -4406,6 +4408,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                     .colors
                     .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
                 actions: vec![],
+                label: None,
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -4441,6 +4444,36 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                         argument: a.argument,
                     })
                     .collect(),
+                label: None,
+            })
+            .collect();
+        self.replace_decorations(path, set_id, items)
+    }
+    fn set_labels(
+        &mut self,
+        path: String,
+        set_id: String,
+        items: Vec<bindings::openidea::plugin::decorations::InlineLabel>,
+    ) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("decorations.set-labels", 25) {
+            return Ok(Err(to_wit(e)));
+        }
+        let items = items
+            .into_iter()
+            .map(|d| {
+                let at = pos(d.position);
+                crate::Decoration {
+                    range: ide_core::Range::new(at, at),
+                    style: String::new(),
+                    hover: None,
+                    after: None,
+                    markdown_hover: None,
+                    colors: d
+                        .colors
+                        .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
+                    actions: vec![],
+                    label: Some(d.text),
+                }
             })
             .collect();
         self.replace_decorations(path, set_id, items)
