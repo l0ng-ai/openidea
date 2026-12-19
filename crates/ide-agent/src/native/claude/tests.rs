@@ -1420,14 +1420,36 @@ fn fake_claude_version_script(dir: &Path, log: Option<&Path>) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
 
     let script = dir.join("fake-claude");
+    let pid_file = dir.join("version.pid");
     let log_line = log.map(|p| format!("printf 'x\\n' >> '{}'\n", p.display())).unwrap_or_default();
     std::fs::write(
         &script,
-        format!("#!/bin/sh\n{log_line}if [ \"$1\" = \"--version\" ]; then sleep 60; echo 2.0.0; fi\n"),
+        format!(
+            "#!/bin/sh\n{log_line}if [ \"$1\" = \"--version\" ]; then echo $$ > '{}'; exec sleep 60; fi\n",
+            pid_file.display()
+        ),
     )
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     script
+}
+
+#[cfg(unix)]
+fn version_probe_pid(dir: &Path) -> u32 {
+    std::fs::read_to_string(dir.join("version.pid")).unwrap().trim().parse().unwrap()
+}
+
+#[cfg(unix)]
+fn assert_version_probe_gone(pid: u32) {
+    let gone = (0..50).any(|_| {
+        if ide_core::process::process_alive(pid) {
+            std::thread::sleep(Duration::from_millis(20));
+            false
+        } else {
+            true
+        }
+    });
+    assert!(gone, "version probe {pid} still running after the timeout");
 }
 
 #[cfg(unix)]
@@ -1466,6 +1488,7 @@ async fn a_hanging_version_probe_does_not_delay_initialize() {
     let (init, elapsed) = initialize_with_program(&script.to_string_lossy(), false).await;
     assert!(elapsed < Duration::from_secs(6), "initialize took {:?}", elapsed);
     assert!(init["agentInfo"]["version"].is_null());
+    assert_version_probe_gone(version_probe_pid(dir.path()));
 }
 
 /// Two local connections with the same probe key must reuse one `--version` run.

@@ -89,31 +89,59 @@ where
     version
 }
 
-/// Runs `cmd`, killing its process tree when the deadline is reached. Covers waiting for exit and
-/// reading its pipes (a hang there must not outlive [`VERSION_PROBE_TIMEOUT`]).
+/// Runs `cmd`, killing the child and its process tree when the deadline is reached. Covers waiting
+/// for exit and reading its pipes (a hang there must not outlive [`VERSION_PROBE_TIMEOUT`]).
+/// The kill happens while this thread still owns the [`std::process::Child`], before wait reaps it.
 pub(crate) fn bounded_command_output(cmd: &mut std::process::Command) -> Option<std::process::Output> {
     let deadline = Instant::now() + VERSION_PROBE_TIMEOUT;
-    let child = cmd.spawn().ok()?;
-    let pid = child.id();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(child.wait_with_output());
-    });
+    let mut child = cmd.spawn().ok()?;
+    let stdout = read_child_pipe(child.stdout.take());
+    let stderr = read_child_pipe(child.stderr.take());
     loop {
-        match rx.try_recv() {
-            Ok(result) => {
-                if Instant::now() > deadline {
-                    ide_core::process::kill_tree_of(pid);
-                    return None;
-                }
-                return result.ok();
+        if stdout.is_finished() && stderr.is_finished() {
+            let stdout = join_pipe(stdout);
+            let stderr = join_pipe(stderr);
+            if Instant::now() > deadline {
+                ide_core::process::kill_tree(&mut child);
+                return None;
             }
-            Err(std::sync::mpsc::TryRecvError::Empty) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                ide_core::process::kill_tree_of(pid);
-                let _ = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+            return wait_for_probe_exit(&mut child, deadline).map(|status| std::process::Output {
+                status,
+                stdout,
+                stderr,
+            });
+        }
+        if Instant::now() >= deadline {
+            ide_core::process::kill_tree(&mut child);
+            let _ = join_pipe(stdout);
+            let _ = join_pipe(stderr);
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn read_child_pipe(pipe: Option<impl std::io::Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    })
+}
+
+fn join_pipe(handle: std::thread::JoinHandle<Vec<u8>>) -> Vec<u8> {
+    handle.join().unwrap_or_default()
+}
+
+fn wait_for_probe_exit(child: &mut std::process::Child, deadline: Instant) -> Option<std::process::ExitStatus> {
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            Ok(None) | Err(_) => {
+                ide_core::process::kill_tree(child);
                 return None;
             }
         }
@@ -468,7 +496,8 @@ mod tests {
             std::fs::create_dir_all(path).unwrap();
         }
         let slow_agent = slow.join("agent");
-        std::fs::write(&slow_agent, "#!/bin/sh\nsleep 30\necho 9.9.9\n").unwrap();
+        let pid_file = dir.path().join("slow.pid");
+        std::fs::write(&slow_agent, format!("#!/bin/sh\necho $$ > '{}'\nexec sleep 30\n", pid_file.display())).unwrap();
         std::fs::set_permissions(&slow_agent, std::fs::Permissions::from_mode(0o755)).unwrap();
         let fast_agent = fast.join("agent");
         std::fs::write(&fast_agent, "#!/bin/sh\necho 2.10.0\n").unwrap();
@@ -478,5 +507,15 @@ mod tests {
         let start = Instant::now();
         assert_eq!(newest_install_in("agent", dirs.iter().cloned()), fast_agent.to_string_lossy());
         assert!(start.elapsed() < VERSION_PROBE_TIMEOUT + Duration::from_secs(5));
+        let pid: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        let gone = (0..50).any(|_| {
+            if ide_core::process::process_alive(pid) {
+                std::thread::sleep(Duration::from_millis(20));
+                false
+            } else {
+                true
+            }
+        });
+        assert!(gone, "timed-out version probe {pid} still running");
     }
 }
