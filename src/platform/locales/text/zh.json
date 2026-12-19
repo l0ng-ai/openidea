@@ -14902,5 +14902,7 @@
   "Choose an SVG file of at most 16 KB or a PNG file of at most 47 KB.": "请选择不超过 16 KB 的 SVG 文件或不超过 47 KB 的 PNG 文件。",
   "Default icon": "默认图标",
   "Gear plain": "齿轮",
-  "List files": "列出文件"
+  "List files": "列出文件",
+  "uses {name} in trusted projects, else bundled": "受信任项目中使用 {name}，否则使用捆绑版本",
+  "uses node_modules/typescript in trusted projects, else bundled": "受信任项目中使用 node_modules/typescript，否则使用捆绑版本"
 }

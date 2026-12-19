@@ -8091,5 +8091,7 @@
   "Choose an SVG file of at most 16 KB or a PNG file of at most 47 KB.": "Choose an SVG file of at most 16 KB or a PNG file of at most 47 KB.",
   "Default icon": "Default icon",
   "Gear plain": "Gear plain",
-  "List files": "List files"
+  "List files": "List files",
+  "uses {name} in trusted projects, else bundled": "uses {name} in trusted projects, else bundled",
+  "uses node_modules/typescript in trusted projects, else bundled": "uses node_modules/typescript in trusted projects, else bundled"
 }
