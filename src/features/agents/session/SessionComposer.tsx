@@ -1179,7 +1179,12 @@ function BackgroundTasks({ task, running }: { task: AgentTask; running: AgentBac
         )}
       </div>
     ));
-  if (!grouped) return <div aria-label={tx("Running in the background")}>{rows}</div>;
+  if (!grouped)
+    return (
+      <div className={styles.backgroundList} aria-label={tx("Running in the background")}>
+        {rows}
+      </div>
+    );
 
   const label = tx("Background tasks · {count} running").replace("{count}", String(running.length));
   return (
@@ -1214,9 +1219,16 @@ function Queue({ task, sendKey }: { task: AgentTask; sendKey?: string }) {
     members: project?.workspace?.projects,
   };
   const waiting = task.steering ?? [];
+  let currentProvider = task.provider;
+  const rows = [...waiting, ...task.queue].map((q, i) => {
+    const target = q.prompt.targetProvider;
+    const showTarget = !!target && target !== currentProvider;
+    if (target) currentProvider = target;
+    return { q, i, showTarget };
+  });
   return (
     <div className={styles.queue} aria-label={tx("Queued messages")}>
-      {[...waiting, ...task.queue].map((q, i) => (
+      {rows.map(({ q, i, showTarget }) => (
         <QueueRow
           key={q.id}
           task={task.id}
@@ -1224,6 +1236,7 @@ function Queue({ task, sendKey }: { task: AgentTask; sendKey?: string }) {
           text={queuedPromptText(q.prompt, roots)}
           sendKey={i === 0 ? sendKey : undefined}
           waiting={i < waiting.length}
+          showTarget={showTarget}
         />
       ))}
     </div>
@@ -1275,18 +1288,22 @@ function QueueRow({
   text,
   sendKey,
   waiting,
+  showTarget,
 }: {
   task: string;
   item: AgentQueued;
   text: string;
   sendKey?: string;
   waiting: boolean;
+  showTarget: boolean;
 }) {
   const t = useTx();
   const [pending, setPending] = useState(false);
   const phone = useContext(PhoneSession);
-  const target = useAgents(
-    (s) => s.providers.find((p) => p.id === item.prompt.targetProvider)?.name ?? item.prompt.targetProvider,
+  const target = useAgents((s) =>
+    showTarget
+      ? (s.providers.find((p) => p.id === item.prompt.targetProvider)?.name ?? item.prompt.targetProvider)
+      : null,
   );
   const prefix = [target, item.prompt.swarm ? t("Swarm") : null].filter(Boolean).join(" · ");
   const waitingLabel = t("Waiting for the agent to pick it up");
@@ -1316,7 +1333,7 @@ function QueueRow({
         </small>
       )}
       <span className={styles.queuedText} title={text || undefined}>
-        {prefix && <strong>{text ? `${prefix} · ` : prefix}</strong>}
+        {prefix && <span className={styles.queuedPrefix}>{text ? `${prefix} · ` : prefix}</span>}
         {text || (!prefix && <T>Queued</T>)}
       </span>
       {phone ? (
@@ -1337,6 +1354,7 @@ function QueueRow({
       ) : (
         <span className={styles.queuedActions}>
           <IconButton
+            size="small"
             icon="arrow-up"
             title="Send now"
             shortcut={sendKey}
@@ -1345,8 +1363,20 @@ function QueueRow({
           />
           {!waiting && (
             <>
-              <IconButton icon="edit" title="Edit" disabled={pending} onClick={() => void run(editQueued)} />
-              <IconButton icon="close" title="Remove" disabled={pending} onClick={() => void run(removeQueued)} />
+              <IconButton
+                size="small"
+                icon="edit"
+                title="Edit"
+                disabled={pending}
+                onClick={() => void run(editQueued)}
+              />
+              <IconButton
+                size="small"
+                icon="close"
+                title="Remove"
+                disabled={pending}
+                onClick={() => void run(removeQueued)}
+              />
             </>
           )}
         </span>

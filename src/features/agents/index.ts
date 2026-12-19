@@ -4,6 +4,7 @@
  * editor tab (its changed files in a Changes tab beside it), and New Task is an editor page.
  */
 import { createElement } from "react";
+import type { AgentProvider } from "@/bindings";
 import { onPhoneReconnect } from "@/phone/session";
 import { phoneServes } from "@/phone/route";
 import { registerActions } from "@/platform/actions";
@@ -18,6 +19,7 @@ import { isVirtualUri } from "@/platform/virtualDocs";
 import { call, commands } from "@/platform/ipc";
 import {
   maybeEditorService,
+  notifyTabTitlesChanged,
   provideAgentsService,
   registerAgentContextSource,
   registerEditorDropHandler,
@@ -89,6 +91,7 @@ import {
   closeAndNewTask,
   connect,
   disconnect,
+  draftAgentIcon,
   hasUnsentImages,
   openHome,
   openTaskWithPrompt,
@@ -160,6 +163,26 @@ function trackUnsentImages(): () => void {
   };
 }
 
+function providerIconsChanged(prev: readonly AgentProvider[], next: readonly AgentProvider[]): boolean {
+  if (prev === next) return false;
+  if (prev.length !== next.length) return true;
+  for (let i = 0; i < prev.length; i++) {
+    if (prev[i]!.id !== next[i]!.id || prev[i]!.base !== next[i]!.base) return true;
+  }
+  return false;
+}
+
+function trackTabIcons(): () => void {
+  return useAgents.subscribe((s, prev) => {
+    if (s.providers === prev.providers && s.draft.provider === prev.draft.provider) return;
+    if (
+      draftAgentIcon(s.providers, s.draft.provider) !== draftAgentIcon(prev.providers, prev.draft.provider) ||
+      providerIconsChanged(prev.providers, s.providers)
+    )
+      notifyTabTitlesChanged();
+  });
+}
+
 /** A lightweight editor window has agents only once it shows a conversation. */
 const agentsHere = () => !auxiliaryWindow() || useAgents.getState().loaded;
 
@@ -178,6 +201,7 @@ export function activate(): () => void {
     activateTaskWindows(),
     trackAutomationPromptDirty(),
     trackUnsentImages(),
+    trackTabIcons(),
     trackPromptHistory(),
     trackRemovedElsewhere(),
     trackNetworkOnline(),
@@ -435,10 +459,7 @@ export function activate(): () => void {
       kind: HOME_KIND,
       component: lazyComponent(() => import("./HomeEditor").then((m) => m.HomeEditor), { prefetch: true }),
       title: () => "New Agent Task",
-      icon: (input) => {
-        const task = useAgents.getState().tasks.get((input.data as { task: string }).task);
-        return task ? agentIcon(task.provider) : "toolwindow-agents";
-      },
+      icon: () => draftAgentIcon(),
       onTabClose: (tabId) => clearAgentTabFontZoom(tabId),
       restorable: true,
       // Mounting it again on every switch rebuilds the composer and refetches the agent, models and branches.
