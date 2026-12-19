@@ -281,6 +281,16 @@ export function PhpPage() {
           />
         </Row>
       </Section>
+      <Section title="Composer" stackFields>
+        <PathInput
+          k="languages.php.composerJson"
+          label="composer.json"
+          placeholder="composer.json"
+          hint="The composer.json used for the Composer install banner, Auto PHP language level, and Intelephense ext-* stubs. Empty finds composer.json automatically. Absolute, or relative to the project."
+          title="Select composer.json"
+          file
+        />
+      </Section>
       <Section title="PHPStan" stackFields>
         <PathInput
           k="languages.php.phpstanConfig"

@@ -590,6 +590,68 @@ describe("keymap", () => {
       }
     });
 
+    it("changes the case of a text field's selection, or of the word at its caret (#11315)", async () => {
+      const run = vi.fn();
+      const upper = (text: string) => (text === text.toUpperCase() ? text.toLowerCase() : text.toUpperCase());
+      registerAction({
+        id: "t.toggleCase",
+        title: "Toggle Case",
+        when: "editorTextFocus",
+        run,
+        fieldEdit: { edit: upper, word: /\w/ },
+      });
+      useKeymap.setState({ overrides: { "t.toggleCase": ["Meta+Shift+U"] } });
+      uninstall = installKeyboardDispatcher(window);
+      const field = document.createElement("input");
+      const changes: string[] = [];
+      field.addEventListener("input", () => changes.push(field.value));
+      field.value = "find exampleUserName here";
+      const readOnly = document.createElement("input");
+      readOnly.value = "kept";
+      readOnly.readOnly = true;
+      document.body.append(field, readOnly);
+      const press = (target: HTMLElement) => {
+        const e = new KeyboardEvent("keydown", {
+          key: "U",
+          code: "KeyU",
+          metaKey: true,
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        });
+        target.dispatchEvent(e);
+        return e.defaultPrevented;
+      };
+      try {
+        field.focus();
+        field.setSelectionRange(5, 20);
+        expect(press(field)).toBe(true);
+        expect(field.value).toBe("find EXAMPLEUSERNAME here");
+        expect([field.selectionStart, field.selectionEnd]).toEqual([5, 20]);
+        expect(changes).toEqual(["find EXAMPLEUSERNAME here"]);
+
+        // A caret: the word around it, which stays selected.
+        field.setSelectionRange(23, 23);
+        expect(press(field)).toBe(true);
+        expect(field.value).toBe("find EXAMPLEUSERNAME HERE");
+        expect([field.selectionStart, field.selectionEnd]).toEqual([21, 25]);
+
+        // Between two spaces there is no word; a read-only field keeps its text.
+        field.value = "a  b";
+        field.setSelectionRange(2, 2);
+        expect(press(field)).toBe(false);
+        readOnly.focus();
+        readOnly.setSelectionRange(0, 4);
+        expect(press(readOnly)).toBe(false);
+        expect(readOnly.value).toBe("kept");
+        expect(run).not.toHaveBeenCalled();
+      } finally {
+        field.remove();
+        readOnly.remove();
+        useKeymap.setState({ overrides: {} });
+      }
+    });
+
     it("runs only the actions a component limits a keystroke to (#7889)", async () => {
       const terminalNew = vi.fn();
       const reopen = vi.fn();

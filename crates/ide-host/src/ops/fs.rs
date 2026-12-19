@@ -244,6 +244,28 @@ pub async fn fs_read_dir(host: &Host, window: &str, path: PathBuf) -> IdeResult<
     .await
 }
 
+/// Reload from Disk: what changed at or below `paths` without the file watcher hearing of it
+/// (events the OS dropped) is reported as the watcher would, so the index and the language
+/// servers catch up, as IDEA's Synchronize refreshes its VFS for every listener.
+#[command(trust = always)]
+pub async fn fs_refresh(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<()> {
+    let project = host.project(window)?;
+    host.blocking(move || {
+        let changes = project.index.disk_changes(&paths);
+        if !changes.is_empty() {
+            tracing::info!(
+                created = changes.created.len(),
+                modified = changes.modified.len(),
+                removed = changes.removed.len(),
+                "reload from disk found changes the file watcher missed"
+            );
+            project.report_disk_changes(&changes);
+        }
+        Ok(())
+    })
+    .await
+}
+
 fn notify_vcs_of_created_file(project: &Project, path: &Path) {
     let paths = &[path.to_path_buf()];
     let result = project.with_backend_of(path, |backend| match super::svn::as_svn(backend) {
@@ -721,6 +743,7 @@ ide_command::domain!(
     fs_read_dir,
     fs_read_text,
     fs_read_texts,
+    fs_refresh,
     fs_rename,
     fs_same_file,
     fs_scratches_dir,

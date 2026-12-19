@@ -581,7 +581,8 @@ pub static TOOLS: &[ToolSpec] = &[
         display: "Svelte Language Server",
         kind: LanguageServer,
         commands: &["svelteserver"],
-        method: Method::Npm { packages: &["svelte-language-server", TYPESCRIPT] },
+        // `typescript-svelte-plugin`: vtsls loads it in Svelte projects (`.svelte` imports in TS/JS).
+        method: Method::Npm { packages: &["svelte-language-server", TYPESCRIPT, "typescript-svelte-plugin"] },
         fallback: None,
         version: V,
         homepage: "https://github.com/sveltejs/language-tools",

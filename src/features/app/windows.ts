@@ -164,8 +164,13 @@ async function openProjectWindow(path: string, newWindow: boolean, files: readon
 /** The phone has one window: a project opens in it, as a recent project does there. */
 async function openOnPhone(path: string, files: readonly string[]): Promise<void> {
   if (useProject.getState().project?.root === path) return openInEditor(files);
+  const { openPhoneProject, switchPhoneProject } = await import("@/phone/project");
+  const switching = switchPhoneProject(path);
+  if (switching) {
+    if (await switching) await openInEditor(files);
+    return;
+  }
   if (!(await confirmLeaveProject(false))) return;
-  const { openPhoneProject } = await import("@/phone/project");
   try {
     const next = await openPhoneProject(path);
     useProject.setState({ project: next, settings: next.settings, lightEdit: false });
@@ -813,8 +818,9 @@ export function installLightEditAutoClose(closeWindow: () => Promise<void> = clo
 
 /**
  * Tells the backend whether this window holds state a hibernated tab could not bring back: an
- * unfinished database session, a pull request draft, unsaved documents (custom ones included) or
- * an unsaved Automation prompt, or an open dialog. Idle hibernation then leaves its tab awake.
+ * unfinished database session, a pull request draft, unsaved documents (custom ones included), an
+ * unsaved Automation prompt, unsent Agent images, or an open dialog. Idle hibernation then leaves
+ * its tab awake.
  * `window.hibernateTab` is refused by the backend instead.
  */
 const hasOpenDialog = () => document.querySelector('[role="dialog"], [role="alertdialog"]') !== null;
@@ -833,6 +839,7 @@ export function installHibernationGuard(): () => void {
     "databaseSessionState",
     "pullRequestDraft",
     "unsavedAutomationPrompt",
+    "unsentAgentImages",
     "unsavedReviewDrafts",
     "unsavedGitHubReviewComment",
     "popupOpen",

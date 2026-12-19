@@ -61,6 +61,33 @@ const editActive = async (insert: string) => {
 };
 
 describe("untitled editor input", () => {
+  it("Save All passes skipUntitled from an automatic save through to the controller", async () => {
+    const { editorController } = await import("./controller");
+    const { registerEditorActions } = await import("./actions");
+    const { executeAction } = await import("@/platform/actions");
+    const saveAll = vi.spyOn(editorController(), "saveAll").mockResolvedValue();
+    const dispose = registerEditorActions();
+    try {
+      await executeAction("file.save", { skipUntitled: true });
+      await executeAction("file.save");
+      expect(saveAll.mock.calls).toEqual([[{ skipUntitled: true }], [undefined]]);
+    } finally {
+      dispose();
+      saveAll.mockRestore();
+    }
+  });
+
+  it("an automatic Save All leaves an untitled buffer alone and saves named files (#11305)", async () => {
+    await ctrl!.openFile("/p/main.rs", { focus: false });
+    await editActive("// named\n");
+    await ctrl!.openUntitled({ focus: false });
+    const draft = await editActive("draft");
+    await ctrl!.saveAll({ skipUntitled: true });
+    expect(save).not.toHaveBeenCalled();
+    expect(backend.files.get("/p/main.rs")).toBe("// named\nfn main() {}\n");
+    expect(draft.getMeta().dirty).toBe(true);
+  });
+
   it("opens editable, pathless buffers with incrementing names", async () => {
     await ctrl!.openUntitled({ focus: false });
     const tab = activeTab();

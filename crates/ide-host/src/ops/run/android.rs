@@ -146,6 +146,7 @@ pub(super) fn require_local(config: &RunConfig) -> IdeResult<()> {
 
 /// What [`prepare`] works out before it touches the device.
 struct Plan {
+    project_root: PathBuf,
     serial: String,
     module: AndroidModule,
     build_root: PathBuf,
@@ -181,6 +182,7 @@ fn plan(project: &Project, config: &RunConfig) -> IdeResult<Plan> {
     let build_root = build_root(Path::new(&module.dir), &project.root);
     let flags = |key: &str| ide_run::import::split_args(params.get(key).map_or("", String::as_str));
     Ok(Plan {
+        project_root: project.root.clone(),
         serial: serial.to_owned(),
         gradle: gradle_command(project, &build_root, &task),
         build_root,
@@ -241,12 +243,20 @@ fn run_phases(plan: &Plan, say: &Say, cancel: &CancellationToken) -> IdeResult<(
     android::require_online(serial, cancel)?;
     android::wait_for_boot(serial, cancel, &mut || system(say, format!("Waiting for {serial} to finish booting…")))?;
 
-    // 2. The selected variant's APK.
+    // 2. The selected variant's APK (queued on the unified ide-build project slot).
     let variant = &plan.module.selected;
-    system(say, format!("Building {} ({variant}): {}", plan.module.path, command_line(&plan.gradle)));
-    let mut cmd = std::process::Command::new(&plan.gradle.command);
-    cmd.args(&plan.gradle.args).envs(&plan.gradle.env).current_dir(&plan.build_root);
-    let (ok, _) = GRADLE.stream(cmd, cancel, &mut line(say))?;
+    let ok = ide_build::compile::with_build_slot(
+        &plan.project_root,
+        cancel,
+        || system(say, "Waiting for the running Gradle build…"),
+        || {
+            system(say, format!("Building {} ({variant}): {}", plan.module.path, command_line(&plan.gradle)));
+            let mut cmd = std::process::Command::new(&plan.gradle.command);
+            cmd.args(&plan.gradle.args).envs(&plan.gradle.env).current_dir(&plan.build_root);
+            let (ok, _) = GRADLE.stream(cmd, cancel, &mut line(say))?;
+            Ok(ok)
+        },
+    )?;
     if !ok {
         return Err(IdeError::invalid(format!(
             "The Gradle build of {} failed: see the build output above",

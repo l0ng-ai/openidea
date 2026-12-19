@@ -1233,6 +1233,8 @@ pub struct Repo {
     mailmaps: std::sync::Mutex<Option<Vec<PathBuf>>>,
     /// A watcher saw an edit, even if size and mtime are unchanged. Never block it on a Log walk.
     mailmap_dirty: std::sync::atomic::AtomicBool,
+    /// CR flag and CRLF-normalized hash of worktree files already read for the status check.
+    line_endings: std::sync::Mutex<status::LineEndingCache>,
 }
 
 impl Repo {

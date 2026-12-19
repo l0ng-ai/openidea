@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, cleanup } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, cleanup, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Sdk } from "@/bindings";
 import { setLocale } from "@/platform/i18n";
@@ -123,6 +123,26 @@ describe("Add Python Interpreter", () => {
     );
     await act(async () => finish(VENV));
     await waitFor(() => expect(onAdded).toHaveBeenCalledWith("/project/.venv/bin/python"));
+  });
+
+  it("shows a base interpreter picked with Browse… and creates the virtualenv with it", async () => {
+    mocks.createVenv.mockReturnValue(new Promise(() => {}));
+    mocks.choosePath.mockResolvedValue("C:/Python312/python.exe");
+    open();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Base interpreter" })).toBeInTheDocument());
+    const base = screen.getByRole("button", { name: "Base interpreter" });
+    fireEvent.click(within(base.parentElement!).getByRole("button", { name: "Browse…" }));
+    await waitFor(() => expect(base).toHaveTextContent("C:/Python312/python.exe"));
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    expect(mocks.createVenv).toHaveBeenCalledWith(
+      "venv",
+      "C:/Python312/python.exe",
+      "/project/.venv",
+      false,
+      false,
+      expect.anything(),
+      expect.anything(),
+    );
   });
 
   it("inherits the base interpreter's packages for venv and uv when asked", async () => {

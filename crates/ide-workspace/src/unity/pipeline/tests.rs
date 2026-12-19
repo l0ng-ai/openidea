@@ -115,6 +115,9 @@ impl MockServer {
                 while !stop.is_cancelled() {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
+                            // Windows hands out accepted sockets non-blocking like the listener:
+                            // a request not yet arrived read as WouldBlock and the connection was dropped.
+                            let _ = stream.set_nonblocking(false);
                             let _ = handle_connection(&mut stream, &state);
                         }
                         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {

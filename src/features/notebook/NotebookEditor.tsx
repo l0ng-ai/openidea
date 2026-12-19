@@ -618,6 +618,13 @@ function NotebookCellView({
       ) : (
         <CellOutputs outputs={cell.outputs} />
       )}
+      {cell.cellType === "code" && !collapsed && session.truncated.has(cell.id) && (
+        <p className={styles.notice}>
+          {tx(
+            "Output truncated: this cell printed more than the notebook keeps. The kernel keeps running and its variables are intact.",
+          )}
+        </p>
+      )}
     </section>
   );
 }

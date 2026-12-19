@@ -1795,6 +1795,11 @@ fn netcoredbg_on_path_or_in_settings_is_used_without_a_prebuilt_release() {
     assert_eq!(info.path, Some(chosen.into()));
 }
 
+/// Install slots are per tool name and process-wide: tests installing marksman in their own
+/// environments would otherwise join each other's installs.
+#[cfg(unix)]
+static MARKSMAN_INSTALL: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
 /// A `marksman` release `version` served by a fake `curl`, which fails offline.
 #[cfg(unix)]
 fn serve_marksman_release(env: &Env, version: &str, online: bool) {
@@ -1836,6 +1841,7 @@ esac"#,
 #[cfg(unix)]
 #[test]
 fn a_downloaded_release_update_is_installed_by_the_next_install() {
+    let _serial = MARKSMAN_INSTALL.lock();
     let env = Env::new();
     let cancel = CancellationToken::new();
     serve_marksman_release(&env, "2024-11-20", true);
@@ -1862,6 +1868,7 @@ fn a_downloaded_release_update_is_installed_by_the_next_install() {
 #[cfg(unix)]
 #[test]
 fn a_stale_downloaded_update_is_dropped() {
+    let _serial = MARKSMAN_INSTALL.lock();
     let env = Env::new();
     let cancel = CancellationToken::new();
     serve_marksman_release(&env, "2024-12-18", true);
@@ -1948,6 +1955,7 @@ fn a_window_cannot_clean_or_write_another_windows_partial_download() {
 #[cfg(unix)]
 #[test]
 fn a_corrupt_download_leaves_the_installed_version_intact() {
+    let _serial = MARKSMAN_INSTALL.lock();
     let env = Env::new();
     let cancel = CancellationToken::new();
     serve_marksman_release(&env, "2024-11-20", true);

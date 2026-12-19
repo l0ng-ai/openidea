@@ -6382,7 +6382,6 @@
   "suspended": "duraklatılmış",
   "e.g. order.total > 100": "ör. order.total > 100",
   "e.g. 5 or >= 3": "ör. 5 veya >= 3",
-  "Value: {expression}": "Değer: {expression}",
   "Cannot attach to {name} ({pid})": "{name} ({pid}) işlemine bağlanılamıyor",
   "“{name}” can't be watched": "“{name}” izlenemiyor",
   "(deleted)": "(silindi)",

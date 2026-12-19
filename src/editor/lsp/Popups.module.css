@@ -695,6 +695,17 @@
   padding: 0 14px;
   font-size: var(--fs-ui);
 }
+.previewFileCheck {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+/* The Checkbox wraps its label in a plain span: make the icon, name and directory a row again. */
+.previewFileCheck > span:last-child {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
 .previewFile {
   flex: 1 1 auto;
   display: flex;

@@ -102,6 +102,7 @@ const UNTRANSLATED = new Set<string>([
   "Cypress",
   "IntelliJ IDEA",
   "GitHub",
+  "Composer",
   "PHPStan",
   "PHP-CS-Fixer",
   "Laravel Pint",
@@ -122,6 +123,7 @@ const UNTRANSLATED = new Set<string>([
   "python:3.12",
   // The Laravel Pint configuration file placeholder.
   "pint.json",
+  "composer.json",
   // Go environment variables and placeholder values
   "CGO",
   "GOPROXY",

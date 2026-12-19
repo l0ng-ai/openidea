@@ -14,6 +14,21 @@ const TEXT_INSERT_TYPES = new Set(["insertText", "insertCompositionText"]);
 /** How long after a ⌘-modified `keydown` a stray WebKit text `beforeinput` may still arrive. */
 export const CMD_BEFOREINPUT_WINDOW_MS = 150;
 
+let ownInserts = 0;
+
+/**
+ * Runs `insert`, a `document.execCommand("insertText")` of the IDE's own (an action's edit of a
+ * text field on ⌘⇧U, say), past the guard: its `beforeinput` is trusted too.
+ */
+export function insertPastCmdGuard<T>(insert: () => T): T {
+  ownInserts++;
+  try {
+    return insert();
+  } finally {
+    ownInserts--;
+  }
+}
+
 export interface MacCmdInputGuardOptions {
   target?: Window;
   now?: () => number;
@@ -41,7 +56,7 @@ export function installMacCmdInputGuard({
   };
 
   const onBeforeInput = (e: Event) => {
-    if (pendingAt === null) return;
+    if (pendingAt === null || ownInserts > 0) return;
     if (now() - pendingAt > CMD_BEFOREINPUT_WINDOW_MS) {
       pendingAt = null;
       return;

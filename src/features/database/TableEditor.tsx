@@ -36,7 +36,7 @@ import {
   type PendingEdits,
 } from "./model";
 import { loadCompletion, openDialog, openDdl, prefetchDdl, sourceById, useDatabase, withConnection } from "./store";
-import { tableInput, type TableRef } from "./tableInput";
+import { tableInput, takePendingColumn, usePendingColumns, type TableRef } from "./tableInput";
 import { relatedRows, type RelatedRows } from "./relatedRows";
 import styles from "./Database.module.css";
 import { registerTableEditor, tableEditorChanged, type TableEditorHandle } from "./tableEditorFocus";
@@ -401,6 +401,14 @@ export function TableEditor({ input }: { input: EditorInput }) {
   handle.revert = () => setEdits(emptyEdits());
   const [columnsAt, setColumnsAt] = useState<{ x: number; y: number } | null>(null);
   const [revealColumn, setRevealColumn] = useState<{ col: number } | null>(null);
+  // A column the Database view opened this table at (double-click or Edit Data on a column).
+  const pendingColumn = usePendingColumns((s) => s[input.key]);
+  useEffect(() => {
+    if (pendingColumn === undefined || !page) return;
+    takePendingColumn(input.key);
+    const col = gridColumns.findIndex((c) => c.name === pendingColumn);
+    if (col >= 0) setRevealColumn({ col });
+  }, [pendingColumn, page, gridColumns, input.key]);
   handle.showColumns = () => {
     const r = viewRef.current?.getBoundingClientRect();
     if (page && r) setColumnsAt({ x: r.left + r.width / 2, y: r.top + 48 });

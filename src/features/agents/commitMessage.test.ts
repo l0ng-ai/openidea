@@ -455,6 +455,28 @@ describe("generateCommitMessage", () => {
     expect(backend.remove).toHaveBeenCalledWith("new", false, false);
   });
 
+  it("reports an interrupted task instead of writing its partial output", async () => {
+    backend.entries.mockReturnValue(ok([{ type: "agent", text: "pi v1.8.0\n## Context\n- AGENTS.md" }]));
+    backend.create.mockImplementation((request: { provider: string }) => {
+      setTimeout(() => {
+        useAgents.setState((s) => ({
+          tasks: new Map(s.tasks).set(
+            "new",
+            task("new", request.provider, {
+              status: "ready",
+              interrupted: { reason: "networkTimeout", atMs: 1 },
+            }),
+          ),
+        }));
+      }, 0);
+      return ok(task("new", request.provider, { status: "starting" }));
+    });
+    await generateCommitMessage();
+    expect(backend.setMessage).not.toHaveBeenCalled();
+    expect(notified()).toEqual([expect.objectContaining({ level: "error", body: "The agent stopped" })]);
+    expect(backend.remove).toHaveBeenCalledWith("new", false, false);
+  });
+
   it("reports a reply without a commit message", async () => {
     createdTask("ready", "   ");
     await generateCommitMessage();

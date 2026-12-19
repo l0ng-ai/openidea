@@ -1,4 +1,4 @@
-type Position = { top: number; stick: boolean };
+type Position = { top: number; stick: boolean; from?: number };
 type Intent = "open" | "send" | "up" | "manual" | { end: number } | null;
 
 /** Each conversation keeps its reading position. Input and layout history only live while mounted. */
@@ -8,8 +8,8 @@ export function createStreamFollow(key: string, positions: Map<string, Position>
   let contentHeight = 0;
   let viewHeight = 0;
 
-  function save(top: number, stick = position.stick) {
-    position = { top, stick };
+  function save(top: number, stick = position.stick, from?: number) {
+    position = { top, stick, ...(!stick && from !== undefined && { from }) };
     positions.set(key, position);
   }
 

@@ -36,6 +36,9 @@ use crate::provider::ProviderSpec;
 
 /// How long the CLI gets to answer a control request.
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long command and model discovery may take. Claude Code loads its plugins, hooks and
+/// settings before it answers `initialize`, which takes well over five seconds on some setups.
+const DISCOVER_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(15) } else { Duration::from_secs(60) };
 /// A stop that arrives this long before its prompt (the two race) still stops it.
 const EARLY_CANCEL: Duration = Duration::from_secs(2);
 
@@ -65,6 +68,7 @@ pub(crate) fn connect(
         config_dir: cli::config_dir(&spec.env),
         pending_dir: ide_core::private_temp::dir("claude")?,
         cwd: cwd.to_path_buf(),
+        remote: false,
     };
     let shim = Shim::new(config, Arc::new(cli::Process), Arc::from(on_stderr));
     Ok(super::serve(shim, client))
@@ -86,6 +90,7 @@ pub(crate) fn connect_remote(
         config_dir: None,
         pending_dir: ide_core::private_temp::dir("claude")?,
         cwd: PathBuf::from(cwd),
+        remote: true,
     };
     let shim = Shim::new(config, Arc::new(cli::Remote(start)), Arc::from(on_stderr));
     Ok(super::serve(shim, client))
@@ -102,7 +107,7 @@ pub(crate) struct Discovered {
 /// Discover the slash commands and the model, mode, effort and ultracode options without a
 /// prompt, ACP session, or pending session file.
 pub(crate) async fn discover(spec: ProviderSpec, cwd: PathBuf) -> Result<Discovered, String> {
-    tokio::time::timeout(Duration::from_secs(5), async move {
+    tokio::time::timeout(DISCOVER_TIMEOUT, async move {
         let spec = tokio::task::spawn_blocking(move || {
             let spec = spec.resolve_for_launch(&cwd).prepare_node(&cwd)?;
             Ok::<_, ide_core::IdeError>((spec, cwd))
@@ -183,6 +188,28 @@ async fn control(
     Err("Claude Code exited".into())
 }
 
+/// Arguments before the claude entry script when the program is `node`.
+fn node_version_prefix(program: &str, args: &[String]) -> Vec<String> {
+    if Path::new(program).file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case("node")) {
+        let prefix_len = args.iter().take_while(|arg| arg.starts_with('-')).count();
+        args.get(..=prefix_len).map(<[String]>::to_vec).unwrap_or_default()
+    } else {
+        Vec::new()
+    }
+}
+
+fn version_probe_env(cwd: &Path, extra: &[(String, String)]) -> Vec<(String, String)> {
+    let mut env: HashMap<String, String> = ide_core::process::shell_env_in(cwd)
+        .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
+        .collect();
+    for (k, v) in extra {
+        env.insert(k.clone(), v.clone());
+    }
+    let mut pairs: Vec<_> = env.into_iter().collect();
+    pairs.sort();
+    pairs
+}
+
 struct Config {
     pub program: String,
     /// Extra arguments (a custom agent's), before the session's own.
@@ -193,6 +220,8 @@ struct Config {
     /// Pending starts of sessions not written yet.
     pub pending_dir: PathBuf,
     pub cwd: PathBuf,
+    /// `true` when the CLI runs on another machine ([`connect_remote`]).
+    pub remote: bool,
 }
 
 pub(super) struct Shim {
@@ -348,6 +377,32 @@ fn invalid(message: impl Into<String>) -> (i64, String, Option<Value>) {
 
 fn internal(message: impl Into<String>) -> (i64, String, Option<Value>) {
     (codes::INTERNAL_ERROR, message.into(), None)
+}
+
+/// Kills a process started in [`Session::launch`] when the handshake fails before it is stored.
+struct LaunchGuard {
+    proc: Arc<Proc>,
+    kill: CancellationToken,
+    armed: bool,
+}
+
+impl LaunchGuard {
+    fn new(proc: Arc<Proc>, kill: CancellationToken) -> Self {
+        Self { proc, kill, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for LaunchGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.kill.cancel();
+            self.proc.end();
+        }
+    }
 }
 
 impl Proc {
@@ -549,18 +604,30 @@ impl Shim {
     /// `claude --version`: "2.1.312 (Claude Code)" → "2.1.312". Sessions start their own
     /// processes later, so `initialize` asks the CLI directly.
     fn version(&self) -> Option<String> {
+        let key = super::TextVersionCacheKey::new(
+            self.config.remote,
+            self.config.program.clone(),
+            node_version_prefix(&self.config.program, &self.config.args),
+            self.config.cwd.clone(),
+            version_probe_env(&self.config.cwd, &self.config.env),
+        );
+        super::cached_text_version(key, || self.probe_version())
+    }
+
+    fn probe_version(&self) -> Option<String> {
         let mut cmd = std::process::Command::new(&self.config.program);
-        if Path::new(&self.config.program).file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case("node")) {
-            let prefix_len = self.config.args.iter().take_while(|arg| arg.starts_with('-')).count();
-            if let Some(prefix) = self.config.args.get(..=prefix_len) {
-                cmd.args(prefix);
-            }
-        }
-        cmd.current_dir(&self.config.cwd)
+        cmd.args(node_version_prefix(&self.config.program, &self.config.args))
+            .current_dir(&self.config.cwd)
             .envs(ide_core::process::shell_env_in(&self.config.cwd))
             .envs(self.config.env.iter().map(|(key, value)| (key, value)));
         ide_core::process::prepare_tool(&mut cmd, None);
-        let out = cmd.arg("--version").output().ok()?;
+        let out = super::bounded_command_output(
+            ide_core::process::own_group(&mut cmd)
+                .arg("--version")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped()),
+        )?;
         let text = ide_core::output_encoding::decode_tool_output(&out.stdout);
         text.split_whitespace().next().filter(|v| out.status.success() && !v.is_empty()).map(str::to_owned)
     }
@@ -968,6 +1035,7 @@ impl Session {
             next: AtomicU64::new(1),
             gone: AtomicBool::new(false),
         });
+        let mut guard = LaunchGuard::new(proc.clone(), io.kill.clone());
         let mut stdin = io.stdin;
         let kill = io.kill.clone();
         tokio::spawn(async move {
@@ -1021,6 +1089,7 @@ impl Session {
             Err(_) if !no_bypass && refused_root(&proc.output).await => {
                 tracing::info!("claude session {}: Claude Code runs as root; starting it without bypass mode", self.id);
                 shim.no_bypass.store(true, Ordering::Release);
+                drop(guard);
                 return Box::pin(self.launch(start)).await;
             }
             Err(e) => return Err(e),
@@ -1035,6 +1104,7 @@ impl Session {
             st.start = start;
             st.chosen.clone()
         };
+        guard.disarm();
         for (option, value) in chosen {
             if let Err(e) = self.apply(&proc, &option, &value).await {
                 tracing::warn!("claude session {}: setting {option} to {value}: {e}", self.id);

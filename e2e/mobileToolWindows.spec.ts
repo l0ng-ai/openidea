@@ -33,6 +33,20 @@ test("phone tool window actions have room for a fingertip", async ({ page }) => 
   await checkAction("Go to DDL");
 });
 
+test("More keeps tool locations stable after opening a tool", async ({ page }) => {
+  await page.goto("/");
+  const more = page.getByRole("button", { name: "More", exact: true });
+  const problems = page.getByRole("button", { name: "Problems", exact: true });
+  await more.tap();
+  await expect(problems).toBeVisible();
+  const before = await problems.boundingBox();
+  await problems.tap();
+  await expect(page.getByRole("button", { name: "Next Occurrence" })).toBeVisible();
+  await more.tap();
+  await expect(problems).toBeVisible();
+  expect(await problems.boundingBox()).toEqual(before);
+});
+
 test("the last Git action stays reachable on a narrow phone", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 568 });
   await page.goto("/");
@@ -59,4 +73,29 @@ test("balloon actions clear the phone tab bar", async ({ page }) => {
   expect(box.y + box.height).toBeLessThanOrEqual((await bar.boundingBox())!.y);
   await balloon.getByRole("button", { name: "Dismiss" }).tap();
   await expect(balloon).toBeHidden();
+});
+
+test("phone Git log leaves room for the search text and keeps filters reachable", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Git", exact: true }).tap();
+  await page.getByText("Log", { exact: true }).first().tap();
+  await page.getByRole("tab", { name: "Commits", exact: true }).tap();
+  const bar = page.getByRole("toolbar", { name: "Log filters" });
+  const field = bar.getByLabel("Filter by message");
+  await field.fill("update");
+  for (const width of [402, 320]) {
+    await page.setViewportSize({ width, height: 667 });
+    await expect.poll(async () => (await field.boundingBox())?.width).toBeGreaterThan(90);
+    await expect(bar.getByRole("button", { name: "Match Case" })).toBeInViewport({ ratio: 1 });
+  }
+  await bar.getByRole("button", { name: "More Filters" }).tap();
+  await page.getByRole("menuitem", { name: "Branch", exact: true }).tap();
+  const popup = page.getByRole("dialog", { name: "Filter by Branch" });
+  await expect(popup).toBeVisible();
+  const project = page.getByRole("navigation", { name: "Tool Windows" }).getByRole("button", { name: "Project" });
+  await project.tap();
+  await expect(popup).toHaveCount(0);
+  await expect(bar).toBeVisible();
+  await project.tap();
+  await expect(bar).toBeHidden();
 });

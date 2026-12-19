@@ -151,6 +151,8 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = WhileRunning)]
     pub while_running: WhileRunning,
+    /// Show the open editor file in the composer and include its path with prompts.
+    pub attach_open_file: bool,
     /// Whether new tasks start in the agent's mode that approves everything (Claude Code's
     /// bypass permissions, Codex's full access) or in one that asks. User settings only.
     #[serde(deserialize_with = "or_default")]
@@ -240,6 +242,7 @@ impl Default for AgentSettings {
             expand_tool_output: false,
             send_with: SendKey::Enter,
             while_running: WhileRunning::Queue,
+            attach_open_file: true,
             new_task_approvals: NewTaskApprovals::Bypass,
             network_retry_window: NetworkRetryWindow::Hour1,
             resume_interrupted: ResumeInterruptedPolicy::Ask,
@@ -2262,6 +2265,10 @@ pub struct PhpSettings {
     /// Intelephense stub sets loaded on top of its defaults and the `ext-*` entries of
     /// `composer.json` (`wordpress`).
     pub stubs: Vec<String>,
+    /// `composer.json` file (or its folder) used for the Composer install check, Auto PHP
+    /// language level, and Intelephense `ext-*` stubs; empty = automatic discovery. Absolute,
+    /// `~/`, or relative to the project.
+    pub composer_json: String,
     /// PHPStan configuration file for checking saved files; empty = the `phpstan.neon`,
     /// `phpstan.neon.dist` or `phpstan.dist.neon` PHPStan finds in the project root. Absolute,
     /// `~/`, or relative to the project.
@@ -2365,7 +2372,7 @@ impl SwiftSettings {
     }
 }
 
-/// Android Studio's "Android SDK Location" and build variants.
+/// Android Studio's "Android SDK Location", build variants, and layout preview defaults.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AndroidSettings {
@@ -2376,6 +2383,10 @@ pub struct AndroidSettings {
     /// The build variant of each Android module, by Gradle path (`":app": "freeDebug"`); a
     /// module missing here uses its first `debug` variant.
     pub build_variants: BTreeMap<String, String>,
+    /// Default device preset id for Android Layout Preview (empty = `"pixel_8"`).
+    pub preview_device: String,
+    /// Default theme for Android Layout Preview (empty = `"auto"`, from `AndroidManifest.xml`).
+    pub preview_theme: String,
 }
 
 /// The Flutter plugin's "Flutter SDK path".
@@ -2925,6 +2936,14 @@ mod tests {
             serde_json::from_str(r#"{"languages":{"php":{"phpstanConfig":"build/phpstan.neon"}}}"#).unwrap();
         assert_eq!(old.languages.php.formatter, PhpFormatterChoice::Auto);
         assert_eq!(old.languages.php.pint_config, "");
+        assert_eq!(old.languages.php.composer_json, "");
+        let composer: Settings =
+            serde_json::from_str(r#"{"languages":{"php":{"composerJson":"www/local/composer.json"}}}"#).unwrap();
+        assert_eq!(composer.languages.php.composer_json, "www/local/composer.json");
+        assert_eq!(
+            serde_json::to_value(&composer).unwrap()["languages"]["php"]["composerJson"],
+            "www/local/composer.json"
+        );
         let pint: Settings =
             serde_json::from_str(r#"{"languages":{"php":{"formatter":"pint","pintConfig":"build/pint.json"}}}"#)
                 .unwrap();

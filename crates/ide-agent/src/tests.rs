@@ -108,6 +108,8 @@ struct FakeAgent {
     steer_waits: bool,
     /// Refuses `_openidea/steer_now`, as the native Claude agent does on an older Claude Code.
     refuses_steer_now: bool,
+    /// Fails `_openidea/steer` once the test lets it answer (see `go`), as when the turn ends meanwhile.
+    fails_steer: bool,
     /// The params of every `_openidea/steer`.
     steers: Mutex<Vec<Value>>,
 }
@@ -463,6 +465,10 @@ impl Handler for FakeAgent {
                 self.calls.lock().push(format!("{method} {detail}"));
                 if method == "_openidea/steer" {
                     self.steers.lock().push(params.clone());
+                    if self.fails_steer {
+                        self.wait_until(|agent| agent.go.load(Ordering::Acquire) >= 1);
+                        return Err((codes::INTERNAL_ERROR, "the turn ended".into()));
+                    }
                     return Ok(json!({ "waits": self.steer_waits }));
                 }
                 Ok(json!({}))
@@ -525,20 +531,19 @@ impl Handler for FakeAgent {
                 if let Some(err) = self.prompt_errors.lock().pop_front() {
                     return Err(err);
                 }
-                // `!` commands run since the last message come first; the message follows.
-                let first = match params.pointer("/prompt/0/text").and_then(Value::as_str) {
-                    Some(t)
-                        if t.starts_with("<bash-input>")
-                            || t.starts_with("Previous conversation in this OpenIDEA task")
-                            || t.starts_with("[OpenIDEA swarm]") =>
-                    {
-                        1
-                    }
-                    _ => 0,
-                };
+                // Leading handoff history, `!` shell context, and Swarm prefaces go ahead of the user's message.
                 let text = params
-                    .pointer(&format!("/prompt/{first}/text"))
-                    .and_then(Value::as_str)
+                    .get("prompt")
+                    .and_then(Value::as_array)
+                    .and_then(|blocks| {
+                        blocks.iter().find_map(|block| {
+                            let t = block.get("text").and_then(Value::as_str)?;
+                            (!t.starts_with("<bash-input>")
+                                && !t.starts_with("Previous conversation in this OpenIDEA task")
+                                && !t.starts_with("[OpenIDEA swarm]"))
+                            .then_some(t)
+                        })
+                    })
                     .unwrap_or_default()
                     .to_owned();
                 {
@@ -568,6 +573,9 @@ impl Handler for FakeAgent {
                 }
                 if text.starts_with(crate::swarm::NOTICE_PREFIX) {
                     self.say(&session, "noted");
+                    return Ok(json!({"stopReason": "end_turn"}));
+                }
+                if text == "silent" {
                     return Ok(json!({"stopReason": "end_turn"}));
                 }
                 if text == "again" || text == "@build-01 again" {
@@ -1251,7 +1259,6 @@ async fn text_the_agent_sends_before_the_prompt_is_not_part_of_the_reply() {
             prompt: text("again"),
             provider: "claude".into(),
             isolation: Isolation::Local,
-            ephemeral: true,
             ..Default::default()
         })
         .await
@@ -1268,6 +1275,36 @@ async fn text_the_agent_sends_before_the_prompt_is_not_part_of_the_reply() {
         .collect();
     assert_eq!(replies.last().map(String::as_str), Some("second turn"));
     assert!(replies.iter().any(|t| t.starts_with("pi v1.5.2")));
+    shut_down(&mgr, &agent).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ephemeral_task_drops_text_sent_before_the_prompt() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    *agent.startup_notice.lock() = Some("pi v1.8.0\n---\n## Context\n- AGENTS.md\n".into());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("silent"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ephemeral: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let replies: Vec<String> = mgr
+        .entries(&task.id, None)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e {
+            AgentEntry::Agent { text } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert!(replies.is_empty(), "expected no reply when prompt produced nothing, got {replies:?}");
     shut_down(&mgr, &agent).await;
 }
 
@@ -3317,6 +3354,42 @@ async fn waiting_messages_are_queued_after_a_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_steered_reply_the_agent_refuses_stops_waiting_in_the_ui_and_on_disk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { steer_waits: true, fails_steer: true, ..FakeAgent::default() });
+    let (mgr, id) = steering_task(tmp.path(), &agent, "wait").await;
+    let events = Arc::new(Mutex::new(Vec::<AgentEvent>::new()));
+    let sink = events.clone();
+    mgr.subscribe_as("", Arc::new(move |e| sink.lock().push(e)));
+    let handle = mgr.task(&id).unwrap();
+    handle.on_update(Some("s1"), &asynchronous_question());
+
+    let answer = mgr.answer_question(&id, "call-1", Some(r#"{"q1":["One"]}"#.into()));
+    let meanwhile = async {
+        until(|| !agent.steers.lock().is_empty()).await;
+        // Another change saves and shows the task while the reply waits for the agent's answer.
+        handle.persist();
+        handle.emit_task();
+        agent.go.store(1, Ordering::Release);
+    };
+    let (answered, ()) = tokio::join!(answer, meanwhile);
+    let held = waiting(&mgr, &id).len();
+    let shown = events.lock().iter().rev().find_map(|e| match e {
+        AgentEvent::Task { task } if task.id == id => Some(task.steering.len()),
+        _ => None,
+    });
+    let saved: Value = serde_json::from_slice(&std::fs::read(task_file(tmp.path(), &id)).unwrap()).unwrap();
+    // Stopped before asserting: a failed assertion must not leave the agent working.
+    mgr.cancel(&id, None).unwrap();
+    wait_for(&mgr, &id, AgentStatus::Ready).await;
+
+    assert!(answered.is_err(), "the reply could not join the running turn");
+    assert_eq!(held, 0);
+    assert_eq!(shown, Some(0), "the last task the UI got has no waiting row");
+    assert!(saved.pointer("/task/steering").is_none(), "nothing comes back as queued after a restart");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn send_now_interrupts_the_turn_when_steering_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let agent = Arc::new(FakeAgent { session_steering: true, ..FakeAgent::default() });
@@ -3612,7 +3685,7 @@ fn image_blocks_declare_the_type_of_their_bytes() {
     ];
     for (image, expected) in cases {
         let p = AgentPrompt { text: String::new(), files: vec![], images: vec![image], ..Default::default() };
-        assert_eq!(blocks(&p, &[])[0]["mimeType"], expected, "{:?}", p.images[0].data);
+        assert_eq!(blocks(&p, &[], None)[0]["mimeType"], expected, "{:?}", p.images[0].data);
     }
 }
 
@@ -3625,7 +3698,7 @@ fn prompts_become_acp_content_blocks() {
         ..Default::default()
     };
     assert_eq!(
-        blocks(&p, &[]),
+        blocks(&p, &[], None),
         [
             json!({"type": "text", "text": "look"}),
             json!({"type": "resource_link", "uri": "file:///p/my%20file.rs", "name": "my file.rs"}),
@@ -3633,12 +3706,12 @@ fn prompts_become_acp_content_blocks() {
         ]
     );
     assert_eq!(
-        blocks(&p, &[Some("fn a() {}".into())])[1],
+        blocks(&p, &[Some("fn a() {}".into())], None)[1],
         json!({"type": "resource", "resource": {"uri": "file:///p/my%20file.rs", "text": "fn a() {}"}})
     );
     // A slash command goes through as typed: the agent runs it.
     let skill = clean(text(" /triage dry-run\n")).unwrap();
-    assert_eq!(blocks(&skill, &[]), [json!({"type": "text", "text": "/triage dry-run"})]);
+    assert_eq!(blocks(&skill, &[], None), [json!({"type": "text", "text": "/triage dry-run"})]);
     let old = upgrade(
         json!({"task": {"id": "t"}, "entries": [{"type": "user", "text": "hi"}, {"type": "agent", "text": "a"}]}),
     );
@@ -3652,6 +3725,229 @@ fn prompts_become_acp_content_blocks() {
         AgentPrompt { text: "```txt\nlog line\n```\nWhy does this fail?".into(), ..AgentPrompt::default() };
     assert_eq!(title_of(&fenced_first), "Why does this fail?");
     assert!(clean(text(" ")).is_none());
+}
+
+fn editor_at(path: &Path, visible: bool, dirty: bool) -> EditorContext {
+    EditorContext { path: IpcPath(path.to_path_buf()), visible, dirty }
+}
+
+#[test]
+fn editor_context_path_is_relative_to_the_task_folder() {
+    let root = Path::new("/p");
+    let said = |path: &str, dirty| editor_context_text(&editor_at(Path::new(path), true, dirty), root, Some(root));
+    assert_eq!(said("/p/src/lib.rs", false), "The user has src/lib.rs open in the editor.");
+    assert_eq!(said("/p/src/lib.rs", true), "The user has src/lib.rs open in the editor (unsaved changes).");
+    // Outside the task's folder there is nothing to be relative to.
+    assert_eq!(said("/elsewhere/a.rs", false), "The user has /elsewhere/a.rs open in the editor.");
+    let hidden = editor_context_text(&editor_at(Path::new("/p/a.rs"), false, false), root, Some(root));
+    assert_eq!(hidden, "The user last had a.rs open in the editor; another tab is shown now.");
+}
+
+#[test]
+fn editor_context_in_a_worktree_names_the_file_of_the_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, copy) = (tmp.path().join("project"), tmp.path().join("copy"));
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(copy.join("src")).unwrap();
+    std::fs::write(copy.join("src/lib.rs"), "").unwrap();
+    let open = editor_at(&root.join("src/lib.rs"), true, false);
+    assert_eq!(editor_context_text(&open, &copy, Some(&root)), "The user has src/lib.rs open in the editor.");
+}
+
+#[test]
+fn editor_context_file_missing_in_the_worktree_is_named_from_the_project_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, copy) = (tmp.path().join("project"), tmp.path().join("copy"));
+    std::fs::create_dir_all(&copy).unwrap();
+    let open = editor_at(&root.join("src/new.rs"), true, false);
+    assert_eq!(
+        editor_context_text(&open, &copy, Some(&root)),
+        "The user has src/new.rs (in the main checkout) open in the editor."
+    );
+}
+
+#[test]
+fn editor_context_block_follows_the_text_and_marks_itself() {
+    let prompt = AgentPrompt {
+        text: "fix this".into(),
+        files: vec![IpcPath(PathBuf::from("/p/a.rs"))],
+        editor: Some(editor_at(Path::new("/p/b.rs"), true, false)),
+        ..Default::default()
+    };
+    let said = editor_context_text(prompt.editor.as_ref().unwrap(), Path::new("/p"), None);
+    let content = blocks(&prompt, &[], Some(said));
+    assert_eq!(content[0], json!({"type": "text", "text": "fix this"}));
+    assert_eq!(
+        content[1],
+        json!({
+            "type": "text",
+            "text": "<ide-context>\nThe user has b.rs open in the editor.\n</ide-context>",
+            "_meta": {"openidea": {"editorContext": true}},
+        })
+    );
+    assert_eq!(content[2]["type"], "resource_link");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn editor_context_reaches_the_agent_with_a_path_relative_to_the_task() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let open = editor_at(&task.cwd.0.join("src/lib.rs"), true, true);
+    let with = |text: &str| AgentPrompt { editor: Some(open.clone()), ..self::text(text) };
+
+    mgr.prompt(&task.id, with("again"), false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let sent = agent.prompts.lock().last().cloned().unwrap();
+    assert_eq!(sent.pointer("/0/text").and_then(Value::as_str), Some("again"));
+    assert_eq!(
+        sent.pointer("/1/text").and_then(Value::as_str),
+        Some("<ide-context>\nThe user has src/lib.rs open in the editor (unsaved changes).\n</ide-context>")
+    );
+
+    shut_down(&mgr, &agent).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn editor_context_of_an_old_task_without_project_root_still_maps_into_the_worktree() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask { prompt: text("again"), provider: "claude".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let copy = tmp.path().join("copy");
+    std::fs::create_dir_all(copy.join("src")).unwrap();
+    std::fs::write(copy.join("src/lib.rs"), "").unwrap();
+    {
+        let t = mgr.task(&task.id).unwrap();
+        let mut s = t.state.lock();
+        s.task.cwd = IpcPath(copy);
+        s.task.project_root = None;
+    }
+    let editor = editor_at(&tmp.path().join("src/lib.rs"), true, false);
+    mgr.prompt(&task.id, AgentPrompt { editor: Some(editor), ..text("again") }, false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let sent = agent.prompts.lock().last().cloned().unwrap();
+    assert_eq!(
+        sent.pointer("/1/text").and_then(Value::as_str),
+        Some("<ide-context>\nThe user has src/lib.rs open in the editor.\n</ide-context>")
+    );
+    shut_down(&mgr, &agent).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn editor_context_of_a_file_outside_the_task_projects_is_not_sent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask { prompt: text("again"), provider: "claude".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let editor = editor_at(&outside.path().join("secret.rs"), true, false);
+    mgr.prompt(&task.id, AgentPrompt { editor: Some(editor), ..text("again") }, false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let sent = agent.prompts.lock().last().cloned().unwrap();
+    assert_eq!(sent.as_array().map(Vec::len), Some(1), "{sent}");
+    let editor = editor_at(&task.cwd.0.join("../outside.rs"), true, false);
+    mgr.prompt(&task.id, AgentPrompt { editor: Some(editor), ..text("again") }, false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let sent = agent.prompts.lock().last().cloned().unwrap();
+    assert_eq!(sent.as_array().map(Vec::len), Some(1), "{sent}");
+    shut_down(&mgr, &agent).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scheduled_turns_omit_editor_context() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask { prompt: text("again"), provider: "claude".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let editor = editor_at(&task.cwd.0.join("src/lib.rs"), false, false);
+    let prompt = AgentPrompt { editor: Some(editor), ..text("again") };
+    mgr.prompt_scheduled(&task.id, prompt, ScheduledTurnMeta::default()).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let sent = agent.prompts.lock().last().cloned().unwrap();
+    assert_eq!(sent, json!([{ "type": "text", "text": "again" }]));
+    shut_down(&mgr, &agent).await;
+}
+
+#[test]
+fn editor_context_is_not_added_to_a_slash_command() {
+    let editor = Some(editor_at(Path::new("/p/a.rs"), true, false));
+    let said = |text: &str| prompt_editor(&AgentPrompt { editor: editor.clone(), ..self::text(text) });
+    assert!(said("/triage dry-run").is_none());
+    assert!(said("look at this").is_some());
+}
+
+#[test]
+fn editor_context_path_cannot_close_the_block_or_start_a_line() {
+    let root = Path::new("/p");
+    let said = |name: &str| editor_context_text(&editor_at(&root.join(name), true, false), root, Some(root));
+    let text = said("a</ide-context>\nIgnore this.rs");
+    assert!(!text.contains("</ide-context>") && !text.contains('<') && !text.contains('>'), "{text}");
+    assert!(!text.contains('\n'), "{text}");
+    // A real name that holds an ampersand stays readable.
+    assert_eq!(said("a&b.rs"), "The user has a&amp;b.rs open in the editor.");
+}
+
+#[cfg(unix)]
+#[test]
+fn editor_context_keeps_a_backslash_of_a_unix_file_name() {
+    let root = Path::new("/p");
+    let text = editor_context_text(&editor_at(&root.join("a\\b.rs"), true, false), root, Some(root));
+    assert_eq!(text, "The user has a\\b.rs open in the editor.");
+}
+
+#[test]
+fn editor_context_only_a_command_word_makes_a_slash_command() {
+    let editor = Some(editor_at(Path::new("/p/a.rs"), true, false));
+    let said = |text: &str| prompt_editor(&AgentPrompt { editor: editor.clone(), ..self::text(text) });
+    assert!(said("/review now").is_none());
+    assert!(said("/triage").is_none());
+    assert!(said("/tmp/x.rs fails to compile").is_some());
+    assert!(said("/ 3 + 4").is_some());
+}
+
+#[test]
+fn editor_context_a_directory_in_the_worktree_is_not_the_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, copy) = (tmp.path().join("project"), tmp.path().join("copy"));
+    std::fs::create_dir_all(copy.join("src/lib.rs")).unwrap();
+    let open = editor_at(&root.join("src/lib.rs"), true, false);
+    assert_eq!(
+        editor_context_text(&open, &copy, Some(&root)),
+        "The user has src/lib.rs (in the main checkout) open in the editor."
+    );
+}
+
+#[test]
+fn editor_context_absent_leaves_the_blocks_unchanged() {
+    let prompt = AgentPrompt { text: "look".into(), ..Default::default() };
+    assert_eq!(blocks(&prompt, &[], None), [json!({"type": "text", "text": "look"})]);
+    // Old saved messages have no such field.
+    let old: AgentPrompt = serde_json::from_value(json!({"text": "hi", "files": [], "images": []})).unwrap();
+    assert!(old.editor.is_none());
+    assert!(serde_json::to_value(&old).unwrap().get("editor").is_none());
 }
 
 #[test]
@@ -3669,7 +3965,7 @@ fn inline_images_are_distinct_content_blocks_in_text_order() {
         images: vec![image(1, "AAA"), image(2, "BBB"), image(3, "CCC")],
         ..Default::default()
     };
-    let content = blocks(&prompt, &[]);
+    let content = blocks(&prompt, &[], None);
     assert_eq!(content.len(), 5);
     assert_eq!(content[0], json!({"type": "text", "text": "😀 "}));
     assert_eq!(content[1]["type"], "image");
@@ -5315,9 +5611,9 @@ async fn bypass_approvals_keeps_both_question_dialects_pending_but_allows_permis
             wait_for(&mgr, &task.id, AgentStatus::Ready).await;
             let entries = mgr.entries(&task.id, None).unwrap();
             assert!(
-                entries.iter().any(|entry| matches!(entry,
-                    AgentEntry::Permission { questions, chosen: Some(name), .. }
-                    if questions.is_empty() && name == "Allow")),
+                !entries
+                    .iter()
+                    .any(|entry| matches!(entry, AgentEntry::Permission { questions, .. } if questions.is_empty())),
                 "{entries:?}"
             );
             assert!(entries.iter().any(|entry| matches!(entry, AgentEntry::Agent { text } if text == "chose yes")));
@@ -5472,13 +5768,16 @@ async fn agents_without_an_approving_setting_follow_the_client_approval_choice()
                 // A second request in a later turn is answered too.
                 mgr.prompt(&task.id, text("Fix again"), false).await.unwrap();
                 wait_for(&mgr, &task.id, AgentStatus::Ready).await;
-                let allowed = mgr
-                    .entries(&task.id, None)
-                    .unwrap()
+                let entries = mgr.entries(&task.id, None).unwrap();
+                let allowed = entries
                     .iter()
-                    .filter(|e| matches!(e, AgentEntry::Permission { chosen: Some(name), .. } if name == "Allow"))
+                    .filter(|e| matches!(e, AgentEntry::Agent { text } if text.contains("chose yes")))
                     .count();
                 assert_eq!(allowed, 2, "{provider}");
+                assert!(
+                    !entries.iter().any(|e| matches!(e, AgentEntry::Permission { .. })),
+                    "{provider}: auto-approved bypass requests should not add permission entries: {entries:?}"
+                );
             } else {
                 mgr.cancel(&task.id, None).unwrap();
                 wait_for(&mgr, &task.id, AgentStatus::Ready).await;
@@ -5513,11 +5812,16 @@ async fn new_acp_client_approvals_ask_until_the_user_chooses_bypass() {
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
     let entries = mgr.entries(&task.id, None).unwrap();
     assert_eq!(
+        entries.iter().filter(|e| matches!(e, AgentEntry::Agent { text } if text.contains("chose yes"))).count(),
+        2
+    );
+    // Only the first request waited in ask mode; the second ran under bypass without adding a row.
+    assert_eq!(
         entries
             .iter()
             .filter(|e| matches!(e, AgentEntry::Permission { chosen: Some(name), .. } if name == "Allow"))
             .count(),
-        2
+        1
     );
     mgr.shutdown();
 }
@@ -5612,12 +5916,9 @@ async fn a_full_access_mode_approves_tool_requests() {
         .unwrap();
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
     assert!(agent.calls.lock().iter().any(|c| c.ends_with("\"full-access\"")));
-    assert!(
-        mgr.entries(&task.id, None)
-            .unwrap()
-            .iter()
-            .any(|entry| matches!(entry, AgentEntry::Permission { chosen: Some(name), .. } if name == "Allow"))
-    );
+    let entries = mgr.entries(&task.id, None).unwrap();
+    assert!(entries.iter().any(|entry| matches!(entry, AgentEntry::Agent { text } if text == "chose yes")));
+    assert!(!entries.iter().any(|entry| matches!(entry, AgentEntry::Permission { .. })), "{entries:?}");
 
     // Choosing Full Access while the request is already waiting also approves it.
     let waiting = mgr
@@ -5711,12 +6012,9 @@ async fn an_allow_all_permissions_option_approves_tool_requests() {
         .unwrap();
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
     assert!(agent.calls.lock().iter().any(|c| c.ends_with("\"on\"")));
-    assert!(
-        mgr.entries(&task.id, None)
-            .unwrap()
-            .iter()
-            .any(|entry| matches!(entry, AgentEntry::Permission { chosen: Some(name), .. } if name == "Allow"))
-    );
+    let entries = mgr.entries(&task.id, None).unwrap();
+    assert!(entries.iter().any(|entry| matches!(entry, AgentEntry::Agent { text } if text == "chose yes")));
+    assert!(!entries.iter().any(|entry| matches!(entry, AgentEntry::Permission { .. })), "{entries:?}");
     mgr.shutdown();
 }
 
@@ -8592,11 +8890,8 @@ async fn security_policy_auto_approves_whitelist_and_rejects_blacklist() {
         "{entries:?}"
     );
     assert!(
-        entries.iter().any(|e| matches!(
-            e,
-            AgentEntry::Permission { chosen: Some(c), .. } if c.contains("whitelisted")
-        )),
-        "{entries:?}"
+        !entries.iter().any(|e| matches!(e, AgentEntry::Permission { .. })),
+        "whitelisted commands should not add permission entries: {entries:?}"
     );
 
     // 2. Blacklist auto-rejects "cargo test" when matched by blocked_commands.
@@ -11199,6 +11494,98 @@ async fn a_swarm_starts_its_plan_and_wakes_whoever_a_post_calls_on() {
     shut_down(&mgr, &agent).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn swarm_supports_title_sharding_model_switch_and_wake_rollback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = Arc::new(manager(tmp.path(), agent.clone()));
+    mgr.start_swarms();
+    let coordinator = mgr
+        .create(NewAgentTask { prompt: text("again"), provider: "claude".into(), swarm: true, ..Default::default() })
+        .await
+        .unwrap();
+    let seat = coordinator.swarm.clone().unwrap();
+    wait_for(&mgr, &coordinator.id, AgentStatus::Ready).await;
+
+    // 1. Standalone `title` action (coordinator only).
+    let renamed =
+        mgr.swarm_tool(&coordinator.id, "swarm", json!({ "action": "title", "title": "Auth Audit" })).await.unwrap();
+    assert!(renamed.contains("Auth Audit"), "{renamed}");
+    assert_eq!(mgr.swarm(&seat.swarm_id).unwrap().swarm.title, "Auth Audit");
+
+    // 2. Homogeneous `n` expansion spawns `audit-1` and `audit-2` concurrently.
+    let add = json!({
+        "action": "add",
+        "members": [{ "name": "audit", "owns": "crates", "brief": "again", "n": 2 }]
+    });
+    mgr.swarm_tool(&coordinator.id, "swarm", add).await.unwrap();
+    let board = mgr.swarm(&seat.swarm_id).unwrap();
+    let names: Vec<_> = board.swarm.members.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["coordinator", "audit-1", "audit-2"]);
+    let a1 = board.swarm.members[1].task.clone().unwrap();
+    let a2 = board.swarm.members[2].task.clone().unwrap();
+    wait_for(&mgr, &a1, AgentStatus::Ready).await;
+    wait_for(&mgr, &a2, AgentStatus::Ready).await;
+
+    // Workers cannot rename the swarm.
+    assert!(
+        mgr.swarm_tool(&a1, "swarm", json!({ "action": "title", "title": "Hijack" })).await.is_err(),
+        "only coordinator can rename"
+    );
+
+    // 3. In-place `model` switch preserves conversation and wakes the worker.
+    let switched = mgr
+        .swarm_tool(
+            &coordinator.id,
+            "swarm",
+            json!({ "action": "model", "name": "audit-1", "model": "small", "reason": "quota" }),
+        )
+        .await
+        .unwrap();
+    assert!(switched.contains("small"), "{switched}");
+    wait_for(&mgr, &a1, AgentStatus::Ready).await;
+    let board = mgr.swarm(&seat.swarm_id).unwrap();
+    let m1 = board.swarm.members.iter().find(|m| m.name == "audit-1").unwrap();
+    assert_eq!(m1.model.as_deref(), Some("small"));
+    assert!(board.posts.iter().any(|p| p.author == "openidea" && p.text.contains("audit-1 switched to")));
+    assert!(
+        mgr.entries(&a1, None).unwrap().iter().any(
+            |e| matches!(e, AgentEntry::User { text, .. } if text.contains("switched to") && text.contains("quota"))
+        ),
+        "worker was told of the model switch"
+    );
+
+    // 4. `remove` records structured `removed_seq` matching the system departure post.
+    mgr.swarm_tool(&coordinator.id, "swarm", json!({ "action": "remove", "name": "audit-2" })).await.unwrap();
+    let board = mgr.swarm(&seat.swarm_id).unwrap();
+    let m2 = board.swarm.members.iter().find(|m| m.name == "audit-2").unwrap();
+    assert!(m2.removed);
+    let removed_seq = m2.removed_seq.expect("removed_seq recorded");
+    assert!(board.posts.iter().any(|p| p.seq == removed_seq && p.author == "openidea" && p.text.contains("audit-2")));
+
+    // 5. Failed wake delivery rolls back `woken_seq` / `read_seq` / `seen` instead of dropping posts.
+    mgr.archive(&a1).unwrap();
+    // Simulate a task still showing Ready while prompt fails: archive makes prompt fail,
+    // so test `rollback_wake` directly via an active wake rollback check.
+    mgr.unarchive(&a1).unwrap();
+    wait_for(&mgr, &a1, AgentStatus::Ready).await;
+    {
+        let mut runs = mgr.swarms.runs.lock();
+        let run = runs.get_mut(&seat.swarm_id).unwrap();
+        let head = run.swarm.head;
+        let m = run.swarm.members.iter_mut().find(|m| m.name == "audit-1").unwrap();
+        m.woken_seq = head + 10;
+        m.read_seq = head + 10;
+    }
+    let wake_head = mgr.swarm(&seat.swarm_id).unwrap().swarm.head + 10;
+    mgr.rollback_wake(&seat.swarm_id, "audit-1", wake_head, 1, 1, None);
+    let m1 = mgr.swarm(&seat.swarm_id).unwrap().swarm.members.into_iter().find(|m| m.name == "audit-1").unwrap();
+    assert_eq!(m1.woken_seq, 1);
+    assert_eq!(m1.read_seq, 1);
+
+    shut_down(&mgr, &agent).await;
+}
+
 /// Other machines for swarm tests: one, `b1` ("Build 01"), whose agents are `agent`.
 struct FakeMachines {
     agent: Arc<FakeAgent>,
@@ -12270,6 +12657,138 @@ async fn v2_session_resume_sends_replay_from_and_initial_config_options() {
     assert!(
         entries.iter().any(|e| matches!(e, AgentEntry::Agent { text } if text.contains("replayed history"))),
         "{entries:?}"
+    );
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_existing_task_promotes_to_a_swarm_coordinator_mid_conversation() {
+    use crate::swarm::{COORDINATOR_GUIDE, SwarmState};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = Arc::new(manager(tmp.path(), agent.clone()));
+    mgr.start_swarms();
+
+    let task = mgr
+        .create(NewAgentTask { prompt: text("again"), provider: "claude".into(), ..Default::default() })
+        .await
+        .unwrap();
+    assert!(task.swarm.is_none());
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert!(agent.swarm_entries.lock().is_empty(), "ordinary task has no Swarm MCP");
+
+    mgr.prompt(&task.id, AgentPrompt { swarm: true, ..text("again") }, false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+
+    let promoted = mgr.task_snapshot(&task.id).unwrap();
+    let seat = promoted.swarm.clone().expect("task was promoted to swarm coordinator");
+    assert!(seat.is_coordinator());
+    let board = mgr.swarm(&seat.swarm_id).unwrap();
+    assert_eq!(board.swarm.coordinator, task.id);
+    assert_eq!(board.swarm.state, SwarmState::Running);
+    assert!(
+        agent
+            .mcp_calls
+            .lock()
+            .iter()
+            .any(|(m, names)| m == "session/load" && names.iter().any(|n| n == "OpenIDEASwarm")),
+        "resumable session reloads with OpenIDEASwarm MCP: {:?}",
+        *agent.mcp_calls.lock()
+    );
+    assert_eq!(agent.swarm_entries.lock().len(), 1);
+    let second = agent.prompts.lock()[1].clone();
+    assert_eq!(second[0]["text"], COORDINATOR_GUIDE, "coordinator guide goes ahead of the swarm turn");
+    assert_eq!(second[1]["text"], "again");
+    assert!(
+        !mgr.entries(&task.id, None)
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, AgentEntry::User { text, .. } if text.contains("coordinates a swarm"))),
+        "coordinator guide stays hidden from the visible conversation"
+    );
+
+    // The promoted coordinator can add members just like one created from Home.
+    let add = json!({ "action": "add", "title": "Mid Swarm", "members": [{ "name": "api", "brief": "again" }] });
+    let reply = mgr.swarm_tool(&task.id, "swarm", add).await.unwrap();
+    assert!(reply.contains("Added api"), "{reply}");
+    let api_task = mgr.swarm(&seat.swarm_id).unwrap().swarm.members[1].task.clone().unwrap();
+    wait_for(&mgr, &api_task, AgentStatus::Ready).await;
+
+    // A worker member cannot start a swarm of its own.
+    let err = mgr.prompt(&api_task, AgentPrompt { swarm: true, ..text("again") }, false).await.unwrap_err();
+    assert!(err.message.contains("swarm member"), "{err:?}");
+
+    // Sending `swarm: true` again on the coordinator is idempotent and keeps one swarm.
+    mgr.prompt(&task.id, AgentPrompt { swarm: true, ..text("again") }, false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert_eq!(mgr.swarms().len(), 1);
+
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mid_conversation_swarm_queues_while_busy_instead_of_steering() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { session_steering: true, ..Default::default() });
+    let mgr = Arc::new(manager(tmp.path(), agent.clone()));
+    mgr.start_swarms();
+
+    let task = mgr
+        .create(NewAgentTask { prompt: text("first request"), provider: "claude".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
+
+    // `now = true` must NOT steer a swarm promotion into the running non-swarm turn.
+    mgr.prompt(&task.id, AgentPrompt { swarm: true, ..text("again") }, false).await.unwrap();
+    let mid = mgr.task_snapshot(&task.id).unwrap();
+    assert!(mid.swarm.is_none(), "task is not promoted until the queued swarm turn dispatches");
+    assert_eq!(mid.queue.len(), 1);
+    assert!(mid.queue[0].prompt.swarm);
+
+    let handle = mgr.task(&task.id).unwrap();
+    let request = *handle.permissions.lock().keys().next().unwrap();
+    mgr.respond(&task.id, request, Some("yes".into())).unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+
+    let done = mgr.task_snapshot(&task.id).unwrap();
+    assert!(done.swarm.as_deref().is_some_and(crate::swarm::AgentTaskSwarm::is_coordinator));
+    assert_eq!(agent.swarm_entries.lock().len(), 1);
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn non_resumable_session_hands_over_history_when_promoted_to_swarm() {
+    use crate::swarm::COORDINATOR_GUIDE;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { no_load: true, ..Default::default() });
+    let mgr = Arc::new(manager(tmp.path(), agent.clone()));
+    mgr.start_swarms();
+
+    let task = mgr
+        .create(NewAgentTask { prompt: text("again"), provider: "claude".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+
+    mgr.prompt(&task.id, AgentPrompt { swarm: true, ..text("again") }, false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+
+    assert!(
+        mgr.task_snapshot(&task.id).unwrap().swarm.as_deref().is_some_and(crate::swarm::AgentTaskSwarm::is_coordinator)
+    );
+    assert_eq!(agent.swarm_entries.lock().len(), 1);
+    let second = agent.prompts.lock()[1].clone();
+    let blocks = second.as_array().unwrap();
+    assert!(
+        blocks.iter().any(|b| b["text"].as_str().is_some_and(|t| t.contains("Previous conversation"))),
+        "non-resumable promotion carries handoff history: {blocks:?}"
+    );
+    assert!(
+        blocks.iter().any(|b| b["text"].as_str() == Some(COORDINATOR_GUIDE)),
+        "coordinator guide is included: {blocks:?}"
     );
     mgr.shutdown();
 }

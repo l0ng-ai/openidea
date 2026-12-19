@@ -390,6 +390,7 @@ impl Fixture {
             javac_heap_mb: None,
             service: &self.service,
             jdk: &|_| None,
+            fallback_encoding: None,
         }
     }
 
@@ -1041,7 +1042,7 @@ fn javac_options_follow_the_compiler_configuration() {
         }),
         ..Default::default()
     };
-    let args = javac_options(&set, &[PathBuf::from("/lib.jar")], Path::new("/gen"), Some(21));
+    let args = javac_options(&set, &[PathBuf::from("/lib.jar")], Path::new("/gen"), Some(21), None);
     let joined = args.join(" ");
     let separator = if cfg!(windows) { ";" } else { ":" };
     assert!(joined.starts_with(&format!("-d /o -classpath /o{separator}/lib.jar -sourcepath  -s /gen")), "{joined}");
@@ -1060,8 +1061,42 @@ fn javac_options_follow_the_compiler_configuration() {
     }
     assert!(joined.ends_with("-Xlint:unchecked"), "{joined}");
     // JDK 8 has no --release: source and target instead.
-    let old = javac_options(&set, &[], Path::new("/gen"), Some(8)).join(" ");
+    let old = javac_options(&set, &[], Path::new("/gen"), Some(8), None).join(" ");
     assert!(old.contains("-source 1.8") && !old.contains("--release"), "{old}");
+}
+
+#[test]
+fn javac_options_uses_fallback_encoding_only_when_build_declares_none() {
+    let options = |compiler: CompilerConfig, fallback: Option<&str>| {
+        let set = SourceSet { output: PathBuf::from("/o"), compiler: Some(compiler), ..Default::default() };
+        javac_options(&set, &[], Path::new("/gen"), Some(21), fallback)
+    };
+    fn encodings(args: &[String]) -> Vec<&str> {
+        args.windows(2).filter(|w| w[0] == "-encoding").map(|w| w[1].as_str()).collect()
+    }
+
+    // No build encoding -> fallback applies.
+    let with_fallback = options(CompilerConfig::default(), Some("GBK"));
+    assert_eq!(encodings(&with_fallback), ["GBK"]);
+    assert_eq!(explicit_encoding_arg(&with_fallback), Some("GBK"));
+
+    // No build encoding and no fallback -> no `-encoding` flag added.
+    let without_fallback = options(CompilerConfig::default(), None);
+    assert!(encodings(&without_fallback).is_empty());
+    assert_eq!(explicit_encoding_arg(&without_fallback), None);
+
+    // Explicit `<encoding>` / `options.encoding` in build file wins over fallback.
+    let from_build = options(CompilerConfig { encoding: Some("UTF-8".into()), ..Default::default() }, Some("GBK"));
+    assert_eq!(encodings(&from_build), ["UTF-8"]);
+    assert_eq!(explicit_encoding_arg(&from_build), Some("UTF-8"));
+
+    // Explicit `-encoding` in `compilerArgs` also wins over fallback.
+    let from_args = options(
+        CompilerConfig { compiler_args: vec!["-encoding".into(), "ISO-8859-1".into()], ..Default::default() },
+        Some("GBK"),
+    );
+    assert_eq!(encodings(&from_args), ["ISO-8859-1"]);
+    assert_eq!(explicit_encoding_arg(&from_args), Some("ISO-8859-1"));
 }
 
 #[test]
@@ -1081,7 +1116,7 @@ fn javac_options_join_annotation_processor_arguments() {
         }),
         ..Default::default()
     };
-    let args = javac_options(&set, &[], Path::new("/gen"), Some(21));
+    let args = javac_options(&set, &[], Path::new("/gen"), Some(21), None);
     assert!(args.iter().any(|a| a == "-AmoduleName=testcenter-framework"), "{args:?}");
     assert!(!args.iter().any(|a| a == "-AmoduleName" || a == "testcenter-framework"), "{args:?}");
     // Other map-form arguments stay two arguments, as maven-compiler-plugin passes them.
@@ -1102,7 +1137,7 @@ fn javac_options_keep_class_path_processors_running_on_jdk_23() {
         ..Default::default()
     };
     let proc = |set: &SourceSet, jdk: Option<u32>| {
-        javac_options(set, &[], Path::new("/gen"), jdk)
+        javac_options(set, &[], Path::new("/gen"), jdk, None)
             .into_iter()
             .filter(|a| a.starts_with("-proc:"))
             .collect::<Vec<_>>()
@@ -1144,7 +1179,7 @@ fn javac_options_always_keep_debug_info() {
         }),
         ..Default::default()
     };
-    let args = javac_options(&set, &[], Path::new("/gen"), Some(21));
+    let args = javac_options(&set, &[], Path::new("/gen"), Some(21), None);
     let debug: Vec<_> = args.iter().filter(|a| a.starts_with("-g")).collect();
     assert_eq!(debug, ["-g"], "{args:?}");
     assert!(args.iter().any(|a| a == "-Xlint:all") && args.iter().any(|a| a == "-Xlint:none"), "{args:?}");
@@ -1174,8 +1209,8 @@ fn javac_options_drop_launcher_only_options() {
     launcher.compiler_argument = Some("-J-Duser.language=en_us -Xlint:none -J-Xmx2g -Xlint:deprecation".into());
     launcher.compiler_arguments.insert("J-Duser.language=en_us".to_owned(), None);
 
-    let options = javac_options(&set(launcher), &[], Path::new("/gen"), Some(21));
-    let plain_options = javac_options(&set(plain), &[], Path::new("/gen"), Some(21));
+    let options = javac_options(&set(launcher), &[], Path::new("/gen"), Some(21), None);
+    let plain_options = javac_options(&set(plain), &[], Path::new("/gen"), Some(21), None);
     assert!(!options.iter().any(|a| a.starts_with("-J")), "{options:?}");
     // Only the launcher options go: the other arguments, and their order, stay as Maven passes them.
     for kept in ["-Xlint:unchecked", "-Xlint:processing", "-parameters", "-Xlint:all", "v", "-Xlint:none"] {
@@ -1285,6 +1320,7 @@ fn leaves_gradle_projects_with_other_compilers_to_gradle() {
         javac_heap_mb: None,
         service: &f.service,
         jdk: &jdk,
+        fallback_encoding: None,
     };
     let target = Target::Launch { module: &f.root.join("app"), test: false, include_provided: false };
     match build.build(target, BuildKind::Build, &CancellationToken::new(), &|_| {}) {
@@ -2485,7 +2521,8 @@ fn parallel_compilation_matches_sequential_outputs_byte_for_byte() {
     };
 
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
+    // javac reports the classes it writes by their real path (`/private/var`, 8.3 names on Windows).
+    let root = &dunce::canonicalize(tmp.path()).unwrap();
     write(
         root,
         "base/src/main/java/demo/Base.java",
@@ -2591,6 +2628,7 @@ fn parallel_compilation_matches_sequential_outputs_byte_for_byte() {
             javac_heap_mb: None,
             service: &service,
             jdk: &jdk,
+            fallback_encoding: None,
         };
         let force = BTreeSet::new();
         let cancel = CancellationToken::new();
@@ -2640,4 +2678,44 @@ fn parallel_compilation_matches_sequential_outputs_byte_for_byte() {
     assert_eq!(par_msgs, seq_msgs, "diagnostics must match in order");
     assert!(seq_msgs.len() >= 2, "expected deprecation warnings from both left and right: {seq_msgs:?}");
     assert_eq!(par_classes, seq_classes, "compiled .class files must be byte-for-byte identical");
+}
+
+#[test]
+fn maven_build_without_declared_encoding_falls_back_to_project_encoding() {
+    let stripped_pom = ROOT_POM.replace("<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>", "");
+    assert_ne!(ROOT_POM, stripped_pom);
+    let Some(f) = Fixture::new(&[("pom.xml", &stripped_pom)]) else {
+        return;
+    };
+    let (gbk_bytes, _, _) = encoding_rs::GBK.encode(
+        "package app;\n// 中文注释\npublic class GbkOnly {\n    public static String msg() { return \"你好\"; }\n}\n",
+    );
+    let gbk_file = f.root.join("app/src/main/java/app/GbkOnly.java");
+    fs::create_dir_all(gbk_file.parent().unwrap()).unwrap();
+    fs::write(&gbk_file, gbk_bytes).unwrap();
+
+    let target = Target::Launch { module: &f.root.join("app"), test: false, include_provided: false };
+    let build_with = |fallback: Option<&str>| {
+        let fallback_fn = |_: &Path| fallback.map(str::to_owned);
+        let mut build = f.java_build(&[]);
+        build.fallback_encoding = fallback.map(|_| &fallback_fn as FallbackEncoding<'_>);
+        let on_event = |e: BuildEvent| f.events.lock().unwrap().push(e);
+        match build.build(target, BuildKind::Build, &CancellationToken::new(), &on_event).unwrap() {
+            Built::Done(outputs) => outputs,
+            Built::Unsupported(reason) => panic!("unsupported: {reason}"),
+        }
+    };
+
+    // With UTF-8 fallback, the GBK source fails to compile.
+    let utf8_out = build_with(Some("UTF-8"));
+    assert!(utf8_out.failure.is_some(), "expected UTF-8 build to reject GBK source");
+
+    // Switching fallback to GBK invalidates the stamp and compiles cleanly.
+    let gbk_out = build_with(Some("GBK"));
+    assert_eq!(gbk_out.failure, None, "{:?}", gbk_out.messages);
+    assert!(f.out("t.app/classes/app/GbkOnly.class").is_file());
+
+    // Switching fallback back to UTF-8 invalidates the cached GBK build and fails again.
+    let back_to_utf8 = build_with(Some("UTF-8"));
+    assert!(back_to_utf8.failure.is_some(), "expected changing fallback back to UTF-8 to recompile and fail");
 }

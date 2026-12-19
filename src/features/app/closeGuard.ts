@@ -30,6 +30,7 @@ import { t, tx } from "@/platform/i18n";
 import { getContext } from "@/platform/context";
 import { usePairedHost } from "@/platform/hostCommands";
 import { isMacHost, suspendKeyboardDispatch } from "@/platform/keymap";
+import { useActiveWorkspace } from "@/platform/phoneWorkspace";
 import { closeProject, provideLeaveProjectGuard, useProject } from "@/platform/project";
 import {
   cancelRemoteConnect,
@@ -85,15 +86,17 @@ export function dirtyCount(): number {
 
 /**
  * Side-effect-free: whether this window holds unsaved text or custom documents (notebooks
- * included), unsent inline review comments, or an unsaved Automation prompt. Hibernation leaves
- * such a tab awake.
+ * included), unsent inline review comments, an unsaved Automation prompt or unsent Agent images.
+ * Hibernation leaves such a tab awake.
  */
 export function hasUnsavedChanges(): boolean {
   if (dirtyDocumentIds().size > 0) return true;
   if ((maybeEditorService()?.dirtyCustomDocumentCount?.() ?? 0) > 0) return true;
   if (hasReviewDrafts()) return true;
   const ctx = getContext();
-  return ctx.unsavedAutomationPrompt === true || ctx.unsavedGitHubReviewComment === true;
+  return (
+    ctx.unsavedAutomationPrompt === true || ctx.unsavedGitHubReviewComment === true || ctx.unsentAgentImages === true
+  );
 }
 
 export function confirmExitEnabled(settings: Settings | null | undefined): boolean {
@@ -624,7 +627,9 @@ export async function confirmLeave(
 ): Promise<boolean> {
   if (!(await closeDocumentWindows())) return false;
   // The phone opens with keepOpen on desktops with an explicit Close Project action.
-  const retained = usePairedHost.getState()?.commands.includes("mobile_close_project");
+  const retained =
+    usePairedHost.getState()?.commands.includes("mobile_close_project") ||
+    useActiveWorkspace.getState().current !== null;
   const local = !saveConfirmed && !isRemoteWindow() && !retained;
   const processes = local && workflowSettings().run.confirmTerminate ? await processNames(deps) : [];
   const agentTasks =

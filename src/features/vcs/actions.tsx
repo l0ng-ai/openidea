@@ -977,13 +977,18 @@ export function registerVcsActions(): () => void {
         // Several selected changed files (a changelist node) open as one diff chain,
         // as the modal interface does; a path that the tree lists once keeps its group.
         if (targets.length > 1 && targets.every((t) => typeof t !== "string")) {
-          await openVcsDiff({
-            ...withChain(
-              targets.map((t) => taggedDiff(tree, t)),
-              0,
-            ),
-            line,
-          });
+          // Next File steps through the chain in a preview tab: start in that same slot
+          // (#11358), like a single file's Show Diff below.
+          await openVcsDiff(
+            {
+              ...withChain(
+                targets.map((t) => taggedDiff(tree, t)),
+                0,
+              ),
+              line,
+            },
+            { preview: true },
+          );
           return;
         }
         for (const target of targets.slice(0, 5)) {

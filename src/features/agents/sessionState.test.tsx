@@ -8,6 +8,7 @@ import { useProject } from "@/platform/project";
 import { setContext } from "@/platform/context";
 import { deferred } from "@/test/deferred";
 import { EditorShownProvider } from "@/workbench/contributions";
+import { useFormFactor } from "@/platform/formFactor";
 import { hideContextMenu, useContextMenuStore } from "@/ui";
 import type { AgentProvider, AgentChange, AgentCommit, AgentEntry, AgentTask } from "@/bindings";
 import { AgentsView } from "./AgentsView";
@@ -2235,41 +2236,48 @@ describe("a pending permission request above the composer", () => {
     expect(buttons[1]?.title).toBe(options[1]?.name);
   });
 
-  it.each(options)("sends the original $kind option id, then records it in the conversation", async (option) => {
-    const pending: AgentEntry = {
-      type: "permission",
-      id: 12,
-      title: `Run ${command}`,
-      command,
-      options,
-      chosen: null,
-    };
-    backend.answers = [];
-    backend.entries.set("A", [pending]);
-    useAgents.setState({ entries: new Map(backend.entries) });
-    render(<SessionEditor input={input("A")} />);
-    const card = await screen.findByRole("region", {
-      name: "codex wants to run a command",
-    });
-    const button = within(card).getAllByRole("button")[options.indexOf(option)]!;
-    button.focus();
-    fireEvent.click(button);
-    await waitFor(() => expect(backend.answers).toEqual([["A", 12, option.id]]));
-    act(() =>
-      useAgents.setState({
-        entries: new Map(backend.entries).set("A", [{ ...pending, chosen: option.name }]),
-      }),
-    );
-    expect(card).not.toBeInTheDocument();
-    const record = within(stream()).getByRole("region", {
-      name: "codex wants to run a command",
-    });
-    expect(record.querySelector("pre")).toBeNull();
-    expect(within(record).queryByRole("button")).toBeNull();
-    expect(record.textContent).toContain("python3 …");
-    expect(record.textContent).not.toContain("write_text");
-    await waitFor(() => expect(screen.getByRole("textbox", { name: "Message" })).toHaveFocus());
-  });
+  it.each(options)(
+    "sends the original $kind option id and records only denials in the conversation",
+    async (option) => {
+      const pending: AgentEntry = {
+        type: "permission",
+        id: 12,
+        title: `Run ${command}`,
+        command,
+        options,
+        chosen: null,
+      };
+      backend.answers = [];
+      backend.entries.set("A", [pending]);
+      useAgents.setState({ entries: new Map(backend.entries) });
+      render(<SessionEditor input={input("A")} />);
+      const card = await screen.findByRole("region", {
+        name: "codex wants to run a command",
+      });
+      const button = within(card).getAllByRole("button")[options.indexOf(option)]!;
+      button.focus();
+      fireEvent.click(button);
+      await waitFor(() => expect(backend.answers).toEqual([["A", 12, option.id]]));
+      act(() =>
+        useAgents.setState({
+          entries: new Map(backend.entries).set("A", [{ ...pending, chosen: option.name }]),
+        }),
+      );
+      expect(card).not.toBeInTheDocument();
+      if (option.kind.startsWith("allow")) {
+        expect(within(stream()).queryByRole("region", { name: "codex wants to run a command" })).toBeNull();
+      } else {
+        const record = within(stream()).getByRole("region", {
+          name: "codex wants to run a command",
+        });
+        expect(record.querySelector("pre")).toBeNull();
+        expect(within(record).queryByRole("button")).toBeNull();
+        expect(record.textContent).toContain("python3 …");
+        expect(record.textContent).not.toContain("write_text");
+      }
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "Message" })).toHaveFocus());
+    },
+  );
 
   it("is answered with a number key when the focus isn't in a text field", async () => {
     const pending: AgentEntry = {
@@ -4112,6 +4120,28 @@ describe("accept changes", () => {
       tasks: new Map([[task("A").id, { ...task("A"), isolation: "worktree", status: "ready" }]]),
     });
   };
+
+  it("keeps phone review actions behind More and confirms before rollback", async () => {
+    worktreeChanges();
+    backend.confirmAnswer = false;
+    const initial = useFormFactor.getState();
+    useFormFactor.setState({ formFactor: "phone", touch: true });
+    try {
+      renderChanges("A");
+      await changedFiles();
+      const toolbar = within(screen.getByRole("toolbar", { name: "Combined Changes Diff" }));
+      expect(toolbar.getByText("+8")).toBeInTheDocument();
+      expect(toolbar.queryByRole("button", { name: "Rollback All Changes…" })).toBeNull();
+      expect(toolbar.queryByRole("button", { name: "Next File" })).toBeNull();
+      fireEvent.click(toolbar.getByRole("button", { name: "More Actions" }));
+      expect(screen.getByRole("menuitem", { name: "Accept All Changes…" })).toBeEnabled();
+      fireEvent.click(screen.getByRole("menuitem", { name: "Rollback All Changes…" }));
+      await waitFor(() => expect(backend.confirmed).toEqual(["Rollback Changes"]));
+      expect(backend.rolledBack).toEqual([]);
+    } finally {
+      act(() => useFormFactor.setState(initial));
+    }
+  });
 
   it("copies a worktree task's changes into the checkout after confirming", async () => {
     worktreeChanges();

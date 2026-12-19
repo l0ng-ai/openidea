@@ -70,6 +70,26 @@ describe("Popup", () => {
     anchorFocus.remove();
   });
 
+  it("consumes just the dismissing phone tap, even when the popup unmounts before click", () => {
+    const root = document.documentElement;
+    root.dataset.formFactor = "phone";
+    try {
+      render(<Harness />);
+      const outside = screen.getByText("outside");
+      const click = vi.fn();
+      outside.addEventListener("click", click);
+      fireEvent.pointerDown(outside, { pointerType: "touch" });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      fireEvent.click(outside, { detail: 1 });
+      expect(click).not.toHaveBeenCalled();
+      fireEvent.pointerDown(outside, { pointerType: "touch" });
+      fireEvent.click(outside, { detail: 1 });
+      expect(click).toHaveBeenCalledOnce();
+    } finally {
+      delete root.dataset.formFactor;
+    }
+  });
+
   it("closes on outside pointer down but not inside or on the anchor", () => {
     const onClose = vi.fn();
     render(<Harness onClose={onClose} />);

@@ -539,7 +539,8 @@ export function activate(): () => void {
       return useProject.subscribe((s) => {
         const nextLocation = projectLocation(s.project?.root);
         if (nextLocation === prevLocation) return;
-        const wasRemote = !!prevLocation && parseRemoteLocation(prevLocation) !== null;
+        const wasRemote =
+          !!prevLocation && (prevLocation.startsWith("phone:") || parseRemoteLocation(prevLocation) !== null);
         prevLocation = nextLocation;
         const rt = terminalRuntime();
         if (rt) {

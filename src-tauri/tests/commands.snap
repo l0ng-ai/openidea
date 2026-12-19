@@ -126,8 +126,10 @@ agent_swarm_machine_agents                   trusted            project_host bin
 agent_swarm_machines                         always             project_host bindings sync
 agent_swarm_move_member                      trusted            project_host bindings async
 agent_swarm_remove_member                    always             project_host bindings sync
+agent_swarm_rename                           always             project_host bindings sync
 agent_swarm_resume                           trusted            project_host bindings sync
 agent_swarm_stop                             always             project_host bindings sync
+agent_swarm_switch_model                     trusted            project_host bindings async
 agent_test_model                             trusted            project_host bindings async
 agent_test_model_service                     trusted            project_host bindings async
 agent_unaccept_changes                       trusted            project_host bindings async
@@ -144,6 +146,12 @@ android_launch_avd                           trusted            desktop      bin
 android_logcat                               trusted            desktop      bindings async
 android_modules                              always             project_host bindings async
 android_pair_wifi                            trusted            desktop      bindings async
+android_preview_clear_cache                  trusted            project_host bindings async
+android_preview_download_jdk                 trusted            project_host bindings async
+android_preview_install_engine               trusted            project_host bindings async
+android_preview_list_previews                trusted            project_host bindings async
+android_preview_render                       trusted            project_host bindings async
+android_preview_status                       always             project_host bindings async
 android_run_targets                          trusted            desktop      bindings async
 android_sdk_status                           always             project_host bindings async
 android_stop_emulator                        trusted            desktop      bindings async
@@ -222,6 +230,7 @@ db_disconnect                                trusted            project_host bin
 db_drop_database                             trusted            project_host bindings async
 db_dump_info                                 trusted            desktop      bindings async
 db_execute                                   trusted            project_host bindings async
+db_execute_file_stream                       trusted            project_host bindings async
 db_execute_stream                            trusted            project_host bindings async
 db_explain                                   trusted            project_host bindings async
 db_export_file                               always             desktop      bindings async
@@ -428,6 +437,7 @@ fs_read_range                                always             project_host bin
 fs_read_text                                 always             project_host bindings async
 fs_read_texts                                always             project_host bindings async
 fs_real_project_path                         always             project_host bindings async
+fs_refresh                                   always             project_host bindings async
 fs_rename                                    always             project_host bindings async
 fs_resolve_reference                         always             project_host bindings async
 fs_same_file                                 always             project_host bindings async
@@ -462,9 +472,9 @@ http_environment_file                        trusted            project_host bin
 http_environments                            trusted            project_host bindings async
 http_execute                                 trusted            project_host bindings async
 http_from_curl                               trusted            desktop      bindings sync
-http_history                                 trusted            project_host bindings sync
-http_history_clear                           trusted            project_host bindings sync
-http_history_get                             trusted            project_host bindings sync
+http_history                                 trusted            project_host bindings async
+http_history_clear                           trusted            project_host bindings async
+http_history_get                             trusted            project_host bindings async
 http_requests                                trusted            desktop      bindings sync
 http_run_steps                               trusted            project_host bindings async
 http_variable_definitions                    trusted            project_host bindings async
@@ -788,6 +798,7 @@ refactor_file_move_edits                     always             project_host bin
 refactor_file_move_text_edits                always             project_host bindings async
 refactor_move_files                          always             project_host bindings async
 refactor_python_mention_edits                always             project_host bindings async
+refactor_python_notebook_rename              always             project_host bindings async
 refactor_undo_file_move                      always             project_host bindings async
 remote_bootstrap_list                        always             desktop      bindings async
 remote_cancel_connect                        always             desktop      bindings sync
@@ -924,10 +935,10 @@ spell_suggest                                always             project_host bin
 spring_route_sources                         trusted            desktop      bindings async
 ssh_askpass_answer                           always             desktop      bindings sync
 ssh_legacy_passwords                         always             project_host bindings async
-ssh_needs_secret                             always             project_host bindings sync
+ssh_needs_secret                             always             project_host bindings async
 ssh_open_terminal                            always             desktop      bindings async
-ssh_password_saved                           always             project_host bindings sync
-ssh_set_secret                               always             project_host bindings sync
+ssh_password_saved                           always             project_host bindings async
+ssh_set_secret                               always             project_host bindings async
 ssh_test                                     always             project_host bindings async
 ssh_trust_host                               always             project_host bindings async
 structural_languages                         always             project_host bindings async

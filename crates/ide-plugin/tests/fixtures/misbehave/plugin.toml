@@ -23,6 +23,10 @@ id = "panic"
 title = "panic"
 
 [[contributes.commands]]
+id = "stderr"
+title = "stderr"
+
+[[contributes.commands]]
 id = "spin"
 title = "spin"
 

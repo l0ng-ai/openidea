@@ -958,6 +958,22 @@ async function loadQualified(id: string, qualifier: readonly string[]): Promise<
   if (schema && !useDatabase.getState().tables[tablesKey(target, schema)]) await loadTables(target, schema);
 }
 
+/**
+ * {@link completionSource} for SQL in another language's file, which can be the first thing opened:
+ * it first reads the data sources and, unless metadata is paused, the schema, so the popup that opens
+ * while typing already lists tables and columns.
+ */
+export function embeddedCompletionSource(path: string, sql: SqlText): CompletionSource {
+  const complete = completionSource(path, sql);
+  return async (ctx) => {
+    if (sql.at && !sql.at(ctx.state, ctx.pos)) return null;
+    if (!useDatabase.getState().loaded) await loadSources();
+    const id = consoleSource(path);
+    if (id && allowsPassiveConsoleMetadata(id)) await loadCompletion(id);
+    return complete(ctx);
+  };
+}
+
 /** SQL completion in `path`, where `sql` says the SQL is (the whole file, or a mapper's statements). */
 export function completionSource(path: string, sql: SqlText = WHOLE_FILE): CompletionSource {
   return async (ctx: CompletionContext): Promise<CompletionResult | null> => {

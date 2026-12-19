@@ -78,12 +78,17 @@ export function findTab(s: TabsState, key: string, paneId?: string): { paneId: s
   return null;
 }
 
-/** Pane ids in visual order (depth-first through the layout). */
-export function paneIds(s: TabsState): string[] {
+/** Pane ids in visual order (depth-first through a layout tree). */
+export function layoutPaneIds(node: LayoutNode): string[] {
   const out: string[] = [];
   const walk = (n: LayoutNode) => (n.kind === "pane" ? out.push(n.paneId) : n.children.forEach(walk));
-  walk(s.layout);
+  walk(node);
   return out;
+}
+
+/** Pane ids in visual order (depth-first through the layout). */
+export function paneIds(s: TabsState): string[] {
+  return layoutPaneIds(s.layout);
 }
 
 /** Every distinct input key open in any pane. */

@@ -101,6 +101,7 @@ pub struct Connection {
     pub root: String,
     pub display_name: String,
     pub host: String,
+    pub(crate) home: String,
     /// The server's `std::env::consts::OS`: where the project's commands run.
     pub os: String,
     /// The server's `std::env::consts::ARCH`: which platform binary matches the host.
@@ -1083,7 +1084,7 @@ async fn open_request<T: serde::de::DeserializeOwned>(
         .map_err(ide_host::rpc::error_from_reply)
 }
 
-async fn host_instance(peer: &Peer) -> IdeResult<String> {
+pub(crate) async fn host_instance(peer: &Peer) -> IdeResult<String> {
     let call = Invoke { window: SERVER_WINDOW.into(), cmd: "host_instance".into(), args: serde_json::json!({}) };
     open_request(peer, "invoke", call, OPEN_TIMEOUT).await
 }
@@ -1316,6 +1317,7 @@ pub async fn remote_connect(
         root: root.clone(),
         display_name: project.display_name.clone(),
         host: host.clone(),
+        home: info.home.clone(),
         os: info.os.clone(),
         server_arch: info.arch.clone(),
         server_version: info.version.clone(),
@@ -2474,7 +2476,7 @@ pub async fn remote_invoke(
         .remote_dev
         .get(&label)
         .ok_or_else(|| IdeError::unavailable("this window is not connected to a remote host"))?;
-    let batch_execution = cmd == "db_execute_stream";
+    let batch_execution = cmd == "db_execute_stream" || cmd == "db_execute_file_stream";
     let mut finite_channel = None;
     if let Value::Object(map) = &mut args {
         for (name, v) in map {
@@ -2527,7 +2529,8 @@ pub async fn remote_invoke(
         if batch_execution
             && !c.peer.is_closed()
             && e.kind == ide_core::error::ErrorKind::Protocol
-            && e.message == "command db_execute_stream is not available remotely"
+            && (e.message == "command db_execute_stream is not available remotely"
+                || e.message == "command db_execute_file_stream is not available remotely")
         {
             // The console can use the old command. This rejection happens before execution.
             e
@@ -2967,6 +2970,7 @@ mod tests {
             root: root.into(),
             display_name: "app".into(),
             host: "host".into(),
+            home: "/home/dev".into(),
             os: "linux".into(),
             server_arch: "x86_64".into(),
             server_version: env!("CARGO_PKG_VERSION").into(),

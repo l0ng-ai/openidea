@@ -15,6 +15,7 @@ import {
   commentLine,
   completeStatement,
   cycleCase,
+  cycleCaseText,
   deleteLine,
   duplicateEntireLines,
   joinLines,
@@ -25,6 +26,7 @@ import {
   toggleCase,
   transpose,
   unselectOccurrence,
+  toggleCaseText,
 } from "./editing";
 import { batchLanguage, commentTokens, findLanguageDescription, loadSupport } from "./languages";
 import { toggleCaret } from "./multiCaret";
@@ -347,6 +349,14 @@ describe("toggle case", () => {
 });
 
 describe("cycle case", () => {
+  it("changes the case of a text field's text like the editor's", () => {
+    expect(toggleCaseText("exampleUserName")).toBe("exampleusername");
+    expect(toggleCaseText("example")).toBe("EXAMPLE");
+    expect(cycleCaseText("exampleUserName")).toBe("ExampleUserName");
+    expect(cycleCaseText("  example_user_name ")).toBe("  EXAMPLE_USER_NAME ");
+    expect(cycleCaseText("  ")).toBeNull();
+  });
+
   it("cycles the identifier at the caret and keeps it selected", () => {
     const v = make("int myVar|Name = 1;");
     cycleCase(v);

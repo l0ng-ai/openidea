@@ -285,17 +285,19 @@ fn invocation_in(
     } else {
         (resolve_program_in(command, cwd, config, windows, search), command.into())
     };
-    if config.extras.display.is_some() {
+    let sensitive = config.kind == "external" && config.extras.params.contains_key("sensitiveArguments");
+    if !sensitive && config.extras.display.is_some() {
         tracing::debug!(command = %display_command, ?args, "the console shows a shorter command line");
     }
-    let display = config.extras.display.clone().unwrap_or_else(|| {
-        let mut display = quote(&display_command);
-        for a in &args {
-            display.push(' ');
-            display.push_str(&quote(a));
-        }
-        display
-    });
+    let display =
+        sensitive.then(|| config.name.clone()).or_else(|| config.extras.display.clone()).unwrap_or_else(|| {
+            let mut display = quote(&display_command);
+            for a in &args {
+                display.push(' ');
+                display.push_str(&quote(a));
+            }
+            display
+        });
     Invocation { program, args, raw_args: false, shell: false, display }
 }
 
@@ -1613,6 +1615,9 @@ fn spawn_pump(
 
         loop {
             let now = Instant::now();
+            if drain_deadline.is_some_and(|d| now >= d) {
+                break;
+            }
             let wait = [
                 batch_started.map(|t| (t + batch_interval()).saturating_duration_since(now)),
                 held_since.map(|t| (t + batch_interval()).saturating_duration_since(now)),
@@ -1907,6 +1912,16 @@ mod tests {
     }
 
     #[test]
+    fn external_password_is_not_echoed() {
+        let mut config = bare_config(BTreeMap::new());
+        config.kind = "external".into();
+        config.extras.params.insert("sensitiveArguments".into(), "true".into());
+        config.args = vec!["private-value".into()];
+        let inv = invocation(&config, Path::new("."));
+        assert_eq!(inv.display, config.name);
+    }
+
+    #[test]
     fn a_run_inherits_the_path_used_to_resolve_its_program() {
         let dir = tempfile::tempdir().unwrap();
         let config = bare_config(BTreeMap::new());
@@ -2158,5 +2173,76 @@ mod tests {
         assert!(gone.try_recv().is_err(), "the reader ended while its pump was still there");
         drop(rx);
         gone.recv_timeout(Duration::from_secs(30)).expect("the reader stayed blocked after the pump was gone");
+    }
+
+    fn successful_child_status() -> std::process::ExitStatus {
+        if cfg!(windows) {
+            std::process::Command::new("cmd").args(["/C", "exit", "0"]).status().expect("exit 0")
+        } else {
+            std::process::Command::new("true").status().expect("true")
+        }
+    }
+
+    /// A descendant that keeps filling the queue after exit must not hold the run past
+    /// [`EXIT_DRAIN`]. Mirrors `sh -c '(yes) & exit 0'` when the writer outlives the shell.
+    #[test]
+    fn drain_deadline_finishes_the_pump_while_output_keeps_arriving() {
+        use ide_core::{IdeEvent, SharedSink};
+        use std::sync::atomic::AtomicBool;
+        use std::sync::mpsc;
+
+        let (events_tx, events_rx) = mpsc::channel();
+        let sink: SharedSink = Arc::new(move |e: IdeEvent| {
+            let _ = events_tx.send(e);
+        });
+        let id = RunId::next();
+        let dir = tempfile::tempdir().unwrap();
+        let entry = Arc::new(Entry {
+            project_root: dir.path().to_path_buf(),
+            test_reports: None,
+            id,
+            config: bare_config(BTreeMap::new()),
+            config_id: "t".into(),
+            name: "t".into(),
+            pid: Mutex::new(None),
+            stdin: Mutex::new(None),
+            pty: None,
+            #[cfg(windows)]
+            job: None,
+            stop: None,
+            output: Mutex::new(RunOutputState::new(Arc::new(|_| {}))),
+            sink: Mutex::new(sink),
+            exited: AtomicBool::new(false),
+            code: Mutex::new(None),
+            stopping: AtomicBool::new(false),
+        });
+        // Use a deeper queue than production so Exited can sit ahead of a flood of output.
+        let (tx, rx) = mpsc::sync_channel(10_000);
+        let chunk = vec![b'y'; READ_BUF];
+        std::thread::spawn(move || {
+            for _ in 0..5_000 {
+                tx.send(Msg::Data(Stream::Stdout, chunk.clone())).expect("data");
+            }
+            let status = successful_child_status();
+            tx.send(Msg::Exited(Exit::Pipes(Ok(status)))).expect("exited");
+            loop {
+                let _ = tx.send(Msg::Data(Stream::Stdout, chunk.clone()));
+            }
+        });
+        spawn_pump(rx, entry.clone(), [OutputDecoder::for_pipes(None), OutputDecoder::for_pipes(None)], None).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match events_rx.recv_timeout(left) {
+                Ok(IdeEvent::RunExited { run, code }) if run == id => {
+                    assert_eq!(code, Some(0));
+                    assert!(Instant::now() < deadline, "RunExited took longer than 2s");
+                    return;
+                }
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => panic!("RunExited did not arrive within 2s"),
+                Err(mpsc::RecvTimeoutError::Disconnected) => panic!("event channel disconnected"),
+            }
+        }
     }
 }

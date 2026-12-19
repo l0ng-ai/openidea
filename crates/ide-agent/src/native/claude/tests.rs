@@ -86,6 +86,7 @@ impl Harness {
             config_dir: Some(config_dir.clone()),
             pending_dir: pending_dir.clone(),
             cwd: cwd.clone(),
+            remote: false,
         };
         let shim = Shim::new(config, cli.clone(), Arc::new(|line| eprintln!("[claude] {line}")));
         let client = super::super::serve(shim, Arc::new(TestClient { seen: seen.clone(), answers: answers.clone() }));
@@ -1403,6 +1404,121 @@ async fn live_fork_and_rollback() {
     assert!(answer.contains("APPLE") && !answer.contains("BOAT"), "rolled back: {answer}");
 }
 
+// ---------- version probe ----------
+
+/// A shim connection used only for `initialize` (no session processes).
+struct VersionOnlyCli;
+
+impl Cli for VersionOnlyCli {
+    fn launch(&self, _: &Launch, _: OnStderr) -> std::io::Result<cli::CliIo> {
+        panic!("version probe tests must not launch a session")
+    }
+}
+
+#[cfg(unix)]
+fn fake_claude_version_script(dir: &Path, log: Option<&Path>) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let script = dir.join("fake-claude");
+    let pid_file = dir.join("version.pid");
+    let log_line = log.map(|p| format!("printf 'x\\n' >> '{}'\n", p.display())).unwrap_or_default();
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n{log_line}if [ \"$1\" = \"--version\" ]; then echo $$ > '{}'; exec sleep 60; fi\n",
+            pid_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+#[cfg(unix)]
+fn version_probe_pid(dir: &Path) -> u32 {
+    std::fs::read_to_string(dir.join("version.pid")).unwrap().trim().parse().unwrap()
+}
+
+#[cfg(unix)]
+fn assert_version_probe_gone(pid: u32) {
+    let gone = (0..50).any(|_| {
+        if ide_core::process::process_alive(pid) {
+            std::thread::sleep(Duration::from_millis(20));
+            false
+        } else {
+            true
+        }
+    });
+    assert!(gone, "version probe {pid} still running after the timeout");
+}
+
+#[cfg(unix)]
+async fn initialize_with_program(program: &str, remote: bool) -> (Value, Duration) {
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let answers = Arc::new(Mutex::new(VecDeque::new()));
+    let cwd = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+    let config = Config {
+        program: program.into(),
+        args: Vec::new(),
+        env: Vec::new(),
+        config_dir: None,
+        pending_dir: tempfile::tempdir().unwrap().keep(),
+        cwd: cwd.clone(),
+        remote,
+    };
+    let shim = Shim::new(config, Arc::new(VersionOnlyCli), Arc::new(|_| {}));
+    let client = super::super::serve(shim, Arc::new(TestClient { seen, answers }));
+    let start = std::time::Instant::now();
+    let init = tokio::time::timeout(
+        Duration::from_secs(6),
+        client.request("initialize", json!({ "protocolVersion": 1, "clientCapabilities": { "subagents": {} } }), None),
+    )
+    .await
+    .expect("initialize must answer within six seconds")
+    .unwrap();
+    (init, start.elapsed())
+}
+
+/// A `claude --version` that never returns must not hold up `initialize` past the probe timeout.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hanging_version_probe_does_not_delay_initialize() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = fake_claude_version_script(dir.path(), None);
+    let (init, elapsed) = initialize_with_program(&script.to_string_lossy(), false).await;
+    assert!(elapsed < Duration::from_secs(6), "initialize took {:?}", elapsed);
+    assert!(init["agentInfo"]["version"].is_null());
+    assert_version_probe_gone(version_probe_pid(dir.path()));
+}
+
+/// Two local connections with the same probe key must reuse one `--version` run.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn version_probe_is_cached_across_connections() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("calls");
+    let script = fake_claude_version_script(dir.path(), Some(&log));
+    let program = script.to_string_lossy().into_owned();
+    let (_, first) = initialize_with_program(&program, false).await;
+    assert!(first < Duration::from_secs(6));
+    let (_, second) = initialize_with_program(&program, false).await;
+    assert!(second < Duration::from_millis(500), "cached probe took {:?}", second);
+    assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);
+}
+
+/// A remote launch must not reuse a local cache entry with the same program, cwd and env.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn remote_version_probe_does_not_reuse_the_local_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("calls");
+    let script = fake_claude_version_script(dir.path(), Some(&log));
+    let program = script.to_string_lossy().into_owned();
+    initialize_with_program(&program, false).await;
+    initialize_with_program(&program, true).await;
+    assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 2);
+}
+
 // ---------- pure translations ----------
 
 #[test]
@@ -1431,6 +1547,26 @@ fn prompts_become_user_messages() {
     );
     assert!(new_uuid(true).ends_with(history::STEER_MARK));
     assert!(!new_uuid(false).ends_with(history::STEER_MARK));
+}
+
+#[test]
+fn native_claude_passes_the_editor_context_block_as_text() {
+    let m = user_message(
+        &json!([
+            {"type": "text", "text": "fix it"},
+            {"type": "text", "text": "<ide-context>\nThe user has a.rs open in the editor.\n</ide-context>",
+             "_meta": {"openidea": {"editorContext": true}}},
+        ]),
+        "u1",
+        false,
+    );
+    assert_eq!(
+        m["message"]["content"],
+        json!([
+            {"type": "text", "text": "fix it"},
+            {"type": "text", "text": "<ide-context>\nThe user has a.rs open in the editor.\n</ide-context>"},
+        ])
+    );
 }
 
 fn turn(uuids: &[&str], cancelled: bool) -> Turn {
@@ -1976,6 +2112,63 @@ impl Cli for AsRoot {
     }
 }
 
+/// A CLI whose `initialize` handshake fails with `subtype: "error"`.
+struct InitHandshakeFails {
+    kills: Mutex<Vec<CancellationToken>>,
+}
+
+impl Cli for InitHandshakeFails {
+    fn launch(&self, _: &Launch, _: OnStderr) -> std::io::Result<cli::CliIo> {
+        let (shim_in, cli_in) = tokio::io::duplex(1 << 16);
+        let (mut cli_out, shim_out) = tokio::io::duplex(1 << 16);
+        let kill = CancellationToken::new();
+        self.kills.lock().push(kill.clone());
+        let token = kill.clone();
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(cli_in).lines();
+            loop {
+                let line = tokio::select! {
+                    l = lines.next_line() => l,
+                    _ = token.cancelled() => break,
+                };
+                let Ok(Some(line)) = line else { break };
+                let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+                if msg["type"] != "control_request" || msg["request"]["subtype"] != "initialize" {
+                    continue;
+                }
+                let reply = json!({ "type": "control_response",
+                    "response": { "subtype": "error", "request_id": msg["request_id"], "error": "init failed" } });
+                if cli_out.write_all(format!("{reply}\n").as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_initialize_cancels_the_process() {
+    let cli = Arc::new(InitHandshakeFails { kills: Mutex::new(Vec::new()) });
+    let config = tempfile::tempdir().unwrap();
+    let pending = tempfile::tempdir().unwrap();
+    let h = Harness::connect(
+        cli.clone(),
+        config.path().to_path_buf(),
+        pending.path().to_path_buf(),
+        std::env::temp_dir(),
+        Vec::new(),
+    )
+    .await;
+    let result = h.request("session/new", json!({ "cwd": h.cwd, "mcpServers": [] })).await;
+    assert!(matches!(&result, Err(RpcError::Server { message, .. }) if message == "init failed"), "{result:?}");
+    let kills = cli.kills.lock().clone();
+    assert_eq!(kills.len(), 1, "one process was started");
+    tokio::time::timeout(Duration::from_secs(5), kills[0].cancelled())
+        .await
+        .expect("the process kill token was cancelled after a failed launch");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn as_root_starts_without_bypass_mode() {
     let cli = Arc::new(AsRoot { launched: Mutex::new(Vec::new()) });
@@ -2022,4 +2215,50 @@ fn usage_limits_read_percent_and_iso_reset() {
     let limits = crate::config::limits_of(&translate::usage_limits(&response));
     assert_eq!(limits[0].used_percent, 23.5);
     assert_eq!(limits[0].resets_ms, Some(1767225600000.));
+}
+
+/// Claude Code answers `initialize` only after loading its plugins, hooks and settings, which
+/// can take several seconds; discovery waits for it rather than reporting a timeout.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn discovery_waits_for_a_slow_initialize() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let script = tmp.path().join("fake-claude");
+    std::fs::write(
+        &script,
+        r#"#!/usr/bin/env python3
+import json, sys, time
+for line in sys.stdin:
+    request = json.loads(line)
+    subtype = request['request']['subtype']
+    if subtype == 'initialize':
+        time.sleep(6)
+        response = {'commands': [{'name': 'review', 'description': 'Review', 'argumentHint': ''}],
+            'models': [{'value': 'default', 'displayName': 'Default', 'resolvedModel': 'opus'}]}
+    else:
+        response = {}
+    print(json.dumps({'type': 'control_response', 'response': {'subtype': 'success',
+        'request_id': request['request_id'], 'response': response}}), flush=True)
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let spec = crate::provider::ProviderSpec {
+        id: "claude".into(),
+        name: "Claude Code".into(),
+        driver: crate::provider::Driver::Claude,
+        command: script.to_string_lossy().into_owned(),
+        managed_cli: None,
+        args: Vec::new(),
+        additional_args_len: 0,
+        service: None,
+        env: Vec::new(),
+        login_hint: String::new(),
+        source: crate::AgentSource::Builtin,
+        base: None,
+    };
+    let found = discover(spec, tmp.path().to_path_buf()).await.unwrap();
+    assert_eq!(found.commands.len(), 1, "{:?}", found.commands);
+    assert!(found.options.to_string().contains("Default (opus)"), "{}", found.options);
 }

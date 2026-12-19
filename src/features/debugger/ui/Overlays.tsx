@@ -263,8 +263,10 @@ function BreakpointFields({
 }) {
   const [condition, setCondition] = useState(bp.condition ?? "");
   const [hitCondition, setHitCondition] = useState(bp.hitCondition ?? "");
-  const [logEval, setLogEval] = useState(!!bp.logMessage?.trim());
-  const [logMessage, setLogMessage] = useState(bp.logMessage ?? "");
+  // A template from an older version shows here until edited; then it is saved as an expression.
+  const savedLog = bp.logExpression ?? bp.logMessage ?? "";
+  const [logEval, setLogEval] = useState(!!savedLog.trim());
+  const [logMessage, setLogMessage] = useState(savedLog);
   const conditionHistory = useMemo(() => readHistory("condition"), []);
   const historyId = useId();
   const draft = useRef({ condition, hitCondition, logEval, logMessage });
@@ -274,15 +276,18 @@ function BreakpointFields({
   const commitText = () => {
     const d = draft.current;
     const cond = d.condition.trim() || null;
+    const log = d.logEval ? d.logMessage.trim() || null : null;
+    const logUnchanged = log === (savedLog.trim() || null);
     const changes = {
       condition: cond,
       hitCondition: d.hitCondition.trim() || null,
-      logMessage: d.logEval ? d.logMessage.trim() || null : null,
+      logMessage: logUnchanged ? (bp.logMessage ?? null) : null,
+      logExpression: logUnchanged ? (bp.logExpression ?? null) : log,
     };
     if (
       changes.condition === (bp.condition ?? null) &&
       changes.hitCondition === (bp.hitCondition ?? null) &&
-      changes.logMessage === (bp.logMessage ?? null)
+      logUnchanged
     )
       return;
     if (cond) pushHistory("condition", cond);
@@ -299,11 +304,7 @@ function BreakpointFields({
   const logField = useRef<HTMLInputElement>(null);
   const source = useMemo(() => breakpointCompletionSource(path, bp.line), [path, bp.line]);
   const conditionCompletion = useExpressionCompletion(conditionField, condition, setCondition, null, source);
-  const logCompletion = useExpressionCompletion(logField, logMessage, setLogMessage, null, (before) => {
-    // Only inside a `{expression}` of the message.
-    const open = before.lastIndexOf("{");
-    return open < 0 || before.lastIndexOf("}") > open ? Promise.resolve([]) : source(before.slice(open + 1));
-  });
+  const logCompletion = useExpressionCompletion(logField, logMessage, setLogMessage, null, source);
   const onKey = (e: KeyboardEvent) => {
     if (onEnter && e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -399,7 +400,7 @@ function BreakpointFields({
               commitText();
             }}
             onKeyDown={(e) => logCompletion.onKeyDown(e) || onKey(e)}
-            placeholder="Value: {expression}"
+            placeholder="Expression"
             data-autofocus={focus === "log" ? "" : undefined}
             aria-label="Evaluate and log"
           />
