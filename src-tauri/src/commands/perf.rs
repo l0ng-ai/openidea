@@ -262,7 +262,9 @@ pub async fn clear_caches(window: Window, state: State<'_, AppState>) -> IdeResu
             syntax_trees = p.syntax.clear() as u32;
             p.documents.editorconfig().clear();
             p.index.compact();
+            p.agents.compact();
         }
+        ide_core::memory::release_free_pages();
         Ok(ClearCachesResult { syntax_trees, rss_before_bytes, rss_after_bytes: own_footprint() })
     })
     .await

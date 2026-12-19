@@ -5,8 +5,10 @@
  * in Rust (`ide-remote`).
  */
 import { useContextKeys } from "@/platform/context";
-import { call, commands } from "@/platform/ipc";
+import { call, commands, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { isRemoteWindow, useRemote } from "@/platform/remote";
+import { isWebMode } from "@/platform/webBridge";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { lazyComponent, type MenuItem } from "@/ui";
 import {
@@ -19,7 +21,7 @@ import { executeAction } from "@/platform/actions";
 import { autoUploadOn, registerDeploymentActions } from "./actions";
 import { DeploymentDialogs } from "./Dialogs";
 import { transferMenuEntries } from "./model";
-import { REMOTE_HOST_WINDOW, useDeployment } from "./store";
+import { REMOTE_HOST_WINDOW, refreshIrohHosts, useDeployment } from "./store";
 import { installDeploymentEditorHost } from "./windowBridge";
 
 /** Deployed URL of the path the last menu was prepared for. */
@@ -73,6 +75,12 @@ export function activate(): () => void {
   const unsubProject = useProject.subscribe((s, prev) => {
     if (s.project?.root !== prev.project?.root) useDeployment.setState({ trees: {}, remoteServer: null, sync: null });
   });
+  const syncIrohHosts = () => void refreshIrohHosts(!isRemoteWindow() && !isWebMode());
+  const unsubRemote = useRemote.subscribe((s, prev) => {
+    if ((s.session !== null) !== (prev.session !== null)) syncIrohHosts();
+  });
+  const unsubIrohHosts = onIdeEvent("irohHostsChanged", syncIrohHosts);
+  syncIrohHosts();
   provideRemoteHostService({
     readRemoteFile: (serverId, remotePath, maxBytes) =>
       import("./remoteHost").then((m) => m.readRemoteFile(serverId, remotePath, maxBytes)),
@@ -81,6 +89,8 @@ export function activate(): () => void {
     () => provideRemoteHostService(undefined),
     unsubFocus,
     unsubProject,
+    unsubRemote,
+    unsubIrohHosts,
     registerDeploymentActions(),
     installDeploymentEditorHost(),
     registerToolWindow({

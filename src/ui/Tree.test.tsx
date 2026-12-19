@@ -723,7 +723,7 @@ describe("Tree scroll following", () => {
     const handle = createRef<TreeHandle>();
     const { tree } = setup({ roots: tall, handleRef: handle });
     const row = screen.getByRole("treeitem", { name: "row 30" });
-    const end = Number(/translateY\(([\d.]+)px\)/.exec(row.style.transform)![1]) + parseFloat(row.style.height);
+    const end = parseFloat(row.style.top) + parseFloat(row.style.height);
     tree.scrollTop = end - tree.clientHeight - 0.4;
     fireEvent.mouseDown(row, { button: 0 });
     scrollTo.mockClear();

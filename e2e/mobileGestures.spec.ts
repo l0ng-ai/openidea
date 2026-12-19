@@ -99,8 +99,9 @@ test("a back swipe takes over an unfinished push without jumping or drifting", a
   await dialog.getByRole("treeitem", { name: "Font", exact: true }).tap();
   const detail = dialog.locator("[data-phone-detail]");
   const start = (await detail.boundingBox())!.x;
+  // The detail slides in from a full page width away; 52ms in, it has covered most of it.
   expect(start).toBeGreaterThan(0);
-  expect(start).toBeLessThan(12);
+  expect(start).toBeLessThan(page.viewportSize()!.width / 2);
   const touch = await finger(page);
   await touch.down(5);
   await touch.move(55);

@@ -264,3 +264,171 @@ test("SSH remote development Project view drags selected files and folders out v
     items: [{ path: "/dev/acme-api/README.md", name: "README.md", isDir: false }],
   });
 });
+
+test("Browse P2P Host opens a paired P2P host, supports macOS drag-out, and renders light and dark themes", async ({
+  workbench: page,
+}, info) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const projectModule = "/src/platform/project.ts";
+    const settingsModule = "/src/platform/remoteSettings.ts";
+    const routeModule = "/src/platform/tauriCore.ts";
+    const platformModule = "/src/platform/platformInfo.ts";
+    const [{ useProject }, { DEFAULT_SSH_CONFIG }, { setInvokeRoute }, { usePlatform }] = await Promise.all([
+      import(/* @vite-ignore */ projectModule),
+      import(/* @vite-ignore */ settingsModule),
+      import(/* @vite-ignore */ routeModule),
+      import(/* @vite-ignore */ platformModule),
+    ]);
+    usePlatform.setState({ os: "macos" });
+    const entry = (path: string, isDir: boolean) => ({
+      path,
+      name: path.split("/").at(-1)!,
+      isDir,
+      isSymlink: false,
+      size: isDir ? 0 : 128,
+      mtime: null,
+      permissions: isDir ? "rwxr-xr-x" : "rw-r--r--",
+    });
+    const drags: DragCall[] = [];
+    (window as unknown as { p2pDrags: DragCall[] }).p2pDrags = drags;
+    setInvokeRoute((command: string, args?: Record<string, unknown>) => {
+      if (command === "iroh_hosts") {
+        return Promise.resolve([
+          { id: "devbox-iroh-id", name: "devbox", pairedAt: 100, sshConfig: "devbox-ssh" },
+          { id: "home-nat-id", name: "home-nat", pairedAt: 200, sshConfig: null },
+        ]);
+      }
+      if (command === "remote_resolve_root") {
+        const requested = String(args?.path ?? "~");
+        return Promise.resolve(requested === "~" ? "/home/coder" : requested);
+      }
+      if (command === "remote_list") {
+        return Promise.resolve([
+          entry("/home/coder/.azure", true),
+          entry("/home/coder/.cache", true),
+          entry("/home/coder/.cargo", true),
+          entry("/home/coder/.config", true),
+          entry("/home/coder/notes.txt", false),
+        ]);
+      }
+      if (command === "window_drag_remote_files") {
+        const payload = args as unknown as DragCall;
+        drags.push({ source: payload.source, items: payload.items });
+        return Promise.resolve(true);
+      }
+      return null;
+    });
+    useProject.setState({
+      settings: {
+        ...useProject.getState().settings,
+        ssh: {
+          configs: [{ ...DEFAULT_SSH_CONFIG, id: "devbox-ssh", name: "devbox", host: "devbox.example", user: "coder" }],
+        },
+        deployment: { servers: [], groups: [], defaultServer: "" },
+      },
+    });
+    const actionsModule = "/src/platform/actions.ts";
+    const { executeAction } = await import(/* @vite-ignore */ actionsModule);
+    await executeAction("remote.browseP2pHost", "devbox-iroh-id");
+  });
+
+  const remote = page.getByRole("tree", { name: "Remote files" });
+  await expect(remote.getByRole("treeitem", { name: "notes.txt", exact: true })).toBeVisible();
+  const serverButton = page.getByRole("button", { name: "Deployment server" });
+  await expect(serverButton).toHaveText("P2P: devbox");
+  await expect(page.getByRole("textbox", { name: "Remote path" })).toHaveValue("/home/coder");
+
+  // Capture Islands Light and Islands Dark screenshots with the target dropdown open.
+  await serverButton.click();
+  await expect(page.getByRole("option", { name: "P2P: home-nat" })).toBeVisible();
+  await page.screenshot({ path: info.outputPath("p2p-remote-browser-light.png"), animations: "disabled" });
+  await page.keyboard.press("Escape");
+
+  await page.evaluate(async () => {
+    const themeModule = "/src/workbench/theme.ts";
+    const { setTheme } = await import(/* @vite-ignore */ themeModule);
+    await setTheme("dark");
+  });
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await serverButton.click();
+  await expect(page.getByRole("option", { name: "P2P: home-nat" })).toBeVisible();
+  await page.screenshot({ path: info.outputPath("p2p-remote-browser-dark.png"), animations: "disabled" });
+  await page.keyboard.press("Escape");
+
+  // Drag a P2P remote file out of the window viewport to verify `{ kind: "iroh", host }` promise drags.
+  const notes = remote.getByRole("treeitem", { name: "notes.txt", exact: true });
+  const notesBox = (await notes.boundingBox())!;
+  const viewport = page.viewportSize()!;
+  await page.mouse.move(notesBox.x + 40, notesBox.y + notesBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(notesBox.x + 70, notesBox.y + notesBox.height / 2, { steps: 5 });
+  await page.mouse.move(viewport.width + 20, notesBox.y + notesBox.height / 2, { steps: 5 });
+  await page.mouse.up();
+
+  await expect.poll(() => page.evaluate(() => (window as unknown as { p2pDrags: DragCall[] }).p2pDrags.length)).toBe(1);
+  const drags = await page.evaluate(() => (window as unknown as { p2pDrags: DragCall[] }).p2pDrags);
+  expect(drags[0]).toEqual({
+    source: { kind: "connection", connection: { kind: "iroh", host: "devbox-iroh-id" } },
+    items: [{ path: "/home/coder/notes.txt", name: "notes.txt", isDir: false }],
+  });
+});
+
+test("P2P remote development Project view drags selected files out via NSFilePromiseProvider", async ({
+  workbench: page,
+}) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const remoteModule = "/src/platform/remote.ts";
+    const platformModule = "/src/platform/platformInfo.ts";
+    const routeModule = "/src/platform/tauriCore.ts";
+    const [{ useRemote }, { usePlatform }, { setInvokeRoute }] = await Promise.all([
+      import(/* @vite-ignore */ remoteModule),
+      import(/* @vite-ignore */ platformModule),
+      import(/* @vite-ignore */ routeModule),
+    ]);
+    usePlatform.setState({ os: "macos" });
+    useRemote.setState({
+      session: {
+        target: { kind: "iroh", host: "devbox-iroh-id" },
+        host: "devbox",
+        root: "/dev/acme-api",
+        os: "linux",
+        displayName: "acme-api",
+        serverVersion: "0.1.61",
+        commands: [],
+        idlePolicy: null,
+        takenOver: false,
+      } as never,
+    });
+    const drags: DragCall[] = [];
+    (window as unknown as { p2pProjectDrags: DragCall[] }).p2pProjectDrags = drags;
+    setInvokeRoute((command: string, args?: Record<string, unknown>) => {
+      if (command === "window_drag_remote_files") {
+        const payload = args as unknown as DragCall;
+        drags.push({ source: payload.source, items: payload.items });
+        return Promise.resolve(true);
+      }
+      return null;
+    });
+  });
+
+  const project = page.getByRole("tree", { name: "Project", exact: true });
+  const readme = project.getByRole("treeitem", { name: "README.md", exact: true });
+  await expect(readme).toBeVisible();
+  const box = (await readme.boundingBox())!;
+  await page.mouse.move(box.x + 50, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 90, box.y + box.height / 2, { steps: 5 });
+  await page.mouse.move(-20, box.y + box.height / 2, { steps: 5 });
+  await page.mouse.up();
+
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { p2pProjectDrags: DragCall[] }).p2pProjectDrags.length))
+    .toBe(1);
+  const drags = await page.evaluate(() => (window as unknown as { p2pProjectDrags: DragCall[] }).p2pProjectDrags);
+  expect(drags[0]).toEqual({
+    source: { kind: "remoteProject" },
+    items: [{ path: "/dev/acme-api/README.md", name: "README.md", isDir: false }],
+  });
+});

@@ -298,6 +298,17 @@ pub fn jdtls_jdk(root: &Path, s: &Settings) -> Result<Option<crate::java::Jdk>, 
     }
 }
 
+/// JDKs to try for a custom JDBC driver process, best first: the project JDK, the one the
+/// Java language server runs on, then every discovered one. The caller applies its minimum.
+pub fn jdbc_jdks(root: &Path, s: &Settings, data_dir: &Path) -> Vec<crate::java::Jdk> {
+    let found = crate::java::jdtls_jdks(crate::java::JDTLS_MIN_JAVA, data_dir);
+    let server = jdtls_jdk(root, s)
+        .ok()
+        .flatten()
+        .or_else(|| crate::java::jdtls_runtime(&found, crate::java::JDTLS_MIN_JAVA).cloned());
+    project_jdk(root, s).into_iter().chain(server).chain(found.iter().cloned()).collect()
+}
+
 /// Why the configured JDK path `p` is not used: gone (e.g. a version manager removed
 /// it on upgrade) or not a JDK.
 fn not_a_jdk(p: &Path) -> String {
@@ -3355,6 +3366,29 @@ mod maven_linkage_tests {
         let bare: Vec<&str> = script.lines().filter(|line| line.trim_start().starts_with("apply ")).collect();
         assert!(bare.is_empty(), "{bare:?}");
         assert!(script.contains("project.apply plugin: 'eclipse'"));
+    }
+
+    #[test]
+    fn jdbc_drivers_try_the_project_jdk_then_the_server_jdk_then_discovery() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let home = |name: &str, major: u32| {
+            let home = root.join(name);
+            std::fs::create_dir_all(home.join("bin")).unwrap();
+            std::fs::write(home.join("bin").join(crate::exe("javac")), "").unwrap();
+            crate::java::write_test_java(&home);
+            std::fs::write(home.join("release"), format!("JAVA_VERSION=\"{major}\"\nMODULES=\"java.base java.compiler jdk.compiler jdk.jdi jdk.unsupported\"\n")).unwrap();
+            home.to_string_lossy().into_owned()
+        };
+        let mut settings = Settings::default();
+        settings.languages.java.jdk = home("project", 11);
+        settings.languages.java.jdtls_jdk = home("server", 25);
+        let jdks = jdbc_jdks(root, &settings, &root.join("data"));
+        let name = |i: usize| jdks[i].home.file_name().unwrap().to_string_lossy().into_owned();
+        // The project's 11 stays first in the list; the bridge's minimum of 17 passes over it.
+        assert_eq!((name(0), name(1)), ("project".into(), "server".into()));
+        assert!(jdks.len() >= 2 + crate::java::installed_jdks().len());
+        assert_eq!(crate::java::java_runtime(&jdks, 17), Some(&jdks[1]));
     }
 
     #[test]

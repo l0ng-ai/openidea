@@ -48,7 +48,7 @@ const indexing = (state: boolean) =>
 /** The gate's check has completed: one `findFiles` per query, one `indexStatus`. */
 const gateChecked = () =>
   vi.waitFor(() => {
-    expect(mocks.findFiles).toHaveBeenCalledTimes(3);
+    expect(mocks.findFiles).toHaveBeenCalledTimes(5);
     expect(mocks.indexStatus).toHaveBeenCalledTimes(1);
   });
 const indexSettled = () =>
@@ -633,7 +633,7 @@ describe("the .NET solution tree", () => {
 
     indexed([]);
     useProject.setState({ project: { root: "/other" } as NonNullable<typeof previousProject> });
-    await vi.waitFor(() => expect(mocks.findFiles).toHaveBeenCalledTimes(6));
+    await vi.waitFor(() => expect(mocks.findFiles).toHaveBeenCalledTimes(10));
     oldIndex.resolve({ status: "ok", data: [match("/repo/App.sln")] });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(discover).not.toHaveBeenCalled();

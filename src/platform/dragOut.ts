@@ -26,7 +26,10 @@ export function canDragOut(): boolean {
 /** Whether remote files can be dragged out of this window as OS file promises (macOS). */
 export function canDragOutRemote(kind: RemoteDragSource["kind"]): boolean {
   if (!isTauri() || isWebMode() || usePlatform.getState().os !== "macos") return false;
-  if (kind === "remoteProject") return useRemote.getState().session?.target.kind === "ssh";
+  if (kind === "remoteProject") {
+    const target = useRemote.getState().session?.target.kind;
+    return target === "ssh" || target === "iroh";
+  }
   return true;
 }
 
