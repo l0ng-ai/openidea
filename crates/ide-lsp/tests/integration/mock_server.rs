@@ -14751,3 +14751,81 @@ async fn stale_generation_notifications_do_not_revive_busy_or_closed_file_diagno
     );
     h.mgr.shutdown_all().await;
 }
+
+/// A delayed outline or closing-label publication from a closed generation must not
+/// replace what the restarted instance has already stored for the open document.
+#[tokio::test(flavor = "multi_thread")]
+async fn stale_generation_outline_and_closing_labels_do_not_overwrite_stored_state() {
+    let h = harness(&[("mock", incremental_caps())]);
+    let (doc, path) = h.open("a.mk", "Center(\n  child: Text('x'))\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let s = h.launcher.state("mock");
+    s.respond("textDocument/inlayHint", json!([]));
+    let at = json!({"start":{"line":0,"character":0},"end":{"line":0,"character":9}});
+    let unit = |class: &str| {
+        json!({ "uri": uri_of(&path), "outline": {
+            "kind": "DART_ELEMENT", "range": at, "codeRange": at,
+            "dartElement": { "kind": "COMPILATION_UNIT", "name": "<unit>" },
+            "children": [{ "kind": "NEW_INSTANCE", "className": class, "range": at, "codeRange": at }],
+        }})
+    };
+    let labels = |label: &str| {
+        json!({ "uri": uri_of(&path), "labels": [
+            { "range": {"start":{"line":1,"character":9},"end":{"line":1,"character":18}}, "label": label },
+        ]})
+    };
+    let whole = Range::new(Pos::new(0, 0), Pos::new(2, 0));
+    let outline_name = || h.mgr.flutter_outline(doc).and_then(|items| items.first().map(|i| i.name.clone()));
+    let closing_label = |hints: Vec<InlayHint>| {
+        hints.into_iter().find(|hint| hint.kind == InlayKind::ClosingLabel).map(|hint| hint.label)
+    };
+    let wait_closing = |expected: &'static str| {
+        let mgr = h.mgr.clone();
+        async move {
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            loop {
+                let label = closing_label(mgr.inlay_hints(doc, whole).await.unwrap_or_default());
+                if label.as_deref() == Some(expected) {
+                    return;
+                }
+                assert!(std::time::Instant::now() < deadline, "closing label {expected} not reached in time");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    };
+
+    s.peer().notify("dart/textDocument/publishFlutterOutline", unit("Text")).unwrap();
+    s.peer().notify("dart/textDocument/publishClosingLabels", labels("Text")).unwrap();
+    eventually(|| outline_name().as_deref() == Some("Text")).await;
+    wait_closing("// Text").await;
+
+    let id = h.mgr.servers()[0].id;
+    let hold = h.mgr.hold_notifications(id).expect("server running");
+    s.peer().notify("dart/textDocument/publishFlutterOutline", unit("Icon")).unwrap();
+    eventually(|| hold.entered()).await;
+    s.peer().notify("dart/textDocument/publishClosingLabels", labels("Center")).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    s.peer().kill();
+
+    eventually(|| s.launches.load(Ordering::SeqCst) == 2).await;
+    h.wait_status("mock", ServerStatus::Ready).await;
+    s.respond("textDocument/inlayHint", json!([]));
+    s.peer().notify("dart/textDocument/publishFlutterOutline", unit("Column")).unwrap();
+    s.peer().notify("dart/textDocument/publishClosingLabels", labels("Column")).unwrap();
+    eventually(|| outline_name().as_deref() == Some("Column")).await;
+    wait_closing("// Column").await;
+
+    hold.open();
+    eventually(|| hold.handled() >= 2).await;
+    assert_eq!(
+        outline_name().as_deref(),
+        Some("Column"),
+        "a delayed publishFlutterOutline from the closed generation must not overwrite the stored outline"
+    );
+    assert_eq!(
+        closing_label(h.mgr.inlay_hints(doc, whole).await.unwrap()).as_deref(),
+        Some("// Column"),
+        "a delayed publishClosingLabels from the closed generation must not overwrite the stored labels"
+    );
+    h.mgr.shutdown_all().await;
+}

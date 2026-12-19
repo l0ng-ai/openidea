@@ -858,6 +858,7 @@ impl Handler for ClientHandler {
     fn on_notification(&self, method: &str, params: Value) {
         let Some(mgr) = self.mgr.upgrade() else { return };
         self.server.wait_if_notifications_held(self.generation);
+        // Stale generations still log; most other stale notifications are dropped.
         let logging = method == "window/logMessage";
         if !logging && !self.server.is_live(self.generation) {
             self.server.mark_notification_handled(self.generation);
