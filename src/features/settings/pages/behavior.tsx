@@ -1670,6 +1670,11 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             key: "notifications.systemNotifications",
             label: "Enable system notifications",
           },
+          {
+            kind: "toggle",
+            key: "notifications.flashTaskbarOnAgentRequest",
+            label: "Flash the taskbar or Dock icon when an agent waits for an answer",
+          },
         ],
       },
       {

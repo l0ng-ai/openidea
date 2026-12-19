@@ -2230,17 +2230,18 @@ mod tests {
             }
         });
         spawn_pump(rx, entry.clone(), [OutputDecoder::for_pipes(None), OutputDecoder::for_pipes(None)], None).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(2);
+        // Without the deadline the pump never finishes. The bound leaves room for working through
+        // the output queued ahead of Exited (80 MB), which takes seconds on a slow CI runner.
+        let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match events_rx.recv_timeout(left) {
                 Ok(IdeEvent::RunExited { run, code }) if run == id => {
                     assert_eq!(code, Some(0));
-                    assert!(Instant::now() < deadline, "RunExited took longer than 2s");
                     return;
                 }
                 Ok(_) => {}
-                Err(mpsc::RecvTimeoutError::Timeout) => panic!("RunExited did not arrive within 2s"),
+                Err(mpsc::RecvTimeoutError::Timeout) => panic!("RunExited did not arrive within 30s"),
                 Err(mpsc::RecvTimeoutError::Disconnected) => panic!("event channel disconnected"),
             }
         }

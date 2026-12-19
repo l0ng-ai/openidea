@@ -75,6 +75,7 @@ const NEVER: &[&[&str]] = &[
     &["terminal", "shellPath"],
     &["toolDownloads", "githubMirror"],
     &["notifications", "systemNotifications"],
+    &["notifications", "flashTaskbarOnAgentRequest"],
     &["projectStructure"],
     &["plugins"],
 ];
@@ -327,7 +328,7 @@ mod tests {
             "settingsSync": { "repository": "git@example.com:me/settings.git" },
             "webServer": { "username": "user", "password": "p", "token": "t", "port": 9091, "host": "0.0.0.0" },
             "agents": { "showCost": true, "mcpServers": { "x": {} } },
-            "notifications": { "systemNotifications": true, "balloons": true },
+            "notifications": { "systemNotifications": true, "flashTaskbarOnAgentRequest": false, "balloons": true },
             "general": { "lastRunVersion": "0.1.55", "confirmExit": false },
             "mcpServer": { "enabled": true },
             "languages": { "python": {

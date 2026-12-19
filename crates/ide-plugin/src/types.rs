@@ -1414,6 +1414,11 @@ pub struct Decoration {
     /// declared commands as if from Find Action, then closes the card.
     #[serde(default)]
     pub actions: Vec<CardAction>,
+    /// An inline label (API 1.25 `set-labels`): drawn over the text at `range.start`
+    /// (an empty range) instead of marking it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub label: Option<String>,
 }
 /// Colors of a styled editor decoration (API 1.17).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]

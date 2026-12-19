@@ -13,7 +13,6 @@ export function HostProjects({
   session,
   projects,
   offline,
-  via,
   onBack,
   onOpen,
   onRefresh,
@@ -27,7 +26,6 @@ export function HostProjects({
   session: PhoneSession;
   projects: Workspace[];
   offline: boolean;
-  via?: string;
   onBack: () => void;
   onRefresh: () => void;
   onOpen: (w: Workspace) => void;
@@ -41,11 +39,11 @@ export function HostProjects({
   const [query, setQuery] = useState("");
   const names = projectLabels(projects);
   const rows = projects.filter((w) => names.matches(w, query));
-  const folders = !via && session.commands.includes("host_list_dir");
+  const folders = session.commands.includes("host_list_dir");
   const allow = isPairedDesktop(session) && session.commands.includes("mobile_host_allow");
   const transport = host.transport === "ssh" ? "SSH" : "P2P";
   const path = host.relayed === undefined ? transport : host.relayed ? t("P2P (Relay)") : t("P2P (Direct)");
-  const detail = via ? t`${via} via ${host.name}` : `${host.name} · ${path}`;
+  const detail = `${host.name} · ${path}`;
   const showSearch = projects.length > 4 || query.length > 0;
   return (
     <>
@@ -79,7 +77,7 @@ export function HostProjects({
         <div className={styles.scroll}>
           {projects.length === 0 ? (
             <div className={styles.empty}>
-              <h2>{tx`No recent projects on ${via ?? host.name}`}</h2>
+              <h2>{tx`No recent projects on ${host.name}`}</h2>
               <p>
                 {folders ? (
                   <T>Choose the first folder to open as a project.</T>
@@ -107,6 +105,7 @@ export function HostProjects({
                         key={w.path}
                         workspace={w}
                         nested
+                        direct={host.host}
                         {...names.row(w)}
                         onOpen={() => onOpen(w)}
                         onPin={() => onPin(w)}
