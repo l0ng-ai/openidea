@@ -2395,7 +2395,7 @@ impl DbManager {
                 conn.discard().await;
                 return Err(IdeError::cancelled());
             }
-            conn.release_after(statement, pool.driver()).await;
+            conn.release_after(statement, pool.driver(), r.as_ref().is_ok_and(|result| result.has_more)).await;
             return r;
         };
         if pool.driver() == DbDriver::Clickhouse {

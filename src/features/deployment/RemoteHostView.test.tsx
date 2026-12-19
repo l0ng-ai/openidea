@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_DEPLOYMENT_SERVER } from "@/platform/remoteSettings";
 import type { RemoteEntry } from "@/platform/ipc";
@@ -114,5 +114,34 @@ describe("Remote Host › Compare with Local Version", () => {
     openProject(false);
     render(<RemoteHostView />);
     expect(compareItem("index.php")).toBeUndefined();
+  });
+});
+
+describe("Remote Host › symbolic links", () => {
+  it("marks a linked file and a linked folder, and no ordinary entry", () => {
+    const linked = (path: string, isDir = false) => ({ ...entry(path, isDir), isSymlink: true });
+    useDeployment.setState((s) => ({
+      trees: {
+        staging: {
+          ...s.trees.staging!,
+          listings: {
+            "/srv/www": [
+              entry("/srv/www/site", true),
+              linked("/srv/www/storage", true),
+              entry("/srv/www/README.md"),
+              linked("/srv/www/current.php"),
+            ],
+          },
+          expanded: new Set(),
+        },
+      },
+    }));
+    render(<RemoteHostView />);
+    const mark = (name: string) =>
+      within(screen.getByText(name).closest<HTMLElement>('[role="treeitem"]')!).queryByLabelText("Symbolic link");
+    expect(mark("storage")).toBeInTheDocument();
+    expect(mark("current.php")).toBeInTheDocument();
+    expect(mark("site")).toBeNull();
+    expect(mark("README.md")).toBeNull();
   });
 });
