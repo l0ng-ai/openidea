@@ -561,6 +561,6 @@ mod tests {
             "too many window checks ({window_checks}) for {payload_len} payload bytes"
         );
         scanner.extend_from_slice(b"\n\n");
-        assert_eq!(scanner.take_events(), [format!("{}", "x".repeat(payload_len))]);
+        assert_eq!(scanner.take_events(), ["x".repeat(payload_len)]);
     }
 }
