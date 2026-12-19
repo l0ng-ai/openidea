@@ -1093,8 +1093,14 @@ pub fn dependency_groups(root: &Path, s: &Settings, deps: &[BuildDependency]) ->
         .into_iter()
         .filter_map(|d| {
             let mut folders = stamp(&version_folders(d, maven_repo.as_deref(), gradle_home.as_deref()));
+            // A snapshot can change in place even after a successful lookup, with no POM change.
+            let snapshot = !d.gradle && d.version.ends_with("-SNAPSHOT") && valid_coordinate(d);
+            if snapshot && let Some(repo) = &maven_repo {
+                let jar = maven_version_dir(repo, d).join(format!("{}-{}.jar", d.artifact, d.version));
+                folders.extend(stamp(&[jar]));
+            }
             let library = dependency_library(d, maven_repo.as_deref(), gradle_home.as_deref(), &mut folders);
-            if library.is_none() {
+            if library.is_none() || snapshot {
                 now.extend(folders);
             }
             library
@@ -1104,12 +1110,12 @@ pub fn dependency_groups(root: &Path, s: &Settings, deps: &[BuildDependency]) ->
     groups
 }
 
-/// The folders `d`'s jar is looked up in (see [`maven_jar`], [`gradle_jar`]).
+/// The folders `d`'s jar is looked up in (see [`maven_root`], [`gradle_jar`]).
 fn version_folders(d: &BuildDependency, maven_repo: Option<&Path>, gradle_home: Option<&Path>) -> Vec<PathBuf> {
     if !valid_coordinate(d) {
         return Vec::new();
     }
-    let maven = maven_repo.map(|r| r.join(d.group.replace('.', "/")).join(&d.artifact).join(&d.version));
+    let maven = maven_repo.map(|r| maven_version_dir(r, d));
     let gradle =
         gradle_home.map(|h| h.join("caches/modules-2/files-2.1").join(&d.group).join(&d.artifact).join(&d.version));
     maven.into_iter().chain(gradle).collect()
@@ -1136,16 +1142,11 @@ fn dependency_library(
     gradle_home: Option<&Path>,
     folders: &mut Stamp,
 ) -> Option<LibraryGroup> {
-    let maven = || maven_repo.and_then(|r| maven_jar(r, d));
-    let mut gradle = || gradle_home.and_then(|h| gradle_jar(h, d, folders));
-    let jar = if d.gradle { gradle().or_else(maven) } else { maven().or_else(gradle) }?;
+    let maven = || maven_repo.and_then(|r| maven_root(r, d));
+    let mut gradle = || gradle_home.and_then(|h| gradle_jar(h, d, folders)).and_then(|jar| jar_root(&jar));
+    let root = if d.gradle { gradle().or_else(maven) } else { maven().or_else(gradle) }?;
     let tool = if d.gradle { "Gradle" } else { "Maven" };
-    let name = jar.file_name()?.to_string_lossy().into_owned();
-    group(
-        format!("{tool}: {}:{}:{}", d.group, d.artifact, d.version),
-        &tool.to_lowercase(),
-        vec![LibraryRoot { name, path: ide_vfs::archive_root(&jar).into() }],
-    )
+    group(format!("{tool}: {}:{}:{}", d.group, d.artifact, d.version), &tool.to_lowercase(), vec![root])
 }
 
 /// The `.toml` of a version catalog published as `group:artifact:version` (Gradle's
@@ -1185,16 +1186,85 @@ fn valid_coordinate(d: &BuildDependency) -> bool {
         .all(|p| !p.is_empty() && !p.contains(['/', '\\', '$']) && !p.split('.').any(str::is_empty))
 }
 
-/// `<repo>/<group as path>/<artifact>/<version>/<artifact>-<version>(-sources).jar`.
-pub(crate) fn maven_jar(repo: &Path, d: &BuildDependency) -> Option<PathBuf> {
+fn jar_root(jar: &Path) -> Option<LibraryRoot> {
+    let name = jar.file_name()?.to_string_lossy().into_owned();
+    Some(LibraryRoot { name, path: ide_vfs::archive_root(jar).into() })
+}
+
+fn maven_version_dir(repo: &Path, d: &BuildDependency) -> PathBuf {
+    repo.join(d.group.replace('.', "/")).join(&d.artifact).join(&d.version)
+}
+
+fn maven_root(repo: &Path, d: &BuildDependency) -> Option<LibraryRoot> {
     if !valid_coordinate(d) {
         return None;
     }
-    let dir = repo.join(d.group.replace('.', "/")).join(&d.artifact).join(&d.version);
-    [".jar", "-sources.jar"]
-        .iter()
-        .map(|suffix| dir.join(format!("{}-{}{suffix}", d.artifact, d.version)))
-        .find(|p| p.is_file())
+    let dir = maven_version_dir(repo, d);
+    let stem = format!("{}-{}", d.artifact, d.version);
+    let jar = dir.join(format!("{stem}.jar"));
+    let binary = jar.is_file().then_some(jar.as_path());
+    if !d.gradle
+        && let Some(base) = stem.strip_suffix("-SNAPSHOT")
+        && let Some(resolved) = snapshot_jar(&dir, base, binary)
+    {
+        // Keep JDT's classpath and source attachment path even when displaying the unique version.
+        let resolved_path = dir.join(&resolved);
+        let path = ide_vfs::archive_root(binary.unwrap_or(&resolved_path)).into();
+        return Some(LibraryRoot { name: resolved, path });
+    }
+    if let Some(binary) = binary {
+        return jar_root(binary);
+    }
+    let sources = dir.join(format!("{stem}-sources.jar"));
+    sources.is_file().then_some(sources.as_path()).and_then(jar_root)
+}
+
+/// Maven may keep several builds alongside its normalized SNAPSHOT copy. Only label that
+/// copy with a matching build. Without a normalized copy, use the newest local binary.
+fn snapshot_jar(dir: &Path, base: &str, binary: Option<&Path>) -> Option<String> {
+    let prefix = format!("{base}-");
+    let mut candidates = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let version = name.strip_prefix(&prefix)?.strip_suffix(".jar")?;
+            let (timestamp, build) = version.split_once('-')?;
+            let (date, time) = timestamp.split_once('.')?;
+            if date.len() != 8
+                || time.len() != 6
+                || ![date, time, build].iter().all(|s| s.bytes().all(|b| b.is_ascii_digit()))
+            {
+                return None;
+            }
+            Some((timestamp.to_owned(), build.parse::<u64>().ok()?, name))
+        })
+        .collect::<Vec<_>>();
+    candidates.sort_unstable();
+    candidates.into_iter().rev().map(|(_, _, name)| name).find(|name| {
+        let path = dir.join(name);
+        path.is_file() && binary.is_none_or(|jar| same_jar(jar, &path).unwrap_or(false))
+    })
+}
+
+fn same_jar(a: &Path, b: &Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    let mut a = std::fs::File::open(a)?;
+    let mut b = std::fs::File::open(b)?;
+    if a.metadata()?.len() != b.metadata()?.len() {
+        return Ok(false);
+    }
+    let (mut left, mut right) = ([0; 8192], [0; 8192]);
+    loop {
+        let n = a.read(&mut left)?;
+        if n == 0 {
+            return Ok(true);
+        }
+        b.read_exact(&mut right[..n])?;
+        if left[..n] != right[..n] {
+            return Ok(false);
+        }
+    }
 }
 
 /// `<gradle home>/caches/modules-2/files-2.1/<group>/<artifact>/<version>/<hash>/<artifact>-<version>(-sources).jar`.

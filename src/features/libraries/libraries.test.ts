@@ -199,9 +199,15 @@ describe("External Libraries", () => {
     });
   });
 
-  it("does not duplicate an archive the build model already lists", () => {
-    const uri = "jdt://contents/a.jar/p/C.class?=demo/%5C/m2%5C/a.jar%3Cp%28C.class";
-    const group = { name: "a.jar", kind: "maven", roots: [{ name: "a.jar", path: "/m2/a.jar!" }] };
+  it("shows the resolved snapshot name without duplicating the archive opened by JDT", () => {
+    const uri = "jdt://contents/a-1-SNAPSHOT.jar/p/C.class?=demo/%5C/m2%5C/a-1-SNAPSHOT.jar%3Cp%28C.class";
+    const path = "/m2/a-1-SNAPSHOT.jar!";
+    const name = "a-1-20261210.093138-7.jar";
+    const group = { name: "Maven: g:a:1-SNAPSHOT", kind: "maven", roots: [{ name, path }] };
+    expect(librariesRoot([group])?.children?.[0]).toMatchObject({
+      label: group.name,
+      children: [{ label: name, path, detail: "library root" }],
+    });
     expect(openedLibraryGroup(uri, [group])).toBeNull();
   });
 

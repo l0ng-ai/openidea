@@ -3043,6 +3043,63 @@ fn build_dependencies_resolve_to_local_jars() {
 }
 
 #[test]
+fn maven_snapshot_library_shows_the_resolved_jar() {
+    use crate::libraries::{BuildDependency, dependency_libraries};
+    let repo = tempfile::tempdir().unwrap();
+    let dir = repo.path().join("com/example/sdk/1.0.1-SNAPSHOT");
+    std::fs::create_dir_all(&dir).unwrap();
+    let resolved = "sdk-1.0.1-20261210.093138-7.jar";
+    let alias = dir.join("sdk-1.0.1-SNAPSHOT.jar");
+    std::fs::write(&alias, b"current").unwrap();
+    std::fs::write(dir.join("sdk-1.0.1-20261203.060507-3.jar"), b"old").unwrap();
+    std::fs::write(dir.join(resolved), b"current").unwrap();
+    // A newer download of the same size need not be the copy on the classpath.
+    std::fs::write(dir.join("sdk-1.0.1-20261211.093138-8.jar"), b"another").unwrap();
+    std::fs::write(dir.join("sdk-1.0.1-20261212.093138-9-sources.jar"), b"current").unwrap();
+    let deps = [BuildDependency {
+        gradle: false,
+        group: "com.example".into(),
+        artifact: "sdk".into(),
+        version: "1.0.1-SNAPSHOT".into(),
+    }];
+    let groups = dependency_libraries(&deps, Some(repo.path()), None);
+    assert_eq!(groups[0].name, "Maven: com.example:sdk:1.0.1-SNAPSHOT");
+    assert_eq!(groups[0].roots[0].name, resolved);
+    // JDT and source attachments still use the normalized path.
+    assert_eq!(groups[0].roots[0].path, ide_core::IpcPath::from(ide_vfs::archive_root(&alias)));
+
+    std::fs::write(&alias, b"local install").unwrap();
+    let groups = dependency_libraries(&deps, Some(repo.path()), None);
+    assert_eq!(groups[0].roots[0].name, "sdk-1.0.1-SNAPSHOT.jar");
+}
+
+#[test]
+fn maven_snapshot_library_refreshes_without_a_pom_change() {
+    use crate::libraries::{BuildDependency, dependency_groups};
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("m2");
+    let dir = repo.join("g/a/1-SNAPSHOT");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut settings = Settings::default();
+    settings.languages.java.maven.local_repository = repo.to_string_lossy().into_owned();
+    let deps =
+        [BuildDependency { gradle: false, group: "g".into(), artifact: "a".into(), version: "1-SNAPSHOT".into() }];
+    let root = || dependency_groups(tmp.path(), &settings, &deps)[0].roots[0].clone();
+    let first = "a-1-20261210.093138-9.jar";
+    let second = "a-1-20261210.093138-10.jar";
+    std::fs::write(dir.join(first), b"one").unwrap();
+    std::fs::write(dir.join(second), b"second").unwrap();
+    std::fs::write(dir.join("a-1-20261211.093138-11-tests.jar"), b"second").unwrap();
+    assert_eq!(root().name, second);
+    assert_eq!(root().path, ide_core::IpcPath::from(ide_vfs::archive_root(&dir.join(second))));
+    let alias = dir.join("a-1-SNAPSHOT.jar");
+    std::fs::write(&alias, b"one").unwrap();
+    assert_eq!(root().name, first);
+    std::fs::write(&alias, b"second").unwrap();
+    assert_eq!(root().name, second);
+}
+
+#[test]
 fn library_detection_is_cached_until_a_manifest_changes() {
     let tmp = tempfile::tempdir().unwrap();
     let manifest = tmp.path().join("package.json");
