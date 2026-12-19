@@ -86,7 +86,11 @@ function Row({
       <span className={clsx(styles.label, state.selected && styles.selectedLabel, item.dim && styles.dim)}>
         {item.label}
       </span>
-      {item.detail && <span className={styles.detail}>{txTemplate(item.detail)}</span>}
+      {item.detail && (
+        <span className={styles.detail} title={item.detailTitle}>
+          {txTemplate(item.detail)}
+        </span>
+      )}
       {actions.length > 0 && (
         <span
           className={styles.rowActions}

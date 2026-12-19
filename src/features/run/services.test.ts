@@ -159,12 +159,14 @@ describe("run configurations in Services", () => {
       processId: null,
       startedAt: 2,
       httpPort: 8080,
+      otherHttpPorts: [2509],
       stop: async () => {},
       rerun: null,
       show: () => {},
     };
     expect(runServiceItems([c], [], ["spring-boot"], {}, [d])[0]?.children?.[0]).toMatchObject({
       detail: ":8080/",
+      detailTitle: ":8080/ · :2509",
       icon: "debug",
       dim: false,
     });
@@ -608,7 +610,7 @@ describe("open in browser", () => {
     const running = config("a", "spring-boot");
     useRun.setState({
       configs: [running],
-      sessions: [session("s1", running, "running", 1, { httpPort: 8080, httpPath: "/api" })],
+      sessions: [session("s1", running, "running", 1, { httpPort: 8080, httpPath: "/api", otherHttpPorts: [2509] })],
     });
     await browser().run();
     expect(openUrl).toHaveBeenCalledWith("http://localhost:8080/api/");

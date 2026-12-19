@@ -99,7 +99,7 @@ import { TerminalOutput } from "./terminalOutput";
 import { typeFor, typeForConfig } from "./types";
 import { agentName } from "./agentConfig";
 import { loadRunTemplates } from "./runTemplates";
-import { startedServer } from "@/platform/serverPort";
+import { nextHttpEndpoints, type HttpEndpoints } from "@/platform/serverPort";
 import { isTomcatStartupLine, tomcatBrowserUrl } from "./tomcat";
 import {
   disposeTomcatSession,
@@ -136,7 +136,7 @@ export function isLive(s: { status: SessionStatus }): boolean {
   return s.status === "starting" || s.status === "running" || s.status === "stopping";
 }
 
-export interface RunSession {
+export interface RunSession extends HttpEndpoints {
   id: string;
   config: RunConfig;
   runId: RunId | null;
@@ -151,10 +151,6 @@ export interface RunSession {
   baseConfig?: RunConfig;
   /** "Emulate terminal in output console": the output is a terminal. */
   terminal?: boolean;
-  /** The HTTP port the application's embedded web server reported it started on. */
-  httpPort?: number;
-  /** Its servlet context path on that port, when the server reported one. */
-  httpPath?: string;
   /** Pinned tab: once finished, a later run opens a new tab instead of taking its place. */
   pinned?: boolean;
   /** Commit checks own these tabs so their output stays available for review. */
@@ -844,11 +840,9 @@ function getSession(id: string): RunSession | undefined {
 
 /** Keeps the port and context path a console line announced, for Open in Browser. */
 function noteStartedServer(sessionId: string, generation: number, line: string) {
-  const started = startedServer(line);
-  if (!started || runtimes.get(sessionId)?.generation !== generation) return;
-  const session = getSession(sessionId);
-  if (session?.httpPort === started.port && session.httpPath === started.path) return;
-  patchSession(sessionId, { httpPort: started.port, httpPath: started.path });
+  if (runtimes.get(sessionId)?.generation !== generation) return;
+  const endpoints = nextHttpEndpoints(getSession(sessionId), line);
+  if (endpoints) patchSession(sessionId, endpoints);
 }
 
 function flush(sessionId: string) {
@@ -1418,6 +1412,7 @@ async function startRunIn(
       stopped: false,
       httpPort: undefined,
       httpPath: undefined,
+      otherHttpPorts: undefined,
       backgroundCheck: undefined,
       watching: undefined,
       // The toggle belongs to the tab's configuration, not to whatever reuses the tab.

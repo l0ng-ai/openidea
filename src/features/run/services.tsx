@@ -334,6 +334,12 @@ export function sessionDetail(s: RunSession | undefined): string | undefined {
   return s && busy(s) && s.httpPort ? portDetail(s.config, s.httpPort, s.httpPath) : sessionStatus(s);
 }
 
+/** The owner of an attached debugger and a direct debug launch may have different consoles. */
+function serviceWeb(s: ServiceSession) {
+  const run = s.run && isLive(s.run) ? s.run : undefined;
+  return run?.httpPort ? run : serviceDebugger(s);
+}
+
 function executionDetail(s: ServiceSession | undefined): string | undefined {
   if (!s) return undefined;
   const debug = serviceDebugger(s);
@@ -341,9 +347,8 @@ function executionDetail(s: ServiceSession | undefined): string | undefined {
   if (debug) {
     // The app's HTTP port: a Run owns the console for an attached debugger, a direct
     // debug launch announces it on the debug session's own console (#1718).
-    const run = s.run && busy(s.run) ? s.run : undefined;
-    const web = run?.httpPort ? run : debug;
-    if (web.httpPort) return portDetail(s.config, web.httpPort, web.httpPath);
+    const web = serviceWeb(s);
+    if (web?.httpPort) return portDetail(s.config, web.httpPort, web.httpPath);
     return debug.status === "starting" ? "Starting" : "Debugging";
   }
   return s.run ? sessionDetail(s.run) : "Finished";
@@ -395,11 +400,14 @@ export function runServiceItems(
     const labels = configLabels(visible);
     const item = (c: RunConfig): ServiceTreeItem => {
       const s = latest.get(c.id);
+      const detail = executionDetail(s);
+      const otherPorts = s && detail?.startsWith(":") ? serviceWeb(s)?.otherHttpPorts : undefined;
       return {
         key: CONFIG_PREFIX + c.id,
         label: labels.get(c.id) ?? c.name,
         icon: serviceDebugger(s) ? "debug" : s && liveServiceSession(s) ? "run" : configIcon(c),
-        detail: executionDetail(s),
+        detail,
+        detailTitle: otherPorts?.length ? [detail, ...otherPorts.map((port) => `:${port}`)].join(" · ") : undefined,
         dim: !s || !liveServiceSession(s),
       };
     };
@@ -600,10 +608,11 @@ function browserActions(sessions: readonly ServiceSession[]): ServiceItemAction[
   const urls = new Map<string, string>();
   for (const s of sessions) {
     if (!liveServiceSession(s)) continue;
-    const port = (s.run && isLive(s.run) ? s.run.httpPort : undefined) ?? serviceDebugger(s)?.httpPort;
+    const web = serviceWeb(s);
+    const port = web?.httpPort;
     if (!port || !Number.isInteger(port) || port <= 0 || port >= 65536) continue;
     // The context path the embedded server announced: "/api" → http://localhost:8080/api/.
-    const path = (s.run && isLive(s.run) ? s.run.httpPath : undefined) ?? serviceDebugger(s)?.httpPath ?? "";
+    const path = web?.httpPath ?? "";
     const url =
       s.config.kind === "tomcat" ? tomcatBrowserUrl(s.config) : `http://localhost:${port}${path ? `${path}/` : ""}`;
     urls.set(url, s.config.name);

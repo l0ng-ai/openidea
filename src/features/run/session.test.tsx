@@ -207,6 +207,19 @@ describe("restart", () => {
 });
 
 describe("HTTP port", () => {
+  it("keeps the application URL when Spring Boot also starts the management server", async () => {
+    const app = config("app", { kind: "spring-boot" });
+    const session = (await startRun(app))!;
+    const output = runtime(session.id)!.console;
+    output.append({ kind: "stdout", text: "Tomcat started on port(s): 8080 (http) with context path '/api'\n" });
+    output.append({ kind: "stdout", text: "Tomcat started on port(s): 2509 (http) with context path ''\n" });
+    expect(useRun.getState().sessions[0]).toMatchObject({ httpPort: 8080, httpPath: "/api", otherHttpPorts: [2509] });
+    await startRun(app, session.id);
+    expect(useRun.getState().sessions[0]!.otherHttpPorts).toBeUndefined();
+    runtime(session.id)!.console.append({ kind: "stdout", text: "Netty started on port 9123\n" });
+    expect(useRun.getState().sessions[0]!.httpPort).toBe(9123);
+  });
+
   it("is taken from the web server's started line and cleared on rerun", async () => {
     const app = config("app", { kind: "spring-boot" });
     const session = (await startRun(app))!;

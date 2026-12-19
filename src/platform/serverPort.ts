@@ -5,7 +5,7 @@
  * "Jetty started on port(s) 8080 (http/1.1)". Tomcat and Jetty report the servlet
  * context path on the same line; Netty and Undertow never do.
  */
-const STARTED = /\b(?:Tomcat|Netty|Undertow|Jetty)\b.*?\bstarted on port(?:\(s\))?:?\s*(\d{1,5})/i;
+const STARTED = /\b(?:Tomcat|Netty|Undertow|Jetty)\b.*?\bstarted on port(?:\(s\))?:?\s*(\d{1,5})\b/i;
 const CONTEXT = /\bwith context path\s+['"]([^'"]*)['"]/i;
 
 export interface StartedServer {
@@ -28,4 +28,22 @@ function contextPath(line: string): string {
   const path = CONTEXT.exec(line)?.[1]?.trim() ?? "";
   if (!path || path === "/") return "";
   return `${path.startsWith("/") ? "" : "/"}${path.replace(/\/+$/, "")}`;
+}
+
+/** HTTP endpoints reported during one launch. The context path belongs to the primary port. */
+export interface HttpEndpoints {
+  httpPort?: number;
+  httpPath?: string;
+  otherHttpPorts?: number[];
+}
+
+/** Spring Boot starts its application before a separate management server.
+ * Keep the first address as a pair, and never infer a port from its number. */
+export function nextHttpEndpoints(current: HttpEndpoints | undefined, line: string): HttpEndpoints | undefined {
+  const server = startedServer(line);
+  if (!server) return;
+  if (!current?.httpPort) return { httpPort: server.port, httpPath: server.path };
+  const { httpPort, httpPath, otherHttpPorts = [] } = current;
+  if (server.port === httpPort || otherHttpPorts.includes(server.port)) return;
+  return { httpPort, httpPath, otherHttpPorts: [...otherHttpPorts, server.port] };
 }

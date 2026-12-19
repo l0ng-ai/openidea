@@ -1,3 +1,4 @@
+import type { HttpEndpoints } from "@/platform/serverPort";
 import type { JavaBuildFollower } from "@/platform/javaLaunch";
 import type { ComponentType, ReactNode } from "react";
 import type { BuildKind, RequestId, RunConfig, RunId } from "@/bindings";
@@ -395,16 +396,12 @@ export interface DebugRunSession {
 }
 
 /** Configured debugger roots retained by the debugger, including finished output. */
-export interface DebugServiceSession {
+export interface DebugServiceSession extends HttpEndpoints {
   id: number;
   config: RunConfig;
   startedAt: number;
   status: "starting" | "running" | "paused" | "stopping" | "terminated";
   processId: number | null;
-  /** The debuggee's HTTP port announced on its console (not the JDWP attach port), if known. */
-  httpPort?: number;
-  /** Its servlet context path on that port, when the console reported one. */
-  httpPath?: string;
   rerun: (() => void) | null;
   /** Rerun without opening the Debug tool window (the Services panel debugs in place). */
   rerunInPlace?: (() => void) | null;
