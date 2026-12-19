@@ -103,12 +103,12 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          all="typescript python rust go java kotlin php c cpp csharp"
+          all="typescript python rust go java kotlin scala php c cpp csharp"
           emit() { tr ' ' '\n' <<< "$1" | { grep . || true; } | sort -u | jq -Rsc 'split("\n") | map(select(. != ""))'; }
           emit_groups() {
             jq -nc --argjson langs "$1" '
               [
-                { name: "jvm", languages: ($langs | map(select(. == "java" or . == "kotlin"))) },
+                { name: "jvm", languages: ($langs | map(select(. == "java" or . == "kotlin" or . == "scala"))) },
                 { name: "systems", languages: ($langs | map(select(. == "rust" or . == "go" or . == "c" or . == "cpp"))) },
                 { name: "scripting", languages: ($langs | map(select(. == "typescript" or . == "python" or . == "php" or . == "csharp"))) }
               ] | map(select(.languages | length > 0))'
@@ -143,6 +143,7 @@ jobs:
               fixtures/go-app/*) langs+=" go" ;;
               fixtures/java-app/*) langs+=" java" ;;
               fixtures/kotlin-gradle/* | fixtures/android-app/*) langs+=" kotlin" ;;
+              fixtures/scala/*) langs+=" scala" ;;
               fixtures/php-app/*) langs+=" php" ;;
               fixtures/c-app/*) langs+=" c cpp" ;;
               fixtures/csharp-app/*) langs+=" csharp" ;;
@@ -153,6 +154,7 @@ jobs:
               languages/go.toml | languages/gomod.toml | languages/gowork.toml) langs+=" go" ;;
               languages/java.toml) langs+=" java" ;;
               languages/kotlin.toml) langs+=" kotlin" ;;
+              languages/scala.toml) langs+=" scala" ;;
               languages/php.toml) langs+=" php" ;;
               languages/c.toml) langs+=" c" ;;
               languages/cpp.toml) langs+=" cpp" ;;
@@ -280,7 +282,7 @@ jobs:
       - if: contains(matrix.group.languages, 'go')
         run: go install "golang.org/x/tools/gopls@$GOPLS"
 
-      - if: contains(matrix.group.languages, 'java') || contains(matrix.group.languages, 'kotlin')
+      - if: contains(matrix.group.languages, 'java') || contains(matrix.group.languages, 'kotlin') || contains(matrix.group.languages, 'scala')
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with: { distribution: temurin, java-version: "${{ env.JAVA }}" }
       - if: contains(matrix.group.languages, 'java')
@@ -310,6 +312,35 @@ jobs:
           curl -fsSL "https://download.jetbrains.com/language-server/kotlin-server/$KOTLIN_LSP/kotlin-server-$KOTLIN_LSP.tar.gz" \
             | tar xz -C "$RUNNER_TEMP/kotlin-lsp" --strip-components=1
           ln -s "$RUNNER_TEMP/kotlin-lsp/kotlin-lsp.sh" "$RUNNER_TEMP/bin/kotlin-lsp"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      # Metals is a Maven Central app: bootstrap the pinned version into a `metals` launcher,
+      # with the JVM options of the official `metals` app in the coursier apps channel
+      # (`cs install metals` itself only tracks latest.stable).
+      - if: contains(matrix.group.languages, 'scala')
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL "https://github.com/coursier/coursier/releases/latest/download/cs-x86_64-pc-linux.gz" \
+            | gzip -d > "$RUNNER_TEMP/cs"
+          chmod +x "$RUNNER_TEMP/cs"
+          "$RUNNER_TEMP/cs" bootstrap \
+            --java-opt -Xms100m --java-opt -Xss4m \
+            --java-opt "--add-opens=java.base/java.nio=ALL-UNNAMED" \
+            --java-opt "--add-opens=java.base/sun.nio.ch=ALL-UNNAMED" \
+            --java-opt "--add-exports=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED" \
+            --java-opt "--add-exports=jdk.compiler/com.sun.tools.javac.code=ALL-UNNAMED" \
+            --java-opt "--add-exports=jdk.compiler/com.sun.tools.javac.comp=ALL-UNNAMED" \
+            --java-opt "--add-exports=jdk.compiler/com.sun.tools.javac.file=ALL-UNNAMED" \
+            --java-opt "--add-exports=jdk.compiler/com.sun.tools.javac.jvm=ALL-UNNAMED" \
+            --java-opt "--add-exports=jdk.compiler/com.sun.tools.javac.main=ALL-UNNAMED" \
+            --java-opt "--add-exports=jdk.compiler/com.sun.tools.javac.model=ALL-UNNAMED" \
+            --java-opt "--add-exports=jdk.compiler/com.sun.tools.javac.parser=ALL-UNNAMED" \
+            --java-opt "--add-exports=jdk.compiler/com.sun.tools.javac.processing=ALL-UNNAMED" \
+            --java-opt "--add-exports=jdk.compiler/com.sun.tools.javac.resources=ALL-UNNAMED" \
+            --java-opt "--add-exports=jdk.compiler/com.sun.tools.javac.tree=ALL-UNNAMED" \
+            --java-opt "--add-exports=jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED" \
+            --output "$RUNNER_TEMP/bin/metals" \
+            "org.scalameta:metals_2.13:$METALS"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       # Xdebug for the debug smoke; Composer installs the fixture's Pest for the run smoke.

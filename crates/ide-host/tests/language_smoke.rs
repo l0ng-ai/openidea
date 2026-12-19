@@ -1529,6 +1529,113 @@ async fn kotlin_android_classpath() {
     smoke.diagnostic(MAIN, "Unresolved reference: junit").await;
 }
 
+const SCALA: Checks = Checks {
+    fixture: "scala",
+    files: &[],
+    warm_up: Duration::from_secs(420),
+    definition: (
+        at("src/main/scala/com/example/library/App.scala", "val library = new Library()", "Library"),
+        at("src/main/scala/com/example/library/Library.scala", "class Library(", "Library"),
+    ),
+    references: (
+        at("src/main/scala/com/example/library/Library.scala", "def search(query: String)", "search"),
+        &["src/main/scala/com/example/library/App.scala", "src/test/scala/com/example/library/LibrarySuite.scala"],
+    ),
+    hover: (
+        at("src/main/scala/com/example/library/App.scala", "library.search(\"java\")", "search"),
+        "def search(query: String): List[Book]",
+    ),
+    completion: (
+        typed("src/main/scala/com/example/library/App.scala", "val library = new Library()", "    library."),
+        "lend",
+    ),
+    quick_fix: QuickFix {
+        typed: typed(
+            "src/main/scala/com/example/library/App.scala",
+            "val library = new Library()",
+            "    val stamp = = 2",
+        ),
+        // Metals reports the open buffer's syntax errors live; type errors would need a save
+        // and a compile, so the check asserts what Metals answers without either.
+        diagnostic: "illegal start of simple expression",
+        fix: None,
+    },
+    intention: None,
+    format: (
+        typed("src/main/scala/com/example/library/App.scala", "val library = new Library()", "    val  pair=List(1,2)"),
+        "    val pair = List(1, 2)",
+    ),
+    indent: Indent::Spaces(2),
+    rename: Some((
+        at("src/main/scala/com/example/library/Library.scala", "def search(query: String)", "search"),
+        "find",
+        &[
+            "src/main/scala/com/example/library/App.scala",
+            "src/main/scala/com/example/library/Library.scala",
+            "src/test/scala/com/example/library/LibrarySuite.scala",
+        ],
+    )),
+    signature: (
+        typed("src/main/scala/com/example/library/App.scala", "val library = new Library()", "    library.lend("),
+        "isbn",
+    ),
+    outline: ("src/main/scala/com/example/library/Library.scala", &["Library", "lend", "search"]),
+    auto_import: AutoImport {
+        typed: typed(
+            "src/main/scala/com/example/library/App.scala",
+            "val library = new Library()",
+            "    val stamp = LocalDateTi",
+        ),
+        // Metals labels a completion from outside the scope "Name - package".
+        label: "LocalDateTime - java.time",
+        result: "import java.time.LocalDateTime",
+    },
+    organize_imports: None,
+    file_move: None,
+};
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs metals, a JDK and sbt"]
+async fn scala() {
+    let smoke = Smoke::start("scala", &SCALA).await;
+    // Metals asks before importing a new sbt build and the headless smoke has no one to
+    // click: answer the question the way the UI would, while the checks run.
+    let answering = tokio::spawn(answer_import_build_questions(smoke.events.clone()));
+    smoke.run(&SCALA).await;
+    answering.abort();
+}
+
+/// Answers a server's question that offers the `Import build` action (Metals' "New sbt
+/// workspace detected, would you like to import the build?") as it arrives. The handler
+/// waits 20 s for an answer and then dismisses, so poll the collected events closely.
+async fn answer_import_build_questions(events: Events) {
+    let deadline = Instant::now() + Duration::from_secs(600);
+    let mut answered = BTreeSet::new();
+    while Instant::now() < deadline {
+        let pending: Vec<(u32, String)> = {
+            let events = events.lock().unwrap();
+            events
+                .iter()
+                .filter_map(|e| match e {
+                    IdeEvent::LspMessageRequest { id, message, actions, .. }
+                        if !answered.contains(id) && actions.iter().any(|a| a == "Import build") =>
+                    {
+                        Some((*id, message.clone()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        for (id, message) in pending {
+            eprintln!("scala: answering {message:?} with \"Import build\"");
+            ops::lsp::lsp_message_request_answer(id, Some("Import build".into()))
+                .unwrap_or_else(|e| panic!("answering the message request: {e}"));
+            answered.insert(id);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 const PHP: Checks = Checks {
     fixture: "php-app",
     files: &[],
