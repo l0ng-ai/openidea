@@ -104,6 +104,11 @@ function tooltipHostElement(): HTMLElement {
   return tooltipHost;
 }
 
+/** Destroys all detached background views, keeping their EditorState. */
+export function releaseKeptViews(): number {
+  return EditorSlot.releaseKeptViews();
+}
+
 export class EditorSlot {
   private stored: EditorState;
   private historyTarget: WorkspaceHistoryTarget;
@@ -361,6 +366,13 @@ export class EditorSlot {
     this.tooltipLayer?.remove();
     keptSlots.push(this);
     if (keptSlots.length > KEPT_VIEWS) keptSlots.shift()!.release();
+  }
+
+  /** Destroys every hidden tab's detached view while preserving its EditorState. */
+  static releaseKeptViews(): number {
+    const count = keptSlots.length;
+    while (keptSlots.length) keptSlots[0]!.release();
+    return count;
   }
 
   /** Destroys the kept view, keeping its state. */

@@ -48,8 +48,8 @@ const solutionName = (path: string) => {
   return dot > 0 ? name.slice(0, dot) : name;
 };
 
-/** File-index queries for the candidate check: the solutions by extension, `proj` fuzzy-matches every project kind. */
-const CANDIDATE_QUERIES = [".sln", ".slnx", "proj"];
+/** File-index queries for the candidate check: exact solution and project extensions so fuzzy search doesn't match non-.NET paths (e.g. `IdeaProjects` or `repro...java`). */
+const CANDIDATE_QUERIES = [".sln", ".slnx", ".csproj", ".fsproj", ".vbproj"];
 const CANDIDATE_LIMIT = 10000;
 
 /**

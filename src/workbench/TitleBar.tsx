@@ -21,11 +21,13 @@ import {
   editableToolbar,
   entryAction,
   isActionEntry,
+  NO_ICON,
   PROJECT_WIDGET,
   resolveToolbar,
   saveToolbar,
   SEARCH_ENTRY,
   toggleWidget,
+  useEntryIcon,
   useMainToolbarSettings,
   VCS_WIDGET,
   widgetTitle,
@@ -297,17 +299,17 @@ function GearButton({ customize }: { customize: MenuItem[] }) {
 function ToolbarEntry({ id, items }: { id: string; items: ReadonlyMap<string, TitleItemContribution> }) {
   const actions = useActions((s) => s.actions);
   const iconSize = useChromeIconSize();
+  const action = isActionEntry(id) ? actions.get(entryAction(id)) : undefined;
+  const icon = useEntryIcon(useMainToolbarSettings()?.icons?.[id], action?.icon ?? NO_ICON);
   if (id === PROJECT_WIDGET) return <ProjectButton />;
   const item = items.get(id);
   if (item) return <TitleItem item={item} />;
   if (id === VCS_WIDGET) return <VcsFallback />;
-  if (!isActionEntry(id)) return null;
-  const action = actions.get(entryAction(id));
   if (!action) return null;
   return (
     <div className={styles.tools}>
       <IconButton
-        icon={action.icon ?? "run"}
+        icon={icon}
         action={action.id}
         title={action.title}
         shortcut={shortcutLabel(action.id) ?? (action.id === "navigate.searchEverywhere" ? "⇧⇧" : undefined)}

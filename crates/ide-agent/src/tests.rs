@@ -1088,6 +1088,71 @@ async fn saved_conversation_reads_do_not_start_or_load_the_agent() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn compact_and_lru_evict_idle_saved_task_histories_and_reload_on_demand() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let mut ids = Vec::new();
+    for i in 0..(MAX_LOADED_IDLE_HISTORIES + 2) {
+        let task = mgr
+            .create(NewAgentTask {
+                project_root: None,
+                prompt: text(&format!("Task prompt {i}")),
+                provider: "claude".into(),
+                config: Vec::new(),
+                isolation: Isolation::Local,
+                base: None,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
+        ids.push(task.id);
+    }
+    shut_down(&mgr, &agent).await;
+
+    let restored = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    // Reading more than MAX_LOADED_IDLE_HISTORIES automatically evicts the oldest idle ones.
+    let expected_first = restored.entries(&ids[0], None).unwrap();
+    assert!(!expected_first.is_empty());
+    for id in &ids[1..] {
+        assert!(!restored.entries(id, None).unwrap().is_empty());
+    }
+    let oldest = restored.task(&ids[0]).unwrap();
+    for _ in 0..200 {
+        if !oldest.state.lock().history.is_loaded() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!oldest.state.lock().history.is_loaded(), "oldest idle task history should be evicted by LRU");
+    let loaded_count = ids.iter().filter(|id| restored.task(id).unwrap().state.lock().history.is_loaded()).count();
+    assert!(loaded_count <= MAX_LOADED_IDLE_HISTORIES + 1, "loaded_count={loaded_count}");
+
+    // Unloaded history reloads seamlessly with identical entries.
+    assert_eq!(restored.entries(&ids[0], None).unwrap(), expected_first);
+
+    // Busy tasks are never unloaded by compact().
+    restored.task(&ids[0]).unwrap().state.lock().busy = true;
+    let unloaded = restored.compact();
+    assert!(unloaded > 0);
+    assert!(restored.task(&ids[0]).unwrap().state.lock().history.is_loaded());
+    restored.task(&ids[0]).unwrap().state.lock().busy = false;
+
+    // Once idle, compact() unloads the remaining history too, writing out what the file lacks.
+    restored.task(&ids[0]).unwrap().apply_local(&json!({
+        "sessionUpdate": "agent_message_chunk",
+        "content": { "type": "text", "text": "not saved yet" },
+    }));
+    let changed = restored.entries(&ids[0], None).unwrap();
+    assert_ne!(changed, expected_first);
+    assert_eq!(restored.compact(), 1);
+    assert!(!restored.task(&ids[0]).unwrap().state.lock().history.is_loaded());
+    assert_eq!(restored.entries(&ids[0], None).unwrap(), changed);
+    restored.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_archived_task_keeps_no_command_list_and_completes_the_known_one() {
     let tmp = tempfile::tempdir().unwrap();
     let agent = Arc::new(FakeAgent::default());

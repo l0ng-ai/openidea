@@ -113,11 +113,7 @@ export function OutputConsole<T extends { text: string }>({
         {virtualizer.getVirtualItems().map((v) => {
           const line = lines[v.index]!;
           return (
-            <div
-              key={v.key}
-              className={clsx(styles.line, lineClassName?.(line))}
-              style={{ transform: `translateY(${v.start}px)` }}
-            >
+            <div key={v.key} className={clsx(styles.line, lineClassName?.(line))} style={{ top: v.start }}>
               {renderLine ? renderLine(line) : line.text}
             </div>
           );

@@ -211,6 +211,20 @@ describe("Spring mappings (Kotlin)", () => {
 });
 
 describe("mapping conditions", () => {
+  it("includes headers required by name while keeping bound defaults", () => {
+    const [controller] = springControllers(`
+@RestController
+@RequestMapping(headers = "X-Tenant")
+class ItemController {
+    @GetMapping(path = "/items",
+        headers = {"X-Scope", "X-Trace", "!X-Deprecated", "X-Mode!=test", "Accept", "Content-Type"})
+    String list(@RequestHeader(name = "x-trace", defaultValue = "brief") String trace) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost" })).toBe(
+      "### ItemController.list\nGET http://localhost/items\nx-trace: brief\nX-Tenant: {{X-Tenant}}\nX-Scope: {{X-Scope}}\n",
+    );
+  });
+
   it("uses required mapping values for bound request parameters and headers", () => {
     const [controller] = springControllers(`
 @RestController
