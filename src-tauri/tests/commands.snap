@@ -931,10 +931,10 @@ spell_suggest                                always             project_host bin
 spring_route_sources                         trusted            desktop      bindings async
 ssh_askpass_answer                           always             desktop      bindings sync
 ssh_legacy_passwords                         always             project_host bindings async
-ssh_needs_secret                             always             project_host bindings sync
+ssh_needs_secret                             always             project_host bindings async
 ssh_open_terminal                            always             desktop      bindings async
-ssh_password_saved                           always             project_host bindings sync
-ssh_set_secret                               always             project_host bindings sync
+ssh_password_saved                           always             project_host bindings async
+ssh_set_secret                               always             project_host bindings async
 ssh_test                                     always             project_host bindings async
 ssh_trust_host                               always             project_host bindings async
 structural_languages                         always             project_host bindings async
