@@ -1271,7 +1271,9 @@ async function pruneStaleBranches(
   const held = (ref: string): boolean => {
     if (branchNames.has(ref) || tagNames.has(ref)) return true;
     const form = /^(?:refs\/)?(heads|tags|remotes)\/(.+)$/.exec(ref);
-    return form ? (form[1] === "tags" ? tagNames : branchNames).has(form[2]) : false;
+    const name = form?.[2];
+    if (!name) return false;
+    return form[1] === "tags" ? tagNames.has(name) : branchNames.has(name);
   };
   const missing = () => named.filter((ref) => !held(ref));
   if (missing().length) {
