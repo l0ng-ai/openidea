@@ -381,6 +381,9 @@ pub struct DocumentColor {
     pub blue: f32,
     pub alpha: f32,
     pub server: ServerId,
+    /// The color of a resource the range only names (Android's `@color/x`): a gutter icon, which
+    /// the picker cannot write back.
+    pub resource: bool,
 }
 
 /// One way to write a picked color (`textDocument/colorPresentation`): `edits` replace the
@@ -502,6 +505,10 @@ pub struct References {
     #[serde(default)]
     #[specta(optional)]
     pub libraries_skipped: bool,
+    /// This search covers the dependencies and the JDK, also while it still goes on.
+    #[serde(default)]
+    #[specta(optional)]
+    pub libraries_searched: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]

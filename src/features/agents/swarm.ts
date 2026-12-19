@@ -62,10 +62,11 @@ export function resetSwarms() {
 }
 
 /** Reads every swarm of the project (after the window subscribed to its agents). */
-export async function loadSwarms(): Promise<void> {
+export async function loadSwarms(connected: () => boolean): Promise<void> {
   if (!isTauri()) return;
   try {
     const list = await call(commands.agentSwarmList());
+    if (!connected()) return;
     useSwarms.setState({ swarms: new Map(list.map((s) => [s.id, s])) });
   } catch {
     // An older backend has no swarms; the views stay empty.

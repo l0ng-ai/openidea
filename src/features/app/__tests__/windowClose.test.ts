@@ -894,3 +894,111 @@ describe("quitting from outside the window", () => {
     ]);
   });
 });
+
+describe("Don't Save on a project another window keeps", () => {
+  function withDirtyEditor() {
+    vi.mocked(services.maybeEditorService).mockReturnValue({
+      forgetSavedTabs: forget,
+      keepSavedTabs: keep,
+      flushSession,
+      dirtyDocumentIds: () => [7],
+      cancelClose: vi.fn(),
+    } as never);
+    return vi.spyOn(ipc.commands, "docClose").mockResolvedValue({ status: "ok", data: null });
+  }
+
+  it("closes only this window's dirty documents so a discarded draft cannot reappear elsewhere", async () => {
+    vi.mocked(ipc.onIdeEvent).mockRestore();
+    deps.projectShared = vi.fn(async () => true);
+    const release = withDirtyEditor();
+    vi.mocked(deps.ask).mockResolvedValue({ button: "discard", checked: false });
+    // Another window's dirty document reaches this window over the shared project's event stream.
+    ipc.emitLocalIdeEvent({ type: "docDirty", doc: 99, dirty: true, version: 1 });
+    try {
+      await close({});
+      expect(release).toHaveBeenCalledExactlyOnceWith(7);
+      expect(ipc.commands.closeProject).toHaveBeenCalledOnce();
+    } finally {
+      ipc.emitLocalIdeEvent({ type: "docDirty", doc: 99, dirty: false, version: 1 });
+    }
+  });
+
+  // #11143: the other window's dirty document reaches this one over the shared event stream.
+  function editorWithOwnDirty(own: number[]) {
+    let dirty = own;
+    vi.mocked(services.maybeEditorService).mockReturnValue({
+      forgetSavedTabs: forget,
+      keepSavedTabs: keep,
+      flushSession,
+      dirtyDocumentIds: () => dirty,
+      cancelClose: vi.fn(),
+    } as never);
+    vi.mocked(deps.saveAll).mockImplementation(async () => {
+      dirty = [];
+    });
+  }
+
+  /** Installs the guard, lets another window's document go dirty, then closes this window one way or the other. */
+  async function closeWithOtherWindowDirty(how: string) {
+    vi.mocked(ipc.onIdeEvent).mockRestore();
+    useProject.setState({ project: { root: "/project", name: "project" }, lightEdit: false } as never);
+    uninstall = installCloseGuard(deps);
+    await vi.waitFor(() => expect(native.close).toBeDefined());
+    ipc.emitLocalIdeEvent({ type: "docDirty", doc: 99, dirty: true, version: 1 });
+    try {
+      if (how === "window close") await native.close!({ preventDefault: vi.fn() });
+      else return await confirmLeave(deps, "project", false);
+    } finally {
+      ipc.emitLocalIdeEvent({ type: "docDirty", doc: 99, dirty: false, version: 1 });
+    }
+  }
+
+  it.each(["window close", "Close Project"])(
+    "%s asks only about this window's documents while another window keeps the project",
+    async (how) => {
+      deps.projectShared = vi.fn(async () => true);
+      editorWithOwnDirty([7]);
+      vi.mocked(deps.ask).mockResolvedValue({ button: "save", checked: false });
+      const left = await closeWithOtherWindowDirty(how);
+      if (how === "window close") expect(ipc.commands.closeProject).toHaveBeenCalledOnce();
+      else expect(left).toBe(true);
+      expect(deps.ask).toHaveBeenCalledOnce();
+      expect(vi.mocked(deps.ask).mock.calls[0]![0].body).toMatch(/\b1\b/);
+      expect(deps.saveAll).toHaveBeenCalledOnce();
+      expect(deps.onSaveFailed).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["window close", "Close Project"])(
+    "%s of a clean window doesn't ask about another window's unsaved document",
+    async (how) => {
+      deps.projectShared = vi.fn(async () => true);
+      editorWithOwnDirty([]);
+      const left = await closeWithOtherWindowDirty(how);
+      if (how === "window close") expect(ipc.commands.closeProject).toHaveBeenCalledOnce();
+      else expect(left).toBe(true);
+      expect(deps.ask).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["window close", "Close Project"])(
+    "%s of the project's last window still asks about documents only the backend reports dirty",
+    async (how) => {
+      deps.projectShared = vi.fn(async () => false);
+      editorWithOwnDirty([]);
+      const left = await closeWithOtherWindowDirty(how);
+      expect(deps.ask).toHaveBeenCalledOnce();
+      expect(vi.mocked(deps.ask).mock.calls[0]![0].body).toMatch(/\b1\b/);
+      if (how === "window close") expect(ipc.commands.closeProject).not.toHaveBeenCalled();
+      else expect(left).toBe(false);
+    },
+  );
+
+  it("leaves documents alone when the close stops the project", async () => {
+    deps.projectShared = vi.fn(async () => false);
+    const release = withDirtyEditor();
+    vi.mocked(deps.ask).mockResolvedValue({ button: "discard", checked: false });
+    await close({ closeWithoutWelcome: true });
+    expect(release).not.toHaveBeenCalled();
+  });
+});

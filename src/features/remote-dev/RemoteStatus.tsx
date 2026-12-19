@@ -6,6 +6,7 @@ import { localGlobalSettings, useRemote } from "@/platform/remote";
 import { sshLabel, type SshConfigValid, validateRemote } from "@/platform/remoteSettings";
 import { BarButton, Icon, showContextMenu, Spinner, type MenuItem } from "@/ui";
 import { canMonitorRemoteHost } from "./resources";
+import { serverMismatchText } from "./ServerMismatchBanner";
 import styles from "./RemoteDev.module.css";
 
 const BADGE: Record<RemoteSession["target"]["kind"], string> = {
@@ -107,6 +108,15 @@ export function RemoteStatus() {
           : null;
         if (linkedSsh) {
           const sshName = linkedSsh.name.trim() || sshLabel(linkedSsh);
+          if (session.serverMismatch) {
+            transportItems.push({
+              kind: "action",
+              action: "remote.reconnectViaSsh",
+              arg: linkedSsh.id,
+              label: tx`Reconnect via SSH to Update Server (${sshName})`,
+              disabled: reconnecting,
+            });
+          }
           transportItems.push({
             kind: "action",
             action: "remote.switchToSsh",
@@ -134,6 +144,19 @@ export function RemoteStatus() {
         ...(transportItems.length > 0 ? [{ kind: "separator" as const }] : []),
         { kind: "action", action: "remote.connect" },
         { kind: "action", action: "remote.settings" },
+        ...(session.target.kind === "ssh" || session.target.kind === "iroh"
+          ? [
+              {
+                kind: "action" as const,
+                action: "mobile.pairRemote",
+                arg: session,
+                label: tx`Pair Mobile Device with ${session.host}…`,
+              },
+            ]
+          : []),
+        ...(session.target.kind === "iroh" && session.serverMismatch
+          ? [{ kind: "action" as const, action: "remote.upgradeServer", disabled: reconnecting }]
+          : []),
         ...(canMonitorRemoteHost(session) ? [{ kind: "action" as const, action: "remote.showResources" }] : []),
         { kind: "action", action: "remote.reloadEnvironment" },
         { kind: "separator" },
@@ -178,16 +201,19 @@ export function RemoteStatus() {
           ? tx`Project runs on ${label} (Public iroh relay, ${activeIrohLink.rttMs} ms — bandwidth may be throttled; click to switch to SSH)`
           : tx`Project runs on ${label} (Public iroh relay — bandwidth may be throttled; click to switch to SSH)`
     : tx`Project runs on ${label}`;
+  const mismatch = session.target.kind === "iroh" ? session.serverMismatch : null;
+  const tooltip = mismatch ? `${linkTooltip}\n${serverMismatchText(session.host, mismatch)}` : linkTooltip;
+  const warn = relayed || Boolean(mismatch);
   return (
     <BarButton
       data-no-tooltip=""
-      tooltip={linkTooltip}
+      tooltip={tooltip}
       aria-label={label}
       disabled={reconnecting}
       onClick={openRemoteMenu}
       onContextMenu={openRemoteMenu}
     >
-      <span className={relayed ? styles.relayed : styles.statusContent}>
+      <span className={warn ? styles.relayed : styles.statusContent}>
         {reconnecting ? (
           <Spinner size={10} />
         ) : (

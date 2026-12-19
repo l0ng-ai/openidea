@@ -20,6 +20,7 @@ import {
   type TerminalId,
   type TerminalSessionInfo,
 } from "@/platform/ipc";
+import { openExternalUrl } from "@/platform/openUrl";
 import { tx } from "@/platform/i18n";
 import {
   editorService,
@@ -58,6 +59,7 @@ import { hostOs, useRemote } from "@/platform/remote";
 import { usePlatform } from "@/platform/platformInfo";
 import { workflowSettings, type TerminalSettingsValid } from "@/platform/workflowSettings";
 import { editorPrefs } from "@/platform/editorSettings";
+import { playTone } from "@/platform/sound";
 import type { CompletionInfo } from "./completion";
 import { osc52Text } from "./osc52";
 import {
@@ -184,23 +186,9 @@ const CLEAR_LINE_KEY = "\x1b[9999~";
 const ENV_MARK = "OpenIDEA;Env;";
 const REPORTED_ENV = new Set(["PATH", "VIRTUAL_ENV", "CONDA_PREFIX"]);
 
-let audio: AudioContext | null = null;
-
 /** A short beep for BEL (Settings › Terminal › Audible bell). */
 function beep() {
-  try {
-    audio ??= new AudioContext();
-    const osc = audio.createOscillator();
-    const gain = audio.createGain();
-    osc.frequency.value = 880;
-    gain.gain.setValueAtTime(0.08, audio.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + 0.12);
-    osc.connect(gain).connect(audio.destination);
-    osc.start();
-    osc.stop(audio.currentTime + 0.13);
-  } catch {
-    /* no audio */
-  }
+  playTone({ fadeSec: 0.12, durationSec: 0.13 });
 }
 
 /** The terminal font for `t`, resolved against the current editor font (also used by embedded terminals). */
@@ -219,12 +207,7 @@ const RESTART_HINT = "\x1b[2mPress Enter to restart\x1b[0m";
 
 export async function openExternal(url: string) {
   try {
-    if (isTauri()) {
-      const { openUrl } = await import("@tauri-apps/plugin-opener");
-      await openUrl(url);
-    } else {
-      window.open(url, "_blank", "noopener");
-    }
+    await openExternalUrl(url);
   } catch (e) {
     notifications().notify({ level: "error", title: "Cannot open link", body: String(e) });
   }
@@ -1014,6 +997,7 @@ export class TerminalSession {
     try {
       const t = workflowSettings().terminal;
       const [shellPath, ...shellArgs] = parseShellCommand(t.shellPath, hostOs() === "windows");
+      const interactive = !custom || !!custom.shell;
       const shell = custom ? custom.program : shellPath;
       const args = custom ? custom.args : shellArgs;
       const cwd = await resolveStartCwd(this.opts.cwd, this.opts.fallbackRoot);
@@ -1029,7 +1013,8 @@ export class TerminalSession {
                 env: custom?.onExit ? { ...custom.env } : { ...t.env, ...custom?.env },
                 cols,
                 rows,
-                shellIntegration: (!custom || !!custom.shell) && t.shellIntegration,
+                shellIntegration: interactive && t.shellIntegration,
+                useProjectSdks: interactive && t.useProjectSdks,
               },
               channel,
             ),

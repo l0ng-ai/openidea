@@ -107,6 +107,9 @@ struct GradleCache {
     /// The projects report their Android model (an ordinary project has none); older caches are stale.
     #[serde(default)]
     android: bool,
+    /// `tasks` has those of included builds; older caches are stale when there is one.
+    #[serde(default)]
+    included_tasks: bool,
     /// After a failed sync, the Android modules of the last successful one.
     #[serde(default)]
     last_android: Vec<ReportedProject>,
@@ -462,14 +465,16 @@ pub fn apply_gradle_cache(root: &Path, cache_dir: &Path, model: &mut GradleModel
     // test tasks were read, which task runs the tests of a test suite, nor, before the Android
     // model was read, the Android modules and their build variants (asked of Android builds only:
     // every other one would offer a reload it doesn't need), nor, before their unit test tasks
-    // were read, which variants have unit tests.
+    // were read, which variants have unit tests, nor, before they were read, the tasks of included builds.
     let no_unit_test_tasks =
         |p: &ReportedProject| p.android.as_ref().is_some_and(|android| android.unit_test_tasks.is_none());
+    let has_included_tasks = |p: &ReportedProject| p.build.as_ref().is_some_and(|b| !b.ends_with(":buildSrc"));
     let outdated = cache.error.is_none()
         && (cache.projects.is_empty()
             || !cache.resources
             || !cache.test_tasks
             || (!cache.android && crate::android::build_names_android_plugin(&root.join(&model.dir)))
+            || (!cache.included_tasks && cache.projects.iter().any(has_included_tasks))
             || cache.projects.iter().any(no_unit_test_tasks));
     model.synced_at = Some(cache.at_ms);
     model.sync_error = cache.error;
@@ -698,6 +703,22 @@ pub fn sync_gradle_model(
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
+    crate::compile::with_build_slot(
+        root,
+        cancel,
+        || progress(SyncProgress::step("Waiting for the running build of this project", None)),
+        || sync_gradle_model_locked(root, cache_dir, model, options, cancel, progress),
+    )
+}
+
+fn sync_gradle_model_locked(
+    root: &Path,
+    cache_dir: &Path,
+    model: &GradleModel,
+    options: &SyncOptions,
+    cancel: &CancellationToken,
+    progress: &dyn Fn(SyncProgress),
+) -> IdeResult<()> {
     let known_failing = isolated_projects_failed(root, cache_dir, model);
     let mut model = model.clone();
     let cache_dir = gradle::cache_dir(cache_dir, &model.dir);
@@ -790,11 +811,18 @@ pub fn sync_gradle_model(
         hash: hash_gradle_files(&gradle::build_files(root, &model)),
         at_ms: now_ms(),
         error: if !out.success { Some(error_summary(&out)) } else { truncation_note(&out) },
-        tasks: if out.success { gradle::parse_tasks(&out.text) } else { Vec::new() },
+        tasks: if out.success {
+            let mut tasks = gradle::parse_tasks(&out.text);
+            tasks.extend(gradle::parse_reported_tasks(&out.text));
+            tasks
+        } else {
+            Vec::new()
+        },
         projects,
         resources: true,
         test_tasks: true,
         android: true,
+        included_tasks: true,
         last_android,
     };
     write_cache(&cache_dir, GRADLE_CACHE, &cache)?;
@@ -1590,6 +1618,7 @@ printf '@openidea-model\t%s\n' '{app}'
             resources: true,
             test_tasks: true,
             android: true,
+            included_tasks: true,
             last_android: Vec::new(),
         };
         write_cache(&cache_dir, GRADLE_CACHE, &cache).unwrap();
@@ -1601,6 +1630,14 @@ printf '@openidea-model\t%s\n' '{app}'
         let mut m = gradle::load(&root).unwrap();
         apply_gradle_cache(&root, &cache_dir, &mut m);
         assert!(m.stale, "synced before resource processing was read");
+        for (build, stale) in [(None, false), (Some(":buildSrc"), false), (Some(":inc"), true)] {
+            let mut old = GradleCache { included_tasks: false, ..cache.clone() };
+            old.projects[1].build = build.map(Into::into);
+            write_cache(&cache_dir, GRADLE_CACHE, &old).unwrap();
+            let mut m = gradle::load(&root).unwrap();
+            apply_gradle_cache(&root, &cache_dir, &mut m);
+            assert_eq!(m.stale, stale, "synced before the tasks of included builds were read: {build:?}");
+        }
         write_cache(&cache_dir, GRADLE_CACHE, &GradleCache { android: false, ..cache.clone() }).unwrap();
         let mut m = gradle::load(&root).unwrap();
         apply_gradle_cache(&root, &cache_dir, &mut m);
@@ -2210,7 +2247,11 @@ printf '@openidea-model\t%s\n' '{app}'
             ("lib/build.gradle", "plugins { id 'java' }\nsourceSets.main.java.srcDirs = ['linked']\n"),
             ("app/build.gradle", "plugins { id 'java' }\ndependencies { implementation project(':lib') }\n"),
             ("inc/settings.gradle", "rootProject.name = 'inc'\ninclude 'tool'\n"),
-            ("inc/tool/build.gradle", "plugins { id 'java' }\n"),
+            (
+                "inc/tool/build.gradle",
+                "plugins { id 'java' }\ntasks.register('launch') { group = 'Demo runs' }\ntasks.register('plain')\n\
+                 tasks.register('broken') { throw new IllegalStateException('cannot be created') }\n",
+            ),
             ("buildSrc/build.gradle", "plugins { id 'java' }\n"),
         ];
         for (rel, text) in files {
@@ -2239,6 +2280,11 @@ printf '@openidea-model\t%s\n' '{app}'
             "{:?}",
             stored.1
         );
+        let included: Vec<_> = stored.1.iter().filter(|(project, _)| project == ":inc:tool").collect();
+        assert!(included.iter().any(|(_, t)| t.name == "launch" && t.group == "demo runs"), "{included:?}");
+        assert!(included.iter().any(|(_, t)| t.name == "plain" && t.group == "other"), "{included:?}");
+        assert!(included.iter().all(|(_, t)| t.name != "broken"), "{included:?}");
+        assert!(!stored.1.iter().any(|(project, _)| project == ":buildSrc"));
         let reused = sync();
         assert_eq!(configured(), 1, "the second sync configured the build again");
         assert_eq!(reused, stored);

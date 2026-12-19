@@ -119,17 +119,68 @@ fn detected_git() -> Option<&'static Path> {
         if let Some(explicit) = std::env::var_os("OPENIDEA_GIT").map(PathBuf::from).filter(|p| p.is_file()) {
             return Some(explicit);
         }
+        #[cfg(windows)]
+        let prefer_real = |found: PathBuf| prefer_real_git(found, Path::is_file);
+        #[cfg(not(windows))]
+        let prefer_real = |found: PathBuf| found;
         if let Ok(found) = which::which("git") {
-            return Some(found);
+            return Some(prefer_real(found));
         }
         let candidates: &[&str] = if cfg!(windows) {
             &[r"C:\Program Files\Git\cmd\git.exe", r"C:\Program Files (x86)\Git\cmd\git.exe"]
         } else {
             &["/opt/homebrew/bin/git", "/usr/local/bin/git", "/usr/bin/git", "/bin/git"]
         };
-        candidates.iter().map(PathBuf::from).find(|p| p.is_file())
+        candidates.iter().map(PathBuf::from).find(|p| p.is_file()).map(prefer_real)
     })
     .as_deref()
+}
+
+/// Git for Windows' `cmd\git.exe` is a launcher that sets up PATH and MSYSTEM and then starts the
+/// real `mingw64\bin\git.exe`, so every git call pays a second process creation (a large share
+/// of a short read on Windows). Prefer the real binary beside the launcher when it exists.
+#[cfg(any(windows, test))]
+fn prefer_real_git(found: PathBuf, is_file: impl Fn(&Path) -> bool) -> PathBuf {
+    let Some(root) = found
+        .parent()
+        .filter(|dir| dir.file_name().is_some_and(|name| name.eq_ignore_ascii_case("cmd")))
+        .and_then(Path::parent)
+        .filter(|_| found.file_name().is_some_and(|name| name.eq_ignore_ascii_case("git.exe")))
+    else {
+        return found;
+    };
+    ["mingw64/bin/git.exe", "clangarm64/bin/git.exe", "mingw32/bin/git.exe"]
+        .into_iter()
+        .map(|rel| root.join(rel))
+        .find(|candidate| is_file(candidate))
+        .unwrap_or(found)
+}
+
+/// Directories Git for Windows' launcher puts on the git child's PATH so hooks (`sh`), remotes
+/// (`ssh`) and filters (`git-lfs`) resolve; added when git runs from an installation's real
+/// binary directory instead of the launcher.
+#[cfg(any(windows, test))]
+fn git_install_dirs(binary: &Path) -> Option<Vec<PathBuf>> {
+    let bin = binary.parent()?;
+    if !bin.file_name()?.eq_ignore_ascii_case("bin") {
+        return None;
+    }
+    let arch = bin.parent()?;
+    if !arch
+        .file_name()
+        .is_some_and(|name| ["mingw64", "mingw32", "clangarm64"].iter().any(|a| name.eq_ignore_ascii_case(a)))
+    {
+        return None;
+    }
+    let root = arch.parent()?;
+    Some(vec![bin.to_path_buf(), root.join("usr/bin"), root.join("bin"), root.join("cmd")])
+}
+
+/// The `MSYSTEM` the launcher sets for an installation's real binary: `MINGW64` for `mingw64\bin`.
+#[cfg(any(windows, test))]
+fn git_msystem(binary: &Path) -> Option<String> {
+    git_install_dirs(binary)?;
+    Some(binary.parent()?.parent()?.file_name()?.to_string_lossy().to_ascii_uppercase())
 }
 
 /// The auto-detected git executable, if any.
@@ -247,7 +298,7 @@ pub(crate) fn run_paths(root: &Path, args: &[&str], paths: &[String]) -> IdeResu
     run_paths_env(root, args, paths, None, &[])
 }
 
-const RESTRICTED_CONFIG: [&str; 8] = [
+const RESTRICTED_CONFIG: [&str; 9] = [
     "core.fsmonitor=false",
     "core.hooksPath=",
     // `git diff` writes the index back after refreshing it, and that write runs the hooks a
@@ -258,6 +309,7 @@ const RESTRICTED_CONFIG: [&str; 8] = [
     "core.attributesFile=",
     "submodule.recurse=false",
     "log.showSignature=false",
+    "safe.bareRepository=explicit",
 ];
 
 /// The keys that name a signature verifier; `gpg.openpgp.program` is an alias of `gpg.program`.
@@ -293,7 +345,7 @@ fn restrict_repository_programs(cmd: &mut Command) {
         setting.push(no_program());
         cmd.arg("-c").arg(setting);
     }
-    cmd.env_remove("GIT_EXTERNAL_DIFF").env("GIT_NO_LAZY_FETCH", "1");
+    cmd.env_remove("GIT_EXTERNAL_DIFF").env("GIT_NO_LAZY_FETCH", "1").env("GIT_OPTIONAL_LOCKS", "0");
 }
 
 /// Leading options for a git whose printed commit messages or names the IDE reads: each commit is
@@ -301,6 +353,10 @@ fn restrict_repository_programs(cmd: &mut Command) {
 /// `i18n.logOutputEncoding`, which defaults to `i18n.commitEncoding`. Not for every git: `git stash`
 /// writes HEAD's subject into its own message in that encoding.
 pub(crate) const UTF8_LOG_OUTPUT: [&str; 2] = ["-c", "i18n.logOutputEncoding=UTF-8"];
+
+/// Paths relative to the repository root whatever the user's `diff.relative` is. `--no-relative`
+/// says the same but needs Git 2.28; an older Git rejects it and prints `git diff`'s usage.
+pub(crate) const NO_RELATIVE_DIFF: [&str; 2] = ["-c", "diff.relative=false"];
 
 /// Adds git arguments. On Windows an MSYS2 or Cygwin `git.exe` (`msys64\usr\bin\git.exe`) expands
 /// unquoted wildcards, braces and quotes itself, turning `main^{commit}` into `main^commit`,
@@ -367,7 +423,7 @@ fn command_with_transport(root: &Path, settings_transport: bool) -> IdeResult<Co
     } else {
         git_binary()?
     };
-    let mut cmd = Command::new(binary);
+    let mut cmd = Command::new(&binary);
     if restricted && settings_transport {
         restrict_repository_programs(&mut cmd);
     } else if restricted {
@@ -396,7 +452,39 @@ fn command_with_transport(root: &Path, settings_transport: bool) -> IdeResult<Co
     } else {
         ide_core::process::prepare_tool(&mut cmd, None);
     }
+    #[cfg(windows)]
+    prepend_git_install_path(&mut cmd, &binary);
     Ok(cmd)
+}
+
+/// Puts Git for Windows' own directories before the inherited PATH when git runs from its real
+/// binary, as the `cmd\git.exe` launcher does for the processes it starts.
+#[cfg(windows)]
+fn prepend_git_install_path(cmd: &mut Command, binary: &Path) {
+    let Some(dirs) = git_install_dirs(binary) else { return };
+    let current = cmd
+        .get_envs()
+        .find(|(key, _)| key.to_string_lossy().eq_ignore_ascii_case("PATH"))
+        .and_then(|(_, value)| value.map(std::ffi::OsStr::to_owned))
+        .or_else(|| std::env::var_os("PATH"))
+        .unwrap_or_default();
+    let existing: Vec<PathBuf> = std::env::split_paths(&current).collect();
+    let mut paths = dirs;
+    paths.retain(|dir| {
+        let dir = dir.to_string_lossy();
+        !existing.iter().any(|have| have.to_string_lossy().eq_ignore_ascii_case(&dir))
+    });
+    paths.extend(existing);
+    if let Ok(joined) = std::env::join_paths(paths) {
+        cmd.env("PATH", joined);
+    }
+    let msystem_set = cmd.get_envs().any(|(key, value)| key.eq_ignore_ascii_case("MSYSTEM") && value.is_some());
+    if !msystem_set
+        && std::env::var_os("MSYSTEM").is_none()
+        && let Some(msystem) = git_msystem(binary)
+    {
+        cmd.env("MSYSTEM", msystem);
+    }
 }
 
 pub(crate) struct Output {
@@ -1239,6 +1327,44 @@ fn spawn_reader(
         flush(&mut pending);
         let _ = tx.send(Event::Closed);
     })
+}
+
+#[cfg(test)]
+mod git_install_tests {
+    use super::*;
+
+    fn normalized(path: &Path) -> String {
+        path.to_string_lossy().replace('\\', "/")
+    }
+
+    #[test]
+    fn prefers_the_real_binary_next_to_the_git_for_windows_launcher() {
+        let launcher = PathBuf::from("/Git/cmd/git.exe");
+        let real = PathBuf::from("/Git/mingw64/bin/git.exe");
+        assert_eq!(normalized(&prefer_real_git(launcher.clone(), |p| p == real)), normalized(&real));
+        // Without the real binary the launcher stays.
+        assert_eq!(prefer_real_git(launcher.clone(), |_| false), launcher);
+        // Any other git path is left alone.
+        let other = PathBuf::from("/usr/bin/git");
+        assert_eq!(prefer_real_git(other.clone(), |_| true), other);
+        // ARM64 Git for Windows installs its real binary under clangarm64.
+        let arm = PathBuf::from("/Git/clangarm64/bin/git.exe");
+        assert_eq!(normalized(&prefer_real_git(launcher, |p| p == arm)), normalized(&arm));
+    }
+
+    #[test]
+    fn git_for_windows_binary_gets_its_own_directories_on_path() {
+        let dirs = git_install_dirs(Path::new("/Git/mingw64/bin/git.exe")).unwrap();
+        assert_eq!(
+            dirs.iter().map(|d| normalized(d)).collect::<Vec<_>>(),
+            ["/Git/mingw64/bin", "/Git/usr/bin", "/Git/bin", "/Git/cmd"]
+        );
+        assert!(git_install_dirs(Path::new("/usr/bin/git")).is_none());
+        assert!(git_install_dirs(Path::new("/opt/git/git")).is_none());
+        assert_eq!(git_msystem(Path::new("/Git/mingw64/bin/git.exe")).as_deref(), Some("MINGW64"));
+        assert_eq!(git_msystem(Path::new("/Git/clangarm64/bin/git.exe")).as_deref(), Some("CLANGARM64"));
+        assert_eq!(git_msystem(Path::new("/usr/bin/git")), None);
+    }
 }
 
 #[cfg(test)]

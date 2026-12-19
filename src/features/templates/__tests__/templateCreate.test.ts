@@ -42,6 +42,8 @@ vi.mock("@/platform/ipc", async (original) => ({
   },
 }));
 
+vi.mock("@tauri-apps/api/path", () => ({ homeDir: async () => "C:\\Users\\ann\\" }));
+
 vi.mock("@/editor/api", async (original) => ({
   ...(await original<typeof import("@/editor/api")>()),
   editorsFor: (path: string) => (/\.(?:py|asmdef|asmref)$/.test(path) ? [{ view }] : []),
@@ -138,6 +140,14 @@ describe("createFromTemplate", () => {
       expect.objectContaining({ changes: { from: 0, insert: "print(1)\n" }, userEvent: "input" }),
     );
     expect(calls.notify).not.toHaveBeenCalled();
+  });
+
+  it("fills $USER$ with the OS account, not a name parsed from the project path", async () => {
+    useProject.setState({ project: { root: "D:/work/p", name: "p" } as never });
+    const header: FileTemplate = { ...notebook, kinds: [{ id: "by", label: "By", body: "// by $USER$\n" }] };
+    const path = await createFromTemplate(header, header.kinds[0]!, "D:/work/p", "by");
+
+    expect(files.get(path)).toBe("// by ann\n");
   });
 
   it("creates an empty file when the template renders nothing", async () => {

@@ -278,7 +278,7 @@ impl PluginHost {
         plugin: &str,
         action: ide_plugin::ContentTabAction,
     ) -> IdeResult<()> {
-        let tabs = self.shared.content_tabs.lock();
+        let mut tabs = self.shared.content_tabs.lock();
         let tab = tabs
             .get(&(plugin.into(), client.into(), action.key.clone()))
             .ok_or_else(|| IdeError::not_found("unknown content tab"))?;
@@ -287,7 +287,15 @@ impl PluginHost {
         }
         body(&action.content).map_err(|e| IdeError::invalid(e.to_string()))?;
         validate_label(&action.request_id, 128).map_err(|e| IdeError::invalid(e.to_string()))?;
-        drop(tabs);
+        let close = action.content.is_empty()
+            && tab.read_only
+            && tab.content.is_empty()
+            && self.shared.ui.items(super::ui_points::DOCUMENT_SESSIONS, Some(plugin)).iter().any(|rule| {
+                rule.decl["closeAction"] == action.action
+                    && tab.actions.iter().any(|a| rule.decl["loadAction"] == a.id && !a.save)
+                    && tab.actions.iter().any(|a| a.id == action.action && !a.save)
+                    && tab.actions.iter().any(|a| a.save)
+            });
         let mut pending = self.shared.content_requests.lock();
         pending.retain(|_, (_, created)| created.elapsed() < Duration::from_secs(15));
         if pending.keys().filter(|(p, w, _)| p == plugin && w == client).count() >= 32 {
@@ -295,10 +303,16 @@ impl PluginHost {
         }
         pending.insert((plugin.into(), client.into(), action.request_id.clone()), (action.key.clone(), Instant::now()));
         drop(pending);
+        // Release the slot only after accepting the close. Single-use session keys
+        // must not count against the per-window limit once the tab has gone.
+        if close {
+            tabs.remove(&(plugin.into(), client.into(), action.key.clone()));
+        }
+        drop(tabs);
         self.post_owned_event(plugin, client, WorkbenchEvent::ContentTabAction(action));
         Ok(())
     }
-    fn post_owned_event(&self, plugin: &str, client: &str, event: WorkbenchEvent) {
+    pub(super) fn post_owned_event(&self, plugin: &str, client: &str, event: WorkbenchEvent) {
         if self.shared.client_closed(client) {
             return;
         }
@@ -341,6 +355,27 @@ pub(super) fn configurations_declaration(
 }
 
 impl PluginHost {
+    /// Whether the caller is currently executing on `plugin`'s actor thread.
+    pub(crate) fn on_plugin_thread(&self, plugin: &str) -> bool {
+        let Ok(loaded) = self.get(plugin) else { return false };
+        loaded.runtime.lock().as_ref().is_some_and(|actor| actor.is_current_thread())
+    }
+
+    fn plugin_declares_run_configurations(&self, plugin: &str, root: &std::path::Path) -> bool {
+        if !self.shared.workspace().is_some_and(|w| w.trusted(root)) {
+            return false;
+        }
+        let Ok(loaded) = self.get(plugin) else { return false };
+        if loaded.dev_root.as_deref().is_some_and(|r| r != root) {
+            return false;
+        }
+        self.ui.items("runConfigurations", Some(plugin)).into_iter().any(|d| {
+            d.decl["files"]
+                .as_array()
+                .is_some_and(|files| files.iter().filter_map(|f| f.as_str()).any(|f| root.join(f).is_file()))
+        })
+    }
+
     /// Refreshes configuration exports on the same listing path as static detectors.
     pub fn refresh_run_configurations(&self, root: &std::path::Path) {
         if !self.shared.workspace().is_some_and(|w| w.trusted(root)) {
@@ -362,21 +397,48 @@ impl PluginHost {
         drop(plugins);
         self.shared.run_configurations.write().retain(|(p, r), _| r != root || owners.contains(p));
         for plugin in owners {
-            let project = root.to_path_buf();
-            let invocation = ide_plugin::Invocation { workspace_root: Some(project.clone()), ..Default::default() };
-            let result = self.code_call(&plugin, invocation, "run-configurations", |rt, ctx| {
-                rt.run_configurations(
-                    ctx.workspace_root.unwrap().to_string_lossy().into_owned(),
-                    Duration::from_secs(2),
-                )
-            });
-            let Ok(items) = result else { continue };
-            if let Err(error) = validate_configurations(root, &items) {
-                tracing::warn!(%plugin, %error, "invalid run configurations");
-                continue;
-            }
-            self.shared.run_configurations.write().insert((plugin, project), items);
+            self.refresh_plugin_run_configurations_unchecked(&plugin, root);
         }
+    }
+
+    /// Refreshes a single plugin's dynamic run configurations for `root` if it declares matching
+    /// `runConfigurations` for that trusted project. Skips when already on `plugin`'s actor thread.
+    pub fn refresh_plugin_run_configurations(&self, plugin: &str, root: &std::path::Path) {
+        if !self.plugin_declares_run_configurations(plugin, root) {
+            self.shared.run_configurations.write().remove(&(plugin.to_owned(), root.to_path_buf()));
+            return;
+        }
+        if self.on_plugin_thread(plugin) {
+            return;
+        }
+        self.refresh_plugin_run_configurations_unchecked(plugin, root);
+    }
+
+    /// Populates `plugin`'s dynamic run configurations for `root` once if the cache is empty,
+    /// so `run.start` / `run.start-with-options` inside a subsequent plugin call resolves them
+    /// without needing a prior frontend listing or re-entering the plugin's actor thread.
+    pub(crate) fn ensure_run_configurations_cached(&self, plugin: &str, root: &std::path::Path) {
+        if self.ui.items("runConfigurations", Some(plugin)).is_empty() {
+            return;
+        }
+        if self.shared.run_configurations.read().contains_key(&(plugin.to_owned(), root.to_path_buf())) {
+            return;
+        }
+        self.refresh_plugin_run_configurations(plugin, root);
+    }
+
+    fn refresh_plugin_run_configurations_unchecked(&self, plugin: &str, root: &std::path::Path) {
+        let project = root.to_path_buf();
+        let invocation = ide_plugin::Invocation { workspace_root: Some(project.clone()), ..Default::default() };
+        let result = self.code_call(plugin, invocation, "run-configurations", |rt, ctx| {
+            rt.run_configurations(ctx.workspace_root.unwrap().to_string_lossy().into_owned(), Duration::from_secs(2))
+        });
+        let Ok(items) = result else { return };
+        if let Err(error) = validate_configurations(root, &items) {
+            tracing::warn!(%plugin, %error, "invalid run configurations");
+            return;
+        }
+        self.shared.run_configurations.write().insert((plugin.to_owned(), project), items);
     }
     /// Resolves only an owned plugin test configuration in the client's trusted project.
     fn test_configuration(
@@ -724,32 +786,8 @@ fn validate_plugin_run_args(args: &[String]) -> IdeResult<()> {
 }
 
 pub(super) fn is_loader_env(name: &str) -> bool {
-    let name = name.to_ascii_uppercase();
-    name.starts_with("LD_")
-        || name.starts_with("DYLD_")
-        || matches!(
-            name.as_str(),
-            "GCONV_PATH"
-                | "PYTHONSTARTUP"
-                | "GIT_SSH_COMMAND"
-                | "GIT_SSH"
-                | "GIT_EXEC_PATH"
-                | "GIT_CONFIG_PARAMETERS"
-                | "GIT_CONFIG_COUNT"
-                | "NODE_OPTIONS"
-                | "NODE_PATH"
-                | "PYTHONPATH"
-                | "PYTHONHOME"
-                | "RUBYOPT"
-                | "RUBYLIB"
-                | "PERL5OPT"
-                | "PERL5LIB"
-                | "JAVA_TOOL_OPTIONS"
-                | "_JAVA_OPTIONS"
-                | "JDK_JAVA_OPTIONS"
-                | "BASH_ENV"
-                | "ENV"
-        )
+    ide_extension::is_code_injection_env(name)
+        || matches!(name.to_ascii_uppercase().as_str(), "NODE_PATH" | "PYTHONPATH" | "RUBYLIB" | "PERL5LIB")
 }
 
 fn validate_plugin_run_env(env: &std::collections::BTreeMap<String, String>) -> IdeResult<()> {

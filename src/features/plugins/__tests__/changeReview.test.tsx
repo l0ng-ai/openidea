@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi, onTestFinished as cleanupAfterTest } from "vitest";
 import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
 import type { ReviewReply, FileDiff } from "@/bindings";
 import * as actions from "@/platform/actions";
 import { installFocusScopeTracking } from "@/ui/focusScope";
 import { registerEditorKind } from "@/workbench/contributions";
+import { clearDiffReviews } from "@/workbench/review/diffSession";
 import { createMemoryPluginsBackend, setPluginsBackend } from "../backend";
 import { usePluginCatalogs } from "../pluginText";
 import { bumpView } from "../views/viewStore";
@@ -11,7 +12,19 @@ import { reviewActions } from "../views/reviewActions";
 import { focusedViewItem } from "../views/PluginView";
 import { ChangeReview } from "../views/ChangeReview";
 
+const editor = vi.hoisted(() => ({ path: "", openInput: vi.fn() }));
+vi.mock("@/workbench/contributions", async (original) => ({
+  ...(await original<typeof import("@/workbench/contributions")>()),
+  editorService: () => ({
+    openInput: editor.openInput,
+    openTabs: () => [{ input: { kind: "diff", path: editor.path } }],
+    activeInput: () => ({ kind: "diff", path: editor.path }),
+  }),
+}));
+
 beforeEach(() => {
+  editor.path = "";
+  editor.openInput.mockClear();
   vi.spyOn(actions, "executeAction").mockResolvedValue(true);
   return registerEditorKind({
     kind: "diff",
@@ -20,6 +33,7 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
+  clearDiffReviews();
   setPluginsBackend(null);
   usePluginCatalogs.setState({ catalogs: {} });
   vi.restoreAllMocks();
@@ -46,6 +60,9 @@ function diff(pair: string): FileDiff {
 }
 
 function setup() {
+  const activations: Promise<ReviewReply>[] = [];
+  const locate = vi.fn();
+  const closeDiffReview = vi.fn(async (_session: string) => {});
   const renderReplies: (ReviewReply | Promise<ReviewReply>)[] = [];
   const pendingReads: ReturnType<typeof pending>[] = [];
   const pairs = new Map<string, string>();
@@ -53,6 +70,7 @@ function setup() {
   let next = 0;
   setPluginsBackend({
     ...createMemoryPluginsBackend([]),
+    closeDiffReview,
     async review(_, _view, id, request): Promise<ReviewReply> {
       const pair = pairs.get(id) ?? "1/2";
       switch (request.kind) {
@@ -82,6 +100,18 @@ function setup() {
                   },
                   file: { name: "config.toml", status: "conflicted", comparisonKey: pair },
                 },
+                {
+                  item: {
+                    key: "notes",
+                    label: "notes.md",
+                    icon: null,
+                    detail: null,
+                    parent: null,
+                    expandable: false,
+                    expanded: false,
+                  },
+                  file: { name: "notes.md", status: "added", comparisonKey: "notes" },
+                },
               ],
             },
           };
@@ -91,7 +121,11 @@ function setup() {
           return read.promise;
         }
         case "activate":
+          if (activations.length) return activations.shift()!;
           return { kind: "opened", value: { diff: diff(request.value.comparisonKey), name: null } };
+        case "locate":
+          locate(id, request.value);
+          break;
         case "tree":
           if (request.value.kind === "button") pairs.set(id, pair === "1/2" ? "1/3" : "1/2");
           break;
@@ -102,11 +136,13 @@ function setup() {
       return { kind: "done" };
     },
   });
-  return { renderReplies, pendingReads, closed };
+  return { renderReplies, pendingReads, closed, activations, locate, closeDiffReview };
 }
 
-async function mount() {
-  const { container, unmount } = render(<ChangeReview pluginId="test" view="changes" />);
+async function mount(reviewInEditor = false) {
+  const { container, unmount } = render(
+    <ChangeReview pluginId="test" view="changes" reviewInEditor={reviewInEditor} />,
+  );
   const pane = within(container);
   const row = await pane.findByText("config.toml");
   const select = () => {
@@ -180,6 +216,124 @@ it.each(["success", "error"])("drops a late preview %s after switching pairs on 
       }),
     ),
   );
+});
+
+function discussion(): ReviewReply {
+  return {
+    kind: "discussion",
+    value: {
+      session: "thread-session",
+      path: "dir/config.toml",
+      diff: diff("1/2"),
+      review: { canComment: true, threads: [] },
+    },
+  };
+}
+
+it.each(["opened", "discussion"])("locates only the originating mount for %s diffs", async (kind) => {
+  const { activations, locate } = setup();
+  const open = vi.spyOn(actions, "executeActionOrThrow").mockResolvedValue();
+  vi.mocked(actions.executeAction).mockRestore();
+  cleanupAfterTest(actions.registerActions(reviewActions));
+  const first = await mount();
+  await mount();
+  const regular = vi.spyOn(actions, "executeAction").mockResolvedValue(true);
+  if (kind === "discussion") activations.push(Promise.resolve(discussion()));
+  first.select();
+  first.activate();
+  const calls = kind === "discussion" ? open.mock.calls : regular.mock.calls;
+  await waitFor(() => expect(calls.length).toBe(1));
+  const input = calls[0]![1];
+  if (!input || typeof input !== "object" || !("path" in input) || typeof input.path !== "string")
+    throw new Error("missing diff path");
+  editor.path = input.path;
+  if (kind === "discussion") {
+    expect(input).toMatchObject({ context: { kind: "review.diff", session: "thread-session" } });
+  }
+  regular.mockRestore();
+  await act(async () => {
+    await actions.executeAction("plugins.review.locate", "2");
+    await actions.executeAction("plugins.review.locate", "1");
+  });
+  expect(locate.mock.calls).toEqual([["1", "1/2"]]);
+});
+
+it("drops a superseded editor preview and releases its discussion", async () => {
+  const { activations, closeDiffReview } = setup();
+  const slow = pending();
+  activations.push(slow.promise);
+  const pane = await mount(true);
+  pane.select();
+  await waitFor(() => expect(activations).toHaveLength(0));
+  fireEvent.mouseDown(within(pane.container).getByText("notes.md"), { button: 0 });
+  await act(async () => slow.resolve(discussion()));
+  expect(closeDiffReview).toHaveBeenCalledWith("thread-session");
+  expect(actions.executeAction).toHaveBeenCalledTimes(1);
+  expect(actions.executeAction).toHaveBeenCalledWith(
+    "vcs.openDiff",
+    expect.objectContaining({
+      path: "plugin-diff:/review/1/notes/notes.md",
+      preview: true,
+      focus: false,
+    }),
+  );
+});
+
+it("cancels a pending editor preview when switching back to inline", async () => {
+  vi.mocked(actions.executeAction).mockRestore();
+  cleanupAfterTest(actions.registerActions(reviewActions));
+  const run = vi.spyOn(actions, "executeAction");
+  const { activations, pendingReads } = setup();
+  const slow = pending();
+  activations.push(slow.promise);
+  const pane = await mount(true);
+  pane.select();
+  await waitFor(() => expect(activations).toHaveLength(0));
+  const toggle = within(pane.container).getByRole("button", { name: "Preview Diff" });
+  fireEvent.click(toggle);
+  await waitFor(() => expect(pendingReads).toHaveLength(1));
+  await act(async () => slow.resolve({ kind: "opened", value: { name: null, diff: diff("1/2") } }));
+  expect(run).not.toHaveBeenCalledWith("vcs.openDiff", expect.anything());
+  fireEvent.click(toggle);
+  await waitFor(() => expect(toggle).toHaveAttribute("aria-pressed", "false"));
+  await act(async () => {
+    fireEvent.mouseDown(within(pane.container).getByText("notes.md"), { button: 2 });
+  });
+  expect(run).not.toHaveBeenCalledWith("vcs.openDiff", expect.anything());
+});
+
+it("keeps the same discussion session on Enter after previewing a file", async () => {
+  const { activations } = setup();
+  activations.push(Promise.resolve(discussion()));
+  const open = vi.spyOn(actions, "executeActionOrThrow").mockResolvedValue();
+  const pane = await mount(true);
+  pane.select();
+  const path = "plugin-diff:/review/1/1%2F2/discussion/thread-session/config.toml";
+  await waitFor(() =>
+    expect(open).toHaveBeenCalledWith("vcs.openDiff", expect.objectContaining({ path, preview: true })),
+  );
+  editor.path = path;
+  pane.activate();
+  await waitFor(() =>
+    expect(editor.openInput).toHaveBeenCalledWith({ kind: "diff", path }, { preview: false, focus: true }),
+  );
+  expect(open).toHaveBeenCalledTimes(1);
+  expect(actions.executeAction).not.toHaveBeenCalled();
+});
+
+it("releases a discussion returned after its review pane closed", async () => {
+  const { activations, closeDiffReview } = setup();
+  const open = vi.spyOn(actions, "executeActionOrThrow").mockResolvedValue();
+  const request = pending();
+  activations.push(request.promise);
+  const pane = await mount();
+  pane.select();
+  pane.activate();
+  await waitFor(() => expect(activations.length).toBe(0));
+  pane.unmount();
+  await act(async () => request.resolve(discussion()));
+  expect(open).not.toHaveBeenCalled();
+  expect(closeDiffReview).toHaveBeenCalledWith("thread-session");
 });
 
 it("isolates two mounts of the same project through reversed replies and close during a read", async () => {

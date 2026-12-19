@@ -6,10 +6,13 @@ import {
   isCancelled,
   isTauri,
   nextRequestId,
+  type DuplicateGroup,
   type DuplicateOptions,
   type DuplicatesReport,
+  type Fragment,
   type RequestId,
 } from "@/platform/ipc";
+import { executeAction } from "@/platform/actions";
 import { notifications, toolWindowService } from "@/workbench/contributions";
 import { describeScope, resolveScope, type ScopeChoice } from "./scope";
 
@@ -46,6 +49,8 @@ interface DuplicatesState {
   error: string | null;
   /** Index of the group shown in the preview. */
   selected: number | null;
+  /** Index of the selected fragment in that group; null when the group's row is selected. */
+  fragment: number | null;
   last: { choice: ScopeChoice; options: DuplicateOptions } | null;
 }
 
@@ -55,6 +60,7 @@ const initialDuplicates = (): DuplicatesState => ({
   scopeLabel: null,
   error: null,
   selected: null,
+  fragment: null,
   last: null,
 });
 
@@ -88,6 +94,7 @@ export async function locateDuplicates(choice: ScopeChoice, options: DuplicateOp
     report: null,
     error: null,
     selected: null,
+    fragment: null,
     scopeLabel: describeScope(choice, scope),
     last: { choice, options },
   });
@@ -99,7 +106,7 @@ export async function locateDuplicates(choice: ScopeChoice, options: DuplicateOp
   try {
     const report = await call(commands.analysisLocateDuplicates(id, scope, options));
     if (inflight !== id) return;
-    useDuplicates.setState({ running: false, report, selected: report.groups.length ? 0 : null });
+    useDuplicates.setState({ running: false, report, selected: report.groups.length ? 0 : null, fragment: null });
   } catch (e) {
     if (inflight !== id) return;
     useDuplicates.setState({
@@ -119,4 +126,32 @@ export function rerunDuplicates() {
 /** Source lines of a fragment with their 1-based numbers (the text starts at its first line). */
 export function fragmentLines(text: string, firstLine: number): Array<{ no: number; text: string }> {
   return text.split(/\r\n?|\n/).map((t, i) => ({ no: firstLine + i + 1, text: t }));
+}
+
+/** What Show Diff compares: the fragment at `fragment` with the group's first one, else the group's first two. */
+export function diffPair(group: DuplicateGroup | undefined, fragment: number | null): [Fragment, Fragment] | null {
+  const [first, second] = group?.fragments ?? [];
+  if (!first || !second) return null;
+  if (!fragment) return [first, second];
+  const other = group!.fragments[fragment];
+  return other ? [first, other] : null;
+}
+
+/** {@link diffPair} of the group and fragment selected in the tool window. */
+export function selectedDiffPair(state: DuplicatesState = useDuplicates.getState()): [Fragment, Fragment] | null {
+  const { report, selected, fragment } = state;
+  return diffPair(selected !== null ? report?.groups[selected] : undefined, fragment);
+}
+
+/** Opens two fragments in the diff viewer, as IDEA's Duplicates tool window shows a group. */
+export async function showDuplicatesDiff(pair: [Fragment, Fragment] | null = selectedDiffPair()): Promise<void> {
+  if (!pair) return;
+  const [left, right] = pair.map((f) => ({ text: f.text, label: `${f.relPath}:${f.range.start.line + 1}` }));
+  // Not the file's own path: the sides are fragments, so Jump to Source must not map them onto it.
+  await executeAction("diff.compareTexts", {
+    path: `duplicates:${pair[1].relPath}`,
+    title: `${left!.label} ↔ ${right!.label}`,
+    left,
+    right,
+  });
 }

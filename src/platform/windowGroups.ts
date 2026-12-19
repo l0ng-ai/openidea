@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { call, commands, isTauri, onIdeEvent, type WindowTab } from "./ipc";
-import { startupLaunchHandled, useProject } from "./project";
+import { startupLaunchHandled, startupLaunchedProject, useProject } from "./project";
 import { setContext } from "./context";
 
 export const useWindowGroup = create<{ tabs: WindowTab[] }>(() => ({ tabs: [] }));
@@ -39,6 +39,9 @@ export function installWindowGroups(): () => void {
   const restore = async () => {
     await startupLaunchHandled();
     if (disposed || !useProject.getState().project) return;
+    // An explicit launch wins over the last session's windows, as in reopenLastProject:
+    // starting with a folder restores nothing but that folder's own window.
+    if (startupLaunchedProject()) return;
     await call(commands.windowGroupRestore());
     if (!disposed) await refreshWindowGroup();
   };

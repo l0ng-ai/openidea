@@ -133,6 +133,18 @@ describe("Spring mappings (Java)", () => {
     });
   });
 
+  it("encodes literal query parameters without escaping request variables", () => {
+    const [controller] = springControllers(`@RestController
+class SearchController {
+    @GetMapping(path = "/search", params = "tag=R&D")
+    String search(@RequestParam(name = "lang+id", defaultValue = "C++ #1") String lang,
+                  @RequestParam("q") String q) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost:8080" })).toBe(
+      "### SearchController.search\nGET http://localhost:8080/search?lang%2Bid=C%2B%2B%20%231&q={{q}}&tag=R%26D\n",
+    );
+  });
+
   it("renders requests with path variables, query and JSON body", () => {
     const host = "http://localhost:8080";
     expect(renderRequest(byMethod(eps, "list"), { host })).toBe(
@@ -199,6 +211,22 @@ describe("Spring mappings (Kotlin)", () => {
 });
 
 describe("mapping conditions", () => {
+  it("uses required mapping values for bound request parameters and headers", () => {
+    const [controller] = springControllers(`
+@RestController
+@RequestMapping(params = {"mode=preview", "page"}, headers = "X-Format=short")
+class ReportController {
+    @GetMapping(path = "/report", params = "type=csv")
+    String report(@RequestParam(defaultValue = "all") String mode, @RequestParam("type") String kind,
+                  @RequestParam(defaultValue = "1") int page, @RequestHeader("x-format") String format) {
+        return "";
+    }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost:8080" })).toBe(
+      "### ReportController.report\nGET http://localhost:8080/report?mode=preview&type=csv&page=1\nx-format: short\n",
+    );
+  });
+
   it("keeps a value that has its own '='", () => {
     const [controller] = springControllers(`package demo;
 import org.springframework.web.bind.annotation.*;
@@ -457,5 +485,41 @@ public class OwnerRestController implements OwnersApi, java.io.Serializable {
   it("finds nothing extra without the interface", () => {
     const [ctrl] = controllersOf(controller('@RequestMapping("/api")'));
     expect(ctrl!.endpoints.map((e) => e.methodName)).toEqual(["count"]);
+  });
+});
+
+describe("generic return types", () => {
+  it("marks mappings whose return types have comma-separated type arguments", () => {
+    const [controller] = springControllers(`package demo;
+
+import java.util.List;
+import java.util.Map;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/demo")
+public class DriverConnectionController {
+    @PostMapping("/driver/connect")
+    public ResponseEntity<String> connect() {
+        return ResponseEntity.ok("");
+    }
+
+    @PostMapping("/driver/connect2")
+    public Map<String, Object> connect2() {
+        return ResponseEntity.ok(new HashMap<>());
+    }
+
+    @PostMapping("/driver/connect3")
+    public List<String> list() {
+        return ResponseEntity.ok(Collections.emptyList());
+    }
+}
+`);
+    expect(controller!.endpoints.map((e) => [e.httpMethod, e.paths[0], e.methodName])).toEqual([
+      ["POST", "/demo/driver/connect", "connect"],
+      ["POST", "/demo/driver/connect2", "connect2"],
+      ["POST", "/demo/driver/connect3", "list"],
+    ]);
   });
 });

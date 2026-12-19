@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { HighlightedText } from "./HighlightedText";
 import { List, listNavigate } from "./List";
-import { fuzzyMatch, indexRuns } from "./match";
+import { fuzzyMatch, indexRuns, wordMatch } from "./match";
 
 type Row = { section: string } | { name: string; hits: number[] };
 const items: Row[] = [
@@ -33,6 +33,18 @@ describe("HighlightedText", () => {
     expect(fuzzyMatch("OrderController", "con")).toEqual([5, 6, 7]);
     expect(fuzzyMatch("OrderController", "oc")).toEqual([0, 5]);
     expect(fuzzyMatch("OrderController", "xyz")).toBeNull();
+  });
+
+  it("keeps match indices on the text when a letter lower-cases to two code units", () => {
+    // "İ".toLowerCase() is "i̇" (two code units), which shifted every index after it.
+    expect(fuzzyMatch("İletişimController", "con")).toEqual([8, 9, 10]);
+    expect(wordMatch("İletişimController", "con")).toEqual([8, 9, 10]);
+    expect(fuzzyMatch("İletişimForm", "if")).toEqual([0, 8]);
+    expect(fuzzyMatch("İletişimForm", "ilf")).toEqual([0, 1, 8]);
+    expect(fuzzyMatch("İletişim", "İle")).toEqual([0, 1, 2]);
+    expect(fuzzyMatch("Kayıt İşlemi", "işl")).toEqual([6, 7, 8]);
+    expect(fuzzyMatch("İletişim", "xyz")).toBeNull();
+    expect(fuzzyMatch("İ ΟΔΟΣ", "ΟΔΟΣ")).toEqual([2, 3, 4, 5]);
   });
 });
 

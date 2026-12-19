@@ -361,6 +361,7 @@ fn spawn_login_pty(
         cols: if cols == 0 { 80 } else { cols },
         rows: if rows == 0 { 20 } else { rows },
         shell_integration: false,
+        use_project_sdks: false,
     };
     let exit_channel = on_event.clone();
     host.terminals.spawn_program(
@@ -1053,6 +1054,13 @@ pub async fn agent_probe(host: &Host, window: &str, provider: String, refresh: b
     host.project(window)?.agents.probe(&provider, refresh).await
 }
 
+/// Refresh the subscription windows of a connected agent session.
+#[command(trust = trusted)]
+pub async fn agent_refresh_usage_limits(host: &Host, window: &str, task: String) -> IdeResult<()> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.refresh_usage_limits(&task).await
+}
+
 /// Reads the running session's context categories without sending a prompt.
 #[command(trust = trusted)]
 pub async fn agent_context_usage(host: &Host, window: &str, task: String) -> IdeResult<AgentContextUsage> {
@@ -1178,6 +1186,15 @@ pub fn agent_unarchive(host: &Host, window: &str, task: String) -> IdeResult<()>
     match host.automations.authorized_local_manager(host, window, &task, false)? {
         Some(mgr) => mgr.unarchive(&task),
         None => host.project(window)?.agents.unarchive(&task),
+    }
+}
+
+/// The agent's own session id for `task`, for resuming it in the agent's CLI.
+#[command(trust = always)]
+pub fn agent_session_id(host: &Host, window: &str, task: String) -> IdeResult<Option<String>> {
+    match host.automations.authorized_local_manager(host, window, &task, false)? {
+        Some(mgr) => mgr.session_id(&task),
+        None => host.project(window)?.agents.session_id(&task),
     }
 }
 
@@ -3868,6 +3885,7 @@ ide_command::domain!(
     agent_archive,
     agent_base_text,
     agent_cancel,
+    agent_refresh_usage_limits,
     agent_context_usage,
     agent_changes,
     agent_cli_install,
@@ -3990,6 +4008,7 @@ ide_command::domain!(
     agent_swarm_resume,
     agent_swarm_stop,
     agent_unarchive,
+    agent_session_id,
     agent_unqueue,
     agent_unsubscribe,
     agent_workspace_observability,

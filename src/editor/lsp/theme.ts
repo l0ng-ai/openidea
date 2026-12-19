@@ -599,7 +599,7 @@ export const lspTheme = EditorView.theme({
     justifyContent: "center",
     width: "18px",
     color: "var(--fg-bulb, var(--warning))",
-    cursor: "pointer",
+    cursor: "default",
   },
   // Above the sticky gutters (z-index 200).
   ".cm-lsp-bulb-gutter": { zIndex: "201", backgroundColor: "var(--bg-editor-gutter, var(--bg-editor))" },
@@ -673,7 +673,8 @@ export const lspTheme = EditorView.theme({
   ".cm-sem-js-interface": inheritedStyle("javascript-interface", "type"),
   ".cm-sem-js-type-alias": inheritedStyle("javascript-type-alias", "type"),
   ".cm-sem-js-type-parameter": inheritedStyle("javascript-type-parameter", "type"),
-  // IntelliJ's Java Interface / Abstract class / Enum / Type parameter: unset, they keep the type colour.
+  // IntelliJ's Java Interface / Abstract class / Enum: unset, they keep the type colour. Type parameters
+  // have their own colour in the built-in themes; a theme without one keeps the type colour.
   ".cm-sem-java-interface": inheritedStyle("java-interface", "type"),
   ".cm-sem-java-abstract-class": inheritedStyle("java-abstract-class", "type"),
   ".cm-sem-java-enum": inheritedStyle("java-enum", "type"),
@@ -694,6 +695,8 @@ export const lspTheme = EditorView.theme({
   // Kotlin's top-level function calls; a library's own stay Predefined functions (the rule below).
   ".cm-sem-kotlin-extension-call": inheritedStyle("kotlin-extension-call", "function-call"),
   ".cm-sem-kotlin-package-call": inheritedStyle("kotlin-package-call", "function-call"),
+  // IntelliJ's Kotlin type parameter falls back to Java's.
+  ".cm-sem-kotlin-type-parameter": inheritedStyle("kotlin-type-parameter", "java-type-parameter"),
   // Predefined function / type: unset, they keep the Predefined symbol style.
   ".cm-sem-function:where(.cm-sem-builtin)": inheritedStyle("builtin-function", "builtin"),
   ".cm-sem-function.cm-sem-python-method-call": semanticStyle("python-method-call", "function-call"),
@@ -729,6 +732,7 @@ export const lspTheme = EditorView.theme({
   ".cm-sem-php-named-argument": inheritedStyle("php-named-argument", "param"),
   ".cm-sem-php-this": inheritedStyle("php-this", "param"),
   ".cm-sem-php-promoted-property": inheritedStyle("php-promoted-property", "param"),
+  ".cm-sem-php-class-reference": inheritedStyle("php-class-reference", "type"),
   ".cm-sem-php-attribute-bracket": inheritedStyle("php-attribute-bracket", "decorator"),
   ".cm-sem-php-cast": fallbackStyle("php-cast", ["builtin-type", "builtin"]),
   ".cm-sem-go-package": semanticStyle("go-package", "namespace"),
@@ -741,6 +745,7 @@ export const lspTheme = EditorView.theme({
   ".cm-sem-rust-trait": inheritedStyle("rust-trait", "type"),
   ".cm-sem-rust-type-parameter": inheritedStyle("rust-type-parameter", "type"),
   ".cm-sem-rust-lifetime": inheritedStyle("rust-lifetime", "decorator"),
+  ".cm-sem-rust-format-specifier": inheritedStyle("rust-format-specifier", "escape"),
   ".cm-sem-rust-doc-comment": semanticStyle("doc-comment", "comment"),
   // RustRover's trait methods (`into`, `to_string`): italic in the function colour.
   ".cm-sem-rust-trait-method": { fontStyle: "italic" },

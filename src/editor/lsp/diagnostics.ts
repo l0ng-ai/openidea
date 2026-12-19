@@ -11,6 +11,7 @@ import { forEachDiagnostic, linter, setDiagnostics, type Diagnostic as LintDiagn
 import type { Diagnostic, Severity } from "@/bindings";
 import { commands, ideEventsReady, isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { useRemote } from "@/platform/remote";
 import { publishLocalDiagnostics } from "@/platform/localDiagnostics";
 import { intentionsChanged, isLibraryPath, scrollbarMarks, shownAgain, type ScrollbarMark } from "@/editor/api";
 import { inlineBackground } from "@/editor/core/cm/inlineBg";
@@ -114,6 +115,13 @@ export function subscribeDiagnostics(path: string, l: Listener): () => void {
   };
 }
 
+function clearDiagnostics() {
+  if (!byPath.size && !stamps.size) return;
+  byPath.clear();
+  stamps.clear();
+  listeners.forEach((set) => set.forEach((l) => l()));
+}
+
 export function installDiagnosticsEvents(): () => void {
   const off = onIdeEvent("diagnostics", (e) => storeDiagnostics(e.path, e.source, e.items, true));
   // Diagnostics published before this window (re)loaded were missed: ask for them again.
@@ -125,7 +133,16 @@ export function installDiagnosticsEvents(): () => void {
   };
   if (useProject.getState().project) resend();
   const offProject = useProject.subscribe((s, prev) => {
-    if (s.project?.root !== prev.project?.root && s.project) resend();
+    if (s.project?.root === prev.project?.root) return;
+    clearDiagnostics();
+    if (s.project) resend();
+  });
+  const offRemote = useRemote.subscribe((s, prev) => {
+    const changedSession = s.session !== prev.session;
+    const lostConnection = s.lost !== null && prev.lost === null;
+    if (!prev.session || (!changedSession && !lostConnection)) return;
+    clearDiagnostics();
+    if (changedSession && s.session && useProject.getState().project) resend();
   });
   // Another inspection profile (or edits to it) re-filters every open file.
   const offProfile = subscribeInspectionProfile(() => listeners.forEach((set) => set.forEach((l) => l())));
@@ -133,6 +150,7 @@ export function installDiagnosticsEvents(): () => void {
     off();
     offProfile();
     offProject();
+    offRemote();
   };
 }
 
@@ -194,12 +212,16 @@ export interface ProblemMark extends ScrollbarMark {
   severity: Severity;
 }
 
+/** Unused code reported below a warning: only greyed out, not counted or marked (IDEA's Unused symbol). */
+export const isQuietUnused = (d: LintDiagnostic) =>
+  (d.severity === "hint" || d.severity === "info") && !!d.markClass?.includes("cm-lsp-unnecessary");
+
 /** Overview-lane (scrollbar) marks for diagnostics, errors on top. */
 export function diagnosticMarks(diags: readonly LintDiagnostic[]): ProblemMark[] {
   const out: ProblemMark[] = [];
   for (const d of diags) {
     const color = MARK_COLOR[d.severity];
-    if (!color || d.markClass?.includes("cm-lsp-unnecessary") || d.markClass?.includes("cm-lsp-typo")) continue;
+    if (!color || isQuietUnused(d) || d.markClass?.includes("cm-lsp-typo")) continue;
     out.push({
       from: d.from,
       to: d.to,

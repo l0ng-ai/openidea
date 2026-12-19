@@ -108,6 +108,59 @@ test("offers file templates for the selected workspace member", async ({ workben
   await expect(page.locator(".cm-content")).toContainText("<script>");
 });
 
+test("judges non-member directories by their nearest project-marker ancestor", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const markers: Record<string, string[]> = {
+      "/work": ["go.mod"],
+      "/work/frontend": ["package.json", "vue.config.js"],
+      "/work/src-tauri": ["Cargo.toml"],
+    };
+    const entry = (dir: string, name: string, kind: string) => ({
+      name,
+      path: `${dir}/${name}`,
+      kind,
+      size: 0,
+      mtimeMs: 0,
+    });
+    window.__ipc.handlers.fs_read_dir = ({ path }) => {
+      const files = (markers[String(path)] ?? []).map((name) => entry(String(path), name, "file"));
+      // The subprojects are folders of the window's one project, not workspace members.
+      return path === "/work"
+        ? [entry("/work", "frontend", "dir"), entry("/work", "src-tauri", "dir"), ...files]
+        : files;
+    };
+    window.__ipc.handlers.run_configs = () => [];
+    window.__ipc.handlers.project_roots = () => ({ folders: [] });
+    const module = "/src/platform/project.ts";
+    const { useProject } = await import(/* @vite-ignore */ module);
+    useProject.setState({
+      project: {
+        ...useProject.getState().project,
+        name: "Monorepo",
+        root: "/work",
+        workspace: { version: 1, name: "Monorepo", projects: ["/work"] },
+      },
+    });
+  });
+  const newMenu = async (path: string) => {
+    await page.locator(`[data-project-path="${path}"]`).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "New", exact: true }).hover();
+    await expect(page.getByRole("menuitem", { name: "From Template…", exact: true })).toBeVisible();
+  };
+  await newMenu("/work/frontend");
+  await expect(page.getByRole("menuitem", { name: "Vue Component", exact: true })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Go File", exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+
+  await newMenu("/work/src-tauri");
+  await expect(page.getByRole("menuitem", { name: "Rust File", exact: true })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Vue Component", exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+});
+
 test("uses the single project's type in the keyboard New popup", async ({ workbench: page }) => {
   await stubDesktop(page);
   await page.evaluate(async () => {

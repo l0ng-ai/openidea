@@ -28,7 +28,7 @@ import { copyText, fileIconName } from "@/ui";
 import { editorService, type DeclarationChoice } from "@/workbench/contributions";
 import { hasMermaid, renderMermaidIn } from "@/features/viewers/markdown/mermaid";
 import { subscribeTheme, themeKey } from "@/platform/themeWatch";
-import { fileHref, pathLink, symbolRef, type PathLink, type SymbolRef } from "./conversation";
+import { fileHref, pathLink, symbolRef, webUrl, type PathLink, type SymbolRef } from "./conversation";
 import {
   fetchGithubMeta,
   getResolvedMeta,
@@ -583,6 +583,16 @@ function paintGithubPill(anchor: HTMLAnchorElement, item: ParsedGithubItemUrl, m
 function enhance(root: HTMLElement, cwd: string, home: string | null, images: MessageImages): () => void {
   let alive = true;
   const disposeImages = loadImages(root, cwd, images);
+  root.querySelectorAll<HTMLElement>("code").forEach((code) => {
+    if (code.children.length > 0 || code.closest("pre, a, button")) return;
+    const url = webUrl(code.textContent ?? "");
+    if (!url) return;
+    const anchor = code.ownerDocument.createElement("a");
+    anchor.setAttribute("href", url);
+    anchor.classList.add(styles.urlLink!);
+    code.replaceWith(anchor);
+    anchor.append(code);
+  });
   root.querySelectorAll<HTMLAnchorElement>("a[href]").forEach((anchor) => {
     const href = anchor.getAttribute("href")!;
     const link = fileHref(href, cwd, home);
@@ -954,6 +964,8 @@ export function Markdown({
         const a = target.closest("a");
         if (!a) return;
         e.preventDefault();
+        const sel = window.getSelection();
+        if (e.detail > 0 && sel && !sel.isCollapsed && a.contains(sel.anchorNode) && a.contains(sel.focusNode)) return;
         const href = a.getAttribute("href") ?? "";
         if (boardPost && a.dataset.postSeq) {
           boardPost.onJump(Number(a.dataset.postSeq));

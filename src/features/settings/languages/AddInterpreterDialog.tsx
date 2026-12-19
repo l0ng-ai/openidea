@@ -133,7 +133,14 @@ export function AddInterpreterDialog({
     }
     return [...seen.values()].sort((a, b) => b.label.localeCompare(a.label, undefined, { numeric: true }));
   })();
-  const baseOptions = kind === "conda" ? versionOptions : bases.map(toOption);
+  // A base picked with Browse… joins the list, so the field shows it (detection may have found none).
+  const baseOptions =
+    kind === "conda"
+      ? versionOptions
+      : [
+          ...(base && !bases.some((s) => s.path === base) ? [{ value: base, label: tildify(base) }] : []),
+          ...bases.map(toOption),
+        ];
   // The newest local version by default, as before; CONDA_DEFAULT_VERSION when nothing is installed.
   // None while detecting, so the default doesn't change under the user once interpreters arrive.
   const condaDefault = loading

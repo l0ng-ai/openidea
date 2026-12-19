@@ -6,7 +6,7 @@
  */
 import { registerActions, type Action } from "@/platform/actions";
 import { getContext } from "@/platform/context";
-import { call, commands, type FileProbe } from "@/platform/ipc";
+import { call, commands, isErrorKind, type FileProbe } from "@/platform/ipc";
 import { activeEditor, useEditorRegistry } from "@/editor/api";
 import { openWithSystemApp } from "@/platform/fileManager";
 import { onFileTypesChange } from "@/platform/fileTypes";
@@ -39,7 +39,7 @@ import {
   isSvgPath,
   wantsHexView,
 } from "./fileKinds";
-import { ImageViewer, toggleChessboard, useImageViewers } from "./ImageViewer";
+import { ImageViewer, toggleChessboard, toggleGrid, useImageViewers } from "./ImageViewer";
 import { HexViewer } from "./HexViewer";
 import { MediaViewer } from "./MediaViewer";
 import { isMediaPath, MAX_MEDIA_SIZE } from "./previewMedia";
@@ -103,6 +103,11 @@ function imageActions(): Action[] {
       icon: "chessboard",
       keywords: ["transparency", "background"],
       toggled: () => useImageViewers.getState().chessboard,
+    }),
+    image("image.toggleGrid", "Show Grid", toggleGrid, {
+      icon: "grid",
+      keywords: ["pixel", "pixels", "lines"],
+      toggled: () => useImageViewers.getState().grid,
     }),
   ];
 }
@@ -254,8 +259,12 @@ export function activate(): () => void {
       id: "viewers.hex",
       order: 50,
       resolve: async (path) => {
-        const found = await probe(path);
-        return wantsHexView(found) ? binaryInput(path, found) : null;
+        // A file that doesn't exist yet (one a template is about to create) isn't binary.
+        const found = await probe(path).catch((e: unknown) => {
+          if (isErrorKind(e, "notFound")) return null;
+          throw e;
+        });
+        return found && wantsHexView(found) ? binaryInput(path, found) : null;
       },
     }),
     registerTextEditorWrapper({

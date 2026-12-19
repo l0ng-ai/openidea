@@ -291,6 +291,50 @@ describe("editor font size actions", () => {
     expect(preview.style.getPropertyValue("--markdown-font-zoom")).toBe("1px");
   });
 
+  it("scales Live Preview via font zoom actions, ⌘/Ctrl+wheel, and ⌘/Ctrl+=/- when focused", async () => {
+    const md = open(mdCtx);
+    activate(md);
+    act(() => useMarkdownModes.setState((s) => ({ byTab: { ...s.byTab, t: "live" } })));
+    render(
+      <MarkdownEditor path={mdCtx.path} tabId="t">
+        <div />
+      </MarkdownEditor>,
+    );
+    disposers.push(registerActions(markdownPreviewFontActions()));
+    disposers.push(installKeyboardDispatcher(window));
+
+    const prose = await screen.findByRole("textbox", { name: "Rich Markdown editor" });
+    const richRoot = prose.closest<HTMLElement>("[data-markdown-rich-editor]")!;
+    expect(richRoot.style.getPropertyValue("--markdown-font-zoom")).toBe("0px");
+
+    act(() => prose.focus());
+    expect(useContextKeys.getState().markdownPreviewFocus).toBe(true);
+
+    await act(() => executeAction("editor.increaseFontSize"));
+    expect(richRoot.style.getPropertyValue("--markdown-font-zoom")).toBe("1px");
+
+    applyKeymapSettings("intellij-macos", {});
+    prose.dispatchEvent(new KeyboardEvent("keydown", { key: "=", code: "Equal", metaKey: true, bubbles: true }));
+    await act(() => Promise.resolve());
+    expect(richRoot.style.getPropertyValue("--markdown-font-zoom")).toBe("2px");
+
+    prose.dispatchEvent(new KeyboardEvent("keydown", { key: "-", code: "Minus", metaKey: true, bubbles: true }));
+    await act(() => Promise.resolve());
+    expect(richRoot.style.getPropertyValue("--markdown-font-zoom")).toBe("1px");
+
+    act(() => useProject.setState({ settings: { editor: { general: { wheelZoom: true } } } } as never));
+    act(() => {
+      prose.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -100 }));
+    });
+    expect(richRoot.style.getPropertyValue("--markdown-font-zoom")).toBe("2px");
+
+    await act(() => executeAction("editor.resetFontSize"));
+    expect(richRoot.style.getPropertyValue("--markdown-font-zoom")).toBe("0px");
+
+    act(() => prose.blur());
+    expect(useContextKeys.getState().markdownPreviewFocus).toBe(false);
+  });
+
   it("sizes embedded excalidraw.svg, graph SVGs and raster images so they scale with font zoom", async () => {
     const box = (img: HTMLImageElement) => img.closest<HTMLElement>(".image-zoom")!;
     const excalidrawSvg =

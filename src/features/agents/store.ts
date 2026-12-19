@@ -3,6 +3,7 @@ import { firstEntry, historyPage, withHistoryTimeout, withPage } from "./history
 import { bindMobileImages, clearMobileImages, originalImages } from "./mobileImages";
 import { hostSupports } from "@/platform/hostCommands";
 import { phoneServes } from "@/phone/route";
+import { useActiveWorkspace } from "@/platform/phoneWorkspace";
 import { Channel } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import type {
@@ -36,7 +37,6 @@ import { basename, useProject } from "@/platform/project";
 import { isRemoteWindow, projectLocation } from "@/platform/remote";
 import { defaultTaskProject } from "./project";
 import { call, commands, isTauri, nextRequestId } from "@/platform/ipc";
-import { editorContext } from "./composerContext";
 import { editorService, notifications, notifyTabTitlesChanged, toolWindowService } from "@/workbench/contributions";
 import { tx } from "@/platform/i18n";
 import { confirm, showError } from "@/workbench/messages";
@@ -82,6 +82,7 @@ import {
   isWaitingForNetwork,
   providerIcon,
   sessionKey,
+  updateEntryInPlace,
   upsertEntry,
 } from "./model";
 import { collectBatchTasks, type CompareAttemptTarget, type CompareJudgeTarget } from "./compareModel";
@@ -93,6 +94,8 @@ import {
   MAX_STASHES,
   PINNED_MODELS_KEY,
   SESSION_LOCATION_KEY,
+  draftStorageKey,
+  draftWorkspace,
   flushComposerDrafts,
   load,
   loadSavedComposerDrafts,
@@ -106,12 +109,13 @@ import {
   saveStashes,
   savedDraft,
   scheduleSaveComposerDrafts,
+  setDraftWorkspace,
   type Draft,
   type QueuedEditState,
   type SessionLocation,
   type StashedPrompt,
 } from "./storePersistence";
-import { sessionLocation, useAgents, type AgentsState } from "./storeState";
+import { limitKey, sessionLocation, useAgents, type AgentsState } from "./storeState";
 
 export {
   HOME,
@@ -291,6 +295,14 @@ export function setDraftOption(id: string, value: string) {
 export const composerDraft = (key: string) =>
   taskWindowDraft(key) ?? useAgents.getState().composers.get(key) ?? emptyDraft();
 
+/** Images exist only in memory (storage omits them), so reloading the page would lose them. */
+export function hasUnsentImages(): boolean {
+  const { composers, stashes, queuedEdits } = useAgents.getState();
+  const edits = [...queuedEdits.values()];
+  const drafts = [...composers.values(), ...stashes, ...edits.flatMap((edit) => [edit.stashed, edit.original.prompt])];
+  return drafts.some((draft) => !!draft?.images?.length);
+}
+
 export function updateComposer(key: string, patch: Partial<ComposerDraft>) {
   if (patch.text !== undefined || patch.images !== undefined) {
     const draft = composerDraft(key);
@@ -412,7 +424,7 @@ export function deleteStashedPrompt(stashId: string) {
 }
 
 /** An acknowledgement consumes only the submitted revision, in the same project connection. */
-function clearSubmittedComposer(key: string, submitted: ComposerDraft, started: number, nextKey = key) {
+function clearSubmittedComposer(key: string, submitted: ComposerDraft, started: number) {
   useAgents.setState((s) => {
     if (generation !== started) return s;
     const queuedEdit = s.queuedEdits.get(key);
@@ -423,12 +435,6 @@ function clearSubmittedComposer(key: string, submitted: ComposerDraft, started: 
     }
     const composers = new Map(s.composers);
     composers.set(key, queuedEdit?.stashed ?? emptyDraft());
-    if (submitted.removedEditor && !queuedEdit?.stashed && (nextKey === key || !composers.has(nextKey))) {
-      composers.set(nextKey, {
-        ...emptyDraft(),
-        removedEditor: { path: submitted.removedEditor.path, untilSend: false },
-      });
-    }
     saveComposerDraftsImmediate(composers);
     return { composers, queuedEdits };
   });
@@ -464,6 +470,7 @@ function takeSubmittedComposer(key: string, submitted: ComposerDraft) {
           ? submitted
           : {
               ...current,
+              ...(current.swarm || submitted.swarm ? { swarm: true } : {}),
               ...prependImagePrompt(current, submitted),
               files: [
                 ...submitted.files,
@@ -711,16 +718,41 @@ async function subscribeTasks(channel: Channel<AgentEvent>) {
 export async function connect(resume?: AbortSignal): Promise<void> {
   if (!isTauri()) return;
   for (const restore of [...pendingRestores]) restore();
+  const project = useProject.getState().project;
+  const key = useActiveWorkspace.getState().current ? projectLocation(project?.root) : null;
+  const cached = key ? phoneDrafts.get(key) : undefined;
+  if (key !== draftWorkspace()) {
+    leaveWorkspace();
+    if (key) {
+      setDraftWorkspace(key);
+      useAgents.setState({
+        ...(cached ?? {
+          composers: loadSavedComposerDrafts(),
+          history: load<string[]>(draftStorageKey(HISTORY_KEY), []),
+          stashes: loadSavedStashes(),
+        }),
+        providers: [],
+        limits: new Map(),
+      });
+      phoneDrafts.delete(key);
+    }
+  }
   stopOrganizationSync();
   const gen = ++generation;
+  // A parked phone draft keeps its live worktree, but not another member's settings.
+  const member = cached?.draft.projectRoot;
+  const members = project?.workspace?.projects;
+  const keepDraft = cached && (member ? members?.includes(member) : !members?.length);
   // Before the first await: the New Task page must not save the previous project's agent here.
-  if (!resume) restoreProjectDraft();
+  if (!resume && !keepDraft) restoreProjectDraft();
   clearChangeRefreshes();
   const channel = new Channel<AgentEvent>();
-  // Events can overtake a compressed snapshot while it is being decoded.
-  let pending: AgentEvent[] | null = resume ? [] : null;
+  // Events can overtake the snapshot reply; a compressed snapshot widens that window.
+  // Buffer every connect and replay after setState. Entry reloads stay resume-only.
+  let pending: AgentEvent[] | null = [];
+  let accepting = true;
   channel.onmessage = (e) => {
-    if (gen !== generation || resume?.aborted) return;
+    if (!accepting || gen !== generation || resume?.aborted) return;
     if (pending) pending.push(e);
     else onEvent(e);
   };
@@ -728,6 +760,9 @@ export async function connect(resume?: AbortSignal): Promise<void> {
   try {
     tasks = await subscribeTasks(channel);
   } catch (e) {
+    // The callback outlives this function. Drop the buffer so a failed subscribe cannot retain later events.
+    accepting = false;
+    pending = null;
     if (resume) throw e;
     if (gen === generation)
       useAgents.setState({
@@ -736,9 +771,13 @@ export async function connect(resume?: AbortSignal): Promise<void> {
       });
     return;
   }
-  if (gen !== generation || resume?.aborted) return;
+  if (gen !== generation || resume?.aborted) {
+    accepting = false;
+    pending = null;
+    return;
+  }
   const root = useProject.getState().project?.root;
-  const location = projectLocation(root);
+  const location = key ?? projectLocation(root);
   // Only the main desktop window has a project-local list to seed the host.
   const organizeRoot = phoneServes("agent_organize") || auxiliaryWindow() ? null : location;
   const initialUnread = new Set<string>();
@@ -771,6 +810,7 @@ export async function connect(resume?: AbortSignal): Promise<void> {
   useAgents.setState({
     loaded: true,
     error: null,
+    ...(key && !tasks.some((t) => t.id === useAgents.getState().docked) ? { docked: null } : {}),
     tasks: new Map(tasks.map((t) => [t.id, t])),
     unread: initialUnread,
     entries,
@@ -798,7 +838,7 @@ export async function connect(resume?: AbortSignal): Promise<void> {
   // The task list is usable while the host discovers installed providers.
   const providersReady = useProject.getState().project?.trusted !== false ? refreshProviders() : undefined;
   notifyTabTitlesChanged();
-  void loadSwarms();
+  void loadSwarms(() => gen === generation && !resume?.aborted);
   if (
     !auxiliaryWindow() &&
     useProject.getState().project?.trusted !== false &&
@@ -889,6 +929,22 @@ function onEntryEvent(s: AgentsState, e: EntryEvent) {
       else if (changed) bumpEntryRevision(key);
       return;
     }
+  } else {
+    const index = e.index - firstEntry(current);
+    if (index < 0) return;
+    const have = current[index];
+    if (
+      have &&
+      (have.type === "agent" || have.type === "thought") &&
+      e.entry.type === have.type &&
+      have.text.length > e.entry.text.length &&
+      have.text.startsWith(e.entry.text)
+    )
+      return;
+    if (have && updateEntryInPlace(current, index, e.entry)) {
+      if (have !== e.entry) bumpEntryRevision(key);
+      return;
+    }
   }
   const next = applyEntryEvent(current, e);
   if (!next) void loadEntries(e.task, e.subagent);
@@ -909,16 +965,17 @@ function forgetClosed(taskId: string) {
   if (idx >= 0) closedTaskMru.splice(idx, 1);
 }
 
-function clearTaskMaps(taskId: string) {
+function clearTaskMaps(taskId: string, keepPosition = false) {
   forgetClosed(taskId);
   for (const key of [...arrivedWhileLoading.keys()]) {
     if (isTaskKey(key, taskId)) arrivedWhileLoading.delete(key);
   }
   // Mounted streams write into this map directly, so it is pruned in place rather than replaced.
   const positions = useAgents.getState().scrollPositions;
-  for (const key of [...positions.keys()]) {
-    if (isTaskKey(key, taskId)) positions.delete(key);
-  }
+  if (!keepPosition)
+    for (const key of [...positions.keys()]) {
+      if (isTaskKey(key, taskId)) positions.delete(key);
+    }
   const revisions = useAgents.getState().entryRevisions;
   for (const key of [...revisions.keys()]) {
     if (isTaskKey(key, taskId)) revisions.delete(key);
@@ -962,8 +1019,8 @@ function withoutTaskCache(s: AgentsState, taskId: string): Partial<AgentsState> 
   };
 }
 
-function dropTaskCache(taskId: string) {
-  clearTaskMaps(taskId);
+function dropTaskCache(taskId: string, keepPosition = false) {
+  clearTaskMaps(taskId, keepPosition);
   useAgents.setState((s) => withoutTaskCache(s, taskId) ?? s);
 }
 
@@ -1015,13 +1072,67 @@ export function releaseClosedTaskCache(taskId: string) {
   closedTaskMru.push(taskId);
   while (closedTaskMru.length > CACHED_CLOSED_TASKS) {
     const oldest = closedTaskMru.shift()!;
-    if (!isTaskOpenInUi(oldest)) dropTaskCache(oldest);
+    if (!isTaskOpenInUi(oldest)) dropTaskCache(oldest, !!draftWorkspace());
   }
+}
+
+// Keep image attachments, queue edits and reading positions in memory; the usual
+// debounced text/file persistence remains the fallback after a cold launch.
+type PhoneDrafts = Pick<
+  AgentsState,
+  | "draft"
+  | "composers"
+  | "stashes"
+  | "history"
+  | "queuedEdits"
+  | "scrollPositions"
+  | "docked"
+  | "homeOpen"
+  | "lastComposer"
+  | "lastTask"
+>;
+const phoneDrafts = new Map<string, PhoneDrafts>();
+
+function leaveWorkspace() {
+  const workspace = draftWorkspace();
+  if (!workspace) return;
+  const { draft, composers, stashes, history, queuedEdits, scrollPositions, docked, homeOpen, lastComposer, lastTask } =
+    useAgents.getState();
+  phoneDrafts.set(workspace, {
+    draft,
+    composers,
+    stashes,
+    history,
+    queuedEdits,
+    scrollPositions,
+    docked,
+    homeOpen,
+    lastComposer,
+    lastTask,
+  });
+  setDraftWorkspace(null);
+  submittedDrafts.clear();
+  shellRuns.clear();
+  useAgents.setState({
+    draft: savedDraft({}),
+    composers: new Map(),
+    stashes: [],
+    history: [],
+    queuedEdits: new Map(),
+    scrollPositions: new Map(),
+    shellRunning: new Set(),
+    lastComposer: HOME,
+    lastTask: null,
+    homeOpen: false,
+    docked: null,
+    focus: null,
+  });
 }
 
 export function disconnect() {
   retiredQuietTasks.clear();
   for (const restore of [...pendingRestores]) restore();
+  leaveWorkspace();
   stopOrganizationSync();
   generation++;
   arrivedWhileLoading.clear();
@@ -1032,6 +1143,8 @@ export function disconnect() {
   resetAllAgentFontZoom();
   resetSwarms();
   useAgents.setState({
+    limits: new Map(),
+    limitInfo: new Map(),
     loaded: false,
     error: null,
     tasks: new Map(),
@@ -1105,6 +1218,18 @@ function onEvent(e: AgentEvent) {
       notifyAttention(e.task, e.reason);
       break;
     }
+    case "notice": {
+      if (auxiliaryWindow() || retiredQuietTasks.has(e.task) || s.quietTasks.has(e.task)) return;
+      const level = e.severity === "error" || e.severity === "warning" ? e.severity : "info";
+      notifications().notify({
+        level,
+        title: e.title,
+        body: e.description ?? undefined,
+        group: "tools",
+        verbatim: true,
+      });
+      break;
+    }
     case "removed": {
       if (s.quietTasks.has(e.id)) retiredQuietTasks.add(e.id);
       clearTaskMaps(e.id);
@@ -1112,7 +1237,12 @@ function onEvent(e: AgentEvent) {
       tasks.delete(e.id);
       const composers = new Map(s.composers);
       composers.delete(e.id);
+      // The comparison's shared composer can't be reopened once its last attempt is gone.
+      const batch = s.tasks.get(e.id)?.batch?.id;
+      const gone = batch && ![...tasks.values()].some((t) => t.batch?.id === batch) ? [compareKey(batch)] : [];
+      for (const key of gone) composers.delete(key);
       saveComposerDraftsImmediate(composers);
+      announceRemoved([e.id, ...gone]);
       const queuedEdits = new Map(s.queuedEdits);
       queuedEdits.delete(e.id);
       const unread = new Set(s.unread);
@@ -1164,9 +1294,21 @@ function onEvent(e: AgentEvent) {
       break;
     }
     case "limits": {
-      useAgents.setState({
-        limits: new Map(s.limits).set(e.provider, e.limits),
-      });
+      const limits = new Map(s.limits);
+      const limitInfo = new Map(s.limitInfo);
+      const key = limitKey(e.provider, e.task, e.model);
+      if (e.limits.length) {
+        limits.set(key, e.limits);
+        limitInfo.set(key, { plan: e.plan, updated: Date.now() });
+      } else {
+        for (const id of limits.keys()) {
+          if (id === key || (!e.task && id.startsWith(e.provider + "\0"))) {
+            limits.delete(id);
+            limitInfo.delete(id);
+          }
+        }
+      }
+      useAgents.setState({ limits, limitInfo });
       break;
     }
     case "entry": {
@@ -1193,10 +1335,13 @@ function onEvent(e: AgentEvent) {
 /** In-app balloon for an Attention event; OS delivery goes through the general balloon path. */
 function notifyAttention(taskId: string, reason: "finished" | "input" | "failed") {
   // The project window remains responsible for task notifications.
-  if (auxiliaryWindow()) return;
+  if (auxiliaryWindow() || useActiveWorkspace.getState().current) return;
   if (viewing(taskId) || useAgents.getState().quietTasks.has(taskId)) return;
-  const task = useAgents.getState().tasks.get(taskId);
+  const { tasks, providers } = useAgents.getState();
+  const task = tasks.get(taskId);
   const title = task?.title ?? "Agent";
+  const icon =
+    task?.swarm?.member === "coordinator" ? "swarm" : task ? agentIcon(task.provider, providers) : "toolwindow-agents";
   const body =
     reason === "input"
       ? "Waiting for your answer"
@@ -1205,6 +1350,7 @@ function notifyAttention(taskId: string, reason: "finished" | "input" | "failed"
         : "Finished";
   notifications().notify({
     level: reason === "failed" ? "error" : "info",
+    icon,
     title,
     body,
     key: `agent:${taskId}`,
@@ -1236,7 +1382,10 @@ async function readPage(task: string, subagent: string | null, before: number | 
 
 async function readConversation(task: string, subagent: string | null) {
   if (!phoneServes("agent_entries_mobile")) return call(commands.agentEntries(task, subagent));
-  const { entries, start, earlier } = await readPage(task, subagent, null, null);
+  const saved = useAgents.getState().scrollPositions.get(entriesKey(task, subagent));
+  const from = saved?.stick === false ? (saved.from ?? null) : null;
+  let { entries, start, earlier } = await readPage(task, subagent, null, from);
+  if (from && !entries.length) ({ entries, start, earlier } = await readPage(task, subagent, null, null));
   return withPage(entries, { start, earlier });
 }
 
@@ -1736,7 +1885,7 @@ export async function startTask(
     const task = await call(
       commands.agentCreate({
         projectRoot,
-        prompt: outgoingPrompt(HOME, sent),
+        prompt: promptOf(HOME, sent),
         provider: providerId,
         config,
         isolation,
@@ -1758,7 +1907,7 @@ export async function startTask(
     // Each swarm is chosen on purpose: it costs several agents' usage.
     updateDraft({ projectRoot, worktreePath: null, swarm: false });
     remember(composer.text.trim());
-    clearSubmittedComposer(HOME, composer, started, task.id);
+    clearSubmittedComposer(HOME, composer, started);
     const closed = await editorService().closeInput?.(HOME_KEY);
     if (generation === started && closed !== false) openTask(task.id);
     if (command !== null && generation === started)
@@ -1864,7 +2013,7 @@ export async function startCompareTasks(
     const created = await call(
       commands.agentCreateBatch({
         projectRoot,
-        prompt: outgoingPrompt(HOME, composer),
+        prompt: promptOf(HOME, composer),
         isolation,
         base: isolation === "worktree" ? draft.base : null,
         targets: builtTargets,
@@ -1882,12 +2031,7 @@ export async function startCompareTasks(
     });
     updateDraft({ projectRoot, worktreePath: null });
     remember(composer.text.trim());
-    clearSubmittedComposer(
-      HOME,
-      composer,
-      started,
-      created.tasks.length > 1 || builtJudge ? compareKey(created.batchId) : created.tasks[0]?.id,
-    );
+    clearSubmittedComposer(HOME, composer, started);
     if (created.failures.length > 0) {
       notifications().notify({
         level: "warning",
@@ -1925,7 +2069,7 @@ export async function sendComparisonPrompt(
   const composer = composerDraft(composerKey);
   if (!canSend(composer)) return;
   const started = generation;
-  const prompt = outgoingPrompt(composerKey, composer);
+  const prompt = toPrompt(composer);
   const clearPreviews = taskIds.map((id) => previewSubmittedPrompt(id, prompt));
   const results = await Promise.allSettled(taskIds.map((id) => call(commands.agentPrompt(id, prompt, now))));
   const failures: string[] = [];
@@ -2104,12 +2248,6 @@ export function replySettings(task: AgentTask, composer: ComposerDraft) {
   return { target, recipient, handoff, choices };
 }
 
-function outgoingPrompt(key: string, draft: ComposerDraft): AgentPrompt {
-  const prompt = promptOf(key, draft);
-  const editor = editorContext(key);
-  return editor ? { ...prompt, editor } : prompt;
-}
-
 /** The prompt of composer `key`. */
 export function promptOf(key: string, composer: ComposerDraft): AgentPrompt {
   const prompt = toPrompt(composer);
@@ -2129,13 +2267,39 @@ function remember(text: string) {
   if (!text) return;
   const history = [text, ...useAgents.getState().history.filter((h) => h !== text)].slice(0, HISTORY_SIZE);
   useAgents.setState({ history });
-  save(HISTORY_KEY, history);
+  save(draftStorageKey(HISTORY_KEY), history);
 }
 
 /** Prompts sent from the project's other windows join this window's history. */
 export function trackPromptHistory(): () => void {
   const onStorage = (e: StorageEvent) => {
-    if (e.key === HISTORY_KEY) useAgents.setState({ history: load<string[]>(HISTORY_KEY, []) });
+    if (e.key === draftStorageKey(HISTORY_KEY)) useAgents.setState({ history: load<string[]>(e.key, []) });
+  };
+  window.addEventListener("storage", onStorage);
+  return () => window.removeEventListener("storage", onStorage);
+}
+
+/** Written when a task is deleted, so a window showing another project drops that task's drafts too. */
+const REMOVED_KEY = "openidea.agents.removed.v1";
+
+function announceRemoved(keys: string[]) {
+  try {
+    localStorage.setItem(REMOVED_KEY, JSON.stringify({ keys, at: Date.now() }));
+  } catch {
+    // Storage unavailable: other windows keep the drafts until they reload.
+  }
+}
+
+/** Drops the drafts of tasks another window deleted; their ids are unique across projects. */
+export function trackRemovedElsewhere(): () => void {
+  const onStorage = (e: StorageEvent) => {
+    if (e.key !== REMOVED_KEY || !e.newValue) return;
+    const { keys } = JSON.parse(e.newValue) as { keys: string[] };
+    const owned = (key: string) => keys.some((k) => key === k || key.startsWith(`edit:${k}:`));
+    useAgents.setState((s) => {
+      if (![...s.composers.keys()].some(owned)) return s;
+      return { composers: new Map([...s.composers].filter(([key]) => !owned(key))) };
+    });
   };
   window.addEventListener("storage", onStorage);
   return () => window.removeEventListener("storage", onStorage);
@@ -2377,7 +2541,16 @@ export async function sendMessage(task: string, now: boolean): Promise<void> {
   const command = shellCommand(composer);
   if (command !== null) return runShell(task, composer, command);
   const started = generation;
-  const prompt = outgoingPrompt(task, composer);
+  const currentTask = useAgents.getState().tasks.get(task);
+  const canStartSwarm = !!currentTask && !currentTask.swarm && !currentTask.remote && !isRemoteWindow();
+  const typedSwarm = canStartSwarm ? stripSwarmCommand(composer.text) : null;
+  const swarm = canStartSwarm && ((composer.swarm ?? false) || typedSwarm !== null);
+  const sent =
+    typedSwarm !== null
+      ? { ...composer, text: typedSwarm, swarm: swarm || undefined }
+      : { ...composer, swarm: swarm || undefined };
+  if (typedSwarm !== null && !canSend(sent)) return;
+  const prompt = promptOf(task, sent);
   const clearPreview = previewSubmittedPrompt(task, prompt);
   const taken = takeSubmittedComposer(task, composer);
   try {
@@ -2555,6 +2728,7 @@ export async function editQueued(task: string, queued: string): Promise<void> {
   updateComposer(task, {
     targetProvider: item.prompt.targetProvider ?? undefined,
     targetConfig: item.prompt.targetConfig,
+    swarm: item.prompt.swarm || undefined,
     text: item.prompt.text,
     files,
     images: item.prompt.images,
@@ -2740,6 +2914,7 @@ export function appendToComposer(
     if (!files.length) return 0;
     if (task) openTask(task.id);
     else openHome();
+    focusComposer(key);
     return files.length;
   }
   // A block of several lines (a test failure) goes in a paragraph of its own.
@@ -2756,6 +2931,8 @@ export function appendToComposer(
   updateComposer(key, { text, files: [...current.files, ...added] });
   if (task) openTask(task.id);
   else openHome();
+  // The caret goes to the end of the message, ready to type, as after Add to Chat in other agents.
+  focusComposer(key);
   return files.length;
 }
 

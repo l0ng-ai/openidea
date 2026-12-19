@@ -98,8 +98,14 @@ export function buildRows(
     // A collapsible group hides its rows while folded; a search ignores the folding, so it still finds them.
     const collapsible = label !== null && group !== undefined && !query;
     const collapsed = collapsible && collapsedGroups.includes(group);
+    // Section keys get their own namespace: a configuration's id can equal its type ("phpunit").
     if (label !== null)
-      rows.push({ type: "section", key, label, ...(collapsible ? { group, collapsed, count: matched.length } : {}) });
+      rows.push({
+        type: "section",
+        key: `section:${key}`,
+        label,
+        ...(collapsible ? { group, collapsed, count: matched.length } : {}),
+      });
     if (!collapsed)
       for (const { c, indices } of matched) rows.push({ type: "config", key: `${prefix}:${c.id}`, config: c, indices });
   };

@@ -268,6 +268,37 @@ describe("completeStatementSpec (text rules)", () => {
     const s = state("if (x)| // c", [comments("//"), indentUnit.of("    ")]);
     expect(withCaret(s, completeStatementSpec(s, "kotlin"))).toBe("if (x) { // c\n    |\n}");
   });
+
+  it("closes unclosed brackets before an existing `{` on a block header (#10956)", () => {
+    const ext = [comments("//"), indentUnit.of("    ")];
+    const javaIf = state(
+      "        if (StringUtils.isNotBlank(validator) {|\n            return validator;\n        }\n",
+      ext,
+    );
+    expect(withCaret(javaIf, completeStatementSpec(javaIf, "java"))).toBe(
+      "        if (StringUtils.isNotBlank(validator)) {\n            |\n            return validator;\n        }\n",
+    );
+    const nested = state("    if (arr[0 {|\n", ext);
+    expect(withCaret(nested, completeStatementSpec(nested, "typescript"))).toBe("    if (arr[0]) {\n        |\n");
+    const elseIf = state("    } else if (foo(x) {|\n", ext);
+    expect(withCaret(elseIf, completeStatementSpec(elseIf, "java"))).toBe("    } else if (foo(x)) {\n        |\n");
+    const balanced = state("    if (x) {|\n", ext);
+    expect(withCaret(balanced, completeStatementSpec(balanced, "java"))).toBe("    if (x) {\n        |\n");
+  });
+
+  it("does not close outer brackets before an expression or lambda `{`", () => {
+    const ext = [comments("//"), indentUnit.of("  ")];
+    for (const [line, lang] of [
+      ["foo({|", "typescript"],
+      ["foo(a, {|", "typescript"],
+      ["items.map((x) => {|", "typescript"],
+      ["if (items.some(x => {|", "typescript"],
+      ["list.forEach(x -> {|", "java"],
+    ] as const) {
+      const s = state(line, ext);
+      expect(withCaret(s, completeStatementSpec(s, lang))).toBe(`${line.replace("|", "")}\n  |`);
+    }
+  });
 });
 
 describe("completeStatementSpec: foreach and elseif", () => {
@@ -375,6 +406,34 @@ describe("planCompleteStatement", () => {
     const at = s.doc.line(1).to;
     const out = withCaret(s, planCompleteStatement(s, "java", null, errs(missing(s, at, ")"))));
     expect(out).toBe("    if (a > 0) {\n        |\n    }\n    b();\n");
+  });
+
+  it("closes unclosed parens before an existing `{` instead of after it (#10956)", () => {
+    const body = "        if (StringUtils.isNotBlank(validator) {|\n            return validator;\n        }\n";
+    const s = state(body, java);
+    const beforeBrace = s.doc.line(1).text.indexOf("{");
+    // Tree-sitter reports missing `)` before `{`
+    expect(withCaret(s, planCompleteStatement(s, "java", null, errs(missing(s, beforeBrace, ")"))))).toBe(
+      "        if (StringUtils.isNotBlank(validator)) {\n            |\n            return validator;\n        }\n",
+    );
+    // Tree-sitter reports an unexpected error on `{` with caret before `{`
+    const caretBefore = state(
+      "        if (StringUtils.isNotBlank(validator)| {\n            return validator;\n        }\n",
+      java,
+    );
+    expect(
+      withCaret(
+        caretBefore,
+        planCompleteStatement(caretBefore, "java", null, errs(unexpected(caretBefore, beforeBrace, beforeBrace + 1))),
+      ),
+    ).toBe(
+      "        if (StringUtils.isNotBlank(validator)) {\n            |\n            return validator;\n        }\n",
+    );
+    // Trailing comment after `{`
+    const commented = state("    if (foo(x) { // note|\n        bar();\n    }\n", java);
+    expect(
+      withCaret(commented, planCompleteStatement(commented, "java", null, errs(missing(commented, 15, ")")))),
+    ).toBe("    if (foo(x)) { // note\n        |\n        bar();\n    }\n");
   });
 
   it("closes brackets a broken line left open, before the `;`", () => {

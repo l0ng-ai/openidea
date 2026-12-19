@@ -14,6 +14,8 @@ use std::time::Duration;
 #[derive(Default)]
 struct Client {
     channels: Mutex<Vec<ChannelMessage>>,
+    /// Each ended channel, with how many values had arrived on it by then.
+    ended: Mutex<Vec<(u64, usize)>>,
     events: Mutex<Vec<EventMessage>>,
 }
 
@@ -21,6 +23,11 @@ impl Handler for Client {
     fn on_notification(&self, method: &str, params: Value) {
         match method {
             "channel" => self.channels.lock().push(serde_json::from_value(params).unwrap()),
+            "channelEnd" => {
+                let id = params["id"].as_u64().unwrap();
+                let values = self.channels.lock().iter().filter(|c| c.id == id).count();
+                self.ended.lock().push((id, values));
+            }
             "event" => self.events.lock().push(serde_json::from_value(params).unwrap()),
             _ => {}
         }
@@ -325,8 +332,10 @@ async fn serves_projects_files_documents_search_and_runs() {
     );
 
     // Unknown commands and bad arguments come back as IdeErrors.
-    let e = invoke(&peer, "window_minimize", json!({})).await.unwrap_err();
+    let e = invoke(&peer, "window_minimize", json!({ "onEvent": { "$channel": 9 } })).await.unwrap_err();
     assert!(e.message.contains("not available remotely"), "{e:?}");
+    // The client can release a streaming argument the command never took.
+    until("unclaimed channel end", || client.ended.lock().contains(&(9, 0))).await;
     let e = invoke(&peer, "doc_save", json!({ "doc": "nope" })).await.unwrap_err();
     assert_eq!(e.kind, ide_core::error::ErrorKind::InvalidInput, "{e:?}");
 
@@ -337,6 +346,10 @@ async fn serves_projects_files_documents_search_and_runs() {
     let found = client.channels.lock().iter().filter(|c| c.id == 1).map(|c| c.data.clone()).collect::<Vec<_>>();
     assert!(found.iter().any(|d| d["type"] == "file"), "{found:?}");
     assert_eq!(found.last().unwrap()["type"], "done");
+    // ...and ends once the command has dropped it, so the client can release its callback.
+    until("search channel end", || client.ended.lock().iter().any(|(id, _)| *id == 1)).await;
+    let ends: Vec<_> = client.ended.lock().iter().filter(|(id, _)| *id == 1).copied().collect();
+    assert_eq!(ends, [(1, found.len())], "one end, after every value");
 
     // HTTP Client requests and their history are served by the project host.
     let history = invoke(&peer, "http_history", json!({})).await.unwrap();
@@ -367,6 +380,34 @@ async fn serves_projects_files_documents_search_and_runs() {
         client.events.lock().iter().find(|e| e.event_type() == "runExited").unwrap().window.as_deref(),
         Some("main")
     );
+
+    // A channel that outlives the reply stays open until the command drops it: here, until another
+    // receiver takes over the run's output.
+    let config = json!({ "id": "cat", "name": "cat", "kind": "shell", "command": "git", "args": ["stripspace"],
+        "cwd": null, "env": {}, "detected": false, "isTest": false, "debugAdapter": null });
+    let info = invoke(&peer, "run_start", json!({ "config": config, "onOutput": { "$channel": 3 } })).await.unwrap();
+    let ended = |id: u64| client.ended.lock().iter().filter(|(c, _)| *c == id).copied().collect::<Vec<_>>();
+    // Data that only looks like a channel is not one.
+    let e = invoke(&peer, "window_minimize", json!({ "data": { "outputs": [{ "$channel": 3 }] } })).await.unwrap_err();
+    assert!(e.message.contains("not available remotely"), "{e:?}");
+    assert_eq!(ended(3), [], "ended while the run still had it");
+    invoke(&peer, "run_attach", json!({ "id": info["id"], "onOutput": { "$channel": 4 } })).await.unwrap();
+    until("replaced run channel end", || !ended(3).is_empty()).await;
+    let values = client.channels.lock().iter().filter(|c| c.id == 3).count();
+    assert_eq!(ended(3), [(3, values)]);
+    invoke(&peer, "run_stdin", json!({ "id": info["id"], "data": "remote-late\n" })).await.unwrap();
+    invoke(&peer, "run_close_stdin", json!({ "id": info["id"] })).await.unwrap();
+    let text = |id: u64| -> String {
+        client
+            .channels
+            .lock()
+            .iter()
+            .filter(|c| c.id == id)
+            .filter_map(|c| c.data["text"].as_str().map(str::to_owned))
+            .collect()
+    };
+    until("output on the new receiver", || text(4).contains("remote-late")).await;
+    assert!(!text(3).contains("remote-late"));
 }
 
 trait EventType {

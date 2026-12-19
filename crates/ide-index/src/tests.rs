@@ -1914,3 +1914,35 @@ fn replaced_file_now_a_folder_drops_the_file() {
     assert_eq!(named(&idx, &fx.root, "new.txt"), ["a/new.txt"]);
     assert_eq!(idx.status().files, 1);
 }
+
+#[test]
+fn disk_changes_lists_what_the_index_has_not_seen() {
+    let f = Fixture::new(&[
+        ("src/service/Kept.java", "class Kept {}"),
+        ("src/service/Edited.java", "class Edited {}"),
+        ("src/service/Gone.java", "class Gone {}"),
+        ("src/other/Elsewhere.java", "class Elsewhere {}"),
+        (".gitignore", "*.log\n"),
+    ]);
+    let idx = f.open();
+    // Changes whose watcher events were dropped: nothing told the index.
+    let created = f.write("src/service/capitalisation/Added.java", "class Added {}");
+    let edited = f.write("src/service/Edited.java", "class Edited { int longer; }");
+    let gone = f.root.join("src/service/Gone.java");
+    std::fs::remove_file(&gone).unwrap();
+    f.write("src/service/debug.log", "ignored");
+    f.write("src/service/target/Built.java", "excluded");
+    f.write("src/other/Unselected.java", "class Unselected {}");
+
+    let changes = idx.disk_changes(&[f.root.join("src/service")]);
+    assert_eq!(changes, DiskChanges { created: vec![created.clone()], modified: vec![edited], removed: vec![gone] });
+
+    // A file names itself; a path outside the project names nothing.
+    assert_eq!(idx.disk_changes(std::slice::from_ref(&created)).created, vec![created.clone()]);
+    assert!(idx.disk_changes(&[std::env::temp_dir()]).is_empty());
+
+    // Once the index hears of them (the watcher reports them), nothing is left to find.
+    idx.update(&[created, f.root.join("src/service/Edited.java")], &[f.root.join("src/service/Gone.java")]);
+    assert!(idx.wait_idle(WAIT));
+    assert!(idx.disk_changes(&[f.root.join("src/service")]).is_empty());
+}

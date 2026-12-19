@@ -23,7 +23,8 @@ import clsx from "clsx";
 import { EditorSelection, Text } from "@codemirror/state";
 import { editorController, useTabErrors, useTabs } from "@/editor/core/controller";
 import { Direction, EditorView } from "@codemirror/view";
-import { call, commands, isTauri, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
+import { call, commands, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
+import { openExternalUrl } from "@/platform/openUrl";
 import { editorPrefs, useEditorPrefs } from "@/platform/editorSettings";
 import { executeAction } from "@/platform/actions";
 import {
@@ -70,6 +71,7 @@ import {
   previewClickNavigation,
   publishPreviewSelection,
   publishPreviewTop,
+  type LiveMarkdown,
   stepMarkdownPreviewFontZoom,
   useLiveMarkdown,
 } from "./live";
@@ -92,6 +94,7 @@ import {
   isRenderedFence,
   previewLineAtOffset,
   previewOffsetForLine,
+  remoteImageUrl,
   resolveLink,
   slugify,
 } from "./render";
@@ -147,8 +150,7 @@ async function anchorLine(path: string, anchor: string): Promise<number | undefi
 }
 
 function openExternal(url: string) {
-  if (isTauri()) void import("@tauri-apps/plugin-opener").then((m) => m.openUrl(url)).catch(() => {});
-  else window.open(url, "_blank", "noopener");
+  void openExternalUrl(url).catch(() => {});
 }
 
 /** Wrapper that gives each preview image its own ⌘/Ctrl+wheel pan/zoom, like a Mermaid diagram. */
@@ -702,6 +704,10 @@ function MarkdownPreview({
   const highlightSelection = useEditorPrefs().codeEditing.highlightSelection;
   const breaks = useMarkdownSoftLineBreaks() === "break";
   const ref = useRef<HTMLDivElement>(null);
+  const approvedRemoteImagesRef = useRef(new Set<string>());
+  useEffect(() => {
+    approvedRemoteImagesRef.current.clear();
+  }, [path]);
   useSelectionBoundary(ref);
   const nextSource = text ?? Text.empty;
   useEffect(() => {
@@ -825,6 +831,7 @@ function MarkdownPreview({
   const scrolledTo = useRef<number | null>(null);
   /** The offset a mount restore clamped short of (content not drawn yet), retried on the next settle. */
   const restoreRetry = useRef<number | null>(null);
+  const restoreAnchor = useRef<LiveMarkdown["previewAnchor"]>(undefined);
   const scrollFrame = useRef(0);
   /** `<details>` the reader opened or closed, by position: each edit re-renders them as written. */
   const toggled = useRef(new Map<number, boolean>());
@@ -1018,10 +1025,30 @@ function MarkdownPreview({
         setGraphicsDrawn((n) => n + 1);
       },
     );
+    const held: HTMLButtonElement[] = [];
+    const loadRemoteImage = (img: HTMLImageElement, url: string, asyncLoad: boolean) => {
+      img.classList.remove(styles.blocked!);
+      img.removeAttribute("title");
+      img.setAttribute("referrerpolicy", "no-referrer");
+      img.onerror = () => {
+        if (!live) return;
+        img.onload = null;
+        img.onerror = null;
+        resetImageSize(img);
+        img.removeAttribute("src");
+        img.classList.add(styles.blocked!);
+        img.title = tx`Unable to load image: ${url}`;
+        setGraphicsDrawn((n) => n + 1);
+      };
+      bindImageUrl(img, url, asyncLoad);
+    };
     const imgs = [...root.querySelectorAll<HTMLImageElement>("img[data-src]")];
     imgs.forEach((img) => {
       attachImagePanZoom(img);
       size(img);
+      const box = img.closest<HTMLElement>(`.${IMAGE_ZOOM}`) ?? img;
+      box.hidden = false;
+      img.hidden = false;
       const src = img.dataset.src ?? "";
       if (/^data:image\//i.test(src)) {
         bindImageUrl(img, src, false);
@@ -1042,8 +1069,35 @@ function MarkdownPreview({
       }
       const target = resolveLink(filePath, src);
       if (target?.kind !== "file") {
+        const remote = remoteImageUrl(src);
+        if (remote) {
+          if (approvedRemoteImagesRef.current.has(remote.url)) {
+            loadRemoteImage(img, remote.url, img.getAttribute("src") !== remote.url);
+            return;
+          }
+          const load = document.createElement("button");
+          load.type = "button";
+          load.className = styles.loadImage!;
+          load.textContent = tx`Load image from ${remote.host}`;
+          load.title = remote.url;
+          load.onclick = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!live) return;
+            approvedRemoteImagesRef.current.add(remote.url);
+            load.remove();
+            box.hidden = false;
+            img.hidden = false;
+            loadRemoteImage(img, remote.url, true);
+          };
+          box.hidden = true;
+          img.hidden = true;
+          box.before(load);
+          held.push(load);
+          return;
+        }
         img.classList.add(styles.blocked!);
-        img.title = "Remote images are not loaded";
+        img.title = tx("Remote images are not loaded");
         return;
       }
       images.load(img, target.path);
@@ -1118,7 +1172,11 @@ function MarkdownPreview({
       live = false;
       highlighting.dispose();
       images.dispose();
-      for (const img of imgs) img.onload = null;
+      for (const load of held) load.remove();
+      for (const img of imgs) {
+        img.onload = null;
+        img.onerror = null;
+      }
     };
   }, [allowedRoots, filePath, markup, shown]);
 
@@ -1304,20 +1362,46 @@ function MarkdownPreview({
   useEffect(() => {
     const root = ref.current;
     if (!root) return;
+    const interrupt = () => {
+      if (restoreAnchor.current) restoreRetry.current = null;
+      restoreAnchor.current = undefined;
+    };
     const onScroll = () => {
+      if (restoreAnchor.current) return;
       // A clamped restore keeps the saved offset until it is applied in full.
       if (restoreRetry.current !== null && Math.abs(root.scrollTop - (scrolledTo.current ?? -1)) < 1) return;
-      publishPreviewTop(path, root.scrollTop);
+      const top = root.scrollTop;
+      let anchor: LiveMarkdown["previewAnchor"];
+      if (!sync && top > 0 && blocks.current.length > 0) {
+        let line = previewLineAtOffset(blocks.current, top);
+        let offset = top - previewOffsetForLine(blocks.current, line, root.scrollHeight);
+        const next = blocks.current.find((block) => block.line > line);
+        if (next && Math.abs(next.top - top) < Math.abs(offset)) {
+          line = next.line;
+          offset = top - next.top;
+        }
+        anchor = { line, offset };
+      }
+      publishPreviewTop(path, top, anchor);
     };
+    const surface = root.parentElement?.parentElement ?? root;
+    const events = ["wheel", "pointerdown", "touchstart", "keydown"] as const;
+    for (const event of events) surface.addEventListener(event, interrupt, { capture: true, passive: true });
     root.addEventListener("scroll", onScroll, { passive: true });
-    return () => root.removeEventListener("scroll", onScroll);
-  }, [path]);
+    return () => {
+      for (const event of events) surface.removeEventListener(event, interrupt, true);
+      root.removeEventListener("scroll", onScroll);
+    };
+  }, [path, sync]);
 
   // Restore it on mount; in split mode the sync effect positions the preview.
   useLayoutEffect(() => {
     const root = ref.current;
+    restoreAnchor.current = undefined;
     if (!root || sync) return;
-    const saved = useLiveMarkdown.getState()[path]?.previewTop ?? 0;
+    const state = useLiveMarkdown.getState()[path];
+    const saved = state?.previewTop ?? 0;
+    restoreAnchor.current = saved > 0 ? state?.previewAnchor : undefined;
     if (saved <= 0) return;
     root.scrollTop = saved;
     scrolledTo.current = root.scrollTop;
@@ -1325,6 +1409,35 @@ function MarkdownPreview({
     // applied again by the settle effect below.
     restoreRetry.current = root.scrollTop < saved ? saved : null;
   }, [path, sync]);
+
+  // Equation and image layout can change the height of blocks above the reader.
+  useLayoutEffect(() => {
+    const root = ref.current;
+    const content = root?.firstElementChild;
+    if (
+      !root ||
+      !content ||
+      sync ||
+      !shown ||
+      !restoreAnchor.current ||
+      !rendered.ready ||
+      renderedSource !== nextSource
+    )
+      return;
+    const restore = () => {
+      const anchor = restoreAnchor.current;
+      if (!anchor || !root.isConnected || !blocks.current.length || anchor.line >= renderedSource.lines) return;
+      root.scrollTop = previewOffsetForLine(blocks.current, anchor.line, root.scrollHeight) + anchor.offset;
+      scrolledTo.current = root.scrollTop;
+      restoreRetry.current = null;
+      setShownLine(path, previewLineAtOffset(blocks.current, root.scrollTop));
+    };
+    restore();
+    if (!window.ResizeObserver) return;
+    const observer = new ResizeObserver(restore);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [markup, graphicsDrawn, fontZoom, fontSize, path, sync, shown, rendered.ready, renderedSource, nextSource]);
 
   // A restore that clamped to the not-yet-drawn document is applied again on
   // each settle, until it fits or a scroll hands the position back to the reader.
@@ -1351,6 +1464,7 @@ function MarkdownPreview({
     const navigated = navSeq !== seenNav.current;
     seenNav.current = navSeq;
     if (sync) return;
+    restoreAnchor.current = undefined;
     if (find && find.currentMatchIndex >= 0) {
       const { current } = findPreviewMatches(root, find);
       if (current) {
@@ -1403,6 +1517,7 @@ function MarkdownPreview({
       if (current) {
         openDetailsContaining(current, root, toggled.current);
         if (seenFindMatch.current !== find.currentMatchIndex) {
+          restoreAnchor.current = undefined;
           seenFindMatch.current = find.currentMatchIndex;
           if (revealPreviewRange(current, root) && !sync) {
             scrolledTo.current = root.scrollTop;
@@ -1540,7 +1655,7 @@ function MarkdownPreview({
 
   const onScroll = () => {
     const root = ref.current;
-    if (!root || sync || scrollFrame.current) return;
+    if (!root || sync || scrollFrame.current || restoreAnchor.current) return;
     scrollFrame.current = requestAnimationFrame(() => {
       scrollFrame.current = 0;
       const own = scrolledTo.current !== null && Math.abs(root.scrollTop - scrolledTo.current) < 1;

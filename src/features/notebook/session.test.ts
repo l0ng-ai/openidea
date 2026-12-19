@@ -1073,6 +1073,15 @@ describe("notebook run progress", () => {
         content: { key, date: "2026-01-01T00:00:00Z", status },
       });
     };
+    const emit = (event: Record<string, unknown>) => {
+      channel.onmessage({
+        id: "document-a",
+        version: 1,
+        changedCells: [],
+        content: {},
+        ...event,
+      });
+    };
     const paint = () => frames.splice(0).forEach((frame) => frame(0));
     const finish = async () => {
       done.resolve(m.read());
@@ -1082,7 +1091,7 @@ describe("notebook run progress", () => {
       executing: session.getState().executing?.cell ?? null,
       queued: [...session.getState().queued],
     });
-    return { session, send, paint, finish, state };
+    return { session, send, emit, paint, finish, state };
   }
 
   it("queues every cell, then marks the one the kernel is busy with", async () => {
@@ -1109,6 +1118,25 @@ describe("notebook run progress", () => {
       ["cell-a", true],
       ["cell-b", false],
     ]);
+    await run.finish();
+  });
+
+  it("records output truncation before the buffer and clears it when the cell starts again", async () => {
+    const run = await running();
+    run.emit({ cell: "cell-a", kind: "output_truncated", content: { reason: "messages" } });
+    expect(run.session.truncated.has("cell-a")).toBe(true);
+    expect(run.session.truncated.has("cell-b")).toBe(false);
+    for (let i = 0; i < 300; i++) {
+      run.emit({ cell: "cell-b", kind: "stream", content: { name: "stdout", text: `${i}\n` } });
+    }
+    run.emit({ cell: "cell-b", kind: "output_truncated", content: { reason: "bytes" } });
+    expect(run.session.truncated.has("cell-b")).toBe(true);
+    expect(run.session.truncated.has("cell-a")).toBe(true);
+    run.send("cell-a", "iopub.status.busy");
+    expect(run.session.truncated.has("cell-a")).toBe(false);
+    expect(run.session.truncated.has("cell-b")).toBe(true);
+    run.send("cell-b", "iopub.status.busy");
+    expect(run.session.truncated.has("cell-b")).toBe(false);
     await run.finish();
   });
 

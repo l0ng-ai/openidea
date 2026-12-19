@@ -142,6 +142,17 @@ Other ways to compare:
 - **Compare with Branch or Revision…** and **Compare with Revision…** for the current file, or for folders (a list of changed files).
 - **Compare With…** (`⌘D` / `Ctrl+D` in the Project view), **Compare Files**, **Compare File with Editor** (the selected file against the active editor's, at its caret), **Compare Directories** (with copy left/right) and **View › Compare with Clipboard**.
 
+### Compare Directories
+
+Select two folders (or two archives such as `.jar` / `.zip`, or a folder and an archive) and run **Compare Directories**, or run `openidea diff <folder1> <folder2>` from a terminal. The tab lists both sides with their size and date; the file selected in the table is compared below it.
+
+- **Compare by** binary content, text (charset and line separators ignored), size, or size and timestamp. The toolbar buttons show or hide files only on the left, different files, identical files and files only on the right; the line under the table counts each kind.
+- **Filter by name** takes text or patterns: `*.java`, `!build/*` to exclude, `&` and `|` to combine terms.
+- The `*` column holds each row's operation. Click it or press `Space` to cycle it. Select several rows (`Shift`/`⌘`/`Ctrl`-click) and right-click for **Set Copy to Right / Left**, **Set Delete**, **Set Do Nothing**, **Set Mirror to Right / Left** (make the other side identical) and **Set Default**; on a folder row they apply to the differences below it. `⌘Z` / `Ctrl+Z` in the table undoes the last change of the operations.
+- **Synchronize Selected** and **Synchronize All** (`⌘Enter` / `Ctrl+Enter`) run the operations; the table updates in place. **Synchronize All** covers the rows the filters show, and says how many hidden rows it leaves alone. **Warn When Delete** in the context menu decides whether deletions and overwrites are confirmed first.
+- `Enter` or `⌘D` / `Ctrl+D` opens the selected file's diff in a tab, `F4` jumps to its source, and **Swap Sides** exchanges the folders and keeps the planned operations. **Compare New Files with Each Other** diffs a file only on the left against one only on the right.
+- Archives are compared read-only, without extracting them.
+
 ## Branches
 
 Click the branch widget in the title bar (or **Git › Branches…**) to open the branches popup. Type to search branches and actions. The popup shows **Recent**, **Local**, **Remote** and **Tags**, and at the top **Update Project…**, **Commit…**, **Push…**, **New Branch…** and **Checkout Tag or Revision…**. The gear button toggles grouping by prefix, recent branches and tags.
@@ -238,7 +249,7 @@ From the log you can **Edit Commit Message…**, **Fixup…**, **Squash Into…*
 **Shelf** is managed by the IDE and stored as patches in `.openidea/shelf`:
 
 - **Shelve Changes…** lets you pick files and a name; the changes are then reverted.
-- **Unshelve…** applies a shelf (or one file of it) with a three-way merge, into a changelist you choose.
+- **Unshelve…** applies a shelf (or one file of it) with a three-way merge, into a changelist you choose or a new one you name. It starts on the changelist with the shelf's name, else the active one.
 - **Shelve Silently** (`⇧⌘H` / `Ctrl+Shift+H`, also on the Changes toolbar) shelves the selected changes, or the active changelist, without the dialog: one shelf per changelist, named after it. **Unshelve Silently** (`⌥⌘U` / `Ctrl+Alt+U` in the Shelf) applies the selected shelf or file into the changelist with the shelf's name, else the active one.
 - The **Shelf** tab shows shelves with diff, compare with local, patch export, rename and delete.
 
@@ -265,6 +276,7 @@ Annotate skips the commits listed in the file `blame.ignoreRevsFile` names — g
 Local history keeps snapshots of your files independent of Git, including deleted files and labelled states such as the one taken before a refactoring.
 
 - **Git › Current File › Local History** (or **Local History › Show History** in the Project view) opens the history of a file or folder. Select a revision and click **Revert** (or **Restore** for a deleted file).
+- **Local History › Show History for Selection** in the editor context menu lists the revisions in which the selected lines (the caret line without a selection) were different, following them as lines are added or removed above, and diffs the lines then with the lines now.
 - **Put Label…** marks the current state.
 - **Recent Changes** (`⌥⇧C` / `Alt+Shift+C`) lists recent edits across the project.
 

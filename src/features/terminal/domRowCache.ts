@@ -11,6 +11,11 @@
  * Font icon is often drawn wider than one cell, and the DOM renderer paints the next span's
  * background over its right part (powerline prompts showed half icons).
  *
+ * Box-drawing and block characters are stretched to the row's height ([`BOX_SPAN_CLASS`]): the DOM
+ * renderer draws them as font glyphs, whose ink is often shorter than a row (always with line
+ * spacing; block elements even without), so `┃` and `█` showed a gap between one row and the next.
+ * xterm 6.1's WebGL renderer draws these itself; its DOM renderer does not.
+ *
  * Remove the cache once xterm's DomRenderer does this itself (xterm 6.1.0 does not).
  */
 import type { Terminal } from "@xterm/xterm";
@@ -29,6 +34,78 @@ function overhangsCell(span: HTMLElement, maxSpacing: number): boolean {
   const { letterSpacing } = span.style;
   if (letterSpacing && Number.parseFloat(letterSpacing) < maxSpacing) return true;
   return ICON.test(span.textContent ?? "");
+}
+
+/** Box Drawing, Block Elements and Symbols for Legacy Computing: drawn to fill the whole cell. */
+const BOX = /[\u2500-\u259F\u{1FB00}-\u{1FBFF}]+/gu;
+/** A run of [`BOX`] characters inside a span, stretched to the row's height. */
+export const BOX_SPAN_CLASS = "openidea-terminal-box";
+
+/** How a glyph's ink is scaled about the row's middle, and moved first, to fill the row exactly. */
+interface Fit {
+  scale: number;
+  shift: number;
+}
+
+/** Fits for lines (measured on `│`) and blocks (`█`); fonts draw blocks shorter than lines. */
+let fits: { key: string; line?: Fit; block?: Fit } | undefined;
+
+function fitOf(context: CanvasRenderingContext2D, sample: string, height: number): Fit | undefined {
+  const m = context.measureText(sample);
+  const ink = m.actualBoundingBoxAscent + m.actualBoundingBoxDescent;
+  if (!(ink > 0) || height <= ink + 0.01) return undefined;
+  // CSS centres the font's ascent-to-descent box in the row; the ink may sit off that centre.
+  const shift =
+    (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent - (m.fontBoundingBoxAscent - m.fontBoundingBoxDescent)) / 2;
+  return { scale: height / ink, shift };
+}
+
+function glyphFits(renderer: DomRenderer): { line?: Fit; block?: Fit } {
+  const { fontFamily, fontSize, fontWeight } = renderer._optionsService.rawOptions;
+  const height = renderer.dimensions.css.cell.height;
+  const key = `${fontWeight}|${fontSize}|${fontFamily}|${height}`;
+  if (fits?.key === key) return fits;
+  fits = { key };
+  const context = height > 0 && fontSize ? document.createElement("canvas").getContext("2d") : null;
+  if (context) {
+    context.font = `${fontWeight ?? "normal"} ${fontSize}px ${fontFamily}`;
+    fits.line = fitOf(context, "\u2502", height);
+    fits.block = fitOf(context, "\u2588", height);
+  }
+  return fits;
+}
+
+const isLine = (ch: string) => (ch.codePointAt(0) ?? 0) < 0x2580;
+
+/** Wraps the box-drawing runs of `span` in spans stretched to the row, so they meet the rows around. */
+function stretchBoxGlyphs(span: Element, line: Fit | undefined, block: Fit | undefined) {
+  const text = span.firstChild;
+  if (span.childNodes.length !== 1 || !(text instanceof Text)) return;
+  const value = text.data;
+  const parts: (string | Node)[] = [];
+  let last = 0;
+  let changed = false;
+  for (const match of value.matchAll(BOX)) {
+    if (match.index > last) parts.push(value.slice(last, match.index));
+    last = match.index + match[0].length;
+    // Split the run where lines and blocks meet: each has its own fit.
+    for (const run of match[0].match(/[\u2500-\u257F]+|[^\u2500-\u257F]+/gu) ?? []) {
+      const fit = isLine(run) ? line : block;
+      if (!fit) {
+        parts.push(run);
+        continue;
+      }
+      const box = document.createElement("span");
+      box.className = BOX_SPAN_CLASS;
+      box.style.transform = `scaleY(${fit.scale.toFixed(4)}) translateY(${fit.shift.toFixed(2)}px)`;
+      box.textContent = run;
+      parts.push(box);
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  if (last < value.length) parts.push(value.slice(last));
+  span.replaceChildren(...parts);
 }
 
 type RowElement = HTMLElement & { [MARKUP]?: string };
@@ -61,8 +138,17 @@ interface DomRenderer {
     buffer: { x: number; y: number; ybase: number; ydisp: number; lines: { get(i: number): BufferLine | undefined } };
   };
   _coreService: { decPrivateModes: { cursorBlink?: boolean; cursorStyle?: unknown } };
-  _optionsService: { rawOptions: { cursorBlink?: boolean; cursorStyle?: unknown; cursorInactiveStyle?: unknown } };
-  dimensions: { css: { cell: { width: number } } };
+  _optionsService: {
+    rawOptions: {
+      cursorBlink?: boolean;
+      cursorStyle?: unknown;
+      cursorInactiveStyle?: unknown;
+      fontFamily?: string;
+      fontSize?: number;
+      fontWeight?: string | number;
+    };
+  };
+  dimensions: { css: { cell: { width: number; height: number } } };
   _widthCache: unknown;
   _textBlinkStateManager: { isBlinkOn: boolean };
   _setRowBlinkState(row: number, blinking: boolean): void;
@@ -102,6 +188,7 @@ function renderRows(this: DomRenderer, start: number, end: number) {
   const cursorBlink = modes.cursorBlink ?? options.cursorBlink;
   const cursorStyle = modes.cursorStyle ?? options.cursorStyle;
   const maxSpacing = Math.min(0, this._rowFactory.defaultSpacing ?? 0) - 0.5;
+  const { line: lineFit, block: blockFit } = glyphFits(this);
   const blink = { hasBlinkingCells: false };
   for (let y = start; y <= end; y++) {
     const row = y + buffer.ydisp;
@@ -133,6 +220,7 @@ function renderRows(this: DomRenderer, start: number, end: number) {
     let markup = "";
     for (const span of spans) {
       if (overhangsCell(span, maxSpacing)) span.classList.add(ICON_SPAN_CLASS);
+      if (lineFit || blockFit) stretchBoxGlyphs(span, lineFit, blockFit);
       markup += span.outerHTML;
     }
     if (element[MARKUP] === markup) continue;
@@ -164,9 +252,11 @@ export function installDomRowCache(term: Terminal) {
     forget(this);
     _setCellUnderline.apply(this, args);
     const maxSpacing = Math.min(0, this._rowFactory.defaultSpacing ?? 0) - 0.5;
+    const { line: lineFit, block: blockFit } = glyphFits(this);
     for (const row of this._rowElements) {
       for (const child of row.children) {
         if (overhangsCell(child as HTMLElement, maxSpacing)) child.classList.add(ICON_SPAN_CLASS);
+        if (lineFit || blockFit) stretchBoxGlyphs(child, lineFit, blockFit);
       }
     }
   };

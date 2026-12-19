@@ -10,6 +10,14 @@
   opacity: 1;
   animation: popIn var(--dur-fast) var(--ease);
 }
+:global(:root[data-form-factor="phone"]) .popup[data-positioned] {
+  animation-name: fade;
+}
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
 .centered {
   position: fixed;
   inset: 50% auto auto 50%;

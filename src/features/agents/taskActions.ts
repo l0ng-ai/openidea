@@ -1,4 +1,6 @@
-import type { AgentTask } from "@/bindings";
+import { commands, type AgentTask } from "@/bindings";
+import { writeClipboardText } from "@/platform/clipboard";
+import { call } from "@/platform/ipc";
 import { useFormFactor } from "@/platform/formFactor";
 import { executeActionFrom, type Action } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
@@ -39,6 +41,7 @@ import {
   setSessionLocation,
   setTasksUnread,
   showImportSessions,
+  stopTask,
   undockTask,
   useAgents,
   updateComposer,
@@ -48,7 +51,7 @@ import { focusedSession, inputSession, onSessionFocusChange } from "./sessionFoc
 import { confirmDeleteTasks } from "./deleteTasksDialog";
 import { focusedTaskListSelection, onTaskListSelectionChange } from "./taskListFocus";
 import { clearContext, setContext } from "@/platform/context";
-import { maybeEditorService } from "@/workbench/contributions";
+import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { collectBatchTasks, comparisonBatchIdFromKey } from "./compareModel";
 import {
   defaultAutomationsBackend,
@@ -312,6 +315,20 @@ export function automationsGroupMenu(): MenuItem[] {
 
 export const taskActions: Action[] = [
   {
+    id: "agents.stopThisTurn",
+    title: "Stop This Turn",
+    category: "Agents",
+    hidden: true,
+    run: async ({ arg }) => {
+      if (typeof arg !== "string" || !useAgents.getState().tasks.has(arg)) return;
+      try {
+        await stopTask(arg);
+      } catch (error) {
+        showError(tx("Couldn't stop the turn"), String(error));
+      }
+    },
+  },
+  {
     id: "agents.chooseReplyAgent",
     title: "Choose Agent for Next Message",
     category: "Agents",
@@ -411,6 +428,28 @@ export const taskActions: Action[] = [
     category: "Agents",
     hidden: true,
     run: () => undockTask(),
+  },
+  {
+    id: "agents.copySessionId",
+    title: "Copy Agent Session ID",
+    description: "Copies the agent's own id for the session, for resuming it in the agent's CLI.",
+    category: "Agents",
+    hidden: true,
+    run: async ({ arg }) => {
+      const task = resolveTasks([arg])[0];
+      if (!task) return;
+      try {
+        const text = await call(commands.agentSessionId(task.id));
+        if (!text) {
+          notifications().notify({ level: "info", title: tx("The agent has not started this session yet") });
+          return;
+        }
+        await writeClipboardText(text);
+        void executeActionFrom("menu", "editor.showHint", { text: tx`Copied ${text}` });
+      } catch (e) {
+        notifications().notify({ level: "error", title: tx("Cannot copy the session ID"), body: String(e) });
+      }
+    },
   },
   {
     id: "agents.renameTask",
@@ -678,7 +717,7 @@ export function trackComparisonAvailability(): () => void {
 export function taskMenu(
   tasks: AgentTask[],
   below: AgentTask[] = [],
-  options?: { comparisonBatchId?: string },
+  options?: { comparisonBatchId?: string; phoneActions?: MenuItem[] },
 ): MenuItem[] {
   if (!tasks.length) return [];
   const ids = tasks.map((task) => task.id);
@@ -765,6 +804,7 @@ export function taskMenu(
       : !multiple
         ? ([
             { kind: "action", action: "agents.renameTask", label: "Rename…", icon: "edit", arg: task.id },
+            { kind: "action", action: "agents.copySessionId", label: "Copy Session ID", icon: "copy", arg: task.id },
           ] satisfies MenuItem[])
         : []),
     ...unreadMenu(ids),
@@ -782,6 +822,7 @@ export function taskMenu(
         ] satisfies MenuItem[])
       : []),
     groupMenuItem(ids),
+    ...(options?.phoneActions ?? []),
     { kind: "separator" },
     ...(archived
       ? ([
@@ -793,14 +834,18 @@ export function taskMenu(
           },
         ] satisfies MenuItem[])
       : []),
-    {
-      kind: "action",
-      action: "agents.archiveTasks",
-      label: multiple ? tx`Archive (${archivable})` : "Archive",
-      icon: "archive",
-      arg: ids,
-      disabled: !archivable,
-    },
+    ...(!options?.phoneActions || archivable
+      ? ([
+          {
+            kind: "action",
+            action: "agents.archiveTasks",
+            label: multiple ? tx`Archive (${archivable})` : "Archive",
+            icon: "archive",
+            arg: ids,
+            disabled: !archivable,
+          },
+        ] satisfies MenuItem[])
+      : []),
     ...(archivableBelow.length
       ? ([
           {
@@ -817,11 +862,15 @@ export function taskMenu(
           },
         ] satisfies MenuItem[])
       : []),
-    {
-      kind: "action",
-      action: "agents.deleteTasks",
-      label: multiple ? tx`Delete (${tasks.length})…` : "Delete…",
-      arg: ids,
-    },
+    ...(!options?.phoneActions || archived
+      ? ([
+          {
+            kind: "action",
+            action: "agents.deleteTasks",
+            label: multiple ? tx`Delete (${tasks.length})…` : "Delete…",
+            arg: ids,
+          },
+        ] satisfies MenuItem[])
+      : []),
   ];
 }

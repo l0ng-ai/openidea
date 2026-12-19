@@ -110,6 +110,8 @@ pub struct AgentSettings {
     pub smooth_text: bool,
     /// Conversations and the composer expand to the full width of the pane instead of staying in a centred column.
     pub fit_window_width: bool,
+    /// The prompt shows the Optimize Prompt button left of Send.
+    pub optimize_prompt_button: bool,
     /// The prompt shows a microphone that starts the system's dictation (Edit › Start Dictation).
     pub dictation_button: bool,
     /// Read Aloud voice by name, as the system lists it; empty picks one for each passage's language.
@@ -167,6 +169,10 @@ pub struct AgentSettings {
     /// Warn before closing a local window whose project still has running agent tasks.
     /// User settings only.
     pub confirm_terminate_on_close: bool,
+    /// Minutes an idle resumable agent stays alive after its turn before being stopped (at most
+    /// 1440); 0 disables automatic idle release (the agent still stops on archive, window close,
+    /// or quit). User settings only.
+    pub idle_release_minutes: u32,
     /// Settings new tasks of an agent start with: agent id → option id → value.
     #[serde(deserialize_with = "agent_defaults")]
     #[specta(type = BTreeMap<String, BTreeMap<String, String>>)]
@@ -216,6 +222,7 @@ impl Default for AgentSettings {
             show_cost: false,
             smooth_text: true,
             fit_window_width: false,
+            optimize_prompt_button: true,
             dictation_button: true,
             read_aloud_voice: String::new(),
             read_aloud_speed: ReadAloudSpeed::Normal,
@@ -237,6 +244,7 @@ impl Default for AgentSettings {
             network_retry_window: NetworkRetryWindow::Hour1,
             resume_interrupted: ResumeInterruptedPolicy::Ask,
             confirm_terminate_on_close: true,
+            idle_release_minutes: DEFAULT_AGENT_IDLE_RELEASE_MINUTES,
             defaults: BTreeMap::new(),
             mcp_servers: BTreeMap::new(),
             mcp_registry_url: String::new(),
@@ -248,6 +256,16 @@ impl Default for AgentSettings {
             observability: AgentObservabilitySettings::default(),
         }
     }
+}
+
+/// Default for [`AgentSettings::idle_release_minutes`]: stop idle resumable agents after 5 minutes.
+pub const DEFAULT_AGENT_IDLE_RELEASE_MINUTES: u32 = 5;
+/// Upper bound for [`AgentSettings::idle_release_minutes`]: 24 hours (0 disables idle release).
+pub const MAX_AGENT_IDLE_RELEASE_MINUTES: u32 = 24 * 60;
+
+/// Duration an idle resumable agent stays alive; `None` when `minutes` is 0 (idle release off).
+pub fn agent_idle_release_delay(minutes: u32) -> Option<std::time::Duration> {
+    (minutes > 0).then(|| std::time::Duration::from_secs(u64::from(minutes.min(MAX_AGENT_IDLE_RELEASE_MINUTES)) * 60))
 }
 
 /// Returns `true` when an HTTP header name looks like it carries credentials or secrets and must
@@ -1280,6 +1298,9 @@ pub struct GeneralSettings {
     /// Save all files after `idle_seconds` without input.
     pub save_on_idle: bool,
     pub idle_seconds: u32,
+    /// Hibernate background project tabs that have not been focused for `hibernate_inactive_tabs_minutes`.
+    pub hibernate_inactive_tabs: bool,
+    pub hibernate_inactive_tabs_minutes: u32,
     pub date_format: DateFormatSettings,
     /// File › Power Save Mode: no automatic popups (completion, parameter info,
     /// quick documentation) or background highlighting (usages, code vision).
@@ -1309,6 +1330,8 @@ impl Default for GeneralSettings {
             default_project_directory: String::new(),
             save_on_idle: false,
             idle_seconds: 15,
+            hibernate_inactive_tabs: false,
+            hibernate_inactive_tabs_minutes: 30,
             date_format: DateFormatSettings::default(),
             power_save_mode: false,
             project_name: String::new(),
@@ -1460,6 +1483,8 @@ pub struct AppearanceSettings {
     /// Project tabs of a window group take the width of their names instead of sharing the row.
     pub project_tabs_fit_names: bool,
     pub project_colors_in_toolbar: bool,
+    /// Spread the project colour across the toolbar instead of centring it on the project icon.
+    pub project_color_full_width: bool,
     /// Strength of the project colour tint in the window header, in percent (10–70).
     pub project_color_strength: u8,
     pub dnd_with_alt_only: bool,
@@ -1643,6 +1668,7 @@ impl Default for AppearanceSettings {
             full_path_in_title: false,
             project_tabs_fit_names: false,
             project_colors_in_toolbar: true,
+            project_color_full_width: false,
             project_color_strength: 22,
             dnd_with_alt_only: false,
             menu_icons: true,
@@ -1901,6 +1927,8 @@ impl Default for FileSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LanguagesSettings {
+    /// User-registered installations by SDK kind. JDK and Python keep their existing lists.
+    pub sdks: BTreeMap<String, Vec<String>>,
     /// Explicit plugin formatter, by language id. Empty entries use the normal formatter policy.
     pub plugin_formatters: BTreeMap<String, String>,
     pub python: PythonSettings,
@@ -1932,6 +1960,7 @@ pub struct LanguagesSettings {
 impl Default for LanguagesSettings {
     fn default() -> Self {
         Self {
+            sdks: BTreeMap::new(),
             plugin_formatters: BTreeMap::new(),
             python: PythonSettings::default(),
             node: NodeSettings::default(),
@@ -2233,6 +2262,10 @@ pub struct PhpSettings {
     /// Intelephense stub sets loaded on top of its defaults and the `ext-*` entries of
     /// `composer.json` (`wordpress`).
     pub stubs: Vec<String>,
+    /// `composer.json` file (or its folder) used for the Composer install check, Auto PHP
+    /// language level, and Intelephense `ext-*` stubs; empty = automatic discovery. Absolute,
+    /// `~/`, or relative to the project.
+    pub composer_json: String,
     /// PHPStan configuration file for checking saved files; empty = the `phpstan.neon`,
     /// `phpstan.neon.dist` or `phpstan.dist.neon` PHPStan finds in the project root. Absolute,
     /// `~/`, or relative to the project.
@@ -2336,7 +2369,7 @@ impl SwiftSettings {
     }
 }
 
-/// Android Studio's "Android SDK Location" and build variants.
+/// Android Studio's "Android SDK Location", build variants, and layout preview defaults.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AndroidSettings {
@@ -2347,6 +2380,10 @@ pub struct AndroidSettings {
     /// The build variant of each Android module, by Gradle path (`":app": "freeDebug"`); a
     /// module missing here uses its first `debug` variant.
     pub build_variants: BTreeMap<String, String>,
+    /// Default device preset id for Android Layout Preview (empty = `"pixel_8"`).
+    pub preview_device: String,
+    /// Default theme for Android Layout Preview (empty = `"auto"`, from `AndroidManifest.xml`).
+    pub preview_theme: String,
 }
 
 /// The Flutter plugin's "Flutter SDK path".
@@ -2896,6 +2933,14 @@ mod tests {
             serde_json::from_str(r#"{"languages":{"php":{"phpstanConfig":"build/phpstan.neon"}}}"#).unwrap();
         assert_eq!(old.languages.php.formatter, PhpFormatterChoice::Auto);
         assert_eq!(old.languages.php.pint_config, "");
+        assert_eq!(old.languages.php.composer_json, "");
+        let composer: Settings =
+            serde_json::from_str(r#"{"languages":{"php":{"composerJson":"www/local/composer.json"}}}"#).unwrap();
+        assert_eq!(composer.languages.php.composer_json, "www/local/composer.json");
+        assert_eq!(
+            serde_json::to_value(&composer).unwrap()["languages"]["php"]["composerJson"],
+            "www/local/composer.json"
+        );
         let pint: Settings =
             serde_json::from_str(r#"{"languages":{"php":{"formatter":"pint","pintConfig":"build/pint.json"}}}"#)
                 .unwrap();
@@ -3521,6 +3566,29 @@ mod tests {
             let restored: Settings = serde_json::from_str(&json).unwrap();
             assert_eq!(restored.mcp_server, settings.mcp_server);
         }
+    }
+
+    #[test]
+    fn agent_idle_release_minutes_defaults_to_5_round_trips_and_clamps_delay() {
+        for settings in [Settings::default(), serde_json::from_str(r#"{"agents":{}}"#).unwrap()] {
+            assert_eq!(settings.agents.idle_release_minutes, DEFAULT_AGENT_IDLE_RELEASE_MINUTES);
+            assert_eq!(settings.agents.idle_release_minutes, 5);
+        }
+        for minutes in [0, 5, 30, MAX_AGENT_IDLE_RELEASE_MINUTES] {
+            let mut settings = Settings::default();
+            settings.agents.idle_release_minutes = minutes;
+            let json = serde_json::to_string(&settings).unwrap();
+            assert!(json.contains(&format!(r#""idleReleaseMinutes":{minutes}"#)), "{json}");
+            let restored: Settings = serde_json::from_str(&json).unwrap();
+            assert_eq!(restored.agents.idle_release_minutes, minutes);
+        }
+        assert_eq!(agent_idle_release_delay(0), None);
+        assert_eq!(agent_idle_release_delay(5), Some(std::time::Duration::from_secs(5 * 60)));
+        assert_eq!(agent_idle_release_delay(60), Some(std::time::Duration::from_secs(60 * 60)));
+        assert_eq!(
+            agent_idle_release_delay(MAX_AGENT_IDLE_RELEASE_MINUTES + 500),
+            Some(std::time::Duration::from_secs(u64::from(MAX_AGENT_IDLE_RELEASE_MINUTES) * 60))
+        );
     }
 }
 

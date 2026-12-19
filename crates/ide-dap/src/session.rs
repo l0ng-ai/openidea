@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::Weak;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Child;
@@ -63,8 +63,14 @@ pub(crate) struct Session {
     pub startup_cancel: ide_core::CancellationToken,
     pub output_drained: watch::Sender<bool>,
     pub terminated: AtomicBool,
+    /// Set when the adapter reported the program's exit, so a Stop does not report it twice.
+    pub exited: AtomicBool,
     /// Set by a second Stop: the one waiting for the program kills it instead.
     pub stop_force: AtomicBool,
+    /// Exit code and signal a Stop of this session's own program ended it with, for adapters
+    /// (java-debug) that send `terminated` without `exited` when their program is signalled.
+    pub stop_exit_code: AtomicI32,
+    pub stop_signal: AtomicI32,
     /// `systemProcessId` from the adapter's `process` event: the program being debugged.
     pub debuggee_pid: AtomicI64,
     /// The JVM an app-launched (Kotlin) session started, or the local JVM an attach session
@@ -141,6 +147,10 @@ pub(crate) struct Session {
     pub(crate) unity_startup_activity: Mutex<Instant>,
     /// Temporary pathing jars / argfiles created for this session; removed on stop/drop.
     temp_files: Mutex<Vec<TempFile>>,
+    /// The command line the console shows for a JVM the IDE itself starts (java-analyzer's
+    /// `runInTerminal`, Kotlin), held back until then: the console shows the line actually run,
+    /// with its shortened classpath, as Run's does. See [`Session::print_launch_echo`].
+    pub(crate) launch_echo: Mutex<Option<String>>,
 }
 
 struct TempFile(PathBuf);
@@ -350,7 +360,10 @@ impl Session {
             startup_cancel: ide_core::CancellationToken::new(),
             output_drained: watch::channel(true).0,
             terminated: AtomicBool::new(false),
+            exited: AtomicBool::new(false),
             stop_force: AtomicBool::new(false),
+            stop_exit_code: AtomicI32::new(0),
+            stop_signal: AtomicI32::new(0),
             debuggee_pid: AtomicI64::new(0),
             jvm_pid: AtomicI64::new(0),
             jdwp_port: std::sync::OnceLock::new(),
@@ -389,7 +402,16 @@ impl Session {
             quirks: kotlin_lsp::Quirks::default(),
             unity_startup_activity: Mutex::new(Instant::now()),
             temp_files: Mutex::new(Vec::new()),
+            launch_echo: Mutex::new(None),
         }
+    }
+
+    /// Prints the command line held back in `launch_echo`, once: `actual`, the line the IDE
+    /// runs, when it starts the program itself, else the one the launch planned.
+    pub(crate) fn print_launch_echo(&self, actual: Option<(&str, &[String])>) {
+        let Some(planned) = self.launch_echo.lock().take() else { return };
+        let line = actual.map_or(planned, |(program, args)| command_line_text(program, args));
+        self.emit(DebugEvent::Output { category: "console".into(), output: format!("{line}\n") });
     }
 
     pub fn kotlin_lsp_quirks(&self) -> Option<&kotlin_lsp::Quirks> {
@@ -671,6 +693,10 @@ pub(crate) async fn signal_debuggee(s: &Arc<Session>, force: bool) {
         }
         let known = s.stop_pids.lock();
         let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
+        if pid > 0 {
+            s.stop_signal.store(signal, Ordering::Release);
+            s.stop_exit_code.store(128 + signal, Ordering::Release);
+        }
         if force {
             // A forced stop kills the launch: every root the session spawned leads its own
             // process group (`own_group` at spawn), so one signal reaches the program and
@@ -700,6 +726,7 @@ pub(crate) async fn signal_debuggee(s: &Arc<Session>, force: bool) {
         // first. The job ends the program and everything it started, members included
         // that the captured tree never saw.
         if force {
+            s.stop_exit_code.store(1, Ordering::Release);
             if let Some(job) = s.job.lock().as_ref() {
                 job.terminate();
             }
@@ -711,6 +738,17 @@ pub(crate) async fn signal_debuggee(s: &Arc<Session>, force: bool) {
     }
     #[cfg(not(any(unix, windows)))]
     let _ = (pid, force);
+}
+
+/// Reports how the IDE's Stop ended a launched program when its adapter sends `terminated`
+/// without `exited` (java-debug after a signal). An adapter-reported exit is never duplicated.
+pub(crate) fn report_stop_exit(s: &Arc<Session>) {
+    let code = s.stop_exit_code.load(Ordering::Acquire);
+    if code <= 0 || s.exited.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let signal = s.stop_signal.load(Ordering::Acquire);
+    s.emit(DebugEvent::Exited { code, signal: (signal > 0).then_some(signal) });
 }
 
 /// The process groups the session spawned roots for: the adapter's (the program it
@@ -972,7 +1010,8 @@ async fn on_event(mgr: &Arc<DebugManager>, s: &Arc<Session>, event: &str, mut bo
         }
         // Godot repeats `exited` / `terminated` when the client disconnects afterwards.
         "exited" if !s.terminated.load(Ordering::Acquire) => {
-            s.emit(DebugEvent::Exited { code: int("exitCode").unwrap_or(0) as i32 })
+            s.exited.store(true, Ordering::Release);
+            s.emit(DebugEvent::Exited { code: int("exitCode").unwrap_or(0) as i32, signal: None })
         }
         "exited" => {}
         "terminated" => {
@@ -984,6 +1023,7 @@ async fn on_event(mgr: &Arc<DebugManager>, s: &Arc<Session>, event: &str, mut bo
             tokio::spawn(async move {
                 if first {
                     wait_for_debuggee(&s, true).await;
+                    report_stop_exit(&s);
                     s.emit(DebugEvent::Terminated);
                 }
                 mgr.shutdown(&s, false).await;
@@ -1157,6 +1197,7 @@ pub(crate) fn run_in_terminal(s: &Arc<Session>, args: &Value) -> Result<Value, S
     let Some((program, rest)) = argv.split_first() else {
         return Err("runInTerminal without args".into());
     };
+    s.print_launch_echo(Some((program, rest)));
     let pair = native_pty_system()
         .openpty(PtySize { rows: 24, cols: 200, pixel_width: 0, pixel_height: 0 })
         .map_err(|e| format!("cannot open a terminal for {program}: {e}"))?;
@@ -1172,7 +1213,7 @@ pub(crate) fn run_in_terminal(s: &Arc<Session>, args: &Value) -> Result<Value, S
     .map_err(|e| format!("terminal of {program}: {e}"))?;
     let mut cmd = CommandBuilder::new(program);
     // CodeLLDB's launcher clears the terminal first; the console keeps the session's earlier output.
-    cmd.args(rest.iter().filter(|a| *a != "--clear-screen"));
+    cmd.args(rest.iter().filter(|a| s.adapter == crate::adapter::JAVA_ANALYZER || *a != "--clear-screen"));
     let cwd = args.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty()).map_or(s.spec.cwd.as_path(), Path::new);
     // See #6806: do not inherit portable-pty's registry-built Windows env block.
     cmd.env_clear();
@@ -1394,6 +1435,29 @@ fn kotlin_jvm_args(user: Vec<String>, windows: bool) -> Vec<String> {
     args
 }
 
+/// `program args…` as the console shows a launch: an argument with a space or a quote quoted,
+/// its quotes and backslashes escaped (the frontend's `joinJavaArgs`).
+pub(crate) fn command_line_text(program: &str, args: &[String]) -> String {
+    let quote = |a: &str| {
+        if a.is_empty() {
+            "\"\"".to_owned()
+        } else if a.contains(char::is_whitespace) || a.contains('"') {
+            let mut q = String::from('"');
+            for c in a.chars() {
+                if matches!(c, '"' | '\\') {
+                    q.push('\\');
+                }
+                q.push(c);
+            }
+            q.push('"');
+            q
+        } else {
+            a.to_owned()
+        }
+    };
+    std::iter::once(program).chain(args.iter().map(String::as_str)).map(quote).collect::<Vec<_>>().join(" ")
+}
+
 fn json_string_list(args: &Value, key: &str) -> Vec<String> {
     args.get(key)
         .and_then(Value::as_array)
@@ -1409,9 +1473,7 @@ fn json_args_len(args: &Value, key: &str) -> usize {
     }
 }
 
-/// Shortens `classPaths` for `java-analyzer dap` into a temporary manifest-only pathing jar when
-/// the command line would exceed the OS limit (e.g. Windows `CreateProcessW` `os error 206` on
-/// JDK 8 Spring Boot projects).
+/// Ask java-analyzer to write an argfile or prepare a pathing jar for long classpaths.
 pub(crate) fn shorten_java_analyzer_classpath(s: &Arc<Session>, args: &mut Value) -> ide_core::IdeResult<()> {
     let cwd = args.get("cwd").and_then(Value::as_str).map(PathBuf::from).unwrap_or_else(|| s.spec.cwd.clone());
     if let Some(jar) =
@@ -1428,40 +1490,34 @@ fn shorten_java_analyzer_classpath_with(
     windows: bool,
     temp_dir: &Path,
 ) -> ide_core::IdeResult<Option<PathBuf>> {
-    // The configuration's "Shorten command line": java-analyzer shortens a long line itself
-    // (an @argfile on JDK 9+), so only a chosen JAR manifest is made here.
-    match args.get("shortenCommandLine").and_then(Value::as_str) {
-        Some("none" | "argfile") => return Ok(None),
-        Some("jarmanifest") => {
-            let class_paths = json_string_list(args, "classPaths");
-            if class_paths.is_empty() {
-                return Ok(None);
-            }
-            let jar = ide_run::java_cmdline::pathing_jar(&class_paths, cwd, windows, temp_dir)?;
-            args["classPaths"] = json!([jar.to_string_lossy()]);
-            return Ok(Some(jar));
-        }
-        _ => {}
-    }
-    let java = args.get("javaExec").and_then(Value::as_str).unwrap_or("java");
-    let class_paths = json_string_list(args, "classPaths");
-    let module_paths = json_string_list(args, "modulePaths");
-    let extra_len = json_args_len(args, "vmArgs")
-        + json_args_len(args, "args")
-        + args.get("mainClass").and_then(Value::as_str).map_or(0, |s| s.len() + 3);
-    let Some(jar) = ide_run::java_cmdline::shorten_classpath_to_jar(
-        Path::new(java),
-        &class_paths,
-        &module_paths,
-        extra_len,
-        cwd,
-        windows,
-        temp_dir,
-    )?
-    else {
+    use ide_run::java_cmdline::{self, Shortening};
+    let requested = args.get("shortenCommandLine").and_then(Value::as_str).and_then(Shortening::parse);
+    if matches!(requested, Some(Shortening::None | Shortening::ArgFile)) {
         return Ok(None);
-    };
+    }
+    let class_paths = json_string_list(args, "classPaths");
+    if class_paths.is_empty() {
+        return Ok(None);
+    }
+    if requested.is_none() {
+        let java = Path::new(args.get("javaExec").and_then(Value::as_str).unwrap_or("java"));
+        let module_paths = json_string_list(args, "modulePaths");
+        let extra_len = json_args_len(args, "vmArgs")
+            + json_args_len(args, "args")
+            + args.get("mainClass").and_then(Value::as_str).map_or(0, |s| s.len() + 3);
+        if !java_cmdline::classpath_too_long(java, &class_paths, &module_paths, extra_len, windows) {
+            return Ok(None);
+        }
+        let paths = class_paths.iter().chain(&module_paths).map(String::as_str).collect::<String>();
+        if java_cmdline::choose(true, java_cmdline::java_feature_version(java), &paths) == Shortening::ArgFile {
+            args["shortenCommandLine"] = json!("argfile");
+            return Ok(None);
+        }
+    }
+    let jar = java_cmdline::pathing_jar(&class_paths, cwd, windows, temp_dir)?;
     args["classPaths"] = json!([jar.to_string_lossy()]);
+    // Newer adapters also implement jarmanifest. Don't wrap the jar a second time.
+    args["shortenCommandLine"] = json!("none");
     Ok(Some(jar))
 }
 
@@ -1506,6 +1562,7 @@ pub(crate) async fn start_kotlin_debuggee(s: &Arc<Session>, args: &mut Value) ->
         java_args = shortened.args;
         s.temp_files.lock().push(TempFile(shortened.file));
     }
+    s.print_launch_echo(Some((java, &java_args)));
     let mut cmd = tokio::process::Command::new(java);
     cmd.current_dir(&s.spec.cwd);
     ide_core::process::prepare(cmd.as_std_mut());
@@ -1870,6 +1927,31 @@ mod tests {
         assert_eq!(replaced.len(), 1);
         assert_eq!(replaced[0].as_str().unwrap(), jar.to_string_lossy());
 
+        // On JDK 9+ the line goes to an @argfile java-analyzer writes, as Run's does.
+        let jdk = dir.path().join("jdk-21");
+        std::fs::create_dir_all(jdk.join("bin")).unwrap();
+        std::fs::write(jdk.join("release"), "JAVA_VERSION=\"21.0.3\"\n").unwrap();
+        std::fs::write(jdk.join("bin/java.exe"), "").unwrap();
+        let mut modern = serde_json::json!({
+            "javaExec": jdk.join("bin/java.exe").to_string_lossy(),
+            "mainClass": "com.example.App",
+            "classPaths": many,
+        });
+        let jar = super::shorten_java_analyzer_classpath_with(&mut modern, dir.path(), true, dir.path()).unwrap();
+        assert!(jar.is_none());
+        assert_eq!(modern["shortenCommandLine"], "argfile");
+        assert_eq!(modern["classPaths"].as_array().unwrap().len(), many.len());
+
+        for key in ["classPaths", "modulePaths"] {
+            let mut unicode = modern.clone();
+            unicode.as_object_mut().unwrap().remove("shortenCommandLine");
+            unicode["modulePaths"] = serde_json::json!([]);
+            unicode[key].as_array_mut().unwrap().push(serde_json::json!(r"C:\用户\lib.jar"));
+            let jar = super::shorten_java_analyzer_classpath_with(&mut unicode, dir.path(), true, dir.path()).unwrap();
+            assert!(jar.unwrap().is_file());
+            assert_eq!(unicode["shortenCommandLine"], "none");
+        }
+
         // The configuration's choice: None and @argfile leave the line to java-analyzer, a JAR
         // manifest is made even for a short classpath.
         for (choice, shortened) in [("none", false), ("argfile", false), ("jarmanifest", true)] {
@@ -1877,6 +1959,7 @@ mod tests {
             let mut args = serde_json::json!({ "mainClass": "com.example.App", "classPaths": classpath, "shortenCommandLine": choice });
             let jar = super::shorten_java_analyzer_classpath_with(&mut args, dir.path(), true, dir.path()).unwrap();
             assert_eq!(jar.is_some(), shortened, "{choice}");
+            assert_eq!(args["shortenCommandLine"], if shortened { "none" } else { choice });
             assert_eq!(
                 args["classPaths"].as_array().unwrap().len() == 1,
                 shortened || classpath.len() == 1,

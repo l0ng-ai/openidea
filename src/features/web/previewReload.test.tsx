@@ -21,13 +21,19 @@ vi.mock("./browsers", async (original) => ({
 
 const { WebEditor } = await import("./WebEditor");
 const { useWebPreview } = await import("./browsers");
+const { DEFAULT_WEB_SETTINGS, updateWebSettings, useWebSettings } = await import("./settings");
 const { useProject } = await import("@/platform/project");
 
 const emit = (kind: string, e: unknown) => act(() => handlers.get(kind)?.forEach((h) => h(e)));
 const fsChanged = (modified: string[]) => emit("fsChanged", { created: [], modified, removed: [] });
 
 describe("the built-in HTML preview", () => {
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    localStorage.clear();
+    useWebSettings.setState(DEFAULT_WEB_SETTINGS, true);
+    useWebPreview.setState({});
+  });
 
   it("reloads for the page and its web resources, not for unrelated files", async () => {
     vi.useFakeTimers();
@@ -52,5 +58,23 @@ describe("the built-in HTML preview", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("shows the browser bar only while the browser popup setting is on", async () => {
+    useProject.setState({ project: { root: "/p" } as never });
+    const { container } = render(
+      <WebEditor path="/p/page.html" tabId="t">
+        <div data-testid="editor" />
+      </WebEditor>,
+    );
+    const toolbar = () => container.querySelector('[role="toolbar"]');
+    expect(toolbar()).toBeTruthy();
+
+    act(() => updateWebSettings({ showBrowserPopup: false }));
+    expect(toolbar()).toBeNull();
+    expect(container.querySelector('[data-testid="editor"]')).toBeTruthy();
+
+    act(() => updateWebSettings({ showBrowserPopup: true }));
+    expect(toolbar()).toBeTruthy();
   });
 });

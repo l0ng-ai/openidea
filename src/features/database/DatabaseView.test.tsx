@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Profiler } from "react";
 import { DatabaseView } from "./DatabaseView";
 import { executeAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
@@ -532,5 +533,26 @@ describe("multi-selection", () => {
     expect(keys()).toEqual(["pg/public/tables/users", "pg/public/tables/orders", "pg/public/tables/audit"]);
     click("public");
     expect(keys()).toEqual(["pg/public"]);
+  });
+});
+
+describe("rendering", () => {
+  it("doesn't re-render the tree while a query streams output and results", () => {
+    let commits = 0;
+    render(
+      <Profiler id="database" onRender={() => commits++}>
+        <DatabaseView />
+      </Profiler>,
+    );
+    commits = 0;
+    act(() => {
+      for (let id = 0; id < 20; id++) {
+        useDatabase.setState((s) => ({
+          output: [...s.output, { id, time: id, kind: "result", text: `${id} rows` }],
+          running: { "pg/console.sql": id },
+        }));
+      }
+    });
+    expect(commits).toBe(0);
   });
 });

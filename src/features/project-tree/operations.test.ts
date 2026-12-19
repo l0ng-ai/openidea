@@ -9,6 +9,7 @@ import {
   paste,
   refreshOsClipboard,
   revealablePath,
+  revealTargets,
   selectionAfterDelete,
   transfer,
   topLevelPaths,
@@ -770,5 +771,34 @@ describe("revealablePath", () => {
       session: { target: { kind: "wsl", distro: "Ubuntu" }, root: "/p", host: "Ubuntu", os: "linux", commands: [] },
     });
     expect(revealablePath("/home/me/app")).toBe("/home/me/app");
+  });
+
+  it("replaces a library entry with its archive before translating the path", () => {
+    usePlatform.setState({ os: "macos" });
+    expect(revealablePath("/m2/lib.jar!/p/C.class")).toBe("/m2/lib.jar");
+  });
+});
+
+describe("revealTargets", () => {
+  const project = node("/p/src/Main.java");
+  const classes = [node("/m2/lib.jar!/p/A.class"), node("/m2/lib.jar!/p/B.class")];
+
+  it("keeps a real-only selection in one group", () => {
+    expect(revealTargets([project, node("/p/docs/README.md")])).toEqual([["/p/src/Main.java", "/p/docs/README.md"]]);
+  });
+
+  it("deduplicates entries of the same archive", () => {
+    expect(revealTargets(classes)).toEqual([["/m2/lib.jar"]]);
+  });
+
+  it("splits a mixed selection into real paths and archive containers", () => {
+    expect(revealTargets([project, ...classes, node("/other/tools.jar!/q/T.class")])).toEqual([
+      ["/p/src/Main.java"],
+      ["/m2/lib.jar", "/other/tools.jar"],
+    ]);
+  });
+
+  it("counts a path selected both as a jar and as an entry once, in the library group", () => {
+    expect(revealTargets([node("/m2/lib.jar"), ...classes])).toEqual([["/m2/lib.jar"]]);
   });
 });

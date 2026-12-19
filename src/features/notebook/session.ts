@@ -221,6 +221,8 @@ export class NotebookSession {
    * to the run recorded in the cell's metadata.
    */
   readonly replies = new Map<string, { date: unknown; ok: boolean }>();
+  /** Cells whose output this session stopped forwarding. Not written into the notebook. */
+  readonly truncated = new Set<string>();
   /** Code cells whose outputs alone are folded. */
   readonly hiddenOutputs = new Set<string>();
   selectedCell: string | null = null;
@@ -625,10 +627,13 @@ export class NotebookSession {
       let overflow = false;
       channel.onmessage = (event) => {
         if (this.disposed || generation !== this.generation || event.id !== snapshot.id) return;
-        // Read here, not from the bounded buffer below: a flood must not hide which cell runs.
+        // Read here, not from the bounded buffer below: a flood must not hide which cell runs
+        // or that its output was truncated.
+        if (event.kind === "output_truncated") this.truncated.add(event.cell);
         if (event.kind === "execution_timing") {
           const { key, date, status } = object(event.content);
           if (key === "iopub.status.busy") {
+            this.truncated.delete(event.cell);
             executing = { cell: event.cell, since: Date.now() };
             queued = new Set([...queued].filter((id) => id !== event.cell));
           } else if (key === "shell.execute_reply") {

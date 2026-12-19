@@ -6,6 +6,7 @@
  * re-read when a catalog or settings file changes on disk or in an editor.
  */
 import { EditorState, type Extension, type Text } from "@codemirror/state";
+import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import type { EditorView } from "@codemirror/view";
 import {
   CONTRIBUTED_DEFINITION,
@@ -16,9 +17,13 @@ import {
   type EditorDocContext,
 } from "@/editor/api";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
-import { ipcPath, isAbsolutePath, isSameOrInside, onOtherShare } from "@/platform/paths";
-import { basename, dirname, useProject } from "@/platform/project";
+import { catalogDeclarationsForBuild, enclosingBuild, join, readText } from "@/platform/gradleCatalogs";
+import { isGradleVersionCatalog } from "@/platform/buildFiles";
+import { onOtherShare } from "@/platform/paths";
+import { useProject } from "@/platform/project";
 import { editorService } from "@/workbench/contributions";
+
+export { declaredCatalogs, defaultCatalogName } from "@/platform/gradleCatalogs";
 
 type Section = "versions" | "libraries" | "bundles" | "plugins";
 
@@ -322,161 +327,6 @@ export function chainAt(line: string, pos: number): { from: number; to: number; 
   return segments.length > 1 ? { from, to, segments } : null;
 }
 
-export type DeclaredCatalog = { name: string; file: string } | { name: string; artifact: string };
-
-// Keep strings out of the block and declaration scanners. A quoted index refers to
-// the literal's contents, even when the contents include braces or comment markers.
-function scanSettings(settings: string) {
-  const literals: string[] = [];
-  const tokens =
-    /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"""[\s\S]*?(?:"""|$)|'''[\s\S]*?(?:'''|$)|"(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?/g;
-  const code = settings.replace(tokens, (token) => {
-    if (token[0] === "/") return " ";
-    const width = token.startsWith('"""') || token.startsWith("'''") ? 3 : 1;
-    if (token.length < 2 * width || !token.endsWith(token.slice(0, width))) return " ";
-    const value = token.slice(width, -width);
-    literals.push(width === 3 ? value : value.replace(/\\(["'\\])/g, "$1"));
-    return '"' + (literals.length - 1) + '"';
-  });
-  return { code, literals };
-}
-
-type Settings = ReturnType<typeof scanSettings>;
-
-/** The text between the brace at `open` and the one closing it (or the end). */
-function block(text: string, open: number): string {
-  let depth = 0;
-  for (let i = open; i < text.length; i++) {
-    if (text[i] === "{") depth++;
-    else if (text[i] === "}" && --depth === 0) return text.slice(open + 1, i);
-  }
-  return text.slice(open + 1);
-}
-
-/** Ways to say "a file below the settings folder" around a literal path. */
-const SETTINGS_PATH: ReadonlySet<string> = new Set([
-  "file",
-  "files",
-  "File",
-  "new",
-  "layout",
-  "rootDirectory",
-  "settingsDirectory",
-  "rootDir",
-  "settingsDir",
-  "rootProject",
-  "projectDir",
-  "resolve",
-]);
-
-function literalPath(head: string, literal: string): string | null {
-  if (!(head.match(/\w+/g) ?? []).every((w) => SETTINGS_PATH.has(w))) return null;
-  const file = literal.replace(
-    /^\$(?:\{(rootDir|settingsDir|rootProject\.projectDir)\}|rootDir|settingsDir|rootProject\.projectDir)\//,
-    "",
-  );
-  return file && !file.includes("$") ? file : null;
-}
-
-/** Keep computed imports separate so only an explicit declaration can use the filename convention. */
-function catalogDeclarations({ code, literals }: Settings) {
-  const declared: DeclaredCatalog[] = [];
-  const computed = new Set<string>();
-  const add = (name: string | undefined, body: string) => {
-    if (!name || !/^\w+$/.test(name) || !/\bfrom\b/.test(body)) return;
-    const source = /\bfrom\b([^"{};]*)"(\d+)"(?!\s*[+,])/.exec(body);
-    if (source) {
-      const head = source[1]!.trim().replace(/^\(\s*/, "");
-      const literal = literals[Number(source[2])]!;
-      if (!head && /^[^:$]+:[^:$]+:[^:$]+$/.test(literal)) {
-        declared.push({ name, artifact: literal });
-        return;
-      }
-      const file = head && literalPath(head, literal);
-      if (file) {
-        declared.push({ name, file });
-        return;
-      }
-    }
-    computed.add(name);
-  };
-
-  const container = /\bversionCatalogs\s*(?:\.\s*create\s*\(\s*"(\d+)"\s*\)\s*)?\{/g;
-  for (const outer of code.matchAll(container)) {
-    const catalogs = block(code, outer.index + outer[0].length - 1);
-    if (outer[1] !== undefined) {
-      add(literals[Number(outer[1])], catalogs);
-      continue;
-    }
-    const child = /(?:\b(?:create|register|maybeCreate|named|getByName)\s*\(\s*"(\d+)"\s*\)|\b(\w+))\s*\{/g;
-    for (let m = child.exec(catalogs); m; m = child.exec(catalogs)) {
-      const body = block(catalogs, child.lastIndex - 1);
-      child.lastIndex += body.length;
-      add(m[2] ?? literals[Number(m[1])], body);
-    }
-  }
-  const rename = /\bdefaultLibrariesExtensionName\s*(?:=|\.set\s*\()\s*"(\d+)"/.exec(code);
-  const defaultName = rename && literals[Number(rename[1])];
-  return { declared, computed, defaultName: defaultName && /^\w+$/.test(defaultName) ? defaultName : "libs" };
-}
-
-export function declaredCatalogs(settings: string): DeclaredCatalog[] {
-  return catalogDeclarations(scanSettings(settings)).declared;
-}
-
-export function defaultCatalogName(settings: string): string {
-  return catalogDeclarations(scanSettings(settings)).defaultName;
-}
-
-const CATALOG_SUFFIX = ".versions.toml";
-const readText = (path: string) => call(commands.fsReadText(path)).catch(() => null);
-
-/** `rel` from `dir`, without `.` and `..` segments: the path an open document is known by. */
-function join(dir: string, rel: string): string {
-  if (isAbsolutePath(rel)) return ipcPath(rel);
-  let at = dir;
-  for (const part of rel.split("/")) {
-    if (part === "..") at = dirname(at);
-    else if (part && part !== ".") at = at.endsWith("/") ? `${at}${part}` : `${at}/${part}`;
-  }
-  return at;
-}
-
-const readSettings = async (dir: string) =>
-  (await readText(join(dir, "settings.gradle.kts"))) ?? readText(join(dir, "settings.gradle"));
-
-/** Static external project directories belong to this build, unlike included builds. */
-function mapsSubproject({ code, literals }: Settings, root: string, script: string): boolean {
-  for (const flat of code.matchAll(/\bincludeFlat\b\s*(?:\(\s*)?("\d+"(?:\s*,\s*"\d+")*)/g)) {
-    for (const arg of flat[1]!.matchAll(/"(\d+)"/g)) {
-      const name = literals[Number(arg[1])]!;
-      if (/^[\w.-]+$/.test(name) && isSameOrInside(script, join(dirname(root), name))) return true;
-    }
-  }
-  for (const m of code.matchAll(/\bproject\s*\(\s*"\d+"\s*\)\s*\.\s*projectDir\s*=\s*([^"{};]+)"(\d+)"(?!\s*\+)/g)) {
-    const dir = literalPath(m[1]!, literals[Number(m[2])]!);
-    if (dir && isSameOrInside(script, join(root, dir))) return true;
-  }
-  return false;
-}
-
-async function enclosingBuild(script: string, root: string): Promise<{ dir: string; settings: Settings }> {
-  let dir = dirname(script);
-  for (;;) {
-    // oxlint-disable-next-line no-await-in-loop -- search nearest settings first
-    const settings = await readSettings(dir);
-    if (settings !== null) return { dir, settings: scanSettings(settings) };
-    if (dir === root || basename(dir) === "buildSrc") return { dir, settings: scanSettings("") };
-    const parent = dirname(dir);
-    if (parent.length >= dir.length) break;
-    dir = parent;
-  }
-  const settings = scanSettings((await readSettings(root)) ?? "");
-  return mapsSubproject(settings, root, script)
-    ? { dir: root, settings }
-    : { dir: dirname(script), settings: scanSettings("") };
-}
-
 /**
  * The catalogs a build script sees: those of the nearest enclosing build (its settings file).
  * `complete` is false while a published catalog isn't downloaded yet.
@@ -486,12 +336,7 @@ export async function readCatalogs(
   root: string,
 ): Promise<{ catalogs: Catalog[]; complete: boolean; sources: Set<string> }> {
   const { dir, settings } = await enclosingBuild(script, root);
-  const { declared, computed, defaultName } = catalogDeclarations(settings);
-  const add = (name: string, file: string) => {
-    if (!declared.some((d) => d.name === name)) declared.push({ name, file });
-  };
-  add(defaultName, "gradle/libs.versions.toml");
-  for (const name of computed) add(name, "gradle/" + name + CATALOG_SUFFIX);
+  const declared = catalogDeclarationsForBuild(settings);
   const sources = new Set<string>();
   const catalogs = await Promise.all(
     declared.map(async (d) => {
@@ -646,16 +491,49 @@ function scriptSupport(ctx: EditorDocContext): Extension {
     const hit = at(state, pos);
     return hit && { from: hit.from, to: hit.to, markdown: hoverText(hit.catalog, hit.entry) };
   };
-  return EditorState.languageData.of((state, pos) =>
-    at(state, pos) ? [{ [CONTRIBUTED_DEFINITION]: definition, [CONTRIBUTED_HOVER]: hover }] : [],
-  );
+  const completion = (completion: CompletionContext): CompletionResult | null => {
+    const build = loaded.get(ctx.path);
+    if (!build) return null;
+    const line = completion.state.doc.lineAt(completion.pos);
+    const before = line.text.slice(0, completion.pos - line.from);
+    const match = /([A-Za-z_][\w]*(?:\.[\w]*)*)$/.exec(before);
+    if (!match) return null;
+    const typed = match[1]!;
+    if (!typed.includes(".")) return null;
+    const prefix = before.slice(0, before.length - typed.length);
+    if (/\/\/\s*$/.test(prefix)) return null;
+    const name = typed.split(".")[0]!;
+    const catalog = build.catalogs.find((c) => c.name === name);
+    if (!catalog) return null;
+    const options = catalog.entries.map((entry) => {
+      const section = entry.section === "libraries" ? [] : [entry.section];
+      const label = [catalog.name, ...section, ...accessorSegments(entry.alias)].join(".");
+      const { id, version } = describeEntry(catalog, entry);
+      return { label, detail: [id, version].filter(Boolean).join(" ") || undefined, type: "variable" };
+    });
+    return options.length ? { from: completion.pos - typed.length, to: completion.pos, options } : null;
+  };
+  return [
+    EditorState.languageData.of((state, pos) =>
+      at(state, pos) ? [{ [CONTRIBUTED_DEFINITION]: definition, [CONTRIBUTED_HOVER]: hover }] : [],
+    ),
+    EditorState.languageData.of(() => [{ openideaCompletion: completion }]),
+  ];
 }
 
 /** Catalog files: `version.ref = "x"` goes to `[versions] x`, a bundle member to its library. */
 function catalogSupport(ctx: EditorDocContext): Extension {
   let parsed: { doc: Text; catalog: Catalog } | null = null;
+  const ensureLoaded = () => {
+    if (isGradleVersionCatalog(ctx.path) || importedSource(ctx.path)) return;
+    if (ctx.path.toLowerCase().endsWith(".toml") && !/(?:^|\/)(?:Cargo|pyproject)\.toml$/i.test(ctx.path))
+      load(ctx.path);
+  };
   const at = (state: EditorState, pos: number) => {
-    if (!ctx.path.endsWith(CATALOG_SUFFIX) && !importedSource(ctx.path)) return null;
+    if (!isGradleVersionCatalog(ctx.path) && !importedSource(ctx.path)) {
+      ensureLoaded();
+      return null;
+    }
     if (parsed?.doc !== state.doc)
       parsed = { doc: state.doc, catalog: parseCatalog("", ctx.path, state.doc.toString()) };
     const { catalog } = parsed;
@@ -677,9 +555,33 @@ function catalogSupport(ctx: EditorDocContext): Extension {
     const hit = at(state, pos);
     return hit && { from: hit.from, to: hit.to, markdown: hoverText(hit.catalog, hit.entry) };
   };
-  return EditorState.languageData.of((state, pos) =>
-    at(state, pos) ? [{ [CONTRIBUTED_DEFINITION]: definition, [CONTRIBUTED_HOVER]: hover }] : [],
-  );
+  const completion = (completion: CompletionContext): CompletionResult | null => {
+    if (!isGradleVersionCatalog(ctx.path) && !importedSource(ctx.path)) {
+      ensureLoaded();
+      return null;
+    }
+    const doc = completion.state.doc;
+    if (parsed?.doc !== doc) parsed = { doc, catalog: parseCatalog("", ctx.path, doc.toString()) };
+    const { catalog } = parsed;
+    const ref = catalog.references.find((r) => r.from < completion.pos && completion.pos < r.to);
+    if (!ref) return null;
+    const quote = (ch: string) => ch === '"' || ch === "'";
+    const from = quote(completion.state.sliceDoc(ref.from, ref.from + 1)) ? ref.from + 1 : ref.from;
+    const to = quote(completion.state.sliceDoc(ref.to - 1, ref.to)) ? ref.to - 1 : ref.to;
+    const options = catalog.entries
+      .filter((entry) => entry.section === ref.section)
+      .map((entry) => {
+        const { id, version } = describeEntry(catalog, entry);
+        return { label: entry.alias, detail: [id, version].filter(Boolean).join(" ") || undefined, type: "variable" };
+      });
+    return options.length ? { from, to, options } : null;
+  };
+  return [
+    EditorState.languageData.of((state, pos) =>
+      at(state, pos) ? [{ [CONTRIBUTED_DEFINITION]: definition, [CONTRIBUTED_HOVER]: hover }] : [],
+    ),
+    EditorState.languageData.of(() => [{ openideaCompletion: completion }]),
+  ];
 }
 
 export function versionCatalogExtension(ctx: EditorDocContext): Extension {

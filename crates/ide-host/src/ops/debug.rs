@@ -205,6 +205,9 @@ pub async fn debug_start(host: &Host, window: &str, mut config: LaunchConfig) ->
         verify_plugin_run(host, window, run, None).await?;
     }
     let server_port = debug_server_port(&config);
+    if let Some(port) = server_port {
+        add_debug_server_preamble(host, window, &mut config, port);
+    }
     let exception_classes = server_port.and_then(|port| exception_class_backend(host, window, port));
     let result = host.debugger.start_with_cancel(config, owner, custom, exception_classes, cancel).await;
     flush_output();
@@ -361,6 +364,16 @@ fn debug_server_port(config: &LaunchConfig) -> Option<u16> {
     }
     let extra: serde_json::Value = serde_json::from_str(config.extra_json.as_deref()?).ok()?;
     extra.get("debugServer")?.as_u64().and_then(|port| u16::try_from(port).ok()).filter(|port| *port != 0)
+}
+
+/// java-debug 0.60.1+ authenticates each connection with the token jdtls handed out with the
+/// port; older java-debug hands out none and takes the connection as it is.
+fn add_debug_server_preamble(host: &Host, window: &str, config: &mut LaunchConfig, port: u16) {
+    let Some(token) = host.project(window).ok().and_then(|p| p.lsp.java_debug_server_token(port)) else { return };
+    let mut extra: serde_json::Map<String, serde_json::Value> =
+        config.extra_json.as_deref().and_then(|e| serde_json::from_str(e).ok()).unwrap_or_default();
+    extra.insert(ide_dap::DEBUG_SERVER_PREAMBLE.into(), ide_lsp::jdtls::java_debug_auth_preamble(&token).into());
+    config.extra_json = Some(serde_json::Value::Object(extra).to_string());
 }
 
 /// Lets the session ask the jdtls that runs it about its JVM. Without a module (no jdtls, or a

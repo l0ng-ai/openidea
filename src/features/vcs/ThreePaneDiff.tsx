@@ -1,8 +1,14 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Compartment, RangeSet, Transaction } from "@codemirror/state";
 import { Decoration, EditorView, gutter } from "@codemirror/view";
 import { Chunk } from "@codemirror/merge";
-import { diffSideExtensions, embeddedEditorExtensions, remoteChange, type DocumentAttachment } from "@/editor/api";
+import {
+  diffEditSideExtensions,
+  diffSideExtensions,
+  embeddedEditorExtensions,
+  remoteChange,
+  type DocumentAttachment,
+} from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import { Icon, fileIconName } from "@/ui";
 import { documentTooltips, firstLineOf, languageFor, viewerBase } from "./cm";
@@ -11,6 +17,7 @@ import { diffDocument, exposeHunkButtons, HunkButtons, type HunkButton } from ".
 import { ideaDiffConfig } from "./diffOptions";
 import { syncMergeScroll } from "./mergeScroll";
 import { diffRangeView, setDiffRange } from "./diffRangeView";
+import { usePaneFind } from "./paneFind";
 import type { DiffRange } from "./stagingRange";
 import type { StagedDocument } from "./stagedDocument";
 import { baseName } from "./model";
@@ -22,6 +29,7 @@ export type PaneIndex = 0 | 1 | 2;
 const PANES = [0, 1, 2] as const;
 const PAIRS = [0, 1] as const;
 const LINES = ideaDiffConfig("none", "lines");
+let findIds = 0;
 
 export interface ThreePaneChange {
   pair: 0 | 1;
@@ -153,6 +161,9 @@ export function ThreePaneDiff({
   const rootRef = useRef<HTMLDivElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const views = useRef<PaneViews | null>(null);
+  const [findId] = useState(() => `three-pane:${++findIds}`);
+  const find = usePaneFind(findId, rootRef, (pane) => views.current?.editors[pane as PaneIndex] ?? null);
+  const findKeys = find.keys;
   const { surfaceKey: fontZoomKey, fontZoom } = useDiffFontZoomSurface(rootRef, {
     enabled: !model?.binary,
   });
@@ -195,7 +206,9 @@ export function ThreePaneDiff({
               readOnly: attached?.readOnly ?? !staged,
               path,
               fontZoom: currentDiffSurfaceFontZoom(fontZoomKey),
+              findBar: true,
             }),
+            findKeys(i),
             language ?? [],
             EditorView.contentAttributes.of({ "aria-label": labels[i] }),
             presentation[i].of([]),
@@ -204,6 +217,7 @@ export function ThreePaneDiff({
               ? [
                   attached.extension,
                   diffSideExtensions(attached.context()),
+                  attached.readOnly ? [] : diffEditSideExtensions(attached.context()),
                   documentTooltips,
                   embeddedEditorExtensions(path),
                   EditorView.updateListener.of((update) => {
@@ -232,12 +246,12 @@ export function ThreePaneDiff({
       views.current = null;
       element.replaceChildren();
     };
-  }, [labels, local, index, path, ready, fontZoomKey]);
+  }, [labels, local, index, path, ready, fontZoomKey, findKeys]);
   useEffect(() => {
     if (views.current) applyDiffFontZoom(views.current.editors, fontZoom);
   }, [fontZoom]);
   return (
-    <div ref={rootRef} className={styles.root}>
+    <div ref={rootRef} className={styles.root} onKeyDown={find.onKeyDown}>
       <div className={titlePaths ? `${styles.labels} ${styles.versionLabels}` : styles.labels}>
         {labels.map((label, i) => {
           const file = titlePaths?.[i];
@@ -255,6 +269,11 @@ export function ThreePaneDiff({
           );
         })}
       </div>
+      {find.pane !== null && (
+        <div className={styles.findRow} data-pane={find.pane}>
+          {find.panel()}
+        </div>
+      )}
       {model?.binary ? (
         <div className={styles.status}>{tx("Binary content")}</div>
       ) : (

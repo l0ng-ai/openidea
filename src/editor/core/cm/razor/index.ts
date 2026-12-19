@@ -37,7 +37,7 @@ import {
   type SyntaxNodeRef,
   type TreeFragment,
 } from "@lezer/common";
-import { HTML_SCRIPT_TYPES } from "../htmlScripts";
+import { HTML_SCRIPT_TYPES, HTML_STYLE_ATTRIBUTE } from "../htmlScripts";
 import { interpolationParser } from "../interpolation";
 import { scanRazor, type RazorNode, type RazorNodeName } from "./scan";
 
@@ -142,7 +142,11 @@ class RazorParse implements PartialParse {
   }
 }
 
-const baseHTML = html({ selfClosingTags: true, nestedLanguages: HTML_SCRIPT_TYPES });
+const baseHTML = html({
+  selfClosingTags: true,
+  nestedLanguages: HTML_SCRIPT_TYPES,
+  nestedAttributes: HTML_STYLE_ATTRIBUTE,
+});
 
 // The HTML overlay is on the document: every `Text` leaf, also those in markup inside code.
 const htmlMixed: NestedParse = { parser: baseHTML.language.parser, overlay: (node) => node.name === "Text" };

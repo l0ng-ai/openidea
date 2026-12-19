@@ -88,6 +88,8 @@ export interface EditorKindContribution {
    * async; both the close confirmation and the eviction await the answer.
    */
   isBusy?(input: EditorInput): boolean | Promise<boolean>;
+  /** Use the editor's own confirmation when closing a busy input would discard work rather than end a process. */
+  confirmBusyClose?(input: EditorInput): Promise<boolean>;
   /**
    * The editor owns a document with unsaved state (a notebook): it takes part in
    * the dirty mark, Save All, autosave and the close prompts. Tabs with equal
@@ -464,6 +466,9 @@ export interface EditorDropTarget {
   zone: EditorDropEdge | "center";
   index?: number;
   pinned?: boolean;
+  /** Client coordinates of the drop site, when the drop site knows them (insertion positions). */
+  x?: number;
+  y?: number;
 }
 
 export interface OpenOptions {
@@ -540,12 +545,16 @@ export interface EditorService {
   activeCursor(): { doc: number; path: string; line: number; col: number; offset: number } | null;
   /** Save all dirty documents; rejects with the failures once every save was tried. */
   saveAll(opts?: { skipUntitled?: boolean }): Promise<void>;
+  /** The encoding of an open document (as its status bar shows it); undefined when `path` is not open. */
+  openEncoding?(path: string): string | undefined;
   /** Copies an open file's current buffer to `target`; null when `path` is not open in an editor. */
   copyAs?(path: string, target: string): Promise<boolean | null>;
   /** Doc ids of untitled buffers with unsaved changes (they follow the window, not a project). */
   untitledDirtyDocumentIds?(): number[];
   /** Includes local edits not yet acknowledged by the backend. */
   dirtyDocumentIds?(): number[];
+  /** Open custom editor documents (e.g. notebooks) with unsaved changes; free of side effects. */
+  dirtyCustomDocumentCount?(): number;
   /** Move keyboard focus to the active editor (used by Escape from tool windows). */
   focus?(): void;
   /** Paths of the documents open in editor tabs (all panes, tab order). */
@@ -558,8 +567,11 @@ export interface EditorService {
   tabInput?(paneId: string, tabId: string): EditorInput | null;
   /** Input of the active tab, optionally restricted to the replaceable preview tab. */
   activeInput?(options?: { previewOnly?: boolean }): EditorInput | null;
-  /** Calls `fn` when the active tab changes, optionally also when opening the active input again. */
-  onActiveInputChange?(fn: (input: EditorInput | null) => void, options?: { includeReselect?: boolean }): () => void;
+  /** Restoring a saved active tab isn't a request to bring the editor to the foreground. */
+  onActiveInputChange?(
+    fn: (input: EditorInput | null, source?: "restore") => void,
+    options?: { includeReselect?: boolean },
+  ): () => void;
   /**
    * Closes every tab showing `path`. Tabs without a custom document close at
    * once; unsaved custom documents are asked about first. Resolves false when
@@ -568,6 +580,8 @@ export interface EditorService {
   closePath?(path: string): Promise<boolean>;
   /** Closes the tab of the input with this `key` (e.g. a merge editor once applied), like `closePath`. */
   closeInput?(key: string): Promise<boolean>;
+  /** Runs `run` without recording its tab switches in Back / Forward (editors reopening after a rename). */
+  withoutNavigationHistory?<T>(run: () => Promise<T>): Promise<T>;
   /** Reloads clean open file buffers from disk (e.g. after a server replaces a stub in place). */
   reloadFromDisk?(paths: string[]): Promise<void>;
   /** Reformat Code on the whole open document at `path` (quietly); whether anything changed. */
@@ -631,6 +645,10 @@ export interface EditorDropHandler {
   accepts(type: string, data?: DragData): boolean;
   /** Whether dropping near an editor pane's edge splits off a new group on that side. */
   allowSplit?: boolean;
+  /** Hover feedback: the drag moves over an accepting drop site; show where the drop lands. */
+  over?(data: DragData, target: EditorDropTarget): void;
+  /** The pointer left the accepting drop site: hide any hover feedback. */
+  leave?(): void;
   drop(data: DragData, target?: EditorDropTarget): void;
 }
 
@@ -653,6 +671,16 @@ export function acceptsEditorDrop(type: string, data?: DragData): boolean {
 /** Whether the handler taking this drag supports edge-split drop zones. */
 export function editorDropAllowsSplit(type: string, data?: DragData): boolean {
   return !!editorDropHandlers.find((h) => h.accepts(type, data))?.allowSplit;
+}
+
+/** Tells the handler taking this drag that the pointer hovers its drop site, with the drop's target. */
+export function overEditorDrop(data: DragData, target: EditorDropTarget): void {
+  editorDropHandlers.find((h) => h.accepts(data.type, data))?.over?.(data, target);
+}
+
+/** Tells every handler the pointer left their drop site; hides their hover feedback. */
+export function leaveEditorDrop(): void {
+  for (const h of editorDropHandlers) h.leave?.();
 }
 
 /** Hands a drag dropped on the editor to its registered handler, if any. */

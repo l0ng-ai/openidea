@@ -46,12 +46,21 @@ final class ConnectedVms {
         }
     }
 
-    /** {@code VirtualMachineImpl.packetReceiveManager()} → {@code PacketManager.fConnection} → {@code SocketConnection.fSocket}. */
+    /**
+     * {@code VirtualMachineImpl.packetReceiveManager()} → {@code PacketManager.fConnection} → the connection's socket:
+     * JDT's {@code SocketConnection.fSocket}, or {@code socket} of java-debug 0.60.1's loopback connection.
+     */
     static Socket socket(VirtualMachine vm) throws Unsupported {
         try {
             Object receiver = vm.getClass().getMethod("packetReceiveManager").invoke(vm);
             Object connection = field(receiver.getClass(), "fConnection").get(receiver);
-            return (Socket) field(connection.getClass(), "fSocket").get(connection);
+            Field socket;
+            try {
+                socket = field(connection.getClass(), "fSocket");
+            } catch (NoSuchFieldException e) {
+                socket = field(connection.getClass(), "socket");
+            }
+            return (Socket) socket.get(connection);
         } catch (ReflectiveOperationException | RuntimeException e) {
             throw new Unsupported(e.toString());
         }

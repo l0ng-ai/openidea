@@ -6,6 +6,7 @@ mod compare;
 mod decode_stream;
 mod encoding;
 mod ops;
+mod packages;
 mod private;
 mod rules;
 mod watch;
@@ -30,6 +31,7 @@ pub use bytes::{
 pub use compare::{
     DirectoryCompareEntry, DirectoryCompareMode, DirectoryCompareProgress, DirectoryCompareStatus, DirectorySyncAction,
     DirectorySyncFailure, DirectorySyncOperation, DirectorySyncProgress, compare_directories, copy_merge,
+    is_archive_comparison_root,
 };
 pub use decode_stream::{DecodedReader, decode_stream};
 use encoding::SNIFF_LEN;
@@ -38,6 +40,7 @@ pub use encoding::{
     encode_properties_ascii, save_file, save_file_strict, save_properties_text, sync, sync_file, write_atomic,
     write_atomic_private, write_atomic_strict, write_atomic_unsynced,
 };
+pub use packages::find_package_dir;
 pub use private::create_private_dir;
 pub use rules::ExcludeMatcher;
 #[cfg(windows)]

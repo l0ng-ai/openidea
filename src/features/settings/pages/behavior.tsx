@@ -8,6 +8,7 @@
 import { FontPicker } from "../components/FontPicker";
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import clsx from "clsx";
+import { useFormFactor } from "@/platform/formFactor";
 import { shortcutLabel } from "@/platform/keymap";
 import { usePlatform, webkitGtkAtLeast } from "@/platform/platformInfo";
 import { call, commands, isTauri } from "@/platform/ipc";
@@ -30,6 +31,7 @@ import {
 } from "../components/Form";
 import { useLabelMatch, useSearchQuery, useSetting } from "../components/context";
 import {
+  HIBERNATE_TAB_MINUTES_LIMITS,
   IDLE_LIMITS,
   PROJECT_COLOR_STRENGTH,
   TREE_STICKY_MAX_ROWS,
@@ -96,6 +98,7 @@ function Indented({ children }: { children: ReactNode }) {
 const showPicked = (id: ConcreteTheme) => previewTheme(id !== currentThemeChoice() ? id : null);
 
 function ThemeRow() {
+  const phone = useFormFactor((s) => s.formFactor === "phone");
   const [theme, setTheme] = useSetting<ThemeId>("appearance.theme");
   const [sync, setSync] = useSetting<boolean>("appearance.syncWithOs");
   const [light, setLight] = useSetting<ConcreteTheme>("appearance.preferredLightTheme");
@@ -138,7 +141,7 @@ function ThemeRow() {
         value={shown}
         options={themeSelectOptions(choices, shown)}
         onChange={setTheme}
-        onPreview={preview}
+        onPreview={phone ? undefined : preview}
         aria-label="Theme"
         className={styles.themeSelect}
         disabled={sync}
@@ -401,6 +404,7 @@ function ProjectColorsOption() {
             onChange={setStrength}
           />
         </Row>
+        <BoundToggle k="appearance.projectColorFullWidth" label="Use full-width project color" disabled={!on} />
       </Indented>
     </>
   );
@@ -1269,6 +1273,7 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
               "Always show full path in window header",
               "Use project colors in main toolbar",
               "Project color strength",
+              "Use full-width project color",
               "Drag-and-drop with Alt pressed only",
               "Display icons in menu items",
               "Enable mnemonics in menu",
@@ -1369,7 +1374,18 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
     title: "System Settings",
     group: APPEARANCE_GROUP,
     order: 1,
-    keywords: ["general", "startup", "exit", "quit", "save", "local history", "welcome", "editor tabs"],
+    keywords: [
+      "general",
+      "startup",
+      "exit",
+      "quit",
+      "save",
+      "local history",
+      "welcome",
+      "editor tabs",
+      "hibernate",
+      "memory",
+    ],
     sections: [
       {
         options: [{ kind: "toggle", key: "general.confirmExit", label: "Confirm before exiting the IDE" }],
@@ -1456,6 +1472,27 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             key: "general.closeTabsWithWindow",
             label: "Close all editor tabs when the window closes",
             hint: "Files left open are not restored the next time that project or a standalone file is opened.",
+          },
+        ],
+      },
+      {
+        title: "Memory",
+        options: [
+          {
+            kind: "toggle",
+            key: "general.hibernateInactiveTabs",
+            label: "Hibernate inactive project tabs",
+            hint: "Closes idle background project tabs and their backend services to free memory. Waking a sleeping tab reopens the project and reloads language servers (such as Java LSP), which can take a moment. Tabs with unsaved changes, open dialogs, database sessions, open terminals, or running tasks stay awake.",
+            children: [
+              {
+                kind: "number",
+                key: "general.hibernateInactiveTabsMinutes",
+                label: "After not being focused for",
+                ...HIBERNATE_TAB_MINUTES_LIMITS,
+                integer: true,
+                unit: "minutes",
+              },
+            ],
           },
         ],
       },

@@ -514,7 +514,62 @@ impl Session {
     }
 }
 
-fn fingerprint(
+/// The last successful Maven build of a launch without jdtls: its inputs and class folders.
+#[derive(Serialize, Deserialize)]
+struct BuildRecord {
+    fingerprint: LaunchFingerprint,
+    class_dirs: Vec<PathBuf>,
+}
+
+fn build_record_path(root: &Path, cache: &Path, module: &Path, test: bool) -> Option<PathBuf> {
+    let rel = module.strip_prefix(root).ok()?;
+    Some(cache.join("java-launch/builds").join(rel).join(if test { "test.json" } else { "main.json" }))
+}
+
+/// The class folders of the last successful Maven build of a launch without jdtls, when its
+/// inputs (`current`) haven't changed since and the folders still hold classes: a restart
+/// reuses them instead of running Maven again (#11389).
+pub(super) fn unchanged_build(
+    root: &Path,
+    cache: &Path,
+    module: &Path,
+    test: bool,
+    current: &LaunchFingerprint,
+) -> Option<Vec<PathBuf>> {
+    let bytes = fs::read(build_record_path(root, cache, module, test)?).ok()?;
+    let record: BuildRecord = serde_json::from_slice(&bytes).ok()?;
+    let filled = |dir: &PathBuf| fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some());
+    (record.fingerprint == *current && !record.class_dirs.is_empty() && record.class_dirs.iter().all(filled))
+        .then_some(record.class_dirs)
+}
+
+/// Records a Maven build of a launch without jdtls for [`unchanged_build`]: `fingerprint` is
+/// that of its inputs when it succeeded and they didn't change while it ran, else `None`,
+/// which forgets the last one.
+pub(super) fn record_build(
+    root: &Path,
+    cache: &Path,
+    module: &Path,
+    test: bool,
+    fingerprint: Option<LaunchFingerprint>,
+    class_dirs: &[PathBuf],
+) {
+    let Some(path) = build_record_path(root, cache, module, test) else { return };
+    let written = match fingerprint {
+        Some(fingerprint) => {
+            write_record(&path, &BuildRecord { fingerprint, class_dirs: class_dirs.to_vec() }).map_err(|e| e.message)
+        }
+        None => match fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        },
+    };
+    if let Err(error) = written {
+        tracing::debug!(path = %path.display(), %error, "Cannot record the Maven launch build");
+    }
+}
+
+pub(super) fn fingerprint(
     root: &Path,
     model: &ide_build::BuildModel,
     module: &Path,
@@ -981,11 +1036,15 @@ mod tests {
         assert!(member.authoritative);
         assert_eq!(fs::read_to_string(member.snapshot.join("0/Main.class")).unwrap(), "b");
         assert_eq!(calls(root).len(), 1);
-        assert!(calls(root)[0].contains("-pl a,b -am") && calls(root)[0].ends_with(" compile"), "{:?}", calls(root));
+        assert!(
+            calls(root)[0].contains("-pl a,b -am") && calls(root)[0].ends_with(" process-classes"),
+            "{:?}",
+            calls(root)
+        );
         // A member whose JDT errors call for a clean build makes the shared build a rebuild.
         fs::write(root.join("lib/src/main/java/Main.java"), "lib 2").unwrap();
         session.build(root, &model, &a, with(true), None, &cancel).unwrap();
-        assert!(calls(root)[1].contains("-pl a,b -am clean compile"), "{:?}", calls(root));
+        assert!(calls(root)[1].contains("-pl a,b -am clean process-classes"), "{:?}", calls(root));
         let member = session.build(root, &model, &b, BuildOptions::default(), None, &cancel).unwrap();
         assert_eq!(fs::read_to_string(member.snapshot.join("1/Main.class")).unwrap(), "lib 2");
         assert_eq!(calls(root).len(), 2);
@@ -1003,7 +1062,7 @@ mod tests {
         // With nothing waiting, a launch builds just its own module, as before.
         fs::remove_file(root.join("broken")).unwrap();
         session.build(root, &model, &a, BuildOptions::default(), None, &cancel).unwrap();
-        assert!(calls(root)[4].contains("-pl a -am compile"), "{:?}", calls(root));
+        assert!(calls(root)[4].contains("-pl a -am process-classes"), "{:?}", calls(root));
     }
 
     #[test]

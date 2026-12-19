@@ -278,7 +278,22 @@ pub enum PluginEvent {
     ContentTabReply { plugin_id: String, request_id: String, reply: ide_plugin::ContentTabReply },
     /// Open two texts in this window's diff viewer.
     #[serde(rename_all = "camelCase")]
-    OpenDiff { plugin_id: String, diff: ide_plugin::FileDiff, file_name: Option<String> },
+    OpenDiff {
+        plugin_id: String,
+        diff: ide_plugin::FileDiff,
+        file_name: Option<String>,
+        /// The line the viewer scrolls to (`open-file-diff-at`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<ide_plugin::DiffPosition>,
+    },
+    #[serde(rename_all = "camelCase")]
+    OpenReviewDiff {
+        plugin_id: String,
+        session: String,
+        diff: ide_plugin::FileDiff,
+        path: String,
+        review: ide_plugin::DiffReview,
+    },
 
     /// Plugins, their status or their contributions changed: re-fetch `plugin_list`.
     CommandsChanged,
@@ -355,6 +370,9 @@ pub enum PluginEvent {
     /// emitted window (every window when the client is `None`).
     #[serde(rename_all = "camelCase")]
     ContextChanged { plugin_id: String, key: String, value: Option<String> },
+    /// A plugin changed the active HTTP Client environment for a file (or active `.http` editor).
+    #[serde(rename_all = "camelCase")]
+    HttpEnvironmentChanged { plugin_id: String, path: Option<String>, environment: Option<String> },
     /// A plugin began a task: show it with the background tasks.
     #[serde(rename_all = "camelCase")]
     TaskStarted { plugin_id: String, task_id: String, title: String, cancellable: bool },
@@ -476,6 +494,7 @@ impl PluginEvent {
             Self::WindowRequest { plugin_id, .. }
             | Self::ContentTabReply { plugin_id, .. }
             | Self::OpenDiff { plugin_id, .. }
+            | Self::OpenReviewDiff { plugin_id, .. }
             | Self::LineMarkersChanged { plugin_id, .. }
             | Self::DecorationsChanged { plugin_id, .. }
             | Self::ConsoleRulesChanged { plugin_id, .. }
@@ -490,6 +509,7 @@ impl PluginEvent {
             | Self::StatusItemChanged { plugin_id, .. }
             | Self::WindowStatusItemChanged { plugin_id, .. }
             | Self::ContextChanged { plugin_id, .. }
+            | Self::HttpEnvironmentChanged { plugin_id, .. }
             | Self::TaskStarted { plugin_id, .. }
             | Self::TaskProgress { plugin_id, .. }
             | Self::TaskEnded { plugin_id, .. }

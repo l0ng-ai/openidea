@@ -2,7 +2,7 @@
  * Constants that mapping paths take from other classes: `Paths.API + "/orders"`,
  * statically imported ones and those of a superclass. Their classes are found by
  * file name in the index (else, when imported, in the dependency jars), read and kept until
- * a Java / Kotlin file changes.
+ * a Java / Kotlin file or the project's dependencies change.
  */
 import { call, commands } from "@/platform/ipc";
 import { Constants, type ExternalConstant } from "./endpoints";
@@ -219,7 +219,7 @@ export function constantPool(): ConstantPool {
   return (shared ??= new ConstantPool(projectFiles));
 }
 
-/** Forgets the loaded classes (a Java / Kotlin file changed, or the project closed). */
+/** Forgets the loaded classes when sources, dependencies or the project change. */
 export function resetConstantPool() {
   shared = null;
 }

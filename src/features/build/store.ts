@@ -32,11 +32,11 @@ import { workflowSettings, type BuildToolWindowWhen } from "@/platform/workflowS
 import { maybeEditorService, notifications, notifyBuildCompleted, toolWindowService } from "@/workbench/contributions";
 import { cancelTask, removeTask, upsertTask, useTasks } from "@/workbench/tasks";
 import {
-  appendOutput,
+  appendConsoleLines,
   finishSummary,
   firstError,
+  linesFromOutputText,
   messageFiles,
-  outputLines,
   type BuildStatus,
   type ConsoleLine,
 } from "./model";
@@ -223,8 +223,57 @@ const TITLES: Record<BuildKind, string> = { build: "Build", rebuild: "Rebuild", 
 
 /** Appends console output, counting the lines the cap drops from the front. */
 function withOutput(s: BuildState, text: string, kind: ConsoleLine["kind"], cwd?: string) {
-  const lines = appendOutput(s.lines, text, kind, cwd);
-  return { lines, dropped: s.dropped + s.lines.length + outputLines(text).length - lines.length };
+  const toAdd = linesFromOutputText(text, kind, cwd);
+  const lines = appendConsoleLines(s.lines, toAdd);
+  return { lines, dropped: s.dropped + s.lines.length + toAdd.length - lines.length };
+}
+
+/** Whether a queued event is applied during a flush (build may finish before output drains). */
+type BuildEventFilter = (e: BuildEvent) => boolean;
+
+/**
+ * Applies a queued batch in one pass: console lines from every `output`/`step` are appended
+ * once; every `message` is concatenated once; `started`/`progress` and `stepCwd` stay sequential.
+ */
+export function applyBuildEvents(
+  s: BuildState,
+  events: readonly BuildEvent[],
+  accept: BuildEventFilter = () => true,
+): BuildState {
+  let state = s;
+  const pendingLines: ConsoleLine[] = [];
+  const pendingMessages: BuildMessage[] = [];
+
+  for (const e of events) {
+    if (!accept(e)) continue;
+    switch (e.kind) {
+      case "started":
+        state = { ...state, title: e.title, system: e.system, stepCwd: null };
+        break;
+      case "step":
+        state = { ...state, stepCwd: e.cwd };
+        for (const line of linesFromOutputText(`${e.command}\n`, "system", e.cwd)) pendingLines.push(line);
+        break;
+      case "output":
+        // One push per line: a large chunk spread as arguments exceeds WebKit's argument limit.
+        for (const line of linesFromOutputText(e.text, e.stderr ? "err" : "out", state.stepCwd ?? undefined))
+          pendingLines.push(line);
+        break;
+      case "message":
+        pendingMessages.push(e.message);
+        break;
+      case "progress":
+        state = { ...state, message: e.message };
+        break;
+    }
+  }
+  if (pendingLines.length) {
+    const beforeLen = state.lines.length;
+    const lines = appendConsoleLines(state.lines, pendingLines);
+    state = { ...state, lines, dropped: state.dropped + beforeLen + pendingLines.length - lines.length };
+  }
+  if (pendingMessages.length) state = { ...state, messages: state.messages.concat(pendingMessages) };
+  return state;
 }
 
 /** Applies one streamed event (pure; batched by the caller). */
@@ -436,10 +485,11 @@ async function executeBuild(
     const events = queue;
     queue = [];
     if (!accepts() || !events.length) return;
-    let s = useBuildRun.getState();
-    for (const e of events) {
-      if (!finished || e.kind === "output" || e.kind === "step") s = { ...s, ...applyBuildEvent(s, e) };
-    }
+    const s = applyBuildEvents(
+      useBuildRun.getState(),
+      events,
+      (e) => !finished || e.kind === "output" || e.kind === "step",
+    );
     useBuildRun.setState(s);
     if (!finished && s.message)
       upsertTask({ id: BUILD_TASK_ID, title: taskTitle, message: s.message, fraction: null, done: false, cancel });
@@ -562,9 +612,7 @@ export function followLaunchBuild(
     const events = queue;
     queue = [];
     if (!ownsBuild() || !events.length) return;
-    let s = useBuildRun.getState();
-    for (const e of events) s = { ...s, ...applyBuildEvent(s, e) };
-    useBuildRun.setState(s);
+    useBuildRun.setState(applyBuildEvents(useBuildRun.getState(), events));
   };
   const take = () => {
     if (owned || isBuilding()) return;

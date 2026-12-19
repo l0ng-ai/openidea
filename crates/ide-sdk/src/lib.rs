@@ -35,6 +35,7 @@ pub mod pinned;
 pub mod python;
 pub mod ruby;
 mod styled;
+mod svelte;
 mod tsconfig_plugins;
 mod vue;
 mod zig;
@@ -43,7 +44,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::path::{Path, PathBuf};
 
-pub use discover::{detect, detect_node, jdk_sdk, node_version, python_interpreter_sdk};
+pub use discover::{detect, detect_node, inspect_sdk, jdk_sdk, node_version, python_interpreter_sdk};
 
 /// What [`detect`] looks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

@@ -1315,7 +1315,8 @@ pub async fn plugin_line_marker_languages(
 }
 
 /// Where other files import the document's file (Find Usages on a file, a Vue component's
-/// usages). Cancel with `cancel_request(request)`.
+/// usages); for a Svelte component, also its tags and script references. Cancel with
+/// `cancel_request(request)`.
 #[command(trust = trusted)]
 pub async fn lsp_file_references(
     host: &Host,
@@ -1802,6 +1803,38 @@ pub async fn lsp_library_sources(
 pub async fn lsp_resolve_class_file(host: &Host, window: &str, path: std::path::PathBuf) -> IdeResult<String> {
     let archive = ide_vfs::split_archive_path(&path);
     host.project(window)?.lsp.java_class_file(&path, archive, read_internal_class_name(&path)).await
+}
+
+/// The Java server's document for a `.java` entry of a library archive (`src.zip`, a sources jar).
+/// The entry itself is no file a server knows, so nothing in it can be navigated.
+#[command(trust = trusted)]
+pub async fn lsp_resolve_library_source(
+    host: &Host,
+    window: &str,
+    path: std::path::PathBuf,
+) -> IdeResult<LibrarySourceDocument> {
+    let (archive, entry) = ide_vfs::split_archive_path(&path)
+        .ok_or_else(|| IdeError::invalid(format!("not an archive entry: {}", path.display())))?;
+    let (uri, used) = host.project(window)?.lsp.java_library_source(&archive, &entry).await?;
+    let used = used.as_deref().and_then(src_zip_jdk);
+    let asked = used.as_ref().and_then(|_| src_zip_jdk(&archive));
+    let other_java = used.map(|jdk| jdk.major).filter(|used| asked.is_some_and(|asked| asked.major != *used));
+    Ok(LibrarySourceDocument { uri, other_java })
+}
+
+/// A library source as the Java server shows it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LibrarySourceDocument {
+    /// A path, or a `jdt://` URI.
+    pub uri: String,
+    /// The Java version it is from, when the server uses another one than the JDK asked for.
+    pub other_java: Option<u32>,
+}
+
+/// The JDK whose sources are `src_zip` (`<home>/lib/src.zip`, `<home>/src.zip` in JDK 8).
+fn src_zip_jdk(src_zip: &Path) -> Option<ide_sdk::java::Jdk> {
+    src_zip.ancestors().skip(1).take(2).find_map(ide_sdk::java::jdk_at)
 }
 
 /// The archive entry behind a library file in java-analyzer's cache, for selecting it under
@@ -2932,6 +2965,9 @@ fn merge_indexed_rename(
     let server = std::mem::take(&mut renamed.edit.files);
     let mut additions: Vec<Vec<FileEdit>> = vec![vec![]; server.len() + 1];
     for file in &symbol.files {
+        if ide_core::real_path::names_git_dir(&file.path) {
+            continue;
+        }
         let mut path = dunce::simplified(&file.path).to_path_buf();
         let mut at = server.len();
         for (index, operation) in server.iter().enumerate() {
@@ -3099,13 +3135,14 @@ pub async fn lsp_snapshot_completion(
 #[command(trust = trusted)]
 pub async fn lsp_inlay_hints(host: &Host, window: &str, doc: DocId, range: Range) -> IdeResult<Vec<InlayHint>> {
     let lsp = host.project(window)?.lsp.clone();
-    let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::InlayHints) else {
-        return lsp.inlay_hints(doc, range).await;
+    let android = super::android_resources::inlay_hints(host, window, doc, range);
+    let providers = plugin_providers(host, window, doc, ProviderKind::InlayHints);
+    let plugin = async {
+        let Some((plugins, d)) = providers else { return Vec::new() };
+        plugin_call(move || plugins.provide_inlay_hints(&d, range)).await.unwrap_or_default()
     };
-    let (result, hints) =
-        tokio::join!(lsp.inlay_hints(doc, range), plugin_call(move || plugins.provide_inlay_hints(&d, range)));
-    let hints = hints.unwrap_or_default();
-    if hints.is_empty() {
+    let (result, hints, android) = tokio::join!(lsp.inlay_hints(doc, range), plugin, android);
+    if hints.is_empty() && android.is_empty() {
         return result;
     }
     let server = match result {
@@ -3113,7 +3150,9 @@ pub async fn lsp_inlay_hints(host: &Host, window: &str, doc: DocId, range: Range
         Err(e) if matches!(e.kind, ErrorKind::NotFound | ErrorKind::Unavailable) => Vec::new(),
         Err(e) => return Err(e),
     };
-    Ok(crate::plugins::merge_inlay_hints(server, hints, range))
+    let mut merged = crate::plugins::merge_inlay_hints(server, hints, range);
+    merged.extend(android);
+    Ok(merged)
 }
 
 /// Puts the working copy back on `path`'s servers when a revision pane goes away, so the pane's session never outlives it (a file nobody else has open closes with the pane and needs no restore).
@@ -3202,7 +3241,15 @@ pub async fn lsp_document_links(host: &Host, window: &str, doc: DocId) -> IdeRes
 /// Colors in a document from its language servers (Tailwind classes, CSS values…).
 #[command(trust = trusted)]
 pub async fn lsp_document_colors(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<DocumentColor>> {
-    host.project(window)?.lsp.document_colors(doc).await
+    let lsp = host.project(window)?.lsp.clone();
+    let (result, resources) =
+        tokio::join!(lsp.document_colors(doc), super::android_resources::colors(host, window, doc));
+    if resources.is_empty() {
+        return result;
+    }
+    let mut colors = result.unwrap_or_default();
+    colors.extend(resources);
+    Ok(colors)
 }
 
 /// How the server that reported `color` writes it with new components.
@@ -4806,6 +4853,7 @@ ide_command::domain!(
     lsp_rename,
     lsp_resend_diagnostics,
     lsp_resolve_class_file,
+    lsp_resolve_library_source,
     lsp_resolve_code_action,
     lsp_resolve_command,
     lsp_resolve_enum,

@@ -13,14 +13,9 @@
   flex-direction: column;
 }
 .detail {
+  composes: push from "./phoneMotion.module.css";
   background: var(--bg-island);
-  animation: push var(--dur-slow) var(--ease);
 }
 .detail[data-swiping="x"] {
   box-shadow: var(--shadow-popup);
-}
-@keyframes push {
-  from {
-    transform: translateX(100%);
-  }
 }

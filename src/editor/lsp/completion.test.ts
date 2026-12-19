@@ -242,6 +242,11 @@ describe("completion helpers", () => {
     expect(triggerCharacter('text="@string/', "xml")).toBe("/");
     expect(triggerCharacter("</", "xml")).toBeNull();
     expect(triggerCharacter('id="@+id/', "xml")).toBeNull();
+    expect(triggerCharacter("  android:", "xml")).toBe(":");
+    expect(triggerCharacter('android:gravity="', "xml")).toBe('"');
+    expect(triggerCharacter('android:gravity="top|', "xml")).toBe("|");
+    expect(triggerCharacter('app:srcCompat="', "xml")).toBeNull();
+    expect(triggerCharacter('android:gravity="', "html")).toBeNull();
     expect(triggerCharacter('"@string/', "java")).toBeNull();
     expect(triggerCharacter("a::")).toBe(":");
     expect(triggerCharacter("a:")).toBeNull();
@@ -435,6 +440,30 @@ describe("applying completions", () => {
     expect(runScopeHandlers(view, new KeyboardEvent("keydown", { key: "Tab" }), "editor")).toBe(true);
     const { from, to } = view.state.selection.main;
     expect(view.state.sliceDoc(from, to)).toBe("label");
+  });
+
+  it.each([true, false])("keeps the file's keywords out of an embedded fragment (in it: %s)", async (inside) => {
+    setInvokeRoute((cmd) => Promise.resolve(cmd === "lsp_completion" ? { items: [], isIncomplete: false } : null));
+    try {
+      const { view } = setup('q = "SELECT * FROM u|";', "", [completionExtension()]);
+      const sql: CompletionSource = () => ({ from: 19, options: [{ label: "users" }] });
+      view.dispatch({
+        effects: StateEffect.appendConfig.of([
+          lspDoc.of({ doc: 1 } as EditorDocContext),
+          EditorState.languageData.of(() => [
+            { autocomplete: ["uint", "ulong"], openideaCompletion: sql },
+            ...(inside ? [{ openideaEmbeddedAt: (_: EditorState, pos: number) => pos >= 5 && pos <= 20 }] : []),
+          ]),
+        ]),
+      });
+      startCompletion(view);
+      await vi.waitFor(() => expect(currentCompletions(view.state).map((c) => c.label)).toContain("users"));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const labels = currentCompletions(view.state).map((c) => c.label);
+      expect(labels).toEqual(inside ? ["users"] : ["uint", "ulong", "users"]);
+    } finally {
+      setInvokeRoute(null);
+    }
   });
 
   it("leaves an item its server inserts to the server, and puts the caret after what it inserted", async () => {

@@ -20,13 +20,14 @@ import { runnerOf } from "./watch";
 import { jvmMethodName } from "./jvm";
 import { dotnetFilter } from "./dotnet";
 import { xcodeOnlyTesting } from "./xcode";
-import { pytestNodeId } from "./pytest";
+import { pytestNodeId, pytestSelection } from "./pytest";
 import { cypressSelection } from "./cypress";
 import { playwrightProject, playwrightTitles } from "./playwright";
 import { withNodeTestNamePattern } from "./nodeTest";
 import { doctestRerunArgs } from "./pythonDoctest";
 import { unittestRerunArgs } from "./pythonUnittest";
 import { nodeStatus, type TestNode, type TestResults } from "./results";
+import { unityTestFilterForPaths } from "./unity";
 
 /** Paths of failed tests: failed leaves, plus failed suites without any failed children reported. */
 export function failedTestPaths(results: Pick<TestResults, "roots">): string[][] {
@@ -129,14 +130,6 @@ function playwrightArgs(config: RunConfig, paths: string[][]): string[] | null {
     ...grep,
     ...(project === null ? [] : ["--project", project]),
   ]);
-}
-
-function pytestArgs(base: string[], paths: string[][]): string[] | null {
-  const ids = unique(paths.map(pytestNodeId));
-  if (!ids.length) return null;
-  // Drop explicit test paths / -k expressions of the original run; keep options and `-m pytest` prefixes.
-  const kept = dropFlag(base, ["-k"]).filter((a) => !/\.py(::|$)/.test(a) && !/^tests?\/?$/.test(a));
-  return [...kept, ...ids];
 }
 
 function goArgs(base: string[], paths: string[][], file?: string): string[] | null {
@@ -343,9 +336,11 @@ function builtinTestsConfig(config: RunConfig, paths: string[][], name: string):
       args = appendScriptArgs(config.command, dropFlag(config.args, ["--filter"]), [...files, ...filter]);
       break;
     }
-    case "pytest":
-      args = pytestArgs(config.args, paths);
-      break;
+    case "pytest": {
+      const ids = unique(paths.map(pytestNodeId));
+      if (!ids.length) return null;
+      return { ...config, ...pytestSelection(config, ids, true), name, detected: true, env: { ...config.env } };
+    }
     case "unittest": {
       // Django: dotted labels (`polls.tests.QuestionTests.test_x`) in place of the run's own target.
       const tests = djangoTestsOf(config, unique(paths.map((p) => p.join("."))));
@@ -393,6 +388,11 @@ function builtinTestsConfig(config: RunConfig, paths: string[][], name: string):
     case "xcode":
       args = [...config.args.filter((a) => !a.startsWith("-only-testing:")), ...xcodeOnlyTesting(paths)];
       break;
+    case "unity": {
+      const filter = unityTestFilterForPaths(paths);
+      if (!filter) return null;
+      return { ...config, params: { ...config.params, filter }, name, detected: true, env: { ...config.env } };
+    }
     default:
       args = null;
   }

@@ -110,6 +110,35 @@
   color: var(--fg-muted);
   margin-inline-start: var(--space-1);
 }
+/* ⋯ of a row's own actions, as in the run configuration chooser: a small icon button, shown only on the row under the pointer or with focus. */
+.subArrow[data-menu-submenu-more] {
+  box-sizing: border-box;
+  width: var(--size-icon-button-small);
+  height: var(--size-icon-button-small);
+  align-items: center;
+  justify-content: center;
+  margin-inline-end: -4px;
+  border-radius: var(--radius-small);
+  opacity: 0;
+}
+.item:hover .subArrow[data-menu-submenu-more],
+.active .subArrow[data-menu-submenu-more],
+.item:focus-visible .subArrow[data-menu-submenu-more],
+.item[aria-expanded="true"] .subArrow[data-menu-submenu-more] {
+  opacity: 1;
+}
+.subArrow[data-menu-submenu-more]:hover {
+  background: var(--bg-toolbar-hover);
+  color: var(--fg-strong);
+}
+.subArrow[data-menu-submenu-more]:active {
+  background: var(--bg-toolbar-pressed, color-mix(in srgb, var(--fg-strong) 12%, transparent));
+}
+@media (hover: none) {
+  .subArrow[data-menu-submenu-more] {
+    opacity: 1;
+  }
+}
 .separator {
   height: 1px;
   margin: 4px 14px;
@@ -144,13 +173,17 @@
 }
 
 :global(:root[data-form-factor="phone"]) .item {
-  min-height: var(--h-button);
+  /* A full-width row: the whole fingertip target is the row itself. */
+  min-height: var(--phone-hit, 44px);
   height: auto;
   padding-block: var(--space-2);
 }
 :global(:root[data-form-factor="phone"]) .label {
   white-space: normal;
   overflow-wrap: anywhere;
+}
+:global(:root[data-form-factor="phone"]) .subArrow[data-menu-submenu-more] {
+  opacity: 1;
 }
 :global(:root[data-form-factor="phone"]) .subArrow[data-menu-submenu-arrow] {
   width: var(--h-list-row);

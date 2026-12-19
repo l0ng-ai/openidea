@@ -183,6 +183,7 @@ export interface ArtifactConfigValid {
 }
 
 export interface LanguagesValid {
+  sdks: Record<string, string[]>;
   pluginFormatters: Record<string, string>;
   python: {
     interpreter: string;
@@ -210,8 +211,8 @@ export interface LanguagesValid {
   flutter: { sdk: string };
   /** `Xcode.app` (or its `Contents/Developer`) the project's Apple tools use; empty = `xcode-select`'s. */
   swift: { xcode: string };
-  /** Android SDK folder (empty = `local.properties` / `ANDROID_HOME` / default) and build variants by Gradle path. */
-  android: { sdk: string; buildVariants: Record<string, string> };
+  /** Android SDK folder (empty = `local.properties` / `ANDROID_HOME` / default), build variants, and preview defaults. */
+  android: { sdk: string; buildVariants: Record<string, string>; previewDevice: string; previewTheme: string };
   /** The running Unity Editor imports saved files. */
   unity: { refreshOnSave: boolean };
   /** sbt: `linkedProjects` null = automatic discovery; `home` empty = the build's `sbt` script, else `sbt` on PATH. */
@@ -228,6 +229,7 @@ export interface LanguagesValid {
     languageLevel: (typeof PHP_LANGUAGE_LEVELS)[number];
     includePaths: string[];
     stubs: string[];
+    composerJson: string;
     phpstanConfig: string;
     pintConfig: string;
     formatter: PhpFormatterChoice;
@@ -255,6 +257,7 @@ export interface LanguagesValid {
   ruff: ExternalFormatterValid & { fixOnSave: boolean };
   black: ExternalFormatterValid;
   java: {
+    addedJdks: string[];
     jdk: string;
     languageLevel: (typeof JAVA_LANGUAGE_LEVELS)[number];
     jdtlsJdk: string;
@@ -356,6 +359,7 @@ export const PYTHON_PROFILERS = ["auto", "cprofile", "py-spy", "yappi"] as const
 export type PythonProfiler = (typeof PYTHON_PROFILERS)[number];
 
 export const DEFAULT_LANGUAGES: LanguagesValid = {
+  sdks: {},
   pluginFormatters: {},
   python: {
     interpreter: "",
@@ -373,7 +377,7 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
   zig: { zig: "" },
   flutter: { sdk: "" },
   swift: { xcode: "" },
-  android: { sdk: "", buildVariants: {} },
+  android: { sdk: "", buildVariants: {}, previewDevice: "", previewTheme: "" },
   unity: { refreshOnSave: true },
   sbt: { linkedProjects: null, home: "" },
   node: { runTarget: "", interpreter: "", packageManager: "", runtime: "" },
@@ -383,6 +387,7 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
     languageLevel: "",
     includePaths: [],
     stubs: [],
+    composerJson: "",
     phpstanConfig: "",
     pintConfig: "",
     formatter: "auto",
@@ -403,6 +408,7 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
   ruff: DEFAULT_RUFF_FORMATTER,
   black: DEFAULT_PYTHON_FORMATTER,
   java: {
+    addedJdks: [],
     jdk: "",
     languageLevel: "",
     jdtlsJdk: "",
@@ -571,6 +577,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
   const gradle = obj(java.gradle);
   const markdown = obj(l.markdown);
   return {
+    sdks: Object.fromEntries(Object.entries(obj(l.sdks)).map(([kind, paths]) => [kind, strings(paths)])),
     pluginFormatters: Object.fromEntries(
       Object.entries(obj(l.pluginFormatters)).filter(
         (entry): entry is [string, string] => typeof entry[1] === "string",
@@ -601,6 +608,8 @@ export function validateLanguages(raw: unknown): LanguagesValid {
           (entry): entry is [string, string] => typeof entry[1] === "string",
         ),
       ),
+      previewDevice: text(android.previewDevice, d.android.previewDevice),
+      previewTheme: text(android.previewTheme, d.android.previewTheme),
     },
     unity: { refreshOnSave: bool(unity.refreshOnSave, d.unity.refreshOnSave) },
     sbt: {
@@ -621,6 +630,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
       languageLevel: oneOf(php.languageLevel, PHP_LANGUAGE_LEVELS, d.php.languageLevel),
       includePaths: strings(php.includePaths),
       stubs: strings(php.stubs),
+      composerJson: text(php.composerJson, d.php.composerJson),
       phpstanConfig: text(php.phpstanConfig, d.php.phpstanConfig),
       pintConfig: text(php.pintConfig, d.php.pintConfig),
       formatter: oneOf(php.formatter, PHP_FORMATTERS, d.php.formatter),
@@ -657,6 +667,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
     ruff: validateRuffFormatter(l.ruff),
     black: validateFormatter(l.black, DEFAULT_PYTHON_FORMATTER),
     java: {
+      addedJdks: strings(java.addedJdks),
       jdk: text(java.jdk, d.java.jdk),
       languageLevel: oneOf(java.languageLevel, JAVA_LANGUAGE_LEVELS, d.java.languageLevel),
       jdtlsJdk: text(java.jdtlsJdk, d.java.jdtlsJdk),

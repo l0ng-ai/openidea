@@ -1,6 +1,7 @@
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setContext } from "@/platform/context";
+import { commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { DEFAULT_EXTERNAL_TOOL } from "@/platform/workflowSettings";
 import { clearProjectViewLead, setProjectViewLead } from "@/workbench/contributions";
@@ -35,9 +36,41 @@ describe("external tool macros", () => {
     openA();
   });
   afterEach(() => {
+    vi.restoreAllMocks();
     clearProjectViewLead();
     editor.current = null;
     useProject.setState({ project: null });
+  });
+
+  it("expands the Scala package and nearest Maven module in arguments and cwd", async () => {
+    const module = "/p/data-center/topr";
+    const path = module + "/src/main/java/com/hdc/topr/driver/TopRDriver.scala";
+    const state = EditorState.create({ doc: "/* package old */\npackage com.hdc.topr.driver" });
+    editor.current = { ctx: { path }, view: { state } };
+    vi.spyOn(commands, "fsReadTexts").mockImplementation(async (paths) => ({
+      status: "ok",
+      data: paths.map((p) => ([module + "/pom.xml", "/p/data-center/pom.xml"].includes(p) ? "<project/>" : null)),
+    }));
+    const config = await externalToolConfig({
+      ...tool,
+      arguments: '"$FileFQPackage$.$FileNameWithoutExtension$" "$FilePath$" "$ModuleFileDir$"',
+      workingDirectory: "$ModuleFileDir$",
+    });
+    expect(config?.args).toEqual(["com.hdc.topr.driver.TopRDriver", path, module]);
+    expect(config?.cwd).toBe(module);
+  });
+
+  it("reads the selected Java file and falls back to the project root", async () => {
+    setProjectViewLead({ path: "/p/lib/B.java", dir: false });
+    vi.spyOn(commands, "fsReadText").mockResolvedValue({ status: "ok", data: "// package wrong;\npackage demo.lib;" });
+    vi.spyOn(commands, "fsReadTexts").mockImplementation(async (paths) => ({
+      status: "ok",
+      data: paths.map(() => null),
+    }));
+    expect((await externalToolConfig({ ...tool, arguments: "$FileFQPackage$ $ModuleFileDir$" }))?.args).toEqual([
+      "demo.lib",
+      "/p",
+    ]);
   });
 
   it("uses the file selected in the Project view over the open editor (#5402)", async () => {
@@ -80,6 +113,37 @@ describe("external tool macros", () => {
     editor.current = null;
     setProjectViewLead({ path: "/p/lib/B.kt", dir: false });
     expect((await argsFor())?.[0]).toBe("/p/lib/B.kt");
+  });
+});
+
+describe("external tool arguments", () => {
+  beforeEach(() => {
+    useProject.setState({ project: { root: "/p", name: "demo" } as never });
+    openA();
+  });
+  afterEach(() => {
+    editor.current = null;
+    useProject.setState({ project: null });
+  });
+  const argsOf = async (args: string) => (await externalToolConfig({ ...tool, arguments: args }))?.args;
+
+  it("keeps the backslashes a shell keeps inside double quotes", async () => {
+    expect(await argsOf(String.raw`-E "\bTODO\b" "\d+" '\w' "say \"hi\" \$HOME \\" x\ y $FileName$`)).toEqual([
+      "-E",
+      String.raw`\bTODO\b`,
+      String.raw`\d+`,
+      String.raw`\w`,
+      'say "hi" $HOME \\',
+      "x y",
+      "A.java",
+    ]);
+  });
+
+  it("keeps a quoted Windows path as typed", async () => {
+    expect(await argsOf(String.raw`--config "C:\Program Files\Tool\tool.cfg"`)).toEqual([
+      "--config",
+      String.raw`C:\Program Files\Tool\tool.cfg`,
+    ]);
   });
 });
 

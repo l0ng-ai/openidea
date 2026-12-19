@@ -32,13 +32,19 @@ import {
   registerRunConfigType,
   registerRunningProcessesProvider,
   registerServiceProvider,
+  registerServiceSelectionItems,
   registerTitleItem,
   registerToolWindow,
   onBuildCompleted,
   onRunConfigurationsChanged,
 } from "@/workbench/contributions";
 import { useFlutterRunApps } from "@/workbench/flutterRunApps";
-import { restartFlutterDaemon, selectFlutterDevice, useFlutterDevices } from "@/workbench/flutterDevices";
+import {
+  onFlutterDevice,
+  restartFlutterDaemon,
+  selectFlutterDevice,
+  useFlutterDevices,
+} from "@/workbench/flutterDevices";
 import { chooserJustClosed, ConfigChooserOverlay } from "./ConfigChooser";
 import {
   discover,
@@ -70,6 +76,7 @@ import { attachesToChild, debugAttachingToChild } from "./pluginAttach";
 import { RunDialogsOverlay } from "./dialogs";
 import { registerExternalTools } from "./externalTools";
 import { openImport } from "./importConfigs";
+import { watchJetbrainsImportOffer } from "./importOffer";
 import { registerComposerInstall } from "./composerInstall";
 import { registerNpmInstall } from "./npmInstall";
 import { registerInstallDependencies } from "./installDependencies";
@@ -91,10 +98,11 @@ import {
   cleanupRemovedProject,
   registerRunServiceActions,
   runServiceProvider,
+  runServiceSelection,
   watchServiceRunningCount,
 } from "./services";
 import { tomcatDebugExtension } from "./TomcatSessionPanel";
-import { liveServiceSession, serviceSessions } from "./serviceSessions";
+import { liveServiceSession, serviceSessions, withoutAttachedDebug } from "./serviceSessions";
 import { ServiceImportHost } from "./serviceImport";
 import { selectedBuildTarget } from "./buildTarget";
 import { configurationChecks } from "./configurationChecks";
@@ -150,6 +158,7 @@ import {
   baseConfigOf,
   onRunExited,
   rerunFailed,
+  rerunConfig,
   rerunSession,
   resetRuns,
   runningSessions,
@@ -173,7 +182,8 @@ import { selectedTarget } from "./sessionTargets";
 import { withChosenVariant } from "./androidVariantRun";
 import { loadDeviceProviders, onDevice } from "./devices";
 import { tx } from "@/platform/i18n";
-import { UNITY_CONFIG_KIND, showUnityAttach } from "./unity";
+import { UNITY_CONFIG_KIND, UNITY_TEST_KIND, showUnityAttach } from "./unity";
+import { registerUnityTestActions } from "./unityActions";
 
 function trackFailedTestSelection(): () => void {
   let signature = "";
@@ -252,6 +262,7 @@ async function debugConfig(config: RunConfig, chain: readonly string[] = [], sho
     return;
   }
   if (remoteDebugBlocked(config)) return;
+  config = onFlutterDevice(config);
   await debugSingleInstance(config, () => debugLaunch(config, chain, show));
 }
 
@@ -300,7 +311,7 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
     : show === false
       ? { config, show: false }
       : config;
-  if (config.kind === UNITY_CONFIG_KIND) return showUnityAttach(config);
+  if (config.kind === UNITY_CONFIG_KIND || config.kind === UNITY_TEST_KIND) return showUnityAttach(config);
   // Python on an SSH / Docker / Compose target: debugpy there, the debugger attaches.
   if (targetDebuggable(config) && getAction("debug.attach")) {
     await debugOnTarget(config);
@@ -395,7 +406,7 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
 }
 
 async function debugSelected(arg?: unknown) {
-  if (arg !== "widget" && triggerFocusedServices(["debug"])) return;
+  if (arg !== "widget" && triggerFocusedServices(["debug", "debug-all"])) return;
   await ensureConfigs();
   if (currentFileSelected()) return runCurrentFile(true);
   const config = selectedConfig();
@@ -519,8 +530,7 @@ function configFromArg(arg: unknown): RunConfig | undefined {
       mavenGoal?: boolean;
     };
     // Maven reruns keep the arguments chosen at launch, including a tool-window goal's profiles.
-    if (saved)
-      return config.kind === "maven" ? config : (useRun.getState().configs.find((c) => c.id === config.id) ?? config);
+    if (saved) return rerunConfig({ config });
     // `select: false` (a tool-window goal run): the temporary configuration doesn't become selected.
     return temporary ? adoptTemporary(config, select, mavenGoal) : config;
   }
@@ -549,7 +559,7 @@ function stopAction(arg?: unknown) {
   }
   const debug = useDebugRunSessions.getState().sessions;
   const items = [
-    ...running.map((s): MenuItem => ({
+    ...withoutAttachedDebug(running, useDebugRunSessions.getState().serviceSessions).map((s): MenuItem => ({
       label: s.config.name,
       verbatim: true,
       icon: "run",
@@ -741,6 +751,7 @@ export function activate(): () => void {
     watchPackageBinsChanges(),
     registerBuiltinTypes(),
     registerRunConfigType(junitType),
+    registerUnityTestActions(),
     registerGoActions(),
     registerSwiftPackageActions(),
     registerFlutterBuildActions(),
@@ -763,6 +774,7 @@ export function activate(): () => void {
     registerOverlay({ id: "run.serviceImport", component: ServiceImportHost }),
     registerOverlay({ id: "run.serviceImport", component: ServiceImportHost }),
     registerServiceProvider(runServiceProvider),
+    registerServiceSelectionItems(runServiceSelection),
     registerDebugSessionExtension("tomcat", tomcatDebugExtension),
     registerRunServiceActions(),
     watchServiceRunningCount(),
@@ -1250,6 +1262,15 @@ export function activate(): () => void {
         run: () => testTree.toggleSelectFirstFailed?.(),
       },
       {
+        id: "run.toggleNavigateWithSingleClick",
+        title: "Navigate with Single Click",
+        category: "Run",
+        when: "projectOpen",
+        enabled: () => testTree.toggleNavigateOnClick !== null,
+        toggled: () => testTree.navigateOnClick === true,
+        run: () => testTree.toggleNavigateOnClick?.(),
+      },
+      {
         id: "run.reloadConfigs",
         title: "Reload Run Configurations",
         category: "Run",
@@ -1576,6 +1597,7 @@ export function activate(): () => void {
   if (hasProject()) void loadConfigs();
 
   disposers.push(watchSavesForAutoRerun());
+  disposers.push(watchJetbrainsImportOffer());
 
   // Reload when run.toml or build files change on disk (cheap; detection is fast).
   disposers.push(

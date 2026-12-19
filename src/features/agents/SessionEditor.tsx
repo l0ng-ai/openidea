@@ -9,8 +9,10 @@ import { usePaneShown, type EditorInput } from "@/workbench/contributions";
 import clsx from "clsx";
 import {
   type ComponentProps,
+  type RefObject,
   Fragment,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -29,6 +31,7 @@ import {
   useAutomations,
 } from "./automationsModel";
 import { useAgentFontZoomSurface } from "./fontZoom";
+import { AgentFontZoomIndicator } from "./AgentFontZoomIndicator";
 import {
   entriesKey,
   findSubagent,
@@ -53,6 +56,8 @@ import {
   type FocusedSession,
 } from "./sessionFocus";
 import { cancelTask, loadEntries, markVisible, useAgents } from "./store";
+import { PhoneSession } from "./phoneTasks";
+import { CoordinatorLink, PhoneDecisions, PhoneHeader } from "./PhoneConversation";
 import { useSwarm } from "./swarm";
 import swarmStyles from "./Swarm.module.css";
 
@@ -74,21 +79,53 @@ function useAgentsWhileShown<T>(shown: boolean, select: (s: ReturnType<typeof us
   });
 }
 
-// Subscribe at the two consumers so streamed text doesn't render the composer or question forms.
+// Subscribe at the stream so streamed text and in-place entry updates don't render the header, composer or question forms.
 function SessionStream({ session, ...props }: Omit<ComponentProps<typeof Stream>, "revision"> & { session: string }) {
   const revision = useAgentsWhileShown(usePaneShown(), (s) => s.entryRevisions.get(session) ?? 0);
   return <Stream {...props} revision={revision} />;
 }
 
-function LiveHeader(props: Omit<ComponentProps<typeof SessionHeader>, "entriesRevision">) {
-  const revision = useAgentsWhileShown(usePaneShown(), (s) => s.entryRevisions.get(props.task.id) ?? 0);
-  return <SessionHeader {...props} entriesRevision={revision} />;
+/**
+ * Discrete width breakpoints on `.session` (`data-narrow-<px>`), replacing `container-type:
+ * inline-size` on `.session` / `.conversation`. In WebKit, resizing a size container re-evaluates
+ * styles across the entire conversation subtree on every frame (even off-screen rows with
+ * `content-visibility: auto`), making splitter drags stutter in long chats.
+ */
+const SESSION_WIDTH_BREAKPOINTS = [640, 580, 560, 420] as const;
+
+function syncSessionBreakpoints(el: HTMLElement, width: number) {
+  if (width <= 0) return;
+  for (const bp of SESSION_WIDTH_BREAKPOINTS) {
+    const attr = `data-narrow-${bp}`;
+    if (width <= bp) {
+      if (!el.hasAttribute(attr)) el.setAttribute(attr, "");
+    } else if (el.hasAttribute(attr)) {
+      el.removeAttribute(attr);
+    }
+  }
+}
+
+function useSessionBreakpoints(ref: RefObject<HTMLDivElement | null>, active: boolean) {
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || !active) return;
+    syncSessionBreakpoints(el, el.clientWidth);
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => {
+      const width = entries[entries.length - 1]?.contentBoxSize?.[0]?.inlineSize ?? el.clientWidth;
+      syncSessionBreakpoints(el, width);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref, active]);
 }
 
 function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   // A kept-alive tab stays mounted behind the shown one: it isn't read there, nor searched.
   const shown = usePaneShown();
   const task = useAgents((s) => s.tasks.get(id));
+  const phone = useContext(PhoneSession);
+  const member = !!task?.swarm && task.swarm.member !== "coordinator";
   const entries = useAgentsWhileShown(shown, (s) => s.entries.get(id));
   const { changes, commits } = useTaskChanges(id);
   useChangesRefresh(id);
@@ -132,8 +169,9 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   const [inputFocus, setInputFocus] = useState(0);
   const { fitWindowWidth } = useAgentSettings();
   const sessionRoot = useRef<HTMLDivElement>(null);
-  const { fontZoom, zoomStyle } = useAgentFontZoomSurface(sessionRoot, sessionKey(id), docked, !!task);
-  const canFocusInput = shown && !!task && task.status !== "archived" && !view;
+  useSessionBreakpoints(sessionRoot, shown && !!task);
+  const { fontZoom, zoomStyle, indicator } = useAgentFontZoomSurface(sessionRoot, sessionKey(id), docked, !!task);
+  const canFocusInput = shown && !!task && task.status !== "archived" && !view && !(phone && member);
   const session = useMemo<FocusedSession>(
     () => ({
       taskId: id,
@@ -182,15 +220,18 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
       }}
     >
       <div className={styles.conversation}>
-        {!view && (
-          <LiveHeader
-            task={task}
-            entries={entries ?? null}
-            head={head}
-            onFocusComposer={() => setInputFocus((n) => n + 1)}
-          />
-        )}
-        {seat && !coordinating && !view && <MemberBanner swarmId={seat.swarmId} member={seat.member} />}
+        {!view &&
+          (phone ? (
+            <PhoneHeader task={task} head={head} />
+          ) : (
+            <SessionHeader
+              task={task}
+              entries={entries ?? null}
+              head={head}
+              onFocusComposer={() => setInputFocus((n) => n + 1)}
+            />
+          ))}
+        {!phone && seat && !coordinating && !view && <MemberBanner swarmId={seat.swarmId} member={seat.member} />}
         {task.automation && <AutomationProvenanceBanner task={task} />}
         {view && <SubagentBar task={task} path={path} cards={cards} onNavigate={setPath} />}
         <FoldedContent.Provider value={finding && shown}>
@@ -218,21 +259,37 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
           </div>
         ) : (
           <>
-            <QuestionCard task={task} entries={entries ?? null} drafts={drafts} />
-            <SessionComposer
-              task={task}
-              focusRequest={inputFocus}
-              focusRoot={sessionRoot}
-              entries={entries ?? null}
-              changes={changes ?? null}
-              commits={commits}
-              onOpenChanges={() => openTaskChanges(id)}
-              onOpenSubagent={openSubagent}
-              onOpenUsageFacet={(facet) => openSessionUsage(id, facet)}
-            />
+            {phone ? (
+              <PhoneDecisions
+                key={JSON.stringify([phone.target?.request?.type, phone.target?.request?.id])}
+                task={task}
+                head={head}
+                entries={entries ?? null}
+                drafts={drafts}
+                changes={changes}
+              />
+            ) : (
+              <QuestionCard task={task} entries={entries ?? null} drafts={drafts} />
+            )}
+            {phone && member ? (
+              <CoordinatorLink task={task} />
+            ) : (
+              <SessionComposer
+                task={task}
+                focusRequest={inputFocus}
+                focusRoot={sessionRoot}
+                entries={entries ?? null}
+                changes={changes ?? null}
+                commits={commits}
+                onOpenChanges={() => openTaskChanges(id)}
+                onOpenSubagent={openSubagent}
+                onOpenUsageFacet={(facet) => openSessionUsage(id, facet)}
+              />
+            )}
           </>
         )}
       </div>
+      <AgentFontZoomIndicator indicator={indicator} />
     </div>
   );
 }

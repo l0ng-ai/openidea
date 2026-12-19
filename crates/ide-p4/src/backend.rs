@@ -102,6 +102,7 @@ impl Workspace {
             id,
             graph_parents: Some(older.map(|o| vec![o.to_owned()]).unwrap_or_default()),
             on_current_branch: Some(true),
+            containing_branches: Vec::new(),
             email: format!("{user}@{}", record.text("client")),
             committer: user.clone(),
             author: user,

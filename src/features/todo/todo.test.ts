@@ -69,6 +69,9 @@ describe("query", () => {
   it("builds the keyword regex from enabled patterns", () => {
     expect(todoRegexSource(S)).toBe("\\b(FIXME|TODO|HACK|XXX)\\b");
     const q = buildTodoQuery({ ...S, caseSensitive: false }, { kind: "files", paths: ["/a"] })!;
+    expect(q.pattern).toBe(
+      "((?-u:\\b)FIXME(?-u:\\b)|(?-u:\\b)TODO(?-u:\\b)|(?-u:\\b)HACK(?-u:\\b)|(?-u:\\b)XXX(?-u:\\b))",
+    );
     expect(q).toMatchObject({ isRegex: true, caseSensitive: false, scope: { kind: "files", paths: ["/a"] } });
     const none: TodoSettings = { ...S, patterns: S.patterns.map((p) => ({ ...p, enabled: false })) };
     expect(buildTodoQuery(none)).toBeNull();
@@ -130,6 +133,21 @@ describe("local scan", () => {
       [2, "TODO"],
       [3, "XXX"],
     ]);
+  });
+});
+
+describe("keyword boundaries", () => {
+  it("bounds ASCII keyword edges by ASCII word characters in both the local scan and the backend query", () => {
+    expect(scanText("/a.ts", "// TODO修复\n// 修复TODO\n// TODOS", S).map(({ line, col }) => [line, col])).toEqual([
+      [0, 3],
+      [1, 5],
+    ]);
+    const s: TodoSettings = {
+      ...S,
+      patterns: ["СДЕЛАТЬ", "TODO"].map((keyword) => ({ id: keyword, keyword, color: "var(--info)", enabled: true })),
+    };
+    // A non-ASCII edge keeps the backend's Unicode `\b`.
+    expect(buildTodoQuery(s)!.pattern).toBe("(\\bСДЕЛАТЬ\\b|(?-u:\\b)TODO(?-u:\\b))");
   });
 });
 

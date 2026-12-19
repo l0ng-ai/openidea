@@ -1,4 +1,4 @@
-import { writeClipboardText } from "@/platform/clipboard";
+import { readClipboardPlainText, writeClipboardText } from "@/platform/clipboard";
 import { copySelectionOnKeyDown } from "@/ui/selectableText";
 import {
   memo,
@@ -16,7 +16,7 @@ import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { useConsoleFont } from "@/platform/consoleFont";
 import { Icon, showContextMenu } from "@/ui";
 import { spanStyle } from "@/ui/ansi";
-import { logLineColor } from "@/ui/logColors";
+import { detectLogLevel, logLineColor, type LogLevel } from "@/ui/logColors";
 import {
   compileConsoleLinks,
   compileConsoleRules,
@@ -26,7 +26,7 @@ import {
   type ConsoleRuleMatch,
   type PluginConsoleLinkMatch,
 } from "@/ui/consoleRules";
-import { useConsoleLinks, useConsoleRules, useOccurrenceNavigator } from "@/workbench/contributions";
+import { notifications, useConsoleLinks, useConsoleRules, useOccurrenceNavigator } from "@/workbench/contributions";
 import type { ConsoleLine, ConsoleModel } from "./console";
 import { findOutputLinks, type OutputLink } from "./links";
 import { debugConsoleUrl, openTarget, openUrl } from "./navigate";
@@ -41,12 +41,20 @@ import { WidestColumns } from "@/platform/consoleColumns";
 import { tx } from "@/platform/i18n";
 import { executeAction } from "@/platform/actions";
 import { ConsoleFindBar } from "@/ui/ConsoleFindBar";
-import { DEFAULT_FIND_OPTIONS, findInCutLines, marksByRow, type FindOptions } from "@/ui/consoleFind";
+import { AppendedFind, DEFAULT_FIND_OPTIONS, marksByRow, type FindOptions } from "@/ui/consoleFind";
 
 /** A row cut at MAX_LINE_LENGTH: the next row continues its line. */
 const cut = (line: ConsoleLine) => !!line.continues;
+
+/** A line's filterable level: explicit (Unity Console) or recognised in its text. */
+export function consoleLineLevel(line: ConsoleLine): LogLevel | null {
+  if (line.level) return line.level;
+  return line.kind === "system" ? null : detectLogLevel(line.text);
+}
 const MARK_COLOR = "var(--bg-search-match)";
 const CURRENT_MARK_COLOR = "var(--bg-search-match-current)";
+/** A wheel gesture's events arrive closer together than this; a pause starts a new one. */
+const WHEEL_GESTURE_MS = 150;
 
 const Line = memo(
   function Line({
@@ -224,11 +232,36 @@ export function foldRows(
   expanded: ReadonlySet<number>,
 ): DisplayRow[] {
   const rows: DisplayRow[] = [];
+  foldFrom(rows, 0, lines, patterns, expanded);
+  return rows;
+}
+
+/**
+ * Appends the rows of `lines` from `from` on. Returns the line to fold again from (and the length
+ * `rows` had there) once the last line changes or more lines come.
+ */
+function foldFrom(
+  rows: DisplayRow[],
+  from: number,
+  lines: readonly ConsoleLine[],
+  patterns: readonly string[],
+  expanded: ReadonlySet<number>,
+): { line: number; row: number } {
   const matches = (l: ConsoleLine) => l.kind !== "system" && patterns.some((p) => l.text.includes(p));
-  for (let i = 0; i < lines.length;) {
+  let tail = from;
+  let tailRow = rows.length;
+  let run = from;
+  let runRow = rows.length;
+  let runEnd = -1;
+  for (let i = from; i < lines.length;) {
+    tail = i;
+    tailRow = rows.length;
     if (patterns.length && matches(lines[i]!)) {
       let j = i + 1;
       while (j < lines.length && matches(lines[j]!)) j++;
+      run = i;
+      runRow = rows.length;
+      runEnd = j;
       const fold: Fold = { start: i, count: j - i, id: lines[i]!.id, expanded: expanded.has(lines[i]!.id) };
       const prev = rows[rows.length - 1];
       if (prev?.kind === "line") prev.fold = fold;
@@ -243,7 +276,51 @@ export function foldRows(
     rows.push({ kind: "line", index: i });
     i++;
   }
-  return rows;
+  // The last line may still change: a run that reaches it, or ends just before it, may change with it.
+  return runEnd >= lines.length - 1 ? { line: run, row: runRow } : { line: tail, row: tailRow };
+}
+
+/**
+ * `foldRows` kept up to date as a console's output streams in. `ConsoleModel` only appends lines,
+ * changes its last one and drops lines from the front, so a call folds again only from the run or
+ * line the last lines were in; anything else (trimmed or cleared output, other settings) folds all.
+ */
+export class FoldedRows {
+  private last: {
+    lines: readonly ConsoleLine[];
+    first: ConsoleLine | undefined;
+    length: number;
+    patterns: readonly string[];
+    expanded: ReadonlySet<number>;
+    rows: DisplayRow[];
+    resume: { line: number; row: number };
+  } | null = null;
+
+  rows(lines: readonly ConsoleLine[], patterns: readonly string[], expanded: ReadonlySet<number>): DisplayRow[] {
+    const last = this.last;
+    let rows: DisplayRow[] = [];
+    let from = 0;
+    if (
+      last &&
+      last.lines === lines &&
+      last.first === lines[0] &&
+      lines.length >= last.length &&
+      last.patterns === patterns &&
+      last.expanded === expanded
+    ) {
+      from = last.resume.line;
+      rows = last.rows.slice(0, last.resume.row);
+      // Copy the row a resumed run attaches its fold to, so the previous rows stay as they were.
+      const prev = rows[rows.length - 1];
+      if (prev?.kind === "line") {
+        const { fold, ...line } = prev;
+        rows[rows.length - 1] = fold && fold.start < from ? { ...line, fold } : line;
+      }
+    }
+    const resume = foldFrom(rows, from, lines, patterns, expanded);
+    this.last = { lines, first: lines[0], length: lines.length, patterns, expanded, rows, resume };
+    return rows;
+  }
 }
 
 /**
@@ -286,6 +363,9 @@ export interface ConsoleInput {
   onEof(): void;
 }
 
+/** Each Compare with Clipboard opens a diff tab of its own. */
+let clipboardDiffs = 0;
+
 export interface ConsoleViewProps {
   model: ConsoleModel;
   version: number;
@@ -306,6 +386,8 @@ export interface ConsoleViewProps {
   onFindOpenChange?: (open: boolean) => void;
   /** Tool window whose Previous / Next Occurrence step through the file links in the output. */
   occurrences?: string;
+  /** Levels to show; absent shows every line. Lines without a level are always shown. */
+  levels?: ReadonlySet<LogLevel>;
   "aria-label"?: string;
 }
 
@@ -323,16 +405,32 @@ export function ConsoleView({
   findOpen: controlledFindOpen,
   onFindOpenChange,
   occurrences,
+  levels,
   ...aria
 }: ConsoleViewProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
   // Pause Output: the output so far stays on screen while the process keeps
   // writing; resuming shows everything that arrived meanwhile.
-  const [paused, setPaused] = useState<readonly ConsoleLine[] | null>(null);
-  const lines = paused ?? model.lines;
+  const [, setPauseChanged] = useState(0);
+  const paused = model.paused;
+  const allLines = paused ?? model.lines;
+  const lines = useMemo(
+    () =>
+      levels
+        ? allLines.filter((line) => {
+            const level = consoleLineLevel(line);
+            return !level || levels.has(level);
+          })
+        : allLines,
+    [allLines, levels, version], // eslint-disable-line react-hooks/exhaustive-deps -- `version` marks in-place appends
+  );
+  const setPaused = (snapshot: readonly ConsoleLine[] | null) => {
+    model.paused = snapshot;
+    setPauseChanged((n) => n + 1);
+  };
   const togglePaused = () =>
-    setPaused((p) => (p ? null : model.lines.map((l, i, all) => (i === all.length - 1 ? copyLine(l) : l))));
+    setPaused(model.paused ? null : model.lines.map((l, i, all) => (i === all.length - 1 ? copyLine(l) : l)));
   const patterns = useWorkflowSettings((s) => s.console.foldPatterns);
   const logColors = useWorkflowSettings((s) => s.console.logColors);
   const consoleRules = compileConsoleRules(useConsoleRules((s) => s.providers));
@@ -366,8 +464,13 @@ export function ConsoleView({
   /** Set while the reveal scrolls sideways, so that scroll is not taken for reaching the end. */
   const revealing = useRef(false);
   const lastScrollTop = useRef(0);
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` marks in-place appends to `lines`
-  const folded = useMemo(() => foldRows(lines, patterns, expanded), [lines, version, patterns, expanded]);
+  const wheelUpAt = useRef(-Infinity);
+  const [foldedRows] = useState(() => new FoldedRows());
+  const folded = useMemo(
+    () => foldedRows.rows(lines, patterns, expanded),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` marks in-place appends to `lines`
+    [foldedRows, lines, version, patterns, expanded],
+  );
   // Pending input continues the open line (a prompt), or starts a row of its own.
   const lastRow = folded[folded.length - 1];
   const inputInline =
@@ -410,6 +513,17 @@ export function ConsoleView({
   }, [softWrap, rowHeight, virtualizer]);
 
   const wasFollowing = useRef(follow);
+  const totalSize = virtualizer.getTotalSize();
+
+  const hasLiveSelection = (el: HTMLElement | null) => {
+    const selection = el?.ownerDocument.getSelection();
+    return (
+      !!el &&
+      !!selection &&
+      !selection.isCollapsed &&
+      (el.contains(selection.anchorNode) || el.contains(selection.focusNode))
+    );
+  };
 
   useLayoutEffect(() => {
     const resumed = !wasFollowing.current && follow;
@@ -420,32 +534,40 @@ export function ConsoleView({
     // `useConsoleSelection` must not scroll the text out from under it (#9343). Turning following
     // back on (Scroll to End) is an explicit request to scroll: it drops the selection, as moving
     // the caret to the end does, so the output after it is followed too.
-    const selection = el?.ownerDocument.getSelection();
-    const held =
-      !!el &&
-      !!selection &&
-      !selection.isCollapsed &&
-      (el.contains(selection.anchorNode) || el.contains(selection.focusNode));
+    const held = hasLiveSelection(el);
     if (held && !resumed) return;
-    if (held) selection.removeAllRanges();
+    if (held) el?.ownerDocument.getSelection()?.removeAllRanges();
     programmatic.current = true;
     if (softWrap) {
       virtualizer.scrollToIndex(count - 1, { align: "end" });
       if (el) el.scrollTop = el.scrollHeight;
     } else if (el) {
-      el.scrollTop = virtualizer.getTotalSize();
+      el.scrollTop = totalSize;
     }
+    if (el) lastScrollTop.current = el.scrollTop;
     requestAnimationFrame(() => (programmatic.current = false));
-  }, [version, count, follow, softWrap, virtualizer]);
+  }, [version, count, follow, softWrap, virtualizer, totalSize]);
 
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
     const sideways = el.scrollTop === lastScrollTop.current;
+    const movedUp = el.scrollTop < lastScrollTop.current;
     lastScrollTop.current = el.scrollTop;
-    if (programmatic.current || (revealing.current && sideways)) return;
+    if (revealing.current && sideways) return;
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < rowHeight;
     if (atBottom && selecting) return;
+    const leftEnd = movedUp || performance.now() - wheelUpAt.current < WHEEL_GESTURE_MS;
+    if (follow && !atBottom && !leftEnd && !selecting && !hasLiveSelection(el)) {
+      // Wrapped rows measured after the pin, or a delayed browser scroll event, can leave the
+      // viewport short of the end while following. Pin it again rather than treating that layout
+      // change as the reader scrolling away.
+      el.scrollTop = el.scrollHeight;
+      lastScrollTop.current = el.scrollTop;
+      return;
+    }
+    if (programmatic.current && !leftEnd) return;
+    if (leftEnd) wheelUpAt.current = -Infinity;
     if (atBottom !== follow) onFollowChange(atBottom);
   };
 
@@ -483,12 +605,15 @@ export function ConsoleView({
     mount,
   });
 
-  // Find (⌘F): search the whole buffer, not just the rendered rows.
+  // Find (⌘F): search the whole buffer, not just the rendered rows, from the line the search started at.
+  const [appendedFind] = useState(() => new AppendedFind(cut));
   const found = useMemo(
     () =>
-      findOpen ? findInCutLines(lines, cut, query, findOptions) : { matches: [], overflow: false, invalid: false },
+      findOpen
+        ? appendedFind.find(lines, query, findOptions, findAnchor.current)
+        : { matches: [], overflow: false, invalid: false },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` marks in-place appends to `lines`
-    [findOpen, lines, version, query, findOptions],
+    [appendedFind, findOpen, lines, version, query, findOptions],
   );
   const activeIndex = found.matches.length ? Math.min(Math.max(active, 0), found.matches.length - 1) : -1;
   const activeMatch = activeIndex >= 0 ? found.matches[activeIndex] : undefined;
@@ -691,6 +816,24 @@ export function ConsoleView({
     return line && line.kind !== "system" ? line.text : null;
   };
 
+  /** IDEA's Compare with Clipboard: the selected output, or all of it without a selection. */
+  const compareWithClipboard = async (selection: string) => {
+    let clipboard: string;
+    try {
+      clipboard = await readClipboardPlainText();
+    } catch {
+      notifications().notify({ group: "run", level: "info", title: "The clipboard could not be read" });
+      return;
+    }
+    const file = tx("Console");
+    await executeAction("diff.compareTexts", {
+      path: `console-clipboard:${++clipboardDiffs}`,
+      title: selection ? tx`Clipboard ↔ ${file} (selection)` : tx`Clipboard ↔ ${file}`,
+      left: { text: clipboard, label: tx("From Clipboard") },
+      right: { text: selection || model.text(), label: selection ? tx`Selection from ${file}` : file },
+    });
+  };
+
   const onContextMenu = (e: MouseEvent) => {
     e.preventDefault();
     const selection = selectedOutput();
@@ -705,6 +848,7 @@ export function ConsoleView({
       },
       { label: "Select All", shortcut: formatBinding(hostBinding("Meta+A")), run: selectAll },
       { label: "Copy All", run: () => void writeClipboardText(model.text()).catch(() => undefined) },
+      { label: "Compare with Clipboard", icon: "diff", run: () => void compareWithClipboard(selection) },
       {
         label: "Find…",
         icon: "search",
@@ -729,7 +873,6 @@ export function ConsoleView({
         icon: "trash",
         disabled: !onClear,
         run: () => {
-          setPaused(null);
           onClear?.();
         },
       },
@@ -865,6 +1008,9 @@ export function ConsoleView({
         aria-label={aria["aria-label"] ?? "Console"}
         tabIndex={0}
         onScroll={onScroll}
+        onWheel={(e) => {
+          if (follow && e.deltaY < 0) wheelUpAt.current = performance.now();
+        }}
         onContextMenu={onContextMenu}
         onKeyDown={onKeyDown}
         onCopy={(e) => {
@@ -921,7 +1067,15 @@ export function ConsoleView({
             // inherited fallback; spans with their own ANSI colour win (rule styles replace those).
             const ruled = matchConsoleRules(line.text, line.kind, consoleRules);
             const pluginLinks = matchConsoleLinks(line.text, line.kind, consoleLinks);
-            const color = ruled?.line ? ruled.line.fg : logLineColor(line.text, line.kind, logColors);
+            const color = ruled?.line
+              ? ruled.line.fg
+              : line.level === "error"
+                ? "var(--danger)"
+                : line.level === "warn"
+                  ? "var(--warning)"
+                  : line.level && logColors.enabled
+                    ? logColors[line.level]
+                    : logLineColor(line.text, line.kind, logColors);
             return (
               <div
                 key={item.key}

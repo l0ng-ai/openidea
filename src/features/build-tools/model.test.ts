@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { GradleModel, MavenModel, MavenPlugin, MavenProject, RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { beforeLaunchBuildConfig } from "./runAnything";
+import { beforeLaunchBuildConfig, lineTool } from "./runAnything";
 import { useBuild } from "./store";
 import {
   expandableKeys,
@@ -406,6 +406,19 @@ describe("Maven runs", () => {
     expect(splitArgs(`a "" 'b c'`)).toEqual(["a", "", "b c"]);
   });
 
+  it("drops the Windows wrapper prefix of a typed line", () => {
+    expect(parseGoalLine(".\\mvnw clean install")).toEqual(["clean", "install"]);
+    expect(parseGoalLine(".\\mvnw.cmd -q verify")).toEqual(["-q", "verify"]);
+    expect(parseTaskLine(".\\gradlew build")).toEqual(["build"]);
+    expect(parseTaskLine(".\\gradlew.bat :app:test")).toEqual([":app:test"]);
+    // Windows file names are case-insensitive.
+    expect(parseGoalLine(".\\MVNW.CMD verify")).toEqual(["verify"]);
+    expect(parseTaskLine("Gradlew.BAT build")).toEqual(["build"]);
+    // Only a wrapper in the current directory, as `./mvnw` already is.
+    expect(parseGoalLine("..\\mvnw verify")).toEqual(["..\\mvnw", "verify"]);
+    expect(parseTaskLine(".\\gradlewx build")).toEqual([".\\gradlewx", "build"]);
+  });
+
   it("completes phases and plugin goals for the last word, history for the whole line", () => {
     const c = goalCompletions("clean te", [surefire], ["clean test -DskipTests"]);
     expect(c.map((x) => x.label)).toEqual(["test", "test-compile"]);
@@ -542,6 +555,46 @@ describe("Gradle tree and runs", () => {
       ":lib:jar",
       "--info",
     ]);
+  });
+
+  it("keeps option values of a typed task line unprefixed", () => {
+    const app = gradle.projects[1]!;
+    const run = (tasks: string[]) => gradleTaskConfig(gradle, app, tasks, { offline: false, skipTests: false });
+    // `--tests` filters test classes and `--console` takes a mode: neither value is a task.
+    const filtered = run(["test", "--tests", "com.example.FooTest"]);
+    expect(filtered.args).toEqual([":app:test", "--tests", "com.example.FooTest"]);
+    expect(filtered.name).toBe("app [test]");
+    expect(filtered.isTest).toBe(true);
+    expect(run(["build", "--console", "plain", "-P", "env=ci", "--max-workers", "2"]).args).toEqual([
+      ":app:build",
+      "--console",
+      "plain",
+      "-P",
+      "env=ci",
+      "--max-workers",
+      "2",
+    ]);
+    expect(run(["dependencyInsight", "--dependency", "guava", "--configuration", "runtimeClasspath"]).args).toEqual([
+      ":app:dependencyInsight",
+      "--dependency",
+      "guava",
+      "--configuration",
+      "runtimeClasspath",
+    ]);
+    // A value attached with `=` and a flag without a value leave the next task alone.
+    expect(run(["test", "--tests=com.Foo", "--fail-fast", "check"]).args).toEqual([
+      ":app:test",
+      "--tests=com.Foo",
+      "--fail-fast",
+      ":app:check",
+    ]);
+    // A value at the end of the line is not a task either.
+    expect(run(["build", "--tests"]).args).toEqual([":app:build", "--tests"]);
+    expect(run(["tasks", "--group", "build"]).args).toEqual([":app:tasks", "--group", "build"]);
+    // An option-like value is still the value: the task after it is prefixed.
+    expect(run(["-P", "--tests", "build"]).args).toEqual(["-P", "--tests", ":app:build"]);
+    // The program arguments of `run`.
+    expect(run(["run", "--args", "hello"]).args).toEqual([":app:run", "--args", "hello"]);
   });
 
   it("runs an Android module's unit test task as a test run", () => {
@@ -688,6 +741,12 @@ describe("Gradle tree and runs", () => {
         command: gradle.command,
         args: [":app:build"],
       });
+      expect(beforeLaunchBuildConfig("gradle", ".\\gradlew build", "app")).toMatchObject({ args: [":app:build"] });
+      expect(beforeLaunchBuildConfig("maven", ".\\mvnw.cmd verify", "app")).toMatchObject({ args: ["verify"] });
+      expect(lineTool(".\\mvnw clean")).toBe("maven");
+      expect(lineTool(".\\gradlew.bat build")).toBe("gradle");
+      expect(lineTool(".\\Mvnw.Cmd clean")).toBe("maven");
+      expect(lineTool(".\\mvnwx clean")).toBeNull();
       for (const tool of ["maven", "gradle"] as const) {
         expect(beforeLaunchBuildConfig(tool, "test", "removed")).toBeNull();
         expect(beforeLaunchBuildConfig(tool, "  ", ".")).toBeNull();

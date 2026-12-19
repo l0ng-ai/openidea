@@ -918,6 +918,33 @@ mod tests {
     }
 
     #[test]
+    fn output_truncated_marker_is_delivered_without_revising_the_document() {
+        let (_dir, service, initial) = fixture();
+        let document = service.resolve(&initial.id).unwrap();
+        let cell = initial.cells[0].id.clone();
+        let admission = admit(document.clone(), vec![cell.clone()], CancellationToken::new()).unwrap();
+        let event = commit_output(
+            &document,
+            &admission.guard.batch,
+            admission.generation,
+            &cell,
+            output("output_truncated", json!({"reason": "messages"})),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(event.kind, "output_truncated");
+        assert_eq!(event.content["reason"], "messages");
+        assert_eq!(event.msg_id, "actual-parent-request");
+        assert_eq!(event.version, initial.version);
+        assert!(!event.dirty);
+        assert!(event.changed_cells.is_empty());
+        let committed = service.get(&initial.id).unwrap();
+        assert_eq!(committed.version, initial.version);
+        assert!(!committed.dirty);
+        assert!(committed.cells[0].outputs.is_empty());
+    }
+
+    #[test]
     fn invalidated_or_completed_batches_cannot_commit_and_deleted_cells_stay_deleted() {
         let (_dir, service, initial) = fixture();
         let document = service.resolve(&initial.id).unwrap();

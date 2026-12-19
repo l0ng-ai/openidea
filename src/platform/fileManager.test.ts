@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
+  archiveContainerPath,
   canOpenWithSystemApp,
   canRevealInFileManager,
   fileManagerName,
@@ -79,6 +80,20 @@ describe("revealInFileManager", () => {
       path: "/home/me/app/a.ts",
       revealed: raw`\\wsl.localhost\Ubuntu\home\me\app\a.ts`,
     },
+    {
+      window: "an External Libraries Maven jar root",
+      os: "macos",
+      target: null,
+      path: "/Users/me/.m2/repository/a/b/1/b-1.jar!",
+      revealed: "/Users/me/.m2/repository/a/b/1/b-1.jar",
+    },
+    {
+      window: "a class inside an External Libraries jar",
+      os: "macos",
+      target: null,
+      path: "/Users/me/.m2/repository/a/b/1/b-1.jar!/a/b/C.class",
+      revealed: "/Users/me/.m2/repository/a/b/1/b-1.jar",
+    },
     { window: "an SSH window on macOS", os: "macos", target: ssh, path: "/srv/app/a.ts", revealed: null },
     { window: "an SSH window on Windows", os: "windows", target: ssh, path: "/srv/app/a.ts", revealed: null },
     { window: "a dev-container window", os: "macos", target: container, path: "/workspaces/app/a.ts", revealed: null },
@@ -97,6 +112,37 @@ describe("revealInFileManager", () => {
     useRemote.setState({ session: { target: ssh, root: "/p", host: "h", os: "linux", commands: [] } });
     expect(await revealInFileManager("/Users/me/Library/Logs/openidea.log", null)).toBe(true);
     expect(revealItemInDir).toHaveBeenCalledExactlyOnceWith("/Users/me/Library/Logs/openidea.log");
+  });
+
+  it("reveals the archive instead of a virtual library entry", async () => {
+    usePlatform.setState({ os: "macos" });
+    expect(await revealInFileManager("/m2/lib.jar!/p/C.class")).toBe(true);
+    expect(revealItemInDir).toHaveBeenCalledExactlyOnceWith("/m2/lib.jar");
+  });
+});
+
+describe("archiveContainerPath", () => {
+  it("maps library entry paths to the real file or directory on disk", () => {
+    expect(archiveContainerPath("/m2/lib.jar!/p/C.class")).toBe("/m2/lib.jar");
+    expect(archiveContainerPath("/jdk/lib/src.zip!/java.base/java/lang/String.java")).toBe("/jdk/lib/src.zip");
+    expect(archiveContainerPath("/libs/classes!/org/demo/Baz.class")).toBe("/libs/classes");
+    expect(archiveContainerPath("/m2/lib.jar!")).toBe("/m2/lib.jar");
+  });
+
+  it("understands Windows separators and library document URIs", () => {
+    expect(archiveContainerPath(raw`C:\m2\lib.jar!\p\C.class`)).toBe(raw`C:\m2\lib.jar`);
+    expect(archiveContainerPath("jar:file:///m2/my%20lib.jar!/org/x/Y.java")).toBe("/m2/my lib.jar");
+    expect(
+      archiveContainerPath(
+        "jdt://contents/java.base/java.lang/String.class?=demo/%5C/jdk%5C/lib%5C/jrt-fs.jar%60java.base=x",
+      ),
+    ).toBe("/jdk/lib/src.zip");
+  });
+
+  it("leaves ordinary paths and unrelated URI schemes alone", () => {
+    expect(archiveContainerPath("/p/src/A.java")).toBeNull();
+    expect(archiveContainerPath("/p/my!folder/A.java")).toBeNull();
+    expect(archiveContainerPath("untitled:Untitled-1")).toBeNull();
   });
 });
 
@@ -169,5 +215,25 @@ describe("fileManagerPath", () => {
     expect(fileManagerPath("/home/me/my app", "windows", { kind: "wsl", distro: "Ubuntu-24.04" })).toBe(
       raw`\\wsl.localhost\Ubuntu-24.04\home\me\my app`,
     );
+  });
+
+  it("reveals a virtual archive path as its archive file", () => {
+    expect(fileManagerPath("/Users/me/.m2/repository/a/b/1/b-1.jar!", "macos", null)).toBe(
+      "/Users/me/.m2/repository/a/b/1/b-1.jar",
+    );
+    expect(fileManagerPath("/Users/me/.m2/repository/a/b/1/b-1.jar!/a/b/C.class", "macos", null)).toBe(
+      "/Users/me/.m2/repository/a/b/1/b-1.jar",
+    );
+    expect(fileManagerPath("/home/me/app/libs/x.zip!/dir/", "linux", null)).toBe("/home/me/app/libs/x.zip");
+    expect(fileManagerPath(raw`C:\repo\a\b\1\b-1.war!`, "windows", null)).toBe(raw`C:\repo\a\b\1\b-1.war`);
+    expect(fileManagerPath("/home/me/app/lib.jar!", "windows", { kind: "wsl", distro: "Ubuntu" })).toBe(
+      raw`\\wsl.localhost\Ubuntu\home\me\app\lib.jar`,
+    );
+  });
+
+  it("keeps a ! in a real file name", () => {
+    expect(fileManagerPath("/Users/me/app/odd!name.txt", "macos", null)).toBe("/Users/me/app/odd!name.txt");
+    expect(fileManagerPath("/Users/me/app/notes.jar.txt", "macos", null)).toBe("/Users/me/app/notes.jar.txt");
+    expect(fileManagerPath("/Users/me/app/x.jar!/dir/y!z", "macos", null)).toBe("/Users/me/app/x.jar");
   });
 });
