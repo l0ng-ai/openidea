@@ -246,6 +246,8 @@ mod tests {
         assert!(kept.is_char_boundary(0));
     }
 
+    // The command lines are POSIX shell; Windows runs them with cmd.exe.
+    #[cfg(unix)]
     #[tokio::test]
     async fn huge_output_keeps_only_the_tail() {
         let dir = tempfile::tempdir().unwrap();
@@ -256,6 +258,8 @@ mod tests {
         assert!(ran.stdout.ends_with('y') || ran.stdout.ends_with("y\n"));
     }
 
+    // The command lines are POSIX shell; Windows runs them with cmd.exe.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_background_command_returns_when_the_shell_exits() {
         let dir = tempfile::tempdir().unwrap();
@@ -271,6 +275,8 @@ mod tests {
         assert!(ran.error.is_none(), "{ran:?}");
     }
 
+    // The command lines are POSIX shell; Windows runs them with cmd.exe.
+    #[cfg(unix)]
     #[tokio::test]
     async fn stopping_kills_the_whole_tree() {
         let dir = tempfile::tempdir().unwrap();
