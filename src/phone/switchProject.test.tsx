@@ -93,6 +93,7 @@ async function launch() {
   const App = vi.mocked(mountWindowRoot).mock.lastCall![0];
   render(<App />);
   fireEvent.click(await screen.findByRole("button", { name: /Connect to Studio/ }));
+  await screen.findByRole("heading", { name: "Projects" });
   const appBtn = await screen.findByRole("button", { name: /Open app on Studio/ });
   fireEvent.click(appBtn);
   const draft = await screen.findByLabelText("Draft");
@@ -200,6 +201,7 @@ it("allows retry after workbench startup fails without treating a partially open
   const App = vi.mocked(mountWindowRoot).mock.lastCall![0];
   render(<App />);
   fireEvent.click(await screen.findByRole("button", { name: /Connect to Studio/ }));
+  await screen.findByRole("heading", { name: "Projects" });
   fireEvent.click(await screen.findByRole("button", { name: /Open app on Studio/ }));
   await screen.findByText("Workbench load failed");
   expect(useActiveWorkspace.getState().current).toBeNull();
@@ -266,6 +268,7 @@ it("keeps the light theme across connection switches and cold relaunch while the
   // Fresh install with no saved startup theme follows the OS dark preference.
   expect(document.documentElement.dataset.theme).toBe("dark");
   fireEvent.click(await screen.findByRole("button", { name: /Connect to Studio/ }));
+  await screen.findByRole("heading", { name: "Projects" });
   fireEvent.click(await screen.findByRole("button", { name: /Open app on Studio/ }));
   await screen.findByLabelText("Draft");
   expect(document.documentElement.dataset.theme).toBe("light");

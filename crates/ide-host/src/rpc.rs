@@ -541,6 +541,7 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::CloneFinished { .. }
         | IdeEvent::IndexState { .. }
         | IdeEvent::VcsChanged { .. }
+        | IdeEvent::VcsLogFilterChanged { .. }
         | IdeEvent::MailmapChanged { .. }
         | IdeEvent::LanguageServer { .. }
         | IdeEvent::LanguageServerWarning { .. }
@@ -990,6 +991,7 @@ mod tests {
                 ignore_rules: vec![],
             },
             IdeEvent::VcsChanged { root: "/srv/app".into() },
+            IdeEvent::VcsLogFilterChanged { root: "/srv/app".into(), branches: Some(vec!["main".into()]), paths: None },
             IdeEvent::Notify { level: NotifyLevel::Info, title: "Build".into(), body: None },
             IdeEvent::Askpass { id: 1, prompt: "Password".into(), kind: AskpassKind::Secret, remember: false },
             IdeEvent::ProjectTrustChanged { root: "/srv/app".into(), trusted: true },
