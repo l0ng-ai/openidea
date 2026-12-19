@@ -115,6 +115,7 @@ import {
 import { installReadAloud } from "./readAloud";
 import { replyActions } from "./replyActions";
 import { copyImageAction } from "./imageActions";
+import { watchTaskbarFlash } from "./taskbarFlash";
 import { activateTaskWindows, moveTaskToWindow, prepareTaskWindowInput, taskTabClosed } from "./taskWindows";
 import { auxiliaryWindow } from "@/platform/auxWindow";
 
@@ -194,6 +195,7 @@ export function activate(): () => void {
     trackComparisonAvailability(),
     registerActions(copyAgentReferenceActions),
     registerCopyAgentReference(),
+    watchTaskbarFlash(),
     registerAgentContextSource({
       id: "changes",
       title: "Changes",

@@ -1765,6 +1765,38 @@ pub enum OpenOutcome {
     Current,
 }
 
+/// Opens a recent project (a folder or a remote location) chosen outside any window, on macOS from
+/// the Dock: focuses the window that has it, else opens a new one and leaves the others alone.
+/// `join_tabs`: the new window may follow the system's "Prefer tabs" setting.
+#[cfg(target_os = "macos")]
+pub fn open_recent_project(app: &AppHandle, path: &Path, join_tabs: bool) -> IdeResult<()> {
+    let placement = if join_tabs || crate::window_groups::open_in_tab_enabled(app) {
+        TabPlacement::Auto
+    } else {
+        TabPlacement::Standalone
+    };
+    if let Some(remote) = saved_remote(path) {
+        if open_remote_window(app, &remote.target, &remote.path, false, None)? == OpenOutcome::Current {
+            let title = remote.path.trim_end_matches('/').rsplit('/').next();
+            let title = title.filter(|n| !n.is_empty() && *n != "~").map(str::to_owned);
+            create_window_for(app, title, Launch { remote: Some(remote), ..Default::default() }, placement)?;
+        }
+        return Ok(());
+    }
+    match open_project_window(app, path, false, Vec::new(), None) {
+        Ok(OpenOutcome::Focused { .. } | OpenOutcome::Opened { .. }) => Ok(()),
+        Ok(OpenOutcome::Current) => {
+            let root = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            create_window_with(app, Some(root), Vec::new(), placement).map(|_| ())
+        }
+        // The folder is gone: a Welcome window that tries to open it reports that.
+        Err(e) if e.kind == ide_core::error::ErrorKind::NotFound => {
+            create_window_with(app, Some(path.to_path_buf()), Vec::new(), TabPlacement::Standalone).map(|_| ())
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Opens folder `path` as a project and then `files` in its editor; see [`OpenOutcome`]
 /// (`Current`: the caller opens both itself). When `tab_anchor` is set, the opened or
 /// already-open project window joins that window's tab group before it is shown.

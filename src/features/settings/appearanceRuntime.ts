@@ -205,7 +205,8 @@ let lastSmoothScrolling: boolean | undefined;
 
 /** WebKitGTK only smooth scrolling */
 function applySmoothScrolling(enabled: boolean) {
-  if (enabled === lastSmoothScrolling || !isTauri() || usePlatform.getState().os !== "linux") return;
+  if (enabled === lastSmoothScrolling || !isTauri() || hasMachineRoute() || usePlatform.getState().os !== "linux")
+    return;
   lastSmoothScrolling = enabled;
   call(commands.windowSetSmoothScrolling(enabled)).catch((e) => console.warn("cannot set smooth scrolling", e));
 }

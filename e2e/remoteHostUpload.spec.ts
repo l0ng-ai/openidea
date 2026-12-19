@@ -210,3 +210,138 @@ test("Start SSH Session in Directory opens a shell in the folder, a file's folde
     { id: "demo", cwd: "/srv/demo" },
   ]);
 });
+
+test("paired P2P hosts appear in Remote Host with SSH-parity path navigation and uploads", async ({
+  workbench: page,
+}) => {
+  await page.evaluate(async () => {
+    const projectModule = "/src/platform/project.ts";
+    const settingsModule = "/src/platform/remoteSettings.ts";
+    const routeModule = "/src/platform/tauriCore.ts";
+    const actionsModule = "/src/platform/actions.ts";
+    const [{ useProject }, { DEFAULT_SSH_CONFIG }, { setInvokeRoute }, { executeAction }] = await Promise.all([
+      import(/* @vite-ignore */ projectModule),
+      import(/* @vite-ignore */ settingsModule),
+      import(/* @vite-ignore */ routeModule),
+      import(/* @vite-ignore */ actionsModule),
+    ]);
+    const entry = (path: string, isDir: boolean) => ({
+      path,
+      name: path.split("/").at(-1)!,
+      isDir,
+      isSymlink: false,
+      size: 0,
+      mtime: null,
+      permissions: "",
+    });
+    const state = {
+      connections: [] as unknown[],
+      uploads: [] as { connection: unknown; paths: string[]; target: string; replace: boolean }[],
+      listings: {
+        "/home/coder": [entry("/home/coder/.config", true), entry("/home/coder/notes.txt", false)],
+        "/home/coder/.config": [entry("/home/coder/.config/settings.toml", false)],
+      } as Record<string, ReturnType<typeof entry>[]>,
+    };
+    (window as unknown as { p2pDemo: typeof state }).p2pDemo = state;
+    setInvokeRoute((command: string, args?: Record<string, unknown>) => {
+      if (command === "iroh_hosts") {
+        return Promise.resolve([
+          { id: "iroh-devbox-id", name: "devbox", pairedAt: 100, sshConfig: "demo" },
+          { id: "iroh-nat-id", name: "home-nat", pairedAt: 200, sshConfig: null },
+        ]);
+      }
+      if (command === "remote_resolve_root") {
+        state.connections.push(args?.connection);
+        const path = String(args?.path ?? "~");
+        return Promise.resolve(path === "~" ? "/home/coder" : path);
+      }
+      if (command === "remote_list") {
+        state.connections.push(args?.connection);
+        return Promise.resolve(state.listings[String(args?.path)] ?? []);
+      }
+      if (command === "remote_upload_into") {
+        const upload = args as unknown as {
+          connection: unknown;
+          paths: string[];
+          target: string;
+          replace: boolean;
+        };
+        state.uploads.push({
+          connection: upload.connection,
+          paths: [...upload.paths],
+          target: upload.target,
+          replace: upload.replace,
+        });
+        for (const source of upload.paths) {
+          const name = source
+            .replace(/[\\/]+$/, "")
+            .split(/[\\/]/)
+            .at(-1)!;
+          const entries = (state.listings[upload.target] ??= []);
+          if (!entries.some((e) => e.name === name)) entries.push(entry(`${upload.target}/${name}`, false));
+        }
+        return Promise.resolve({ files: upload.paths.length, skipped: 0, errors: [] });
+      }
+      return null;
+    });
+    useProject.setState({
+      settings: {
+        ...useProject.getState().settings,
+        ssh: { configs: [{ ...DEFAULT_SSH_CONFIG, id: "demo", name: "devbox", host: "devbox.example" }] },
+        deployment: { servers: [], defaultServer: "" },
+      },
+    });
+    await executeAction("deployment.browseRemoteHost", "p2p:iroh-devbox-id");
+  });
+
+  const remote = page.getByRole("tree", { name: "Remote files" });
+  await expect(remote).toBeVisible();
+  const serverButton = page.getByRole("button", { name: "Deployment server" });
+  await expect(serverButton).toHaveText("P2P: devbox");
+  const pathInput = page.getByRole("textbox", { name: "Remote path" });
+  await expect(pathInput).toHaveValue("/home/coder");
+  await expect(remote.getByRole("treeitem", { name: ".config", exact: true })).toBeVisible();
+  await expect(remote.getByRole("treeitem", { name: "notes.txt", exact: true })).toBeVisible();
+
+  // Navigate to a custom directory using the path bar, then return home via `~`.
+  await pathInput.fill("/home/coder/.config");
+  await pathInput.press("Enter");
+  await expect(remote.getByRole("treeitem", { name: "settings.toml", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Home Folder" }).click();
+  await expect(pathInput).toHaveValue("/home/coder");
+
+  // Linked P2P host shows Start SSH Session in Directory; pure P2P host omits it.
+  await remote.getByRole("treeitem", { name: ".config", exact: true }).click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Start SSH Session in Directory", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // Switch to pure P2P host (no linked SSH).
+  await serverButton.click();
+  await page.getByRole("option", { name: "P2P: home-nat" }).click();
+  await expect(remote.getByRole("treeitem", { name: "notes.txt", exact: true })).toBeVisible();
+  await remote.getByRole("treeitem", { name: ".config", exact: true }).click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Upload Files…", exact: true })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Start SSH Session in Directory", exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  // Dragging a project file onto the P2P host uploads via `{ kind: "iroh", host }`.
+  const project = page.getByRole("tree", { name: "Project", exact: true });
+  const source = project.getByRole("treeitem", { name: "README.md", exact: true });
+  const target = remote.getByRole("treeitem", { name: ".config", exact: true });
+  const from = (await source.boundingBox())!;
+  const to = (await target.boundingBox())!;
+  await page.mouse.move(from.x + Math.min(80, from.width / 2), from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 20 });
+  await page.mouse.up();
+  await expect
+    .poll(async () => page.evaluate(() => (window as unknown as { p2pDemo: { uploads: unknown[] } }).p2pDemo.uploads))
+    .toEqual([
+      {
+        connection: { kind: "iroh", host: "iroh-nat-id" },
+        paths: ["/dev/acme-api/README.md"],
+        target: "/home/coder/.config",
+        replace: false,
+      },
+    ]);
+});

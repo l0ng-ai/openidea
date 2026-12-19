@@ -123,6 +123,8 @@ pub enum IdeEvent {
     McpBackgroundProjectsChanged,
     /// A phone paired with this desktop, connected, disconnected or was removed.
     MobileDevicesChanged,
+    /// The list of remote hosts paired with this desktop over iroh P2P changed.
+    IrohHostsChanged,
     /// The embedded web server started or stopped (any window may show its state).
     WebServerStatusChanged,
     /// Agent automations, run history, or session schedules changed on the host.
