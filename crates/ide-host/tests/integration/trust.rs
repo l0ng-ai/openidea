@@ -31,6 +31,7 @@ async fn a_commands_trust_class_decides_where_it_runs() {
         (TrustClass::Always, true, true, true),
         (TrustClass::OutsideRestricted, true, false, true),
         (TrustClass::OutsideProject, true, false, true),
+        (TrustClass::TrustedFile, true, false, false),
         (TrustClass::Trusted, true, false, false),
     ] {
         assert_eq!(allowed("other", class), in_trusted, "{class:?} in a trusted project");

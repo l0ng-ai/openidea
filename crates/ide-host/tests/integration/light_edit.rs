@@ -173,17 +173,6 @@ async fn light_windows_stay_restricted_when_folder_trust_changes() {
     let again = host.open_light("main", &other.join("two.js")).unwrap();
     assert!(Arc::ptr_eq(&light, &again));
     assert!(!again.is_trusted());
-    host.set_project_trust(&root, true, true).await.unwrap();
-    assert!(!light.is_trusted());
-    assert!(!trusted_folder.is_trusted());
-    for class in [TrustClass::OutsideRestricted, TrustClass::Trusted] {
-        assert!(host.authorize("main", class).is_err(), "{class:?}");
-    }
-    // What takes nothing from the folder, such as a plugin's editor panel, works without a project.
-    for class in [TrustClass::OutsideProject, TrustClass::Always] {
-        assert!(host.authorize("main", class).is_ok(), "{class:?}");
-    }
-
     let doc = ops::doc::doc_open(&host, "main", other.join("two.js")).await.unwrap();
     let error = ops::lsp::lsp_format(
         &host,
@@ -196,6 +185,17 @@ async fn light_windows_stay_restricted_when_folder_trust_changes() {
     .unwrap_err();
     assert_eq!(error.kind, ide_core::error::ErrorKind::Unavailable);
     assert!(error.message.contains("Restricted Mode"));
+
+    host.set_project_trust(&root, true, true).await.unwrap();
+    assert!(!light.is_trusted());
+    assert!(!trusted_folder.is_trusted());
+    for class in [TrustClass::OutsideRestricted, TrustClass::TrustedFile, TrustClass::Trusted] {
+        assert!(host.authorize("main", class).is_err(), "{class:?}");
+    }
+    // What takes nothing from the folder, such as a plugin's editor panel, works without a project.
+    for class in [TrustClass::OutsideProject, TrustClass::Always] {
+        assert!(host.authorize("main", class).is_ok(), "{class:?}");
+    }
 
     host.set_project_trust(&root, false, false).await.unwrap();
     assert!(!light.is_trusted());
