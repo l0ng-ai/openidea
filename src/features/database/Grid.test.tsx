@@ -13,6 +13,7 @@ import { useProject } from "@/platform/project";
 import { CELL_PREVIEW_LIMIT, cellPreview } from "./cellPreview";
 import { exportData } from "./export";
 import { installCellActions } from "./cellActions";
+import { installValueEditorActions } from "./valueEditorActions";
 
 let disposeCellActions: () => void;
 beforeEach(() => {
@@ -793,6 +794,44 @@ describe("JSON value editor (#2333)", () => {
     expect(screen.getByRole("dialog", { name: "Value of payload" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("shows a text value in the code editor of the Value panel, with Find and without Reformat (#11589)", async () => {
+    const onEdit = vi.fn();
+    const columns = [{ name: "note", type: "nvarchar" }];
+    const data = [["first line\r\nsecond line"]];
+    const disposeActions = installValueEditorActions();
+    render(
+      <DataView
+        columns={columns}
+        rowCount={1}
+        value={(r, c) => data[r]![c]!}
+        panel="value"
+        onPanelChange={() => {}}
+        editable
+        onEdit={onEdit}
+      />,
+    );
+    fireEvent.mouseDown(screen.getByRole("gridcell"), { button: 0 });
+    const editor = screen.getByRole("textbox", { name: "Value of note" });
+    expect(editor.tagName).toBe("DIV");
+    expect(view().state.doc.toString()).toBe("first line\nsecond line");
+    // Line endings the editor reads back as LF are not an edit.
+    const apply = () => screen.getByRole("button", { name: "Apply" }) as HTMLButtonElement;
+    expect(apply().disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Reformat" })).toBeNull();
+
+    act(() => editor.focus());
+    // Find in the value applies; Reformat (a JSON action) doesn't.
+    expect(getContext().dbJsonValueFocus).toBe(true);
+    expect(getContext().dbJsonValueEditable).toBe(false);
+    await act(() => executeAction("db.findInValue"));
+    expect(screen.getByRole("search", { name: "Find in file" })).toBeTruthy();
+
+    editDoc("first line\nthird line");
+    fireEvent.click(apply());
+    expect(onEdit).toHaveBeenCalledWith(0, 0, "first line\nthird line");
+    disposeActions();
   });
 });
 
