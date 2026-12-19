@@ -245,6 +245,7 @@ type SettingsSyncValid = NonNullable<Settings["settingsSync"]>;
 const DEFAULT_SETTINGS_SYNC: SettingsSyncValid = {
   backend: "git",
   repository: "",
+  repositoryFolder: "",
   webdavUrl: "",
   webdavUsername: "",
   webdavPassword: "",
