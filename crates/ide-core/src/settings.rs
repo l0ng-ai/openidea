@@ -1640,6 +1640,8 @@ pub struct MainToolbarSettings {
     pub right: Vec<String>,
     /// Widgets the user removed.
     pub hidden: Vec<String>,
+    /// Icons the user chose, by entry: a built-in icon name or the path of an SVG or PNG file.
+    pub icons: BTreeMap<String, String>,
 }
 
 /// IDEA's antialiasing default: Subpixel (ClearType) on Windows, Greyscale elsewhere.

@@ -8080,5 +8080,15 @@
   "Scan a QR code from OpenIDEA on your computer or server. No account required.": "Scan a QR code from OpenIDEA on your computer or server. No account required.",
   "Search projects or hosts": "Search projects or hosts",
   "Show {remaining} more": "Show {remaining} more",
-  "Where do I find my QR code?": "Where do I find my QR code?"
+  "Where do I find my QR code?": "Where do I find my QR code?",
+  "Edit Icon…": "Edit Icon…",
+  "Icon files": "Icon files",
+  "Search icons": "Search icons",
+  "Icons": "Icons",
+  "Choose Action Icon": "Choose Action Icon",
+  "Browse Icon": "Browse Icon",
+  "Choose an SVG file of at most 16 KB or a PNG file of at most 47 KB.": "Choose an SVG file of at most 16 KB or a PNG file of at most 47 KB.",
+  "Default icon": "Default icon",
+  "Gear plain": "Gear plain",
+  "List files": "List files"
 }
