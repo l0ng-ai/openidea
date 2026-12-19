@@ -754,7 +754,8 @@ pub(super) fn git_path(p: &str) -> String {
 }
 
 fn strip_prefix(p: &str) -> Option<String> {
-    let p = if p.starts_with('"') { p } else { p.split('\t').next().unwrap_or(p) };
+    // Git escapes tabs inside quoted paths, but can still append a literal separator after the quote.
+    let p = p.split_once('\t').map_or(p, |(path, _)| path);
     if p == "/dev/null" {
         return None;
     }
@@ -1004,6 +1005,17 @@ diff --git a/gone b/gone\ndeleted file mode 100644\n--- a/gone\n+++ /dev/null\n@
         let files = parse_patch(plain);
         assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), vec!["one.txt", "two.txt"]);
         assert_eq!((files[1].added, files[1].removed), (1, 0));
+    }
+
+    #[test]
+    fn decodes_quoted_paths_before_the_patch_header_tab() {
+        let patch = "diff --git \"a/a \\303\\251.txt\" \"b/a \\303\\251.txt\"\n\
+                     --- \"a/a \\303\\251.txt\"\t\n\
+                     +++ \"b/a \\303\\251.txt\"\t\n\
+                     @@ -1 +1 @@\n-old\n+new\n";
+        let files = parse_patch(patch);
+        assert_eq!(files[0].path, "a é.txt");
+        assert_eq!(files[0].old_path, None);
     }
 
     #[test]
