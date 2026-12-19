@@ -5,6 +5,7 @@ import type {
   JupyterServer,
   NotebookCell,
   NotebookCellDoc,
+  NotebookEditAck,
   NotebookSnapshot,
   NotebookEdit,
   NotebookOutputEvent,
@@ -132,6 +133,10 @@ export function caretAfterHistory(before: string, after: string, head: number): 
   let suffix = 0;
   while (suffix < max - prefix && before[before.length - 1 - suffix] === after[after.length - 1 - suffix]) suffix++;
   return positionOf(after, after.length - suffix);
+}
+
+function isNotebookSnapshot(result: NotebookSnapshot | NotebookEditAck): result is NotebookSnapshot {
+  return Array.isArray((result as NotebookSnapshot).cells);
 }
 
 /** Cell ids survive insertions and deletions elsewhere. A cell moved if it crossed
@@ -294,6 +299,51 @@ export class NotebookSession {
     this.publish({ snapshot });
     const live = new Set(snapshot.cells.map((cell) => cell.id));
     for (const id of this.editors.keys()) if (!live.has(id)) this.editors.delete(id);
+    this.syncCellDocs(snapshot);
+  }
+  /**
+   * A source edit acknowledges version flags only. Keep the cells and outputs already
+   * on screen, unless the version jumped because a cell ran and Channel events may
+   * still be in flight — then refetch so those outputs are not dropped.
+   */
+  private async acceptEdit(result: NotebookSnapshot | NotebookEditAck, edit: Pending["edit"]) {
+    if (isNotebookSnapshot(result)) {
+      this.accept(result);
+      return;
+    }
+    const current = this.state.snapshot;
+    if (!current || this.disposed) return;
+    if (result.version > current.version + 1) {
+      this.accept(await this.backend.get(current.id));
+      return;
+    }
+    const source = edit.type === "setSource" ? edit : null;
+    const cells = source
+      ? current.cells.map((cell) => (cell.id === source.cell ? { ...cell, source: source.source } : cell))
+      : current.cells;
+    if (result.version < this.authoritativeVersion) {
+      this.publish({
+        snapshot: {
+          ...current,
+          cells,
+          dirty: current.dirty || result.dirty,
+          canUndo: result.canUndo,
+          canRedo: result.canRedo,
+        },
+      });
+      this.syncCellDocs(this.state.snapshot!);
+      return;
+    }
+    this.authoritativeVersion = result.version;
+    const snapshot = {
+      ...current,
+      cells,
+      version: Math.max(current.version, result.version),
+      dirty: result.dirty,
+      canUndo: result.canUndo,
+      canRedo: result.canRedo,
+    };
+    this.publish({ snapshot });
     this.syncCellDocs(snapshot);
   }
   /**
@@ -506,7 +556,8 @@ export class NotebookSession {
                   : // oxlint-disable-next-line no-await-in-loop -- queued edits commit in order against the snapshot accepted by the previous edit.
                     await this.backend.edit(snapshot.id, snapshot.version, item.edit);
               item.committed = true;
-              this.accept(result);
+              // oxlint-disable-next-line no-await-in-loop -- a jumped source acknowledgement refetches before the next queued edit.
+              await this.acceptEdit(result, item.edit);
             } catch (error) {
               if (
                 !(error instanceof IpcError) ||
@@ -525,7 +576,8 @@ export class NotebookSession {
               // oxlint-disable-next-line no-await-in-loop -- the rebased edit must commit before the next queued edit is processed.
               const result = await this.backend.edit(snapshot.id, snapshot.version, item.edit);
               item.committed = true;
-              this.accept(result);
+              // oxlint-disable-next-line no-await-in-loop -- a jumped source acknowledgement refetches before the next queued edit.
+              await this.acceptEdit(result, item.edit);
             }
           }
           this.pending.shift();

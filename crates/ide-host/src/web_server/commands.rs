@@ -353,6 +353,7 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
         ("window_set_titlebar_height", Always),
         ("window_set_smooth_scrolling", Always),
         ("window_flash_taskbar", Always),
+        ("window_request_attention", Always),
         ("window_cycle", Always),
         ("menu_configure", Always),
         ("menu_refresh", Always),

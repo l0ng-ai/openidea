@@ -8,8 +8,10 @@ import { appendRequests } from "./spring/request";
 
 export const GENERATED_REQUESTS = "generated-requests.http";
 
+export const generatedRequestsPath = async () => `${await scratchesDir()}/${GENERATED_REQUESTS}`;
+
 async function scratchFile(): Promise<{ path: string; created: boolean }> {
-  const path = `${await scratchesDir()}/${GENERATED_REQUESTS}`;
+  const path = await generatedRequestsPath();
   let created = true;
   await call(commands.fsCreateFile(path)).catch((e) => {
     if (!(e instanceof IpcError && e.kind === "alreadyExists")) throw e;

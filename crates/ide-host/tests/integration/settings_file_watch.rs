@@ -82,7 +82,9 @@ async fn an_external_edit_of_the_project_settings_file_applies_without_a_reopen(
 
     // The Settings UI's own write is applied once, not again when the watcher sees it.
     told.lock().unwrap().clear();
-    ops::project::settings_set(&host, "main", SettingsScope::Project, "editor.tabSize".into(), "5".into()).unwrap();
+    ops::project::settings_set(&host, "main", SettingsScope::Project, "editor.tabSize".into(), "5".into())
+        .await
+        .unwrap();
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(tab_size(), 5);
     assert_eq!(*told.lock().unwrap(), ["editor.tabSize"]);

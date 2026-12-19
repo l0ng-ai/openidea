@@ -78,12 +78,25 @@ fn option_value<'a>(
     args: &mut impl Iterator<Item = &'a str>,
 ) -> Option<&'a str> {
     let value = match arg.strip_prefix(long) {
-        Some(rest) if rest.is_empty() || rest.starts_with(['=', ' ', '\t']) => rest.trim_start_matches('='),
+        Some(rest) if rest.is_empty() || rest.starts_with(['=', ' ', '\t']) => rest,
         Some(_) => return None,
         None => arg.strip_prefix(short)?,
     };
-    match value.trim() {
+    match value.trim_start_matches('=').trim() {
         "" => args.next(),
         value => Some(value),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_options_accept_an_equals_sign_before_the_value() {
+        let config = MavenConfig::parse("-P=ci,!slow\n-D=mode=a=b\n-s=.mvn/settings.xml\n");
+        assert_eq!(config.profiles, ["ci", "!slow"]);
+        assert_eq!(config.properties["mode"], "a=b");
+        assert_eq!(config.settings.as_deref(), Some(".mvn/settings.xml"));
     }
 }

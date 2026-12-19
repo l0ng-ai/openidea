@@ -1113,10 +1113,14 @@ async fn compact_and_lru_evict_idle_saved_task_histories_and_reload_on_demand() 
     for id in &ids[1..] {
         assert!(!restored.entries(id, None).unwrap().is_empty());
     }
-    assert!(
-        !restored.task(&ids[0]).unwrap().state.lock().history.is_loaded(),
-        "oldest idle task history should be evicted by LRU"
-    );
+    let oldest = restored.task(&ids[0]).unwrap();
+    for _ in 0..200 {
+        if !oldest.state.lock().history.is_loaded() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!oldest.state.lock().history.is_loaded(), "oldest idle task history should be evicted by LRU");
     let loaded_count = ids.iter().filter(|id| restored.task(id).unwrap().state.lock().history.is_loaded()).count();
     assert!(loaded_count <= MAX_LOADED_IDLE_HISTORIES + 1, "loaded_count={loaded_count}");
 
@@ -1130,10 +1134,16 @@ async fn compact_and_lru_evict_idle_saved_task_histories_and_reload_on_demand() 
     assert!(restored.task(&ids[0]).unwrap().state.lock().history.is_loaded());
     restored.task(&ids[0]).unwrap().state.lock().busy = false;
 
-    // Once idle, compact() unloads the remaining saved history too.
+    // Once idle, compact() unloads the remaining history too, writing out what the file lacks.
+    restored.task(&ids[0]).unwrap().apply_local(&json!({
+        "sessionUpdate": "agent_message_chunk",
+        "content": { "type": "text", "text": "not saved yet" },
+    }));
+    let changed = restored.entries(&ids[0], None).unwrap();
+    assert_ne!(changed, expected_first);
     assert_eq!(restored.compact(), 1);
     assert!(!restored.task(&ids[0]).unwrap().state.lock().history.is_loaded());
-    assert_eq!(restored.entries(&ids[0], None).unwrap(), expected_first);
+    assert_eq!(restored.entries(&ids[0], None).unwrap(), changed);
     restored.shutdown();
 }
 

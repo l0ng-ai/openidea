@@ -139,6 +139,24 @@ async fn serve_mode_pairs_desktop_over_iroh_multiplexes_rpc_and_tcp_and_revokes_
     tcp_recv.read_exact(&mut echoed).await.unwrap();
     assert_eq!(&echoed, b"p2p-port-forward-ok");
 
+    // Stream 4: streaming filesystem operations over the same QUIC connection (`StreamRequest::Fs`).
+    let fs = ide_pair::fs::FsClient::connect(conn.clone()).await.expect("connect P2P FsClient");
+    let fs_entries = fs.list(&project_dir.to_string_lossy()).await.expect("fs list");
+    assert!(fs_entries.iter().any(|e| e.name == "README.md" && !e.is_dir));
+    let uploaded_path = project_dir.join("from-p2p.txt").to_string_lossy().into_owned();
+    fs.write(&uploaded_path, b"uploaded via StreamRequest::Fs", None).await.expect("fs write");
+    assert_eq!(fs.read_bounded(&uploaded_path, 1024).await.expect("fs read"), b"uploaded via StreamRequest::Fs");
+    let renamed_path = project_dir.join("from-p2p-renamed.txt").to_string_lossy().into_owned();
+    fs.rename(&uploaded_path, &renamed_path).await.expect("fs rename");
+    let downloaded_local = tmp.path().join("downloaded-from-p2p.txt");
+    fs.download_cancellable(&renamed_path, &downloaded_local, &ide_core::CancellationToken::new())
+        .await
+        .expect("fs download");
+    assert_eq!(std::fs::read(&downloaded_local).unwrap(), b"uploaded via StreamRequest::Fs");
+    fs.remove(&renamed_path).await.expect("fs remove");
+    assert!(fs.stat(&renamed_path).await.expect("fs stat").is_none());
+    fs.close().await;
+
     // Verify `openidea-server devices list` reports TestMacBook as Desktop + online.
     let list_out = Command::new(server_bin())
         .args(["devices", "list"])
