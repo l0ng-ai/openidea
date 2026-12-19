@@ -31,6 +31,96 @@ const VERSION_CACHE_TTL: Duration = Duration::from_secs(60);
 const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct TextVersionCacheKey {
+    remote: bool,
+    program: String,
+    args: Vec<String>,
+    cwd: PathBuf,
+    env: Vec<(String, String)>,
+}
+
+impl TextVersionCacheKey {
+    pub(crate) fn new(
+        remote: bool,
+        program: String,
+        args: Vec<String>,
+        cwd: PathBuf,
+        env: Vec<(String, String)>,
+    ) -> Self {
+        Self { remote, program, args, cwd, env }
+    }
+}
+
+struct CachedTextVersion {
+    version: Option<String>,
+    checked_at: Instant,
+}
+
+type TextVersionSlot = Arc<Mutex<Option<CachedTextVersion>>>;
+
+fn text_version_cache() -> &'static Mutex<HashMap<TextVersionCacheKey, TextVersionSlot>> {
+    static CACHE: OnceLock<Mutex<HashMap<TextVersionCacheKey, TextVersionSlot>>> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// A `--version` whose full text is cached across connections (local vs remote are kept apart).
+pub(crate) fn cached_text_version<F>(key: TextVersionCacheKey, probe: F) -> Option<String>
+where
+    F: FnOnce() -> Option<String>,
+{
+    let slot = {
+        let mut cache = text_version_cache().lock();
+        if cache.len() > 64 {
+            cache.retain(|_, slot| {
+                slot.try_lock()
+                    .is_none_or(|guard| guard.as_ref().is_some_and(|c| c.checked_at.elapsed() < VERSION_CACHE_TTL))
+            });
+        }
+        cache.entry(key).or_default().clone()
+    };
+    let mut guard = slot.lock();
+    if let Some(cached) = guard.as_ref()
+        && cached.checked_at.elapsed() < VERSION_CACHE_TTL
+    {
+        return cached.version.clone();
+    }
+    let version = probe();
+    *guard = Some(CachedTextVersion { version: version.clone(), checked_at: Instant::now() });
+    version
+}
+
+/// Runs `cmd`, killing its process tree when the deadline is reached. Covers waiting for exit and
+/// reading its pipes (a hang there must not outlive [`VERSION_PROBE_TIMEOUT`]).
+pub(crate) fn bounded_command_output(cmd: &mut std::process::Command) -> Option<std::process::Output> {
+    let deadline = Instant::now() + VERSION_PROBE_TIMEOUT;
+    let child = cmd.spawn().ok()?;
+    let pid = child.id();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+    loop {
+        match rx.try_recv() {
+            Ok(result) => {
+                if Instant::now() > deadline {
+                    ide_core::process::kill_tree_of(pid);
+                    return None;
+                }
+                return result.ok();
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                ide_core::process::kill_tree_of(pid);
+                let _ = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+                return None;
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct VersionCacheKey {
     path: PathBuf,
     modified: Option<SystemTime>,
@@ -182,25 +272,13 @@ fn version_of(program: &Path) -> Option<Vec<u64>> {
     let mut cmd = std::process::Command::new(program);
     cmd.envs(ide_core::process::shell_env());
     ide_core::process::prepare_tool(&mut cmd, None);
-    let mut child = ide_core::process::own_group(&mut cmd)
-        .arg("--version")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .ok()?;
-    let deadline = Instant::now() + VERSION_PROBE_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
-            _ => {
-                ide_core::process::kill_tree(&mut child);
-                return None;
-            }
-        }
-    }
-    let out = child.wait_with_output().ok()?;
+    let out = bounded_command_output(
+        ide_core::process::own_group(&mut cmd)
+            .arg("--version")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped()),
+    )?;
     parse_version(&ide_core::output_encoding::decode_tool_output(&out.stdout))
 }
 
