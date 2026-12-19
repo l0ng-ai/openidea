@@ -66,8 +66,6 @@ pub struct RawRequest {
     pub block: HttpRequestBlock,
     pub headers: Vec<(String, String)>,
     pub body: Vec<BodyPart>,
-    /// 0-based line of the first retained body part in the `.http` file.
-    pub body_start_line: Option<u32>,
     /// `< {% … %}` and `< path` above the request line, in file order.
     pub pre_scripts: Vec<Script>,
     pub handlers: Vec<Script>,
@@ -451,7 +449,7 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
         }
         let body_start = i.min(lines.len());
         let mut body_imports = Vec::new();
-        let (body, body_start_line, more_handlers) =
+        let (body, more_handlers) =
             body_and_handlers(&lines[body_start..], start + body_start as u32, &mut body_imports, cancel)?;
         if block_index > 0 {
             file.misplaced_imports.extend(
@@ -481,7 +479,6 @@ pub(crate) fn parse_cancellable(text: &str, cancel: &CancellationToken) -> IdeRe
             },
             headers,
             body,
-            body_start_line,
             pre_scripts,
             handlers,
         }));
@@ -641,8 +638,8 @@ fn body_and_handlers(
     first: u32,
     imports: &mut Vec<(usize, String)>,
     cancel: &CancellationToken,
-) -> IdeResult<(Vec<BodyPart>, Option<u32>, Vec<Script>)> {
-    let mut out: Vec<(u32, BodyPart)> = Vec::new();
+) -> IdeResult<(Vec<BodyPart>, Vec<Script>)> {
+    let mut out = Vec::new();
     let mut handlers = Vec::new();
     let mut i = 0;
     while i < lines.len() {
@@ -676,25 +673,19 @@ fn body_and_handlers(
         if let Some(path) = import_directive(l) {
             imports.push((i, path));
         }
-        let line_no = first + i as u32;
         if let Some(path) = t.strip_prefix("< ") {
-            out.push((line_no, BodyPart::File(path.trim().to_owned())));
+            out.push(BodyPart::File(path.trim().to_owned()));
         } else {
-            out.push((line_no, BodyPart::Text(l.to_owned())));
+            out.push(BodyPart::Text(l.to_owned()));
         }
         i += 1;
     }
-    while matches!(out.last(), Some((_, BodyPart::Text(t))) if t.trim().is_empty()) {
+    while matches!(out.last(), Some(BodyPart::Text(t)) if t.trim().is_empty()) {
         out.pop();
     }
-    let leading = out.iter().take_while(|(_, part)| matches!(part, BodyPart::Text(t) if t.trim().is_empty())).count();
+    let leading = out.iter().take_while(|part| matches!(part,BodyPart::Text(t) if t.trim().is_empty())).count();
     out.drain(..leading);
-    let start_line = out
-        .first()
-        .map(|(line_no, _)| *line_no)
-        .filter(|&first_line| out.iter().enumerate().all(|(idx, (line_no, _))| *line_no == first_line + idx as u32));
-    let parts = out.into_iter().map(|(_, part)| part).collect();
-    Ok((parts, start_line, handlers))
+    Ok((out, handlers))
 }
 
 fn trim_handler_source(source: &str) -> String {

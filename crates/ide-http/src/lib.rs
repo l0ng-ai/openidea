@@ -15,7 +15,6 @@ pub mod env;
 pub mod exec;
 pub mod history;
 mod import_run;
-mod json;
 #[cfg(target_os = "macos")]
 mod pac;
 #[cfg(target_os = "macos")]
