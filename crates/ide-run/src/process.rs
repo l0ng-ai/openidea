@@ -980,10 +980,12 @@ impl ProcessManager {
     pub fn stop_with_grace(&self, id: RunId, grace: Duration) -> IdeResult<()> {
         let entry = self.entry(id)?;
         let already_stopping = entry.stopping.swap(true, Ordering::AcqRel);
-        let Some(pid) = *entry.pid.lock() else { return Ok(()) };
+        if entry.pid.lock().is_none() {
+            return Ok(());
+        }
         // A run that ended by itself can leave members of its group behind: a Stop must
         // still be able to reach them.
-        if entry.exited.load(Ordering::Acquire) && !group_alive(pid, &entry) {
+        if entry.exited.load(Ordering::Acquire) && !current_group_alive(&entry) {
             return Ok(());
         }
         let entry = entry.clone();
@@ -991,18 +993,18 @@ impl ProcessManager {
             .name(format!("openidea-run-stop-{}", id.0))
             .spawn(move || {
                 if already_stopping {
-                    kill_tree(&entry, pid, true);
+                    kill_tree(&entry, true);
                     return;
                 }
                 let exits_within = |limit: Duration| {
                     let deadline = Instant::now() + limit;
                     while Instant::now() < deadline {
-                        if !group_alive(pid, &entry) {
+                        if !current_group_alive(&entry) {
                             return true;
                         }
                         std::thread::sleep(Duration::from_millis(50));
                     }
-                    !group_alive(pid, &entry)
+                    !current_group_alive(&entry)
                 };
                 if let Some(stop) = &entry.stop {
                     run_stop_command(stop, &entry);
@@ -1012,23 +1014,27 @@ impl ProcessManager {
                 }
                 #[cfg(windows)]
                 {
+                    // Read the pid on its own: a guard held through the chain would deadlock
+                    // `exits_within`, which locks the pid again.
+                    let pid = *entry.pid.lock();
                     if entry.pty.is_none()
+                        && let Some(pid) = pid
                         && entry.job.as_ref().is_some_and(|job| crate::windows_console::interrupt(job, pid))
                         && exits_within(grace)
                     {
                         return;
                     }
-                    if group_alive(pid, &entry) {
-                        kill_tree(&entry, pid, true);
+                    if current_group_alive(&entry) {
+                        kill_tree(&entry, true);
                     }
                 }
                 #[cfg(unix)]
-                kill_tree(&entry, pid, false);
+                kill_tree(&entry, false);
                 // On Unix a first Stop only asks the process tree to exit, as IDEA does: it waits for
                 // the shutdown to finish (a Spring Boot app can take seconds) and a second Stop
                 // is what kills. Killing on a timer here cut shutdown logs off with SIGKILL.
                 #[cfg(unix)]
-                while group_alive(pid, &entry) {
+                while current_group_alive(&entry) {
                     std::thread::sleep(Duration::from_millis(50));
                 }
             })
@@ -1068,9 +1074,7 @@ impl ProcessManager {
     }
 
     pub fn has_live_runs(&self) -> bool {
-        self.runs.lock().values().any(|entry| {
-            !entry.exited.load(Ordering::Acquire) || entry.pid.lock().is_some_and(|pid| group_alive(pid, entry))
-        })
+        self.runs.lock().values().any(|entry| !entry.exited.load(Ordering::Acquire) || current_group_alive(entry))
     }
 
     /// Rebinds `id`'s output stream to `on_output`, returning its buffered console chunks
@@ -1107,11 +1111,9 @@ impl ProcessManager {
     pub fn detach_project_kills(&self, root: &Path) -> DetachedProcessKills {
         let mut targets = Vec::new();
         for entry in self.runs.lock().values().filter(|e| e.project_root == root) {
-            if !entry.exited.load(Ordering::Acquire)
-                && let Some(pid) = *entry.pid.lock()
-            {
+            if !entry.exited.load(Ordering::Acquire) && entry.pid.lock().is_some() {
                 entry.stopping.store(true, Ordering::Release);
-                targets.push((entry.clone(), pid));
+                targets.push(entry.clone());
             }
         }
         DetachedProcessKills(targets)
@@ -1125,10 +1127,8 @@ impl ProcessManager {
     pub fn kill_all(&self) {
         for entry in self.runs.lock().values() {
             entry.stopping.store(true, Ordering::Release);
-            if !entry.exited.load(Ordering::Acquire)
-                && let Some(pid) = *entry.pid.lock()
-            {
-                kill_tree(entry, pid, true);
+            if !entry.exited.load(Ordering::Acquire) && entry.pid.lock().is_some() {
+                kill_tree(entry, true);
             }
         }
     }
@@ -1139,8 +1139,10 @@ impl ProcessManager {
         let entries: Vec<_> = self.runs.lock().values().cloned().collect();
         let mut stops = tokio::task::JoinSet::new();
         for entry in entries {
-            let Some(pid) = *entry.pid.lock() else { continue };
-            if entry.exited.load(Ordering::Acquire) && !group_alive(pid, &entry) {
+            if entry.pid.lock().is_none() {
+                continue;
+            }
+            if entry.exited.load(Ordering::Acquire) && !current_group_alive(&entry) {
                 continue;
             }
             stops.spawn_blocking(move || {
@@ -1149,8 +1151,8 @@ impl ProcessManager {
                 {
                     run_stop_command(stop, &entry);
                 }
-                if group_alive(pid, &entry) {
-                    kill_tree(&entry, pid, true);
+                if current_group_alive(&entry) {
+                    kill_tree(&entry, true);
                 }
             });
         }
@@ -1163,13 +1165,13 @@ impl ProcessManager {
 }
 
 /// Running process trees snapshotted from [`ProcessManager`] to be killed off the caller's thread.
-pub struct DetachedProcessKills(Vec<(Arc<Entry>, u32)>);
+pub struct DetachedProcessKills(Vec<Arc<Entry>>);
 
 impl DetachedProcessKills {
     pub fn kill(self) {
-        for (entry, pid) in self.0 {
+        for entry in self.0 {
             if !entry.exited.load(Ordering::Acquire) {
-                kill_tree(&entry, pid, true);
+                kill_tree(&entry, true);
             }
         }
     }
@@ -1445,6 +1447,13 @@ fn pty_size(cols: u16, rows: u16) -> PtySize {
     }
 }
 
+fn current_group_alive(entry: &Entry) -> bool {
+    match *entry.pid.lock() {
+        Some(pid) => group_alive(pid, entry),
+        None => false,
+    }
+}
+
 #[cfg(unix)]
 fn group_alive(pid: u32, _entry: &Entry) -> bool {
     // Signal 0 probes the group; it fails with ESRCH once every member is gone.
@@ -1467,19 +1476,27 @@ fn group_alive(_pid: u32, entry: &Entry) -> bool {
 }
 
 #[cfg(unix)]
-fn kill_tree(entry: &Entry, pid: u32, force: bool) {
-    let _ = entry;
+fn unix_kill(pid: libc::pid_t, sig: libc::c_int) -> libc::c_int {
+    #[cfg(test)]
+    tests::record_kill(pid, sig);
+    // SAFETY: plain syscall; a stale pid yields ESRCH rather than affecting this process.
+    unsafe { libc::kill(pid, sig) }
+}
+
+#[cfg(unix)]
+fn kill_tree(entry: &Entry, force: bool) {
     let sig = if force { libc::SIGKILL } else { libc::SIGINT };
+    // Hold the pid lock so `run_followup` cannot swap in a new leader between the
+    // read and the signal. Only the process group is signaled: once it is gone the
+    // bare pid may already belong to another process. `process_group(0)` makes the
+    // child a group leader before exec, so a live unreaped leader still has a group.
+    let pid = entry.pid.lock();
+    let Some(pid) = *pid else { return };
     let pid = pid as libc::pid_t;
     if pid <= 0 {
         return;
     }
-    unsafe {
-        if libc::kill(-pid, sig) != 0 {
-            // Not a group leader after all (e.g. setpgid raced); signal the process itself.
-            libc::kill(pid, sig);
-        }
-    }
+    unix_kill(-pid, sig);
 }
 
 #[cfg(windows)]
@@ -1496,7 +1513,7 @@ fn add_raw_args(cmd: &mut Command, args: &[String]) {
 }
 
 #[cfg(windows)]
-fn kill_tree(entry: &Entry, pid: u32, _force: bool) {
+fn kill_tree(entry: &Entry, _force: bool) {
     use std::os::windows::process::CommandExt;
     // The job ends the whole launch kernel-side, members included that the launcher
     // started after any snapshot would have been taken.
@@ -1504,6 +1521,7 @@ fn kill_tree(entry: &Entry, pid: u32, _force: bool) {
         return;
     }
     // Without a job the tree can only be found from the tracked root's pid.
+    let Some(pid) = *entry.pid.lock() else { return };
     let _ = Command::new("taskkill")
         .args(["/T", "/F", "/PID", &pid.to_string()])
         .creation_flags(ide_core::process::CREATE_NO_WINDOW)
@@ -1708,11 +1726,8 @@ fn spawn_pump(
         // or the job, which ends this wait.
         #[cfg(unix)]
         {
-            let pid = *entry.pid.lock();
-            if entry.stopping.load(Ordering::Acquire)
-                && let Some(pid) = pid
-            {
-                while group_alive(pid, &entry) {
+            if entry.stopping.load(Ordering::Acquire) {
+                while current_group_alive(&entry) {
                     std::thread::sleep(Duration::from_millis(50));
                 }
             }
@@ -1836,6 +1851,53 @@ fn input_writer(
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+
+    #[cfg(unix)]
+    static KILL_TRACE: Mutex<Vec<(libc::pid_t, libc::c_int)>> = Mutex::new(Vec::new());
+    #[cfg(unix)]
+    static KILL_TRACE_LOCK: Mutex<()> = Mutex::new(());
+
+    #[cfg(unix)]
+    pub(super) fn record_kill(pid: libc::pid_t, sig: libc::c_int) {
+        KILL_TRACE.lock().push((pid, sig));
+    }
+
+    #[cfg(unix)]
+    fn take_kill_trace() -> Vec<(libc::pid_t, libc::c_int)> {
+        std::mem::take(&mut *KILL_TRACE.lock())
+    }
+
+    #[cfg(unix)]
+    fn test_entry(pid: Option<u32>) -> Arc<Entry> {
+        Arc::new(Entry {
+            project_root: PathBuf::from("."),
+            test_reports: None,
+            id: RunId::next(),
+            config: bare_config(BTreeMap::new()),
+            config_id: "t".into(),
+            name: "t".into(),
+            pid: Mutex::new(pid),
+            stdin: Mutex::new(None),
+            pty: None,
+            #[cfg(windows)]
+            job: None,
+            stop: None,
+            output: Mutex::new(RunOutputState::new(Arc::new(|_| {}))),
+            sink: Mutex::new(Arc::new(|_| {})),
+            exited: AtomicBool::new(false),
+            code: Mutex::new(None),
+            stopping: AtomicBool::new(false),
+        })
+    }
+
+    #[cfg(unix)]
+    fn spawn_group_leader(program: &str, args: &[&str]) -> std::process::Child {
+        use std::os::unix::process::CommandExt;
+        let mut cmd = Command::new(program);
+        cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        cmd.process_group(0);
+        cmd.spawn().expect(program)
+    }
 
     #[test]
     fn executable_profile_host_is_not_a_shell_line_even_if_the_file_disappears() {
@@ -2245,5 +2307,50 @@ mod tests {
                 Err(mpsc::RecvTimeoutError::Disconnected) => panic!("event channel disconnected"),
             }
         }
+    }
+
+    /// After the leader is reaped the process group is gone. A kill must not fall back
+    /// to the bare pid: that id may already belong to another process.
+    #[cfg(unix)]
+    #[test]
+    fn kill_tree_does_not_signal_a_pid_after_its_group_is_gone() {
+        let mut child = spawn_group_leader("true", &[]);
+        let pid = child.id();
+        child.wait().expect("reap group leader");
+        let entry = test_entry(Some(pid));
+        let _trace_guard = KILL_TRACE_LOCK.lock();
+        let _ = take_kill_trace();
+        kill_tree(&entry, true);
+        let trace = take_kill_trace();
+        let bare: Vec<_> = trace.iter().copied().filter(|(target, _)| *target == pid as libc::pid_t).collect();
+        assert!(bare.is_empty(), "kill_tree signaled pid {pid} after its process group was gone: {trace:?}");
+        assert!(
+            trace.iter().any(|(target, sig)| *target == -(pid as libc::pid_t) && *sig == libc::SIGKILL),
+            "kill_tree should still probe the process group: {trace:?}"
+        );
+    }
+
+    /// `run_followup` replaces the build pid. A kill that still uses the reaped id
+    /// misses the live follow-up and may hit a reused pid.
+    #[cfg(unix)]
+    #[test]
+    fn kill_tree_uses_the_pid_run_followup_stored() {
+        let mut first = spawn_group_leader("true", &[]);
+        let stale = first.id();
+        first.wait().expect("reap build");
+        let mut live = spawn_group_leader("sleep", &["30"]);
+        let current = live.id();
+        let entry = test_entry(Some(stale));
+        *entry.pid.lock() = Some(current);
+        let _trace_guard = KILL_TRACE_LOCK.lock();
+        let _ = take_kill_trace();
+        kill_tree(&entry, true);
+        let trace = take_kill_trace();
+        let _ = live.kill();
+        let _ = live.wait();
+        let signaled_stale = trace.iter().any(|(target, _)| target.abs() == stale as libc::pid_t);
+        let signaled_current = trace.iter().any(|(target, _)| *target == -(current as libc::pid_t));
+        assert!(!signaled_stale, "kill_tree signaled the reaped build pid {stale}: {trace:?}");
+        assert!(signaled_current, "kill_tree did not signal the follow-up pid {current}: {trace:?}");
     }
 }
