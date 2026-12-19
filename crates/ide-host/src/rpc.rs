@@ -1026,11 +1026,11 @@ mod tests {
         .await
         .expect("stdio client connected");
 
-        // The response cannot be written while this socket is not read.
+        // The response cannot be written while this socket is not read. No timeout of our own:
+        // the paused clock jumps to the next timer whenever the runtime waits on blocking work,
+        // so a guard here would fire before the server even writes. The test runner bounds a hang.
         let peer = peer_slot.get().unwrap().clone();
-        tokio::time::timeout(Duration::from_secs(20), peer.closed())
-            .await
-            .expect("stdio client stayed connected after writes stopped making progress");
+        peer.closed().await;
         let stalled = started.elapsed();
         assert!(
             stalled >= Duration::from_secs(10),
@@ -1062,13 +1062,10 @@ mod tests {
 
         let mut client = BufReader::new(client_io);
         let request = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":null}"#;
-        tokio::time::timeout(Duration::from_secs(5), async {
-            ide_jsonrpc::framing::write_message(&mut client, request).await.unwrap();
-            let response = ide_jsonrpc::framing::read_message(&mut client).await.unwrap().unwrap();
-            assert!(serde_json::from_slice::<Value>(&response).unwrap()["id"] == 1);
-        })
-        .await
-        .expect("initialize");
+        // No virtual-time guards while the server works: see the test above.
+        ide_jsonrpc::framing::write_message(&mut client, request).await.unwrap();
+        let response = ide_jsonrpc::framing::read_message(&mut client).await.unwrap().unwrap();
+        assert!(serde_json::from_slice::<Value>(&response).unwrap()["id"] == 1);
         let peer = peer_slot.get().unwrap().clone();
 
         let payload = "x".repeat(8 * CHUNK);
@@ -1083,10 +1080,7 @@ mod tests {
         for _ in 0..8 {
             // Longer than nothing, shorter than the 10s write-progress timeout.
             tokio::time::sleep(Duration::from_secs(2)).await;
-            let n = tokio::time::timeout(Duration::from_secs(5), client.read(&mut buf))
-                .await
-                .expect("read made no progress")
-                .unwrap();
+            let n = client.read(&mut buf).await.unwrap();
             assert!(n > 0, "stdio server closed while the client was still reading");
             prefix.extend_from_slice(&buf[..n]);
             assert!(!peer.is_closed(), "disconnected while bytes were still being accepted");
