@@ -455,6 +455,7 @@
 
 /* Images: match Preview Only natural-width and zoom scaling */
 .imageWrap {
+  position: relative;
   display: inline-flex;
   flex-direction: column;
   align-items: flex-start;
@@ -467,7 +468,8 @@
 }
 
 .imageWrap[data-selected="true"] .image,
-.imageWrap[data-selected="true"] .imageFallback {
+.imageWrap[data-selected="true"] .imageFallback,
+.imageWrap[data-selected="true"] .loadImage {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
@@ -485,6 +487,43 @@
   max-width: none;
 }
 
+.imageResize {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  appearance: none;
+  border: 2px solid var(--bg-editor, var(--bg-app));
+  border-radius: var(--radius-small);
+  background: var(--accent);
+  cursor: nwse-resize;
+  touch-action: none;
+  opacity: 0;
+}
+
+.imageResize::-webkit-slider-thumb {
+  appearance: none;
+}
+
+.imageResize::-moz-range-thumb {
+  border: none;
+  background: transparent;
+}
+
+.imageWrap:hover .imageResize,
+.imageWrap[data-selected="true"] .imageResize,
+.imageResize:focus {
+  opacity: 1;
+}
+
+.imageResize:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
 .imageFallback {
   display: inline-flex;
   align-items: center;
@@ -495,6 +534,24 @@
   background: var(--bg-editor-inline, var(--bg-elev));
   color: var(--fg-secondary);
   font-size: 12px;
+}
+
+.loadImage {
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: var(--bg-elev);
+  color: var(--fg-secondary);
+  font: inherit;
+}
+
+.loadImage:hover {
+  background: var(--bg-toolbar-hover);
+}
+
+.loadImage:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 /* Math */

@@ -36,6 +36,7 @@ const EXPORTED_KEYS = new Set([
   "openidea.merge.resolveImportConflicts",
   "openidea.markdown.defaultMode",
   "openidea.imageViewer.chessboard",
+  "openidea.imageViewer.grid",
   "openidea.welcome.reopenLastProject",
 ]);
 

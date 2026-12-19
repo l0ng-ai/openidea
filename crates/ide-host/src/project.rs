@@ -156,6 +156,8 @@ pub struct Project {
     pub(crate) devtools: ide_flutter::ToolServer,
     /// Flutter Widget Preview; its server starts when its tool window first opens.
     pub(crate) widget_preview: ide_flutter::ToolServer,
+    /// Resident JVM worker for Android XML / Compose layout preview; lazily started on first render.
+    pub(crate) android_preview: Arc<ide_android_preview::worker::PreviewWorker>,
     pub(crate) kotlin_bridge: Option<Arc<crate::kotlin_bridge::KotlinBridge>>,
     pub(crate) phpstan: Option<Arc<crate::phpstan::Phpstan>>,
     pub(crate) swiftlint: Option<Arc<crate::swiftlint::SwiftLint>>,
@@ -687,7 +689,7 @@ impl Host {
                     );
                     ide_sdk::apply::configure_gradle_import(
                         cfg,
-                        effective.languages.java.gradle.linked_projects.as_deref(),
+                        ide_build::gradle::explicit_links(root, &effective.languages.java.gradle).as_deref(),
                         build_files.as_deref(),
                     );
                     // After the import settings: they extend the workspace folder's name.
@@ -861,6 +863,8 @@ impl Host {
             let build_cache = build_cache.clone();
             let notify_watch_exhausted = notify_watch_exhausted.clone();
             let watcher_weak = watcher_weak.clone();
+            let host = self.this.clone();
+            let settings_file = settings.file(ide_workspace::settings::SettingsScope::Project).map(Path::to_path_buf);
             let (backends, vcs_providers, backend_scan, unresolved_markers) =
                 (backends.clone(), vcs_providers.clone(), backend_scan.clone(), unresolved_markers.clone());
             let repos_retried = repos_retried.clone();
@@ -929,6 +933,13 @@ impl Host {
                         documents.redetect_languages();
                     }
                     record_external_changes(&history, &changed, &batch.removed);
+                    // The project's settings file, edited outside the Settings UI (it may be ignored).
+                    if let Some(file) = &settings_file
+                        && changed.iter().chain(&batch.removed).chain(&batch.ignored).any(|p| p == file)
+                        && let Some(host) = host.upgrade()
+                    {
+                        crate::ops::project::project_settings_file_changed(&host, &root);
+                    }
                     if trusted.load(Ordering::Acquire) && !batch.removed.is_empty() {
                         delete_deployed(
                             &runtime,
@@ -1268,6 +1279,7 @@ impl Host {
                 root.clone(),
                 flutter_tool(&root, &settings, "flutter"),
             ),
+            android_preview: Arc::new(ide_android_preview::worker::PreviewWorker::new()),
             root,
             sink,
             views,
@@ -1789,6 +1801,7 @@ impl Host {
                 dir.clone(),
                 flutter_tool(&dir, &settings, "flutter"),
             ),
+            android_preview: Arc::new(ide_android_preview::worker::PreviewWorker::new()),
             sink,
             views,
             languages,
@@ -1881,6 +1894,23 @@ impl Project {
         self.watcher.covers_file(path)
             || self.content_watchers.lock().iter().any(|(_, w)| w.covers_file(path))
             || self._scratch_watcher.as_ref().is_some_and(|w| w.covers_file(path))
+    }
+
+    /// Reports `changes` through the watcher covering each path, as if it had seen them: the
+    /// index, the language servers and open editors catch up with changes whose events the OS
+    /// dropped. Paths no watcher covers are left out.
+    pub(crate) fn report_disk_changes(&self, changes: &ide_index::DiskChanges) {
+        let content = self.content_watchers.lock();
+        let watchers: Vec<&Watcher> = std::iter::once(&*self.watcher).chain(content.iter().map(|(_, w)| w)).collect();
+        let owner = |path: &PathBuf| watchers.iter().position(|w| w.covers_file(path));
+        for (i, watcher) in watchers.iter().enumerate() {
+            let own =
+                |paths: &[PathBuf]| -> Vec<PathBuf> { paths.iter().filter(|p| owner(p) == Some(i)).cloned().collect() };
+            let (created, modified, removed) = (own(&changes.created), own(&changes.modified), own(&changes.removed));
+            if !(created.is_empty() && modified.is_empty() && removed.is_empty()) {
+                watcher.report(&created, &modified, &removed);
+            }
+        }
     }
 
     fn is_covered_by_watchers_nonblocking(&self, path: &Path) -> bool {
@@ -3594,14 +3624,15 @@ pub(crate) fn jdtls_maven_import(
     let maven = &settings.languages.java.maven;
     let gradle = &settings.languages.java.gradle;
     let hidden_links = !ide_build::maven::linked_poms_below_projects(root, &maven.linked_projects).is_empty();
-    if maven.auto_discover && maven.unlinked_projects.is_empty() && gradle.linked_projects.is_none() && !hidden_links {
+    let linked_gradle = ide_build::gradle::explicit_links(root, gradle).is_some();
+    if maven.auto_discover && maven.unlinked_projects.is_empty() && !linked_gradle && !hidden_links {
         return (Vec::new(), None);
     }
     let skip_dir = crate::ops::build::skip_build_dir(root, settings);
     let model = ide_build::maven::load_linked_skipping(root, maven, &skip_dir);
     let unlinked = ide_build::maven::UnlinkedProjects::from_model(&model, maven);
     let excluded = unlinked.poms().map(PathBuf::from).collect();
-    let explicit = !maven.auto_discover || gradle.linked_projects.is_some() || hidden_links;
+    let explicit = !maven.auto_discover || linked_gradle || hidden_links;
     let poms = unlinked.import_poms(&model).or_else(|| {
         explicit.then(|| {
             model
@@ -3857,6 +3888,9 @@ fn agent_worktree_globs() -> impl Iterator<Item = String> {
 /// that watches those globs picks up what a generator wrote without a restart.
 fn watched_files_changed(lsp: &ide_lsp::LspManager, batch: &ide_vfs::FsBatch) {
     lsp.java_build_files_changed(batch.created.iter().chain(&batch.removed));
+    if batch.rescan.is_some() {
+        lsp.watched_files_rescanned();
+    }
     let generated = &batch.generated;
     let ignored = &batch.ignored_changes;
     let ignored = [&ignored.created[..], &ignored.modified, &ignored.removed];
@@ -4364,6 +4398,30 @@ mod maven_linkage_tests {
         settings.languages.java.gradle.linked_projects = None;
         settings.languages.java.maven.auto_discover = false;
         assert_eq!(super::jdtls_maven_import(root, &settings).1.unwrap(), [uri("app/settings.gradle")]);
+    }
+
+    #[test]
+    fn jdtls_imports_a_nested_gradle_build_linked_in_idea() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for dir in ["", "mc/legacy"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join("settings.gradle"), "").unwrap();
+        }
+        let settings = ide_core::settings::Settings::default();
+        assert_eq!(super::jdtls_maven_import(root, &settings).1, None);
+        std::fs::create_dir(root.join(".idea")).unwrap();
+        std::fs::write(
+            root.join(".idea/gradle.xml"),
+            r#"<project><option name="externalProjectPath" value="$PROJECT_DIR$/mc/legacy" /></project>"#,
+        )
+        .unwrap();
+        ide_build::gradle::forget_build_dirs(root);
+        let uri = |path: &str| ide_lsp::path_to_uri_string(&root.join(path));
+        assert_eq!(
+            super::jdtls_maven_import(root, &settings).1.unwrap(),
+            [uri("settings.gradle"), uri("mc/legacy/settings.gradle")]
+        );
     }
 
     #[test]

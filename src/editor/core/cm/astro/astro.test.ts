@@ -238,6 +238,23 @@ describe("Astro components", () => {
     expect(maskTagExpressions('<a b={c "d"}>')).toBe("<a b={c__d_}>");
   });
 
+  it("masks the tags after script, style and textarea text that lowercases longer", () => {
+    // "İ".toLowerCase() is two code units, so a lowercased copy's offsets run ahead.
+    const title = "<h1>İLETİŞİM · İÇİN · İZMİR · İSTANBUL · İNDİRİM · İADE</h1>\n";
+    for (const raw of ["<script>x()</script>", "<style>p{}</style>", "<textarea>İ</textarea>"]) {
+      const doc = `${title}${raw}\n<a b={c "d"}>e</a>`;
+      expect(maskTagExpressions(doc)).toBe(doc.replace('{c "d"}', "{c__d_}"));
+      expect(attributes(doc)).toEqual(['b={c "d"}']);
+    }
+  });
+
+  it("leaves script text unmasked up to the closing tag HTML ends it at", () => {
+    for (const doc of ['<SCRIPT>x()</SCRIPT>\n<a b={c "d"}>', '<script>x()</script >\n<a b={c "d"}>']) {
+      expect(attributes(doc)).toEqual([]);
+      expect(maskTagExpressions(doc)).toBe(doc);
+    }
+  });
+
   it("reparses an edited tag expression like a fresh parse", () => {
     const before = '<h3 class:list={["a", c]} />\n<p>{x}</p>\n<b>y</b>';
     const parse = (doc: string) => astroLanguage.parser.parse(doc);

@@ -16,6 +16,8 @@ const MAX_FILE_UPDATES = 50;
 interface Index {
   key: string;
   files: Promise<Map<string, PythonFile>>;
+  /** Includes the extra modules that supply route prefixes, even during the first read. */
+  updated?: Promise<Map<string, PythonFile>>;
   routes: EndpointEntry[] | null;
   /** Paths tried for a module that a prefix names a value from, found or not. */
   tried: Set<string>;
@@ -28,6 +30,9 @@ let pending = new Set<string>();
 export function registerPythonEndpointProvider(): () => void {
   reset();
   const unregister = registerEndpointProvider({ id: PYTHON_ENDPOINTS, endpoints: pythonRouteIndex });
+  const offProject = useProject.subscribe((state, previous) => {
+    if (state.project?.root !== previous.project?.root || state.project?.trusted !== previous.project?.trusted) reset();
+  });
   const unsubscribe = onIdeEvent("fsChanged", (e) => {
     const changed = [...e.created, ...e.modified, ...e.removed].map(String).filter((p) => p.endsWith(".py"));
     if (!changed.length) return;
@@ -37,6 +42,7 @@ export function registerPythonEndpointProvider(): () => void {
     endpointsChanged();
   });
   return () => {
+    offProject();
     unsubscribe();
     unregister();
     reset();
@@ -51,10 +57,11 @@ function reset() {
 export async function pythonRouteIndex(root: string): Promise<EndpointEntry[]> {
   const index = current(root);
   if (index.routes && !pending.size) return index.routes;
-  const files = await updated(index, root);
-  if (cached !== index) return pythonRouteIndex(root);
-  index.routes = routesOf([...files.values()]).map(entry);
-  return index.routes;
+  const read = updated(index, root);
+  const files = await read;
+  if (cached !== index) return projectOf(root)?.trusted ? pythonRouteIndex(root) : [];
+  if (pending.size || read !== index.updated) return pythonRouteIndex(root);
+  return (index.routes ??= routesOf([...files.values()]).map(entry));
 }
 
 /**
@@ -91,12 +98,17 @@ const projectOf = (root: string): ProjectInfo | null => {
 };
 
 /** The index's files, with the changed ones read again and the modules their prefixes name added. */
-async function updated(index: Index, root: string): Promise<Map<string, PythonFile>> {
-  const files = await index.files;
+function updated(index: Index, root: string): Promise<Map<string, PythonFile>> {
+  if (index.updated && !pending.size) return index.updated;
+  const paths = [...pending];
+  pending = new Set();
+  return (index.updated = update(index, root, paths));
+}
+
+async function update(index: Index, root: string, paths: string[]): Promise<Map<string, PythonFile>> {
+  const files = await (index.updated ?? index.files);
   if (cached !== index) return files;
-  if (pending.size) {
-    const paths = [...pending];
-    pending = new Set();
+  if (paths.length) {
     for (const path of paths) index.tried.delete(path);
     const texts = await Promise.all(paths.map(readText));
     paths.forEach((path, i) => {

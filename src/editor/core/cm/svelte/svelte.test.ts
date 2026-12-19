@@ -296,6 +296,22 @@ describe("Svelte components", () => {
     expect(out).toEqual(expect.arrayContaining(["if:keyword", "<!-- {#if a} -->:comment", "i:tag", "c:var"]));
   });
 
+  it.each(["<script>let a</script >", "<script>let a</script\n>", "<style>a {}</style\t>"])(
+    "keeps the markup after %j",
+    (raw) => {
+      expect(tokens(`${raw}\n<p class={c}>{b}</p>{#if x}y{/if}`).slice(-8)).toEqual([
+        "p:tag",
+        "class:attr",
+        "c:var",
+        "b:var",
+        "p:tag",
+        "#if:keyword",
+        "x:var",
+        "/if:keyword",
+      ]);
+    },
+  );
+
   it.each([
     "{#if",
     "{#if a",
@@ -415,6 +431,36 @@ describe("Svelte components", () => {
       );
       tree = svelteLanguage.parser.parse(doc, fragments);
       expect(tokens(doc, tree), `step ${step}: ${JSON.stringify(doc)}`).toEqual(tokens(doc));
+    }
+  });
+
+  it("reparses edits around </script > like a fresh parse", () => {
+    const lines = Array.from({ length: 150 }, (_, i) => `<li title="{t}">{i${i}} & text</li>`);
+    let doc = `<script>\n  let a = 1;\n</script>\n${lines.join("\n")}\n<style>b {}</style>\n`,
+      tree = parse(doc);
+    const end = (name: string) => doc.indexOf(`</${name}`) + 2 + name.length;
+    const edits: (() => [number, number, string])[] = [
+      () => [end("script"), end("script"), " "],
+      () => [end("script") + 1, end("script") + 1, "\n "],
+      () => [end("script"), end("script") + 2, ""],
+      () => [end("script"), end("script") + 1, "x"],
+      () => [end("script"), end("script") + 1, ""],
+      () => [doc.indexOf("{i3}"), doc.indexOf("{i3}"), "</script >"],
+      () => [doc.indexOf("</script >"), doc.indexOf("{i3}"), ""],
+      () => [doc.indexOf("{i70}"), doc.indexOf("{i70}"), "<script>"],
+      () => [doc.indexOf("{i90}"), doc.indexOf("{i90}"), "</script\t>"],
+      () => [end("style"), end("style"), " "],
+    ];
+    for (const edit of edits) {
+      const [from, to, insert] = edit();
+      doc = doc.slice(0, from) + insert + doc.slice(to);
+      const fragments = TreeFragment.applyChanges(
+        TreeFragment.addTree(tree),
+        [{ fromA: from, toA: to, fromB: from, toB: from + insert.length }],
+        1,
+      );
+      tree = svelteLanguage.parser.parse(doc, fragments);
+      expect(tokens(doc, tree), JSON.stringify(doc.slice(from - 10, from + insert.length + 10))).toEqual(tokens(doc));
     }
   });
 

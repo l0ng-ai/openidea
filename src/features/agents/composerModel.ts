@@ -28,6 +28,7 @@ export interface FileRef {
 export interface ComposerDraft {
   targetProvider?: string;
   targetConfig?: AgentPrompt["targetConfig"];
+  swarm?: boolean;
   text: string;
   files: FileRef[];
   images: AgentImage[];
@@ -38,6 +39,7 @@ export interface ComposerDraft {
 export const emptyDraft = (): ComposerDraft => ({
   targetProvider: undefined,
   targetConfig: undefined,
+  swarm: undefined,
   text: "",
   files: [],
   images: [],
@@ -623,6 +625,7 @@ export function toPrompt(draft: ComposerDraft): AgentPrompt {
   });
   return {
     ...(draft.targetProvider && { targetProvider: draft.targetProvider }),
+    ...(draft.swarm && { swarm: true }),
     text: draft.text.trim(),
     files: files.map((f) => f.path),
     images: imagesInPromptOrder(draft.text, draft.images),

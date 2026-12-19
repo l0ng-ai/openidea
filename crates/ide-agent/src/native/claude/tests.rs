@@ -24,6 +24,8 @@ struct Seen {
     updates: Vec<(String, Value)>,
     /// `session/request_permission` params.
     asked: Vec<Value>,
+    /// Steer notifications: `(method, id, how many updates came before it)`.
+    steers: Vec<(String, String, usize)>,
 }
 
 struct TestClient {
@@ -34,9 +36,13 @@ struct TestClient {
 
 impl Handler for TestClient {
     fn on_notification(&self, method: &str, params: Value) {
+        let mut seen = self.seen.lock();
         if method == "session/update" {
             let session = params["sessionId"].as_str().unwrap_or_default().to_owned();
-            self.seen.lock().updates.push((session, params["update"].clone()));
+            seen.updates.push((session, params["update"].clone()));
+        } else if method.starts_with("_openidea/steer_") {
+            let at = seen.updates.len();
+            seen.steers.push((method.to_owned(), params["id"].as_str().unwrap_or_default().to_owned(), at));
         }
     }
 
@@ -197,16 +203,16 @@ async fn interrupt(h: &Harness) -> (Outcome, String) {
     (vec![outcome("cancelled", r), outcome("again", again)], s)
 }
 
+fn banana(session: &str) -> Value {
+    json!({ "sessionId": session, "id": "s1", "prompt": [{ "type": "text", "text": "Also end your answer with the word BANANA." }] })
+}
+
 async fn steer(h: &Harness) -> (Outcome, String) {
     let s = h.new_session().await;
     let prompt = h.prompt(&s, "Run the Bash command `sleep 3 && echo done`, then tell me its output in one line.");
     let steer = async {
         tokio::time::sleep(Duration::from_millis(2500)).await;
-        h.request(
-            "_openidea/steer",
-            json!({ "sessionId": s, "prompt": [{ "type": "text", "text": "Also end your answer with the word BANANA." }] }),
-        )
-        .await
+        h.request("_openidea/steer", banana(&s)).await
     };
     let (r, steered) = tokio::join!(prompt, steer);
     (vec![outcome("prompt", r), outcome("steer", steered)], s)
@@ -218,12 +224,7 @@ async fn steer_stop(h: &Harness) -> (Outcome, String) {
     let prompt = h.prompt(&s, "Run the Bash command `sleep 5 && echo done`, then tell me its output in one line.");
     let steer_and_stop = async {
         tokio::time::sleep(Duration::from_millis(3000)).await;
-        let steered = h
-            .request(
-                "_openidea/steer",
-                json!({ "sessionId": s, "prompt": [{ "type": "text", "text": "Also end your answer with the word BANANA." }] }),
-            )
-            .await;
+        let steered = h.request("_openidea/steer", banana(&s)).await;
         tokio::time::sleep(Duration::from_millis(500)).await;
         h.client.notify("session/cancel", json!({ "sessionId": s })).unwrap();
         steered
@@ -234,6 +235,24 @@ async fn steer_stop(h: &Harness) -> (Outcome, String) {
         tokio::time::sleep(Duration::from_secs(8)).await;
     }
     (vec![outcome("prompt", r), outcome("steer", steered)], s)
+}
+
+/// Asks Claude to take a steered message at once while it waits for a long tool.
+async fn steer_send_now(h: &Harness) -> (Outcome, String) {
+    let s = h.new_session().await;
+    let prompt = h.prompt(&s, "Run the Bash command `sleep 10 && echo done`, then tell me its output in one line.");
+    let steer_then_now = async {
+        tokio::time::sleep(Duration::from_millis(3000)).await;
+        let steered = h.request("_openidea/steer", banana(&s)).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let now = h.request("_openidea/steer_now", json!({ "sessionId": s, "id": "s1" })).await;
+        (steered, now)
+    };
+    let (r, (steered, now)) = tokio::join!(prompt, steer_then_now);
+    if h.recording {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+    (vec![outcome("prompt", r), outcome("steer", steered), outcome("now", now)], s)
 }
 
 async fn subagent(h: &Harness) -> (Outcome, String) {
@@ -278,6 +297,7 @@ const SCENARIOS: &[(&str, ScenarioFn)] = &[
     ("interrupt", |h| Box::pin(interrupt(h))),
     ("steer", |h| Box::pin(steer(h))),
     ("steer_stop", |h| Box::pin(steer_stop(h))),
+    ("steer_send_now", |h| Box::pin(steer_send_now(h))),
     ("subagent", |h| Box::pin(subagent(h))),
     ("resume", |h| Box::pin(resume(h))),
 ];
@@ -447,6 +467,11 @@ impl Replayed {
     fn sent(&self, n: usize) -> Vec<Value> {
         self.cli.sent.lock()[n].clone()
     }
+
+    /// The steer notifications, without where they came.
+    fn steers(&self) -> Vec<(String, String)> {
+        self.h.seen.lock().steers.iter().map(|(method, id, _)| (method.clone(), id.clone())).collect()
+    }
 }
 
 fn replay_cli(processes: Vec<Vec<Frame>>) -> Arc<Replay> {
@@ -460,7 +485,11 @@ fn replay_cli(processes: Vec<Vec<Frame>>) -> Arc<Replay> {
 }
 
 async fn replay(name: &str) -> Replayed {
-    let cli = replay_cli(load_fixture(name));
+    replay_frames(name, load_fixture(name)).await
+}
+
+async fn replay_frames(name: &str, processes: Vec<Vec<Frame>>) -> Replayed {
+    let cli = replay_cli(processes);
     let (config, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let cwd_path = std::fs::canonicalize(cwd.path()).unwrap();
     let h =
@@ -777,25 +806,92 @@ async fn replay_interrupt() {
     assert!(r.sent(0).iter().any(|m| m["request"]["subtype"] == "interrupt"));
 }
 
+const TAKEN: &str = "_openidea/steer_taken";
+const DROPPED: &str = "_openidea/steer_dropped";
+
 #[tokio::test(flavor = "multi_thread")]
 async fn replay_steer() {
     let r = replay("steer").await;
-    assert!(r.result("steer").is_ok(), "{:?}", r.result("steer"));
+    assert_eq!(r.result("steer"), &Ok(json!({ "waits": true })));
     assert_eq!(r.stop("prompt"), "end_turn");
     assert!(r.h.text(&r.session, "agent_message_chunk").contains("BANANA"));
     let steer = r.sent(0).into_iter().filter(|m| m["type"] == "user").nth(1).unwrap();
     assert_eq!(steer["priority"], "next");
     assert!(steer["uuid"].as_str().unwrap().ends_with(history::STEER_MARK));
+    // Taken when the tool finished, before the answer that heeds it.
+    let seen = r.h.seen.lock();
+    let [(method, id, at)] = seen.steers.as_slice() else { panic!("{:?}", seen.steers) };
+    assert_eq!((method.as_str(), id.as_str()), (TAKEN, "s1"));
+    let (before, after) = seen.updates.split_at(*at);
+    assert!(before.iter().any(|(_, u)| u["sessionUpdate"] == "tool_call_update" && u["status"] == "completed"));
+    let text = |updates: &[(String, Value)]| -> String {
+        updates.iter().filter_map(|(_, u)| u["content"]["text"].as_str()).collect()
+    };
+    assert!(!text(before).contains("BANANA") && text(after).contains("BANANA"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn replay_steer_stop() {
     let r = replay("steer_stop").await;
-    assert!(r.result("steer").is_ok(), "{:?}", r.result("steer"));
+    assert_eq!(r.result("steer"), &Ok(json!({ "waits": true })));
     assert_eq!(r.stop("prompt"), "cancelled");
     assert!(!r.h.text(&r.session, "agent_message_chunk").contains("BANANA"));
     let interrupt = r.sent(0).into_iter().find(|m| m["request"]["subtype"] == "interrupt").unwrap();
     assert_eq!(interrupt["request"]["cancel_queued"], true);
+    assert_eq!(r.steers(), [(DROPPED.to_owned(), "s1".to_owned())]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_steer_send_now() {
+    let r = replay("steer_send_now").await;
+    assert_eq!(r.result("steer"), &Ok(json!({ "waits": true })));
+    assert!(r.result("now").as_ref().is_ok_and(|now| now["send_now"] == "delivering"), "{:?}", r.result("now"));
+    assert_eq!(r.stop("prompt"), "end_turn");
+    let sent = r.sent(0);
+    let steer = sent.iter().filter(|m| m["type"] == "user").nth(1).unwrap();
+    let interrupt = sent.iter().find(|m| m["request"]["subtype"] == "interrupt").unwrap();
+    assert_eq!(interrupt["request"]["send_now"], true);
+    assert_eq!(interrupt["request"]["message_uuid"], steer["uuid"]);
+    assert_eq!(r.steers(), [(TAKEN.to_owned(), "s1".to_owned())]);
+}
+
+/// A turn that ends while Claude Code still holds a steer withdraws it, so it can't run on
+/// its own later, and the client hears it was dropped.
+#[tokio::test(flavor = "multi_thread")]
+async fn steers_claude_never_took_are_withdrawn_when_the_turn_ends() {
+    let mut process = load_fixture("steer").remove(0);
+    let steer = process
+        .iter()
+        .find_map(|f| match f {
+            Frame::Shim(m) if m["priority"] == "next" => m["uuid"].as_str().map(str::to_owned),
+            _ => None,
+        })
+        .unwrap();
+    // The CLI never starts it, and its result names no message.
+    process.retain(|f| !matches!(f, Frame::Cli(m) if m["command_uuid"] == steer.as_str()));
+    let result = process.iter().position(|f| matches!(f, Frame::Cli(m) if m["type"] == "result")).unwrap();
+    if let Frame::Cli(m) = &mut process[result] {
+        let m = m.as_object_mut().unwrap();
+        m.remove("user_message_uuids");
+        m.remove("user_message_uuid");
+    }
+    process.splice(
+        result + 1..result + 1,
+        [
+            Frame::Shim(json!({"type": "control_request", "request_id": "withdraw",
+                "request": {"subtype": "cancel_async_message", "message_uuid": steer}})),
+            Frame::Cli(
+                json!({"type": "control_response", "response": {"subtype": "success", "request_id": "withdraw"}}),
+            ),
+        ],
+    );
+    let r = replay_frames("steer", vec![process]).await;
+    assert_eq!(r.stop("prompt"), "end_turn");
+    let sent = r.sent(0);
+    let steer = &sent.iter().filter(|m| m["type"] == "user").nth(1).unwrap()["uuid"];
+    let withdraw = sent.iter().find(|m| m["request"]["subtype"] == "cancel_async_message").unwrap();
+    assert_eq!(&withdraw["request"]["message_uuid"], steer);
+    assert_eq!(r.steers(), [(DROPPED.to_owned(), "s1".to_owned())]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1338,7 +1434,14 @@ fn prompts_become_user_messages() {
 }
 
 fn turn(uuids: &[&str], cancelled: bool) -> Turn {
-    Turn { uuids: uuids.iter().map(|u| (*u).to_owned()).collect(), done: None, cancelled, failure: None }
+    Turn {
+        uuids: uuids.iter().map(|u| (*u).to_owned()).collect(),
+        finished: Vec::new(),
+        waiting: Vec::new(),
+        done: None,
+        cancelled,
+        failure: None,
+    }
 }
 
 #[test]
@@ -1350,6 +1453,26 @@ fn which_result_ends_a_turn() {
     assert!(!belongs(&t, &json!({"origin": {"kind": "task-notification"}})), "Claude Code's own turn");
     assert!(belongs(&t, &json!({"origin": {"kind": "human"}, "user_message_uuids": ["b"]})), "the prompt's own result");
     assert!(belongs(&turn(&["a", "b"], true), &json!({"user_message_uuids": ["a"]})));
+}
+
+#[test]
+fn a_turn_waits_for_a_steer_a_later_one_overtook() {
+    let waiting = |uuid: &str| Waiting { uuid: uuid.to_owned(), id: format!("id-{uuid}"), now: false };
+    let mut t = turn(&["p", "x", "y"], false);
+    t.waiting.push(waiting("x"));
+    t.finished = vec!["p".into(), "y".into()];
+    assert!(!t.over_after("y"), "x still waits");
+    assert!(!belongs(&t, &json!({"user_message_uuids": ["y"]})));
+
+    t.waiting.clear();
+    t.finished.push("x".into());
+    assert!(t.over_after("x"));
+    assert!(t.over_after("y"));
+
+    let mut stopped = turn(&["p", "x"], true);
+    stopped.waiting.push(waiting("x"));
+    stopped.finished.push("x".into());
+    assert!(stopped.over_after("p"), "Stop does not wait for steers");
 }
 
 #[test]
@@ -1853,6 +1976,63 @@ impl Cli for AsRoot {
     }
 }
 
+/// A CLI whose `initialize` handshake fails with `subtype: "error"`.
+struct InitHandshakeFails {
+    kills: Mutex<Vec<CancellationToken>>,
+}
+
+impl Cli for InitHandshakeFails {
+    fn launch(&self, _: &Launch, _: OnStderr) -> std::io::Result<cli::CliIo> {
+        let (shim_in, cli_in) = tokio::io::duplex(1 << 16);
+        let (mut cli_out, shim_out) = tokio::io::duplex(1 << 16);
+        let kill = CancellationToken::new();
+        self.kills.lock().push(kill.clone());
+        let token = kill.clone();
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(cli_in).lines();
+            loop {
+                let line = tokio::select! {
+                    l = lines.next_line() => l,
+                    _ = token.cancelled() => break,
+                };
+                let Ok(Some(line)) = line else { break };
+                let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+                if msg["type"] != "control_request" || msg["request"]["subtype"] != "initialize" {
+                    continue;
+                }
+                let reply = json!({ "type": "control_response",
+                    "response": { "subtype": "error", "request_id": msg["request_id"], "error": "init failed" } });
+                if cli_out.write_all(format!("{reply}\n").as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_initialize_cancels_the_process() {
+    let cli = Arc::new(InitHandshakeFails { kills: Mutex::new(Vec::new()) });
+    let config = tempfile::tempdir().unwrap();
+    let pending = tempfile::tempdir().unwrap();
+    let h = Harness::connect(
+        cli.clone(),
+        config.path().to_path_buf(),
+        pending.path().to_path_buf(),
+        std::env::temp_dir(),
+        Vec::new(),
+    )
+    .await;
+    let result = h.request("session/new", json!({ "cwd": h.cwd, "mcpServers": [] })).await;
+    assert!(matches!(&result, Err(RpcError::Server { message, .. }) if message == "init failed"), "{result:?}");
+    let kills = cli.kills.lock().clone();
+    assert_eq!(kills.len(), 1, "one process was started");
+    tokio::time::timeout(Duration::from_secs(5), kills[0].cancelled())
+        .await
+        .expect("the process kill token was cancelled after a failed launch");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn as_root_starts_without_bypass_mode() {
     let cli = Arc::new(AsRoot { launched: Mutex::new(Vec::new()) });
@@ -1899,4 +2079,50 @@ fn usage_limits_read_percent_and_iso_reset() {
     let limits = crate::config::limits_of(&translate::usage_limits(&response));
     assert_eq!(limits[0].used_percent, 23.5);
     assert_eq!(limits[0].resets_ms, Some(1767225600000.));
+}
+
+/// Claude Code answers `initialize` only after loading its plugins, hooks and settings, which
+/// can take several seconds; discovery waits for it rather than reporting a timeout.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn discovery_waits_for_a_slow_initialize() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let script = tmp.path().join("fake-claude");
+    std::fs::write(
+        &script,
+        r#"#!/usr/bin/env python3
+import json, sys, time
+for line in sys.stdin:
+    request = json.loads(line)
+    subtype = request['request']['subtype']
+    if subtype == 'initialize':
+        time.sleep(6)
+        response = {'commands': [{'name': 'review', 'description': 'Review', 'argumentHint': ''}],
+            'models': [{'value': 'default', 'displayName': 'Default', 'resolvedModel': 'opus'}]}
+    else:
+        response = {}
+    print(json.dumps({'type': 'control_response', 'response': {'subtype': 'success',
+        'request_id': request['request_id'], 'response': response}}), flush=True)
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let spec = crate::provider::ProviderSpec {
+        id: "claude".into(),
+        name: "Claude Code".into(),
+        driver: crate::provider::Driver::Claude,
+        command: script.to_string_lossy().into_owned(),
+        managed_cli: None,
+        args: Vec::new(),
+        additional_args_len: 0,
+        service: None,
+        env: Vec::new(),
+        login_hint: String::new(),
+        source: crate::AgentSource::Builtin,
+        base: None,
+    };
+    let found = discover(spec, tmp.path().to_path_buf()).await.unwrap();
+    assert_eq!(found.commands.len(), 1, "{:?}", found.commands);
+    assert!(found.options.to_string().contains("Default (opus)"), "{}", found.options);
 }

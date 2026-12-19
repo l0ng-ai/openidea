@@ -56,6 +56,7 @@ const backend = vi.hoisted(() => ({
   stream: vi.fn(),
   cancel: vi.fn(),
   connected: vi.fn(),
+  completion: vi.fn(),
   schemas: vi.fn(),
   statements: vi.fn(),
   explain: vi.fn(),
@@ -77,6 +78,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       dbExecuteStream: backend.stream,
       cancelRequest: backend.cancel,
       dbConnected: backend.connected,
+      dbCompletion: backend.completion,
       dbSchemas: backend.schemas,
       dbStatements: backend.statements,
       dbExplain: backend.explain,
@@ -158,6 +160,10 @@ beforeEach(() => {
   backend.stream.mockReset().mockImplementation(streamExecution(backend.execute));
   backend.cancel.mockResolvedValue(undefined);
   backend.connected.mockResolvedValue({ status: "ok", data: ["pg"] });
+  backend.completion.mockResolvedValue({
+    status: "ok",
+    data: { defaultSchema: "public", tables: [], foreignKeys: [] },
+  });
   backend.schemas.mockResolvedValue({ status: "ok", data: ["main"] });
   backend.statements.mockImplementation((_id: unknown, text: string) =>
     Promise.resolve({ status: "ok", data: [{ from: 0, to: text.length, text }] }),
@@ -764,7 +770,8 @@ describe("read-only results with a reason", () => {
     await act(async () => render(<ResultsView />));
     expect(await screen.findByRole("note")).toHaveTextContent(expected);
     fireEvent.doubleClick(screen.getByRole("gridcell", { name: String(rows[0]![0]) }));
-    expect(screen.queryByRole("textbox")).toBeNull();
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).readOnly).toBe(true);
+    expect(screen.queryByRole("button", { name: "Apply" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Submit" })).toBeNull();
     expect(backend.applyEdits).not.toHaveBeenCalled();
   });
@@ -1739,5 +1746,88 @@ describe("a console request in flight", () => {
       await pending;
     });
     expect(screen.queryByText(/Executing/)).toBeNull();
+  });
+
+  it("does not block console execution on cold completion metadata", async () => {
+    show("SELECT 1", [{ name: "id" }], [["1"]]);
+    backend.completion.mockImplementation(() => new Promise(() => {}));
+    useDatabase.setState({
+      sources: [{ id: "ch", name: "ClickHouse", driver: "clickhouse", readOnly: true }],
+      completion: {},
+      results: [],
+      activeResult: null,
+      consoles: { "console.sql": "ch" },
+      consoleSchemas: {},
+    });
+    await act(async () => render(<ResultsView />));
+    await act(async () => {
+      await executeConsole("console.sql", "SHOW CREATE TABLE default.events", 0, 32);
+    });
+    expect(backend.completion).not.toHaveBeenCalled();
+    expect(backend.execute).toHaveBeenCalledWith(
+      expect.any(Number),
+      "ch",
+      [{ from: 0, to: 32, text: "SHOW CREATE TABLE default.events" }],
+      0,
+      500,
+      null,
+      expect.any(Number),
+      "console.sql",
+      null,
+    );
+  });
+
+  it("stops immediately when cancelled while loading default completion metadata", async () => {
+    show("SELECT 1", [{ name: "id" }], [["1"]]);
+    backend.completion.mockImplementation(() => new Promise(() => {}));
+    useDatabase.setState({
+      completion: {},
+      results: [],
+      activeResult: null,
+      consoles: { "console.sql": "pg" },
+      consoleSchemas: {},
+    });
+    await act(async () => render(<ResultsView />));
+    let pending!: Promise<unknown>;
+    await act(async () => {
+      pending = executeConsole("console.sql", "SELECT 1", 0, 8);
+      await vi.waitFor(() => expect(backend.completion).toHaveBeenCalledOnce());
+    });
+    const stopButton = screen.getByRole("button", { name: "Stop" });
+    await act(async () => {
+      fireEvent.click(stopButton);
+      await pending;
+    });
+    expect(backend.cancel).toHaveBeenCalledTimes(1);
+    expect(backend.execute).not.toHaveBeenCalled();
+    expect(useDatabase.getState().running["console.sql"]).toBeUndefined();
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  });
+
+  it("stops immediately when cancelled while waiting on console session setup", async () => {
+    show("SELECT 1", [{ name: "id" }], [["1"]]);
+    useDatabase.setState({
+      sources: [{ id: "pg", name: "Local", driver: "postgres", options: { transaction: "manual" } }],
+      results: [],
+      activeResult: null,
+      consoles: { "console.sql": "pg" },
+    });
+    backend.setConsoleManualCommit.mockImplementation(() => new Promise(() => {}));
+    await act(async () => render(<ResultsView />));
+    let pending!: Promise<unknown>;
+    await act(async () => {
+      pending = executeConsole("console.sql", "SELECT 1", 0, 8);
+      await vi.waitFor(() => expect(backend.setConsoleManualCommit).toHaveBeenCalled());
+    });
+    expect(useDatabase.getState().running["console.sql"]).toBeTypeOf("number");
+    const stopButton = screen.getByRole("button", { name: "Stop" });
+    await act(async () => {
+      fireEvent.click(stopButton);
+      await pending;
+    });
+    expect(backend.cancel).toHaveBeenCalledTimes(1);
+    expect(backend.execute).not.toHaveBeenCalled();
+    expect(useDatabase.getState().running["console.sql"]).toBeUndefined();
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
   });
 });

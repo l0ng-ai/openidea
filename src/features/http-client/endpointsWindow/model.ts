@@ -77,9 +77,11 @@ export function groupBy<K extends string>(
   return [...groups].map(([k, list]) => ({ key: k, endpoints: list }));
 }
 
-/** The module a source belongs to: the folder holding its `src/main/`, else its project folder. */
+/** The module a source belongs to: the folder holding its `src/main/` or generated sources, else its project folder. */
 export function moduleDir(path: string, project: ProjectInfo | null): string {
   const norm = path.replaceAll("\\", "/");
+  const genAt = norm.search(/\/(?:target\/generated-sources|build\/generated)\//);
+  if (genAt >= 0) return norm.slice(0, genAt);
   const at = norm.lastIndexOf("/src/main/");
   return at >= 0 ? norm.slice(0, at) : (projectFolder(project, path)?.root ?? "").replaceAll("\\", "/");
 }

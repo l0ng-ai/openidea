@@ -2,7 +2,7 @@ import { CompletionContext } from "@codemirror/autocomplete";
 import { StandardSQL } from "@codemirror/lang-sql";
 import { ensureSyntaxTree } from "@codemirror/language";
 import { act } from "@testing-library/react";
-import { EditorState } from "@codemirror/state";
+import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useProject } from "@/platform/project";
@@ -406,6 +406,97 @@ describe("the execution range preview", () => {
       view.dispatch({ selection: { anchor: 3 } });
       await act(async () => {});
       expect(bordered(view)).toEqual(["SELECT 1"]);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("keeps the console toolbar and execution working when opened large without running heavy SQL analysis", async () => {
+    backend.statements.mockClear();
+    const parent = document.body.appendChild(document.createElement("div"));
+    const view = new EditorView({
+      parent,
+      state: EditorState.create({
+        doc: "INSERT INTO users (id, email) VALUES (1, 'a@example.com');",
+        extensions: consoleExtension({ language: SQL_LANGUAGE, path: PATH, large: true } as never),
+      }),
+    });
+    try {
+      await act(async () => {});
+      expect(view.dom.querySelector('[aria-label="Query Console"]')).not.toBeNull();
+      expect(backend.statements).not.toHaveBeenCalled();
+      expect(view.dom.querySelector(".cm-lsp-inlay-parameter")).toBeNull();
+      expect(view.state.languageDataAt("openideaCompletion", 0)).toEqual([]);
+      await act(async () => {
+        await executeInView(view, PATH);
+      });
+      expect(backend.execute).toHaveBeenCalled();
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("stays responsive when pasting ~10 MB ClickHouse JSONEachRow SQL into an open console", async () => {
+    const view = makeView("", 0);
+    const header = "INSERT INTO users (id, email) FORMAT JSONEachRow\n";
+    const row = JSON.stringify({ id: 1, email: "a@example.com", payload: "x".repeat(950) }) + "\n";
+    const payload = header + row.repeat(10_000);
+    try {
+      backend.statements.mockClear();
+      const t0 = performance.now();
+      view.dispatch({ changes: { from: 0, to: 0, insert: payload } });
+      const elapsed = performance.now() - t0;
+      await act(async () => {});
+      expect(elapsed).toBeLessThan(500);
+      expect(backend.statements).not.toHaveBeenCalled();
+      expect(bordered(view)).toEqual([]);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("clears the passive preview when reconfigured to large and avoids re-entrancy when settings shrink the UTF-8 limit", async () => {
+    const compartment = new Compartment();
+    const parent = document.body.appendChild(document.createElement("div"));
+    const cjk = "SELECT '";
+    const initialDoc = `${cjk}${"汉".repeat(400_000)}';`;
+    useProject.setState({ settings: { editor: { maxCodeInsightFileSizeMb: 4 } } as never });
+    const view = new EditorView({
+      parent,
+      state: EditorState.create({
+        doc: initialDoc,
+        selection: { anchor: 2 },
+        extensions: [
+          StandardSQL.extension,
+          compartment.of(consoleExtension({ language: SQL_LANGUAGE, path: PATH } as never)),
+        ],
+      }),
+    });
+    try {
+      await act(async () => {});
+      expect(bordered(view)).toHaveLength(1);
+
+      // Transitioning into large-file mode drops previewField atomically with no stale border.
+      view.dispatch({
+        effects: compartment.reconfigure(
+          consoleExtension({ language: SQL_LANGUAGE, path: PATH, large: true } as never),
+        ),
+      });
+      expect(bordered(view)).toEqual([]);
+
+      // Re-enabling normal mode, lowering the MiB limit under UTF-8 bytes, and moving the caret clears via microtask without throwing.
+      view.dispatch({
+        effects: compartment.reconfigure(consoleExtension({ language: SQL_LANGUAGE, path: PATH } as never)),
+      });
+      await act(async () => {});
+      expect(bordered(view)).toHaveLength(1);
+
+      useProject.setState({ settings: { editor: { maxCodeInsightFileSizeMb: 1 } } as never });
+      backend.statements.mockClear();
+      expect(() => view.dispatch({ selection: { anchor: 4 } })).not.toThrow();
+      await act(async () => {});
+      expect(backend.statements).not.toHaveBeenCalled();
+      expect(bordered(view)).toEqual([]);
     } finally {
       view.destroy();
     }

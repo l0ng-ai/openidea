@@ -2,6 +2,7 @@
 import clsx from "clsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentProbe, AgentTask, Branch, Worktree } from "@/bindings";
+import { useActiveWorkspace } from "@/platform/phoneWorkspace";
 import { executeAction } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
 import { formatMessage, useTx, useTxTemplate } from "@/platform/i18n";
@@ -27,7 +28,8 @@ import { stripSwarmCommand } from "./swarm";
 const SWARM_HINT = "<task>";
 import { useEffortFocus } from "./effortFocus";
 import { useAgentFontZoomSurface } from "./fontZoom";
-import { HOME_KEY, providerIcon } from "./model";
+import { AgentFontZoomIndicator } from "./AgentFontZoomIndicator";
+import { HOME_KEY, isBusy, providerIcon } from "./model";
 import { ADD_AGENT, providerOptions as agentOptions } from "./providerOptions";
 import {
   HOME,
@@ -132,6 +134,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const composer = useAgents((s) => s.composers.get(HOME)) ?? emptyDraft();
   const remote = useRemote((s) => s.session !== null);
   const project = useProject((s) => s.project);
+  const phone = useActiveWorkspace((s) => docked && s.current);
   const [selected, setSelected] = useState(() =>
     defaultTaskProject(project, maybeEditorService()?.activePath() ?? null, draft.projectRoot),
   );
@@ -263,7 +266,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   ]);
   const currentModelRequest = requestTarget === undefined || requestTarget === selectedModel;
   const homeRoot = useRef<HTMLDivElement>(null);
-  const { zoomStyle } = useAgentFontZoomSurface(homeRoot, input?.key ?? HOME_KEY, docked);
+  const { zoomStyle, indicator } = useAgentFontZoomSurface(homeRoot, input?.key ?? HOME_KEY, docked);
   const unavailableModel = config.some(
     (o) =>
       o.category === "model" &&
@@ -323,10 +326,21 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
         null)
       : null;
   const isolationValue = selectedWorktree ? `wt:${selectedWorktree.cwd}` : isolation;
+  const checkout = selectedWorktree?.cwd ?? root;
+  const shared =
+    phone &&
+    isGit &&
+    [...tasks.values()].find(
+      (task) =>
+        !task.remote && isBusy(task.status) && normalizeWorktreePath(task.cwd) === normalizeWorktreePath(checkout),
+    );
+  const chooseAgent = (id: string) =>
+    id === ADD_AGENT ? void executeAction("agents.addAgent") : updateDraft({ provider: id, config: {} });
+  const createInWorktree = () => updateDraft({ isolation: "worktree", isolationChosen: true, worktreePath: null });
   const swarmPrompt = remote || compareActive ? null : stripSwarmCommand(composer.text);
   const swarmOn = !remote && !compareActive && (!!draft.swarm || swarmPrompt !== null);
   const mentions = useSwarmMentions(swarmOn);
-  const swarmAvailable = useSwarmAvailable();
+  const swarmAvailable = useSwarmAvailable(!remote);
   const setSwarm = (on: boolean) => {
     if (on && compareActive) clearCompareTargets();
     updateDraft({ swarm: on });
@@ -386,7 +400,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
       style={zoomStyle}
     >
       {/* In the tool window the box sits at the bottom, with the question as a hint line just above it. */}
-      {docked && (
+      {docked && !phone && (
         <div className={styles.dockedIntro}>
           <h1 className={styles.heading}>
             <T>What should the agent do?</T>
@@ -394,10 +408,13 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
         </div>
       )}
       <div className={styles.inner}>
-        {!docked && (
-          <h1 className={styles.heading}>
-            <T>What should the agent do?</T>
-          </h1>
+        {(!docked || phone) && (
+          <div className={styles.hero}>
+            {phone && provider && <Icon name={providerIcon(provider.id)} size={28} />}
+            <h1 className={styles.heading}>
+              <T>What should the agent do?</T>
+            </h1>
+          </div>
         )}
         <Composer
           id={HOME}
@@ -407,8 +424,9 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
               : undefined
           }
           mentions={mentions}
-          className={docked ? undefined : styles.composer}
-          autoFocus={shown}
+          className={docked ? styles.dockedComposer : styles.composer}
+          autoFocus={shown && !phone}
+          showDraft={!!phone && canSend(composer)}
           placeholder={docked ? "Describe a task…" : "Describe a task. @ for files, / for commands"}
           root={root}
           projectRoot={root}
@@ -474,7 +492,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
                   agentName={provider?.name ?? tx("Agent")}
                   agentPicker={(phone) => (
                     <>
-                      {!remote && !phone && <SwarmToggle on={swarmOn} onChange={setSwarm} />}
+                      {!remote && !phone && <SwarmToggle on={swarmOn} available={swarmAvailable} onChange={setSwarm} />}
                       <span
                         className={styles.agentPicker}
                         {...tooltipAttrs(swarmOn ? `${tx("Coordinator")}: ${agentTitle}` : agentTitle, undefined, true)}
@@ -487,11 +505,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
                           renderValue={(o) =>
                             phone ? (o?.label ?? agentTitle) : o?.icon ? <Icon name={o.icon} size={14} /> : <T>Agent</T>
                           }
-                          onChange={(id) =>
-                            id === ADD_AGENT
-                              ? void executeAction("agents.addAgent")
-                              : updateDraft({ provider: id, config: {} })
-                          }
+                          onChange={chooseAgent}
                         />
                       </span>
                     </>
@@ -503,7 +517,9 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
                         provider={provider?.id}
                         onChange={(id) => updateDraft({ provider: id, config: {} })}
                       />
-                      {!remote && phone && <SwarmToggle phone on={swarmOn} onChange={setSwarm} />}
+                      {!remote && phone && (
+                        <SwarmToggle phone on={swarmOn} available={swarmAvailable} onChange={setSwarm} />
+                      )}
                     </>
                   )}
                   config={config}
@@ -617,7 +633,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
               </Button>
             ) : (
               <SubmitButton
-                label={starting ? "Starting…" : swarmOn ? "Start Swarm" : "Start"}
+                label={starting ? "Starting…" : swarmOn ? "Start Swarm" : phone ? "Create Task" : "Start"}
                 pending={starting}
                 disabled={!canStart}
                 onClick={start}
@@ -645,7 +661,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
                 updateDraft({ projectRoot: path });
               }}
             />
-          ) : projectLabel ? (
+          ) : projectLabel && !phone ? (
             <span className={styles.project} title={root}>
               <Icon name="folder" size={14} />
               <span className={styles.label}>{projectLabel}</span>
@@ -729,6 +745,19 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
             </span>
           )}
         </div>
+        {shared && (
+          <div className={styles.shared} role="status">
+            <strong>{tx`${shared.title} is using ${shared.branch || current || checkout}`}</strong>
+            <span>
+              <T>A separate worktree keeps the changes apart.</T>
+            </span>
+            {reusableWorktrees.length > 0 && !compareActive && (isolation === "local" || selectedWorktree) && (
+              <Button variant="ghost" icon="branch" onClick={createInWorktree}>
+                New Git worktree
+              </Button>
+            )}
+          </div>
+        )}
         {/* Notes under the box don't take part in centring, so the box stays put as they come and go. */}
         <div className={styles.notes}>
           {swarmOn && (
@@ -764,6 +793,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
           )}
         </div>
       </div>
+      <AgentFontZoomIndicator indicator={indicator} />
     </div>
   );
 }

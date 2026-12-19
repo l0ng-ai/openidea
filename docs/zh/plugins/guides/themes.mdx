@@ -68,6 +68,12 @@ editor-scheme = "themes/harbor-night.scheme.json"   # 可选
   会自动跟随变化，当然也可以单独设置。
 - 尺寸（`--fs-*`、`--h-*`、`--radius-*`）和字体（`--font-ui`、`--font-mono`）也能覆盖，但主题通常不动它们，
   以免影响紧凑模式和用户的字体设置。
+- 对话的布局可以通过 `tokens.css` 中 `:root` 块里的 `--agent-conversation-width` 和 `--agent-chat-*` 变量调整：
+  `--agent-conversation-width` 设置消息列的宽度（开启 **对话适应窗口宽度** 设置时忽略），`--agent-chat-line-height`
+  和 `--agent-chat-line-height-phone` 设置消息文本的行高，`--agent-chat-row-gap`、`--agent-chat-process-gap`、
+  `--agent-chat-block-gap`、`--agent-chat-list-gap`、`--agent-chat-head-gap`、`--agent-chat-agent-gap`、
+  `--agent-chat-stream-padding`、`--agent-chat-bubble-padding-x`/`-y` 和 `--agent-chat-code-padding-x`/`-y`
+  设置消息之间以及消息内部的间距和内边距。它们在 `tokens.css` 中的取值就是内置布局。
 
 ### 背景图片与毛玻璃表面
 

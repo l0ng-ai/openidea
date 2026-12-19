@@ -9,11 +9,13 @@ describe("working directory macros (#4755)", () => {
     expect(expandCwd("$ContentRoot$", ctx)).toEqual({ cwd: "/work/app" });
     expect(expandCwd("$MODULE_DIR$/bin", ctx)).toEqual({ cwd: "/work/app/services/api/bin" });
     expect(expandCwd("$MODULE_WORKING_DIR$", ctx)).toEqual({ cwd: "/work/app/services/api" });
+    expect(expandCwd("$ModuleFileDir$/bin", ctx)).toEqual({ cwd: "/work/app/services/api/bin" });
     expect(expandCwd("$USER_HOME$/scratch", ctx)).toEqual({ cwd: "/Users/me/scratch" });
   });
 
   it("uses the project folder as the module folder when there is no module", () => {
     expect(expandCwd("$MODULE_DIR$", { ...ctx, module: null })).toEqual({ cwd: "/work/app" });
+    expect(expandCwd("$ModuleFileDir$", { ...ctx, module: null })).toEqual({ cwd: "/work/app" });
     expect(expandCwd("$MODULE_DIR$", { ...ctx, module: "/elsewhere/mod" })).toEqual({ cwd: "/elsewhere/mod" });
   });
 

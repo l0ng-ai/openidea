@@ -214,6 +214,9 @@ describe("debugger actions (IDEA parity)", () => {
       "debug.forceRunToCursor": ["Meta+Alt+F9"],
       "debug.showExecutionPoint": ["Alt+F10"],
       "debug.setValue": ["F2"],
+      "debug.moveWatchUp": ["Alt+Shift+Up"],
+      "debug.moveWatchDown": ["Alt+Shift+Down"],
+      "debug.jumpToTypeSource": ["Shift+F4"],
       "debug.jumpToSource": ["F4", "Meta+Down"],
       "debug.resetFrame": undefined,
       "debug.memory.refresh": undefined,
@@ -237,6 +240,9 @@ describe("debugger actions (IDEA parity)", () => {
     }
     // F2 / F4 only act inside the debugger views, so the editor keeps its own.
     expect(getAction("debug.setValue")!.keyWhen).toBe("debugVariablesFocus");
+    expect(getAction("debug.moveWatchUp")!.keyWhen).toBe("debugVariablesFocus");
+    expect(getAction("debug.moveWatchDown")!.keyWhen).toBe("debugVariablesFocus");
+    expect(getAction("debug.jumpToTypeSource")!.keyWhen).toBe("debugVariablesFocus");
     expect(getAction("debug.jumpToSource")!.keyWhen).toBe("debugFramesFocus || debugVariablesFocus");
   });
 
@@ -651,6 +657,47 @@ describe("debugger actions (IDEA parity)", () => {
     };
     await executeAction("debug.evaluate");
     expect(useOverlays.getState().evaluate?.expression).toBe("total = order.items\nfor i in x:");
+  });
+
+  it("Evaluate prefills the selected value's expression while the Variables view has focus", async () => {
+    paused();
+    const doc = "total = order.items";
+    editor.current = {
+      ctx: { path: "/p/a.py", language: "python" },
+      view: { state: EditorState.create({ doc, selection: { anchor: doc.indexOf("items") + 2 } }) },
+    };
+    let selected: string | undefined = "order.items[0].price";
+    focusDebugView({ view: "variables", evaluateSeed: () => selected });
+    try {
+      await executeAction("debug.evaluate");
+      expect(useOverlays.getState().evaluate?.expression).toBe("order.items[0].price");
+      // A row with no expression of its own (a scope, a value the adapter can't name): the editor's.
+      selected = undefined;
+      await executeAction("debug.evaluate");
+      expect(useOverlays.getState().evaluate?.expression).toBe("order.items");
+    } finally {
+      blurDebugView("variables");
+    }
+    // Frames has no expression to offer: the editor's.
+    focusDebugView({ view: "frames" });
+    try {
+      await executeAction("debug.evaluate");
+      expect(useOverlays.getState().evaluate?.expression).toBe("order.items");
+    } finally {
+      blurDebugView("frames");
+    }
+  });
+
+  it("Mark Object dispatches to the focused Variables view while paused", async () => {
+    paused();
+    const markObject = vi.fn();
+    focusDebugView({ view: "variables", markObject });
+    try {
+      await executeAction("debug.markObject");
+      expect(markObject).toHaveBeenCalledTimes(1);
+    } finally {
+      blurDebugView("variables");
+    }
   });
 });
 

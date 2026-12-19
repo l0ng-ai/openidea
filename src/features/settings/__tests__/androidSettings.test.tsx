@@ -1,9 +1,35 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useProject } from "@/platform/project";
-import type { AndroidSdkStatus, ProjectInfo } from "@/platform/ipc";
+import type { AndroidPreviewStatus, AndroidSdkStatus, ProjectInfo } from "@/platform/ipc";
 
 const status = vi.hoisted(() => ({ current: null as unknown }));
+const previewStatus = vi.hoisted(() => ({
+  current: {
+    engineInstalled: true,
+    engineVersion: "17.1.1-32.5.3",
+    engineDir: "/data/android-preview/engine/17.1.1-32.5.3",
+    estimatedDownloadBytes: 188 * 1024 * 1024,
+    jdkReady: true,
+    jdkHome: "/jdks/temurin-21",
+    jdkMajor: 21,
+    jdkArch: "x64",
+    jdkError: null,
+    minJava: 21,
+    requiredArch: "x64",
+    windowsArm64: false,
+    cacheFiles: 3,
+    cacheBytes: 2048,
+    workerRunning: false,
+    trusted: true,
+    defaultTheme: null,
+    resDirs: [],
+    modulePath: null,
+    variant: null,
+    hasComposePreview: false,
+    hasUiTooling: null,
+  } as AndroidPreviewStatus,
+}));
 const listeners = vi.hoisted(() => new Map<string, () => void>());
 vi.mock("@/platform/ipc", async (original) => {
   const actual = await original<typeof import("@/platform/ipc")>();
@@ -17,6 +43,11 @@ vi.mock("@/platform/ipc", async (original) => {
     commands: {
       ...actual.commands,
       androidSdkStatus: vi.fn(async () => ({ status: "ok", data: status.current })),
+      androidPreviewStatus: vi.fn(async () => ({ status: "ok", data: previewStatus.current })),
+      androidPreviewClearCache: vi.fn(async () => {
+        previewStatus.current = { ...previewStatus.current, cacheFiles: 0, cacheBytes: 0 };
+        return { status: "ok", data: { files: 3, bytes: 2048 } };
+      }),
     },
   };
 });
@@ -229,5 +260,31 @@ describe("Android settings page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("No Android SDK was found."));
     expect(screen.queryByText("Couldn’t look up the Android SDK.")).toBeNull();
+  });
+
+  it("shows Layout Preview engine, JDK 21+ status, cache clearing, and default device/theme controls", async () => {
+    previewStatus.current = {
+      ...previewStatus.current,
+      engineInstalled: true,
+      jdkReady: true,
+      jdkMajor: 25,
+      jdkArch: "x64",
+      cacheFiles: 4,
+      cacheBytes: 4096,
+    };
+    renderPage({
+      path: "/opt/android-sdk",
+      source: "default",
+      variable: null,
+      applied: true,
+      gradlePath: null,
+      missing: [],
+      installCommand: null,
+    });
+    expect(await screen.findByText("Installed (17.1.1-32.5.3)")).toBeInTheDocument();
+    expect(screen.getByText("JDK 25 (x64)")).toBeInTheDocument();
+    expect(screen.getByText("4 files (4.0 KB)")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Clear Cache" }));
+    expect(await screen.findByText("Empty")).toBeInTheDocument();
   });
 });

@@ -138,6 +138,12 @@ describe("Enter in a string literal", () => {
     expect(enter("    s := `ab|cd`", "go", StreamLanguage.define(go))).toBe("    s := `ab\n|cd`");
   });
 
+  it("breaks a Rust string right before an escape, but not inside it", async () => {
+    const rs = (await cmLanguages.find((l) => l.name === "Rust")!.load()) as LanguageSupport;
+    expect(enter('    let s = "ab|\\ncd";', "rust", rs)).toBe('    let s = "ab\n|\\ncd";');
+    expect(enter('    let s = "ab\\|ncd";', "rust", rs)).toBeNull();
+  });
+
   it("indents as usual in triple-quoted strings and outside string literals", () => {
     const py = StreamLanguage.define(python);
     expect(enter('def f():\n    """Doc|"""', "python", py)).toBeNull();
@@ -515,6 +521,25 @@ describe("smart angle brackets", () => {
     const outside = make("fun f() {\n  val s = $|x\n}", [KOTLIN, prefs("kotlin", {})]);
     type(outside, "{");
     expect(show(outside)).toBe("fun f() {\n  val s = ${|x\n}");
+  });
+
+  it("does not pair a template brace after an escaped dollar sign", () => {
+    const typed = (text: string) => {
+      const v = make(text, [JS, prefs("javascript", {})]);
+      type(v, "{");
+      return show(v);
+    };
+    expect(typed("const s = `$|`;")).toBe("const s = `${|}`;");
+    expect(typed("const s = `a\\$|`;")).toBe("const s = `a\\${|`;");
+    expect(typed("const s = `a\\\\$|`;")).toBe("const s = `a\\\\${|}`;");
+    expect(typed("const s = `\\n$|`;")).toBe("const s = `\\n${|}`;");
+    expect(typed("const s = `${a}\\$|`;")).toBe("const s = `${a}\\${|`;");
+  });
+
+  it("still pairs a template brace after a backslash in a Kotlin raw string", () => {
+    const v = make('val s = """C:\\$|"""', [KOTLIN, prefs("kotlin", {})]);
+    type(v, "{");
+    expect(show(v)).toBe('val s = """C:\\${|}"""');
   });
 
   it("pairs capitalized type positions in C# (stream parser)", () => {

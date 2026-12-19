@@ -1,0 +1,483 @@
+// OpenIDEA Android Preview model extractor for Gradle projects (AGP 8.x & 9.x).
+// Prints one JSON line prefixed with `@openidea-preview-model\t` containing:
+// - classDirs: Kotlin/Java compiled class output directories for the selected variant
+// - rClassJars: module R.jar files
+// - classpath: runtime + compile classpath (including R.jar, excluding SDK stub android.jar)
+// - aarResDirs: external AAR `res/` directories (with sibling AndroidManifest.xml / R.txt)
+// - mergedAssetsDirs: merged assets and external AAR `assets/` directories
+// - hasUiTooling: whether `androidx.compose.ui:ui-tooling` (ComposeViewAdapter) is on the variant classpath
+// - compileTasks: variant compile/resource tasks wired when `-Popenidea.compile=true`
+//
+// Isolated Projects & Gradle 9 Configuration Cache safe:
+// - Parameters come from `top.startParameter.projectProperties` (no cross-project access).
+// - All configuration artifact views are wired as lazy Task inputs (`ConfigurableFileCollection`
+//   and `Provider<List<String>>`), so Gradle 9 resolves configurations under its own exclusive
+//   project lock right before `@TaskAction` runs.
+import groovy.json.JsonOutput
+import org.gradle.api.DefaultTask
+import org.gradle.api.attributes.Attribute
+import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.provider.ListProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.InputFiles
+import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.Optional
+import org.gradle.api.tasks.TaskAction
+
+abstract class OpenideaPreviewModelTask extends DefaultTask {
+    @Input
+    abstract Property<String> getProjectPath()
+
+    @Input
+    abstract Property<String> getVariantName()
+
+    @Internal
+    abstract Property<String> getBuildDirPath()
+
+    @Input
+    abstract ListProperty<String> getCandidateClassDirs()
+
+    @Input
+    abstract ListProperty<String> getCandidateRJars()
+
+    @Input
+    abstract ListProperty<String> getCandidateMergedAssets()
+
+    @Input
+    abstract ListProperty<String> getCompileTaskNames()
+
+    @Input
+    abstract ListProperty<String> getResolvedComponentIds()
+
+    @InputFiles
+    @Optional
+    abstract ConfigurableFileCollection getRuntimeClasspathFiles()
+
+    @InputFiles
+    @Optional
+    abstract ConfigurableFileCollection getCompileClasspathFiles()
+
+    @InputFiles
+    @Optional
+    abstract ConfigurableFileCollection getAarResFiles()
+
+    @InputFiles
+    @Optional
+    abstract ConfigurableFileCollection getExplodedAarDirs()
+
+    static String canon(File f) {
+        if (f == null) return null
+        try { f.canonicalPath } catch (Throwable ignored) { f.absolutePath }
+    }
+
+    static boolean isStubAndroidJar(File f) {
+        if (f == null || !f.isFile()) return false
+        def name = f.name.toLowerCase(Locale.ROOT)
+        if (!name.endsWith('.jar')) return false
+        def norm = f.absolutePath.replace('\\', '/').toLowerCase(Locale.ROOT)
+        if (name == 'android.jar' && norm.contains('/platforms/android-')) return true
+        if (name == 'core-for-system-modules.jar' || name == 'android-stubs-src.jar') return true
+        false
+    }
+
+    static boolean jarHasComposeViewAdapter(File f) {
+        if (f == null) return false
+        def lower = f.absolutePath.replace('\\', '/').toLowerCase(Locale.ROOT)
+        if (!lower.contains('ui-tooling') || lower.contains('ui-tooling-preview') || lower.contains('ui-tooling-data')) {
+            return false
+        }
+        if (f.isDirectory()) {
+            return new File(f, 'androidx/compose/ui/tooling/ComposeViewAdapter.class').isFile()
+        }
+        if (!f.isFile() || !lower.endsWith('.jar')) return false
+        try {
+            def zf = new java.util.zip.ZipFile(f)
+            try {
+                return zf.getEntry('androidx/compose/ui/tooling/ComposeViewAdapter.class') != null
+            } finally {
+                zf.close()
+            }
+        } catch (Throwable ignored) {
+            return false
+        }
+    }
+
+    @TaskAction
+    void exportPreviewModel() {
+        def variant = variantName.get()
+        def buildRoot = new File(buildDirPath.get())
+
+        def existingClassDirs = new LinkedHashSet<String>()
+        candidateClassDirs.getOrElse([]).each { String path ->
+            def f = new File(path)
+            if (f.isDirectory()) existingClassDirs.add(canon(f))
+        }
+
+        def existingRJars = new LinkedHashSet<String>()
+        candidateRJars.getOrElse([]).each { String path ->
+            def f = new File(path)
+            if (f.isFile()) existingRJars.add(canon(f))
+        }
+        for (String sub : [
+            "intermediates/compile_and_runtime_not_namespaced_r_class_jar/${variant}",
+            "intermediates/compile_r_class_jar/${variant}",
+            "intermediates/runtime_r_class_jar/${variant}",
+            // AGP 9 KMP Android library (`com.android.kotlin.multiplatform.library`): target is `androidMain`.
+            "intermediates/compile_r_class_jar/androidMain",
+            "intermediates/runtime_r_class_jar/androidMain",
+            "intermediates/compile_and_runtime_r_class_jar/androidMain",
+            "intermediates/compile_and_runtime_not_namespaced_r_class_jar/androidMain",
+        ]) {
+            def root = new File(buildRoot, sub)
+            if (root.isDirectory()) {
+                root.eachFileRecurse { File f ->
+                    if (f.isFile() && f.name.endsWith('.jar')) {
+                        existingRJars.add(canon(f))
+                    }
+                }
+            }
+        }
+
+        def aarRes = new LinkedHashSet<String>()
+        def aarAssets = new LinkedHashSet<String>()
+        try {
+            aarResFiles.files.each { File f ->
+                if (f != null && f.isDirectory()) {
+                    aarRes.add(canon(f))
+                    def parent = f.parentFile
+                    if (parent != null) {
+                        def assets = new File(parent, 'assets')
+                        if (assets.isDirectory()) aarAssets.add(canon(assets))
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        try {
+            explodedAarDirs.files.each { File aarRoot ->
+                if (aarRoot != null && aarRoot.isDirectory()) {
+                    def res = new File(aarRoot, 'res')
+                    if (res.isDirectory()) aarRes.add(canon(res))
+                    def assets = new File(aarRoot, 'assets')
+                    if (assets.isDirectory()) aarAssets.add(canon(assets))
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        def mergedAssets = new LinkedHashSet<String>()
+        candidateMergedAssets.getOrElse([]).each { String path ->
+            def f = new File(path)
+            if (f.isDirectory()) mergedAssets.add(canon(f))
+        }
+        mergedAssets.addAll(aarAssets)
+
+        def fullClasspath = new LinkedHashSet<String>()
+        fullClasspath.addAll(existingClassDirs)
+        fullClasspath.addAll(existingRJars)
+
+        boolean hasUiTooling = false
+        for (String id : resolvedComponentIds.getOrElse([])) {
+            if (id != null && (id.startsWith('androidx.compose.ui:ui-tooling:')
+                    || id.startsWith('androidx.compose.ui:ui-tooling-android:'))) {
+                hasUiTooling = true
+                break
+            }
+        }
+
+        def addCpCollection = { ConfigurableFileCollection fc ->
+            try {
+                fc.files.each { File f ->
+                    if (f == null || !f.exists() || isStubAndroidJar(f)) return
+                    def lower = f.name.toLowerCase(Locale.ROOT)
+                    if (f.isDirectory() || lower.endsWith('.jar')) {
+                        fullClasspath.add(canon(f))
+                        if (!hasUiTooling && jarHasComposeViewAdapter(f)) {
+                            hasUiTooling = true
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        addCpCollection(runtimeClasspathFiles)
+        addCpCollection(compileClasspathFiles)
+
+        def payload = [
+            projectPath     : projectPath.get(),
+            variant         : variant,
+            classDirs       : existingClassDirs as List<String>,
+            rClassJars      : existingRJars as List<String>,
+            classpath       : fullClasspath as List<String>,
+            aarResDirs      : aarRes as List<String>,
+            mergedAssetsDirs: mergedAssets as List<String>,
+            hasUiTooling    : hasUiTooling,
+            compileTasks    : compileTaskNames.getOrElse([]),
+        ]
+        println '@openidea-preview-model\t' + JsonOutput.toJson(payload)
+    }
+}
+
+def top = gradle
+while (top.parent != null) top = top.parent
+def props = top.startParameter.projectProperties
+def isolated = props['openidea.isolated'] != null
+def wantedTarget = props['openidea.target']?.toString() ?: ':app'
+def requestedVariant = props['openidea.variant']?.toString() ?: 'debug'
+def shouldCompile = (props['openidea.compile']?.toString() ?: 'false').equalsIgnoreCase('true')
+
+def identity = { Project p ->
+    try { p.identityPath.toString() } catch (ignored) { p.path }
+}
+
+def cap = { String s ->
+    (s == null || s.isEmpty()) ? '' : (s.substring(0, 1).toUpperCase(Locale.ROOT) + s.substring(1))
+}
+
+def wireArtifactViews = { OpenideaPreviewModelTask t, org.gradle.api.artifacts.Configuration cfg, boolean isRuntime ->
+    if (cfg == null || !cfg.canBeResolved) return
+    def targetCp = isRuntime ? t.runtimeClasspathFiles : t.compileClasspathFiles
+    for (String attrType : ['android-classes-jar', 'android-classes-directory', 'jar']) {
+        try {
+            def view = cfg.incoming.artifactView { v ->
+                v.lenient(true)
+                v.attributes { attrs ->
+                    attrs.attribute(Attribute.of('artifactType', String), attrType)
+                }
+            }
+            targetCp.from(view.files)
+            if (isRuntime) {
+                t.resolvedComponentIds.addAll(view.artifacts.resolvedArtifacts.map { set ->
+                    set.collect { it.id?.componentIdentifier?.toString() ?: '' }
+                })
+            }
+        } catch (Throwable ignored) {}
+    }
+    try {
+        def defaultView = cfg.incoming.artifactView { v -> v.lenient(true) }
+        t.resolvedComponentIds.addAll(defaultView.artifacts.resolvedArtifacts.map { set ->
+            set.collect { it.id?.componentIdentifier?.toString() ?: '' }
+        })
+    } catch (Throwable ignored) {}
+    for (String resAttr : ['android-res']) {
+        try {
+            def view = cfg.incoming.artifactView { v ->
+                v.lenient(true)
+                v.attributes { attrs ->
+                    attrs.attribute(Attribute.of('artifactType', String), resAttr)
+                }
+            }
+            t.aarResFiles.from(view.files)
+        } catch (Throwable ignored) {}
+    }
+    try {
+        def explodedView = cfg.incoming.artifactView { v ->
+            v.lenient(true)
+            v.attributes { attrs ->
+                attrs.attribute(Attribute.of('artifactType', String), 'android-exploded-aar')
+            }
+        }
+        t.explodedAarDirs.from(explodedView.files)
+    } catch (Throwable ignored) {}
+}
+
+gradle.beforeProject { Project p ->
+    def matched = identity(p) == wantedTarget || (p.gradle.parent == null && p.path == wantedTarget)
+    if (!matched) return
+
+    def variant = requestedVariant
+    def capV = cap(variant)
+    def kotlinTask = "compile${capV}Kotlin"
+    def javaTask = "compile${capV}JavaWithJavac"
+    def processResTask = "process${capV}Resources"
+    def genRFileTask = "generate${capV}RFile"
+    def mergeAssetsTask = "merge${capV}Assets"
+    // KMP Android library target (AGP 9 `com.android.kotlin.multiplatform.library`): no debug/release variants.
+    def kmpKotlinTask = 'compileAndroidMain'
+    def kmpRTask = 'generateAndroidMainRFile'
+    def kmpMergeAssetsTask = 'mergeAndroidMainAssets'
+    def runtimeCfgName = "${variant}RuntimeClasspath"
+    def compileCfgName = "${variant}CompileClasspath"
+
+    def previewTaskProvider = p.tasks.register('openideaPreviewModel', OpenideaPreviewModelTask) { OpenideaPreviewModelTask t ->
+        t.group = 'openidea'
+        t.description = 'Exports Android preview classes, classpath, AAR resources, and merged assets for OpenIDEA.'
+        t.projectPath.set(identity(p))
+        t.variantName.set(variant)
+        t.buildDirPath.set(p.layout.buildDirectory.map { it.asFile.absolutePath })
+        t.outputs.upToDateWhen { false }
+
+        // AGP 9 built-in Kotlin, AGP 8.x KGP Kotlin, AGP 8/9 javac, legacy fallbacks.
+        def buildDir = p.layout.buildDirectory
+        [
+            "intermediates/built_in_kotlinc/${variant}/compile${capV}Kotlin/classes",
+            "tmp/kotlin-classes/${variant}",
+            "intermediates/javac/${variant}/compile${capV}JavaWithJavac/classes",
+            "intermediates/javac/${variant}/classes",
+            "classes/kotlin/main",
+            "classes/java/main",
+            "classes/kotlin/android/main",
+            "classes/java/android/main",
+        ].each { rel ->
+            t.candidateClassDirs.add(buildDir.dir(rel).map { it.asFile.absolutePath })
+        }
+        [
+            "intermediates/compile_and_runtime_not_namespaced_r_class_jar/${variant}/process${capV}Resources/R.jar",
+            "intermediates/compile_and_runtime_not_namespaced_r_class_jar/${variant}/R.jar",
+            "intermediates/compile_r_class_jar/${variant}/generate${capV}RFile/R.jar",
+            "intermediates/compile_r_class_jar/${variant}/R.jar",
+            "intermediates/runtime_r_class_jar/${variant}/R.jar",
+            "intermediates/compile_r_class_jar/androidMain/generateAndroidMainRFile/R.jar",
+            "intermediates/runtime_r_class_jar/androidMain/R.jar",
+        ].each { rel ->
+            t.candidateRJars.add(buildDir.file(rel).map { it.asFile.absolutePath })
+        }
+        [
+            "intermediates/assets/${variant}/merge${capV}Assets",
+            "intermediates/merged_assets/${variant}/out",
+            "intermediates/assets/androidMain/mergeAndroidMainAssets",
+        ].each { rel ->
+            t.candidateMergedAssets.add(buildDir.dir(rel).map { it.asFile.absolutePath })
+        }
+    }
+
+    // Wire variant configurations as soon as AGP registers them (works for both AGP 8.x and AGP 9.x).
+    def wiredRuntime = [false]
+    def wiredCompile = [false]
+    p.configurations.configureEach { cfg ->
+        if (cfg.name == runtimeCfgName && !wiredRuntime[0]) {
+            wiredRuntime[0] = true
+            previewTaskProvider.configure { t -> wireArtifactViews(t, cfg, true) }
+        } else if (cfg.name == compileCfgName && !wiredCompile[0]) {
+            wiredCompile[0] = true
+            previewTaskProvider.configure { t -> wireArtifactViews(t, cfg, false) }
+        }
+    }
+
+    // Wire compile/resource task dependencies and exact destination directories as AGP creates them.
+    def hasProcessRes = [false]
+    def addedGenR = [false]
+    def wiredTasks = new LinkedHashSet<String>()
+    p.tasks.whenTaskAdded { Task added ->
+        def name = added.name
+        if (name == kotlinTask || name == javaTask || name == kmpKotlinTask) {
+            try {
+                if (added.hasProperty('destinationDirectory')) {
+                    previewTaskProvider.configure { t ->
+                        t.candidateClassDirs.add(added.destinationDirectory.map { it.asFile.absolutePath })
+                    }
+                }
+            } catch (Throwable ignored) {}
+            if (shouldCompile && wiredTasks.add(name)) {
+                previewTaskProvider.configure { t ->
+                    t.dependsOn(name)
+                    t.compileTaskNames.add(name)
+                }
+            }
+        } else if (name == processResTask || name == kmpRTask) {
+            hasProcessRes[0] = true
+            if (shouldCompile && wiredTasks.add(name)) {
+                previewTaskProvider.configure { t ->
+                    t.dependsOn(name)
+                    t.compileTaskNames.add(name)
+                }
+            }
+        } else if (name == genRFileTask) {
+            addedGenR[0] = true
+        } else if (name == mergeAssetsTask || name == kmpMergeAssetsTask) {
+            try {
+                if (added.hasProperty('outputDir')) {
+                    previewTaskProvider.configure { t ->
+                        t.candidateMergedAssets.add(added.outputDir.map { it.asFile.absolutePath })
+                    }
+                }
+            } catch (Throwable ignored) {}
+            if (shouldCompile && wiredTasks.add(name)) {
+                previewTaskProvider.configure { t ->
+                    t.dependsOn(name)
+                    t.compileTaskNames.add(name)
+                }
+            }
+        }
+    }
+
+    p.afterEvaluate {
+        if (isolated) {
+            try {
+                p.providers.of(OpenideaNotReusable) {}.get()
+            } catch (Throwable ignored) {}
+        }
+        // Fallback wiring if AGP already registered tasks/configs or for library modules (generate<Variant>RFile).
+        previewTaskProvider.configure { t ->
+            if (!wiredRuntime[0]) {
+                def rt = p.configurations.findByName(runtimeCfgName)
+                        ?: p.configurations.findByName('debugRuntimeClasspath')
+                        ?: p.configurations.findByName('androidRuntimeClasspath')
+                        ?: p.configurations.find {
+                            it.canBeResolved && it.name.endsWith('RuntimeClasspath') && !it.name.toLowerCase(Locale.ROOT).contains('test')
+                        }
+                        ?: p.configurations.find { it.canBeResolved && it.name.endsWith('RuntimeClasspath') }
+                if (rt != null) {
+                    wiredRuntime[0] = true
+                    wireArtifactViews(t, rt, true)
+                }
+            }
+            if (!wiredCompile[0]) {
+                def cp = p.configurations.findByName(compileCfgName)
+                        ?: p.configurations.findByName('debugCompileClasspath')
+                        ?: p.configurations.findByName('androidCompileClasspath')
+                        ?: p.configurations.find {
+                            it.canBeResolved && it.name.endsWith('CompileClasspath') && !it.name.toLowerCase(Locale.ROOT).contains('test')
+                        }
+                        ?: p.configurations.find { it.canBeResolved && it.name.endsWith('CompileClasspath') }
+                if (cp != null) {
+                    wiredCompile[0] = true
+                    wireArtifactViews(t, cp, false)
+                }
+            }
+            if (shouldCompile) {
+                if (p.tasks.names.contains(kotlinTask) && wiredTasks.add(kotlinTask)) {
+                    t.dependsOn(kotlinTask)
+                    t.compileTaskNames.add(kotlinTask)
+                }
+                if (p.tasks.names.contains(javaTask) && wiredTasks.add(javaTask)) {
+                    t.dependsOn(javaTask)
+                    t.compileTaskNames.add(javaTask)
+                }
+                if (p.tasks.names.contains(processResTask)) {
+                    hasProcessRes[0] = true
+                    if (wiredTasks.add(processResTask)) {
+                        t.dependsOn(processResTask)
+                        t.compileTaskNames.add(processResTask)
+                    }
+                } else if ((addedGenR[0] || p.tasks.names.contains(genRFileTask)) && wiredTasks.add(genRFileTask)) {
+                    t.dependsOn(genRFileTask)
+                    t.compileTaskNames.add(genRFileTask)
+                }
+                if (p.tasks.names.contains(mergeAssetsTask) && wiredTasks.add(mergeAssetsTask)) {
+                    t.dependsOn(mergeAssetsTask)
+                    t.compileTaskNames.add(mergeAssetsTask)
+                }
+                // KMP Android library target (AGP 9 `com.android.kotlin.multiplatform.library`).
+                if (p.tasks.names.contains(kmpKotlinTask)) {
+                    def kmpKotlin = p.tasks.findByName(kmpKotlinTask)
+                    try {
+                        if (kmpKotlin.hasProperty('destinationDirectory')) {
+                            t.candidateClassDirs.add(kmpKotlin.destinationDirectory.map { it.asFile.absolutePath })
+                        }
+                    } catch (Throwable ignored) {}
+                    if (wiredTasks.add(kmpKotlinTask)) {
+                        t.dependsOn(kmpKotlinTask)
+                        t.compileTaskNames.add(kmpKotlinTask)
+                    }
+                }
+                if (p.tasks.names.contains(kmpRTask) && wiredTasks.add(kmpRTask)) {
+                    t.dependsOn(kmpRTask)
+                    t.compileTaskNames.add(kmpRTask)
+                }
+                if (p.tasks.names.contains(kmpMergeAssetsTask) && wiredTasks.add(kmpMergeAssetsTask)) {
+                    t.dependsOn(kmpMergeAssetsTask)
+                    t.compileTaskNames.add(kmpMergeAssetsTask)
+                }
+            }
+        }
+    }
+}

@@ -31,6 +31,10 @@ test("Settings aligns search results with their parent pages and honors smaller 
   await page.evaluate(() => document.documentElement.style.setProperty("--tree-indent", "12px"));
   await expect.poll(insets).toEqual([30, 42, 54]);
 
+  // General matches too: "Injected language fragment" and its default text attributes.
+  const general = tree.getByRole("treeitem", { name: "General", exact: true });
+  await search.press("ArrowUp");
+  await expect(general).toHaveAttribute("aria-selected", "true");
   await search.press("ArrowUp");
   await expect(scheme).toHaveAttribute("aria-selected", "true");
   await search.press("ArrowUp");

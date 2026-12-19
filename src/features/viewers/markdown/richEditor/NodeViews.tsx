@@ -1,7 +1,7 @@
 /**
  * React `NodeView` components for rich Markdown elements in TipTap Live Preview:
  * - Fenced code blocks (editable language badge + live Mermaid SVG / KaTeX math preview)
- * - CSP-safe local/`data:` images with inline alt/src editing
+ * - CSP-safe images with inline resizing and alt/src editing
  * - Inline and display KaTeX math with click-to-edit TeX input
  * - Preserved raw Markdown blocks (YAML front matter, HTML blocks, reference definitions)
  */
@@ -20,7 +20,8 @@ import { imageUrl } from "../../previewImages";
 import { resolveDocsRootAssetPath } from "../../previewMedia";
 import { renderMermaidSvg } from "../mermaid";
 import { PREVIEW_SOURCE_EDIT_DELAY } from "../previewTasks";
-import { resolveLink } from "../render";
+import { remoteImageUrl, resolveLink } from "../render";
+import { ImageResizeHandle } from "./ImageResizeHandle";
 import styles from "./MarkdownRichEditor.module.css";
 
 export interface RichEditorHostContextValue {
@@ -182,17 +183,21 @@ function usePreviewSource(source: string): string {
 // ---------------------------------------------------------------------------
 
 export function ImageNodeView({ node, updateAttributes, selected, editor }: NodeViewProps) {
-  const { filePath } = useContext(RichEditorHostContext);
+  const { filePath, readOnly } = useContext(RichEditorHostContext);
   const src = String(node.attrs.src ?? "");
   const alt = String(node.attrs.alt ?? "");
-  const editable = editor.isEditable;
+  const editable = !readOnly && editor.isEditable;
 
+  const imageRef = useRef<HTMLImageElement>(null);
+  const [previewWidth, setPreviewWidth] = useState<number | null>(null);
   const [loadedImage, setLoadedImage] = useState<{
     key: string;
     url: string | null;
     error: string | null;
   } | null>(null);
   const [measuredWidth, setMeasuredWidth] = useState<{ url: string; width: number } | null>(null);
+  const [approvedRemoteUrl, setApprovedRemoteUrl] = useState<string | null>(null);
+  const [failedRemoteUrl, setFailedRemoteUrl] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [draftSrc, setDraftSrc] = useState(src);
   const [draftAlt, setDraftAlt] = useState(alt);
@@ -205,6 +210,10 @@ export function ImageNodeView({ node, updateAttributes, selected, editor }: Node
     [filePath, isDataUrl, needsMdxRoot, trimmed],
   );
   const directPath = directTarget?.kind === "file" ? directTarget.path : "";
+  const remoteImage = useMemo(
+    () => (trimmed && !isDataUrl && !needsMdxRoot && !directPath ? remoteImageUrl(trimmed) : null),
+    [trimmed, isDataUrl, needsMdxRoot, directPath],
+  );
   const loadKey = trimmed && !isDataUrl && (needsMdxRoot || Boolean(directPath)) ? `${filePath}\n${trimmed}` : "";
 
   useEffect(() => {
@@ -248,19 +257,27 @@ export function ImageNodeView({ node, updateAttributes, selected, editor }: Node
   }, [loadKey, needsMdxRoot, directPath, filePath, trimmed]);
 
   const activeLoaded = loadedImage && loadedImage.key === loadKey ? loadedImage : null;
-  const resolvedUrl = isDataUrl ? trimmed : (activeLoaded?.url ?? null);
+  const remoteApproved = remoteImage !== null && approvedRemoteUrl === remoteImage.url;
+  const remoteFailed = remoteImage !== null && failedRemoteUrl === remoteImage.url;
+  const resolvedUrl = isDataUrl
+    ? trimmed
+    : remoteApproved && !remoteFailed
+      ? remoteImage.url
+      : (activeLoaded?.url ?? null);
   const svgWidth = useMemo(() => (resolvedUrl ? (svgDataUrlSize(resolvedUrl)?.w ?? null) : null), [resolvedUrl]);
   const naturalWidth = svgWidth ?? (resolvedUrl && measuredWidth?.url === resolvedUrl ? measuredWidth.width : null);
-  const wrapStyle = naturalWidth
-    ? ({ "--image-width": `${Number(naturalWidth.toFixed(2))}px` } as CSSProperties)
-    : undefined;
+  const savedWidth = typeof node.attrs.width === "number" ? node.attrs.width : null;
+  const width = resolvedUrl ? (previewWidth ?? savedWidth ?? naturalWidth) : null;
+  const wrapStyle = width ? ({ "--image-width": `${Number(width.toFixed(2))}px` } as CSSProperties) : undefined;
   const fallbackReason = !trimmed
     ? alt || tx("Image")
     : isDataUrl
       ? null
-      : !needsMdxRoot && directTarget?.kind !== "file"
-        ? tx("Remote images are not loaded")
-        : (activeLoaded?.error ?? trimmed);
+      : remoteFailed && remoteImage
+        ? tx`Unable to load image: ${remoteImage.url}`
+        : !needsMdxRoot && directTarget?.kind !== "file"
+          ? tx("Remote images are not loaded")
+          : (activeLoaded?.error ?? trimmed);
 
   const startEditing = () => {
     if (!editable) return;
@@ -279,13 +296,15 @@ export function ImageNodeView({ node, updateAttributes, selected, editor }: Node
       as="span"
       className={styles.imageWrap}
       style={wrapStyle}
-      data-natural-width={naturalWidth ? "" : undefined}
+      data-natural-width={width ? "" : undefined}
       data-selected={selected ? "true" : undefined}
     >
       {resolvedUrl ? (
         <img
+          ref={imageRef}
           src={resolvedUrl}
           alt={alt}
+          referrerPolicy={remoteApproved ? "no-referrer" : undefined}
           className={styles.image}
           onDoubleClick={startEditing}
           onLoad={(e) => {
@@ -300,6 +319,10 @@ export function ImageNodeView({ node, updateAttributes, selected, editor }: Node
             }
           }}
           onError={() => {
+            if (remoteApproved && remoteImage) {
+              setFailedRemoteUrl(remoteImage.url);
+              return;
+            }
             if (loadKey) {
               setLoadedImage((prev) =>
                 prev && prev.key === loadKey && prev.url === null && prev.error === src
@@ -309,11 +332,35 @@ export function ImageNodeView({ node, updateAttributes, selected, editor }: Node
             }
           }}
         />
+      ) : remoteImage && !remoteFailed ? (
+        <button
+          type="button"
+          className={styles.loadImage}
+          title={remoteImage.url}
+          onClick={() => {
+            setFailedRemoteUrl(null);
+            setApprovedRemoteUrl(remoteImage.url);
+          }}
+          onDoubleClick={startEditing}
+        >
+          {tx`Load image from ${remoteImage.host}`}
+        </button>
       ) : (
         <span className={styles.imageFallback} onDoubleClick={startEditing}>
           <Icon name="image" size={14} />
           <span>{alt ? `${alt} (${fallbackReason ?? src})` : (fallbackReason ?? src)}</span>
         </span>
+      )}
+      {editable && !editing && naturalWidth && width && (
+        <ImageResizeHandle
+          image={imageRef}
+          width={width}
+          preview={setPreviewWidth}
+          commit={(next) => {
+            if (next !== savedWidth) updateAttributes({ width: next });
+          }}
+          focusEditor={() => editor.view.focus()}
+        />
       )}
       {editing && editable && (
         <span className={styles.inlinePopover} contentEditable={false} data-md-skip-highlight="">

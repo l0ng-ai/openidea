@@ -73,7 +73,7 @@ use views_bindings::exports::openidea::plugin::view_provider as wit_view;
 use views_bindings::openidea::plugin::view_types as wit_vt;
 
 /// The API version of the world above, `major.minor` of [`host_api`].
-pub const API_VERSION: &str = "1.24";
+pub const API_VERSION: &str = "1.25";
 const EPOCH_TICK: Duration = Duration::from_millis(10);
 pub(crate) const MAX_TEXT: usize = 1 << 20;
 /// The most text, and the most PNG bytes, `ui.read-clipboard` returns.
@@ -882,6 +882,19 @@ pub trait HostApi: Send + Sync {
     -> Result<(), HostError>;
     /// The IDE's UI language as a BCP 47 tag.
     fn locale(&self) -> String;
+    /// HTTP Client environment selected in `client`'s window for `path`, or selected there last.
+    fn http_environment(&self, _client: Option<&str>, _path: Option<&str>) -> Option<String> {
+        None
+    }
+    /// Sets the active HTTP Client environment in `client`'s window for `path` (or active `.http` editor).
+    fn set_http_environment(
+        &self,
+        _client: Option<&str>,
+        _path: Option<&str>,
+        _environment: Option<&str>,
+    ) -> Result<(), HostError> {
+        Ok(())
+    }
     /// A setting of the plugin as JSON (project over global over the schema default).
     fn setting(&self, root: Option<&Path>, key: &str) -> Option<String>;
     /// Reads and decodes a text file outside the project, whose real path an
@@ -1381,6 +1394,10 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
             kind: "input-mode-changed".into(),
             data: serde_json::to_string(&mode).expect("mode serializes"),
         }),
+        WorkbenchEvent::InputMethodChanged(state) => wit_events::Event::Other(wit_types::Extension {
+            kind: "input-method-changed".into(),
+            data: serde_json::to_string(&state).expect("input method state serializes"),
+        }),
         WorkbenchEvent::CaretMoved(caret) => wit_events::Event::Other(wit_types::Extension {
             kind: "caret-moved".into(),
             data: serde_json::json!({
@@ -1408,6 +1425,10 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
         WorkbenchEvent::AgentLimitsChanged(value) => wit_events::Event::Other(wit_types::Extension {
             kind: "agent-limits-changed".into(),
             data: serde_json::to_string(&value).expect("agent limits event serializes"),
+        }),
+        WorkbenchEvent::HttpEnvironmentChanged(value) => wit_events::Event::Other(wit_types::Extension {
+            kind: "http-environment-changed".into(),
+            data: serde_json::to_string(&value).expect("http environment event serializes"),
         }),
         WorkbenchEvent::EditorFocused(p) => wit_events::Event::EditorFocused(p),
         WorkbenchEvent::VcsChanged(p) => wit_events::Event::VcsChanged(p),
@@ -3802,13 +3823,13 @@ mod tests {
     fn the_revision_comparison_import_links() {
         let engine = PluginEngine::new().unwrap();
         let fixture = r#"(component
-            (import "openidea:plugin/types@1.24.0" (instance $types
+            (import "openidea:plugin/types@1.25.0" (instance $types
                 (type $error (variant (case "denied" string) (case "stale")
                     (case "not-found" string) (case "invalid" string)
                     (case "cancelled") (case "failed" string)))
                 (export "error" (type (eq $error)))))
             (alias export $types "error" (type $error))
-            (import "openidea:plugin/views@1.24.0" (instance
+            (import "openidea:plugin/views@1.25.0" (instance
                 (export "error" (type $view-error (eq $error)))
                 (type $comparison (record (field "repository" string)
                     (field "left" string) (field "right" string)

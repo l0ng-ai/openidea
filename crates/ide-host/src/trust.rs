@@ -158,7 +158,7 @@ impl TrustStore {
     }
 
     pub fn trusted(&self, path: &Path) -> IdeResult<bool> {
-        let root = dunce::canonicalize(path)?;
+        let root = project_folder(path)?;
         let decisions = self.decisions()?;
         Ok(!decisions.restricted.contains(&root)
             && (decisions.projects.contains(&root)
@@ -241,6 +241,16 @@ impl TrustStore {
         *state = Ok(next);
         Ok(())
     }
+}
+
+/// `path` without symlinks. The error for a missing folder names it.
+fn project_folder(path: &Path) -> IdeResult<PathBuf> {
+    dunce::canonicalize(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => {
+            IdeError::not_found(format!("Project folder does not exist: {}", path.display()))
+        }
+        _ => e.into(),
+    })
 }
 
 fn persist<T: Serialize>(file: &Path, state: &T) -> IdeResult<()> {
@@ -435,6 +445,7 @@ impl crate::Host {
                 project.flutter.stop();
                 project.devtools.stop();
                 project.widget_preview.stop();
+                project.android_preview.stop();
                 self.processes.kill_project(&project.root);
                 project.notebooks.restrict().await;
                 let windows: Vec<_> = self
@@ -471,8 +482,9 @@ impl crate::Host {
             return Ok(());
         }
         match self.project(window) {
+            Ok(project) if project.light && trust == TrustClass::OutsideProject => Ok(()),
             Ok(project) => project.require_trust(),
-            Err(_) if trust == TrustClass::OutsideRestricted => Ok(()),
+            Err(_) if matches!(trust, TrustClass::OutsideRestricted | TrustClass::OutsideProject) => Ok(()),
             Err(error) => Err(error),
         }
     }
@@ -487,7 +499,7 @@ pub struct TrustStatus {
 }
 impl TrustStore {
     pub fn status(&self, path: &Path) -> IdeResult<TrustStatus> {
-        let root = dunce::canonicalize(path)?;
+        let root = project_folder(path)?;
         let trusted = self.trusted(&root)?;
         let state = self.decisions()?;
         Ok(TrustStatus { decided: trusted || state.restricted.contains(&root), root: root.into(), trusted })

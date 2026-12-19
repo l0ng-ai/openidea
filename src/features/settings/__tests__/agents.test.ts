@@ -10,6 +10,7 @@ describe("agent chat settings", () => {
       showCost: false,
       smoothText: true,
       fitWindowWidth: false,
+      optimizePromptButton: true,
       dictationButton: true,
       readAloudVoice: "",
       readAloudSpeed: "normal",

@@ -1,8 +1,9 @@
-package openidea:plugin@1.23.0;
+package openidea:plugin@1.24.0;
 
 /// Launches this plugin's configurations in the invoking window's Run tool window.
 interface run {
     use types.{error};
+    use workspace.{project};
     /// Output stream transport for a plugin-owned run configuration (API 1.18).
     /// Ordinary pseudo-terminals combine stdout and stderr and can change
     /// buffering, input handling, and terminal behavior.
@@ -48,6 +49,21 @@ interface run {
     /// Opens the Run/Debug Configurations dialog in the invoking window, optionally
     /// selecting `config-id` (API 1.21).
     open-edit-configurations: func(config-id: option<string>) -> result<_, error>;
+    /// Signals that this plugin's dynamic configurations (`run-configurations`,
+    /// `launch-configurations` or `execution-configurations`) changed and asks
+    /// the IDE to re-list them asynchronously (API 1.24).
+    /// When `project` is `some`, refreshes that trusted project; when `none`
+    /// from a window command or event, refreshes the invoking window's trusted
+    /// project; when `none` without a window, refreshes every open, trusted
+    /// project matching this plugin's declared `[[contributes.runConfigurations]]`
+    /// marker files (or holding cached entries for it).
+    /// Calls inside a `run-configurations` export return `invalid`; rapid
+    /// repeated calls per project are coalesced. Note: refresh is asynchronous
+    /// and does not synchronously populate `run.start` in the same call.
+    /// Returns `invalid` when the plugin declares no `runConfigurations` or the
+    /// invoking window has no project; `denied` when the target project is
+    /// untrusted or outside a project-local plugin's root.
+    refresh-configurations: func(project: option<borrow<project>>) -> result<_, error>;
 }
 
 /// Optional dynamic configurations, refreshed alongside run detectors.

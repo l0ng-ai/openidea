@@ -232,6 +232,20 @@ fn render_items(entries: &[Entry], config: &MenuConfig, recent: &[RecentItem]) -
                     }
                 }));
             }
+            Entry::Dynamic(DYNAMIC_PLUGIN_TOOLS) => {
+                out.extend(config.plugin_tools().map(|(item, children)| {
+                    if children.is_empty() {
+                        render_dynamic(item, config)
+                    } else {
+                        RenderedItem::Submenu {
+                            id: item.item_id(),
+                            title: item.label.replace('&', "&&"),
+                            current: false,
+                            items: children.iter().map(|child| render_dynamic(child, config)).collect(),
+                        }
+                    }
+                }));
+            }
             Entry::Dynamic(slot) if let Some((id, label)) = dynamic_submenu(slot) => {
                 let items = config.dynamic_items(slot);
                 if !items.is_empty() {
@@ -1099,16 +1113,23 @@ mod tests {
     }
 
     #[test]
-    fn recent_labels_tildify_home() {
-        let recent = vec![ide_workspace::RecentProject {
-            path: "/home/me/code/openidea".into(),
-            name: "openidea".into(),
+    fn recent_labels_name_the_project_and_its_branch_and_show_the_path_only_for_a_shared_name() {
+        let project = |path: &str, branch: Option<&str>| ide_workspace::RecentProject {
+            path: path.into(),
+            name: path.rsplit('/').next().unwrap().into(),
             opened_at_ms: 0.0,
-            branch: None,
+            branch: branch.map(Into::into),
             missing: false,
-        }];
+        };
+        let recent = vec![
+            project("/home/me/code/openidea", Some("main")),
+            project("/home/me/work/api", Some("develop")),
+            project("/srv/api", None),
+            project("/home/me/notes", Some("")),
+        ];
         let items = recent_items(&recent, &[], Some(Path::new("/home/me")));
-        assert_eq!(items[0].label, "openidea  —  ~/code/openidea");
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, ["openidea [main]", "~/work/api [develop]", "/srv/api", "notes"]);
         assert_eq!(items[0].path, "/home/me/code/openidea");
     }
 
@@ -1170,14 +1191,14 @@ mod tests {
                 MenuNode::Placeholder { id: "recent.local".into(), label: "本地".into() },
                 MenuNode::Action {
                     id: OPEN_RECENT_ACTION.into(),
-                    label: "new  —  ~/new".into(),
+                    label: "new".into(),
                     hint: None,
                     arg: Some("/home/me/new".into()),
                     checked: None,
                 },
                 MenuNode::Action {
                     id: OPEN_RECENT_ACTION.into(),
-                    label: "old  —  ~/old".into(),
+                    label: "old".into(),
                     hint: None,
                     arg: Some("/home/me/old".into()),
                     checked: None,
@@ -1321,6 +1342,21 @@ mod tests {
         assert!(
             matches!(&children[0], MenuNode::Action { checked: Some(true), arg: Some(a), .. } if a == "perf.memory")
         );
+    }
+
+    #[test]
+    fn plugin_tools_submenus_keep_child_action_routes() {
+        let mut config = MenuConfig::default();
+        let parent = dynamic_item("plugin.notes.menu", None, "Docs & Notes");
+        let child = dynamic_item("plugin.notes.new", None, "New Note");
+        config.dynamic.insert(DYNAMIC_PLUGIN_TOOLS.into(), vec![parent]);
+        config.dynamic.insert("pluginTools/plugin.notes.menu".into(), vec![child.clone()]);
+        let entries = [Entry::Dynamic(DYNAMIC_PLUGIN_TOOLS)];
+        let items = render_items(&entries, &config, &[]);
+        let RenderedItem::Submenu { title, items, .. } = &items[0] else { panic!("missing submenu") };
+        assert_eq!(title, "Docs && Notes");
+        assert!(rendered_action(items, &child.item_id()).is_some());
+        assert_eq!(route(&entries, &child.item_id()).unwrap().action, child.action);
     }
 
     #[test]

@@ -111,6 +111,16 @@ fn start(importing: bool, refused: &[usize]) -> Fixture {
     start_in(importing, refused, "")
 }
 
+/// The same workspace with the default Java order: java-analyzer serves Java (no launcher
+/// implements it here), so jdtls is hidden by the `fallback` rule. Maven still answers.
+fn start_without_jdtls() -> Fixture {
+    let f = start_in(false, &[], "");
+    f.lsp.set_servers_hook(Box::new(|language, servers| {
+        servers.iter().filter(|s| language.as_str() != "java" || s.name != "jdtls").cloned().collect()
+    }));
+    f
+}
+
 fn start_in(importing: bool, refused: &[usize], linked: &str) -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
     let base = dunce::canonicalize(tmp.path()).unwrap();
@@ -365,6 +375,19 @@ async fn closing_the_project_ends_the_wait_at_once() {
     assert!(f.jdtls.replaces().is_empty());
     assert!(f.failures.lock().is_empty());
     assert!(f.tasks.lock().last().is_some_and(|(_, done)| *done), "the status bar task ends");
+}
+
+#[tokio::test]
+async fn a_bridge_without_jdtls_serving_java_stays_silent() {
+    let f = start_without_jdtls();
+    f.bridge.schedule();
+    // The gate skips the build entirely, so nothing ever appears; the same assertions
+    // fail on main with the "no Java language server (jdtls) is configured" failure.
+    skip(Duration::from_secs(2)).await;
+    assert!(f.jdtls.replaces().is_empty(), "no snapshot may reach a jdtls that serves nothing");
+    assert!(f.failures.lock().is_empty(), "no failure is reported: {:?}", f.failures.lock());
+    assert!(f.diagnostics.lock().is_empty(), "no diagnostic lands on the POM: {:?}", f.diagnostics.lock());
+    f.bridge.shutdown().await;
 }
 
 #[tokio::test]

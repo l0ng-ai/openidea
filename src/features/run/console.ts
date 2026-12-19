@@ -5,10 +5,14 @@
  */
 import type { OutputChunk } from "@/platform/ipc";
 import { AnsiStream, sameStyle, type Span } from "@/ui/ansi";
+import type { LogLevel } from "@/ui/logColors";
 
 export { paletteColor, type Span, type SpanStyle } from "@/ui/ansi";
 
 export type ChunkKind = OutputChunk["kind"];
+
+/** Levels the console toolbar can filter by, least severe first. */
+export const CONSOLE_LEVELS = ["error", "warn", "info", "debug", "trace"] as const satisfies readonly LogLevel[];
 
 export interface ConsoleLine {
   /** Monotonic id (stable across trimming). */
@@ -17,6 +21,8 @@ export interface ConsoleLine {
   spans: Span[];
   /** Plain text without escape sequences. */
   text: string;
+  /** Explicit level of the line (e.g. a Unity Console entry); otherwise detected from its text. */
+  level?: LogLevel;
   /** Cut at `MAX_LINE_LENGTH`: the next line continues it, with no line break between. */
   continues?: boolean;
 }
@@ -62,7 +68,7 @@ export class ConsoleModel {
     this.trim();
   }
 
-  append(chunk: OutputChunk) {
+  append(chunk: OutputChunk, level?: LogLevel) {
     const { kind } = chunk;
     // Streams don't share a line; system messages always start on a fresh one.
     if (this.open && (this.open.kind !== kind || kind === "system")) {
@@ -73,20 +79,20 @@ export class ConsoleModel {
     const segments = text.split("\n");
     segments.forEach((segment, i) => {
       const last = i === segments.length - 1;
-      this.appendSegment(kind, last ? segment : segment.replace(/\r$/, ""));
+      this.appendSegment(kind, last ? segment : segment.replace(/\r$/, ""), level);
       if (!last) this.closeLine(kind);
     });
     if (kind === "system" && this.open?.text) this.closeLine();
     this.trim();
   }
 
-  private appendSegment(kind: ChunkKind, segment: string) {
+  private appendSegment(kind: ChunkKind, segment: string, level?: LogLevel) {
     if (!segment) return;
     const pieces = segment.split("\r");
     pieces.forEach((piece, i) => {
       if (i > 0) this.pendingCR = true;
       if (!piece) return;
-      const line = this.ensureOpen(kind);
+      const line = this.ensureOpen(kind, level);
       if (this.pendingCR) {
         this.chars -= line.text.length;
         line.spans = [];
@@ -116,11 +122,13 @@ export class ConsoleModel {
     }
   }
 
-  private ensureOpen(kind: ChunkKind): ConsoleLine {
+  private ensureOpen(kind: ChunkKind, level?: LogLevel): ConsoleLine {
     if (!this.open) {
-      this.open = { id: this.nextId++, kind, spans: [], text: "" };
+      this.open = { id: this.nextId++, kind, spans: [], text: "", ...(level ? { level } : {}) };
       this.lines.push(this.open);
       this.chars += 1;
+    } else if (level && !this.open.level) {
+      this.open.level = level;
     }
     return this.open;
   }
@@ -168,7 +176,7 @@ export class ConsoleModel {
 
   clear() {
     this.lines = [];
-    this.paused = null;
+    this.paused = this.paused ? [] : null;
     this.chars = 0;
     this.dropped = 0;
     this.open = null;

@@ -56,15 +56,16 @@ The desktop picks the server binary for the remote OS and architecture (from `un
 
 JSON-RPC 2.0 with `Content-Length` framing (`ide-jsonrpc`), over the server's stdio:
 
-| Message                 | Direction       | Payload                                                                                                                                              |
-| ----------------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| request `initialize`    | client → server | `{ version }` → `ServerInfo { version, protocol, os, arch, home }`                                                                                   |
-| request `commands`      | client → server | the names of the commands the server answers                                                                                                         |
-| request `invoke`        | client → server | `{ window, cmd, args }` → the command's result. `args` as the desktop command takes them (camelCase); a streaming argument is `{ "$channel": <id> }` |
-| notification `event`    | server → client | `{ window, event }`: an `IdeEvent` for that window, or for every window when `window` is null                                                        |
-| notification `channel`  | server → client | `{ id, data }`: one value of a streaming argument                                                                                                    |
-| notification `plugin`   | server → client | `{ window, event }` from code plugins of the remote project                                                                                          |
-| request `plugin_secret` | server → client | `{ plugin, name }` → `string` or `null`: a secret from the desktop's keychain                                                                        |
+| Message                   | Direction       | Payload                                                                                                                                              |
+| ------------------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| request `initialize`      | client → server | `{ version }` → `ServerInfo { version, protocol, os, arch, home }`                                                                                   |
+| request `commands`        | client → server | the names of the commands the server answers                                                                                                         |
+| request `invoke`          | client → server | `{ window, cmd, args }` → the command's result. `args` as the desktop command takes them (camelCase); a streaming argument is `{ "$channel": <id> }` |
+| notification `event`      | server → client | `{ window, event }`: an `IdeEvent` for that window, or for every window when `window` is null                                                        |
+| notification `channel`    | server → client | `{ id, data }`: one value of a streaming argument                                                                                                    |
+| notification `channelEnd` | server → client | `{ id }`: the command dropped that streaming argument, or never took it; no more values follow                                                       |
+| notification `plugin`     | server → client | `{ window, event }` from code plugins of the remote project                                                                                          |
+| request `plugin_secret`   | server → client | `{ plugin, name }` → `string` or `null`: a secret from the desktop's keychain                                                                        |
 
 The protocol version is `PROTOCOL_VERSION` in `rpc.rs`; the desktop refuses a server that speaks another one. Change it when an existing command's argument or result changes shape. A binary argument is an `IpcBytes` (a base64 string in JSON, `string` in the bindings), never a `Vec<u8>`, which is an array of numbers about 3.6 times the size. Errors are `IdeError`s carried as JSON in the JSON-RPC error message, so the frontend sees the same `kind` / `message` as for a local command.
 
@@ -74,7 +75,7 @@ The frontend doesn't know whether a window is remote. Features call `commands.*`
 
 1. `src/platform/tauriCore.ts` is what `@tauri-apps/api/core` resolves to (a Vite alias). Its `invoke` asks the installed route first.
 2. In a remote window, `src/platform/remote.ts` installs a route that sends the commands listed in the session's `commands` to `remote_invoke`, and runs everything else locally.
-3. `remote_invoke` replaces each `Channel` argument with `{ "$channel": id }`, forwards the call as an `invoke` request, and delivers `channel` notifications back to the right `Channel`. `event` notifications are re-emitted to the window through the normal event sink.
+3. `remote_invoke` replaces each `Channel` argument with `{ "$channel": id }`, forwards the call as an `invoke` request, and delivers `channel` notifications back to the right `Channel`, dropping it on `channelEnd`. `event` notifications are re-emitted to the window through the normal event sink.
 
 A few commands are always local even if the server knows them: `open_project` and `close_project` (opening a local folder leaves the remote one; closing drops the connection), system font listing, and client UI settings. Client settings (keymap, appearance, editor fonts and colours…) are listed in `src/platform/clientSettings.ts`; a global tooling setting is applied on both sides.
 

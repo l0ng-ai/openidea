@@ -10,6 +10,7 @@ describe("Kotlin semantic tokens", () => {
     ["parameter", "modification", ["cm-sem-parameter", "cm-sem-mutable"]],
     ["operator", "declaration", ["cm-sem-declaration", "cm-sem-function"]],
     ["label", "", ["cm-sem-constant"]],
+    ["typeParameter", "", ["cm-sem-typeParameter", "cm-sem-kotlin-type-parameter"]],
   ])("recognizes %s with %s", (type, modifier, expected) => {
     const tokens = { tokenTypes: [type], tokenModifiers: [modifier], data: [0, 0, 4, 0, 1] };
     const result = semanticRanges(Text.of(["name"]), tokens, false, "kotlin");

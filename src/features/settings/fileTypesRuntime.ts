@@ -4,7 +4,8 @@
  * as IDEA keeps them per project) and file icons for the user's patterns.
  */
 import { registerActions } from "@/platform/actions";
-import { call, commands, isTauri, type LanguageInfo_Serialize as LanguageInfo } from "@/platform/ipc";
+import { movedPath, onFilesMoved } from "@/platform/fileOps";
+import { call, commands, isTauri, type FileMove, type LanguageInfo_Serialize as LanguageInfo } from "@/platform/ipc";
 import {
   overrideKey,
   sampleFileName,
@@ -14,9 +15,10 @@ import {
   type FileTypeAssociations,
 } from "@/platform/fileTypes";
 import { onLanguageListChanged } from "@/platform/languageList";
+import { isAbsolutePath } from "@/platform/paths";
 import { loadSettings, useProject } from "@/platform/project";
 import { fileIconName, setFileIconOverride, type IconName, type MenuItem } from "@/ui";
-import { registerMenuGroup, registerOverlay } from "@/workbench/contributions";
+import { notifications, registerMenuGroup, registerOverlay } from "@/workbench/contributions";
 import { OverrideFileTypeHost, openOverrideFileTypePopup } from "./OverrideFileTypePopup";
 
 let languages: LanguageInfo[] | null = null;
@@ -43,14 +45,56 @@ function currentOverride(path: string): string | undefined {
   return currentOverrides()[overrideKey(path, useProject.getState().project?.root ?? null)];
 }
 
-async function writeOverride(path: string, language: string | null) {
+let saving: Promise<void> = Promise.resolve();
+
+/** Writes one after another, each from the overrides the previous one saved, in the project it was asked in. */
+function writeOverrides(
+  update: (current: Record<string, string>, root: string | null) => Record<string, string> | null,
+): Promise<void> {
   const root = useProject.getState().project?.root ?? null;
-  const next = { ...currentOverrides() };
-  const key = overrideKey(path, root);
-  if (language) next[key] = language;
-  else delete next[key];
-  await call(commands.settingsSet(root ? "project" : "global", "files.fileTypeOverrides", JSON.stringify(next)));
-  await loadSettings();
+  const pending = saving.then(async () => {
+    if (root !== (useProject.getState().project?.root ?? null)) return;
+    const next = update(currentOverrides(), root);
+    if (!next) return;
+    await call(commands.settingsSet(root ? "project" : "global", "files.fileTypeOverrides", JSON.stringify(next)));
+    await loadSettings();
+  });
+  saving = pending.catch(() => {});
+  return pending;
+}
+
+function writeOverride(path: string, language: string | null) {
+  return writeOverrides((current, root) => {
+    const next = { ...current };
+    const key = overrideKey(path, root);
+    if (language) next[key] = language;
+    else delete next[key];
+    return next;
+  });
+}
+
+function movedOverrides(current: Record<string, string>, root: string | null, moves: readonly FileMove[]) {
+  return Object.entries(current).flatMap(([key, language]) => {
+    const path = root && !isAbsolutePath(key) ? `${root}/${key}` : key;
+    const to = movedPath(path, moves);
+    return to === path ? [] : [{ key, to: overrideKey(to, root), language }];
+  });
+}
+
+/** Overrides of renamed or moved files and folders go to the new paths, as IDEA keeps them on the file. */
+function followMoves(moves: readonly FileMove[]) {
+  // Moves of files without an override don't wait for a save in progress.
+  if (!movedOverrides(currentOverrides(), useProject.getState().project?.root ?? null, moves).length) return;
+  return writeOverrides((current, root) => {
+    const moved = movedOverrides(current, root, moves);
+    if (!moved.length) return null;
+    const next = { ...current };
+    for (const { key } of moved) delete next[key];
+    for (const { to, language } of moved) next[to] = language;
+    return next;
+  }).catch((error: unknown) => {
+    notifications().notify({ level: "error", title: "Could not move file type overrides", body: String(error) });
+  });
 }
 
 function overrideMenu(path: string): MenuItem[] {
@@ -97,6 +141,7 @@ export function activateFileTypes(): () => void {
       void loadLanguages().then(syncIcons);
     }),
     unsub,
+    onFilesMoved(followMoves),
     () => setFileIconOverride(null),
     registerActions([
       {

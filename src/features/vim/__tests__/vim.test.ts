@@ -157,6 +157,34 @@ describe("Vim engine", () => {
     }
   });
 
+  it(":s matches case unless ignorecase is set, with smartcase, \\c / \\C and the i / I flags (#11268)", () => {
+    const parent = document.createElement("div");
+    document.body.appendChild(parent);
+    const doc = "Xby xby XBY";
+    const view = new EditorView({ parent, state: EditorState.create({ doc, extensions: vimExtension() }) });
+    const sub = (cmd: string) => {
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: doc } });
+      _handleEx(view, cmd);
+      return view.state.doc.toString();
+    };
+    try {
+      expect(sub("%s/xby/abc/g")).toBe("Xby abc XBY");
+      expect(sub("%s/xby/abc/gi")).toBe("abc abc abc");
+      expect(sub("%s/\\cxby/abc/g")).toBe("abc abc abc");
+      Vim.setOption("ignorecase", true);
+      expect(sub("%s/xby/abc/g")).toBe("abc abc abc");
+      expect(sub("%s/xby/abc/gI")).toBe("Xby abc XBY");
+      expect(sub("%s/\\Cxby/abc/g")).toBe("Xby abc XBY");
+      Vim.setOption("smartcase", true);
+      expect(sub("%s/Xby/abc/g")).toBe("abc xby XBY");
+      expect(sub("%s/xby/abc/g")).toBe("abc abc abc");
+    } finally {
+      Vim.setOption("ignorecase", false);
+      Vim.setOption("smartcase", false);
+      view.destroy();
+    }
+  });
+
   it(":action runs OpenIDEA actions by IdeaVim or OpenIDEA id", async () => {
     const view = makeView();
     _handleEx(view, "action GotoDeclaration");

@@ -47,12 +47,15 @@ export interface BuildSettings {
   gradle: GradleRunOptions;
   /** Unlinked `pom.xml` files (project-relative) whose "not loaded" banner was skipped, with their subfolders. */
   skippedPoms: string[];
+  /** Maven tool window › Show Basic Phases Only (IDEA: on): Lifecycle lists 9 phases instead of all of them. */
+  basicPhasesOnly: boolean;
 }
 
 export const DEFAULT_SETTINGS: BuildSettings = {
   maven: { offline: false, skipTests: false, profiles: {} },
   gradle: { offline: false, skipTests: false },
   skippedPoms: [],
+  basicPhasesOnly: true,
 };
 
 interface SyncState {
@@ -124,6 +127,7 @@ export function readSettings(root: string): BuildSettings {
       maven: { ...DEFAULT_SETTINGS.maven, ...raw?.maven, profiles: { ...raw?.maven?.profiles } },
       gradle: { ...DEFAULT_SETTINGS.gradle, ...raw?.gradle },
       skippedPoms: Array.isArray(raw?.skippedPoms) ? raw.skippedPoms.filter((p) => typeof p === "string") : [],
+      basicPhasesOnly: raw?.basicPhasesOnly !== false,
     };
   } catch {
     return DEFAULT_SETTINGS;
@@ -152,6 +156,7 @@ export function toggleMavenOffline() {
 }
 export const toggleSkipTests = () =>
   updateSettings((s) => ({ ...s, maven: { ...s.maven, skipTests: !s.maven.skipTests } }));
+export const toggleBasicPhasesOnly = () => updateSettings((s) => ({ ...s, basicPhasesOnly: !s.basicPhasesOnly }));
 export const toggleGradleOffline = () =>
   updateSettings((s) => ({ ...s, gradle: { ...s.gradle, offline: !s.gradle.offline } }));
 export const toggleGradleSkipTests = () =>
@@ -1042,6 +1047,7 @@ export async function syncSbt(): Promise<void> {
 export function resetBuild() {
   generation++;
   externalChange = 0;
+  savedByIde.clear();
   clearTimeout(profileReload);
   profileReload = undefined;
   profileRoots.clear();

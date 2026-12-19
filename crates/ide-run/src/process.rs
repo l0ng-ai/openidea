@@ -285,17 +285,19 @@ fn invocation_in(
     } else {
         (resolve_program_in(command, cwd, config, windows, search), command.into())
     };
-    if config.extras.display.is_some() {
+    let sensitive = config.kind == "external" && config.extras.params.contains_key("sensitiveArguments");
+    if !sensitive && config.extras.display.is_some() {
         tracing::debug!(command = %display_command, ?args, "the console shows a shorter command line");
     }
-    let display = config.extras.display.clone().unwrap_or_else(|| {
-        let mut display = quote(&display_command);
-        for a in &args {
-            display.push(' ');
-            display.push_str(&quote(a));
-        }
-        display
-    });
+    let display =
+        sensitive.then(|| config.name.clone()).or_else(|| config.extras.display.clone()).unwrap_or_else(|| {
+            let mut display = quote(&display_command);
+            for a in &args {
+                display.push(' ');
+                display.push_str(&quote(a));
+            }
+            display
+        });
     Invocation { program, args, raw_args: false, shell: false, display }
 }
 
@@ -1904,6 +1906,16 @@ mod tests {
             allow_parallel: false,
             extras: Default::default(),
         }
+    }
+
+    #[test]
+    fn external_password_is_not_echoed() {
+        let mut config = bare_config(BTreeMap::new());
+        config.kind = "external".into();
+        config.extras.params.insert("sensitiveArguments".into(), "true".into());
+        config.args = vec!["private-value".into()];
+        let inv = invocation(&config, Path::new("."));
+        assert_eq!(inv.display, config.name);
     }
 
     #[test]

@@ -69,12 +69,13 @@ Each occurrence of a dynamic variable generates a new value. In requests with pr
 
 Dynamic variables:
 
-| Variable                                | Value                                    |
-| --------------------------------------- | ---------------------------------------- |
-| `{{$uuid}}`, `{{$random.uuid}}`         | A random UUID                            |
-| `{{$timestamp}}`                        | Current Unix time in seconds             |
-| `{{$isoTimestamp}}`                     | Current UTC time, `YYYY-MM-DDTHH:MM:SSZ` |
-| `{{$randomInt}}`, `{{$random.integer}}` | A random integer from 0 to 999           |
+| Variable                                | Value                                                                                                |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `{{$uuid}}`, `{{$random.uuid}}`         | A random UUID                                                                                        |
+| `{{$timestamp}}`                        | Current Unix time in seconds                                                                         |
+| `{{$isoTimestamp}}`                     | Current UTC time, `YYYY-MM-DDTHH:MM:SSZ`                                                             |
+| `{{$randomInt}}`, `{{$random.integer}}` | A random integer from 0 to 999                                                                       |
+| `{{$random.integer(from, to)}}`         | A random integer from `from` up to, but not including, `to`, such as `{{$random.integer(100, 500)}}` |
 
 ### Environments
 
@@ -138,6 +139,16 @@ OpenIDEA indexes Spring Web endpoints (`@RestController` / `@Controller` classes
 - Generated requests use `http://localhost:<server.port>` plus the context path from `application.properties` or `application.yml` (port 8080 by default). Path variables become `{{var}}`, and a JSON skeleton of the `@RequestBody` type is filled in.
 - Search Everywhere has an **Endpoints** tab.
 - In a `.http` file, URL completion after the method suggests known endpoints.
+
+### JAX-RS
+
+JAX-RS (`jakarta.ws.rs` and `javax.ws.rs`) resources in Java and Kotlin are indexed next to Spring:
+
+- Classes annotated with `@Path` (as well as unimplemented JAX-RS interfaces such as OpenAPI-generated APIs, and resource classes inheriting method annotations or `default` methods from an interface or base class) and their methods annotated with `@GET`, `@POST`, `@PUT`, `@DELETE`, `@PATCH`, `@HEAD`, `@OPTIONS` or custom `@HttpMethod` meta-annotations are indexed with the class and method paths joined.
+- `@ApplicationPath` on an `Application` (or Jersey `ResourceConfig`) subclass and Quarkus's `quarkus.rest.path` / `quarkus.resteasy*.path` properties in `application.properties` or `application.yml` prefix every path in that module.
+- Sub-resource locators (`@Path` methods without an HTTP method) are followed to the returned class (including `Class<T>` and nested locators).
+- Regex path templates such as `{id: \d+}` are normalized to `{id}`, and `@Consumes` / `@Produces`, `@QueryParam` / `@HeaderParam` / `@DefaultValue` and entity body types feed generated requests (using `quarkus.http.port` / `quarkus.http.root-path` or `server.port` when configured).
+- The routes appear in the **Endpoints** tool window (under the **JAX-RS** framework filter) and Search Everywhere's **Endpoints** tab, complete and navigate in `.http` files, and get gutter icons and **Actions for URL** on `@Path` literals.
 
 ### Flask and FastAPI
 

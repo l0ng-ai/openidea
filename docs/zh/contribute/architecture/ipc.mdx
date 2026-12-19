@@ -46,7 +46,7 @@ pub async fn clipboard_text(app: AppHandle) -> IdeResult<Option<String>> {
 漏写列表条目，或列表条目没有对应的声明，都会编译失败。`ide-command` 的 crate 文档说明了所有选项。约定：
 
 - 每个命令都返回 `IdeResult<T>`（在 JS 里以 `IdeError` reject）；
-- 每个命令都声明它的[信任级别](/zh/contribute/security)：`always`、`outside_restricted`（没有项目或项目受信任）或 `trusted`；
+- 每个命令都声明它的[信任级别](/zh/contribute/security)：`always`、`outside_restricted`（没有项目或项目受信任）、`outside_project`（还包括单独打开文件的窗口）或 `trusted`；
 - 项目相关的命令从调用窗口解析项目；
 - 流式结果用 `Channel<T>` 参数；可取消的请求接收 UI 分配的 `RequestId`，通过 `cancel_request` 取消。
 
@@ -209,5 +209,5 @@ onIdeEvent("projectTrustChanged", (e) => {
 
 1. 逻辑放在所属的 crate 里；在其边界把错误转成 `IdeError`；使用 IPC 坐标。
 2. 如果涉及项目，在 `ide-host::ops::<domain>` 中实现，带上 `#[command(trust = …)]`，并加入该模块的 `domain!`。如果只有桌面端能运行，在 `src-tauri/src/commands/<domain>.rs` 中写 Tauri 函数，带上 `#[desktop_command(trust = …)]`，并加入该模块的 `desktop_domain!`。
-3. 选择它的信任级别：`always`（受限模式下也可运行）、`outside_restricted`（未打开项目时也可运行）或 `trusted`。会执行任何东西的命令就是 `trusted`。
+3. 选择它的信任级别：`always`（受限模式下也可运行）、`outside_restricted`（未打开项目时也可运行）、`outside_project`（在单独打开文件的窗口里也可运行，仅用于不读取、不执行文件所在目录内容的命令）或 `trusted`。会执行任何东西的命令就是 `trusted`。
 4. 运行 `pnpm gen:bindings`，然后用 `call(commands.yourCommand(...))` 调用。它也会重写 `src-tauri/tests/commands.snap`；检查新增的那一行是否是你想要的信任级别和运行位置。

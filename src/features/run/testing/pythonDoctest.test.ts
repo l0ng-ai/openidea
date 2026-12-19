@@ -99,6 +99,22 @@ describe("doctest targets", () => {
     ]);
   });
 
+  it("names non-ASCII scopes in full and skips their local functions", () => {
+    const src = [
+      "class 订单:",
+      '    """>>> 订单()"""',
+      "    def 合计(self):",
+      '        """>>> 1"""',
+      "def 辅助():",
+      "    def inner():",
+      '        """>>> 1"""',
+    ].join("\n");
+    expect(detectRunTargets(src, "shop/订单.py").map((t) => [t.line, t.name])).toEqual([
+      [0, "订单"],
+      [2, "订单.合计"],
+    ]);
+  });
+
   it("runs the doctests of a module, class or function on the project interpreter", () => {
     const [module, fn, method] = detectRunTargets(MODULE, "shop/prices.py");
     expect(targetConfig(module!, "shop/prices.py", [python])).toMatchObject({

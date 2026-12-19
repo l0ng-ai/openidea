@@ -15,6 +15,7 @@ import { registerNativeFolderMenu } from "./nativeFolders";
 import { projectSession } from "@/platform/projectSession";
 import { useProject } from "@/platform/project";
 import { initProjectRoots, useProjectRoots } from "@/platform/projectRoots";
+import { onFilesMoved } from "@/platform/fileOps";
 import { folderIconName } from "@/ui";
 import {
   localChangedPaths,
@@ -36,6 +37,7 @@ import { clearLibraryProbeCache } from "./addLibrary";
 import { projectItemMenuItems } from "./itemMenu";
 import { AddLibraryDialogHost } from "./AddLibraryDialog";
 import { mavenExternalRoots } from "./mavenRoots";
+import { moveMarkedFolders } from "./markDirectory";
 import { gradleModuleGroups } from "./moduleGroups";
 import { FileRefactorDialogHost } from "./FileRefactorDialogs";
 import { NewPopupHost } from "./NewPopup";
@@ -50,6 +52,7 @@ import { initProjectTypes } from "./projectTypes";
 import {
   applyFsChange,
   dropOutlines,
+  expandSolutionRoots,
   expandedFolderPaths,
   initProjectTree,
   leadSelection,
@@ -61,6 +64,9 @@ import {
   setOpenFiles,
   setScopeFiles,
   setViewMode,
+  showSolutionOnFirstOpen,
+  solutionAvailable,
+  solutionViewAvailable,
   startProjectViewPanes,
   useProjectTree,
 } from "./store";
@@ -85,9 +91,9 @@ export function activate(): () => void {
       );
     else if (p) {
       useProjectTree.setState({ name: p.name, unity: p.unity ?? null, unreal: p.unreal ?? null });
-      if (p.unity && !s.unity && s.mode === "project") setViewMode("unity");
+      if (p.unity && !s.unity && (s.mode === "project" || s.mode === "solution")) setViewMode("unity");
       if (!p.unity && s.mode === "unity") setViewMode("project");
-      if (p.unreal && !s.unreal && s.mode === "project") setViewMode("unreal");
+      if (p.unreal && !s.unreal && (s.mode === "project" || s.mode === "solution")) setViewMode("unreal");
       if (!p.unreal && s.mode === "unreal") setViewMode("project");
     }
   };
@@ -245,10 +251,25 @@ export function activate(): () => void {
     if (s.settings !== prev.settings || s.project !== prev.project) syncContentRoots();
   });
 
-  // Contributed roots (Scratches) are part of the derived model: re-render.
-  const unsubExtraRoots = useProjectViewRoots.subscribe(() =>
-    useProjectTree.setState((s) => ({ listings: new Map(s.listings) })),
-  );
+  // Contributed roots (Scratches, Solution) are part of the derived model: re-render.
+  const unsubExtraRoots = useProjectViewRoots.subscribe(() => {
+    useProjectTree.setState((s) => ({ listings: new Map(s.listings) }));
+    expandSolutionRoots();
+    const state = useProjectTree.getState();
+    // Scratches/Consoles can register before the .NET scan answers; only leave a remembered
+    // Solution pane once `dotnet` is known and the pane is unavailable.
+    if (state.mode === "solution" && state.dotnet !== null && !solutionViewAvailable()) setViewMode("project");
+  });
+
+  // The Solution pane: shown on the first open of a .NET project, left for "Project" when the
+  // project has no solution or project file (any more).
+  const unsubSolution = useProjectTree.subscribe((s, prev) => {
+    if (s.dotnet === prev.dotnet || s.dotnet === null) return;
+    if (solutionAvailable(s)) {
+      if (prev.dotnet === null) showSolutionOnFirstOpen();
+    } else if (s.mode === "solution" && !solutionViewAvailable(s.unity, undefined, s.dotnet, s.unreal))
+      setViewMode("project");
+  });
 
   // Open Files / All Changed Files panes: editor tabs and VCS changes, via the editor API and decorations.
   let openTimer: ReturnType<typeof setTimeout> | undefined;
@@ -356,6 +377,7 @@ export function activate(): () => void {
     },
     unsubProject,
     unsubExtraRoots,
+    unsubSolution,
     unsubExcludes,
     unsubContentRoots,
     unsubGradleRoots,
@@ -410,6 +432,7 @@ export function activate(): () => void {
     }),
     onIdeEvent("excludedDirsChanged", (e) => void reloadLoadedDirs(e.dirs)),
     onIdeEvent("projectRootsChanged", () => void reloadArchiveDirs()),
+    onFilesMoved(moveMarkedFolders),
   ];
   return () => {
     disposers.reverse().forEach((d) => d());

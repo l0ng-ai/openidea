@@ -44,6 +44,8 @@ export function fileNameMatches(pattern: string, name: string): boolean {
 }
 /** Background indexing waits this long after the plugin crashes on it the 1st and 2nd time; the 3rd stops it. */
 const CRASH_RETRY_DELAYS = [15_000, 60_000];
+const DISCOVERY_RETRY_BASE = 1_000;
+const DISCOVERY_RETRY_MAX = 60_000;
 
 export function startPluginNavigation(): () => void {
   if (!isTauri()) return () => {};
@@ -61,6 +63,9 @@ export function startPluginNavigation(): () => void {
   let discovered = false;
   let discovering = false;
   let discoveryFailed = false;
+  let discoveryTimer: ReturnType<typeof setTimeout> | undefined;
+  let discoveryRetryDelay = DISCOVERY_RETRY_BASE;
+  let pendingIndexComplete = false;
   const known = new Set<string>();
   let signature = "";
   let reportedError = false;
@@ -205,6 +210,18 @@ export function startPluginNavigation(): () => void {
     clearTimeout(timer);
     timer = setTimeout(() => void flush(), priority ? 150 : 30);
   }
+  const clearDiscoveryRetry = () => {
+    clearTimeout(discoveryTimer);
+    discoveryTimer = undefined;
+    discoveryRetryDelay = DISCOVERY_RETRY_BASE;
+  };
+  const scheduleDiscoveryRetry = () => {
+    if (!ready() || discovered || !discoveryFailed) return;
+    clearTimeout(discoveryTimer);
+    const delay = discoveryRetryDelay;
+    discoveryRetryDelay = Math.min(discoveryRetryDelay * 2, DISCOVERY_RETRY_MAX);
+    discoveryTimer = setTimeout(() => void discover(), delay);
+  };
   let discovery: Promise<void> | null = null;
   function discover(): Promise<void> {
     if (discovery) return discovery;
@@ -226,6 +243,7 @@ export function startPluginNavigation(): () => void {
       fileNames = inventory.filenames ?? [];
       discovered = !inventory.indexing;
       discoveryFailed = false;
+      clearDiscoveryRetry();
       const fresh = inventory.paths.filter((p) => !known.has(p));
       inventory.paths.forEach((p) => known.add(p));
       queue(fresh);
@@ -236,8 +254,14 @@ export function startPluginNavigation(): () => void {
       discoveryFailed = true;
       report(error);
     } finally {
-      if (at === generation) discovering = false;
-      if (!discovered && ready() && at === generation) setTimeout(() => void discover(), 1000);
+      if (at === generation) {
+        discovering = false;
+        if (pendingIndexComplete) {
+          pendingIndexComplete = false;
+          discovery = null;
+          void discover();
+        } else if (!discovered && discoveryFailed) scheduleDiscoveryRetry();
+      }
     }
   }
   /** `crash`: the plugin trapped on a batch, so the host dropped its indexes. Keep the streak
@@ -249,6 +273,8 @@ export function startPluginNavigation(): () => void {
     request = null;
     clearTimeout(timer);
     clearTimeout(retryTimer);
+    clearDiscoveryRetry();
+    pendingIndexComplete = false;
     lastFailureAt = 0;
     priorityPending.clear();
     pending.clear();
@@ -352,7 +378,9 @@ export function startPluginNavigation(): () => void {
       queue(paths);
     }),
     onIdeEvent("indexState", (event) => {
-      if (!event.indexing) void discover();
+      if (event.indexing) return;
+      if (discovering || discovery) pendingIndexComplete = true;
+      else void discover();
     }),
     onIdeEvent("projectRootsChanged", () => reset()),
     useProject.subscribe((s, prev) => {

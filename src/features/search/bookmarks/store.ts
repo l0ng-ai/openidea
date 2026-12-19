@@ -5,6 +5,7 @@
  * unique: ⌥F3, ⌃⇧digit) and a description.
  */
 import { create } from "zustand";
+import type { MenuItem } from "@/ui";
 import { loadJson, saveJson } from "../common/open";
 
 export interface Bookmark {
@@ -45,6 +46,7 @@ const KEY_PREFIX = "openidea.bookmarks.v1:";
 /** Lists and file / folder bookmarks; line bookmarks stay under `KEY_PREFIX` (readable by older versions). */
 const LISTS_PREFIX = "openidea.bookmarkLists.v1:";
 export const BOOKMARK_PREVIEW_KEY = "openidea.bookmarks.previewEnabled.v1";
+export const BOOKMARK_AUTOSCROLL_KEY = "openidea.bookmarks.autoscrollToSource.v1";
 export const DEFAULT_LIST_ID = "default";
 
 // --- pure helpers -----------------------------------------------------------
@@ -230,6 +232,29 @@ export function togglePathBookmarks(
   return { ...data, paths: sortPaths([...data.paths, ...added]) };
 }
 
+/**
+ * Puts `files` into list `list` as file bookmarks (IDEA's Bookmark Open Tabs…). A file has one file bookmark,
+ * so one bookmarked in another list moves to `list`.
+ */
+export function fileBookmarksInList(
+  data: BookmarkData,
+  files: readonly string[],
+  list: string,
+  now = Date.now(),
+): BookmarkData {
+  if (!files.length || !data.lists.some((l) => l.id === list)) return data;
+  const moved = moveBookmarks(
+    data,
+    files.map((path) => ({ path })),
+    list,
+  );
+  const have = new Set(moved.paths.map((b) => b.path));
+  const added = [...new Set(files)]
+    .filter((path) => !have.has(path))
+    .map((path) => ({ path, dir: false, list, created: now }));
+  return added.length ? { ...moved, paths: sortPaths([...moved.paths, ...added]) } : moved;
+}
+
 function sortPaths(list: readonly PathBookmark[]): PathBookmark[] {
   return [...list].sort((a, b) => a.path.localeCompare(b.path));
 }
@@ -341,16 +366,35 @@ const EMPTY: BookmarkData = {
 
 export const useBookmarks = create<BookmarksState>(() => ({ scope: null, ...EMPTY }));
 
-/** The tree's selection and expansion, shared with the toolbar; Editor Preview is remembered. */
+/** The tree's selection and expansion, shared with the toolbar; Editor Preview and Autoscroll to Source are remembered. */
 export const useBookmarkTreeState = create<{
   selected: ReadonlySet<string>;
   expanded: ReadonlySet<string>;
   showPreview: boolean;
+  autoscroll: boolean;
 }>(() => ({
   selected: new Set(),
   expanded: new Set(),
   showPreview: loadJson(BOOKMARK_PREVIEW_KEY, false),
+  autoscroll: loadJson(BOOKMARK_AUTOSCROLL_KEY, false),
 }));
+
+/** The Bookmarks tool window's ⋮ menu entries. */
+export function useBookmarksHeaderMenu(): MenuItem[] {
+  const autoscroll = useBookmarkTreeState((s) => s.autoscroll);
+  return [
+    {
+      id: "autoscroll",
+      label: "Autoscroll to Source",
+      checked: autoscroll,
+      run: () => {
+        const enabled = !useBookmarkTreeState.getState().autoscroll;
+        useBookmarkTreeState.setState({ autoscroll: enabled });
+        saveJson(BOOKMARK_AUTOSCROLL_KEY, enabled);
+      },
+    },
+  ];
+}
 
 useBookmarks.subscribe((s, prev) => {
   if (s.scope !== prev.scope) {

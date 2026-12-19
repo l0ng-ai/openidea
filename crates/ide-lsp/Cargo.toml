@@ -8,11 +8,14 @@ license.workspace = true
 [dependencies]
 ide-core.workspace = true
 ide-vfs.workspace = true
+ide-notebook.workspace = true
 dunce.workspace = true
 ide-text.workspace = true
 ide-language.workspace = true
+ide-unity.workspace = true
 ide-jsonrpc.workspace = true
 ide-jvm-inspect.workspace = true
+jiff = { workspace = true }
 lsp-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -23,6 +26,7 @@ tracing.workspace = true
 futures.workspace = true
 globset.workspace = true
 ignore.workspace = true
+memchr = "2"
 roxmltree = "0.21"
 toml.workspace = true
 percent-encoding = "2"

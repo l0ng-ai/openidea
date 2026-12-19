@@ -199,6 +199,27 @@ let agentsServiceImpl: AgentsService | undefined;
 export const provideAgentsService = (s: AgentsService | undefined) => void (agentsServiceImpl = s);
 export const maybeAgentsService = (): AgentsService | undefined => agentsServiceImpl;
 
+/** Active HTTP Client environment per file, provided by the HTTP Client feature. */
+export interface HttpClientEnvironmentService {
+  environmentsByFile(): Record<string, string>;
+  setEnvironment(path: string, environment: string | null): void;
+}
+
+let httpClientEnvironmentServiceImpl: HttpClientEnvironmentService | undefined;
+export const provideHttpClientEnvironmentService = (s: HttpClientEnvironmentService | undefined) =>
+  void (httpClientEnvironmentServiceImpl = s);
+export const maybeHttpClientEnvironmentService = (): HttpClientEnvironmentService | undefined =>
+  httpClientEnvironmentServiceImpl;
+
+const httpEnvironmentListeners = new Set<(path: string, environment: string | null) => void>();
+export function onHttpEnvironmentChanged(listener: (path: string, environment: string | null) => void): () => void {
+  httpEnvironmentListeners.add(listener);
+  return () => void httpEnvironmentListeners.delete(listener);
+}
+export function notifyHttpEnvironmentChanged(path: string, environment: string | null): void {
+  for (const listener of httpEnvironmentListeners) listener(path, environment);
+}
+
 /** Reading Remote Host files directly into memory, provided by the deployment feature. */
 export interface RemoteHostService {
   /** Reads `remotePath` on `serverId` up to `maxBytes` without touching the edit cache, or null when skipped. */

@@ -9,6 +9,12 @@ import styles from "./Unity.module.css";
 
 const MENU: MenuItem[] = [
   { kind: "action", action: "unity.recompile" },
+  { kind: "action", action: "unity.runEditModeTests" },
+  { kind: "action", action: "unity.runPlayModeTests" },
+  { kind: "action", action: "unity.showConsole" },
+  { kind: "action", action: "unity.captureGameView" },
+  { kind: "action", action: "unity.captureSceneView" },
+  { kind: "action", action: "unity.saveScreenshot" },
   { kind: "action", action: "unity.refresh" },
   { kind: "action", action: "debug.attachUnity" },
   { kind: "action", action: "unity.addPackage" },

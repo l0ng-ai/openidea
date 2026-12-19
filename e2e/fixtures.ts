@@ -3,6 +3,18 @@ import { expect, test as base, type Locator, type Page } from "@playwright/test"
 
 export const PROJECT = "acme-api";
 
+/** Boots the workbench and returns a check that no uncaught page error arrived during the test. */
+const bootWorkbench = async (page: Page) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.stack ?? e.message));
+  await page.goto("/");
+  await expect(page.getByRole("tree", { name: "Project" })).toBeVisible();
+  await expect(page.getByRole("treeitem", { name: /acme-api/ })).toBeVisible();
+  // The start-up splash swallows raw mouse presses until it has faded out.
+  await expect(page.locator("#splash")).toHaveCount(0);
+  return () => expect(errors, "uncaught page errors").toEqual([]);
+};
+
 export const test = base.extend<{ workbench: Page }>({
   // Every spec presses ⌘-shortcuts; CodeMirror picks Mod-key bindings from navigator.platform, not the user agent,
   // so without this they silently become Ctrl on the Linux CI.
@@ -11,19 +23,79 @@ export const test = base.extend<{ workbench: Page }>({
     await provide(page);
   },
   workbench: async ({ page }, provide) => {
-    const errors: string[] = [];
-    page.on("pageerror", (e) => errors.push(e.stack ?? e.message));
-    await page.goto("/");
-    await expect(page.getByRole("tree", { name: "Project" })).toBeVisible();
-    await expect(page.getByRole("treeitem", { name: /acme-api/ })).toBeVisible();
-    // The start-up splash swallows raw mouse presses until it has faded out.
-    await expect(page.locator("#splash")).toHaveCount(0);
+    const done = await bootWorkbench(page);
     await provide(page);
-    expect(errors, "uncaught page errors").toEqual([]);
+    done();
+  },
+});
+
+/** Like `test`, but the page reads as a non-mac host: ⌥ becomes Ctrl, so Ctrl+drag copies from the press. */
+export const testWindows = base.extend<{ workbench: Page }>({
+  page: async ({ page }, provide) => {
+    await page.addInitScript(() =>
+      Object.defineProperty(Navigator.prototype, "userAgent", { get: () => "Mozilla/5.0 (X11; Linux x86_64)" }),
+    );
+    await provide(page);
+  },
+  workbench: async ({ page }, provide) => {
+    const done = await bootWorkbench(page);
+    await provide(page);
+    done();
   },
 });
 
 export { expect };
+
+/** Single-finger gestures for Chromium's touch emulation. */
+export async function finger(page: Page) {
+  const cdp = await page.context().newCDPSession(page);
+  const send = (type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel", x?: number, y = 350) =>
+    cdp.send("Input.dispatchTouchEvent", { type, touchPoints: x === undefined ? [] : [{ x, y }] });
+  return {
+    down: (x: number, y?: number) => send("touchStart", x, y),
+    move: (x: number, y?: number) => send("touchMove", x, y),
+    up: () => send("touchEnd"),
+    cancel: () => send("touchCancel"),
+  };
+}
+
+/** A translating phone sheet can round the two edges of a touch target independently. */
+export async function waitForPhoneSheetLayout(page: Page) {
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    const sheets = document.querySelectorAll("[data-phone-sheet], [data-dialog-backdrop]");
+    await Promise.allSettled([...sheets].flatMap((el) => el.getAnimations().map((a) => a.finished)));
+  });
+}
+
+/**
+ * The size a tap still lands on, enlarged hit areas included: how far from the control's centre
+ * `elementFromPoint` keeps finding it (or, for an input, its label).
+ */
+export async function hitSize(target: Locator): Promise<{ width: number; height: number }> {
+  return target.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const [cx, cy] = [r.left + r.width / 2, r.top + r.height / 2];
+    const labels = el instanceof HTMLInputElement && el.labels ? [...el.labels] : [];
+    const inside = (x: number, y: number) => x >= 0 && y >= 0 && x < innerWidth && y < innerHeight;
+    const hits = (x: number, y: number) => {
+      const at = document.elementFromPoint(x, y);
+      return !!at && (el.contains(at) || labels.some((label) => label.contains(at)));
+    };
+    // A target that reaches the screen edge extends past it: a finger there still lands on it.
+    const reach = (dx: number, dy: number) => {
+      let d = 0;
+      for (; d < 64; d++) {
+        const [x, y] = [cx + dx * (d + 1), cy + dy * (d + 1)];
+        if (!inside(x, y)) return 64;
+        if (!hits(x, y)) break;
+      }
+      return d;
+    };
+    if (!inside(cx, cy) || !hits(cx, cy)) return { width: 0, height: 0 };
+    return { width: reach(-1, 0) + reach(1, 0) + 1, height: reach(0, -1) + reach(0, 1) + 1 };
+  });
+}
 
 /** What `stubDesktop` installs on `window.__ipc`; handlers are defined inside `page.evaluate`. */
 export interface IpcStub {
@@ -43,6 +115,15 @@ declare global {
     /** Releases a stubbed answer a test holds back on purpose (see the ⌥⏎ popup test). */
     __releaseActions?: (() => void) | null;
   }
+}
+
+/** Switches the Project tool window to a named view (e.g. "Solution") through its title menu. */
+export async function selectProjectView(page: Page, name: string) {
+  const project = page.locator('[data-toolwindow="project"]');
+  const header = project.locator("header");
+  await header.getByRole("button", { name: "Project", exact: true }).click();
+  await page.getByRole("menuitemcheckbox", { name, exact: true }).click();
+  await expect(header.getByRole("button", { name, exact: true })).toBeVisible();
 }
 
 /**

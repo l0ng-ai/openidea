@@ -21,6 +21,13 @@ async fn env() -> Env {
 
 /// `exec`: the server's command handler, given the folder that backs `/`.
 async fn env_with(exec: impl FnOnce(std::path::PathBuf) -> ide_ssh::testing::ExecFn) -> Env {
+    env_throttled(exec, ide_ssh::testing::SftpThrottle::default()).await
+}
+
+async fn env_throttled(
+    exec: impl FnOnce(std::path::PathBuf) -> ide_ssh::testing::ExecFn,
+    throttle: ide_ssh::testing::SftpThrottle,
+) -> Env {
     let tmp = tempfile::tempdir().unwrap();
     let project = tmp.path().join("project");
     let server_root = tmp.path().join("server");
@@ -30,7 +37,7 @@ async fn env_with(exec: impl FnOnce(std::path::PathBuf) -> ide_ssh::testing::Exe
     std::fs::write(project.join("src/main.py"), "print('hi')\n").unwrap();
     std::fs::write(project.join("README.md"), "# demo\n").unwrap();
     std::fs::write(project.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-    let port = ide_ssh::testing::sshd(server_root.clone(), exec(server_root.clone())).await;
+    let port = ide_ssh::testing::sshd_with_throttle(server_root.clone(), exec(server_root.clone()), throttle).await;
     let files = SshFiles { known_hosts: tmp.path().join("known_hosts"), config: None };
     let target = SshTarget {
         host: "127.0.0.1".into(),
@@ -543,4 +550,268 @@ async fn runs_a_configuration_on_a_target() {
     assert!(text.contains("ran: cd /home/dev/demo && exec /usr/bin/python3 /home/dev/demo/src/main.py"), "{text}");
     assert!(text.contains("Process finished with exit code 0"), "{text}");
     assert!(!runs.list()[0].running);
+}
+
+/// 8 MiB is enough that a 100 ms pause on every SFTP packet cannot finish in 2 s.
+/// `copy_stream` writes 64 KiB at a time and keeps at most 8 writes in flight, so a
+/// cancel only waits out that window. The old upload sends ~256 KiB packets for the
+/// whole buffer and never looks at the token.
+const SLOW_BYTES: usize = 8 * 1024 * 1024;
+const IO_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
+const CANCEL_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+struct Mapped {
+    map: Mappings,
+    exclude: Excludes,
+}
+
+impl Mapped {
+    fn new(project: &std::path::Path) -> Self {
+        let server = server();
+        let settings = DeploymentSettings::default();
+        Self { map: Mappings::new(&server, project, "/srv"), exclude: Excludes::new(&settings, &server, "/srv") }
+    }
+
+    fn deployment<'a>(&'a self, fs: &'a RemoteFs, cancel: CancellationToken) -> Deployment<'a> {
+        Deployment { fs, map: &self.map, exclude: &self.exclude, preserve_time: true, cancel }
+    }
+}
+
+fn staged_under(dir: &std::path::Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(dir) else { return out };
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with(".openidea-upload-") || name.starts_with(".openidea-download-") {
+            out.push(entry.path().display().to_string());
+        }
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            out.extend(staged_under(&entry.path()));
+        }
+    }
+    out
+}
+
+fn touch_mtime(path: &std::path::Path, secs: u64) {
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+}
+
+fn mtime_secs(path: &std::path::Path) -> u64 {
+    std::fs::metadata(path).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+}
+
+async fn cancel_once_started(
+    transfer: impl std::future::Future<Output = ide_remote::TransferReport>,
+    started: impl Fn() -> bool,
+    cancel: &CancellationToken,
+) -> Result<ide_remote::TransferReport, tokio::time::error::Elapsed> {
+    tokio::pin!(transfer);
+    let watcher = async {
+        let begin = std::time::Instant::now();
+        loop {
+            if started() {
+                cancel.cancel();
+                return;
+            }
+            if begin.elapsed() > std::time::Duration::from_secs(10) {
+                panic!("transfer never reached the server");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    tokio::pin!(watcher);
+    tokio::select! {
+        _ = &mut watcher => {}
+        _ = &mut transfer => panic!("transfer finished before the server saw any bytes"),
+    }
+    tokio::time::timeout(CANCEL_LIMIT, transfer).await
+}
+
+#[tokio::test]
+async fn sftp_stream_cancel_upload_keeps_the_remote_file() {
+    let throttle = ide_ssh::testing::SftpThrottle::new(IO_DELAY, false);
+    let env = env_throttled(|_| Arc::new(|_| (String::new(), 0)), throttle.clone()).await;
+    let remote = env.server_root.join("srv/app/blob.bin");
+    std::fs::create_dir_all(remote.parent().unwrap()).unwrap();
+    std::fs::write(&remote, b"original-remote").unwrap();
+    touch_mtime(&remote, 1_600_000_000);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&remote, std::fs::Permissions::from_mode(0o640)).unwrap();
+    }
+    let local = env.project.join("blob.bin");
+    std::fs::write(&local, vec![b'u'; SLOW_BYTES]).unwrap();
+    let fs = RemoteFs::new(env.session.sftp().await.unwrap());
+    let cancel = CancellationToken::new();
+    let mapped = Mapped::new(&env.project);
+    let d = mapped.deployment(&fs, cancel.clone());
+    let timed = cancel_once_started(
+        d.upload(std::slice::from_ref(&local), &mut no_progress()),
+        || throttle.writes() >= 1,
+        &cancel,
+    )
+    .await;
+    let body = std::fs::read(&remote).unwrap_or_default();
+    let temps = staged_under(&env.server_root);
+    assert!(
+        timed.is_ok(),
+        "cancelled upload still running after {} ms; remote bytes {}, temps {temps:?}",
+        CANCEL_LIMIT.as_millis(),
+        body.len()
+    );
+    let report = timed.unwrap();
+    assert_eq!(body, b"original-remote");
+    assert_eq!(mtime_secs(&remote), 1_600_000_000);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&remote).unwrap().permissions().mode() & 0o777, 0o640);
+    }
+    assert!(temps.is_empty(), "{temps:?}");
+    assert_eq!((report.files, report.errors.len()), (0, 0), "{report:?}");
+}
+
+#[tokio::test]
+async fn sftp_stream_failed_upload_leaves_no_truncated_target() {
+    let throttle = ide_ssh::testing::SftpThrottle::new(std::time::Duration::ZERO, true);
+    let env = env_throttled(|_| Arc::new(|_| (String::new(), 0)), throttle).await;
+    let remote = env.server_root.join("srv/app/blob.bin");
+    std::fs::create_dir_all(remote.parent().unwrap()).unwrap();
+    std::fs::write(&remote, b"original-remote").unwrap();
+    touch_mtime(&remote, 1_600_000_000);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&remote, std::fs::Permissions::from_mode(0o640)).unwrap();
+    }
+    let local = env.project.join("blob.bin");
+    std::fs::write(&local, b"replacement-that-must-not-land").unwrap();
+    let fresh = env.project.join("fresh.bin");
+    std::fs::write(&fresh, b"brand-new").unwrap();
+    let fs = RemoteFs::new(env.session.sftp().await.unwrap());
+    let mapped = Mapped::new(&env.project);
+    let d = mapped.deployment(&fs, CancellationToken::new());
+
+    let report = d.upload(std::slice::from_ref(&local), &mut no_progress()).await;
+    assert_eq!(report.files, 0, "{report:?}");
+    assert_eq!(report.errors.len(), 1, "{report:?}");
+    assert_eq!(std::fs::read(&remote).unwrap(), b"original-remote");
+    assert_eq!(mtime_secs(&remote), 1_600_000_000);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&remote).unwrap().permissions().mode() & 0o777, 0o640);
+    }
+
+    let report = d.upload(std::slice::from_ref(&fresh), &mut no_progress()).await;
+    assert_eq!(report.files, 0, "{report:?}");
+    assert_eq!(report.errors.len(), 1, "{report:?}");
+    assert!(!env.server_root.join("srv/app/fresh.bin").exists());
+    assert!(staged_under(&env.server_root).is_empty(), "{:?}", staged_under(&env.server_root));
+}
+
+#[tokio::test]
+async fn sftp_stream_cancel_download_keeps_the_local_file() {
+    let throttle = ide_ssh::testing::SftpThrottle::new(IO_DELAY, false);
+    let env = env_throttled(|_| Arc::new(|_| (String::new(), 0)), throttle.clone()).await;
+    let remote = env.server_root.join("srv/app/down.bin");
+    std::fs::create_dir_all(remote.parent().unwrap()).unwrap();
+    std::fs::write(&remote, vec![b'd'; SLOW_BYTES]).unwrap();
+    let local = env.project.join("down.bin");
+    std::fs::write(&local, b"previous-local").unwrap();
+    touch_mtime(&local, 1_600_000_000);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o640)).unwrap();
+    }
+    let fs = RemoteFs::new(env.session.sftp().await.unwrap());
+    let cancel = CancellationToken::new();
+    let mapped = Mapped::new(&env.project);
+    let d = mapped.deployment(&fs, cancel.clone());
+    let timed = cancel_once_started(
+        d.download(std::slice::from_ref(&local), &mut no_progress()),
+        || throttle.reads() >= 1,
+        &cancel,
+    )
+    .await;
+    let body = std::fs::read(&local).unwrap_or_default();
+    let temps = staged_under(&env.project);
+    assert!(
+        timed.is_ok(),
+        "cancelled download still running after {} ms; local bytes {}, temps {temps:?}",
+        CANCEL_LIMIT.as_millis(),
+        body.len()
+    );
+    let report = timed.unwrap();
+    assert_eq!(body, b"previous-local");
+    assert_eq!(mtime_secs(&local), 1_600_000_000);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&local).unwrap().permissions().mode() & 0o777, 0o640);
+    }
+    assert!(temps.is_empty(), "{temps:?}");
+    assert_eq!((report.files, report.errors.len()), (0, 0), "{report:?}");
+}
+
+#[tokio::test]
+async fn sftp_stream_replace_keeps_mode_and_mtime() {
+    let env = env().await;
+    let remote = env.server_root.join("srv/app/blob.bin");
+    std::fs::create_dir_all(remote.parent().unwrap()).unwrap();
+    std::fs::write(&remote, b"old").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&remote, std::fs::Permissions::from_mode(0o640)).unwrap();
+    }
+    let local = env.project.join("blob.bin");
+    std::fs::write(&local, b"new-content").unwrap();
+    touch_mtime(&local, 1_700_000_000);
+    let fs = RemoteFs::new(env.session.sftp().await.unwrap());
+    let mapped = Mapped::new(&env.project);
+    let d = mapped.deployment(&fs, CancellationToken::new());
+    let report = d.upload(std::slice::from_ref(&local), &mut no_progress()).await;
+    assert_eq!((report.files, report.errors.len()), (1, 0), "{report:?}");
+    assert_eq!(std::fs::read(&remote).unwrap(), b"new-content");
+    assert_eq!(mtime_secs(&remote), 1_700_000_000);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&remote).unwrap().permissions().mode() & 0o777, 0o640);
+    }
+    assert!(staged_under(&env.server_root).is_empty(), "{:?}", staged_under(&env.server_root));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sftp_stream_upload_follows_a_remote_symlink() {
+    let env = env().await;
+    let dir = env.server_root.join("srv/app");
+    std::fs::create_dir_all(&dir).unwrap();
+    let real = dir.join("real.bin");
+    std::fs::write(&real, b"through-link").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o604)).unwrap();
+    }
+    std::os::unix::fs::symlink("real.bin", dir.join("link.bin")).unwrap();
+    let local = env.project.join("link.bin");
+    std::fs::write(&local, b"replaced").unwrap();
+    touch_mtime(&local, 1_700_000_000);
+    let fs = RemoteFs::new(env.session.sftp().await.unwrap());
+    let mapped = Mapped::new(&env.project);
+    let d = mapped.deployment(&fs, CancellationToken::new());
+    let report = d.upload(std::slice::from_ref(&local), &mut no_progress()).await;
+    assert_eq!((report.files, report.errors.len()), (1, 0), "{report:?}");
+    assert_eq!(std::fs::read_link(dir.join("link.bin")).unwrap(), std::path::PathBuf::from("real.bin"));
+    assert_eq!(std::fs::read(&real).unwrap(), b"replaced");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o604);
+    }
+    assert!(staged_under(&env.server_root).is_empty(), "{:?}", staged_under(&env.server_root));
 }

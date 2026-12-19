@@ -211,6 +211,101 @@ async fn maven_launch_compiles_with_the_ides_java_build() {
     host.shutdown().await;
 }
 
+/// A module the IDE's Java build leaves to Maven for a `process-classes` goal (#11389): Maven runs
+/// that phase, and a launch with nothing changed reuses the build instead of running Maven again.
+/// Needs `mvn` and a JDK (`JAVA_HOME`), else it is skipped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn maven_launch_runs_process_classes_and_reuses_an_unchanged_build() {
+    let has_jdk = std::env::var_os("JAVA_HOME").is_some_and(|h| Path::new(&h).join("bin").is_dir());
+    if !has_jdk || ide_core::process::find_executable("mvn", &ide_core::tool_path::search_path()).is_none() {
+        eprintln!("skipped: needs JAVA_HOME and mvn");
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("project");
+    write(&root, "pom.xml", include_str!("../../../ide-build/tests/fixtures/jbuild-maven/pom.xml"));
+    write(
+        &root,
+        "lib/pom.xml",
+        r#"<project>
+  <modelVersion>4.0.0</modelVersion>
+  <parent><groupId>t</groupId><artifactId>root</artifactId><version>1</version></parent>
+  <artifactId>lib</artifactId>
+  <build><plugins><plugin>
+    <groupId>org.apache.maven.plugins</groupId><artifactId>maven-antrun-plugin</artifactId><version>3.1.0</version>
+    <executions><execution><id>mark</id><phase>process-classes</phase><goals><goal>run</goal></goals>
+      <configuration><target><touch file="${project.build.outputDirectory}/marked.txt"/></target></configuration>
+    </execution></executions>
+  </plugin></plugins></build>
+</project>"#,
+    );
+    write(&root, "app/pom.xml", include_str!("../../../ide-build/tests/fixtures/jbuild-maven/app/pom.xml"));
+    write(
+        &root,
+        "lib/src/main/java/l/L.java",
+        "package l;\npublic class L { public static String name() { return \"lib\"; } }\n",
+    );
+    write(
+        &root,
+        "app/src/main/java/a/A.java",
+        "package a;\npublic class A { public static void main(String[] args) { System.out.println(l.L.name()); } }\n",
+    );
+    let global = SettingsStore::load(&base.join("config"), None);
+    for server in ["jdtls", "java-analyzer", "kmp-lsp"] {
+        global
+            .set(SettingsScope::Global, &format!("languageServers.{server}.enabled"), serde_json::json!(false))
+            .unwrap();
+    }
+    let host = Host::new(common::host_config(&base));
+    host.trust.decide(&root, true, false).unwrap();
+    host.open_project("main", &root).unwrap();
+    let launch = || async {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let channel = ops::Channel::new(move |event: BuildEvent| sink.lock().unwrap().push(event));
+        let info = ops::java::java_resolve_launch(
+            &host,
+            "main",
+            root.join("app"),
+            false,
+            false,
+            BuildPolicy::Make,
+            RequestId::next(),
+            false,
+            channel,
+        )
+        .await
+        .unwrap();
+        let maven: Vec<String> = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                BuildEvent::Step { command, .. } if command.contains(" -am ") => Some(command.clone()),
+                _ => None,
+            })
+            .collect();
+        (info, maven)
+    };
+
+    let (first, maven) = launch().await;
+    assert!(maven.len() == 1 && maven[0].ends_with("-pl app -am process-classes"), "{maven:?}");
+    assert!(root.join("lib/target/classes/marked.txt").is_file(), "the process-classes goal ran");
+    let (again, maven) = launch().await;
+    assert!(maven.is_empty(), "nothing changed: {maven:?}");
+    assert_eq!(again.class_paths, first.class_paths);
+    // A change builds again.
+    write(
+        &root,
+        "lib/src/main/java/l/L.java",
+        "package l;\npublic class L { public static String name() { return \"l\"; } }\n",
+    );
+    let (_, maven) = launch().await;
+    assert_eq!(maven.len(), 1, "{maven:?}");
+    host.shutdown().await;
+}
+
 /// With Settings › Gradle › Build and run using: IDE, a Gradle launch and Build Project compile
 /// with the IDE's Java build too. Needs a JDK (`JAVA_HOME`) and Gradle (`OPENIDEA_TEST_GRADLE`).
 #[cfg(unix)]

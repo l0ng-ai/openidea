@@ -2314,6 +2314,12 @@ impl PluginHost {
                 format!("plugin {id:?} needs your permission first"),
             ));
         }
+        if what != "run-configurations"
+            && budget.is_none()
+            && let Some(root) = scope_project.as_deref()
+        {
+            self.ensure_run_configurations_cached(id, root);
+        }
         // Twice at most: the instance may be reclaimed between picking it and queueing the call.
         for attempt in 0..2 {
             if cancel.is_some_and(|token| token.is_cancelled()) {
@@ -2734,6 +2740,20 @@ impl PluginHost {
             editors.remove(client);
         }
         drop(editors);
+        // Record native HTTP Client environment updates reported by this window.
+        for ev in &events {
+            if let WorkbenchEvent::HttpEnvironmentChanged(change) = ev {
+                let mut map = self.shared.http_environments.write();
+                let entry = map.entry(client.to_owned()).or_default();
+                if let Some(env) = change.environment.as_deref().filter(|s| !s.is_empty()) {
+                    entry.insert(change.path.clone(), env.to_owned());
+                    entry.insert(String::new(), env.to_owned());
+                } else {
+                    entry.remove(&change.path);
+                    entry.remove("");
+                }
+            }
+        }
         self.post_events(
             Some(client),
             events
@@ -2889,7 +2909,10 @@ impl PluginHost {
                 events: Vec::new(),
                 files_source: None,
             });
-            let modes = wanted.iter().filter(|e| matches!(e, WorkbenchEvent::InputModeChanged(_))).count();
+            let modes = wanted
+                .iter()
+                .filter(|e| matches!(e, WorkbenchEvent::InputModeChanged(_) | WorkbenchEvent::InputMethodChanged(_)))
+                .count();
             wake |= modes > 0;
             if modes != wanted.len() {
                 queue.last_event = now;
@@ -2905,14 +2928,25 @@ impl PluginHost {
             if remaining == 0 {
                 continue;
             }
-            // Even when ordinary events fill the queue, the plugin must learn the final mode.
+            // Even when ordinary events fill the queue, the plugin must learn the final mode and input method.
             let mut modes = queue.events.iter().filter(|e| matches!(e, WorkbenchEvent::InputModeChanged(_))).count();
+            let mut methods =
+                queue.events.iter().filter(|e| matches!(e, WorkbenchEvent::InputMethodChanged(_))).count();
             queue.events.retain(|event| {
-                if matches!(event, WorkbenchEvent::InputModeChanged(_)) {
-                    modes -= 1;
-                    if modes == 0 {
-                        return true;
+                match event {
+                    WorkbenchEvent::InputModeChanged(_) => {
+                        modes -= 1;
+                        if modes == 0 {
+                            return true;
+                        }
                     }
+                    WorkbenchEvent::InputMethodChanged(_) => {
+                        methods -= 1;
+                        if methods == 0 {
+                            return true;
+                        }
+                    }
+                    _ => {}
                 }
                 if remaining > 0
                     && !matches!(
@@ -2991,7 +3025,10 @@ impl PluginHost {
                         now.saturating_duration_since(q.last_event) >= *debounce
                             || now.saturating_duration_since(q.since) >= MAX_DEBOUNCE_WAIT
                     });
-                let has_mode = q.events.iter().any(|e| matches!(e, WorkbenchEvent::InputModeChanged(_)));
+                let has_mode = q
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, WorkbenchEvent::InputModeChanged(_) | WorkbenchEvent::InputMethodChanged(_)));
                 let mode = if has_mode { self.start_mode_delivery(key) } else { None };
                 // Keep subsequent transitions ordered in the capped host queue, not in the
                 // actor's unbounded job channel. File deltas have their own deadline.
@@ -3093,8 +3130,9 @@ impl PluginHost {
     /// when a new batch with `kinds` is queued.
     fn should_soft_cancel(running: Option<&BTreeSet<EventKind>>, kinds: &BTreeSet<EventKind>) -> bool {
         running == Some(kinds)
-            // A mode handler can be saving the prior IME state for the next transition.
+            // A mode or input-method handler can be saving the prior state for the next transition.
             && !kinds.contains(&EventKind::InputModeChanged)
+            && !kinds.contains(&EventKind::InputMethodChanged)
             && !kinds.contains(&EventKind::Scheduled)
             && !kinds.contains(&EventKind::FilesChanged)
             && !kinds.iter().any(|k| {

@@ -1,4 +1,6 @@
 /** "Mark Directory as" (project view context menu): edits Settings › Project Structure. */
+import type { FileMove } from "@/bindings";
+import { movedPath } from "@/platform/fileOps";
 import { tx, txPart } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import {
@@ -9,11 +11,18 @@ import {
   rootRole,
   validateProjectStructure,
   type FolderRole,
+  type ProjectStructureValid,
 } from "@/platform/languageSettings";
-import { attachedProjectOf, currentDetectedRoots, currentRoots, type AttachedProject } from "@/platform/projectRoots";
+import {
+  attachedProjectOf,
+  currentDetectedRoots,
+  currentRoots,
+  useProjectRoots,
+  type AttachedProject,
+} from "@/platform/projectRoots";
 import { loadSettings, useProject } from "@/platform/project";
 import type { MenuItem } from "@/ui";
-import { relativeTo } from "./paths";
+import { isInside, joinPath, relativeTo } from "./paths";
 
 const ROLES = [
   ["source", "Sources Root", "folder-source"],
@@ -121,17 +130,64 @@ export async function markDirectories(paths: string[], role: FolderRole | null):
     const before = member?.structure ?? validateProjectStructure(useProject.getState().settings?.projectStructure);
     const detected = member?.detected ?? currentDetectedRoots();
     const next = folders.reduce((ps, rel) => markFolder(ps, rel, role, detected), before);
-    for (const key of PROJECT_STRUCTURE_KEYS) {
-      if (JSON.stringify(before[key]) === JSON.stringify(next[key])) continue;
-      const setting = `projectStructure.${key}`;
-      const value = JSON.stringify(next[key]);
-      // oxlint-disable-next-line no-await-in-loop -- preserve settings write order
-      await call(
-        member
-          ? commands.projectWorkspaceMemberSet(member.root, setting, value)
-          : commands.settingsSet("project", setting, value),
-      );
-    }
+    // oxlint-disable-next-line no-await-in-loop -- preserve settings write order
+    await saveStructure(member, before, next);
   }
   if (groups.has(null)) await loadSettings();
+}
+
+/** Writes the folder lists that differ between `before` and `next`; true if any did. */
+async function saveStructure(
+  member: AttachedProject | null,
+  before: ProjectStructureValid,
+  next: ProjectStructureValid,
+): Promise<boolean> {
+  let changed = false;
+  for (const key of PROJECT_STRUCTURE_KEYS) {
+    if (JSON.stringify(before[key]) === JSON.stringify(next[key])) continue;
+    changed = true;
+    const setting = `projectStructure.${key}`;
+    const value = JSON.stringify(next[key]);
+    // oxlint-disable-next-line no-await-in-loop -- preserve settings write order
+    await call(
+      member
+        ? commands.projectWorkspaceMemberSet(member.root, setting, value)
+        : commands.settingsSet("project", setting, value),
+    );
+  }
+  return changed;
+}
+
+/**
+ * `ps` with the marks of folders (and files) that `moves` renamed or moved within `root`, and of
+ * those below them, at their new paths. A mark moved out of `root` stays where it was. `unmarked`
+ * stays too: it cancels a root detected from a build file, whose path the build file decides.
+ */
+export function moveMarks(ps: ProjectStructureValid, root: string, moves: readonly FileMove[]): ProjectStructureValid {
+  const next = { ...ps };
+  for (const key of PROJECT_STRUCTURE_KEYS) {
+    if (key === "unmarked") continue;
+    next[key] = [
+      ...new Set(
+        ps[key].map((rel) => {
+          const to = movedPath(joinPath(root, rel), moves);
+          return isInside(to, root) ? relativeTo(root, to) : rel;
+        }),
+      ),
+    ];
+  }
+  return next;
+}
+
+/** Rename/Move (and its Undo): as in IDEA, a folder keeps its Mark Directory as role. */
+export async function moveMarkedFolders(moves: readonly FileMove[]): Promise<void> {
+  const { project, settings } = useProject.getState();
+  if (!project || !moves.length || !isTauri()) return;
+  const structure = validateProjectStructure(settings?.projectStructure);
+  const reload = await saveStructure(null, structure, moveMarks(structure, project.root, moves));
+  const { root, attached } = useProjectRoots.getState();
+  for (const member of root === project.root ? attached : [])
+    // oxlint-disable-next-line no-await-in-loop -- preserve settings write order
+    await saveStructure(member, member.structure, moveMarks(member.structure, member.root, moves));
+  if (reload) await loadSettings();
 }

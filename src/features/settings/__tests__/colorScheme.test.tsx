@@ -3,6 +3,7 @@ import { useMemo } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { executeAction } from "@/platform/actions";
+import { ContextMenuHost, hideContextMenu } from "@/ui";
 import { CLEAR_COLOR, _setSchemeSource, resolvedAttribute } from "@/platform/colorScheme";
 import { setLocale } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
@@ -46,11 +47,22 @@ function SchemePage({ id }: { id: string }) {
     </PageContext.Provider>
   );
 }
-const schemePage = (id: string) => render(<SchemePage id={id} />);
+const schemePage = (id: string) =>
+  render(
+    <>
+      <SchemePage id={id} />
+      <ContextMenuHost />
+    </>,
+  );
+const chooseSchemeAction = async (label: string, locale = "en") => {
+  fireEvent.click(screen.getByRole("button", { name: locale === "en" ? "Show Scheme Actions" : "显示方案操作" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: label }));
+};
 
 beforeAll(() => preloadBuiltinPage("editor.colorScheme"));
 beforeEach(() => {
   vi.resetAllMocks();
+  hideContextMenu();
   mocks.open.mockResolvedValue("/schemes/forest.icls");
   mocks.save.mockResolvedValue("/schemes/export.icls");
   mocks.read.mockResolvedValue({
@@ -64,6 +76,18 @@ beforeEach(() => {
 
 describe("scheme actions", () => {
   beforeEach(() => schemePage("editor.colorScheme"));
+  it("offers the scheme actions from the gear menu", async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Show Scheme Actions" }));
+    expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual([
+      "Import…",
+      "Export…",
+      "Restore",
+    ]);
+    expect(screen.getByRole("menuitem", { name: "Restore" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.queryByRole("menuitem", { name: "Delete…" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Import…" }));
+    await waitFor(() => expect(value("colorScheme")).toMatch(/^custom-/));
+  });
   it("imports and selects in global scope, exports and confirms deletion", async () => {
     await run("import");
     const id = value("colorScheme") as string;
@@ -239,9 +263,7 @@ describe("doc comment scheme attributes", () => {
         act(() => fireEvent.click(screen.getByRole("checkbox", { name: locale === "en" ? "Italic" : "斜体" })));
         expect(value("colorOverrides")).toMatchObject({ dark: { [id!]: { bold: true, italic: true } } });
       }
-      act(() =>
-        fireEvent.click(screen.getByRole("button", { name: locale === "en" ? "Restore Defaults" : "恢复默认值" })),
-      );
+      await chooseSchemeAction(locale === "en" ? "Restore" : "恢复", locale === "en" ? "en" : "zh");
       expect(value("colorOverrides")).toEqual({});
     } finally {
       await act(async () => {
@@ -269,7 +291,7 @@ describe("Go scheme attributes", () => {
     }
   });
 
-  it("selects package references from the preview, inherits defaults and restores overrides", () => {
+  it("selects package references from the preview, inherits defaults and restores overrides", async () => {
     act(() => {
       stage("editor.colorScheme", "global", "editor.colorScheme", "dark");
       stage("editor.colorScheme", "global", "editor.colorOverrides", {
@@ -288,7 +310,7 @@ describe("Go scheme attributes", () => {
     });
     expect(preview.style.getPropertyValue("--syn-go-package-bold")).toBe("var(--fw-code-bold, 700)");
 
-    act(() => fireEvent.click(screen.getByRole("button", { name: "Restore Defaults" })));
+    await chooseSchemeAction("Restore");
     expect(value("colorOverrides")).toEqual({});
     expect(screen.getByRole("checkbox", { name: "Bold" })).not.toBeChecked();
   });
@@ -382,7 +404,9 @@ describe("scheme attribute state", () => {
       const preview = screen.getByLabelText("Color scheme preview");
       expect(preview.style.getPropertyValue("--syn-keyword")).toBe("#ff8f40");
       // A theme ships it: it is not an imported scheme to delete.
-      expect(screen.getByRole("button", { name: "Delete Scheme" })).toBeDisabled();
+      fireEvent.click(screen.getByRole("button", { name: "Show Scheme Actions" }));
+      await screen.findByRole("menuitem", { name: "Export…" });
+      expect(screen.queryByRole("menuitem", { name: "Delete…" })).not.toBeInTheDocument();
       await run("export");
       const exported = String(mocks.write.mock.calls.at(-1)?.[1] ?? "");
       // fsCreateFileBytes takes base64 bytes.

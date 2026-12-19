@@ -4,6 +4,7 @@ import { sshTargetId, type RemoteHostTarget } from "./model";
 import {
   chooseUploadFiles,
   chooseUploadFolder,
+  compareWithLocal,
   downloadTo,
   downloadToProject,
   ensureRoot,
@@ -30,6 +31,7 @@ const ipc = vi.hoisted(() => ({
   report: vi.fn(),
   confirm: vi.fn(),
   compare: vi.fn(),
+  compareRemote: vi.fn(),
   workflowSettings: vi.fn(() => ({
     deployment: { servers: [] as unknown[], groups: [], defaultServer: null, autoUpload: "never" },
     ssh: { configs: [] as unknown[] },
@@ -38,6 +40,7 @@ const ipc = vi.hoisted(() => ({
 vi.mock("./actions", () => ({
   downloadPaths: ipc.download,
   openComparison: ipc.compare,
+  compareRemoteFile: ipc.compareRemote,
   downloadRemoteInto: ipc.downloadInto,
   showReport: ipc.report,
 }));
@@ -284,6 +287,61 @@ it("Sync with Local… on an unmapped path says so and compares nothing", async 
   expect(ipc.notify).toHaveBeenCalledWith(
     expect.objectContaining({ level: "warning", title: "Not mapped to a project path", body: "logs" }),
   );
+});
+
+it("Compare with Local Version diffs a remote file with the local file its mapping gives", async () => {
+  const server = { ...uploadServer, id: "compare-local" };
+  ipc.root.mockResolvedValue({
+    status: "ok",
+    data: {
+      root: "/srv",
+      mappings: [
+        { local: "/project/site", deployment: "/srv/www" },
+        { local: "/project/admin", deployment: "/srv/www/admin" },
+      ],
+    },
+  });
+  ipc.list.mockImplementation(async (_: unknown, path: string) => ({
+    status: "ok",
+    data: path === "/srv" ? [{ ...existingFile, name: "index.php", path: "/srv/www/index.php", size: 42 }] : [],
+  }));
+  await compareWithLocal(server, "/srv/www/index.php");
+  expect(ipc.compareRemote).toHaveBeenCalledWith(server, "/project/site/index.php", {
+    path: "/srv/www/index.php",
+    size: 42,
+  });
+
+  // The most specific mapping wins, as for Sync with Local…; the clicked path is compared.
+  await compareWithLocal(server, "/srv/www/admin/ünïcode файл.php");
+  expect(ipc.compareRemote).toHaveBeenLastCalledWith(server, "/project/admin/ünïcode файл.php", {
+    path: "/srv/www/admin/ünïcode файл.php",
+    size: 0,
+  });
+  expect(ipc.compare).not.toHaveBeenCalled();
+});
+
+it("Compare with Local Version on an unmapped or escaping path says so and compares nothing", async () => {
+  const server = { ...uploadServer, id: "compare-unmapped" };
+  ipc.root.mockResolvedValue({
+    status: "ok",
+    data: { root: "/srv", mappings: [{ local: "/project/site", deployment: "/srv/www" }] },
+  });
+  await compareWithLocal(server, "/srv/logs/error.log");
+  await compareWithLocal(server, "/srv/www/../secrets.env");
+  // A sibling folder that only shares the mapping's prefix is not under it.
+  await compareWithLocal(server, "/srv/www-old/index.php");
+  expect(ipc.compareRemote).not.toHaveBeenCalled();
+  expect(ipc.notify).toHaveBeenCalledTimes(3);
+  expect(ipc.notify).toHaveBeenCalledWith(
+    expect.objectContaining({ level: "warning", title: "Not mapped to a project path", body: "error.log" }),
+  );
+});
+
+it("Compare with Local Version does nothing while the server root cannot be read", async () => {
+  const server = { ...uploadServer, id: "compare-offline" };
+  ipc.root.mockResolvedValue({ status: "error", error: { kind: "io", message: "Connection refused" } });
+  await compareWithLocal(server, "/srv/www/index.php");
+  expect(ipc.compareRemote).not.toHaveBeenCalled();
 });
 
 it("resolves home root and navigates custom folders for direct SSH targets", async () => {

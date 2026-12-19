@@ -1,0 +1,38 @@
+.push:where([data-phone-detail], [data-entering]) {
+  animation: push var(--dur) var(--ease);
+}
+@keyframes push {
+  from {
+    opacity: 0;
+    transform: translateX(var(--space-3));
+  }
+}
+
+/* Capture only the dismissed surface. The live page underneath stays interactive. */
+:root[data-phone-exit] {
+  view-transition-name: none;
+}
+:root[data-phone-exit]::view-transition {
+  pointer-events: none;
+}
+:root[data-phone-exit]::view-transition-group(phone-surface) {
+  animation: none;
+}
+:root[data-phone-exit]::view-transition-old(phone-surface) {
+  animation: dismiss 100ms var(--ease) both;
+}
+:root[data-phone-exit="back"]::view-transition-old(phone-surface) {
+  animation-name: back;
+}
+@keyframes dismiss {
+  to {
+    opacity: 0;
+    transform: translateY(var(--space-2));
+  }
+}
+@keyframes back {
+  to {
+    opacity: 0;
+    transform: translateX(var(--space-2));
+  }
+}

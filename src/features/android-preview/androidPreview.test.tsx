@@ -1,0 +1,475 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { _emitEditorEvent } from "@/editor/api";
+import { useProject } from "@/platform/project";
+import { useRemote } from "@/platform/remote";
+import type {
+  AndroidPreviewListResult,
+  AndroidPreviewRenderResult,
+  AndroidPreviewStatus,
+  ComposePreviewItem,
+  ProjectInfo,
+  RemoteSession,
+  Settings,
+} from "@/platform/ipc";
+import {
+  hasComposePreviewInKotlin,
+  isAndroidLayoutXmlPath,
+  isAndroidPreviewCandidatePath,
+  isAndroidResourceRelatedPath,
+  isKotlinSourcePath,
+} from "./paths";
+import { AndroidPreviewPane, SAVE_DEBOUNCE_MS } from "./AndroidPreviewPane";
+import { AndroidPreviewLayoutActions } from "./LayoutActions";
+import { modeOf, setAndroidPreviewAvailable, setAndroidPreviewMode, useAndroidPreviewModes } from "./modes";
+
+const mocks = vi.hoisted(() => ({
+  status: null as AndroidPreviewStatus | null,
+  listQueue: [] as Array<() => Promise<AndroidPreviewListResult>>,
+  listCalls: [] as Array<{ request: number; req: unknown }>,
+  renderQueue: [] as Array<() => Promise<AndroidPreviewRenderResult>>,
+  renderCalls: [] as Array<{ request: number; req: Record<string, unknown> }>,
+  readImageCalls: [] as string[],
+  cancelCalls: [] as number[],
+  installEngineCalls: [] as Array<{ reinstall: boolean; request: number }>,
+  downloadJdkCalls: [] as number[],
+  ideListeners: new Map<string, Set<(e: unknown) => void>>(),
+}));
+
+vi.mock("@tauri-apps/api/core", () => ({
+  Channel: class MockChannel<T> {
+    onmessage: (msg: T) => void = () => {};
+  },
+}));
+
+vi.mock("@/platform/ipc", async (original) => {
+  const actual = await original<typeof import("@/platform/ipc")>();
+  return {
+    ...actual,
+    isTauri: () => true,
+    onIdeEvent: (type: string, listener: (e: unknown) => void) => {
+      let set = mocks.ideListeners.get(type);
+      if (!set) {
+        set = new Set();
+        mocks.ideListeners.set(type, set);
+      }
+      set.add(listener);
+      return () => set?.delete(listener);
+    },
+    commands: {
+      ...actual.commands,
+      androidPreviewStatus: vi.fn(async () => ({ status: "ok", data: mocks.status })),
+      androidPreviewListPreviews: vi.fn(async (request: number, req: unknown) => {
+        mocks.listCalls.push({ request, req });
+        const next = mocks.listQueue.shift();
+        const data = next
+          ? await next()
+          : {
+              previews: sampleComposePreviews(),
+              hasUiTooling: true,
+              modulePath: ":app",
+              variant: "debug",
+              compiled: false,
+            };
+        return { status: "ok", data };
+      }),
+      androidPreviewRender: vi.fn(async (request: number, req: Record<string, unknown>) => {
+        mocks.renderCalls.push({ request, req });
+        const next = mocks.renderQueue.shift();
+        const data = next
+          ? await next()
+          : {
+              pngPath: "/data/android-preview/cache/abc.png",
+              version: `v-${mocks.renderCalls.length}`,
+              width: 1080,
+              height: 2400,
+              diagnostics: [],
+              cached: false,
+              resolvedTheme: "@android:style/Theme.Material.Light",
+              modulePath: ":app",
+              variant: "freeDebug",
+              hasUiTooling: true,
+            };
+        return { status: "ok", data };
+      }),
+      androidPreviewInstallEngine: vi.fn(async (reinstall: boolean, request: number) => {
+        mocks.installEngineCalls.push({ reinstall, request });
+        return new Promise(() => {});
+      }),
+      androidPreviewDownloadJdk: vi.fn(async (request: number) => {
+        mocks.downloadJdkCalls.push(request);
+        return new Promise(() => {});
+      }),
+      fsReadImage: vi.fn(async (path: string) => {
+        mocks.readImageCalls.push(path);
+        return { status: "ok", data: `data:image/png;base64,FRAME_${mocks.readImageCalls.length}` };
+      }),
+      cancelRequest: vi.fn(async (request: number) => {
+        mocks.cancelCalls.push(request);
+        return { status: "ok", data: null };
+      }),
+    },
+  };
+});
+
+function sampleComposePreviews(): ComposePreviewItem[] {
+  return [
+    {
+      id: "com.example.compose.MainActivityKt#GreetingPreview#0",
+      fqcn: "com.example.compose.MainActivityKt",
+      method: "GreetingPreview",
+      displayName: "GreetingPreview",
+      name: "",
+      group: "",
+      apiLevel: -1,
+      widthDp: null,
+      heightDp: null,
+      locale: "",
+      fontScale: 1.0,
+      showSystemUi: false,
+      showBackground: true,
+      backgroundColor: null,
+      uiMode: 0,
+      night: false,
+      device: "",
+      wallpaper: -1,
+      previewWrapperProvider: null,
+      parameterProvider: null,
+      parameterLimit: null,
+      parameterCount: 0,
+      sourceFile: "MainActivity.kt",
+      lineNumber: 87,
+    },
+    {
+      id: "com.example.compose.MainActivityKt#GreetingLightDarkPreview#0",
+      fqcn: "com.example.compose.MainActivityKt",
+      method: "GreetingLightDarkPreview",
+      displayName: "GreetingLightDarkPreview — Light",
+      name: "Light",
+      group: "",
+      apiLevel: -1,
+      widthDp: null,
+      heightDp: null,
+      locale: "",
+      fontScale: 1.0,
+      showSystemUi: false,
+      showBackground: false,
+      backgroundColor: null,
+      uiMode: 0,
+      night: false,
+      device: "",
+      wallpaper: -1,
+      previewWrapperProvider: null,
+      parameterProvider: null,
+      parameterLimit: null,
+      parameterCount: 0,
+      sourceFile: "MainActivity.kt",
+      lineNumber: 95,
+    },
+    {
+      id: "com.example.compose.MainActivityKt#GreetingLightDarkPreview#1",
+      fqcn: "com.example.compose.MainActivityKt",
+      method: "GreetingLightDarkPreview",
+      displayName: "GreetingLightDarkPreview — Dark",
+      name: "Dark",
+      group: "",
+      apiLevel: -1,
+      widthDp: null,
+      heightDp: null,
+      locale: "",
+      fontScale: 1.0,
+      showSystemUi: false,
+      showBackground: false,
+      backgroundColor: null,
+      uiMode: 33,
+      night: true,
+      device: "",
+      wallpaper: -1,
+      previewWrapperProvider: null,
+      parameterProvider: null,
+      parameterLimit: null,
+      parameterCount: 0,
+      sourceFile: "MainActivity.kt",
+      lineNumber: 95,
+    },
+  ];
+}
+
+function baseStatus(overrides: Partial<AndroidPreviewStatus> = {}): AndroidPreviewStatus {
+  return {
+    engineInstalled: true,
+    engineVersion: "17.1.1-32.5.3",
+    engineDir: "/data/android-preview/engine/17.1.1-32.5.3",
+    estimatedDownloadBytes: 188 * 1024 * 1024,
+    jdkReady: true,
+    jdkHome: "/jdks/temurin-21",
+    jdkMajor: 21,
+    jdkArch: "x64",
+    jdkError: null,
+    minJava: 21,
+    requiredArch: "x64",
+    windowsArm64: false,
+    cacheFiles: 0,
+    cacheBytes: 0,
+    workerRunning: false,
+    trusted: true,
+    defaultTheme: "@android:style/Theme.Material.Light",
+    resDirs: ["/p/app/src/main/res"],
+    modulePath: ":app",
+    variant: "freeDebug",
+    hasComposePreview: false,
+    hasUiTooling: null,
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  mocks.status = baseStatus();
+  mocks.listQueue = [];
+  mocks.listCalls = [];
+  mocks.renderQueue = [];
+  mocks.renderCalls = [];
+  mocks.readImageCalls = [];
+  mocks.cancelCalls = [];
+  mocks.installEngineCalls = [];
+  mocks.downloadJdkCalls = [];
+  mocks.ideListeners.clear();
+  useAndroidPreviewModes.setState({ byTab: {}, availableByTab: {}, fallback: "split" });
+  useRemote.setState({ session: null, lost: null, takenOver: false, reconnecting: false });
+  useProject.setState({
+    project: { root: "/p" } as ProjectInfo,
+    settings: {
+      languages: { android: { sdk: "", buildVariants: {}, previewDevice: "", previewTheme: "" } },
+    } as Settings,
+  });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  cleanup();
+  vi.clearAllMocks();
+});
+
+describe("Android layout XML & Compose Kotlin matchers", () => {
+  it("matches res/layout*/*.xml and *.kt without disk I/O", () => {
+    expect(isAndroidLayoutXmlPath("/proj/app/src/main/res/layout/activity_main.xml")).toBe(true);
+    expect(isAndroidLayoutXmlPath("D:\\proj\\app\\src\\main\\res\\layout-land\\activity_main.xml")).toBe(true);
+    expect(isAndroidLayoutXmlPath("res/layout-sw600dp/fragment_home.xml")).toBe(true);
+    expect(isKotlinSourcePath("/proj/app/src/main/kotlin/com/example/MainActivity.kt")).toBe(true);
+    expect(isAndroidPreviewCandidatePath("/proj/app/src/main/kotlin/com/example/MainActivity.kt")).toBe(true);
+
+    expect(isAndroidLayoutXmlPath("/proj/app/src/main/res/values/strings.xml")).toBe(false);
+    expect(isAndroidLayoutXmlPath("/proj/app/src/main/res/drawable/badge.xml")).toBe(false);
+    expect(isAndroidLayoutXmlPath("/proj/app/src/main/AndroidManifest.xml")).toBe(false);
+    expect(isAndroidLayoutXmlPath("/proj/app/src/main/res/layout/sub/nested.xml")).toBe(false);
+    expect(isAndroidLayoutXmlPath("/proj/app/src/main/res/layout/readme.txt")).toBe(false);
+    expect(isKotlinSourcePath("/proj/app/build.gradle.kts")).toBe(false);
+  });
+
+  it("matches sibling resource files and AndroidManifest.xml for save refresh", () => {
+    expect(isAndroidResourceRelatedPath("/proj/app/src/main/res/values/strings.xml")).toBe(true);
+    expect(isAndroidResourceRelatedPath("D:\\proj\\app\\src\\main\\AndroidManifest.xml")).toBe(true);
+    expect(isAndroidResourceRelatedPath("/proj/app/src/main/kotlin/MainActivity.kt")).toBe(false);
+  });
+
+  it("detects Compose @Preview annotations and imports while ignoring comments and strings", () => {
+    expect(hasComposePreviewInKotlin("import androidx.compose.ui.tooling.preview.Preview\n@Preview fun A() {}")).toBe(
+      true,
+    );
+    expect(hasComposePreviewInKotlin("@PreviewLightDark\n@Composable fun B() {}")).toBe(true);
+    expect(hasComposePreviewInKotlin('// @Preview\n/* /* @PreviewLightDark */ */\nval s = "@Preview"')).toBe(false);
+    expect(hasComposePreviewInKotlin("package com.example\nclass PlainRepo { fun x() = 1 }")).toBe(false);
+    expect(hasComposePreviewInKotlin("fun helper(@PreviewParameter(P::class) x: Int) {}")).toBe(false);
+  });
+});
+
+describe("AndroidPreviewLayoutActions", () => {
+  it("reflects Editor Only / Editor and Preview / Preview Only modes per tab", () => {
+    setAndroidPreviewMode("tab-1", "split");
+    render(<AndroidPreviewLayoutActions path="/p/app/src/main/res/layout/activity_main.xml" tabId="tab-1" />);
+    expect(modeOf(useAndroidPreviewModes.getState(), "tab-1")).toBe("split");
+    expect(screen.getByRole("button", { name: "Editor and Preview" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Editor Only" })).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("button", { name: "Preview Only" })).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("hides layout actions on plain Kotlin files without @Preview and shows them when available", () => {
+    const ktPath = "/p/app/src/main/kotlin/com/example/MainActivity.kt";
+    const { rerender } = render(<AndroidPreviewLayoutActions path={ktPath} tabId="kt-1" />);
+    expect(screen.queryByRole("toolbar", { name: "Android layout editor view" })).toBeNull();
+
+    act(() => setAndroidPreviewAvailable("kt-1", true));
+    rerender(<AndroidPreviewLayoutActions path={ktPath} tabId="kt-1" />);
+    expect(screen.getByRole("toolbar", { name: "Android layout editor view" })).toBeInTheDocument();
+  });
+});
+
+describe("AndroidPreviewPane state machine and rendering", () => {
+  const layoutPath = "/p/app/src/main/res/layout/activity_main.xml";
+  const composePath = "/p/app/src/main/kotlin/com/example/compose/MainActivity.kt";
+
+  it("shows local-only notice in Remote Development without invoking backend", () => {
+    useRemote.setState({ session: { target: "devbox" } as unknown as RemoteSession });
+    render(<AndroidPreviewPane path={layoutPath} tabId="t1" active />);
+    expect(screen.getByText("Android layout preview is only available locally")).toBeInTheDocument();
+    expect(mocks.renderCalls).toHaveLength(0);
+  });
+
+  it("prompts for JDK 21+ when missing and explains x64 Prism requirement on Windows ARM64", async () => {
+    mocks.status = baseStatus({ jdkReady: false, jdkMajor: null, windowsArm64: false });
+    render(<AndroidPreviewPane path={layoutPath} tabId="t1" active />);
+    expect(await screen.findByText("JDK 21 or newer is required")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Download JDK 21" })).toBeInTheDocument();
+
+    cleanup();
+    mocks.status = baseStatus({ jdkReady: false, jdkMajor: null, windowsArm64: true });
+    render(<AndroidPreviewPane path={layoutPath} tabId="t2" active />);
+    expect(await screen.findByText("x64 JDK 21 or newer is required")).toBeInTheDocument();
+    expect(screen.getByText(/Prism emulation/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Download x64 JDK 21" })).toBeInTheDocument();
+  });
+
+  it("shows engine download card with progress bar and cancel when engine is not installed", async () => {
+    mocks.status = baseStatus({ engineInstalled: false });
+    render(<AndroidPreviewPane path={layoutPath} tabId="t1" active />);
+    const btn = await screen.findByRole("button", { name: "Download Preview Engine" });
+    fireEvent.click(btn);
+    expect(await screen.findByRole("progressbar", { name: "Downloading Android preview engine" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(mocks.cancelCalls).toContain(mocks.installEngineCalls[0]!.request);
+  });
+
+  it("keeps previous frame with Rendering badge during debounced save refresh and reloads image by version", async () => {
+    let resolveSecond!: (res: AndroidPreviewRenderResult) => void;
+    const secondRender = new Promise<AndroidPreviewRenderResult>((resolve) => {
+      resolveSecond = resolve;
+    });
+    mocks.renderQueue.push(
+      async () => ({
+        pngPath: "/data/cache/same.png",
+        version: "ver-1",
+        width: 1080,
+        height: 2400,
+        diagnostics: [],
+        cached: false,
+        resolvedTheme: "@android:style/Theme.Material.Light",
+        modulePath: ":app",
+        variant: "freeDebug",
+        hasUiTooling: null,
+      }),
+      () => secondRender,
+    );
+
+    render(<AndroidPreviewPane path={layoutPath} tabId="t1" active />);
+    const img = await screen.findByRole("img", { name: "Android layout preview" });
+    expect(img).toHaveAttribute("src", "data:image/png;base64,FRAME_1");
+    expect(img).toHaveAttribute("data-preview-version", "ver-1");
+    expect(mocks.readImageCalls).toHaveLength(1);
+
+    // Emit two rapid saves: debounced into a single re-render after SAVE_DEBOUNCE_MS.
+    vi.useFakeTimers();
+    act(() => {
+      _emitEditorEvent({ type: "docSaved", doc: 1, path: layoutPath });
+      _emitEditorEvent({ type: "docSaved", doc: 2, path: "/p/app/src/main/res/values/strings.xml" });
+    });
+    expect(mocks.renderCalls).toHaveLength(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS + 20);
+    });
+    vi.useRealTimers();
+
+    expect(mocks.renderCalls).toHaveLength(2);
+    expect(screen.getByRole("img", { name: "Android layout preview" })).toHaveAttribute(
+      "src",
+      "data:image/png;base64,FRAME_1",
+    );
+    expect(screen.getByText("Rendering…")).toBeInTheDocument();
+
+    await act(async () => {
+      resolveSecond({
+        pngPath: "/data/cache/same.png",
+        version: "ver-2",
+        width: 1080,
+        height: 2400,
+        diagnostics: [
+          {
+            level: "warn",
+            code: "MISSING_CLASS",
+            message: "Missing view class com.example.CustomBanner: ClassNotFoundException",
+          },
+        ],
+        cached: false,
+        resolvedTheme: "@android:style/Theme.Material.Light",
+        modulePath: ":app",
+        variant: "freeDebug",
+        hasUiTooling: null,
+      });
+    });
+
+    await waitFor(() =>
+      expect(screen.getByRole("img", { name: "Android layout preview" })).toHaveAttribute(
+        "src",
+        "data:image/png;base64,FRAME_2",
+      ),
+    );
+    expect(mocks.readImageCalls).toHaveLength(2);
+    expect(screen.getByText("MISSING_CLASS")).toBeInTheDocument();
+    expect(screen.getByText("Unknown custom View rendered as placeholder")).toBeInTheDocument();
+  });
+
+  it("discovers Compose previews, renders wrap_content by default, keeps auto-compile OFF by default, and flags stale on save", async () => {
+    mocks.status = baseStatus({ hasComposePreview: true, hasUiTooling: true });
+    render(<AndroidPreviewPane path={composePath} tabId="compose-1" active kind="compose" />);
+
+    const img = await screen.findByRole("img", { name: "Jetpack Compose preview" });
+    expect(img).toHaveAttribute("src", "data:image/png;base64,FRAME_1");
+    expect(mocks.listCalls).toHaveLength(1);
+    expect(mocks.renderCalls).toHaveLength(1);
+    expect(mocks.renderCalls[0]!.req.kind).toBe("compose");
+    expect(mocks.renderCalls[0]!.req.fqcn).toBe("com.example.compose.MainActivityKt");
+    expect(mocks.renderCalls[0]!.req.method).toBe("GreetingPreview");
+    expect(mocks.renderCalls[0]!.req.widthDp).toBeNull();
+    expect(mocks.renderCalls[0]!.req.heightDp).toBeNull();
+
+    // Auto-compile on save defaults to unchecked; saving marks stale without triggering Gradle compile.
+    const autoCompile = screen.getByRole("checkbox", { name: "Auto-compile on save" });
+    expect(autoCompile).not.toBeChecked();
+    act(() => {
+      _emitEditorEvent({ type: "docSaved", doc: 10, path: composePath });
+    });
+    expect(
+      await screen.findByText("Code changed — click Refresh to compile and update the Compose preview."),
+    ).toBeInTheDocument();
+    expect(mocks.listCalls).toHaveLength(1);
+
+    // Switching to Multipreview Dark item updates night=true and re-renders without recompiling.
+    fireEvent.click(screen.getByRole("button", { name: "Compose preview function" }));
+    fireEvent.click(await screen.findByRole("option", { name: /GreetingLightDarkPreview — Dark/ }));
+    await waitFor(() => expect(mocks.renderCalls).toHaveLength(2));
+    expect(mocks.renderCalls[1]!.req.method).toBe("GreetingLightDarkPreview");
+    expect(mocks.renderCalls[1]!.req.night).toBe(true);
+    expect(mocks.listCalls).toHaveLength(1);
+
+    // Manual Refresh compiles via androidPreviewListPreviews({ compile: true }).
+    const refreshButtons = screen.getAllByRole("button", { name: "Build & Refresh Preview" });
+    fireEvent.click(refreshButtons[refreshButtons.length - 1]!);
+    await waitFor(() => expect(mocks.listCalls).toHaveLength(2));
+    expect((mocks.listCalls[1]!.req as { compile: boolean }).compile).toBe(true);
+  });
+
+  it("shows missing ui-tooling guidance when hasUiTooling is false", async () => {
+    mocks.status = baseStatus({ hasComposePreview: true, hasUiTooling: false });
+    mocks.listQueue.push(async () => ({
+      previews: sampleComposePreviews(),
+      hasUiTooling: false,
+      modulePath: ":app",
+      variant: "debug",
+      compiled: false,
+    }));
+    render(<AndroidPreviewPane path={composePath} tabId="compose-2" active kind="compose" />);
+
+    expect(await screen.findByText("Jetpack Compose ui-tooling dependency is missing")).toBeInTheDocument();
+    expect(screen.getByText('debugImplementation("androidx.compose.ui:ui-tooling")')).toBeInTheDocument();
+    expect(mocks.renderCalls).toHaveLength(0);
+  });
+});

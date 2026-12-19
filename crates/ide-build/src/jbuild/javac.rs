@@ -1,5 +1,5 @@
 //! Resident javac processes (`java/java-build`, `ai.openidea.javac.Server`): one JVM per JDK
-//! and JVM options, kept warm between builds, compiling one request at a time in process.
+//! and JVM options, kept warm between builds, compiling independent source sets concurrently.
 use super::*;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-const DEFAULT_MAX_HEAP: &str = "-Xmx1G";
+const DEFAULT_MAX_HEAP: &str = "-Xmx2G";
 const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(180);
 
 fn sets_heap_limit(arg: &str) -> bool {
@@ -20,33 +20,22 @@ fn sets_heap_limit(arg: &str) -> bool {
     matches!(name, "MaxHeapSize" | "MaxRAM" | "MaxRAMPercentage" | "MaxRAMFraction")
 }
 
-fn sets_collector(arg: &str) -> bool {
-    let Some(name) = arg.strip_prefix("-XX:") else { return false };
-    let name = name.trim_start_matches(['+', '-']);
-    name.starts_with("Use") && name.ends_with("GC") && name.len() > "UseGC".len()
+/// Resolve an explicit IDE limit before the arguments become part of the server pool key.
+pub(crate) fn with_heap_limit(mut args: Vec<String>, heap_mb: Option<u32>) -> Vec<String> {
+    if let Some(mb) = heap_mb.filter(|&n| n > 0) {
+        args.retain(|arg| !sets_heap_limit(arg));
+        args.push(format!("-Xmx{mb}m"));
+    }
+    args
 }
 
-fn sets_flag(arg: &str, flag: &str) -> bool {
-    arg.strip_prefix("-XX:")
-        .is_some_and(|n| n.split_once('=').map_or(n, |(k, _)| k).trim_start_matches(['+', '-']) == flag)
-}
-
-/// Bounds the resident compiler's heap and lets GC return unused pages when idle, while
-/// letting explicit options in `user` (from `.mvn/jvm.config`) win.
+/// Bounds the resident compiler's heap while keeping the JVM's default tiered JIT and
+/// multi-threaded collector for build throughput; explicit options in `user` (from
+/// `.mvn/jvm.config`) win, and the idle reaper reclaims memory after inactivity.
 fn effective_jvm_args(user: &[String]) -> Vec<String> {
-    let mut args = Vec::with_capacity(user.len() + 6);
+    let mut args = Vec::with_capacity(user.len() + 2);
     if !user.iter().any(|a| sets_heap_limit(a)) {
         args.push(DEFAULT_MAX_HEAP.to_owned());
-    }
-    if !user.iter().any(|a| sets_collector(a)) {
-        args.push("-XX:+UseSerialGC".to_owned());
-        if !user.iter().any(|a| sets_flag(a, "MinHeapFreeRatio") || sets_flag(a, "MaxHeapFreeRatio")) {
-            args.push("-XX:MinHeapFreeRatio=10".to_owned());
-            args.push("-XX:MaxHeapFreeRatio=30".to_owned());
-        }
-    }
-    if !user.iter().any(|a| sets_flag(a, "TieredStopAtLevel") || a == "-XX:-TieredCompilation") {
-        args.push("-XX:TieredStopAtLevel=1".to_owned());
     }
     if !user.iter().any(|a| a.starts_with("-Dfile.encoding=")) {
         args.push("-Dfile.encoding=UTF-8".to_owned());
@@ -438,18 +427,21 @@ mod tests {
     }
 
     #[test]
-    fn effective_jvm_args_adds_bounded_heap_and_shrink_defaults() {
-        assert_eq!(
-            effective_jvm_args(&[]),
-            strings(&[
-                "-Xmx1G",
-                "-XX:+UseSerialGC",
-                "-XX:MinHeapFreeRatio=10",
-                "-XX:MaxHeapFreeRatio=30",
-                "-XX:TieredStopAtLevel=1",
-                "-Dfile.encoding=UTF-8",
-            ]),
-        );
+    fn effective_jvm_args_adds_bounded_heap_and_encoding_defaults() {
+        assert_eq!(effective_jvm_args(&[]), strings(&["-Xmx2G", "-Dfile.encoding=UTF-8"]));
+    }
+
+    #[test]
+    fn heap_setting_overrides_project_limits_only_for_the_resident_compiler() {
+        let project = strings(&["-Xms128m", "-Xmx2g", "-XX:MaxHeapSize=2g", "-XX:MaxRAMPercentage=40", "-Dfoo=bar"]);
+        assert_eq!(with_heap_limit(project.clone(), None), project);
+        assert_eq!(with_heap_limit(project.clone(), Some(0)), project);
+        let args = with_heap_limit(project, Some(4096));
+        assert_eq!(args, strings(&["-Xms128m", "-Dfoo=bar", "-Xmx4096m"]));
+        let effective = effective_jvm_args(&args);
+        assert_eq!(effective.iter().filter(|arg| sets_heap_limit(arg)).count(), 1);
+        assert!(effective.contains(&"-Xmx4096m".to_owned()));
+        assert_eq!(with_heap_limit(Vec::new(), Some(2048)), strings(&["-Xmx2048m"]));
     }
 
     #[test]
@@ -459,20 +451,39 @@ mod tests {
             "--add-opens",
             "jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED",
         ]));
-        assert!(!args.iter().any(|a| a == "-Xmx1G"));
+        assert!(!args.iter().any(|a| a == "-Xmx2G"));
         assert!(args.iter().any(|a| a == "-Xmx4g"));
-        assert!(args.iter().any(|a| a == "-XX:+UseSerialGC"));
-        assert!(args.iter().any(|a| a == "-XX:MinHeapFreeRatio=10"));
+        assert!(args.iter().any(|a| a == "-Dfile.encoding=UTF-8"));
 
         let ram_pct = effective_jvm_args(&strings(&["-XX:MaxRAMPercentage=40"]));
-        assert!(!ram_pct.iter().any(|a| a == "-Xmx1G"));
+        assert!(!ram_pct.iter().any(|a| a == "-Xmx2G"));
 
         let custom_gc =
             effective_jvm_args(&strings(&["-XX:+UseG1GC", "-XX:TieredStopAtLevel=2", "-Dfile.encoding=ISO-8859-1"]));
         assert_eq!(
             custom_gc,
-            strings(&["-Xmx1G", "-XX:+UseG1GC", "-XX:TieredStopAtLevel=2", "-Dfile.encoding=ISO-8859-1"]),
+            strings(&["-Xmx2G", "-XX:+UseG1GC", "-XX:TieredStopAtLevel=2", "-Dfile.encoding=ISO-8859-1"]),
         );
+    }
+
+    #[test]
+    fn changing_and_clearing_the_heap_selects_the_matching_compiler() {
+        let Some(home) = std::env::var_os("JAVA_HOME").map(PathBuf::from) else {
+            eprintln!("skipped: needs JAVA_HOME");
+            return;
+        };
+        let jar = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../java/java-build/openidea-java-build.jar");
+        let pool = JavacPool::default();
+        let compiler = |heap| {
+            let jvm_args = with_heap_limit(strings(&["-Xmx256m"]), heap);
+            pool.server(&jar, &ServerKey { java_home: home.clone(), jvm_args }).unwrap()
+        };
+        let project = compiler(None);
+        let configured = compiler(Some(512));
+        assert!(!Arc::ptr_eq(&project, &configured));
+        assert!(Arc::ptr_eq(&configured, &compiler(Some(512))));
+        assert!(Arc::ptr_eq(&project, &compiler(None)));
+        pool.shutdown();
     }
 
     #[cfg(unix)]
@@ -525,8 +536,9 @@ mod tests {
 
         let invocations: Vec<String> = std::fs::read_to_string(&log_file).unwrap().lines().map(str::to_owned).collect();
         assert_eq!(invocations.len(), 2, "expected cold restart after idle retirement: {invocations:?}");
-        assert!(invocations[0].contains("-Xmx1G"), "{}", invocations[0]);
-        assert!(invocations[0].contains("-XX:MinHeapFreeRatio=10"), "{}", invocations[0]);
-        assert!(invocations[0].contains("-XX:MaxHeapFreeRatio=30"), "{}", invocations[0]);
+        assert!(invocations[0].contains("-Xmx2G"), "{}", invocations[0]);
+        assert!(invocations[0].contains("-Dfile.encoding=UTF-8"), "{}", invocations[0]);
+        assert!(!invocations[0].contains("UseSerialGC"), "{}", invocations[0]);
+        assert!(!invocations[0].contains("TieredStopAtLevel=1"), "{}", invocations[0]);
     }
 }

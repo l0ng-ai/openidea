@@ -1,0 +1,20 @@
+# OpenIDEA Android Preview Engine — pinned public Maven dependencies (SHA-256)
+# Format: <sha256>  <filename>  <url>
+# All artifacts come from Google Maven (dl.google.com) or Maven Central (repo1.maven.org).
+# Platform-specific layoutlib-runtime-17.1.1-<platform>.jar variants are resolved via layoutlib-runtime-17.1.1.module.
+2b1b06df7dba7d448023305afcef7a97652a17dc3e0f531d61f01e652ce50bb1  layoutlib-17.1.1.jar  https://dl.google.com/dl/android/maven2/com/android/tools/layoutlib/layoutlib/17.1.1/layoutlib-17.1.1.jar
+8f117f5251016bb9587dda957940f48a3578c95c6249db278e5dbb7fa197a942  layoutlib-resources-17.1.1.jar  https://dl.google.com/dl/android/maven2/com/android/tools/layoutlib/layoutlib-resources/17.1.1/layoutlib-resources-17.1.1.jar
+24d9d0877a956ebd6e586640147bc6bd52ce904f0e6ab740be0899271e354543  layoutlib-api-32.5.3.jar  https://dl.google.com/dl/android/maven2/com/android/tools/layoutlib/layoutlib-api/32.5.3/layoutlib-api-32.5.3.jar
+1c31ae4dad5fd22d6cabc938cbd24a4842c133cd2452f9daf8ca32489c909b09  sdk-common-32.5.3.jar  https://dl.google.com/dl/android/maven2/com/android/tools/sdk-common/32.5.3/sdk-common-32.5.3.jar
+5afc610d5f939fd47204da82a45974c38c6c72ce697059c1418ec65077236aea  common-32.5.3.jar  https://dl.google.com/dl/android/maven2/com/android/tools/common/32.5.3/common-32.5.3.jar
+c2c8afae90aa72cf1b94e345f793f47e4c46336f1ed5b0503afc61326035163a  annotations-32.5.3.jar  https://dl.google.com/dl/android/maven2/com/android/tools/annotations/32.5.3/annotations-32.5.3.jar
+7d1681592cef8603d8eae1606907a3285a502b0b47f85f366d5a95a09ed7244f  ninepatch-32.5.3.jar  https://dl.google.com/dl/android/maven2/com/android/tools/ninepatch/32.5.3/ninepatch-32.5.3.jar
+f264dd9f79a1fde10ce5ecc53221eff24be4c9331c830b7d52f2f08a7b633de2  kxml2-2.3.0.jar  https://repo1.maven.org/maven2/net/sf/kxml/kxml2/2.3.0/kxml2-2.3.0.jar
+b918c98a7e44dbe94ebd9fe3e40cddaadb5a93e6a78eb6008b42df237241e538  guava-33.4.0-jre.jar  https://repo1.maven.org/maven2/com/google/guava/guava/33.4.0-jre/guava-33.4.0-jre.jar
+8a8f81cf9b359e3f6dfa691a1e776985c061ef2f223c9b2c80753e1b458e8064  failureaccess-1.0.2.jar  https://repo1.maven.org/maven2/com/google/guava/failureaccess/1.0.2/failureaccess-1.0.2.jar
+9c67cc79efd6b9215b49d2a4308f5f3433537376c7c88e89bdd6729bd096e61a  kotlin-stdlib-2.2.10.jar  https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.2.10/kotlin-stdlib-2.2.10.jar
+7b0f19724082cbfcbc66e5abea2b9bc92cf08a1ea11e191933ed43801eb3cd05  annotations-23.0.0.jar  https://repo1.maven.org/maven2/org/jetbrains/annotations/23.0.0/annotations-23.0.0.jar
+57928d6e5a6edeb2abd3770a8f95ba44dce45f3b23b7a9dc2b309c581552a78b  gson-2.11.0.jar  https://repo1.maven.org/maven2/com/google/code/gson/gson/2.11.0/gson-2.11.0.jar
+8cadd43ac5eb6d09de05faecca38b917a040bb9139c7edeb4cc81c740b713281  asm-9.7.1.jar  https://repo1.maven.org/maven2/org/ow2/asm/asm/9.7.1/asm-9.7.1.jar
+9a579b54d292ad9be171d4313fd4739c635592c2b5ac3a459bbd1049cddec6a0  asm-commons-9.7.1.jar  https://repo1.maven.org/maven2/org/ow2/asm/asm-commons/9.7.1/asm-commons-9.7.1.jar
+6fc81c63db63b8811e493c624c98ae0370dd0ee4f23b4adae8a0ef450b96c2b7  animation-tooling-internal-1.13.1.jar  https://dl.google.com/dl/android/maven2/androidx/compose/animation/animation-tooling-internal/1.13.1/animation-tooling-internal-1.13.1.jar

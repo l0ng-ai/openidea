@@ -299,6 +299,14 @@
   gap: var(--space-2);
   margin-bottom: 10px;
 }
+.schemeField {
+  flex: 1;
+  min-width: 0;
+}
+/* Keep the gear beside the scheme list; a long name truncates the list instead. */
+.schemeField > div {
+  flex-wrap: nowrap;
+}
 /* Landing links of the Color Scheme root page (JetBrains-style sub-page list). */
 .schemeLinks {
   display: flex;

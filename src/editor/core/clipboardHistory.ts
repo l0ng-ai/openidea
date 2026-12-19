@@ -73,11 +73,22 @@ export function copiedText(state: EditorState): string {
   return filterCopiedText(state, text);
 }
 
+const graphemes = new Intl.Segmenter();
+
+/**
+ * Where to cut `text` at UTF-16 offset `end` without splitting a character (an emoji with its joiners, a flag,
+ * a letter with its marks): before the character `end` falls in, or after it when it starts the text.
+ */
+function cutAt(text: string, end: number): number {
+  const { index, segment } = graphemes.segment(text).containing(end)!;
+  return index > 0 ? index : segment.length;
+}
+
 /** Label of a history row: first non-blank line, shortened, plus the line count. */
 export function clipLabel(text: string, max = 80): { label: string; detail: string | undefined } {
   const lines = text.split(/\r\n?|\n/);
   const first = (lines.find((l) => l.trim()) ?? "").trim();
-  const label = first.length > max ? `${first.slice(0, max - 1)}…` : first || tx("(whitespace)");
+  const label = first.length > max ? `${first.slice(0, cutAt(first, max - 1))}…` : first || tx("(whitespace)");
   const count = /[\r\n]$/.test(text) ? lines.length - 1 : lines.length;
   return { label, detail: count > 1 ? tx`${count} lines` : undefined };
 }

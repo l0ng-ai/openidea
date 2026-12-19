@@ -104,6 +104,8 @@ DuckDB 的各个控制台共享同一个数据库，包括内存数据库。SQLi
 - 项目打开时，可以手动或让编码代理编辑这些文件：数据库工具窗口会自动读取改动，设置被修改或被删除的数据源的连接会被关闭。
 - 密码从不写入这些文件。保存的密码放在操作系统凭据存储中（钥匙串、Windows 凭据管理器或 Secret Service）；未保存的密码只在本次会话的内存中，连接时会询问。
 
+带有 JetBrains `.idea/dataSources.xml` 的项目在打开时会提示其中的数据源：**导入** 会把本项目还没有的数据源添加为项目数据源（用户名取自 `.idea/dataSources.local.xml`，`$PROJECT_DIR$` 路径会被展开）。密码仍在 JetBrains 的凭据存储中，所以首次连接时 OpenIDEA 会逐个询问。**忽略** 后本项目不再提示这些数据源。
+
 ## 浏览数据库
 
 树的结构为 数据源 › 数据库（PostgreSQL）› 架构 › `tables`、`views`、`materialized views`、`routines`、`sequences`。表下面有 `columns`、`keys`、`foreign keys`、`indexes` 和 `triggers`。节点在展开时才加载。在工具窗口的选项菜单中打开 **分别显示过程和函数** 可以把 `routines` 拆开；**显示表注释** 在表名后显示灰色单行注释。

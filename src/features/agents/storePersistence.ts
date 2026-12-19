@@ -92,6 +92,20 @@ export const HISTORY_SIZE = 50;
 export const SESSION_LOCATION_KEY = "openidea.agents.sessionLocation.v1";
 export const PINNED_MODELS_KEY = "openidea.agents.pinnedModels.v1";
 
+// Phone projects can have identical paths and task ids on different machines.
+let workspace: string | null = null;
+
+export const draftWorkspace = () => workspace;
+
+export function setDraftWorkspace(key: string | null) {
+  flushComposerDrafts();
+  workspace = key;
+}
+
+export function draftStorageKey(key: string) {
+  return workspace ? `${key}:${workspace}` : key;
+}
+
 export function load<T>(key: string, fallback: T): T {
   try {
     const saved = JSON.parse(globalThis.localStorage?.getItem(key) ?? "null") as T | null;
@@ -112,13 +126,14 @@ export function save(key: string, value: unknown) {
 interface SavedComposerDraft {
   targetProvider?: string;
   targetConfig?: AgentConfigChoice[];
+  swarm?: boolean;
   text: string;
   files: FileRef[];
 }
 
 /** Loads persisted text/file drafts from localStorage (images are omitted to respect storage quota). */
 export function loadSavedComposerDrafts(): Map<string, ComposerDraft> {
-  const saved = load<Record<string, SavedComposerDraft>>(COMPOSER_DRAFTS_KEY, {});
+  const saved = load<Record<string, SavedComposerDraft>>(draftStorageKey(COMPOSER_DRAFTS_KEY), {});
   const out = new Map<string, ComposerDraft>();
   if (!saved || typeof saved !== "object") return out;
   for (const [key, entry] of Object.entries(saved)) {
@@ -133,6 +148,7 @@ export function loadSavedComposerDrafts(): Map<string, ComposerDraft> {
       files,
       images: [],
       ...(typeof entry.targetProvider === "string" && { targetProvider: entry.targetProvider }),
+      ...(entry.swarm === true && { swarm: true }),
       ...(Array.isArray(entry.targetConfig) && {
         targetConfig: entry.targetConfig.filter((c) => c && typeof c.id === "string" && typeof c.value === "string"),
       }),
@@ -159,11 +175,17 @@ function writeComposerDrafts(composers: Map<string, ComposerDraft>) {
     }
     entries.push([
       key,
-      { text: draft.text, files: draft.files, targetProvider: draft.targetProvider, targetConfig: draft.targetConfig },
+      {
+        text: draft.text,
+        files: draft.files,
+        targetProvider: draft.targetProvider,
+        targetConfig: draft.targetConfig,
+        ...(draft.swarm && { swarm: true }),
+      },
     ]);
   }
   const trimmed = entries.slice(-MAX_SAVED_DRAFTS);
-  save(COMPOSER_DRAFTS_KEY, Object.fromEntries(trimmed));
+  save(draftStorageKey(COMPOSER_DRAFTS_KEY), Object.fromEntries(trimmed));
 }
 
 /** Immediately writes any debounced composer draft changes to localStorage. */
@@ -205,13 +227,13 @@ if (typeof window !== "undefined") {
 export function saveStashes(stashes: readonly StashedPrompt[]) {
   // Omit base64 images from localStorage to respect storage quota while keeping them in memory.
   save(
-    STASHES_KEY,
+    draftStorageKey(STASHES_KEY),
     stashes.map(({ images: _images, ...persisted }) => persisted),
   );
 }
 
 export function loadSavedStashes(): StashedPrompt[] {
-  const saved = load<StashedPrompt[]>(STASHES_KEY, []);
+  const saved = load<StashedPrompt[]>(draftStorageKey(STASHES_KEY), []);
   if (!Array.isArray(saved)) return [];
   return saved
     .filter(

@@ -8,6 +8,7 @@ import type { ReactNode } from "react";
 import { create } from "zustand";
 import { setContext } from "@/platform/context";
 import { ipcPath, isSameOrInside } from "@/platform/paths";
+import { movedPath, onFilesMoved, pendingFileMoves } from "@/platform/fileOps";
 import { basename, dirname, provideProjectDraftFlush, useProject } from "@/platform/project";
 import { editorPrefs } from "@/platform/editorSettings";
 import {
@@ -29,6 +30,7 @@ import {
   notifications,
   openFileExternally,
   opensExternally,
+  registerEditorKind,
   resolveFileEditor,
   textEditorWrapperFor,
   uriOpenerFor,
@@ -58,6 +60,7 @@ import { isUntitledUri, untitledTitle } from "@/platform/virtualDocs";
 import { isRemoteWindow, projectLocation, takeTransportSwitchSource } from "@/platform/remote";
 import { auxiliaryWindow } from "@/platform/auxWindow";
 import { fileIconName, type MenuItem } from "@/ui";
+import { FileLoading } from "./view/FileLoading";
 import {
   activateTab,
   adjacentPane,
@@ -91,6 +94,7 @@ import {
   splitAtEdge,
   sortTabs,
   splitPane,
+  replaceTab,
   swapPane,
   tabOptions,
   togglePin,
@@ -125,7 +129,7 @@ import {
   type FileViewState,
 } from "./model/session";
 import { docBackend, type DocBackend } from "./backend";
-import { isClassFile } from "@/platform/classFiles";
+import { isClassFile, isLibraryJavaSource } from "@/platform/classFiles";
 import { isVirtualUri, virtualDocument } from "@/platform/virtualDocs";
 import type { DocId, VirtualDocument } from "@/platform/ipc";
 import type { Scheduler } from "./sync/DocSync";
@@ -143,6 +147,13 @@ import { buildTabContextMenu, showEditorContextMenu } from "./contextMenus";
 // paths are `/`-separated, so use that form for tab identity as well.
 export const fileKey = (path: string) => `file:${ipcPath(path)}`;
 export const fileInput = (path: string): EditorInput => ({ kind: "file", key: fileKey(path), path });
+
+/** A file's tab while the IDE asks which editor shows it, when that takes a moment (a busy remote host). */
+export const FILE_LOADING_KIND = "file-loading";
+const loadingKey = (path: string) => `${FILE_LOADING_KIND}:${ipcPath(path)}`;
+const loadingInput = (path: string): EditorInput => ({ kind: FILE_LOADING_KIND, key: loadingKey(path), path });
+/** How long the editor choice may take before the file gets a loading tab. */
+const LOADING_TAB_AFTER_MS = 150;
 
 /** `data` of a `virtual` editor input: what the tab and its notice show. */
 export interface VirtualInputData {
@@ -244,6 +255,20 @@ function tabSortKey(input: EditorInput): string {
 
 function isTextTab(tab: Tab | null | undefined): tab is Tab & { input: { path: string } } {
   return !!tab && isTextInput(tab.input);
+}
+
+/** How long (ms) opening a library source waits for the Java server before it shows the archive's own file. */
+const LIBRARY_SOURCE_WAIT = 2000;
+
+/**
+ * The document a server answered for the class or source `path`, as editors name it. The file a
+ * server keeps for a library class (an entry of an archive) is read-only.
+ */
+function libraryTarget(path: string, target: string): string {
+  if (isVirtualUri(target)) return target;
+  const file = ipcPath(target);
+  if (path.includes("!/")) markLibraryFile(file);
+  return file;
 }
 
 /** Remembered view states of closed files, least-recently-used evicted past this. */
@@ -358,6 +383,10 @@ export class EditorController implements SlotHost {
   private sessionTimer: ReturnType<typeof setTimeout> | undefined;
   /** Restored caret / scroll per path, applied when the file's first slot is created. */
   private restoredViews = new Map<string, FileViewState>();
+  /** Library sources being looked up in the Java server. */
+  private librarySources = new Map<string, Promise<string | null>>();
+  /** The project that was told its Java server uses another JDK. */
+  private otherJavaNoticed: number | null = null;
   /** Last caret / scroll of files whose tab is no longer open (LRU-bounded), restored once on reopen. */
   private closedViews = new Map<string, FileViewState>();
   /** Tabs created by session restore; dropped silently if their file is gone. */
@@ -401,6 +430,15 @@ export class EditorController implements SlotHost {
 
   start() {
     this.manager.start();
+    this.disposers.push(
+      registerEditorKind({
+        kind: FILE_LOADING_KIND,
+        component: FileLoading,
+        title: (input) => basename(input.path ?? ""),
+        icon: (input) => fileIconName(input.path ?? ""),
+        canNavigate: () => false,
+      }),
+    );
     this.disposers.push(provideProjectDraftFlush(() => this.flushUntitledDrafts()));
     _provideNavigationHistory(() => this.nav.snapshot());
     _provideOpenEditorPaths(() => openFilePaths(useTabs.getState()));
@@ -564,6 +602,15 @@ export class EditorController implements SlotHost {
     if (prevScope) this.projectTransition = this.restoreSession(prevScope);
     if (this.manager.backend.onFsChanged)
       this.disposers.push(this.manager.backend.onFsChanged((e) => this.onFilesRemoved(e.removed)));
+    // Back / Forward and Last Edit Location keep the places in a renamed or moved file, as in IDEA.
+    this.disposers.push(
+      onFilesMoved((moves) => {
+        const moved = (path: string) => movedPath(path, moves);
+        this.nav.movePaths(moved);
+        this.vimNav.movePaths(moved);
+        this.edits.movePaths(moved);
+      }),
+    );
     if (this.manager.backend.onDiskConflict)
       this.disposers.push(this.manager.backend.onDiskConflict((e) => this.onDiskConflict(e.doc, e.path, e.deleted)));
     // A save (from any window), a reload or closing the document ends the conflict.
@@ -944,6 +991,7 @@ export class EditorController implements SlotHost {
     this.restoredTabs.delete(tabId);
     const active = this.activeTabOf();
     if (active?.id === tabId) this.setActiveSlot(slot);
+    if (isLibraryJavaSource(model.path)) void this.upgradeLibrarySource(tabId, model.path).catch(() => {});
     return slot;
   }
 
@@ -1373,13 +1421,27 @@ export class EditorController implements SlotHost {
       await this.projectTransition;
       this.checkOpening(generation);
       try {
-        const target = await call(commands.lspResolveClassFile(path));
+        const target = libraryTarget(path, await call(commands.lspResolveClassFile(path)));
         this.checkOpening(generation);
+        // A library class can resolve to a real file (a sources jar entry materialised on disk,
+        // or a server-kept source copy) rather than a virtual URI. Those must stay read-only too:
+        // mark the resolved path so isLibraryPath() keeps the document uneditable, just like the
+        // decompiled `jdt://` target. A project's own class resolving to its source is untouched.
+        if (isLibraryPath(path) && !isVirtualUri(target)) markLibraryFile(target);
         return this.openFileRequest(target, o, generation);
       } catch (e) {
         notifications().notify({ level: "warning", title: "Cannot open library class", body: String(e), group: "lsp" });
         return;
       }
+    }
+    if (isLibraryJavaSource(path)) {
+      await this.projectTransition;
+      this.checkOpening(generation);
+      // A server still starting doesn't hold the file back: its tab is replaced later (createSlot).
+      const late = new Promise<null>((resolve) => setTimeout(() => resolve(null), LIBRARY_SOURCE_WAIT));
+      const target = await Promise.race([this.librarySource(path), late]);
+      this.checkOpening(generation);
+      if (target) return this.openFileRequest(target, o, generation);
     }
     await this.projectTransition;
     this.checkOpening(generation);
@@ -1389,7 +1451,27 @@ export class EditorController implements SlotHost {
     if (!o.asText && !findTab(useTabs.getState(), fileKey(path))) {
       const kept = this.manager.get(path)?.getMeta().dirty;
       if (!kept && (o.external === false ? opensExternally(path) : await openFileExternally(path))) return;
-      const viewer = await resolveFileEditor(path);
+      const resolving = resolveFileEditor(path);
+      // Opens into another pane or a new split place their tab themselves.
+      const placed = o.edge || o.beside || o.side || o.pane;
+      const loading = !kept && !placed && (await this.showLoadingTab(path, resolving, o, generation));
+      let viewer: FileEditorResolution | null;
+      try {
+        viewer = await resolving;
+      } catch (e) {
+        if (loading) this.settleLoadingTab(path, null);
+        throw e;
+      }
+      if (loading) {
+        // Superseded by another open: a text tab still takes the loading tab's place; a viewer,
+        // which holds resources only an admitted open keeps, does not.
+        const current = this.isCurrentOpening(generation);
+        const target = viewer ? (current ? viewer.input : null) : fileInput(path);
+        if (!this.settleLoadingTab(path, target) || !current) {
+          await viewer?.rollback();
+          return;
+        }
+      }
       if (viewer) {
         const hides = kept && !documentLifecycle(viewer.input, useContributions.getState().editorKinds);
         try {
@@ -1401,6 +1483,100 @@ export class EditorController implements SlotHost {
       }
     }
     await this.admitInput(fileInput(path), o, generation);
+  }
+
+  /**
+   * Gives `path` a loading tab when choosing its editor takes longer than {@link LOADING_TAB_AFTER_MS}
+   * (the server is busy): the click shows at once, and a second click on the file finds the tab.
+   */
+  private async showLoadingTab(
+    path: string,
+    resolving: Promise<FileEditorResolution | null>,
+    o: OpenOptions,
+    generation: OpenRequest,
+  ): Promise<boolean> {
+    const slow = await Promise.race([
+      resolving.then(
+        () => false,
+        () => false,
+      ),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(true), LOADING_TAB_AFTER_MS)),
+    ]);
+    if (!slow || !this.isCurrentOpening(generation)) return false;
+    try {
+      await this.admitInput(loadingInput(path), o, generation);
+    } catch {
+      return false;
+    }
+    return !!findTab(useTabs.getState(), loadingKey(path));
+  }
+
+  /**
+   * Puts `input` in place of `path`'s loading tab, keeping its position, pin and preview state;
+   * `null` closes it. False when the loading tab is gone: the user closed it, so the open stops.
+   */
+  private settleLoadingTab(path: string, input: EditorInput | null): boolean {
+    const s = useTabs.getState();
+    const found = findTab(s, loadingKey(path));
+    if (!found) return false;
+    useTabs.setState(
+      input ? replaceTab(s, found.paneId, found.tab.id, input).state : closeTab(s, found.paneId, found.tab.id),
+      true,
+    );
+    return true;
+  }
+
+  /** Says once per project that JDK classes open from another Java version than the one chosen in the tree. */
+  private noticeOtherJava(version: number) {
+    if (this.otherJavaNoticed === this.projectGeneration) return;
+    this.otherJavaNoticed = this.projectGeneration;
+    notifications().notify({
+      level: "info",
+      title: tx`JDK classes open from Java ${version}`,
+      body: tx(
+        "The Java language server uses another JDK than this library. Choose the project JDK in Project Structure.",
+      ),
+      group: "lsp",
+    });
+  }
+
+  /** The Java server's document of a library source, or null when no server has it. */
+  private librarySource(path: string): Promise<string | null> {
+    let request = this.librarySources.get(path);
+    if (!request) {
+      request = call(commands.lspResolveLibrarySource(path))
+        .then(({ uri, otherJava }) => {
+          if (otherJava) this.noticeOtherJava(otherJava);
+          return libraryTarget(path, uri);
+        })
+        // Without a server the source still opens, as a plain file.
+        .catch(() => null)
+        .finally(() => this.librarySources.delete(path));
+      this.librarySources.set(path, request);
+    }
+    return request;
+  }
+
+  /**
+   * Replaces the tab of a library source that opened as a plain archive entry (the Java server was
+   * starting, or the tab is from a saved session) with the server's document, where it can be navigated.
+   */
+  private async upgradeLibrarySource(tabId: string, path: string) {
+    const project = this.projectGeneration;
+    const target = await this.librarySource(path);
+    if (!target) return;
+    const input = isVirtualUri(target) ? virtualInput(await virtualDocument(target)) : fileInput(target);
+    const slot = this.slots.get(tabId);
+    const at = this.locateTab(tabId);
+    if (project !== this.projectGeneration || !slot || !at || at.tab.input.path !== path) return;
+    const focused = !!slot.view && slot.view.contentDOM === document.activeElement;
+    const s = useTabs.getState();
+    if (!findTab(s, input.key)) this.restoredViews.set(target, slot.viewState());
+    const replaced = replaceTab(s, at.paneId, tabId, input);
+    useTabs.setState(replaced.state, true);
+    if (replaced.state.panes[at.paneId]!.active !== replaced.tabId) return;
+    await this.ensureSlot(replaced.tabId);
+    if (focused && this.activeTabOf()?.id === replaced.tabId) this.focus();
   }
 
   /** Opens the library class (or other server-provided document) behind `uri` read-only. */
@@ -1427,7 +1603,8 @@ export class EditorController implements SlotHost {
   }
 
   async openInput(input: EditorInput, o: OpenOptions = {}) {
-    if (input.path && isClassFile(input.path)) return this.openFile(input.path, o);
+    const { kind, path } = input;
+    if (path && (isClassFile(path) || (kind === "file" && isLibraryJavaSource(path)))) return this.openFile(path, o);
     this.recordLeaving();
     return this.admitInput(input, o, this.openingGeneration(o));
   }
@@ -2539,6 +2716,7 @@ export class EditorController implements SlotHost {
         if (path && removed.some((root) => path === root || path.startsWith(`${root}/`)))
           inputs.set(tab.input.key, tab.input);
       }
+    const gone: string[] = [];
     for (const input of inputs.values()) {
       if (inputDirty(input, kinds) === true || (input.path && this.manager.get(input.path)?.getMeta().dirty)) continue;
       // A pending output/edit can make the document dirty before this queued
@@ -2547,12 +2725,20 @@ export class EditorController implements SlotHost {
         protect: (tab) =>
           inputDirty(tab.input, kinds) === true || !!(tab.input.path && useDocMeta.getState()[tab.input.path]?.dirty),
       });
-      if (input.path) {
-        this.nav.removePath(input.path);
-        this.vimNav.removePath(input.path);
-        this.edits.removePath(input.path);
-      }
+      if (input.path) gone.push(input.path);
     }
+    if (!gone.length) return;
+    const forget = () => {
+      for (const path of gone) {
+        this.nav.removePath(path);
+        this.vimNav.removePath(path);
+        this.edits.removePath(path);
+      }
+    };
+    // The watcher can report a move's old path before the move is published: the history follows it first.
+    const pending = pendingFileMoves(useProject.getState().project?.root ?? null);
+    if (pending) void pending.then(forget);
+    else forget();
   }
 
   // --- service helpers ------------------------------------------------------------------
@@ -2623,6 +2809,15 @@ export class EditorController implements SlotHost {
     return useTabs.getState().panes[paneId]?.tabs.find((t) => t.id === tabId)?.input ?? null;
   }
 
+  async withoutNavigationHistory<T>(run: () => Promise<T>): Promise<T> {
+    this.navSuppress++;
+    try {
+      return await run();
+    } finally {
+      this.navSuppress--;
+    }
+  }
+
   closePath(path: string): Promise<boolean> {
     return this.removeGuarded((s) => {
       const keys = new Set<string>();
@@ -2649,14 +2844,18 @@ export class EditorController implements SlotHost {
     return tab?.input ?? null;
   }
 
-  onActiveInputChange(fn: (input: EditorInput | null) => void, options?: { includeReselect?: boolean }): () => void {
+  onActiveInputChange(
+    fn: (input: EditorInput | null, source?: "restore") => void,
+    options?: { includeReselect?: boolean },
+  ): () => void {
     if (options?.includeReselect) this.reselectListeners.add(fn);
     let prev = this.activeInput()?.key;
     const unsubscribe = useTabs.subscribe(() => {
       const input = this.activeInput();
       if (input?.key === prev) return;
       prev = input?.key;
-      fn(input);
+      if (this.restoring) fn(input, "restore");
+      else fn(input);
     });
     return () => {
       unsubscribe();

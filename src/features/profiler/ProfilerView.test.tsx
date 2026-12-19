@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { Profile, ProfileMode } from "@/platform/ipc";
 import { useI18n } from "@/platform/i18n";
 import { ProfilerTabs, ProfilerView } from "./ProfilerView";
-import { addSnapshot, resetProfiler, useProfiler } from "./store";
+import { addSnapshot, resetProfiler, setSnapshotThread, useProfiler } from "./store";
+import { hideContextMenu, useContextMenuStore } from "@/ui";
 
 // The method list is virtualized; jsdom has no layout, so render its rows as the real window would.
 vi.mock("@tanstack/react-virtual", () => ({
@@ -50,7 +51,35 @@ beforeEach(() => {
   resetProfiler();
   useProfiler.setState({ tab: "flame" });
 });
-afterEach(() => useI18n.setState({ texts: {} }));
+afterEach(() => {
+  useI18n.setState({ texts: {} });
+  act(() => hideContextMenu());
+});
+
+// all → Main.run → (Main.parse, Main.work → Main.sum)
+function branchy(): Profile {
+  const code = (name: string) => ({ name, file: null, line: null, kind: "code" as const });
+  return {
+    ...profile("cpu", 100),
+    frames: [code("all"), code("Main.run"), code("Main.parse"), code("Main.work"), code("Main.sum")],
+    nodes: [
+      { frame: 0, total: 100, selfWeight: 0, children: [1] },
+      { frame: 1, total: 100, selfWeight: 0, children: [2, 3] },
+      { frame: 2, total: 70, selfWeight: 70, children: [] },
+      { frame: 3, total: 30, selfWeight: 0, children: [4] },
+      { frame: 4, total: 30, selfWeight: 30, children: [] },
+    ],
+  };
+}
+
+/** Right-clicks the call tree row of `name` and runs its context menu item `label`. */
+function runRowMenu(name: string, label: string) {
+  fireEvent.contextMenu(screen.getByText(name));
+  const items = useContextMenuStore.getState().menu?.items ?? [];
+  const item = items.find((x) => "label" in x && x.label === label);
+  expect(item, `no "${label}" in the menu of ${name}`).toBeDefined();
+  act(() => (item as { run: () => void }).run());
+}
 
 describe("ProfilerView", () => {
   it("allocation profile shows bytes and marks type frames", () => {
@@ -229,5 +258,48 @@ describe("ProfilerView", () => {
     );
     render(<ProfilerView />);
     expect(screen.queryByRole("button", { name: "Thread" })).toBeNull();
+  });
+
+  it("focuses the call tree on a subtree and resets it", () => {
+    addSnapshot("App", branchy());
+    useProfiler.setState({ tab: "tree" });
+    render(<ProfilerView />);
+    // The hottest path is expanded: Main.run shows both callees, Main.work stays collapsed.
+    expect(screen.getByText("Main.parse")).toBeInTheDocument();
+    expect(screen.queryByText("Main.sum")).toBeNull();
+
+    runRowMenu("Main.work", "Focus on Subtree");
+    expect(screen.getByText("Focused on Main.work")).toBeInTheDocument();
+    const tree = screen.getByRole("tree", { name: "Call tree" });
+    expect(within(tree).queryByText("Main.run")).toBeNull();
+    expect(within(tree).queryByText("Main.parse")).toBeNull();
+    // The focused node opens on its own hottest path; shares stay of the whole profile.
+    expect(within(tree).getByText("Main.sum")).toBeInTheDocument();
+    expect(within(tree).getAllByText("30%")).toHaveLength(2);
+
+    // Focusing again inside the focused subtree narrows it further.
+    runRowMenu("Main.sum", "Focus on Subtree");
+    expect(screen.getByText("Focused on Main.sum")).toBeInTheDocument();
+    expect(within(tree).queryByText("Main.work")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Reset Focus" }));
+    expect(screen.queryByText(/^Focused on/)).toBeNull();
+    expect(within(tree).getByText("Main.run")).toBeInTheDocument();
+    expect(within(tree).getByText("Main.parse")).toBeInTheDocument();
+    // What was expanded while focused stays expanded.
+    expect(within(tree).getByText("Main.sum")).toBeInTheDocument();
+  });
+
+  it("drops the focus when another thread's profile replaces the snapshot's", () => {
+    const snapshot = addSnapshot("App", branchy());
+    useProfiler.setState({ tab: "tree" });
+    render(<ProfilerView />);
+    runRowMenu("Main.work", "Focus on Subtree");
+    expect(screen.getByText("Focused on Main.work")).toBeInTheDocument();
+
+    // Another thread: node 3 is now a different frame, so the old focus must not carry over.
+    act(() => setSnapshotThread(snapshot.id, profile("cpu", 50), 1));
+    expect(screen.queryByText(/^Focused on/)).toBeNull();
+    expect(screen.getByText("Main.run")).toBeInTheDocument();
   });
 });
