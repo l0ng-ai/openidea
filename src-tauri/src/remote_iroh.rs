@@ -8,10 +8,12 @@
 
 use crate::state::AppState;
 use ide_command::desktop_command;
-use ide_core::{IdeError, IdeResult};
+use ide_core::{CancellationToken, IdeError, IdeEvent, IdeResult};
 use ide_host::rpc::Invoke;
 use ide_jsonrpc::{Handler, Peer};
+use ide_pair::fs::{FsClient, FsEntry, FsError, FsErrorKind};
 use ide_pair::{Connection, Endpoint, EndpointAddr, RecvStream, SendStream, Ticket};
+use ide_ssh::{CustomRemoteFs, FsFuture, RemoteEntry, RemoteFs};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -350,6 +352,29 @@ impl RemoteIroh {
         }
     }
 
+    /// Opens a streaming P2P [`RemoteFs`] handle to `host_id` on the pooled QUIC connection,
+    /// transparently evicting and re-dialing once if the cached connection went stale.
+    pub async fn open_fs(&self, host_id: &str) -> IdeResult<RemoteFs> {
+        let (conn, _host_name) = self.connection(host_id).await?;
+        match FsClient::connect(conn.clone()).await {
+            Ok(client) => Ok(RemoteFs::Custom(Box::new(IrohRemoteFs::new(client)))),
+            Err(err) if conn.close_reason().is_some() || err.kind == FsErrorKind::Io => {
+                {
+                    let host_lock = self.host_lock(host_id);
+                    let _guard = host_lock.lock().await;
+                    let mut pool = self.pool.lock().await;
+                    if pool.get(host_id).is_some_and(|c| c.stable_id() == conn.stable_id()) {
+                        pool.remove(host_id);
+                    }
+                }
+                let (conn, _host_name) = self.connection(host_id).await?;
+                let client = FsClient::connect(conn).await.map_err(map_fs_error)?;
+                Ok(RemoteFs::Custom(Box::new(IrohRemoteFs::new(client))))
+            }
+            Err(err) => Err(map_fs_error(err)),
+        }
+    }
+
     /// Dials (or reuses) a pooled QUIC connection to `host_id` and waits briefly for UDP
     /// hole-punching to upgrade from initial relay to direct P2P before reporting link status.
     pub async fn probe_host(&self, host_id: &str) -> IdeResult<IrohLinkInfo> {
@@ -479,6 +504,137 @@ fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// Opens a streaming [`RemoteFs`] directly on an existing active iroh [`Connection`]
+/// (used by P2P remote development project file-promise drags).
+pub async fn open_fs_for_connection(conn: Connection) -> IdeResult<RemoteFs> {
+    let client = FsClient::connect(conn).await.map_err(map_fs_error)?;
+    Ok(RemoteFs::Custom(Box::new(IrohRemoteFs::new(client))))
+}
+
+struct IrohRemoteFs {
+    client: FsClient,
+}
+
+impl IrohRemoteFs {
+    fn new(client: FsClient) -> Self {
+        Self { client }
+    }
+}
+
+fn map_fs_error(err: FsError) -> IdeError {
+    use ide_core::error::ErrorKind;
+    let kind = match err.kind {
+        FsErrorKind::NotFound => ErrorKind::NotFound,
+        FsErrorKind::PermissionDenied => ErrorKind::PermissionDenied,
+        FsErrorKind::AlreadyExists => ErrorKind::AlreadyExists,
+        FsErrorKind::InvalidInput => ErrorKind::InvalidInput,
+        FsErrorKind::Io => ErrorKind::Io,
+        FsErrorKind::Cancelled => ErrorKind::Cancelled,
+        FsErrorKind::Unavailable => ErrorKind::Unavailable,
+    };
+    IdeError::new(kind, err.message)
+}
+
+fn map_fs_entry(entry: FsEntry) -> RemoteEntry {
+    RemoteEntry {
+        name: entry.name,
+        path: entry.path,
+        is_dir: entry.is_dir,
+        is_symlink: entry.is_symlink,
+        size: entry.size,
+        mtime: entry.mtime,
+        permissions: entry.permissions,
+    }
+}
+
+impl CustomRemoteFs for IrohRemoteFs {
+    fn home(&self) -> FsFuture<'_, IdeResult<String>> {
+        Box::pin(async move { self.client.home().await.map_err(map_fs_error) })
+    }
+
+    fn resolve<'a>(&'a self, path: &'a str) -> FsFuture<'a, IdeResult<String>> {
+        Box::pin(async move { self.client.resolve(path).await.map_err(map_fs_error) })
+    }
+
+    fn stat<'a>(&'a self, path: &'a str) -> FsFuture<'a, IdeResult<Option<RemoteEntry>>> {
+        Box::pin(async move { self.client.stat(path).await.map(|o| o.map(map_fs_entry)).map_err(map_fs_error) })
+    }
+
+    fn list<'a>(&'a self, dir: &'a str) -> FsFuture<'a, IdeResult<Vec<RemoteEntry>>> {
+        Box::pin(async move {
+            self.client.list(dir).await.map(|v| v.into_iter().map(map_fs_entry).collect()).map_err(map_fs_error)
+        })
+    }
+
+    fn read<'a>(&'a self, path: &'a str) -> FsFuture<'a, IdeResult<Vec<u8>>> {
+        Box::pin(async move { self.client.read(path).await.map_err(map_fs_error) })
+    }
+
+    fn read_bounded<'a>(&'a self, remote: &'a str, max_bytes: u64) -> FsFuture<'a, IdeResult<Vec<u8>>> {
+        Box::pin(async move { self.client.read_bounded(remote, max_bytes).await.map_err(map_fs_error) })
+    }
+
+    fn write<'a>(&'a self, path: &'a str, data: &'a [u8], mtime: Option<u32>) -> FsFuture<'a, IdeResult<()>> {
+        Box::pin(async move { self.client.write(path, data, mtime).await.map_err(map_fs_error) })
+    }
+
+    fn upload_cancellable<'a>(
+        &'a self,
+        local: &'a Path,
+        remote: &'a str,
+        preserve_time: bool,
+        cancel: &'a CancellationToken,
+    ) -> FsFuture<'a, IdeResult<()>> {
+        Box::pin(async move {
+            self.client.upload_cancellable(local, remote, false, preserve_time, cancel).await.map_err(map_fs_error)
+        })
+    }
+
+    fn upload_new<'a>(
+        &'a self,
+        local: &'a Path,
+        remote: &'a str,
+        cancel: &'a CancellationToken,
+    ) -> FsFuture<'a, IdeResult<()>> {
+        Box::pin(async move {
+            self.client.upload_cancellable(local, remote, true, false, cancel).await.map_err(map_fs_error)
+        })
+    }
+
+    fn download_cancellable<'a>(
+        &'a self,
+        remote: &'a str,
+        local: &'a Path,
+        cancel: &'a CancellationToken,
+    ) -> FsFuture<'a, IdeResult<()>> {
+        Box::pin(async move { self.client.download_cancellable(remote, local, cancel).await.map_err(map_fs_error) })
+    }
+
+    fn symlink<'a>(&'a self, target: &'a str, link: &'a str) -> FsFuture<'a, IdeResult<()>> {
+        Box::pin(async move { self.client.symlink(target, link).await.map_err(map_fs_error) })
+    }
+
+    fn create_dir<'a>(&'a self, path: &'a str) -> FsFuture<'a, IdeResult<()>> {
+        Box::pin(async move { self.client.create_dir(path).await.map_err(map_fs_error) })
+    }
+
+    fn mkdir_all<'a>(&'a self, path: &'a str) -> FsFuture<'a, IdeResult<()>> {
+        Box::pin(async move { self.client.mkdir_all(path).await.map_err(map_fs_error) })
+    }
+
+    fn remove<'a>(&'a self, path: &'a str) -> FsFuture<'a, IdeResult<()>> {
+        Box::pin(async move { self.client.remove(path).await.map_err(map_fs_error) })
+    }
+
+    fn rename<'a>(&'a self, from: &'a str, to: &'a str) -> FsFuture<'a, IdeResult<()>> {
+        Box::pin(async move { self.client.rename(from, to).await.map_err(map_fs_error) })
+    }
+
+    fn close(&self) -> FsFuture<'_, ()> {
+        Box::pin(async move { self.client.close().await })
+    }
+}
+
 /// Lists all remote `openidea-server` hosts paired with this desktop over iroh P2P.
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -492,7 +648,9 @@ pub fn iroh_hosts(state: State<'_, AppState>) -> Vec<IrohHostInfo> {
 #[tauri::command]
 #[specta::specta]
 pub async fn iroh_pair_host(state: State<'_, AppState>, ticket: String) -> IdeResult<IrohHostInfo> {
-    state.iroh.pair_ticket(&ticket).await
+    let info = state.iroh.pair_ticket(&ticket).await?;
+    state.sink.emit(IdeEvent::IrohHostsChanged);
+    Ok(info)
 }
 
 /// Forgets a paired remote P2P host and drops its pooled QUIC connection.
@@ -500,7 +658,11 @@ pub async fn iroh_pair_host(state: State<'_, AppState>, ticket: String) -> IdeRe
 #[tauri::command]
 #[specta::specta]
 pub async fn iroh_forget_host(state: State<'_, AppState>, host_id: String) -> IdeResult<bool> {
-    state.iroh.forget(&host_id).await
+    let removed = state.iroh.forget(&host_id).await?;
+    if removed {
+        state.sink.emit(IdeEvent::IrohHostsChanged);
+    }
+    Ok(removed)
 }
 
 /// Lists a directory on a paired P2P host before opening a project window.
@@ -553,7 +715,9 @@ pub async fn iroh_pair_current_ssh(window: Window, state: State<'_, AppState>) -
         .get("ticket")
         .and_then(|v| v.as_str())
         .ok_or_else(|| IdeError::internal("remote host returned an invalid pairing ticket"))?;
-    state.iroh.pair_ticket_with_ssh(ticket, Some(config.clone())).await
+    let info = state.iroh.pair_ticket_with_ssh(ticket, Some(config.clone())).await?;
+    state.sink.emit(IdeEvent::IrohHostsChanged);
+    Ok(info)
 }
 
 /// Associates (or clears) a local SSH configuration ID on a paired P2P host for 1-click SSH ↔ P2P switching.
@@ -565,7 +729,9 @@ pub fn iroh_link_ssh(
     host_id: String,
     ssh_config: Option<String>,
 ) -> IdeResult<IrohHostInfo> {
-    state.iroh.link_ssh(&host_id, ssh_config)
+    let info = state.iroh.link_ssh(&host_id, ssh_config)?;
+    state.sink.emit(IdeEvent::IrohHostsChanged);
+    Ok(info)
 }
 
 ide_command::desktop_domain!(
@@ -650,5 +816,92 @@ mod tests {
             .expect("half-close EOF must propagate without hanging")
             .unwrap();
         assert_eq!(resp, b"iroh-tunnel-ok");
+    }
+
+    #[tokio::test]
+    async fn remote_service_executes_full_remote_host_ops_over_iroh_fs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let remote_root = tmp.path().join("remote-home");
+        let local_root = tmp.path().join("local-work");
+        let cache_dir = tmp.path().join("cache");
+        std::fs::create_dir_all(&remote_root).unwrap();
+        std::fs::create_dir_all(&local_root).unwrap();
+
+        let server_ep = ide_pair::bind_local(true).await;
+        let store = ide_pair::DeviceStore::load(tmp.path().join("devices.json"));
+        let handler: ide_pair::SessionHandler = Arc::new(|_| Box::pin(async {}));
+        let listener = ide_pair::Listener::start(server_ep, store, "devbox".into(), handler, Arc::new(|| {}));
+        let (ticket, _) = listener.ticket(Duration::from_secs(60)).await;
+
+        let client_ep = ide_pair::bind_local(false).await;
+        let (conn, _) = ide_pair::connect_desktop(&client_ep, ticket.addr, "laptop", Some(&ticket.code)).await.unwrap();
+
+        let ssh = Arc::new(ide_ssh::SshManager::new(tmp.path().join("ssh-secrets.json")));
+        let service = ide_remote::RemoteService::new(ssh, cache_dir);
+        let shared_conn = conn.clone();
+        service.set_iroh_fs(Arc::new(move |_host_id: &str| {
+            let c = shared_conn.clone();
+            Box::pin(async move { open_fs_for_connection(c).await })
+        }));
+
+        let fs_conn = ide_ssh::FsConnection::Iroh { host: "devbox-id".into() };
+        let remote_str = remote_root.to_string_lossy().replace('\\', "/");
+        assert_eq!(service.resolve_path(&fs_conn, &remote_str).await.unwrap(), remote_str);
+
+        // Create folder and upload a local file into it.
+        let sub_dir = format!("{remote_str}/assets");
+        service.remote_mkdir(&fs_conn, &sub_dir).await.unwrap();
+        let local_file = local_root.join("hello.txt");
+        std::fs::write(&local_file, b"v1").unwrap();
+        let cancel = CancellationToken::new();
+        let mut progress = |_: &str, _: usize, _: usize| {};
+        let up = service
+            .upload_into(&fs_conn, std::slice::from_ref(&local_file), &sub_dir, false, &cancel, &mut progress)
+            .await
+            .unwrap();
+        assert_eq!(up.files, 1);
+        assert!(up.errors.is_empty());
+
+        // List & read_remote.
+        let entries = service.list(&fs_conn, &sub_dir).await.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "hello.txt");
+        assert_eq!(service.read_remote(&fs_conn, &entries[0].path, 1024).await.unwrap(), b"v1");
+
+        // Open for editing and verify save hook uploads back over iroh.
+        let cached = service.open_remote(&fs_conn, &entries[0].path).await.unwrap();
+        assert_eq!(service.remote_of(&cached), Some((fs_conn.clone(), entries[0].path.clone())));
+        std::fs::write(&cached, b"v2-edited").unwrap();
+        let saved = service
+            .on_saved(&ide_core::settings::Settings::default(), &local_root, &cached)
+            .await
+            .expect("remote edit save should upload")
+            .unwrap();
+        assert_eq!(saved.files, 1);
+        assert_eq!(std::fs::read(remote_root.join("assets/hello.txt")).unwrap(), b"v2-edited");
+
+        // Rename, download_into, download_entry_to, and delete.
+        let renamed = format!("{sub_dir}/renamed.txt");
+        service.remote_rename(&fs_conn, &entries[0].path, &renamed).await.unwrap();
+        let dl_dir = local_root.join("downloads");
+        std::fs::create_dir_all(&dl_dir).unwrap();
+        let dl = service
+            .download_into(&fs_conn, std::slice::from_ref(&sub_dir), &dl_dir, &cancel, &mut progress)
+            .await
+            .unwrap();
+        assert_eq!(dl.files, 1);
+        assert_eq!(std::fs::read(dl_dir.join("assets/renamed.txt")).unwrap(), b"v2-edited");
+
+        let exact_dest = local_root.join("promised.txt");
+        let promised =
+            service.download_entry_to(&fs_conn, &renamed, &exact_dest, &cancel, &mut progress).await.unwrap();
+        assert_eq!(promised.files, 1);
+        assert_eq!(std::fs::read(&exact_dest).unwrap(), b"v2-edited");
+
+        service.remote_delete(&fs_conn, &sub_dir).await.unwrap();
+        assert!(!remote_root.join("assets").exists());
+
+        conn.close(0u32.into(), b"bye");
+        listener.close().await;
     }
 }

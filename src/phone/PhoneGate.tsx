@@ -25,7 +25,7 @@ import {
   withHosts,
   type Catalog,
 } from "./catalog";
-import { AddConnection, FolderBrowser, PhoneBrand, ThroughDesktop } from "./connections";
+import { AddConnection, FolderBrowser, PhoneBrand } from "./connections";
 import { HostProjects } from "./HostProjects";
 import { forgetPhoneProject, onPhoneProjectsChanged, registerPhoneOpener, rememberPhoneProject } from "./project";
 import { recoverPhone } from "./recovery";
@@ -55,6 +55,7 @@ import {
 } from "@/platform/phoneWorkspace";
 import {
   badgeLocation,
+  badgeVia,
   hostLabels,
   transportName,
   transportOf,
@@ -65,13 +66,12 @@ import {
 import styles from "./PhoneGate.module.css";
 
 type HostScreen = {
-  kind: "projects" | "via" | "folder";
+  kind: "projects" | "folder";
   host: PhoneHost;
   session: PhoneSession;
   offline?: boolean;
-  paths?: string[];
 };
-type Screen = { kind: "loading" } | { kind: "home" } | { kind: "add"; through?: boolean } | HostScreen;
+type Screen = { kind: "loading" } | { kind: "home" } | { kind: "add" } | HostScreen;
 
 type Operation = { message: string; retry: () => void; host?: PhoneHost; error?: string; initializing?: boolean };
 type PhoneEvent = { connection: number; view: number | null; event: IdeEvent };
@@ -187,16 +187,22 @@ export function PhoneGate({
       const session = connected ?? (await connectSaved(host.id, id));
       if (!session || id !== attempt.current) return;
       if (session.id !== host.id) throw new Error(tx("The host identity changed."));
-      if (kind === "via" && !isPairedDesktop(session))
-        throw new Error(tx("Pair a desktop over P2P to open its remote projects."));
       await syncStatus();
       if (id !== attempt.current) return;
       const target = hostFor(session.id);
       if (!target) throw new Error(tx("This connection is no longer saved."));
       if (kind === "folder" && !session.commands.includes("host_list_dir"))
         throw new Error(tx("Update OpenIDEA on this host to browse folders."));
-      if (kind !== "folder") await refresh(session, target);
-      if (id !== attempt.current) return;
+      let projects: Workspace[] | undefined;
+      let rid = 0;
+      if (kind !== "folder") {
+        rid = ++refreshId.current;
+        projects = await listProjects(target, session);
+        if (id !== attempt.current) return;
+      }
+      if (projects && rid === refreshId.current && history.current.hosts.some((h) => h.id === session.id)) {
+        updateNames(refreshProjects(history.current, session, projects, new Set(windows.live.keys())));
+      }
       setScreen({ kind, host: { ...target, home: session.home }, session });
       setOperation(undefined);
       setCovered(true);
@@ -243,7 +249,14 @@ export function PhoneGate({
   /** The old workbench remains mounted and routed until a distinct backend window has opened successfully. */
   async function open(w: Workspace, target?: TaskTarget): Promise<boolean> {
     const old = windows.current;
-    if (old && sameRoute(w, old.workspace) && !usePhoneRecovery.getState().current) {
+    const screenConnection =
+      screen.kind === "projects" && !screen.offline && screen.session.id === w.hostId
+        ? screen.session.connection
+        : undefined;
+    const staleConnection =
+      (screenConnection !== undefined && screenConnection !== old?.session.connection) ||
+      hostFor(w.hostId)?.connected === false;
+    if (old && sameRoute(w, old.workspace) && !staleConnection && !usePhoneRecovery.getState().current) {
       focus(target);
       return true;
     }
@@ -474,7 +487,7 @@ export function PhoneGate({
         if (w !== active && isWindow(w, connection, view ?? null)) windows.remove(w);
       }
       if (
-        (screen.kind === "projects" || screen.kind === "folder" || screen.kind === "via") &&
+        (screen.kind === "projects" || screen.kind === "folder") &&
         screen.session.connection === connection &&
         view === undefined
       )
@@ -704,10 +717,9 @@ export function PhoneGate({
       cancel();
       return;
     }
-    if (screen.kind === "folder" || (screen.kind === "projects" && screen.paths)) {
-      setScreen({ ...screen, kind: screen.paths ? "via" : "projects", paths: undefined });
-    } else if (screen.kind === "via") setScreen({ kind: "add", through: true });
-    else if (screen.kind === "home" && current) workbench();
+    if (screen.kind === "folder") {
+      setScreen({ ...screen, kind: "projects" });
+    } else if (screen.kind === "home" && current) workbench();
     else home();
   }
   const onBack = useEffectEvent(() => {
@@ -732,7 +744,7 @@ export function PhoneGate({
     window.addEventListener("openidea:android-back", android);
     window.addEventListener("keydown", key);
     const swipe =
-      isIOSDevice() && !operation?.initializing && gate.current
+      isIOSDevice() && screen.kind !== "home" && !operation?.initializing && gate.current
         ? installSwipe(gate.current, {
             axis: "x",
             accept: (touch, event) =>
@@ -746,12 +758,10 @@ export function PhoneGate({
       window.removeEventListener("openidea:android-back", android);
       window.removeEventListener("keydown", key);
     };
-  }, [showing, operation?.initializing]);
+  }, [showing, screen.kind, operation?.initializing]);
 
   const picking =
-    screen.kind === "projects" || screen.kind === "via"
-      ? catalog.entries.filter((e) => e.hostId === screen.host.id)
-      : [];
+    screen.kind === "projects" ? catalog.entries.filter((e) => e.hostId === screen.host.id && !e.hidden) : [];
   const notice = operation ? (
     <div className={styles.notice} role={operation.error ? "alert" : "status"}>
       {!operation.error && <Spinner />}
@@ -790,6 +800,7 @@ export function PhoneGate({
   const widget = useMemo(() => {
     if (!current) return null;
     const kind = transportOf(current);
+    const isRelayed = kind === "iroh" && !current.via && relayed === true;
     const transport =
       kind === "iroh" && !current.via && relayed !== undefined
         ? relayed
@@ -807,13 +818,25 @@ export function PhoneGate({
         title={detail}
         onClick={() => void executeAction("phone.projectsAndConnections")}
       >
-        <ProjectBadge name={current.name} path={badgeLocation(current)} />
+        <ProjectBadge
+          name={current.name}
+          path={badgeLocation(current)}
+          viaTransport={badgeVia(current)}
+          className={styles.widgetBadge}
+        />
         <span data-phone-project-text="">
           <strong>
             <span>{current.name}</span>
             <Icon name="chevron-down" size={14} />
           </strong>
-          <small>{workspaceLabel(current)}</small>
+          {isRelayed ? (
+            <small className={styles.relayed}>
+              <span className={styles.relayDot} aria-hidden="true" />
+              <span>{`${t("Relay")} · ${current.hostName}`}</span>
+            </small>
+          ) : (
+            <small>{workspaceLabel(current)}</small>
+          )}
         </span>
       </button>
     );
@@ -843,21 +866,14 @@ export function PhoneGate({
               />
             )}
             {screen.kind === "add" && (
-              <AddConnection
-                hosts={catalog.hosts}
-                initial={screen.through ? "via" : undefined}
-                onCancel={catalog.hosts.length ? () => home() : undefined}
-                onConnected={paired}
-                onThrough={(host) => void selectHost(host, "via")}
-              />
+              <AddConnection onCancel={catalog.hosts.length ? () => home() : undefined} onConnected={paired} />
             )}
             {screen.kind === "projects" && (
               <HostProjects
                 host={screen.host}
                 session={screen.session}
                 offline={!!screen.offline}
-                projects={picking.filter((w) => !screen.paths || screen.paths.includes(w.path))}
-                via={screen.paths ? picking.find((w) => screen.paths?.includes(w.path))?.hostName : undefined}
+                projects={picking}
                 onBack={back}
                 onOpen={open}
                 onAllow={grant}
@@ -866,14 +882,6 @@ export function PhoneGate({
                 onPin={(w) => changeEntry(w)}
                 onRemove={(w) => changeEntry(w, true)}
                 onClose={(w) => void close(w, screen.session)}
-              />
-            )}
-            {screen.kind === "via" && (
-              <ThroughDesktop
-                host={screen.host}
-                projects={picking}
-                onSelect={(paths) => setScreen({ ...screen, kind: "projects", paths })}
-                onBack={back}
               />
             )}
             {screen.kind === "folder" && (

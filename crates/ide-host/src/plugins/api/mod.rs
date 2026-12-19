@@ -5128,8 +5128,19 @@ impl PluginApi {
                 }
             }
         }
-        // An item with its own colors (API 1.17) may leave the style empty.
-        items.retain(|d| decoration_style(&d.style) || (d.style.is_empty() && d.colors.is_some()));
+        // Inline labels (API 1.25) are drawn over the text, so they stay short and on one line.
+        if items.iter().filter_map(|d| d.label.as_deref()).any(|t| {
+            let n = t.chars().count();
+            !(1..=8).contains(&n)
+                || t.trim().is_empty()
+                || t.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        }) {
+            return Err(HostError::Invalid("a label is 1-8 characters on one line".into()));
+        }
+        // An item with its own colors (API 1.17) may leave the style empty, and so may a label.
+        items.retain(|d| {
+            decoration_style(&d.style) || (d.style.is_empty() && (d.colors.is_some() || d.label.is_some()))
+        });
         if items.iter().any(|d| d.range.start > d.range.end) {
             return Err(HostError::Invalid("reversed decoration range".into()));
         }

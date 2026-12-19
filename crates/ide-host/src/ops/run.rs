@@ -3,7 +3,7 @@ use crate::Host;
 use ide_command::command;
 use ide_core::remote_settings::RunTargetKind;
 use ide_core::{IdeError, IdeResult, RunId};
-use ide_run::{OutputChunk, RunAttach, RunConfig, RunInfo, StartOptions};
+use ide_run::{OutputChunk, RunAttach, RunClient, RunConfig, RunInfo, StartOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -454,9 +454,6 @@ pub async fn run_start(
     request: Option<ide_core::RequestId>,
 ) -> IdeResult<RunInfo> {
     super::term::apply_output_rate(host, window);
-    let on_output: Emit<OutputChunk> = Arc::new(move |chunk| {
-        let _ = on_output.send(chunk);
-    });
     let operation = config.extras.params.get("plugin.operation").cloned();
     let plugin_debug =
         config.extras.params.contains_key("__pluginJavaDebug") || config.extras.params.contains_key("__pluginDebug");
@@ -464,6 +461,13 @@ pub async fn run_start(
     let user_config_snap = user_owner.as_ref().map(|_| config.clone());
     let mut config = config;
     let project = host.project(window)?;
+    let client = RunClient::new(project.sink.clone(), move |chunk| {
+        let _ = on_output.send(chunk);
+    });
+    let on_output: Emit<OutputChunk> = {
+        let client = client.clone();
+        Arc::new(move |chunk| client.emit_output(chunk))
+    };
     let agent = host.mcp_agent_runs.launch(&project.root, window, &mut config)?;
     let cancel = request.map(|id| host.begin_request(id)).unwrap_or_default();
     let on_output = match &agent {
@@ -476,11 +480,16 @@ pub async fn run_start(
         Some(mcp) => mcp.wrap_output(on_output),
         None => on_output,
     };
+    let capture = crate::mcp::run::configs::process_capture_launch(&config);
+    let on_output = match &capture {
+        Some(capture) => capture.wrap_output(on_output),
+        None => on_output,
+    };
     let (on_output, plugin_output) = match host.plugin_host().filter(|_| project.require_trust().is_ok()) {
         Some(plugins) => plugins.wrap_run_output(window, &config.id, on_output),
         None => (on_output, None),
     };
-    let result = start_inner(host, window, config, on_output, agent.as_ref(), &cancel).await;
+    let result = start_inner(host, window, config, client, on_output, agent.as_ref(), &cancel).await;
     if let Some(agent) = &agent {
         agent.started(&result);
     }
@@ -507,6 +516,7 @@ async fn start_inner(
     host: &Host,
     window: &str,
     mut config: RunConfig,
+    client: RunClient,
     on_output: Emit<OutputChunk>,
     agent: Option<&crate::mcp::run::agent::Launch>,
     cancel: &ide_core::CancellationToken,
@@ -519,7 +529,7 @@ async fn start_inner(
     if config.extras.target.is_none() {
         config.extras.target = ide_sdk::apply::run_target(&config, &project.settings.effective()).map(str::to_owned);
     }
-    let mut sink = project.sink.clone();
+    let mut sink = client.shared_sink();
     let mut direct_stop = None;
     let mut plugin_authorized = false;
     if let Some(plugins) = host.plugin_host() {
@@ -575,7 +585,7 @@ async fn start_inner(
                 return Err(IdeError::cancelled());
             }
             project.require_trust()?;
-            return host.processes.start(
+            return host.processes.start_tapped(
                 &project.root,
                 &config,
                 &StartOptions {
@@ -588,6 +598,7 @@ async fn start_inner(
                     direct_stop: None,
                     plugin_authorized: true,
                 },
+                client,
                 sink,
                 Box::new(move |c| on_output(c)),
             );
@@ -622,10 +633,11 @@ async fn start_inner(
                 plugin_authorized,
             };
             project.require_trust()?;
-            return host.processes.start(
+            return host.processes.start_tapped(
                 &project.root,
                 &config,
                 &options,
+                client,
                 sink.clone(),
                 Box::new(move |c| on_output(c)),
             );
@@ -880,7 +892,7 @@ async fn start_inner(
         }
         None => on_output,
     };
-    host.processes.start(&project.root, &config, &options, sink, Box::new(move |c| on_output(c)))
+    host.processes.start_tapped(&project.root, &config, &options, client, sink, Box::new(move |c| on_output(c)))
 }
 
 /// The `-project` / `-workspace` an Xcode configuration builds, relative to its folder.

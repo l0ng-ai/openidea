@@ -451,7 +451,7 @@ impl Deployment<'_> {
 
     async fn download_one(&self, remote: &str, local: &Path) -> IdeResult<()> {
         match self.fs {
-            RemoteFs::Sftp(_) => self.fs.download_cancellable(remote, local, &self.cancel).await,
+            RemoteFs::Sftp(_) | RemoteFs::Custom(_) => self.fs.download_cancellable(remote, local, &self.cancel).await,
             _ => self.fs.download(remote, local).await,
         }
     }

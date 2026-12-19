@@ -139,11 +139,11 @@ pub fn coalescing_sink(sink: SharedSink, runtime: tokio::runtime::Handle) -> Sha
     })
 }
 
-/// A debug session stopped on a breakpoint, or a background project asks for confirmation:
+/// A debug session stopped on a breakpoint, an agent or a background project asks for confirmation:
 /// bounce/flash the taskbar icon (IDEA) unless the user is already looking at an OpenIDEA window.
 /// The focus check and the request both touch the windowing system, so they run on the main
 /// thread; `emit` itself can come from any worker thread.
-fn flash_taskbar_unless_focused(app: &AppHandle, owner: Option<&str>) {
+pub fn flash_taskbar_unless_focused(app: &AppHandle, owner: Option<&str>) {
     let handle = app.clone();
     let owner = owner.map(str::to_owned);
     let _ = app.run_on_main_thread(move || {

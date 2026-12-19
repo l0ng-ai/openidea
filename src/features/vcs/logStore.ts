@@ -781,6 +781,13 @@ export function installGitLog(): () => void {
       void reloadLog({ preserve: true });
     }
   });
+  // The MCP `set_git_log_filter` tool: one full value per filter, like the filter bar's chips.
+  const offLogFilter = onIdeEvent("vcsLogFilterChanged", (e) => {
+    if (e.root !== useVcs.getState().root) return;
+    if (e.branches) setLogBranches(e.branches);
+    // The Paths chip shows `paths` (with `path` as its single-path form); clear both.
+    if (e.paths) setLogFilters({ paths: e.paths, path: null });
+  });
   return () => {
     saveLogSession(useVcs.getState().root);
     cancelLogRequests();
@@ -789,6 +796,7 @@ export function installGitLog(): () => void {
     unsubscribeBookmarks();
     unsubscribeVcs();
     offMailmap();
+    offLogFilter();
     document.removeEventListener("focusin", trackFocus);
     setContext("vcsLogFocus", false);
   };
@@ -1236,8 +1244,11 @@ function loadPage(replace: boolean, id: string, before = false): Promise<void> {
       }
       const limit = Math.min(replace ? Math.max(PAGE, s.commits.length) : PAGE, cap - loaded);
       const nonNullRoots = roots.filter((r): r is string => !!r);
+      const projectRoots = useVcs.getState().roots;
+      // The Paths filter can narrow a multi-repository project to a single root: ownership
+      // still has to be resolved then, or a name another repository owns reaches the query.
       const needsBranchOwnership =
-        nonNullRoots.length > 1 && !f.branchTargets?.length && f.branches.some((ref) => ref !== "HEAD");
+        projectRoots.length > 1 && !f.branchTargets?.length && f.branches.some((ref) => ref !== "HEAD");
       const refs: Record<string, Branch[]> = needsBranchOwnership
         ? await branchesByRepo(nonNullRoots)
         : Object.fromEntries(
@@ -1246,13 +1257,24 @@ function loadPage(replace: boolean, id: string, before = false): Promise<void> {
               return cached ? [[r, cached] as const] : [];
             }),
           );
-      const knownRefs = needsBranchOwnership
+      const knownRefs: Set<string> | null = needsBranchOwnership
         ? new Set(
             Object.values(refs)
               .flat()
               .map((b) => b.name),
           )
         : null;
+      // A name another repository of the project owns is not a typo, even when the Paths filter
+      // scoped this log out of that repository; only a name no repository knows stays in the
+      // query, so a real typo still surfaces as "unknown revision". Looked up lazily: only when
+      // a filtered name is missing from the scoped repositories.
+      if (knownRefs && projectRoots.length > nonNullRoots.length) {
+        const missing = f.branches.filter((ref) => ref !== "HEAD" && !knownRefs.has(ref));
+        if (missing.length) {
+          const others = projectRoots.filter((root) => !nonNullRoots.includes(root));
+          for (const b of Object.values(await branchesByRepo(others)).flat()) knownRefs.add(b.name);
+        }
+      }
       let joined = false;
       const needsHydration = new Set<string>();
       const results = await Promise.allSettled(

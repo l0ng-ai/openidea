@@ -126,8 +126,10 @@ agent_swarm_machine_agents                   trusted            project_host bin
 agent_swarm_machines                         always             project_host bindings sync
 agent_swarm_move_member                      trusted            project_host bindings async
 agent_swarm_remove_member                    always             project_host bindings sync
+agent_swarm_rename                           always             project_host bindings sync
 agent_swarm_resume                           trusted            project_host bindings sync
 agent_swarm_stop                             always             project_host bindings sync
+agent_swarm_switch_model                     trusted            project_host bindings async
 agent_test_model                             trusted            project_host bindings async
 agent_test_model_service                     trusted            project_host bindings async
 agent_unaccept_changes                       trusted            project_host bindings async
@@ -430,6 +432,7 @@ fs_probe                                     always             project_host bin
 fs_read_dir                                  always             project_host bindings async
 fs_read_image                                always             project_host bindings async
 fs_read_range                                always             project_host bindings async
+fs_read_svg_icon                             always             project_host bindings async
 fs_read_text                                 always             project_host bindings async
 fs_read_texts                                always             project_host bindings async
 fs_real_project_path                         always             project_host bindings async
@@ -913,13 +916,13 @@ search_start                                 always             project_host bin
 search_validate                              always             project_host bindings sync
 set_recent_project_groups                    always             desktop      bindings sync
 settings_export                              always             desktop      bindings async
-settings_get                                 always             project_host bindings sync
-settings_get_global                          always             project_host bindings sync
+settings_get                                 always             project_host bindings async
+settings_get_global                          always             project_host bindings async
 settings_import                              always             desktop      bindings async
 settings_list_jetbrains_ides                 always             desktop      bindings async
 settings_read_jetbrains                      always             desktop      bindings async
 settings_removed_theme                       always             project_host bindings sync
-settings_set                                 always             project_host bindings sync
+settings_set                                 always             project_host bindings async
 settings_sync_has_local_changes              always             desktop      bindings async
 settings_sync_now                            always             desktop      bindings async
 settings_sync_test_connection                always             desktop      bindings async
@@ -931,10 +934,10 @@ spell_suggest                                always             project_host bin
 spring_route_sources                         trusted            desktop      bindings async
 ssh_askpass_answer                           always             desktop      bindings sync
 ssh_legacy_passwords                         always             project_host bindings async
-ssh_needs_secret                             always             project_host bindings sync
+ssh_needs_secret                             always             project_host bindings async
 ssh_open_terminal                            always             desktop      bindings async
-ssh_password_saved                           always             project_host bindings sync
-ssh_set_secret                               always             project_host bindings sync
+ssh_password_saved                           always             project_host bindings async
+ssh_set_secret                               always             project_host bindings async
 ssh_test                                     always             project_host bindings async
 ssh_trust_host                               always             project_host bindings async
 structural_languages                         always             project_host bindings async
@@ -1218,6 +1221,7 @@ window_open_projects                         always             desktop      bin
 window_open_remote                           always             desktop      bindings async
 window_open_settings                         always             desktop      bindings async
 window_ready_to_close                        always             desktop      bindings async
+window_request_attention                     always             desktop      bindings sync
 window_set_smooth_scrolling                  always             desktop      bindings sync
 window_set_titlebar_height                   always             desktop      bindings sync
 window_start_dictation                       always             desktop      bindings sync

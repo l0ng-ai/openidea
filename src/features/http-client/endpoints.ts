@@ -10,6 +10,7 @@ import { notifications, onEndpointsChanged, searchEndpoints, type EndpointEntry 
 import { aspnetEndpointsOf, aspnetHost } from "./aspnet/routeIndex";
 import { appendGeneratedRequests } from "./generatedRequests";
 import { headerCompletion } from "./headers";
+import { applyHostVariable } from "./hostVariable";
 import { phpEndpointsOf } from "./php/routeIndex";
 import { pythonEndpointsOf } from "./python/routeIndex";
 import { sourceReader } from "./spring/editor";
@@ -43,7 +44,8 @@ export async function endpointRequest(endpoint: EndpointEntry): Promise<string> 
     (!endpoint.pluginId && endpoint.framework === "ASP.NET Core"
       ? await aspnetHost(endpoint.path, root)
       : await findHost(endpoint.path, root, sourceReader));
-  return renderEndpoint(endpoint, host);
+  const [block] = await applyHostVariable([renderEndpoint(endpoint, host)], host);
+  return block!;
 }
 
 export async function openEndpoint(endpoint: EndpointEntry): Promise<void> {

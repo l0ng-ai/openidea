@@ -518,6 +518,37 @@ fn maven_resource_goals_work_without_plugin_metadata_at_the_reactor_root() {
 }
 
 #[test]
+fn refreshes_maven_resources_without_a_newer_timestamp() {
+    // #7340: before 3.4.0 the plugin compares timestamps. Maven uses the plugin's
+    // configuration in lib and the default-cli execution's configuration in app.
+    let root = ROOT_POM.replace("3.4.0", "3.3.1");
+    let app = APP_POM.replace(
+        "</build>",
+        "<plugins><plugin><artifactId>maven-resources-plugin</artifactId><executions>\
+         <execution><id>default-cli</id><configuration><encoding>UTF-8</encoding></configuration></execution>\
+         </executions></plugin></plugins></build>",
+    );
+    let main = "lib/src/main/resources/mapper.xml";
+    let test = "app/src/test/resources/test.txt";
+    let Some(f) = Fixture::new(&[("pom.xml", &root), ("app/pom.xml", &app), (main, "old"), (test, "old")]) else {
+        return;
+    };
+    assert_eq!(f.launch(true).failure, None);
+    let copies = [f.out("t.lib/classes/mapper.xml"), f.out("t.app/test-classes/test.txt")];
+    for (source, copy) in [main, test].into_iter().zip(&copies) {
+        assert_eq!(fs::read_to_string(copy).unwrap(), "old");
+        let path = f.root.join(source);
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        f.write(source, "updated");
+        fs::File::options().write(true).open(path).unwrap().set_modified(modified).unwrap();
+    }
+    assert_eq!(f.launch(true).failure, None);
+    for copy in copies {
+        assert_eq!(fs::read_to_string(copy).unwrap(), "updated");
+    }
+}
+
+#[test]
 fn builds_maven_modules_with_javac_and_only_what_changed() {
     let Some(f) = Fixture::new(&[
         (
@@ -932,7 +963,7 @@ fn reads_the_compile_time_constants_of_a_class_file() {
     write(
         tmp.path(),
         "p/Api.java",
-        "package p;\npublic interface Api {\n  String BASE = \"/manage/api\";\n  String V1 = BASE + \"/1\";\n  int PORT = 8080; long BIG = 1L << 40; boolean ON = true; char SEP = '/'; double RATIO = 0.5;\n  java.util.List<String> NOT_CONSTANT = java.util.List.of();\n}\n",
+        "package p;\npublic interface Api {\n  String BASE = \"/manage/api\";\n  String V1 = BASE + \"/1\";\n  String TEXT = \"\\0\\uD83D\\uDE00\";\n  int PORT = 8080; long BIG = 1L << 40; boolean ON = true; char SEP = '/'; double RATIO = 0.5;\n  java.util.List<String> NOT_CONSTANT = java.util.List.of();\n}\n",
     );
     let status = std::process::Command::new(home.join("bin/javac"))
         .args(["-d", "out", "p/Api.java"])
@@ -947,6 +978,7 @@ fn reads_the_compile_time_constants_of_a_class_file() {
         [
             ("BASE".to_owned(), V::String("/manage/api".into())),
             ("V1".to_owned(), V::String("/manage/api/1".into())),
+            ("TEXT".to_owned(), V::String("\0\u{1f600}".into())),
             ("PORT".to_owned(), V::Integer(8080)),
             ("BIG".to_owned(), V::Integer(1 << 40)),
             ("ON".to_owned(), V::Boolean(true)),
@@ -995,6 +1027,11 @@ fn reads_what_a_class_file_declares() {
         "package p;\nimport java.util.List;\npublic class C extends Thread implements Runnable {\n  public static final String K = \"k\";\n  @Deprecated public List<javax.swing.JLabel> f;\n  public Object g() { return \"x\"; }\n}\nclass Z {}\n",
     );
     assert_ne!(a.api, d.api);
+
+    // A change between supplementary characters must invalidate callers that inlined K.
+    let first = compile(r#"package p; public class C { public static final String K = "\uD83D\uDE00"; }"#);
+    let second = compile(r#"package p; public class C { public static final String K = "\uD83D\uDE01"; }"#);
+    assert_ne!(first.constants, second.constants);
 }
 
 #[test]
@@ -2682,7 +2719,11 @@ fn parallel_compilation_matches_sequential_outputs_byte_for_byte() {
 
 #[test]
 fn maven_build_without_declared_encoding_falls_back_to_project_encoding() {
-    let stripped_pom = ROOT_POM.replace("<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>", "");
+    // Maven 3.10's super POM declares UTF-8; an empty property leaves the encoding undeclared.
+    let stripped_pom = ROOT_POM.replace(
+        "<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>",
+        "<project.build.sourceEncoding/>",
+    );
     assert_ne!(ROOT_POM, stripped_pom);
     let Some(f) = Fixture::new(&[("pom.xml", &stripped_pom)]) else {
         return;

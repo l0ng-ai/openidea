@@ -264,6 +264,15 @@
 .stream:focus {
   outline: none;
 }
+/* Isolate the conversation stream from sibling layout queries (e.g. Composer's CodeMirror
+   IntersectionObserver measure) while the kept-alive tab is hidden, without blocking WebKit's
+   stale-selection flush when `[data-selection]` is set on the hidden tab. */
+.streamHidden {
+  content-visibility: hidden;
+}
+:global([data-selection]) .streamHidden {
+  content-visibility: visible;
+}
 .jumpToLatest {
   position: absolute;
   right: var(--space-3);
@@ -1334,7 +1343,8 @@
   color: var(--fg-secondary);
 }
 .permissionLine > svg,
-.error > svg {
+.error > svg,
+.notice > svg {
   flex: none;
   margin-top: calc((1.4em - 14px) / 2);
 }
@@ -1539,6 +1549,19 @@
   color: var(--danger);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+/* A warning the agent reported: kept in the conversation, quieter than an error. */
+.notice {
+  display: flex;
+  gap: var(--space-1-5);
+  align-items: flex-start;
+  color: var(--fg-muted);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.notice > svg {
+  color: var(--warning);
 }
 .errorContent {
   display: flex;

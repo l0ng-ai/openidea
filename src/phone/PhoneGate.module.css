@@ -96,25 +96,8 @@
   background: var(--bg-island);
   overflow: hidden;
 }
-.tabs {
-  flex: none;
-  --h-tab: var(--phone-hit, 44px);
-  --h-header: calc(var(--h-tab) + var(--space-2));
-  border-bottom: 1px solid var(--border);
-}
-.tabs > div:first-child {
-  flex: 1;
-}
-.tabs :global([role="tablist"]) > div {
-  flex: 1;
-  min-height: var(--phone-hit, 44px);
-}
-.tabs :global([role="tab"]) {
-  flex: 1;
-  min-height: var(--phone-hit, 44px);
-  justify-content: center;
-}
-.codeEntry input::placeholder {
+.codeEntry input::placeholder,
+.manualEntry input::placeholder {
   color: var(--fg-muted);
 }
 .deleteBody {
@@ -144,11 +127,73 @@
 }
 .step,
 .codeEntry,
+.manualEntry,
+.pairPrimary,
 .bottom,
-.codeEntry label {
+.codeEntry label,
+.manualEntry label {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+}
+.pairPrimary {
+  gap: var(--space-3);
+}
+.scanButton,
+.manualToggle {
+  width: 100%;
+  min-height: var(--phone-hit, 44px);
+  height: auto;
+  padding-block: var(--space-2);
+  font-size: 15px;
+  font-weight: 500;
+  border-radius: var(--radius-control);
+}
+.manualToggle {
+  color: var(--link);
+  --icon-color: currentColor;
+}
+.manualEntry {
+  padding-top: var(--space-1);
+}
+.secondaryChoices {
+  display: flex;
+  flex-direction: column;
+  margin-top: var(--space-1);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+}
+.helpBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-4) var(--space-4);
+}
+.helpSection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.helpSection + .helpSection {
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+.helpSection h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+.helpBody p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--fg-secondary);
+}
+.helpBody strong {
+  font-size: 13px;
+  font-weight: 530;
+  color: var(--fg-strong);
 }
 .bottom {
   padding: var(--space-3);
@@ -190,12 +235,12 @@
 .tip,
 .endpoint,
 .identity strong,
-.directory,
-.route {
+.directory {
   overflow-wrap: anywhere;
 }
 .form strong,
-.codeEntry label {
+.codeEntry label,
+.manualEntry label {
   font-weight: 530;
   color: var(--fg-strong);
 }
@@ -204,7 +249,8 @@
   border-top: 1px solid var(--border);
   padding-top: var(--space-4);
 }
-.codeEntry label {
+.codeEntry label,
+.manualEntry label {
   font-size: 13px;
 }
 .gate input {
@@ -221,7 +267,7 @@
   text-align: start;
   min-height: 50px;
   padding: var(--space-2-5, 10px) var(--space-2);
-  gap: var(--space-2-5, 10px);
+  gap: var(--space-2);
   border-radius: var(--radius-popup);
 }
 .choice > svg:last-child {
@@ -229,6 +275,8 @@
 }
 .choice + .choice {
   border-top: 1px solid var(--border);
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
 }
 .directory {
   padding: var(--space-1) var(--space-2) var(--space-1) var(--space-4);
@@ -283,18 +331,6 @@
   border-radius: var(--radius-control);
   padding: var(--space-3);
 }
-.route > span {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-height: var(--h-row);
-}
-.route > span:nth-child(2) {
-  padding-inline-start: var(--space-4);
-}
-.route > span:nth-child(3) {
-  padding-inline-start: calc(2 * var(--space-4));
-}
 .pathBar,
 .actions,
 .recovery,
@@ -311,6 +347,7 @@
 }
 .form .actions button {
   flex: 1;
+  min-height: var(--phone-hit, 44px);
   padding-inline: var(--space-3);
   font-size: 14px;
   font-weight: 500;
@@ -390,6 +427,12 @@
   min-height: var(--phone-hit, 44px);
   padding: 0 var(--space-1);
   border-radius: var(--radius-toolbar-button);
+  --remote-badge-ring: var(--bg-frame);
+}
+.widgetBadge {
+  width: 30px;
+  height: 30px;
+  font-size: 12px;
 }
 .widget > span:last-child {
   flex: 1 1 auto;
@@ -416,6 +459,23 @@
   contain: inline-size;
   font-size: var(--fs-small);
   color: var(--fg-secondary);
+}
+.widget small.relayed {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.widget small.relayed > span:last-child {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.relayDot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warning);
 }
 :global(html[data-phone-scanning]),
 :global(html[data-phone-scanning]) body,

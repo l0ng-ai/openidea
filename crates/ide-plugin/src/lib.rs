@@ -11,6 +11,7 @@
 mod actor;
 pub mod indexing;
 mod limiter;
+mod plugin_stderr;
 mod runtime;
 mod sandbox;
 pub mod search;

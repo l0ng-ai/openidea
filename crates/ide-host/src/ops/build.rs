@@ -2040,6 +2040,51 @@ pub(crate) fn structure_inputs(
     (ps, roots, jdk)
 }
 
+/// A launch build of a Java project without a build tool: the IDE's Java build compiles its
+/// Project Structure, as Build Project does, and the launch runs from the module's outputs.
+/// `None` when the project has no Java sources or no JDK to compile them.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn structure_launch_build(
+    root: &Path,
+    settings: &Settings,
+    detected: &[ide_workspace::roots::SourceFolder],
+    cache: &Path,
+    data_dir: &Path,
+    service: &ide_build::jbuild::JavaBuildService,
+    test: bool,
+    kind: BuildKind,
+    cancel: &CancellationToken,
+    on_event: &(dyn Fn(BuildEvent) + Sync),
+) -> Option<IdeResult<compile::LaunchBuild>> {
+    let (ps, roots, jdk) = structure_inputs(root, settings, detected);
+    let jdk = jdk?;
+    let jar = ide_sdk::java::java_build_jar(data_dir)?;
+    let ctx = compile::StructureBuildContext {
+        root,
+        ps: &ps,
+        roots: &roots,
+        jdk: &jdk,
+        language_level: &settings.languages.java.language_level,
+        javac_heap_mb: settings.build.javac_heap_mb,
+        cache,
+        jar: &jar,
+        service,
+    };
+    let result = match compile::structure_build(&ctx, kind, cancel, on_event) {
+        Ok(Some(result)) => result,
+        Ok(None) => return None,
+        Err(e) => return Some(Err(e)),
+    };
+    let (main, tests) = compile::structure_outputs(root, &ps);
+    let class_dirs = if test { vec![tests, main] } else { vec![main] };
+    // HotSwap scans these outputs for the classes that changed.
+    Some(Ok(compile::LaunchBuild {
+        class_dirs,
+        failure: compile::launch_failure(&result),
+        written_classes: Vec::new(),
+    }))
+}
+
 /// The project's file encoding as javac names it.
 fn project_javac_encoding(root: &Path, settings: &Settings) -> String {
     let defaults = ide_workspace::file_defaults::FileDefaults::from_settings(settings, Some(root));
@@ -3611,6 +3656,42 @@ mod cmake_reset_tests {
 #[cfg(test)]
 mod structure_encoding_tests {
     use super::*;
+
+    /// Run, debug and HotSwap of a project without Maven or Gradle compile it the way Build
+    /// Project does, then run from its output folder.
+    #[test]
+    fn a_launch_of_a_project_without_a_build_tool_compiles_its_project_structure() {
+        if ide_sdk::java::installed_jdks().is_empty() {
+            eprintln!("skipped: no JDK installed");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("app");
+        let source = root.join("src/com/a/Greeter.java");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&source, "package com.a;\npublic class Greeter { public String hi() { return \"hi\"; } }\n")
+            .unwrap();
+        let detected = ide_workspace::roots::detect(&root);
+        let mut settings = Settings::default();
+        settings.project_structure.source_roots = vec!["src".into()];
+        let (cache, data) = (tmp.path().join("cache"), tmp.path().join("data"));
+        let service = ide_build::jbuild::JavaBuildService::default();
+        let cancel = CancellationToken::new();
+        let build = |kind| {
+            structure_launch_build(&root, &settings, &detected, &cache, &data, &service, false, kind, &cancel, &|_| {})
+                .expect("the project's Java sources are built")
+                .unwrap()
+        };
+        let built = build(BuildKind::Build);
+        assert_eq!(built.failure, None);
+        let out = root.join("out/production/app");
+        assert_eq!(built.class_dirs, std::slice::from_ref(&out));
+        assert!(out.join("com/a/Greeter.class").is_file());
+
+        std::fs::write(&source, "package com.a;\npublic class Greeter { public String hi() { return 1; } }\n").unwrap();
+        let failed = build(BuildKind::Build);
+        assert!(failed.failure.as_deref().is_some_and(|f| f.contains("Greeter.java")), "{:?}", failed.failure);
+    }
 
     #[test]
     fn a_project_structure_build_compiles_in_the_project_encoding() {

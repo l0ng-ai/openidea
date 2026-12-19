@@ -2489,6 +2489,37 @@ fn check_incoming_refs_reads_the_remote_without_fetching_objects_or_tracking_ref
 }
 
 #[test]
+fn background_fetch_leaves_auto_maintenance_to_manual_fetch() {
+    use ide_core::workflow_settings::FetchTagsMode::Auto;
+
+    let (fx, bare) = Fixture::with_origin();
+    fx.push_from_other(&bare, "incoming.txt", "incoming\n");
+    // Make automatic maintenance observable and synchronous, even in this tiny repository.
+    for (key, value) in [
+        ("maintenance.auto", "true"),
+        ("maintenance.autoDetach", "false"),
+        ("gc.autoDetach", "false"),
+        ("maintenance.gc.enabled", "false"),
+        ("maintenance.loose-objects.enabled", "true"),
+        ("maintenance.loose-objects.auto", "1"),
+        ("fetch.unpackLimit", "100"),
+    ] {
+        fx.git(&["config", key, value]);
+    }
+    let no_packs = || fx.git(&["count-objects", "-v"]).lines().any(|line| line == "packs: 0");
+    let repo = fx.repo();
+    let (cancel, out) = quiet();
+    let fetched = repo.fetch_in_background(&[], &cancel, &out).unwrap();
+    assert!(fetched.remotes[0].error.is_none());
+    assert_eq!(fx.git(&["rev-parse", "origin/main"]), git_in(&bare, &["rev-parse", "main"]));
+    assert!(no_packs(), "background fetch unexpectedly packed loose objects");
+
+    let manual = repo.fetch_report(None, Auto, &cancel, &out).unwrap();
+    assert!(manual.remotes[0].error.is_none());
+    assert!(!no_packs(), "manual fetch should still run configured maintenance");
+}
+
+#[test]
 fn fetch_report_keeps_prunes_from_the_remotes_that_succeeded() {
     use ide_core::workflow_settings::FetchTagsMode::{Auto, Sync};
 

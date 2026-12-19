@@ -8,6 +8,7 @@ import type { RunConfig } from "@/platform/ipc";
 import { formatArgs, parseArgs } from "../configs";
 import { isJunitRunner } from "../application";
 import { JUNIT_RUNNER_MAIN } from "@/platform/javaLaunch";
+import { lastGradleTestTask } from "@/platform/buildModel";
 import { appendScriptArgs } from "../scriptArgs";
 import { djangoTestsOf } from "../djangoTypes";
 import { goTestParts, withoutGoSelection } from "../goArguments";
@@ -185,8 +186,12 @@ function jvmArgs(config: RunConfig, paths: string[][]): string[] | null {
       instrumentationClass + filters.join(","),
     ];
   }
-  const filters = [...unique(tests.map((t) => `${t.cls}.${t.method}`)), ...classes];
-  return [...dropFlag(config.args, ["--tests"]), ...filters.flatMap((f) => ["--tests", f])];
+  const filters = [...unique(tests.map((t) => `${t.cls}.${t.method}`)), ...classes].flatMap((f) => ["--tests", f]);
+  const args = dropFlag(config.args, ["--tests"]);
+  // `--tests` applies to the task just before it: the run's last test task (`checkstyleMain
+  // :api:unitTests jar`), else `test` (a `build` or `check` run).
+  const at = lastGradleTestTask(args);
+  return at < 0 ? [...args, "test", ...filters] : [...args.slice(0, at + 1), ...filters, ...args.slice(at + 1)];
 }
 
 /** Leaf test paths under the given nodes (a node without reported children stands for itself). */
