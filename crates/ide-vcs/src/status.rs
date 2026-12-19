@@ -6,8 +6,9 @@ use gix::status::index_worktree::Item as WtItem;
 use gix::status::plumbing::index_as_worktree::{Change as WtChange, EntryStatus};
 use ide_core::IdeResult;
 use ide_core::ignored::IgnoredNames;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 #[derive(Default)]
 struct Entry {
@@ -95,6 +96,73 @@ fn drop_line_ending_only(r: &Repo, rows: Vec<FileStatus>) -> Vec<FileStatus> {
         .collect()
 }
 
+/// Bound so a long-lived repository cannot keep a fact for every path it has ever modified.
+const LINE_ENDING_CACHE_CAP: usize = 4096;
+/// A file whose mtime is this recent may still be rewritten in the same timestamp tick.
+const STAT_RACY: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct LineEndingStat {
+    mtime: SystemTime,
+    size: u64,
+    #[cfg(unix)]
+    ctime: (i64, i64),
+}
+
+#[derive(Clone)]
+struct LineEndingFacts {
+    stat: LineEndingStat,
+    has_cr: bool,
+    /// Hash of the worktree bytes with CRLF read as LF. Set when `has_cr`.
+    normalized: Option<gix::ObjectId>,
+}
+
+/// Per-path CR flag and normalized hash. The candidate answer is recomputed against the
+/// current index entry, so a staged blob change does not need another file read.
+#[derive(Default)]
+pub(crate) struct LineEndingCache {
+    entries: HashMap<String, LineEndingFacts>,
+    order: VecDeque<String>,
+}
+
+impl LineEndingCache {
+    fn get(&self, path: &str, stat: LineEndingStat) -> Option<LineEndingFacts> {
+        self.entries.get(path).filter(|facts| facts.stat == stat).cloned()
+    }
+
+    fn insert(&mut self, path: String, facts: LineEndingFacts) {
+        if self.entries.insert(path.clone(), facts).is_none() {
+            self.order.push_back(path);
+        }
+        while self.entries.len() > LINE_ENDING_CACHE_CAP {
+            let Some(old) = self.order.pop_front() else { break };
+            self.entries.remove(&old);
+        }
+    }
+
+    fn remove(&mut self, path: &str) {
+        if self.entries.remove(path).is_some() {
+            self.order.retain(|kept| kept != path);
+        }
+    }
+}
+
+fn file_stat(meta: &std::fs::Metadata) -> Option<LineEndingStat> {
+    Some(LineEndingStat {
+        mtime: meta.modified().ok()?,
+        size: meta.len(),
+        #[cfg(unix)]
+        ctime: {
+            use std::os::unix::fs::MetadataExt;
+            (meta.ctime(), meta.ctime_nsec())
+        },
+    })
+}
+
+fn stat_reliable(stat: LineEndingStat) -> bool {
+    SystemTime::now().duration_since(stat.mtime).is_ok_and(|age| age >= STAT_RACY)
+}
+
 /// The worktree-modified rows whose file, with CRLF read as LF, hashes to the index entry's blob.
 fn line_ending_candidates(r: &Repo, rows: &[FileStatus]) -> HashSet<String> {
     let modified: Vec<&FileStatus> = rows.iter().filter(|f| f.unstaged == Some(ChangeKind::Modified)).collect();
@@ -115,15 +183,57 @@ fn line_ending_candidates(r: &Repo, rows: &[FileStatus]) -> HashSet<String> {
             if !matches!(entry.mode, gix::index::entry::Mode::FILE | gix::index::entry::Mode::FILE_EXECUTABLE) {
                 return false;
             }
-            let Ok(mut bytes) = std::fs::read(r.root().join(&row.rel_path)) else { return false };
-            if !bytes.contains(&b'\r') {
-                return false;
-            }
-            gix::objs::compute_hash(entry.id.kind(), gix::objs::Kind::Blob, crlf_to_lf(&mut bytes))
-                .is_ok_and(|id| id == entry.id)
+            let Some(facts) = line_ending_facts(r, &row.rel_path, entry.id.kind()) else { return false };
+            facts.has_cr && facts.normalized == Some(entry.id)
         })
         .map(|row| row.rel_path.clone())
         .collect()
+}
+
+fn line_ending_facts(r: &Repo, rel_path: &str, kind: gix::hash::Kind) -> Option<LineEndingFacts> {
+    let path = r.root().join(rel_path);
+    let meta = std::fs::metadata(&path).ok()?;
+    if !meta.is_file() {
+        r.line_endings.lock().unwrap_or_else(|p| p.into_inner()).remove(rel_path);
+        return None;
+    }
+    let stat = file_stat(&meta);
+    let reliable = stat.filter(|stat| stat_reliable(*stat));
+    if let Some(stat) = reliable
+        && let Some(facts) = r.line_endings.lock().unwrap_or_else(|p| p.into_inner()).get(rel_path, stat)
+    {
+        return Some(facts);
+    }
+    let mut bytes = read_for_line_ending(&path).ok()?;
+    let has_cr = bytes.contains(&b'\r');
+    let normalized = if has_cr {
+        Some(gix::objs::compute_hash(kind, gix::objs::Kind::Blob, crlf_to_lf(&mut bytes)).ok()?)
+    } else {
+        None
+    };
+    let facts = LineEndingFacts {
+        stat: stat.unwrap_or(LineEndingStat {
+            mtime: SystemTime::UNIX_EPOCH,
+            size: bytes.len() as u64,
+            #[cfg(unix)]
+            ctime: (0, 0),
+        }),
+        has_cr,
+        normalized,
+    };
+    let mut cache = r.line_endings.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(stat) = reliable {
+        cache.insert(rel_path.to_owned(), LineEndingFacts { stat, ..facts.clone() });
+    } else {
+        cache.remove(rel_path);
+    }
+    Some(facts)
+}
+
+fn read_for_line_ending(path: &Path) -> std::io::Result<Vec<u8>> {
+    #[cfg(test)]
+    LINE_ENDING_READS.with(|n| n.set(n.get() + 1));
+    std::fs::read(path)
 }
 
 // The write cursor never passes the read cursor, so the hash needs no second file-sized buffer.
@@ -640,6 +750,17 @@ fn run_between_read_and_write() {
 thread_local! {
     static BETWEEN_READ_AND_WRITE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         std::cell::RefCell::new(None);
+    static LINE_ENDING_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn line_ending_reads() -> usize {
+    LINE_ENDING_READS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn reset_line_ending_reads() {
+    LINE_ENDING_READS.with(|n| n.set(0));
 }
 
 #[cfg(test)]
@@ -1052,5 +1173,81 @@ mod tests {
             .output()
             .unwrap();
         assert!(after.stdout.is_empty(), "git add changed nothing: {}", String::from_utf8_lossy(&after.stdout));
+    }
+
+    fn trusted_repo(dir: &Path) -> Repo {
+        let repo = Repo::discover(dir).unwrap().expect("repository found");
+        repo.set_execution_allowed(true);
+        repo
+    }
+
+    /// A refresh of an unchanged modified file must not read that file again for the CRLF check.
+    #[test]
+    fn a_second_status_does_not_reread_an_unchanged_file_for_the_crlf_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        git(dir, &["init", "-q"]);
+        git(dir, &["config", "user.name", "Test User"]);
+        git(dir, &["config", "user.email", "test@example.com"]);
+        git(dir, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        commit_all(dir, "base");
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+
+        let repo = trusted_repo(dir);
+        reset_line_ending_reads();
+        let first: Vec<String> = repo.status().unwrap().into_iter().map(|f| f.rel_path).collect();
+        assert_eq!(first, ["a.txt"]);
+        let after_first = line_ending_reads();
+        assert!(after_first >= 1, "the first status reads the modified file for the CRLF check");
+
+        let second: Vec<String> = repo.status().unwrap().into_iter().map(|f| f.rel_path).collect();
+        assert_eq!(second, first);
+        assert_eq!(line_ending_reads(), after_first, "an unchanged file is not read again for the CRLF check");
+    }
+
+    /// Cached CR flag and normalized hash must not keep the previous Changes answer after the
+    /// worktree bytes or the index blob change.
+    #[test]
+    fn changing_content_or_the_index_invalidates_the_cached_crlf_answer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        git(dir, &["init", "-q"]);
+        git(dir, &["config", "user.name", "Test User"]);
+        git(dir, &["config", "user.email", "test@example.com"]);
+        git(dir, &["config", "commit.gpgsign", "false"]);
+        git(dir, &["config", "core.autocrlf", "false"]);
+        std::fs::write(dir.join(".gitattributes"), "*.js text eol=lf\n").unwrap();
+        std::fs::write(dir.join("crlf.js"), "const a = 1;\nexport default a;\n").unwrap();
+        commit_all(dir, "base");
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(dir.join("crlf.js"), "const a = 1;\r\nexport default a;\r\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+
+        let repo = trusted_repo(dir);
+        assert!(repo.status().unwrap().is_empty(), "the line-ending-only file is hidden");
+        assert!(repo.status().unwrap().is_empty(), "the same answer is reused while nothing changed");
+
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(dir.join("crlf.js"), "const a = 2;\r\nexport default a;\r\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let listed: Vec<String> = repo.status().unwrap().into_iter().map(|f| f.rel_path).collect();
+        assert_eq!(listed, ["crlf.js"], "a real edit is listed after the content change");
+
+        // Restore a line-ending-only worktree, then point the index at another blob without
+        // touching the worktree file. The cached hash must be checked against the new entry.
+        std::fs::write(dir.join("crlf.js"), "const a = 1;\r\nexport default a;\r\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        assert!(repo.status().unwrap().is_empty(), "the restored CRLF-only file is hidden again");
+        std::fs::write(dir.join("other.js"), "const other = 1;\n").unwrap();
+        let hashed = Command::new("git").current_dir(dir).args(["hash-object", "-w", "other.js"]).output().unwrap();
+        assert!(hashed.status.success(), "{}", String::from_utf8_lossy(&hashed.stderr));
+        let blob = String::from_utf8(hashed.stdout).unwrap();
+        git(dir, &["update-index", "--cacheinfo", &format!("100644,{},crlf.js", blob.trim())]);
+        std::fs::remove_file(dir.join("other.js")).unwrap();
+        let listed: Vec<String> = repo.status().unwrap().into_iter().map(|f| f.rel_path).collect();
+        assert_eq!(listed, ["crlf.js"], "the index blob change is a real difference");
     }
 }
