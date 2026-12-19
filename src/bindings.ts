@@ -7647,6 +7647,8 @@ export type Browser = {
 	/**  `chrome`, `firefox`, `safari`, `edge`, `brave`, `chromium`. */
 	id: string,
 	name: string,
+	/**  The program that starts it, for a debugger that launches the browser itself. */
+	executable: string | null,
 };
 
 export type BuildEvent = 
