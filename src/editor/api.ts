@@ -67,7 +67,6 @@ export { offsetsToRange, offsetToPos, posToOffset, rangeToOffsets, textEditsToCh
 export const HEAVY_LIMIT = 8_000_000;
 
 export { sqlEditorLanguage } from "./sqlEditorLanguage";
-export { notifyRenderedDocsChanged } from "@/editor/core/cm/renderedDocPlugins";
 
 export interface EditorDocContext {
   doc: number;
