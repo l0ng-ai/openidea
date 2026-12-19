@@ -4499,6 +4499,7 @@ dependencies = [
  "roxmltree",
  "serde",
  "serde_json",
+ "simd_cesu8",
  "specta",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
