@@ -55,7 +55,6 @@ const IMPORT_WAIT: Duration = Duration::from_secs(240);
 /// Compile errors listed with a launch; the rest are only counted.
 const MAX_LAUNCH_ERRORS: usize = 10;
 /// Closed Java files rechecked after a project update. Errors are preferred.
-const MAX_CLOSED_JAVA_DIAGNOSTICS_REFRESH: usize = 200;
 /// Build markers can be published just after `java/buildWorkspace` answers.
 const ERRORS_WAIT: Duration = Duration::from_secs(2);
 
@@ -830,12 +829,9 @@ fn closed_java_refresh_uris(server: &Server, seen: &HashSet<String>) -> Vec<Stri
         });
         files.push((has_error, path));
     }
+    // Files with errors first: a newer refresh replaces this one, so the tail may not be reached.
     files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    files
-        .into_iter()
-        .take(MAX_CLOSED_JAVA_DIAGNOSTICS_REFRESH)
-        .map(|(_, path)| crate::uri::path_to_uri_string(&path))
-        .collect()
+    files.into_iter().map(|(_, path)| crate::uri::path_to_uri_string(&path)).collect()
 }
 
 impl LspManager {
@@ -2714,19 +2710,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn closed_java_refresh_is_bounded() {
+    async fn closed_java_refresh_takes_files_with_errors_first() {
         let h = start_refresh_harness(None);
-        let extra = MAX_CLOSED_JAVA_DIAGNOSTICS_REFRESH + 1;
-        for i in 0..extra {
-            let (path, diag) = closed_java_error(h._dir.path().join(format!("Closed{i}.java")));
+        let (warned, mut warning) = closed_java_error(h._dir.path().join("A.java"));
+        warning.severity = Some(lsp::DiagnosticSeverity::WARNING);
+        h.server.set_diagnostics(warned.clone(), vec![warning]);
+        for name in ["B.java", "C.java"] {
+            let (path, diag) = closed_java_error(h._dir.path().join(name));
             h.server.set_diagnostics(path, vec![diag]);
         }
         h.mgr.refresh_java_diagnostics(&h.server, &h.run, h.generation, true).await;
-        let refreshed = h.recorder.uris.lock().unwrap().len();
-        assert!(
-            refreshed <= MAX_CLOSED_JAVA_DIAGNOSTICS_REFRESH,
-            "closed-file refresh sent {refreshed} requests, over the {MAX_CLOSED_JAVA_DIAGNOSTICS_REFRESH} cap"
-        );
-        assert_eq!(refreshed, MAX_CLOSED_JAVA_DIAGNOSTICS_REFRESH);
+        let refreshed = h.recorder.uris.lock().unwrap().clone();
+        assert_eq!(refreshed.len(), 3, "{refreshed:?}");
+        assert_eq!(refreshed[2], crate::uri::path_to_uri_string(&warned), "{refreshed:?}");
     }
 }
