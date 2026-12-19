@@ -7,9 +7,13 @@
 //! Offsets are UTF-16 code units, like everything on the IPC boundary.
 
 use crate::DbDriver;
-use ide_core::{IdeError, IdeResult};
+use ide_core::{CancellationToken, IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
 use specta::Type;
+
+fn cancelled(cancel: Option<&CancellationToken>) -> IdeResult<()> {
+    if cancel.is_some_and(CancellationToken::is_cancelled) { Err(IdeError::cancelled()) } else { Ok(()) }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -90,12 +94,22 @@ pub(super) fn clickhouse_keyword<'a>(sql: &mut &'a str) -> Option<&'a str> {
 
 /// Every statement of `text` that contains more than whitespace and comments.
 pub fn split(text: &str, driver: DbDriver) -> Vec<SqlStatement> {
-    split_with(text, driver, ";".into()).0
+    split_until(text, driver, None).expect("an uncancellable split")
+}
+
+/// [`split`], stopping when `cancel` is set.
+pub fn split_until(text: &str, driver: DbDriver, cancel: Option<&CancellationToken>) -> IdeResult<Vec<SqlStatement>> {
+    Ok(split_with(text, driver, ";".into(), cancel)?.0)
 }
 
 /// [`split`] with the mysql client's `delimiter` in effect at the start; also returns the one in
 /// effect at the end.
-fn split_with(text: &str, driver: DbDriver, mut delimiter: String) -> (Vec<SqlStatement>, String) {
+fn split_with(
+    text: &str,
+    driver: DbDriver,
+    mut delimiter: String,
+    cancel: Option<&CancellationToken>,
+) -> IdeResult<(Vec<SqlStatement>, String)> {
     let mysql = driver == DbDriver::Mysql;
     let clickhouse = driver == DbDriver::Clickhouse;
     // PL/SQL: `;` inside BEGIN…END / DECLARE…END blocks does not terminate a statement.
@@ -105,11 +119,16 @@ fn split_with(text: &str, driver: DbDriver, mut delimiter: String) -> (Vec<SqlSt
     let sqlite = driver == DbDriver::Sqlite;
     let sql_server = driver == DbDriver::SqlServer;
     let nested_comments = clickhouse || postgres || sql_server;
+    cancelled(cancel)?;
     let chars: Vec<(usize, char)> = text.char_indices().collect();
+    cancelled(cancel)?;
     // UTF-16 offset of each char index (plus the end).
     let mut u16_at = Vec::with_capacity(chars.len() + 1);
     let mut u = 0u32;
-    for &(_, c) in &chars {
+    for (n, &(_, c)) in chars.iter().enumerate() {
+        if n.is_multiple_of(4096) {
+            cancelled(cancel)?;
+        }
         u16_at.push(u);
         u += c.len_utf16() as u32;
     }
@@ -170,6 +189,9 @@ fn split_with(text: &str, driver: DbDriver, mut delimiter: String) -> (Vec<SqlSt
         });
     };
     while i < chars.len() {
+        if i.is_multiple_of(4096) {
+            cancelled(cancel)?;
+        }
         let c = chars[i].1;
         let next = chars.get(i + 1).map(|c| c.1);
         // Lines the client reads itself instead of sending them.
@@ -475,7 +497,7 @@ fn split_with(text: &str, driver: DbDriver, mut delimiter: String) -> (Vec<SqlSt
         i += 1;
     }
     push(&mut out, start, chars.len(), has_code);
-    (out, delimiter)
+    Ok((out, delimiter))
 }
 
 /// MySQL starts a `--` line comment only when the character after it is an ASCII space or an
@@ -876,45 +898,69 @@ fn skip_ws(chars: &[(usize, char)], i: usize) -> usize {
 /// it, else the nearest one before it (caret after `;` or on a blank line
 /// below), else the next one.
 pub fn statement_at(text: &str, offset: u32, driver: DbDriver) -> Option<SqlStatement> {
-    let all = split(text, driver);
+    statement_at_until(text, offset, driver, None).expect("an uncancellable split")
+}
+
+/// [`statement_at`], stopping when `cancel` is set.
+pub fn statement_at_until(
+    text: &str,
+    offset: u32,
+    driver: DbDriver,
+    cancel: Option<&CancellationToken>,
+) -> IdeResult<Option<SqlStatement>> {
+    let all = split_until(text, driver, cancel)?;
     if let Some(s) = all.iter().find(|s| s.from <= offset && offset <= s.to) {
-        return Some(s.clone());
+        return Ok(Some(s.clone()));
     }
     // Between statements: the previous one when only whitespace / `;` separates it from the caret.
     let prev = all.iter().rev().find(|s| s.to <= offset);
     let next = all.iter().find(|s| s.from > offset);
     match (prev, next) {
         (Some(p), Some(n)) => {
-            let gap = utf16_slice(text, p.to, offset);
+            let gap = utf16_slice(text, p.to, offset, cancel)?;
             let blank_lines = gap.matches('\n').count();
-            if blank_lines <= 1 { Some(p.clone()) } else { Some(n.clone()) }
+            if blank_lines <= 1 { Ok(Some(p.clone())) } else { Ok(Some(n.clone())) }
         }
-        (Some(p), None) => Some(p.clone()),
-        (None, n) => n.cloned(),
+        (Some(p), None) => Ok(Some(p.clone())),
+        (None, n) => Ok(n.cloned()),
     }
 }
 
 /// Statements overlapping the UTF-16 range `from..to` (a selection): the
 /// selected text itself, split.
 pub fn statements_in(text: &str, from: u32, to: u32, driver: DbDriver) -> Vec<SqlStatement> {
-    let selected = utf16_slice(text, from, to);
+    statements_in_until(text, from, to, driver, None).expect("an uncancellable split")
+}
+
+/// [`statements_in`], stopping when `cancel` is set.
+pub fn statements_in_until(
+    text: &str,
+    from: u32,
+    to: u32,
+    driver: DbDriver,
+    cancel: Option<&CancellationToken>,
+) -> IdeResult<Vec<SqlStatement>> {
+    let selected = utf16_slice(text, from, to, cancel)?;
     // A DELIMITER above the selection still holds in it.
     let delimiter = if driver == DbDriver::Mysql {
-        split_with(utf16_slice(text, 0, from), driver, ";".into()).1
+        split_with(utf16_slice(text, 0, from, cancel)?, driver, ";".into(), cancel)?.1
     } else {
         ";".into()
     };
-    split_with(selected, driver, delimiter)
+    Ok(split_with(selected, driver, delimiter, cancel)?
         .0
         .into_iter()
         .map(|s| SqlStatement { from: s.from + from, to: s.to + from, ..s })
-        .collect()
+        .collect())
 }
 
-fn utf16_slice(text: &str, from: u32, to: u32) -> &str {
+fn utf16_slice<'a>(text: &'a str, from: u32, to: u32, cancel: Option<&CancellationToken>) -> IdeResult<&'a str> {
     let mut u = 0u32;
     let (mut a, mut b) = (text.len(), text.len());
-    for (i, c) in text.char_indices() {
+    for (n, (i, c)) in text.char_indices().enumerate() {
+        if n.is_multiple_of(4096) {
+            cancelled(cancel)?;
+        }
         if u == from && a == text.len() {
             a = i;
         }
@@ -924,7 +970,7 @@ fn utf16_slice(text: &str, from: u32, to: u32) -> &str {
         }
         u += c.len_utf16() as u32;
     }
-    if a > b { "" } else { &text[a..b] }
+    Ok(if a > b { "" } else { &text[a..b] })
 }
 
 #[cfg(test)]
@@ -1518,5 +1564,19 @@ mod tests {
             assert_eq!(texts("DELIMITER //\nSELECT 1 //", driver), vec!["DELIMITER //\nSELECT 1 //"]);
             assert_eq!(texts("CREATE PROCEDURE p AS SELECT 1; SELECT 2", driver).len(), 2);
         }
+    }
+
+    #[test]
+    fn a_cancelled_split_stops_before_returning_statements() {
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let sql = "SELECT 1; SELECT 2;";
+        let error = split_until(sql, DbDriver::Sqlite, Some(&cancel)).unwrap_err();
+        assert_eq!(error.kind, ide_core::error::ErrorKind::Cancelled);
+        let error = statement_at_until(sql, 0, DbDriver::Sqlite, Some(&cancel)).unwrap_err();
+        assert_eq!(error.kind, ide_core::error::ErrorKind::Cancelled);
+        let error = statements_in_until(sql, 0, 8, DbDriver::Sqlite, Some(&cancel)).unwrap_err();
+        assert_eq!(error.kind, ide_core::error::ErrorKind::Cancelled);
+        assert_eq!(split(sql, DbDriver::Sqlite).len(), 2);
     }
 }
