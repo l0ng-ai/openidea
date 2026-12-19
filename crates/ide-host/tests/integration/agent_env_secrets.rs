@@ -44,6 +44,8 @@ async fn agent_environment_values_stay_out_of_agent_files() {
             command: "/opt/mine".into(),
             args: vec![],
             env: env.clone(),
+            icon: None,
+            icon_dark: None,
         },
     )
     .await

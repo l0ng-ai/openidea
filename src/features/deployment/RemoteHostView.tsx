@@ -12,6 +12,7 @@ import { useWorkflowSettings } from "@/platform/workflowSettings";
 import {
   Button,
   EmptyState,
+  Icon,
   IconButton,
   Input,
   Select,
@@ -391,6 +392,14 @@ export function RemoteHostView() {
             isExpandable={(e) => e.isDir}
             loadChildren={(e) => loadFolder(target, e.path)}
             getIcon={(e) => (e.isDir ? "folder" : fileIconName(e.name))}
+            renderIcon={(e) =>
+              e.isSymlink ? (
+                <span className={styles.linkIcon}>
+                  <Icon name={e.isDir ? "folder" : fileIconName(e.name)} size={16} />
+                  <Icon name="symlink-mark" size={16} className={styles.linkMark} label={tx("Symbolic link")} />
+                </span>
+              ) : undefined
+            }
             getDetail={(e) => tree.folderErrors[e.path]}
             expanded={tree.expanded}
             onExpandedChange={(expanded) => patchTree(target.id, { expanded })}

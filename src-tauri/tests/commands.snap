@@ -31,6 +31,7 @@ agent_create_batch                           trusted            project_host bin
 agent_custom_import                          trusted            project_host bindings async
 agent_custom_remove                          trusted            project_host bindings async
 agent_custom_save                            trusted            project_host bindings async
+agent_custom_set_icon                        trusted            project_host bindings async
 agent_delete                                 trusted            project_host bindings async
 agent_dismiss_interrupted                    always             project_host bindings async
 agent_entries                                always             project_host bindings async
@@ -49,14 +50,14 @@ agent_login_spawn                            outside_restricted project_host bin
 agent_mark_read                              always             project_host bindings async
 agent_mark_unread                            always             project_host bindings async
 agent_mcp_discover_sources                   always             project_host bindings async
-agent_mcp_import                             always             project_host bindings sync
+agent_mcp_import                             always             project_host bindings async
 agent_mcp_import_selected                    always             project_host bindings async
-agent_mcp_list                               always             project_host bindings sync
+agent_mcp_list                               always             project_host bindings async
 agent_mcp_registry_search                    always             project_host bindings async
-agent_mcp_remove                             always             project_host bindings sync
-agent_mcp_save                               always             project_host bindings sync
-agent_mcp_save_json                          always             project_host bindings sync
-agent_mcp_set_enabled                        always             project_host bindings sync
+agent_mcp_remove                             always             project_host bindings async
+agent_mcp_save                               always             project_host bindings async
+agent_mcp_save_json                          always             project_host bindings async
+agent_mcp_set_enabled                        always             project_host bindings async
 agent_mcp_test                               trusted            project_host bindings async
 agent_memory_create                          always             project_host bindings async
 agent_memory_delete                          always             project_host bindings async
@@ -161,6 +162,8 @@ app_cancel_quit                              always             desktop      bin
 app_check_update                             always             desktop      bindings async
 app_cli_install                              always             desktop      bindings async
 app_cli_uninstall                            always             desktop      bindings async
+app_icon_preview                             always             desktop      bindings async
+app_icon_set                                 always             desktop      bindings async
 app_info                                     always             desktop      bindings sync
 app_install_update                           always             desktop      bindings async
 app_log_location                             always             desktop      bindings sync

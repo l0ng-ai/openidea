@@ -53,7 +53,6 @@ import {
   type AutomationsBackend,
 } from "./automationsModel";
 import { useAgentSettings } from "@/platform/agentSettings";
-import { providerIcon } from "./model";
 import { providerOptions as buildProviderOptions } from "./providerOptions";
 import { customModels, draftModelSettings, refreshModelsForProvider, useAgents } from "./store";
 import styles from "./Automations.module.css";
@@ -642,7 +641,7 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
   };
 
   const providerSelectOptions = useMemo<SelectOption[]>(() => {
-    const built = buildProviderOptions(providers, tx, providerIcon).filter((o) => o.value !== "__add__");
+    const built = buildProviderOptions(providers, tx).filter((o) => o.value !== "__add__");
     if (built.length) return built;
     return [
       { value: "claude", label: "Claude Code" },

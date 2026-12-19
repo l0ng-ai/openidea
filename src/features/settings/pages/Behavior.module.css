@@ -252,3 +252,12 @@
   font-size: var(--fs-small);
   line-height: 1.4;
 }
+
+/* Its label stays out of the page's shared label column. */
+.appIconGroup {
+  grid-column: 1 / -1;
+}
+.appIconPreview {
+  width: 32px;
+  height: 32px;
+}

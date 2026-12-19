@@ -79,6 +79,9 @@ pub struct ResolvedModel {
     pub protocol: AiProtocol,
     pub api_key: Option<String>,
     pub overrides: BTreeMap<String, String>,
+    /// The other enabled models of this service that speak the same protocol, so an agent
+    /// that lists its models (OpenCode) can offer them all instead of only the bound one.
+    pub siblings: Vec<String>,
 }
 
 impl std::fmt::Debug for ResolvedModel {
@@ -261,6 +264,12 @@ impl AiCatalog {
             protocol,
             api_key: service.api_key.clone(),
             overrides: selection.overrides.clone(),
+            siblings: service
+                .models
+                .iter()
+                .filter(|m| m.enabled && m.protocol == protocol && m.id != selection.model)
+                .map(|m| m.id.clone())
+                .collect(),
         })
     }
 
