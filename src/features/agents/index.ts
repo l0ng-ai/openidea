@@ -613,7 +613,10 @@ export function activate(): () => void {
         icon: "plus",
         when: "projectOpen",
         keywords: ["agent", "claude", "codex", "gemini", "ai"],
-        run: ({ arg }) => openHome(typeof arg === "string" ? arg : undefined),
+        run: ({ arg }) => {
+          const group = typeof arg === "object" && arg && "group" in arg ? arg.group : undefined;
+          openHome(typeof arg === "string" ? arg : undefined, typeof group === "string" ? group : undefined);
+        },
       },
       {
         id: "agents.refreshModels",

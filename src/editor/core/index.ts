@@ -28,6 +28,7 @@ import {
 } from "./splitSizes";
 import { previewExtensions } from "./cm/preview";
 import { customDocuments, documentDirty } from "./model/customDocuments";
+import { releaseKeptViews } from "./model/slot";
 import { registerEditorActions } from "./actions";
 import { registerLibrarySourcesActions } from "./librarySources";
 import { installColorScheme } from "./colorSchemeRuntime";
@@ -114,6 +115,9 @@ export function activate(): void | (() => void) {
       return maximizeInSplit(layout, activePane);
     },
     restoreSplitLayouts: (saved) => restoreSplitLayouts(useTabs.getState().layout, saved),
+    releaseCaches: () => {
+      releaseKeptViews();
+    },
   });
   _provideDocumentAttacher((path, options) => ctrl.attachDocument(path, options));
   _provideCopyPathChooser(openCopyPathChooser);

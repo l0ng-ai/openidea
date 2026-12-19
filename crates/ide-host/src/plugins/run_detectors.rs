@@ -148,6 +148,20 @@ pub(super) fn config_id(plugin: &str, detector: &str) -> String {
     format!("{EXTERNAL_PREFIX}{plugin}:{detector}")
 }
 
+/// Whether `plugin` may run `program` in `root`: a `process:` grant pinned for that project or
+/// for every project. Dynamic run configurations of any other program are not listed.
+pub(super) fn program_pinned(
+    pins: &Pins,
+    project_pins: &super::api::ProjectPins,
+    plugin: &str,
+    program: &str,
+    root: &Path,
+) -> bool {
+    let cap = Capability::Process(program.to_owned()).to_string();
+    project_pins.read().contains_key(&(plugin.to_owned(), cap.clone(), root.to_path_buf()))
+        || pins.read().contains_key(&(plugin.to_owned(), cap))
+}
+
 impl PluginRunDetection {
     fn pin(&self, plugin: &str, d: &Detector, root: Option<&Path>) -> Option<ProgramPin> {
         let cap = Capability::Process(d.command.trim().to_owned());
@@ -185,10 +199,7 @@ impl ExternalDetection for PluginRunDetection {
             .collect();
         for ((plugin, project), entries) in self.dynamic.read().iter().filter(|((_, project), _)| project == root) {
             for c in entries {
-                let cap = Capability::Process(c.program.clone());
-                if !self.project_pins.read().contains_key(&(plugin.clone(), cap.to_string(), project.clone()))
-                    && !self.pins.read().contains_key(&(plugin.clone(), cap.to_string()))
-                {
+                if !program_pinned(&self.pins, &self.project_pins, plugin, &c.program, project) {
                     continue;
                 }
                 let mut config = RunConfig {
@@ -268,6 +279,23 @@ impl ExternalDetection for PluginRunDetection {
 mod tests {
     use super::*;
     use ide_extension::ExtensionPoint;
+
+    #[test]
+    fn a_program_is_pinned_for_its_project_or_for_every_project() {
+        let pin = || ProgramPin { path: "/bin/tool".into(), hash: String::new() };
+        let pins: Pins = Arc::default();
+        let project_pins: super::super::api::ProjectPins = Arc::default();
+        let (here, there) = (Path::new("/work/here"), Path::new("/work/there"));
+        assert!(!program_pinned(&pins, &project_pins, "p", "tool", here));
+        project_pins.write().insert(("p".into(), "process:tool".into(), here.into()), pin());
+        assert!(program_pinned(&pins, &project_pins, "p", "tool", here));
+        assert!(!program_pinned(&pins, &project_pins, "p", "tool", there));
+        assert!(!program_pinned(&pins, &project_pins, "other", "tool", here));
+        // A path the manifest never declared is a different capability.
+        assert!(!program_pinned(&pins, &project_pins, "p", "/work/here/tool", here));
+        pins.write().insert(("p".into(), "process:tool".into()), pin());
+        assert!(program_pinned(&pins, &project_pins, "p", "tool", there));
+    }
 
     #[test]
     fn detector_output_mode_requires_api_18_and_rejects_tests() {

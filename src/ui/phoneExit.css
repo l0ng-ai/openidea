@@ -17,7 +17,7 @@
 @keyframes phone-surface-dismiss {
   to {
     opacity: 0;
-    transform: translateY(var(--space-6));
+    transform: translateY(calc(var(--space-3) * 2));
   }
 }
 @keyframes phone-surface-back {

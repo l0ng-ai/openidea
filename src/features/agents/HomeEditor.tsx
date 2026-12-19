@@ -29,12 +29,13 @@ const SWARM_HINT = "<task>";
 import { useEffortFocus } from "./effortFocus";
 import { useAgentFontZoomSurface } from "./fontZoom";
 import { AgentFontZoomIndicator } from "./AgentFontZoomIndicator";
-import { HOME_KEY, isBusy, providerIcon } from "./model";
+import { HOME_KEY, isBusy, providerLogo } from "./model";
 import { ADD_AGENT, providerOptions as agentOptions } from "./providerOptions";
 import {
   HOME,
   NO_COMMANDS,
   clearCompareTargets,
+  customModels,
   draftConfig,
   focusComposer,
   refreshProviders,
@@ -132,6 +133,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const providers = useAgents((s) => s.providers);
   const history = useAgents((s) => s.history);
   const composer = useAgents((s) => s.composers.get(HOME)) ?? emptyDraft();
+  const group = useAgents((s) => s.organize.groups.find((g) => g.id === s.homeGroup?.id));
   const remote = useRemote((s) => s.session !== null);
   const project = useProject((s) => s.project);
   const phone = useActiveWorkspace((s) => docked && s.current);
@@ -245,6 +247,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const unknownModelSettings =
     !!selectedModel &&
     !!model?.values.some((v) => v.value === selectedModel) &&
+    !customModels(provider)?.includes(selectedModel) &&
     !Object.hasOwn((catalog ?? provider)?.thoughtLevels ?? {}, selectedModel);
   useEffect(() => {
     if (!provider?.installed || !selectedModel || !unknownModelSettings) return;
@@ -289,7 +292,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
           ],
     [rawAgentCommands, remote, tx],
   );
-  const providerOptions: SelectOption[] = agentOptions(providers, tx, providerIcon);
+  const providerOptions: SelectOption[] = agentOptions(providers, tx);
 
   // When the editor area focuses this tab's wrapper ([data-editor-focus]), hand focus on to the
   // Composer so typing goes straight into the prompt box (#8736). The same pattern is used by
@@ -410,7 +413,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
       <div className={styles.inner}>
         {(!docked || phone) && (
           <div className={styles.hero}>
-            {phone && provider && <Icon name={providerIcon(provider.id)} size={28} />}
+            {phone && provider && <Icon name={providerLogo(provider)} size={28} />}
             <h1 className={styles.heading}>
               <T>What should the agent do?</T>
             </h1>
@@ -643,6 +646,20 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
         />
         {/* Under the box: where the agent works. Project and checkout on the left, the branch on the right. */}
         <div className={styles.where}>
+          {group && (
+            <span className={styles.project} title={`${tx("Group")}: ${group.name}`}>
+              <Icon name="folder" size={14} />
+              <span className={styles.label}>
+                {tx("Group")}: {group.name}
+              </span>
+              <IconButton
+                size="small"
+                icon="close"
+                title="No Group"
+                onClick={() => useAgents.setState({ homeGroup: null })}
+              />
+            </span>
+          )}
           {members.length > 1 ? (
             <Select
               variant="ghost"
