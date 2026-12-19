@@ -558,6 +558,7 @@ async fn resolve_launch_without_jdtls(
     let (model, built, by_service) = {
         let (scope, module, cancel, events) = (scope.clone(), module.clone(), cancel.clone(), events.clone());
         let (service, data_dir) = (host.java_build.clone(), host.local_data_dir.clone());
+        let structure_project = project.clone();
         tokio::task::spawn_blocking(move || {
             let model = load_launch_model(&scope);
             let aggregator = is_maven_aggregator(&scope.root, &model, &module);
@@ -611,7 +612,33 @@ async fn resolve_launch_without_jdtls(
                 let built = compile::LaunchBuild { class_dirs, failure: None, written_classes: Vec::new() };
                 return (model, Some(Ok(built)), false);
             }
-            let built = compile::build_for_launch(root, &model, &module, test, kind, &cancel, &on_event);
+            let built = match compile::build_for_launch(root, &model, &module, test, kind, &cancel, &on_event) {
+                // No build tool: a Java project builds from its Project Structure.
+                Err(e) if e.kind == ErrorKind::NotFound => {
+                    let detected = if *root == structure_project.root {
+                        structure_project.detected_roots.read().clone()
+                    } else {
+                        ide_workspace::roots::detect(root)
+                    };
+                    let built = super::build::structure_launch_build(
+                        root,
+                        &scope.settings,
+                        &detected,
+                        cache_dir,
+                        &data_dir,
+                        &service,
+                        test,
+                        kind,
+                        &cancel,
+                        &on_event,
+                    );
+                    match built {
+                        Some(built) => return (model, Some(built), false),
+                        None => Err(e),
+                    }
+                }
+                built => built,
+            };
             let succeeded = built.as_ref().ok().filter(|b| b.failure.is_none());
             let unchanged = succeeded.and(before).filter(|before| inputs().as_ref() == Some(before));
             let class_dirs = succeeded.map(|b| b.class_dirs.clone()).unwrap_or_default();
