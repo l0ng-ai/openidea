@@ -2175,6 +2175,14 @@ mod tests {
         gone.recv_timeout(Duration::from_secs(30)).expect("the reader stayed blocked after the pump was gone");
     }
 
+    fn successful_child_status() -> std::process::ExitStatus {
+        if cfg!(windows) {
+            std::process::Command::new("cmd").args(["/C", "exit", "0"]).status().expect("exit 0")
+        } else {
+            std::process::Command::new("true").status().expect("true")
+        }
+    }
+
     /// A descendant that keeps filling the queue after exit must not hold the run past
     /// [`EXIT_DRAIN`]. Mirrors `sh -c '(yes) & exit 0'` when the writer outlives the shell.
     #[test]
@@ -2215,7 +2223,7 @@ mod tests {
             for _ in 0..5_000 {
                 tx.send(Msg::Data(Stream::Stdout, chunk.clone())).expect("data");
             }
-            let status = std::process::Command::new("true").status().expect("true");
+            let status = successful_child_status();
             tx.send(Msg::Exited(Exit::Pipes(Ok(status)))).expect("exited");
             loop {
                 let _ = tx.send(Msg::Data(Stream::Stdout, chunk.clone()));
