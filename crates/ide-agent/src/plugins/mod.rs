@@ -46,7 +46,7 @@ const MARKETPLACE_MANIFEST_PATHS: &[&str] = &[
     ".github/plugin/marketplace.json",
 ];
 
-mod icons;
+pub(crate) mod icons;
 mod json_edit;
 #[cfg(test)]
 mod tests;

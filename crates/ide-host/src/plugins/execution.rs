@@ -438,7 +438,40 @@ impl PluginHost {
             tracing::warn!(%plugin, %error, "invalid run configurations");
             return;
         }
+        self.warn_unlisted_programs(plugin, root, &items);
         self.shared.run_configurations.write().insert((plugin.to_owned(), project), items);
+    }
+
+    /// A configuration whose program has no `process:` grant is left out of the list. Says so once,
+    /// when a program first appears in the plugin's configurations for the project.
+    fn warn_unlisted_programs(
+        &self,
+        plugin: &str,
+        root: &std::path::Path,
+        items: &[ide_plugin::PluginRunConfiguration],
+    ) {
+        let before: std::collections::HashSet<String> = self
+            .shared
+            .run_configurations
+            .read()
+            .get(&(plugin.to_owned(), root.to_path_buf()))
+            .map(|old| old.iter().map(|c| c.program.clone()).collect())
+            .unwrap_or_default();
+        let mut warned = std::collections::HashSet::new();
+        for c in items {
+            if before.contains(&c.program)
+                || !warned.insert(c.program.as_str())
+                || super::run_detectors::program_pinned(&self.pins, &self.shared.project_pins, plugin, &c.program, root)
+            {
+                continue;
+            }
+            tracing::warn!(
+                %plugin,
+                config = %c.id,
+                program = %c.program,
+                "run configuration not listed: no approved `process:` grant for its program"
+            );
+        }
     }
     /// Resolves only an owned plugin test configuration in the client's trusted project.
     fn test_configuration(

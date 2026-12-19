@@ -54,13 +54,19 @@ pub mod framing {
             let nuls = line.iter().take_while(|&&b| b == 0).count();
             line.drain(..nuls);
             if line.last() != Some(&b'\n') {
+                if !saw_any && header(&line).is_none() {
+                    on_noise(trim_line(&line));
+                    if n as u64 >= MAX_HEADER_LINE {
+                        return match discard_until_newline(reader, line.len()).await? {
+                            true => continue,
+                            false => Ok(None),
+                        };
+                    }
+                    // Output without a final newline, then EOF (`pause` waiting for a key).
+                    return Ok(None);
+                }
                 if n as u64 >= MAX_HEADER_LINE {
                     return Err(Error::new(ErrorKind::InvalidData, "header line too long"));
-                }
-                if !saw_any && header(&line).is_none() {
-                    // Output without a final newline, then EOF (`pause` waiting for a key).
-                    on_noise(trim_line(&line));
-                    return Ok(None);
                 }
                 return Err(Error::new(ErrorKind::UnexpectedEof, "EOF inside message header"));
             }
@@ -101,6 +107,30 @@ pub mod framing {
         let mut body = vec![0u8; len];
         reader.read_exact(&mut body).await?;
         Ok(Some(body))
+    }
+
+    /// Consumes the rest of a long noise line after a `prefix_len`-byte prefix was already reported.
+    async fn discard_until_newline<R: AsyncBufRead + Unpin>(
+        reader: &mut R,
+        prefix_len: usize,
+    ) -> std::io::Result<bool> {
+        let mut chunk = Vec::with_capacity(4096);
+        let mut total = prefix_len;
+        loop {
+            chunk.clear();
+            let budget = MAX_MESSAGE_LEN.saturating_sub(total).min(4096);
+            if budget == 0 {
+                return Err(Error::new(ErrorKind::InvalidData, "noise line too long"));
+            }
+            let n = reader.take(budget as u64).read_until(b'\n', &mut chunk).await?;
+            if n == 0 {
+                return Ok(false);
+            }
+            total += n;
+            if chunk.last() == Some(&b'\n') {
+                return Ok(true);
+            }
+        }
     }
 
     /// `name: value` with a header-like name (a token, no spaces), else `None`.

@@ -464,6 +464,8 @@ pub struct PluginHost {
     shared: Arc<api::Shared>,
     /// Workbench events waiting for delivery: (plugin, window) → batch.
     queues: Mutex<BTreeMap<QueueKey, EventQueue>>,
+    /// Batches taken from `queues` whose delivery hasn't counted them as pending yet.
+    delivering: std::sync::atomic::AtomicUsize,
     mode_slots: ModeSlots,
     /// Serializes loading / unloading so concurrent windows can't race.
     lifecycle: ReentrantMutex<()>,
@@ -651,6 +653,7 @@ impl PluginHost {
             state: Mutex::new(state),
             shared,
             queues: Mutex::default(),
+            delivering: Default::default(),
             mode_slots: Default::default(),
             lifecycle: ReentrantMutex::new(()),
             linked_watches: Default::default(),
@@ -3077,11 +3080,14 @@ impl PluginHost {
                 }
                 !q.events.is_empty()
             });
+            // Counted before the queue lock is released, so a batch is always either queued or in flight.
+            self.delivering.fetch_add(due.len(), Ordering::SeqCst);
             due
         };
         let mut changed = false;
         for ((id, client), queue, mode) in due {
             changed |= self.deliver(&id, client, queue, mode);
+            self.delivering.fetch_sub(1, Ordering::SeqCst);
         }
         // Batches that crashed since.
         let plugins: Vec<_> = self.plugins.read().values().cloned().collect();
@@ -3103,8 +3109,11 @@ impl PluginHost {
         let deadline = Instant::now() + timeout;
         loop {
             self.flush_events_at(Instant::now());
-            let busy =
-                self.plugins.read().values().any(|p| p.batches.lock().pending > 0) || !self.queues.lock().is_empty();
+            // Queued and in-flight batches first: a delivery counts its batch as pending before it
+            // stops counting it as in flight, so checking pending last can't miss one.
+            let busy = !self.queues.lock().is_empty()
+                || self.delivering.load(Ordering::SeqCst) > 0
+                || self.plugins.read().values().any(|p| p.batches.lock().pending > 0);
             if !busy {
                 return true;
             }

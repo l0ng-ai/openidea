@@ -82,6 +82,7 @@ const USER_ONLY: &[&[&str]] = &[
     &["editor", "customSchemes"],
     &["agentSecurity", "allowedCommands"],
     &["agents", "defaults"],
+    &["agents", "customModels"],
     &["agents", "newTaskApprovals"],
     &["agents", "observability"],
     &["agents", "resumeInterrupted"],
@@ -98,6 +99,8 @@ const USER_ONLY: &[&[&str]] = &[
     &["languages", "markdown", "mdxExecution"],
     &["languages", "sdks"],
     &["languages", "java", "addedJdks"],
+    // Icon files on this machine the user picked for the toolbar.
+    &["appearance", "mainToolbar", "icons"],
 ];
 
 const PROJECT_ONLY: &[&[&str]] = &[&["languages", "java", "maven", "autoDiscover"]];
@@ -2422,8 +2425,39 @@ mod tests {
         let toolbar = s.appearance.main_toolbar.unwrap();
         assert_eq!(toolbar.left, ["project"]);
         assert_eq!(toolbar.hidden, ["vcs.branch"]);
+        assert!(toolbar.icons.is_empty());
+        let s = store
+            .set(
+                SettingsScope::Global,
+                "appearance.mainToolbar",
+                json!({"right": ["action:terminal.newInEditor"], "icons": {"action:terminal.newInEditor": "debug"}}),
+            )
+            .unwrap();
+        assert_eq!(s.appearance.main_toolbar.unwrap().icons["action:terminal.newInEditor"], "debug");
+        assert_eq!(store.reload().appearance.main_toolbar.unwrap().icons["action:terminal.newInEditor"], "debug");
         let s = store.set(SettingsScope::Global, "appearance.mainToolbar", Json::Null).unwrap();
         assert_eq!(s.appearance.main_toolbar, None);
+    }
+
+    #[test]
+    fn main_toolbar_icons_are_user_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        std::fs::write(
+            project.join(".openidea/settings.toml"),
+            "[appearance.mainToolbar]\nright = [\"action:x\"]\n[appearance.mainToolbar.icons]\n\"action:x\" = \"/tmp/x.svg\"\n",
+        )
+        .unwrap();
+        let store = SettingsStore::load(&config, Some(&project));
+        let toolbar = store.effective().appearance.main_toolbar.unwrap();
+        assert_eq!(toolbar.right, ["action:x"]);
+        assert!(toolbar.icons.is_empty());
+        assert!(
+            store.set(SettingsScope::Project, "appearance.mainToolbar.icons", json!({"action:x": "debug"})).is_err()
+        );
     }
 
     #[test]
@@ -2597,6 +2631,7 @@ mod tests {
             ("agentSecurity", json!({"allowedCommands": ["node"], "blockedCommands": []})),
             ("agents.defaults", json!({"claude": {"mode": "bypassPermissions"}})),
             ("agents.defaults.claude", json!({"mode": "bypassPermissions"})),
+            ("agents.customModels", json!({"codex": ["relay/glm-6"]})),
             ("agents.defaults.claude.mode", json!("bypassPermissions")),
             ("agents", json!({"defaults": {"codex": {"mode": "full-access"}}})),
         ] {
@@ -2971,5 +3006,28 @@ editor.tabSize = 8"#,
         std::fs::write(project, "").unwrap();
         store.reload();
         assert!(store.warnings().is_empty());
+    }
+
+    #[test]
+    fn typescript_version_defaults_to_auto_and_preserves_explicit_choices_across_reload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("cfg");
+        let proj = tmp.path().join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+
+        let store = SettingsStore::load(&cfg, Some(&proj));
+        assert_eq!(store.effective().languages.typescript.version, "auto");
+
+        store.set(SettingsScope::Project, "languages.typescript.version", serde_json::json!("bundled")).unwrap();
+        assert_eq!(SettingsStore::load(&cfg, Some(&proj)).effective().languages.typescript.version, "bundled");
+
+        store.set(SettingsScope::Project, "languages.typescript.version", serde_json::json!("/opt/ts/lib")).unwrap();
+        assert_eq!(SettingsStore::load(&cfg, Some(&proj)).effective().languages.typescript.version, "/opt/ts/lib");
+
+        // Project `auto` overrides a Global `bundled` choice across reload.
+        store.set(SettingsScope::Global, "languages.typescript.version", serde_json::json!("bundled")).unwrap();
+        store.set(SettingsScope::Project, "languages.typescript.version", serde_json::json!("auto")).unwrap();
+        assert_eq!(SettingsStore::load(&cfg, None).effective().languages.typescript.version, "bundled");
+        assert_eq!(SettingsStore::load(&cfg, Some(&proj)).effective().languages.typescript.version, "auto");
     }
 }

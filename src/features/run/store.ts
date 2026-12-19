@@ -3,7 +3,7 @@
  * (one Run tool window tab each). Output streams through a Channel into a
  * per-session `ConsoleModel`, batched per animation frame.
  */
-import { withMavenRunnerToggles } from "@/platform/buildModel";
+import { withGradleTestRun, withMavenRunnerToggles } from "@/platform/buildModel";
 import { withRunTarget } from "@/platform/runTargetSelection";
 import { onFlutterDevice, sameRunInstance } from "@/workbench/flutterDevices";
 import { notifyCwdError, withExpandedCwd } from "./cwdMacros";
@@ -1307,7 +1307,7 @@ async function startRunIn(
 ): Promise<RunSession | null> {
   const check = options.check;
   check?.signal.throwIfAborted();
-  config = onFlutterDevice(withMavenRunnerToggles(withRunTarget(config)));
+  config = onFlutterDevice(withGradleTestRun(withMavenRunnerToggles(withRunTarget(config))));
   if (!options.launch && followsVariant(config)) config = await withChosenVariant(config);
   try {
     config = await withExpandedCwd(config);

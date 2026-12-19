@@ -31,6 +31,7 @@ const backend = vi.hoisted(() => ({
   setConfig: vi.fn(),
   prompt: vi.fn(),
   notify: vi.fn(),
+  setSetting: vi.fn(),
 }));
 const ok = <T,>(data: T) => ({ status: "ok" as const, data });
 vi.mock("@tauri-apps/api/core", async (original) => ({
@@ -61,6 +62,7 @@ vi.mock("@/platform/ipc", async (original) => ({
     agentChanges: async () => ok([]),
     agentSetConfig: (task: string, id: string, value: string) => backend.setConfig(task, id, value),
     agentPrompt: backend.prompt,
+    settingsSet: (scope: string, key: string, value: string) => backend.setSetting(scope, key, value),
   },
 }));
 vi.mock("@/workbench/contributions", async (original) => ({
@@ -155,7 +157,7 @@ afterEach(async () => {
   await vi.dynamicImportSettled();
   cleanup();
   dispose();
-  useProject.setState({ project: previousProject });
+  useProject.setState({ project: previousProject, settings: null });
   setContext("projectOpen", false);
   vi.useRealTimers();
   await vi.dynamicImportSettled();
@@ -446,6 +448,160 @@ it("keeps the unavailable selection when the agent stops advertising models alto
   fireEvent.click(screen.getByRole("button", { name: "Model" }));
   expect(screen.getByText("No models reported by this agent.")).toBeVisible();
   expect(screen.getByRole("button", { name: "Refresh models" })).toBeEnabled();
+});
+
+const typeModel = (id: string) => {
+  fireEvent.click(screen.getByRole("button", { name: "Model" }));
+  const search = screen.getByPlaceholderText("Search or enter a model ID");
+  fireEvent.change(search, { target: { value: id } });
+  fireEvent.keyDown(search, { key: "Enter" });
+};
+const savesSettings = () =>
+  backend.setSetting.mockImplementation(async (_scope: string, _key: string, value: string) =>
+    ok({ agents: { customModels: JSON.parse(value) } }),
+  );
+
+it("starts a task on a typed model, and a list refresh keeps it while a removed listed one is unavailable", async () => {
+  backend.providers[0]!.acceptsAnyModel = true;
+  savesSettings();
+  render(<HomeEditor />);
+  await waitFor(() => expect(useAgents.getState().modelRequests.size).toBe(0));
+
+  typeModel("   ");
+  expect(backend.setSetting).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Model" })).toHaveTextContent("big");
+
+  typeModel("  relay/glm-6 ");
+  const button = screen.getByRole("button", { name: "Model" });
+  await waitFor(() => expect(button).toHaveTextContent("relay/glm-6"));
+  expect(backend.setSetting).toHaveBeenCalledExactlyOnceWith(
+    "global",
+    "agents.customModels",
+    JSON.stringify({ first: ["relay/glm-6"] }),
+  );
+  expect(screen.queryByRole("button", { name: /^Model settings:/ })).not.toBeInTheDocument();
+
+  emit(catalog("first", { config: [option("model", "model", ["small"])], thoughtLevels: {} }));
+  expect(button).toHaveTextContent(/^relay\/glm-6$/);
+  fireEvent.click(screen.getByRole("button", { name: "Start" }));
+  await waitFor(() => expect(backend.create).toHaveBeenCalled());
+  expect(backend.create.mock.calls[0]![0].config).toEqual([{ id: "model", value: "relay/glm-6" }]);
+
+  // As after a restart: the saved draft is read again.
+  act(() => updateDraft({ config: { model: "relay/glm-6" } }));
+  useAgents.setState({ draft: savedDraft({}) });
+  await act(() => connect());
+  expect(useAgents.getState().draft.config).toEqual({ model: "relay/glm-6" });
+  emit(catalog("first", { config: [option("model", "model", ["small"])], thoughtLevels: {} }));
+  expect(button).toHaveTextContent(/^relay\/glm-6$/);
+
+  // Only a typed model is exempt: one the agent listed before still asks for a replacement.
+  act(() => updateDraft({ config: { model: "big" } }));
+  expect(button).toHaveTextContent("big (unavailable)");
+});
+
+it("selects a listed model typed by its ID and removes a typed one", async () => {
+  backend.providers[0]!.acceptsAnyModel = true;
+  backend.providers[0]!.config = [
+    {
+      ...option("model", "model", ["big"]),
+      values: ["big-2", "big"].map((value) => ({ value, name: `Name of ${value}`, description: null })),
+    },
+  ];
+  useProject.setState({ settings: { agents: { customModels: { first: ["typo"] } } } });
+  savesSettings();
+  render(<HomeEditor />);
+  await waitFor(() => expect(useAgents.getState().modelRequests.size).toBe(0));
+  typeModel("big");
+  expect(useAgents.getState().draft.config).toEqual({ model: "big" });
+  expect(backend.setSetting).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Model" }));
+  fireEvent.click(screen.getByRole("button", { name: "Remove model" }));
+  await waitFor(() => expect(screen.queryByRole("option", { name: /typo/ })).not.toBeInTheDocument());
+  expect(backend.setSetting).toHaveBeenCalledExactlyOnceWith("global", "agents.customModels", "{}");
+});
+
+const relayTask: AgentTask = {
+  id: "relay-task",
+  title: "Relay chat",
+  provider: "first",
+  status: "ready",
+  isolation: "local",
+  model: "big",
+  cwd: "/models",
+  branch: null,
+  base: null,
+  baseCommit: null,
+  error: null,
+  createdMs: 0,
+  updatedMs: 0,
+  config: [option("model", "model", ["big", "small"])],
+  commands: [],
+  usage: null,
+  queue: [],
+};
+
+it("takes a typed model when the agent reported no list", async () => {
+  backend.providers[0]!.acceptsAnyModel = true;
+  backend.providers[0]!.config = [];
+  savesSettings();
+  await connect();
+  render(<HomeEditor />);
+  await waitFor(() => expect(useAgents.getState().modelRequests.size).toBe(0));
+  fireEvent.click(screen.getByRole("button", { name: "Model" }));
+  expect(screen.getByText("No models reported by this agent.")).toBeVisible();
+  fireEvent.keyDown(document, { key: "Escape" });
+  typeModel("relay/glm-6");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Model" })).toHaveTextContent(/^relay\/glm-6$/));
+  fireEvent.click(screen.getByRole("button", { name: "Start" }));
+  await waitFor(() => expect(backend.create).toHaveBeenCalled());
+  expect(backend.create.mock.calls[0]![0].config).toEqual([{ id: "model", value: "relay/glm-6" }]);
+});
+
+it("takes a typed model in a chat without a model list", async () => {
+  const task = { ...relayTask, config: [], model: null };
+  const input = { kind: SESSION_KIND, key: sessionKey(task.id), data: { task: task.id } };
+  backend.providers[0]!.acceptsAnyModel = true;
+  backend.providers[0]!.config = [];
+  backend.tasks = [task];
+  backend.activeInput = input;
+  savesSettings();
+  await connect();
+  render(<SessionEditor input={input} />);
+  typeModel("relay/glm-6");
+  await waitFor(() => expect(backend.setConfig).toHaveBeenCalledWith("relay-task", "model", "relay/glm-6"));
+});
+
+it("offers no model entry for an agent with a fixed list", async () => {
+  render(<HomeEditor />);
+  await waitFor(() => expect(useAgents.getState().modelRequests.size).toBe(0));
+  fireEvent.click(screen.getByRole("button", { name: "Model" }));
+  expect(screen.getByRole("option", { name: "small" })).toBeVisible();
+  expect(screen.queryByPlaceholderText("Search or enter a model ID")).not.toBeInTheDocument();
+});
+
+it("keeps a chat's model and shows the agent's error when it refuses a typed one", async () => {
+  const task = relayTask;
+  const input = { kind: SESSION_KIND, key: sessionKey(task.id), data: { task: task.id } };
+  backend.providers[0]!.acceptsAnyModel = true;
+  backend.tasks = [task];
+  backend.activeInput = input;
+  savesSettings();
+  backend.setConfig.mockResolvedValue({
+    status: "error",
+    error: { kind: "unavailable", message: "model typo not found" },
+  });
+  await connect();
+  render(<SessionEditor input={input} />);
+  typeModel("typo");
+  await waitFor(() => expect(backend.setConfig).toHaveBeenCalledWith("relay-task", "model", "typo"));
+  await waitFor(() =>
+    expect(backend.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ level: "error", body: expect.stringContaining("model typo not found") }),
+    ),
+  );
+  expect(screen.getByRole("button", { name: "Model" })).toHaveTextContent("big");
 });
 
 it("ignores a delayed refresh after switching agents and preserves the new draft", async () => {

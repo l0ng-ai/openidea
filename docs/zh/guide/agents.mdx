@@ -68,6 +68,8 @@ Codex 有自己的项目信任设置。如果它禁用了当前项目的 `.codex
 
     可用模型取决于已安装的 agent 和账号。如果已选模型被移除，需要先选择其他模型才能开始任务。刷新不会更改正在运行的任务。
 
+    Claude Code 和 Codex 也能运行列表里没有的模型，例如中转服务的模型：在模型选择器中，或在**设置 › 智能体 › 编程智能体**的**新任务**下输入模型 ID，然后选择**使用“…”**。按 Enter 会选中第一个匹配的已列出模型；没有匹配项时，使用输入的 ID。模型 ID 会原样发送，并保留在列表中。如果 agent 或服务拒绝该模型，任务会显示它们返回的错误。
+
     提示词下方的版本来自 agent 的初始化响应；显示此页面或窗口重新获得焦点时会重新查询。更新 CLI 后，返回此页面即可刷新版本。这不会重启正在运行的任务；已运行的 agent 进程在退出前仍使用原来的版本。
 
   </Step>
@@ -228,6 +230,7 @@ agent 工作时，对话下方的状态行显示它正在做什么：思考、�
 name = "My Agent"
 command = "/usr/local/bin/my-agent"
 args = ["--acp"]
+icon = "~/icons/my-agent.svg"
 
 [env]
 MY_AGENT_LOG = "info"
@@ -245,6 +248,14 @@ MY_AGENT_LOG = "info"
 <ParamField path="env" type="table">
   传给 agent 进程的额外环境变量。OpenIDEA 下次读取该文件时会把这些值移到系统凭据存储中，文件里只保留变量名（值为空）。从
   ACP Registry 安装的 agent 会把其注册表条目设置的环境变量保留在文件中。
+</ParamField>
+<ParamField path="icon" type="string">
+  作为 agent 图标显示的 SVG 或 PNG 文件：agent 所在机器上的绝对路径，或以 `~/` 开头的路径，最大 64 KiB。写在 `[env]`
+  之前。也可以在 **设置 › 智能体 › 编程智能体** 中选择。文件无法使用时，OpenIDEA 会记录警告并显示默认图标，agent
+  仍可正常启动。
+</ParamField>
+<ParamField path="iconDark" type="string">
+  深色主题下的图标，默认与 `icon` 相同。
 </ParamField>
 <ParamField path="driver" type="string" default="acp">
   ACP agent 用 `acp`；`claude` 和 `codex` 分别使用 Claude Code 和 Codex 的协议。

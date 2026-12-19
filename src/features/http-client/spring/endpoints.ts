@@ -296,10 +296,13 @@ function endpoint(cls: ClassDecl, method: ClassDecl["methods"][number], c: Const
   }
   for (const cond of [...c.strings(classMapping?.args.get("headers")), ...c.strings(m.ann.args.get("headers"))]) {
     const [name, value] = condition(cond);
-    if (!name || cond.includes("!") || value === undefined) continue;
-    const header = headers.find((h) => h.name.toLowerCase() === name.toLowerCase());
-    if (header) header.value = value;
-    else headers.push({ name, value });
+    if (!name || cond.includes("!")) continue;
+    const key = name.toLowerCase();
+    // Spring handles media types separately and ignores their name-only conditions.
+    if (value === undefined && (key === "accept" || key === "content-type")) continue;
+    const header = headers.find((h) => h.name.toLowerCase() === key);
+    if (!header) headers.push({ name, value: value ?? `{{${name}}}` });
+    else if (value !== undefined) header.value = value;
   }
   const first = (key: string) =>
     c.string(m.ann.args.get(key)) ?? (classMapping && c.string(classMapping.args.get(key))) ?? null;

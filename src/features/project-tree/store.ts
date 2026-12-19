@@ -394,14 +394,24 @@ const solutionRoots = (
   return showAll ? roots.map(withAllFiles) : roots;
 };
 
+/** Scratches and Database Consoles: the roots Show Scratches and Consoles shows and hides. */
+const isScratchRoot = (r: { scope?: string }) => r.scope === "scratches";
+
+/** Everything the Solution pane lists: its solutions and projects, then the Scratches and Database Consoles roots. */
+const solutionPaneRoots = (
+  all: readonly ProjectViewRootContribution[],
+  options: ViewOptions,
+): ProjectViewRootContribution[] => [
+  ...solutionRoots(all, options.showAllFiles),
+  ...(options.showScratches ? all.filter(isScratchRoot) : []),
+];
+
 /** The contributed roots the current pane lists. Unity generates a C# project per assembly: its pane hides them. */
 function paneViewRoots(
   s: ProjectTreeState,
-  extras: ReadonlyMap<string, ProjectViewRootContribution>,
+  all: readonly ProjectViewRootContribution[],
 ): ProjectViewRootContribution[] {
-  const roots = projectViewRoots(extras).filter((r) =>
-    s.mode === "solution" ? r.view === "solution" : r.view !== "solution",
-  );
+  const roots = all.filter((r) => (s.mode === "solution" ? r.view === "solution" : r.view !== "solution"));
   return s.mode === "unity" && s.unity && !s.options.showUnityGenerated ? roots.filter((r) => !r.generated) : roots;
 }
 
@@ -440,7 +450,8 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
     ...attached.flatMap((p) => webResourceRoots(p.root, p.structure.facets)),
   ];
   if (webRoots.length) options = { ...options, resourceRoots: new Set(webRoots) };
-  const contributed = paneViewRoots(s, extras);
+  const all = projectViewRoots(extras);
+  const contributed = paneViewRoots(s, all);
   const unityRoot = s.mode === "unity" && s.unity && s.root ? s.root : null;
   const memberRoots = s.members
     ?.map((path) => ({ path, label: s.memberNames[path] ?? nameOf(path), icon: "" }))
@@ -489,13 +500,7 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
   if (s.root) {
     if (s.mode === "projectFiles") model = project();
     else if (s.mode === "scratches")
-      model = withExtraRoots(
-        EMPTY_MODEL,
-        contributed.filter((r) => r.scope === "scratches"),
-        s.listings,
-        options,
-        placeholder,
-      );
+      model = withExtraRoots(EMPTY_MODEL, contributed.filter(isScratchRoot), s.listings, options, placeholder);
     else if (files)
       model = buildPathsModel(
         [
@@ -506,17 +511,9 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
         s.options.foldersFirst,
       );
     else if (s.mode === "solution")
-      model = withExtraRoots(
-        EMPTY_MODEL,
-        solutionRoots(contributed, s.options.showAllFiles),
-        s.listings,
-        options,
-        placeholder,
-      );
+      model = withExtraRoots(EMPTY_MODEL, solutionPaneRoots(all, s.options), s.listings, options, placeholder);
     else {
-      const roots = s.options.showScratches
-        ? unityContributed
-        : unityContributed.filter((r) => r.scope !== "scratches");
+      const roots = s.options.showScratches ? unityContributed : unityContributed.filter((r) => !isScratchRoot(r));
       const modelRoots: ExtraRoot[] =
         unityRoot && !s.members
           ? [
@@ -772,7 +769,7 @@ function initialExpanded(
   if (mode === "scratches")
     return new Set(
       projectViewRoots(useProjectViewRoots.getState().roots).flatMap((r) =>
-        r.scope === "scratches" && r.path ? [r.path] : [],
+        isScratchRoot(r) && r.path ? [r.path] : [],
       ),
     );
   // The tree as the user left it, like IDEA: a collapsed project root stays collapsed, and
@@ -817,10 +814,15 @@ let solutionRootsPending = false;
 export function expandSolutionRoots() {
   const s = get();
   if (!solutionRootsPending || s.mode !== "solution") return;
-  const roots = solutionRoots(projectViewRoots(useProjectViewRoots.getState().roots));
+  const contributed = projectViewRoots(useProjectViewRoots.getState().roots);
+  const roots = solutionRoots(contributed);
   if (!roots.some((r) => r.children?.length || r.path !== undefined)) return;
   solutionRootsPending = false;
-  const keys = currentModel().roots.map((n) => n.key);
+  // Only the solution opens: the scratch roots below it, keyed by their paths, stay closed.
+  const scratchPaths = new Set(contributed.flatMap((r) => (isScratchRoot(r) && r.path ? [r.path] : [])));
+  const keys = currentModel()
+    .roots.filter((n) => !scratchPaths.has(n.path))
+    .map((n) => n.key);
   set({ expanded: new Set([...s.expanded, ...keys]) });
 }
 
@@ -1862,14 +1864,15 @@ function resolveRevealTarget(requested: string, origin?: SourceOrigin): RevealTa
   const state = get();
   const project = state.root;
   if (!project) return null;
-  const contributed = paneViewRoots(state, useProjectViewRoots.getState().roots);
+  const all = projectViewRoots(useProjectViewRoots.getState().roots);
+  const contributed = paneViewRoots(state, all);
   if (state.mode === "solution") {
     const key = selectNativeModel(state).keyOfPath.get(requested);
     if (key) return { path: requested, root: null, rootKey: key, expandKeys: [], leaf: true };
     const csharp = !origin ? parseCSharpVirtualUri(requested) : null;
     const csharpTarget = csharp ? resolveCSharpRevealTarget(contributed, csharp, requested) : null;
     if (csharpTarget) return csharpTarget;
-    const folders = extraFolders(solutionRoots(contributed, state.options.showAllFiles));
+    const folders = extraFolders(solutionPaneRoots(all, state.options));
     let best: string | null = null;
     for (const r of folders)
       if (
@@ -2207,7 +2210,7 @@ function extraRootOf(path: string, folders: readonly ExtraRoot[]): string | null
 
 const inScratches = (path: string) =>
   projectViewRoots(useProjectViewRoots.getState().roots).some(
-    (r) => r.scope === "scratches" && r.path !== undefined && isSameOrInside(path, r.path),
+    (r) => isScratchRoot(r) && r.path !== undefined && isSameOrInside(path, r.path),
   );
 
 /** A scratch the Project pane leaves out (Show Scratches and Consoles off); ones inside the project stay. */
@@ -2232,7 +2235,7 @@ export function modeShows(path: string, mode = get().mode): boolean {
       if (!state.unity || !unityPathVisible(path, treeOptions({ ...state, mode })) || hiddenScratch(path, state))
         return false;
       if (state.root && unityViewRootFor(state.root, path)) return true;
-      const contributed = paneViewRoots(state, useProjectViewRoots.getState().roots);
+      const contributed = paneViewRoots(state, projectViewRoots(useProjectViewRoots.getState().roots));
       return extraFolders(contributed).some((r) => r.path !== undefined && isSameOrInside(path, r.path));
     }
     case "unreal":
@@ -2250,7 +2253,8 @@ export function modeShows(path: string, mode = get().mode): boolean {
       // A decompiled or source-generated type shows under a project's Dependencies; a Roslyn one's
       // header, which names its assembly, is read when it is revealed.
       if (isDotnetLibraryDocument(path)) return true;
-      const roots = solutionRoots(projectViewRoots(useProjectViewRoots.getState().roots), state.options.showAllFiles);
+      const all = projectViewRoots(useProjectViewRoots.getState().roots);
+      const roots = solutionPaneRoots(all, state.options);
       return roots.some((root) => solutionExtraShows(path, root));
     }
     default: {

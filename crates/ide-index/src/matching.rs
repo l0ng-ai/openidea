@@ -468,7 +468,7 @@ pub(crate) fn find_files(
             .take(limit)
             .enumerate()
             .map(|(i, e)| FileMatch {
-                path: e.path.clone().into(),
+                path: e.path.to_path_buf().into(),
                 rel_path: e.rel.to_string(),
                 score: (RECENT_MAX - i as u32).max(1),
                 indices: Vec::new(),
@@ -528,7 +528,7 @@ pub(crate) fn find_files(
     out.truncate(limit);
     out.into_iter()
         .map(|(score, e, indices)| FileMatch {
-            path: e.path.clone().into(),
+            path: e.path.to_path_buf().into(),
             rel_path: e.rel.to_string(),
             score,
             indices,
@@ -826,7 +826,7 @@ pub(crate) fn find_symbols_until(
                 name: syms.name(c.sym).to_string(),
                 kind: syms.kind(c.sym),
                 container: syms.container(c.sym).map(str::to_owned),
-                path: e.path.clone().into(),
+                path: e.path.to_path_buf().into(),
                 rel_path: e.rel.to_string(),
                 range: syms.range(c.sym),
                 definition: syms.definition(c.sym),
@@ -869,7 +869,7 @@ pub(crate) fn symbols_named_within(
                     name: syms.name(i).to_string(),
                     kind: syms.kind(i),
                     container: syms.container(i).map(str::to_owned),
-                    path: e.path.clone().into(),
+                    path: e.path.to_path_buf().into(),
                     rel_path: e.rel.to_string(),
                     range: syms.range(i),
                     definition: syms.definition(i),
@@ -899,7 +899,7 @@ pub(crate) fn symbols_prefixed(data: &IndexData, prefix: &str, kind: SymbolKind,
                     name: syms.name(i).to_string(),
                     kind,
                     container: syms.container(i).map(str::to_owned),
-                    path: e.path.clone().into(),
+                    path: e.path.to_path_buf().into(),
                     rel_path: e.rel.to_string(),
                     range: syms.range(i),
                     definition: syms.definition(i),
@@ -931,7 +931,7 @@ pub(crate) fn symbols_named_any(data: &IndexData, names: &[String], root: &Path,
                     name: syms.name(at).to_string(),
                     kind: syms.kind(at),
                     container: syms.container(at).map(str::to_owned),
-                    path: entry.path.clone().into(),
+                    path: entry.path.to_path_buf().into(),
                     rel_path: entry.rel.to_string(),
                     range: syms.range(at),
                     definition: syms.definition(at),
