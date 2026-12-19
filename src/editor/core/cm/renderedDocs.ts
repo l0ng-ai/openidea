@@ -59,9 +59,15 @@ import { gutterIconMarkup } from "@/ui/icons";
 import { iconAreaSource } from "./iconArea";
 import { tx, useI18n } from "@/platform/i18n";
 import { loadMarkdown, markupToHtml, openDocLink } from "@/editor/lsp/markdown";
+import type { RenderedDocMenuContext } from "@/workbench/contributions";
+import { clipboardDocumentPath } from "./clipboard";
 import { hasContent, renderDoc, type DocComment, type DocStyle, type RenderedDoc } from "./docRender";
 import { LINE_INSET } from "./lineInset";
+import { peekRenderedDoc, watchRenderedDoc, type RenderedDocQuery } from "./renderedDocPlugins";
 import { SPACE, spaceWidth } from "./spaceWidth";
+
+/** The editor's language id (`java`, `typescript`…), for services that name the document to plugins. */
+export const documentLanguage = Facet.define<string, string>({ combine: (values) => values[0] ?? "" });
 
 /** The file's default: render its doc comments or not. */
 export const renderDocComments = Facet.define<boolean, boolean>({
@@ -280,6 +286,17 @@ const sectionTitle = (section: RenderedDoc["sections"][number]) =>
 /** Bumped when the UI language changes: widgets made before draw their titles in the old one. */
 let labelEpoch = 0;
 
+/** The doc comment behind each rendered widget, as the editor context menu needs it. */
+const renderedDocElements = new WeakMap<HTMLElement, () => RenderedDocMenuContext>();
+/** Unsubscribes a rendered widget's plugin answer. */
+const renderedDocStops = new WeakMap<HTMLElement, () => void>();
+
+/** The rendered doc comment under `target` (a right-click in the editor), or null. */
+export function renderedDocAtTarget(target: EventTarget | null): RenderedDocMenuContext | null {
+  const dom = target instanceof Element ? target.closest?.(".cm-openidea-renderedDoc") : null;
+  return dom instanceof HTMLElement ? (renderedDocElements.get(dom)?.() ?? null) : null;
+}
+
 /** Whether the Markdown parser has loaded: widgets made before drew their text as plain text. */
 let markdownIsLoaded = false;
 
@@ -300,9 +317,14 @@ class DocWidget extends WidgetType {
     readonly text: string,
     /** The comment's indent, in columns. */
     readonly indent: number,
+    /** The comment's range in the document. */
+    readonly from: number,
+    readonly to: number,
+    readonly path: string,
+    readonly language: string,
   ) {
     super();
-    this.key = `${indent}\u0000${labelEpoch}\u0000${markdownIsLoaded ? 1 : 0}\u0000${style}\u0000${text}`;
+    this.key = `${indent}\u0000${labelEpoch}\u0000${markdownIsLoaded ? 1 : 0}\u0000${style}\u0000${text}\u0000${path}\u0000${language}\u0000${from}\u0000${to}`;
   }
 
   override eq(other: DocWidget): boolean {
@@ -329,11 +351,12 @@ class DocWidget extends WidgetType {
     // which its indent is part of, as in IDEA. The widest one until the editor is measured.
     dom.style.maxWidth = `calc(var(--openidea-doc-width, ${DOC_MAX_WIDTH}px) - ${left})`;
     dom.setAttribute("role", "note");
+    const content = document.createElement("div");
     if (doc.description) {
       const body = document.createElement("div");
       body.className = "cm-openidea-renderedDocBody";
       body.innerHTML = doc.description;
-      dom.appendChild(body);
+      content.appendChild(body);
     }
     if (doc.sections.length) {
       const list = document.createElement("dl");
@@ -365,7 +388,42 @@ class DocWidget extends WidgetType {
           list.appendChild(value);
         });
       });
-      dom.appendChild(list);
+      content.appendChild(list);
+    }
+    const html = content.innerHTML;
+    const query: RenderedDocQuery | null =
+      markdownIsLoaded && this.path && this.language
+        ? {
+            path: this.path,
+            language: this.language,
+            style: this.style,
+            start: this.from,
+            end: this.to,
+            text: this.text,
+            html,
+          }
+        : null;
+    const cached = query ? peekRenderedDoc(query) : undefined;
+    dom.innerHTML = cached ?? html;
+    if (query) {
+      const menu: RenderedDocMenuContext = {
+        path: this.path,
+        language: this.language,
+        style: this.style,
+        start: this.from,
+        end: this.to,
+        text: this.text,
+        html,
+        translated: cached != null,
+      };
+      renderedDocElements.set(dom, () => menu);
+      renderedDocStops.set(
+        dom,
+        watchRenderedDoc(query, (next) => {
+          menu.translated = next !== null;
+          dom.innerHTML = next ?? html;
+        }),
+      );
     }
     dom.addEventListener("click", (e) => {
       const a = (e.target as Element | null)?.closest?.("a[href]");
@@ -383,6 +441,12 @@ class DocWidget extends WidgetType {
    */
   override ignoreEvent(): boolean {
     return true;
+  }
+
+  override destroy(dom: HTMLElement): void {
+    renderedDocStops.get(dom)?.();
+    renderedDocStops.delete(dom);
+    renderedDocElements.delete(dom);
   }
 }
 
@@ -539,10 +603,18 @@ function build(state: EditorState): DocsView {
     if (!rendered) continue;
     const indent = countColumn(first.text.slice(0, first.text.length - first.text.trimStart().length), state.tabSize);
     decorations.push(
-      Decoration.replace({ widget: new DocWidget(comment.style, comment.text, indent), block: true }).range(
-        first.from,
-        last.to,
-      ),
+      Decoration.replace({
+        widget: new DocWidget(
+          comment.style,
+          comment.text,
+          indent,
+          comment.from,
+          comment.to,
+          state.facet(clipboardDocumentPath),
+          state.facet(documentLanguage),
+        ),
+        block: true,
+      }).range(first.from, last.to),
     );
   }
   return { decorations: Decoration.set(decorations), comments, stale: false };

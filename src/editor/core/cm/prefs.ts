@@ -46,6 +46,7 @@ import { selectionMarks } from "./selectionMarks";
 import { seamlessSelection } from "./selectionLayer";
 import { changeMarkerDisplay, useEditorRegistry } from "@/editor/api";
 import { editorPrefs, gutterIconGroupOn, type EditorExtras } from "@/platform/editorSettings";
+import { reformatOnBrace } from "./reformatOnBrace";
 import { openideaHighlightStyle } from "./highlight";
 import {
   cursorHumpLeft,
@@ -220,13 +221,16 @@ export function whitespaceMarks(o: { leading: boolean; inner: boolean; trailing:
 export function marginGuides(columns: readonly number[]): Extension {
   const cols = [...new Set(columns.filter((c) => c > 0 && c < 1000))].sort((a, b) => a - b);
   if (!cols.length) return [];
-  const image = cols
-    .map(
-      (c) =>
-        `linear-gradient(to right, transparent calc(${LINE_INSET}px + ${c}ch), var(--border-right-margin, var(--border)) calc(${LINE_INSET}px + ${c}ch), var(--border-right-margin, var(--border)) calc(${LINE_INSET + 1}px + ${c}ch), transparent calc(${LINE_INSET + 1}px + ${c}ch))`,
-    )
-    .join(", ");
-  return EditorView.contentAttributes.of({ style: `background-image: ${image}` });
+  // 1px layers placed by position, not hard colour stops: WebKit paints a band's colour over the
+  // whole content once the band ends past its right edge (content narrower than the guide).
+  const line = "linear-gradient(var(--border-right-margin, var(--border)), var(--border-right-margin, var(--border)))";
+  const style = [
+    `background-image: ${cols.map(() => line).join(", ")}`,
+    `background-position: ${cols.map((c) => `calc(${LINE_INSET}px + ${c}ch) 0`).join(", ")}`,
+    "background-size: 1px 100%",
+    "background-repeat: no-repeat",
+  ].join("; ");
+  return EditorView.contentAttributes.of({ style });
 }
 
 // --- method separators --------------------------------------------------------
@@ -998,6 +1002,22 @@ export function prefsExtension(o: PrefsOptions): Extension {
   // templates, JSP, Django, Razor and Astro; Angular templates carry the `html` backend id),
   // and JSX / TSX. ERB is token-based (no syntax tree), so it stays out.
   if (!o.readOnly && k.simultaneousTagEditing && LINKED_TAG_LANGUAGES.has(o.language ?? "")) out.push(linkedTags);
+  if (!o.readOnly && k.reformatBlockOnTypingBrace) {
+    const cs = prefs.codeStyle;
+    out.push(
+      reformatOnBrace({
+        path: o.path,
+        language: o.language,
+        guard: {
+          doNotFormat: cs.doNotFormat,
+          formatterTagsEnabled: cs.formatterTagsEnabled,
+          formatterOffTag: cs.formatterOffTag,
+          formatterOnTag: cs.formatterOnTag,
+          formatterTagsRegexp: cs.formatterTagsRegexp,
+        },
+      }),
+    );
+  }
   if (o.commentStyle) out.push(lineCommentStyle.of(o.commentStyle));
 
   const keys = [];

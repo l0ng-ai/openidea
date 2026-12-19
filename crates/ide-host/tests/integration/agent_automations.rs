@@ -530,6 +530,8 @@ fn setup_host_and_repo(base: &Path) -> (Arc<Host>, PathBuf) {
             command: "node".into(),
             args: vec![script_path.to_string_lossy().into_owned()],
             env: Default::default(),
+            icon: None,
+            icon_dark: None,
         })
         .unwrap();
     project.agents.reload_providers();
@@ -2084,6 +2086,8 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
                 command: "node".into(),
                 args: vec![script_path.to_string_lossy().into_owned()],
                 env: std::collections::BTreeMap::from([("MOCK_REJECT_DOWNGRADE".to_owned(), "1".to_owned())]),
+                icon: None,
+                icon_dark: None,
             })
             .unwrap();
         proj_a
@@ -2095,6 +2099,8 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
                 command: "node".into(),
                 args: vec![script_path.to_string_lossy().into_owned()],
                 env: std::collections::BTreeMap::from([("MOCK_ERROR_DOWNGRADE".to_owned(), "1".to_owned())]),
+                icon: None,
+                icon_dark: None,
             })
             .unwrap();
         proj_a.agents.reload_providers();
@@ -2632,6 +2638,8 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
                 "OPENIDEA_SERVER_HOME".to_owned(),
                 base.to_string_lossy().into_owned(),
             )]),
+            icon: None,
+            icon_dark: None,
         })
         .unwrap();
     project.agents.reload_providers();
@@ -3107,6 +3115,8 @@ async fn oneshot_self_chaining_and_override_preservation_on_edit() {
                 "OPENIDEA_SERVER_HOME".to_owned(),
                 base.to_string_lossy().into_owned(),
             )]),
+            icon: None,
+            icon_dark: None,
         })
         .unwrap();
     project.agents.reload_providers();

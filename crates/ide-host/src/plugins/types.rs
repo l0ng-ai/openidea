@@ -293,6 +293,9 @@ pub enum PluginEvent {
         diff: ide_plugin::FileDiff,
         path: String,
         review: ide_plugin::DiffReview,
+        /// The line the viewer scrolls to (`open-review-diff-at`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<ide_plugin::DiffPosition>,
     },
 
     /// Plugins, their status or their contributions changed: re-fetch `plugin_list`.
@@ -335,6 +338,15 @@ pub enum PluginEvent {
     /// The plugin's line markers may have changed in one file or throughout the project.
     #[serde(rename_all = "camelCase")]
     LineMarkersChanged {
+        plugin_id: String,
+        root: ide_core::IpcPath,
+        path: Option<ide_core::IpcPath>,
+        languages: Vec<String>,
+    },
+    /// The plugin's rendered documentation may have changed in one file or
+    /// throughout the project (API 1.25): ask its `rendered-doc` provider again.
+    #[serde(rename_all = "camelCase")]
+    RenderedDocsChanged {
         plugin_id: String,
         root: ide_core::IpcPath,
         path: Option<ide_core::IpcPath>,
@@ -496,6 +508,7 @@ impl PluginEvent {
             | Self::OpenDiff { plugin_id, .. }
             | Self::OpenReviewDiff { plugin_id, .. }
             | Self::LineMarkersChanged { plugin_id, .. }
+            | Self::RenderedDocsChanged { plugin_id, .. }
             | Self::DecorationsChanged { plugin_id, .. }
             | Self::ConsoleRulesChanged { plugin_id, .. }
             | Self::OpenDatabaseConsole { plugin_id, .. }

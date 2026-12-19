@@ -2629,7 +2629,21 @@ export class EditorController implements SlotHost {
         if (isTextTab(tab)) {
           const slot = await this.ensureSlot(tabId);
           if (!slot) return false;
-          await slot.model.save("explicit");
+          const model = slot.model;
+          // Moving the tab is no request to save over a file another program changed since it was
+          // edited: the move stops, and the user decides (Load Changes from Disk, or save over it).
+          if (!(await model.save("explicit", { keepDiskChanges: true }))) {
+            notifications().notify({
+              level: "warning",
+              title: t("app.window.openFailed", { name: basename(path) }),
+              body: tx(
+                "The file was changed or deleted on disk after you edited it. Save it, or load the changes from disk, then try again.",
+              ),
+              key: `app.open:${path}`,
+              userInitiated: true,
+            });
+            return false;
+          }
         }
         try {
           await call(commands.windowOpenFileInNewWindow(inProject ? project.root : null, path));

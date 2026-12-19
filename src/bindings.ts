@@ -90,6 +90,11 @@ export const commands = {
 	 *  file; refuses built-in and ACP Registry ids and taken ids.
 	 */
 	agentCustomSave: (input: CustomAgentInput) => typedError<null, IdeError>(__TAURI_INVOKE("agent_custom_save", { input })),
+	/**
+	 *  Sets the SVG or PNG file (a path on this host) shown as custom agent `id`'s logo, or with `dark`
+	 *  its logo in dark themes; `None` clears it.
+	 */
+	agentCustomSetIcon: (id: string, dark: boolean, icon: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_custom_set_icon", { id, dark, icon })),
 	/**  `delete_session`: also move the agent CLI's own record of the session to the trash. */
 	agentDelete: (task: string, removeWorktree: boolean, deleteSession: boolean | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_delete", { task, removeWorktree, deleteSession })),
 	/**  Clears a task's interrupted state without sending a continuation prompt. */
@@ -513,6 +518,13 @@ export const commands = {
 	appCliInstall: () => typedError<CliInstallation, IdeError>(__TAURI_INVOKE("app_cli_install")),
 	/**  Removes the installed `openidea` command; returns the links removed. */
 	appCliUninstall: () => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("app_cli_uninstall")),
+	/**  The custom app icon as a base64 PNG; `None` while the installed icon is used. */
+	appIconPreview: () => __TAURI_INVOKE<string | null>("app_icon_preview"),
+	/**
+	 *  Changes the icon of the running app to `images`, base64 PNGs of 16, 20, 24, 32, 40, 48, 64, 128,
+	 *  256, 512 and 1024 px; `None` goes back to the installed icon.
+	 */
+	appIconSet: (images: string[] | null) => typedError<null, IdeError>(__TAURI_INVOKE("app_icon_set", { images })),
 	appInfo: () => __TAURI_INVOKE<AppInfo>("app_info"),
 	/**
 	 *  Downloads and installs the available update, streaming progress to `on_progress` and
@@ -772,7 +784,7 @@ export const commands = {
 	dbSetSshSecret: (id: string, secret: string | null, save: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_set_ssh_secret", { id, secret, save })),
 	dbSourceFolders: () => typedError<DbSourceFolder_Serialize[], IdeError>(__TAURI_INVOKE("db_source_folders")),
 	dbSources: () => typedError<DataSource_Serialize[], IdeError>(__TAURI_INVOKE("db_sources")),
-	dbStatements: (id: string, text: string, from: number, to: number) => typedError<SqlStatement[], IdeError>(__TAURI_INVOKE("db_statements", { id, text, from, to })),
+	dbStatements: (id: string, text: string, from: number, to: number, request: number | null) => typedError<SqlStatement[], IdeError>(__TAURI_INVOKE("db_statements", { id, text, from, to, request })),
 	dbTableDetails: (id: string, schema: string, table: string) => typedError<DbTableDetails, IdeError>(__TAURI_INVOKE("db_table_details", { id, schema, table })),
 	dbTableGrants: (id: string, schema: string, table: string) => typedError<DbTableGrant[], IdeError>(__TAURI_INVOKE("db_table_grants", { id, schema, table })),
 	dbTablePage: (request: RequestId, id: string, schema: string, table: string, filter: string | null, sort: DbSortKey[], offset: number, limit: number) => typedError<DbTablePage, IdeError>(__TAURI_INVOKE("db_table_page", { request, id, schema, table, filter, sort, offset, limit })),
@@ -2155,6 +2167,8 @@ export const commands = {
 	pluginReleasePackagePreview: (path: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_release_package_preview", { path })),
 	/**  Re-reads a plugin from disk (after rebuilding a dev plugin). */
 	pluginReload: (id: string) => typedError<PluginInfo, IdeError>(__TAURI_INVOKE("plugin_reload", { id })),
+	/**  Alternate rendered HTML for one doc comment, from plugin `rendered-doc` providers (API 1.25). */
+	pluginRenderedDoc: (path: string, language: string, style: string, start: number, end: number, text: string, html: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("plugin_rendered_doc", { path, language, style, start, end, text, html })),
 	pluginReview: (pluginId: string, view: string, mount: string, request: ReviewRequest) => typedError<ReviewReply, IdeError>(__TAURI_INVOKE("plugin_review", { pluginId, view, mount, request })),
 	/**  Revokes one host remembered through net:ask. */
 	pluginRevokeNetHost: (id: string, host: string) => typedError<PluginInfo, IdeError>(__TAURI_INVOKE("plugin_revoke_net_host", { id, host })),
@@ -2978,11 +2992,11 @@ export const commands = {
 	 *  Settings › Settings Sync › Sync Now, or an automatic sync. `storage`: the frontend's syncable
 	 *  entries by category. `interactive`: whether git may ask for credentials.
 	 */
-	settingsSyncNow: (storage: { [key in string]: { [key in string]: string } }, mode: "merge" | 
-/**  The repository's settings replace this machine's. */
-"replaceLocal" | 
-/**  This machine's settings replace the repository's. */
-"replaceRemote" | null, interactive: boolean) => typedError<SettingsSyncOutcome_Serialize, IdeError>(__TAURI_INVOKE("settings_sync_now", { storage, mode, interactive })),
+	settingsSyncNow: (storage: { [key in string]: { [key in string]: string } }, answer: {
+	mode: SettingsSyncMode,
+	/**  [`SettingsSyncResult::target`] of the question. */
+	target: string,
+} | null, interactive: boolean) => typedError<SettingsSyncOutcome_Serialize, IdeError>(__TAURI_INVOKE("settings_sync_now", { storage, answer, interactive })),
 	/**
 	 *  Settings › Settings Sync › Test Connection: reads the configured repository with the
 	 *  saved credentials, without writing anything.
@@ -3349,7 +3363,8 @@ export const commands = {
 	vcsClone: (request: RequestId, url: string, dest: string, depth: number | null, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_clone", { request, url, dest, depth, onOutput })),
 	/**  Moves a running clone/checkout task to the background so closing its dialog does not cancel it. */
 	vcsCloneBackground: (request: RequestId) => __TAURI_INVOKE<void>("vcs_clone_background", { request }),
-	vcsCommit: (repo: string | null, message: string, options: CommitOptions_Deserialize) => typedError<string, IdeError>(__TAURI_INVOKE("vcs_commit", { repo, message, options })),
+	/**  Commit hooks may run for a long time. Cancel with `cancel_request(request)`. */
+	vcsCommit: (repo: string | null, message: string, options: CommitOptions_Deserialize, request: RequestId) => typedError<string, IdeError>(__TAURI_INVOKE("vcs_commit", { repo, message, options, request })),
 	vcsCommitCrlfPaths: (repo: string, paths: string[], options: CommitOptions_Deserialize, request: RequestId) => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("vcs_commit_crlf_paths", { repo, paths, options, request })),
 	/**
 	 *  What `commit` did to one file (`path`, relative to the repository), without listing the
@@ -4677,6 +4692,18 @@ export type AgentFormOption = {
 	description?: string,
 };
 
+/**  An agent's own logo. Images are `data:` or HTTPS URLs, to be shown only as an `<img>`. */
+export type AgentIcon = {
+	/**  The files its own agent file names (`icon`, `iconDark`). */
+	file: string | null,
+	fileDark: string | null,
+	/**  The images in those files; `None` for one that cannot be used. */
+	url: string | null,
+	urlDark: string | null,
+	/**  The ACP Registry's single-colour icon, drawn in black. */
+	registryUrl: string | null,
+};
+
 export type AgentImage = {
 	mimeType: string,
 	/**  Base64, without a `data:` prefix. */
@@ -5587,6 +5614,8 @@ export type AgentProvider_Deserialize = {
 	canCheckCliUpdate?: boolean,
 	/**  The built-in agent this one is an instance of. */
 	base?: string | null,
+	/**  The logo its agent file or the ACP Registry gives it. */
+	icon?: AgentIcon | null,
 	/**  A built-in agent, of which another instance can be added. */
 	canDuplicate?: boolean,
 	/**  It takes model IDs it doesn't list, so one can be typed in. */
@@ -5628,6 +5657,8 @@ export type AgentProvider_Serialize = {
 	canCheckCliUpdate: boolean,
 	/**  The built-in agent this one is an instance of. */
 	base?: string | null,
+	/**  The logo its agent file or the ACP Registry gives it. */
+	icon?: AgentIcon | null,
 	/**  A built-in agent, of which another instance can be added. */
 	canDuplicate: boolean,
 	/**  It takes model IDs it doesn't list, so one can be typed in. */
@@ -7616,6 +7647,8 @@ export type Browser = {
 	/**  `chrome`, `firefox`, `safari`, `edge`, `brave`, `chromium`. */
 	id: string,
 	name: string,
+	/**  The program that starts it, for a debugger that launches the browser itself. */
+	executable: string | null,
 };
 
 export type BuildEvent = 
@@ -9092,6 +9125,9 @@ export type CustomAgentInput = {
 	command: string,
 	args?: string[],
 	env?: { [key in string]: string },
+	/**  SVG or PNG files on the machine that runs the agent, shown as its logo. */
+	icon?: string | null,
+	iconDark?: string | null,
 };
 
 /**  Imported editor colour scheme on top of a built-in base. */
@@ -9266,8 +9302,10 @@ export type DataSource_Serialize = {
 /**  Database › Query Output: where SQL results open. */
 export type DatabaseOutputDestination = "databaseOutput" | "services";
 
-/**  Database settings: Query Execution and SQL Resolution Scopes. */
+/**  Database settings: Data Editor and Viewer, Query Execution and SQL Resolution Scopes. */
 export type DatabaseSettings = {
+	/**  Data grids shade every second row (IDEA's Data Editor and Viewer › Alternate row colors). */
+	alternateRowColors?: boolean,
 	/**
 	 *  A console's result sets show under the statements that produced them, in the editor,
 	 *  instead of in the output window's result tabs.
@@ -10537,7 +10575,10 @@ export type DiffLaunch_Serialize = {
 
 export type DiffLineSide = "left" | "middle" | "right";
 
-/**  Where `open-file-diff-at` scrolls the diff viewer (API 1.24): a zero-based line of one side. */
+/**
+ *  Where `open-file-diff-at` (API 1.24) or `open-review-diff-at` (API 1.25) scrolls the diff
+ *  viewer: a zero-based line of one side.
+ */
 export type DiffPosition = {
 	line: number,
 	side: ReviewSide,
@@ -12284,6 +12325,8 @@ export type FormatOptions = {
 	onSave?: boolean,
 	/**  External formatter to run whatever the settings select. */
 	tool?: ExternalFormatter | null,
+	/**  Run only the language server (skip external and plugin formatters), without waiting for startup. */
+	lspOnly?: boolean,
 };
 
 export type FormatterChoice = {
@@ -13308,6 +13351,11 @@ export type HttpRequestBlock = {
 	endLine: number,
 	/**  `"request"` or `"run"`. */
 	kind: string,
+	/**  First and last line (0-based, inclusive) of an inline-only body; absent when empty, non-contiguous, or containing `< file` includes. */
+	bodyStartLine?: number | null,
+	bodyEndLine?: number | null,
+	/**  Value of the first `Content-Type` header as written (variables not substituted). */
+	contentType?: string | null,
 };
 
 export type HttpResponse = {
@@ -17364,7 +17412,9 @@ export type PluginEvent_Deserialize =
 /**  Open two texts in this window's diff viewer. */
 ({ type: "openDiff"; pluginId: string; diff: FileDiff; fileName: string | null; 
 /**  The line the viewer scrolls to (`open-file-diff-at`). */
-at?: DiffPosition | null }) & { actions?: never; arg?: never; args?: never; asText?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; directory?: never; done?: never; environment?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | ({ type: "openReviewDiff"; pluginId: string; session: string; diff: FileDiff; path: string; review: DiffReview }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; root?: never; rules?: never; schema?: never; selection?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
+at?: DiffPosition | null }) & { actions?: never; arg?: never; args?: never; asText?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; directory?: never; done?: never; environment?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | ({ type: "openReviewDiff"; pluginId: string; session: string; diff: FileDiff; path: string; review: DiffReview; 
+/**  The line the viewer scrolls to (`open-review-diff-at`). */
+at?: DiffPosition | null }) & { actions?: never; arg?: never; args?: never; asText?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; root?: never; rules?: never; schema?: never; selection?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  Plugins, their status or their contributions changed: re-fetch `plugin_list`. */
 ({ type: "commandsChanged" }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; pluginId?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  Complete replacement of one plugin's project-scoped decorations. */
@@ -17396,6 +17446,11 @@ at?: DiffPosition | null }) & { actions?: never; arg?: never; args?: never; asTe
 ({ type: "documentIndexesChanged" }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; pluginId?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  The plugin's line markers may have changed in one file or throughout the project. */
 ({ type: "lineMarkersChanged"; pluginId: string; root: IpcPath; path: IpcPath | null; languages: string[] }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
+/**
+ *  The plugin's rendered documentation may have changed in one file or
+ *  throughout the project (API 1.25): ask its `rendered-doc` provider again.
+ */
+({ type: "renderedDocsChanged"; pluginId: string; root: IpcPath; path: IpcPath | null; languages: string[] }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**
  *  The routes `plugin_id` reports for the project `root` may have changed:
  *  ask `plugin_endpoints` again.
@@ -17515,7 +17570,9 @@ export type PluginEvent_Serialize =
 /**  Open two texts in this window's diff viewer. */
 ({ type: "openDiff"; pluginId: string; diff: FileDiff; fileName: string | null; 
 /**  The line the viewer scrolls to (`open-file-diff-at`). */
-at?: DiffPosition | null }) & { actions?: never; arg?: never; args?: never; asText?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; directory?: never; done?: never; environment?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | ({ type: "openReviewDiff"; pluginId: string; session: string; diff: FileDiff; path: string; review: DiffReview }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; root?: never; rules?: never; schema?: never; selection?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
+at?: DiffPosition | null }) & { actions?: never; arg?: never; args?: never; asText?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; directory?: never; done?: never; environment?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | ({ type: "openReviewDiff"; pluginId: string; session: string; diff: FileDiff; path: string; review: DiffReview; 
+/**  The line the viewer scrolls to (`open-review-diff-at`). */
+at?: DiffPosition | null }) & { actions?: never; arg?: never; args?: never; asText?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; root?: never; rules?: never; schema?: never; selection?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  Plugins, their status or their contributions changed: re-fetch `plugin_list`. */
 ({ type: "commandsChanged" }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; pluginId?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  Complete replacement of one plugin's project-scoped decorations. */
@@ -17547,6 +17604,11 @@ at?: DiffPosition | null }) & { actions?: never; arg?: never; args?: never; asTe
 ({ type: "documentIndexesChanged" }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; pluginId?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  The plugin's line markers may have changed in one file or throughout the project. */
 ({ type: "lineMarkersChanged"; pluginId: string; root: IpcPath; path: IpcPath | null; languages: string[] }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
+/**
+ *  The plugin's rendered documentation may have changed in one file or
+ *  throughout the project (API 1.25): ask its `rendered-doc` provider again.
+ */
+({ type: "renderedDocsChanged"; pluginId: string; root: IpcPath; path: IpcPath | null; languages: string[] }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**
  *  The routes `plugin_id` reports for the project `root` may have changed:
  *  ask `plugin_endpoints` again.
@@ -18949,6 +19011,8 @@ export type RegistryAgent = {
 	website: string | null,
 	authors: string[],
 	license: string | null,
+	/**  Its single-colour icon, over HTTPS. */
+	iconUrl: string | null,
 	/**
 	 *  How it installs here; `None` when it no longer can (an installed agent whose
 	 *  runtime went away).
@@ -19404,6 +19468,7 @@ export type ReviewReply = { kind: "mounted"; value: string } | { kind: "fallback
 	diff: FileDiff,
 	path: string,
 	review: DiffReview,
+	at?: DiffPosition | null,
 } } | { kind: "done" };
 
 export type ReviewRequest = { kind: "open" } | { kind: "render" } | { kind: "preview"; value: ReviewTarget } | { kind: "activate"; value: ReviewTarget } | { kind: "tree"; value: ViewEvent } | { kind: "groupByDirectory"; value: boolean } | { kind: "expandAll" } | { kind: "collapseAll" } | { kind: "locate"; value: string } | { kind: "close" };
@@ -20355,6 +20420,13 @@ export type SettingsImport_Serialize = {
 
 export type SettingsScope = "global" | "project";
 
+/**  The user's answer to [`SettingsSyncResult::needs_choice`], and the repository it is about. */
+export type SettingsSyncAnswer = {
+	mode: SettingsSyncMode,
+	/**  [`SettingsSyncResult::target`] of the question. */
+	target: string,
+};
+
 /**  The store Settings Sync keeps the settings repository in. */
 export type SettingsSyncBackend = "git" | "webdav";
 
@@ -20382,6 +20454,8 @@ export type SettingsSyncOutcome_Serialize = {
 export type SettingsSyncResult = {
 	/**  The repository holds settings this machine never synced with: sync again with a mode. */
 	needsChoice: boolean,
+	/**  With [`Self::needs_choice`]: which repository was asked about, for the answer to name. */
+	target: string | null,
 	/**  Settings both sides changed, where this machine's value replaced the repository's. */
 	overwritten: string[],
 	/**  This machine's global settings changed. */
@@ -20401,6 +20475,8 @@ export type SettingsSyncSettings = {
 	 *  empty = sync off.
 	 */
 	repository?: string,
+	/**  Folder of the Git repository the settings files live in; empty = its root. */
+	repositoryFolder?: string,
 	/**  WebDAV collection URL (Jianguoyun, Nextcloud, Alist…); empty = sync off. */
 	webdavUrl?: string,
 	/**  WebDAV user; the password lives in the OS credential store, never here. */
@@ -20796,6 +20872,8 @@ export type SmartKeysSettings = {
 	semicolonAtStatementEnd?: boolean,
 	/**  Simultaneous `<tag></tag>` editing: renaming a tag renames its matching tag. */
 	simultaneousTagEditing?: boolean,
+	/**  Reformat a multi-line block when typing its closing `}`. */
+	reformatBlockOnTypingBrace?: boolean,
 	/**  Reformat on paste: `none` | `indentBlock` | `indentEachLine`. */
 	reformatOnPaste?: string,
 	/**  Advanced Settings: Copy/Cut without a selection copies the whole caret lines. */
@@ -22672,6 +22750,7 @@ export type TypeScriptSettings = TypeScriptSettings_Serialize | TypeScriptSettin
 
 export type TypeScriptSettings_Deserialize = {
 	/**
+	 *  `auto` (`node_modules/typescript` in trusted projects, else bundled),
 	 *  `bundled` (the server's own TypeScript), `workspace` (`node_modules/typescript`),
 	 *  or a path to a TypeScript `lib` directory.
 	 */
@@ -22693,6 +22772,7 @@ export type TypeScriptSettings_Deserialize = {
 
 export type TypeScriptSettings_Serialize = {
 	/**
+	 *  `auto` (`node_modules/typescript` in trusted projects, else bundled),
 	 *  `bundled` (the server's own TypeScript), `workspace` (`node_modules/typescript`),
 	 *  or a path to a TypeScript `lib` directory.
 	 */

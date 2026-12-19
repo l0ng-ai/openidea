@@ -6,6 +6,7 @@
 // `commands::catalogue!` recurses once per command, so the limit grows with the command count.
 #![recursion_limit = "1024"]
 
+mod app_icon;
 mod application_focus;
 mod built_in_server;
 mod cli;
@@ -158,7 +159,8 @@ pub fn run() {
     let app = app
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_dialog::init());
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(app_icon::init());
     #[cfg(windows)]
     let app = app.plugin(windows_webview_keys::init());
     #[cfg(windows)]

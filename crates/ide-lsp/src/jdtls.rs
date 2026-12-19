@@ -54,6 +54,7 @@ pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 const IMPORT_WAIT: Duration = Duration::from_secs(240);
 /// Compile errors listed with a launch; the rest are only counted.
 const MAX_LAUNCH_ERRORS: usize = 10;
+/// Closed Java files rechecked after a project update. Errors are preferred.
 /// Build markers can be published just after `java/buildWorkspace` answers.
 const ERRORS_WAIT: Duration = Duration::from_secs(2);
 
@@ -766,7 +767,7 @@ impl LspManager {
             // Closed files that received diagnostics before import/compiler/generated-sources
             // settled would otherwise keep stale errors until opened.
             if compiler_changed || mgr.has_closed_java_diagnostics(&server) {
-                mgr.refresh_java_diagnostics(&server, &run, true).await;
+                mgr.refresh_java_diagnostics(&server, &run, generation, true).await;
             }
             // The extension only queues bounded, low-priority work; this request
             // never waits for the configuration index itself to be built.
@@ -804,8 +805,38 @@ impl LspManager {
             .into_iter()
             .any(|(path, _)| path.extension().is_some_and(|e| e == "java") && !open.contains(&path))
     }
+}
 
-    async fn refresh_java_diagnostics(&self, server: &Server, run: &Running, include_closed: bool) {
+fn closed_java_refresh_uris(server: &Server, seen: &HashSet<String>) -> Vec<String> {
+    let mut files: Vec<(bool, PathBuf)> = Vec::new();
+    for (path, items) in server.diagnostics_by_path() {
+        if !path.is_absolute() || !path.extension().is_some_and(|e| e == "java") {
+            continue;
+        }
+        let uri = crate::uri::path_to_uri_string(&path);
+        if seen.contains(&uri) {
+            continue;
+        }
+        let has_error = items.iter().any(|d| {
+            !matches!(
+                d.severity,
+                Some(
+                    lsp::DiagnosticSeverity::WARNING
+                        | lsp::DiagnosticSeverity::INFORMATION
+                        | lsp::DiagnosticSeverity::HINT
+                )
+            )
+        });
+        files.push((has_error, path));
+    }
+    // Files with errors first: a newer refresh replaces this one, so the tail may not be reached.
+    files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    files.into_iter().map(|(_, path)| crate::uri::path_to_uri_string(&path)).collect()
+}
+
+impl LspManager {
+    async fn refresh_java_diagnostics(&self, server: &Server, run: &Running, generation: u64, include_closed: bool) {
+        let cancel = server.replace_java_diagnostics_refresh();
         let mut uris: Vec<String> = {
             let docs = self.docs.lock();
             docs.values()
@@ -819,22 +850,26 @@ impl LspManager {
         };
         if include_closed {
             let mut seen: HashSet<String> = uris.iter().cloned().collect();
-            for (path, _) in server.diagnostics_snapshot() {
-                if path.is_absolute() && path.extension().is_some_and(|e| e == "java") {
-                    let uri = crate::uri::path_to_uri_string(&path);
-                    if seen.insert(uri.clone()) {
-                        uris.push(uri);
-                    }
+            for uri in closed_java_refresh_uris(server, &seen) {
+                if seen.insert(uri.clone()) {
+                    uris.push(uri);
                 }
             }
         }
         for uri in uris {
+            if cancel.is_cancelled() || server.running_gen(generation).is_none() {
+                return;
+            }
             let params = json!({ "command": "java.project.refreshDiagnostics", "arguments": [uri, "thisFile", false] });
             let request = run.peer.request::<_, Value>("workspace/executeCommand", params, None);
-            if let Ok(Err(e)) | Err(e) =
-                tokio::time::timeout(COMMAND_TIMEOUT, request).await.map_err(|_| ide_jsonrpc::RpcError::Timeout)
-            {
-                tracing::debug!("jdtls: java.project.refreshDiagnostics {uri}: {e}");
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return,
+                result = tokio::time::timeout(COMMAND_TIMEOUT, request) => {
+                    if let Ok(Err(e)) | Err(e) = result.map_err(|_| ide_jsonrpc::RpcError::Timeout) {
+                        tracing::debug!("jdtls: java.project.refreshDiagnostics {uri}: {e}");
+                    }
+                }
             }
         }
     }
@@ -854,7 +889,7 @@ impl LspManager {
             for kind in [LspRefreshKind::SemanticTokens, LspRefreshKind::Inheritance] {
                 mgr.sink().emit(ide_core::IdeEvent::LspRefresh { server: server.id, kind });
             }
-            mgr.refresh_java_diagnostics(&server, &run, true).await;
+            mgr.refresh_java_diagnostics(&server, &run, generation, true).await;
         });
     }
 
@@ -2530,5 +2565,163 @@ mod tests {
         configure_project_structure(&mut cfg, root, root, &structure);
         let include = cfg.settings.as_ref().unwrap().pointer("/java/project/referencedLibraries/include").cloned();
         assert!(!format!("{include:?}").contains("classes/**"), "include={include:?}");
+    }
+
+    struct RefreshHold {
+        entered: std::sync::atomic::AtomicBool,
+        open: std::sync::atomic::AtomicBool,
+    }
+
+    impl RefreshHold {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                entered: std::sync::atomic::AtomicBool::new(false),
+                open: std::sync::atomic::AtomicBool::new(false),
+            })
+        }
+
+        fn hold(&self) {
+            self.entered.store(true, std::sync::atomic::Ordering::SeqCst);
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !self.open.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        fn entered(&self) -> bool {
+            self.entered.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn open(&self) {
+            self.open.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    struct RefreshRecorder {
+        uris: std::sync::Mutex<Vec<String>>,
+        hold_first: Option<Arc<RefreshHold>>,
+        held: std::sync::atomic::AtomicBool,
+    }
+
+    impl ide_jsonrpc::Handler for RefreshRecorder {
+        fn on_notification(&self, _: &str, _: Value) {}
+
+        fn on_request(&self, method: &str, params: Value) -> Result<Value, (i64, String)> {
+            if method == "workspace/executeCommand" && params["command"] == "java.project.refreshDiagnostics" {
+                if let Some(uri) = params["arguments"][0].as_str() {
+                    self.uris.lock().unwrap().push(uri.to_owned());
+                }
+                if let Some(hold) = &self.hold_first
+                    && !self.held.swap(true, std::sync::atomic::Ordering::SeqCst)
+                {
+                    hold.hold();
+                }
+            }
+            Ok(Value::Null)
+        }
+    }
+
+    struct RefreshHarness {
+        _dir: tempfile::TempDir,
+        mgr: Arc<crate::LspManager>,
+        server: Arc<Server>,
+        generation: u64,
+        run: Running,
+        recorder: Arc<RefreshRecorder>,
+        _server_peer: ide_jsonrpc::Peer,
+    }
+
+    fn start_refresh_harness(hold_first: Option<Arc<RefreshHold>>) -> RefreshHarness {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = crate::LspManager::new(
+            dir.path().to_owned(),
+            Arc::new(ide_language::LanguageRegistry::load(None).unwrap()),
+            Arc::new(|_: ide_core::IdeEvent| {}),
+        );
+        let cfg: ide_language::LanguageServerConfig = toml::from_str("name = \"jdtls\"\ncommand = \"jdtls\"").unwrap();
+        let server = Arc::new(Server::new(cfg, dir.path().to_owned(), LanguageId::new("java")));
+        let recorder = Arc::new(RefreshRecorder {
+            uris: std::sync::Mutex::new(Vec::new()),
+            hold_first,
+            held: std::sync::atomic::AtomicBool::new(false),
+        });
+        let (client_io, server_io) = tokio::io::duplex(1 << 16);
+        let (sr, sw) = tokio::io::split(server_io);
+        let server_peer = ide_jsonrpc::Peer::connect(sr, sw, recorder.clone());
+        let (cr, cw) = tokio::io::split(client_io);
+        let client = ide_jsonrpc::Peer::connect(cr, cw, Arc::new(ide_jsonrpc::NoopHandler));
+        let generation = server.begin_start().unwrap();
+        let run = Running {
+            generation,
+            peer: client,
+            caps: Arc::new(parking_lot::RwLock::new(crate::caps::ServerCaps::parse(json!({})))),
+            watchers: Default::default(),
+            documents: Default::default(),
+            opened_projects: Default::default(),
+        };
+        assert!(server.mark_ready(generation, run.clone()));
+        RefreshHarness { _dir: dir, mgr, server, generation, run, recorder, _server_peer: server_peer }
+    }
+
+    fn closed_java_error(path: PathBuf) -> (PathBuf, lsp::Diagnostic) {
+        (
+            path,
+            lsp::Diagnostic {
+                severity: Some(lsp::DiagnosticSeverity::ERROR),
+                message: "stale".into(),
+                ..Default::default()
+            },
+        )
+    }
+
+    async fn wait_until(mut ready: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ready() {
+            assert!(Instant::now() < deadline, "condition not reached in time");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn closed_java_refresh_stops_when_the_generation_is_retired() {
+        let hold = RefreshHold::new();
+        let h = start_refresh_harness(Some(hold.clone()));
+        for i in 0..3 {
+            let (path, diag) = closed_java_error(h._dir.path().join(format!("Closed{i}.java")));
+            h.server.set_diagnostics(path, vec![diag]);
+        }
+        let refresh = {
+            let mgr = h.mgr.clone();
+            let server = h.server.clone();
+            let run = h.run.clone();
+            let generation = h.generation;
+            tokio::spawn(async move { mgr.refresh_java_diagnostics(&server, &run, generation, true).await })
+        };
+        wait_until(|| hold.entered()).await;
+        let sink: ide_core::SharedSink = Arc::new(|_: ide_core::IdeEvent| {});
+        h.server.on_closed(h.generation, &sink, None);
+        hold.open();
+        refresh.await.unwrap();
+        assert_eq!(
+            h.recorder.uris.lock().unwrap().len(),
+            1,
+            "a retired generation must not refresh the remaining closed files"
+        );
+    }
+
+    #[tokio::test]
+    async fn closed_java_refresh_takes_files_with_errors_first() {
+        let h = start_refresh_harness(None);
+        let (warned, mut warning) = closed_java_error(h._dir.path().join("A.java"));
+        warning.severity = Some(lsp::DiagnosticSeverity::WARNING);
+        h.server.set_diagnostics(warned.clone(), vec![warning]);
+        for name in ["B.java", "C.java"] {
+            let (path, diag) = closed_java_error(h._dir.path().join(name));
+            h.server.set_diagnostics(path, vec![diag]);
+        }
+        h.mgr.refresh_java_diagnostics(&h.server, &h.run, h.generation, true).await;
+        let refreshed = h.recorder.uris.lock().unwrap().clone();
+        assert_eq!(refreshed.len(), 3, "{refreshed:?}");
+        assert_eq!(refreshed[2], crate::uri::path_to_uri_string(&warned), "{refreshed:?}");
     }
 }

@@ -47,7 +47,7 @@ import { stickyMaxLines, stickyScroll } from "./stickyScroll";
 import { findExtension } from "./find";
 import { codeLensExtension } from "./codeLens";
 import { iconAreaExtension } from "./iconArea";
-import { renderedDocsExtension } from "./renderedDocs";
+import { documentLanguage, renderedDocsExtension } from "./renderedDocs";
 import {
   caretExtension,
   effectiveAppearance,
@@ -65,6 +65,7 @@ import { columnModeExtension } from "./columnMode";
 import { bracketBlockSelect } from "./bracketBlockSelect";
 import { visibleGoalColumns } from "./verticalMotion";
 import { tabKeymap } from "./smartKeys";
+import { joinBraceReformat } from "./reformatOnBrace";
 import { editorBaseKeymap } from "./baseKeymap";
 import { occurrenceSearch } from "./editing";
 import { gutterLineDrag } from "./gutterDrag";
@@ -433,7 +434,7 @@ export function baseExtensions(o: SetupOptions): Extension {
     highlightActiveLineGutter(),
     highlightSpecialChars(),
     zeroWidthJoiners,
-    history(),
+    history({ joinToEvent: joinBraceReformat }),
     compartments.caret.of(caretFor(o.settings)),
     dropCursor(),
     EditorState.allowMultipleSelections.of(true),
@@ -448,6 +449,7 @@ export function baseExtensions(o: SetupOptions): Extension {
     horizontalScrollHold,
     gutterLineDrag,
     clipboardDocumentPath.of(o.ctx.path),
+    documentLanguage.of(o.ctx.language ?? ""),
     clipboardFilesExtension,
     primarySelectionYield,
     indentOnInput(),

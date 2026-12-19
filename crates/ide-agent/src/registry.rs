@@ -7,8 +7,9 @@
 //! and switches the agent file; [`maintain`] removes versions no agent file uses at the
 //! next start, when no task runs on them.
 
+use crate::mcp_registry::safe_icon_url;
 use crate::provider::{self, CustomAgent, Driver, RegistryRef};
-use crate::{AgentProvider, AgentSource};
+use crate::{AgentIcon, AgentProvider, AgentSource};
 use ide_core::error::ErrorKind;
 use ide_core::settings::ToolDownloadSettings;
 use ide_core::{CancellationToken, IdeError, IdeResult};
@@ -67,6 +68,8 @@ pub struct RegistryAgent {
     pub website: Option<String>,
     pub authors: Vec<String>,
     pub license: Option<String>,
+    /// Its single-colour icon, over HTTPS.
+    pub icon_url: Option<String>,
     /// How it installs here; `None` when it no longer can (an installed agent whose
     /// runtime went away).
     pub distribution: Option<RegistryDistribution>,
@@ -117,6 +120,8 @@ struct Entry {
     authors: Vec<String>,
     #[serde(default)]
     license: Option<String>,
+    #[serde(default)]
+    icon: Option<String>,
     #[serde(default)]
     distribution: Distribution,
 }
@@ -379,6 +384,7 @@ fn visible(
                 website: e.website.clone(),
                 authors: e.authors.clone(),
                 license: e.license.clone(),
+                icon_url: e.icon.as_deref().and_then(safe_icon_url),
                 distribution,
                 no_checksum,
                 installed,
@@ -390,15 +396,19 @@ fn visible(
     agents
 }
 
-/// Fills in [`AgentSource::Registry::update`] from the saved index.
+/// Fills in [`AgentSource::Registry::update`] and the registry's icon from the saved index.
 pub fn mark_updates(paths: &RegistryPaths, providers: &mut [AgentProvider]) {
     let Some(entries) = fs::read_to_string(&paths.cache_file).ok().and_then(|t| parse(&t).ok()) else { return };
     for p in providers {
         if let AgentSource::Registry { version, update } = &mut p.source
             && let Some(e) = entries.iter().find(|e| e.id == p.id)
-            && ide_core::updates::is_newer(&e.version, version)
         {
-            *update = Some(e.version.clone());
+            if ide_core::updates::is_newer(&e.version, version) {
+                *update = Some(e.version.clone());
+            }
+            if let Some(url) = e.icon.as_deref().and_then(safe_icon_url) {
+                p.icon.get_or_insert_with(AgentIcon::default).registry_url = Some(url);
+            }
         }
     }
 }
@@ -562,9 +572,10 @@ fn install_entry_with(
             return Err(e);
         }
     };
-    let github_account = (entry.id == "copilot")
-        .then(|| CustomAgent::read(&file).ok())
-        .flatten()
+    let previous = CustomAgent::read(&file).ok();
+    let github_account = previous
+        .as_ref()
+        .filter(|_| entry.id == "copilot")
         .and_then(|agent| agent.env.get(provider::COPILOT_GITHUB_ACCOUNT_ENV).cloned());
     let mut env = env;
     if let Some(account) = github_account {
@@ -577,6 +588,8 @@ fn install_entry_with(
         command: exe.to_string_lossy().into_owned(),
         args,
         additional_args: Vec::new(),
+        icon: previous.as_ref().and_then(|agent| agent.icon.clone()),
+        icon_dark: previous.and_then(|agent| agent.icon_dark),
         env,
         registry: Some(RegistryRef { id: entry.id.clone(), version: entry.version.clone() }),
     };
@@ -991,6 +1004,8 @@ mod tests {
             command: "/x".into(),
             args: vec![],
             additional_args: Vec::new(),
+            icon: None,
+            icon_dark: None,
             env: BTreeMap::new(),
             registry: Some(RegistryRef { id: id.into(), version: version.into() }),
         };
@@ -1014,6 +1029,13 @@ mod tests {
             providers[0].source,
             AgentSource::Registry { version: "0.9.0".into(), update: Some("0.10.0".into()) }
         );
+        // Its icon comes from the same saved index, over HTTPS only.
+        assert_eq!(amp.icon_url.as_deref(), Some("https://cdn/amp.svg"));
+        assert_eq!(providers[0].icon.as_ref().unwrap().registry_url.as_deref(), Some("https://cdn/amp.svg"));
+        write_atomic(&p.cache_file, INDEX.replace("https://cdn/", "http://cdn/").as_bytes()).unwrap();
+        providers[0].icon = None;
+        mark_updates(&p, &mut providers);
+        assert_eq!(providers[0].icon, None);
     }
 
     #[test]
@@ -1262,6 +1284,8 @@ printf '{{"bin":"cli.js"}}\n' > "$prefix/node_modules/@acme/agent-acp/package.js
             command: "/data/tools/copilot/1.0.104/node_modules/.bin/copilot".into(),
             args: vec!["--acp".into()],
             additional_args: Vec::new(),
+            icon: None,
+            icon_dark: None,
             env: BTreeMap::new(),
             registry: Some(RegistryRef { id: "copilot".into(), version: "1.0.104".into() }),
         }

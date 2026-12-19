@@ -161,6 +161,14 @@ pub(crate) mod hover_append_bindings {
     });
 }
 
+/// The optional rendered-documentation export (API 1.25), bound on its own when present.
+pub(crate) mod rendered_doc_bindings {
+    wasmtime::component::bindgen!({
+        world: "rendered-doc-exports",
+        path: "../../wit",
+    });
+}
+
 /// The optional `completion-resolve-provider` export (API 1.21), bound on its own when present.
 pub(crate) mod completion_resolve_bindings {
     wasmtime::component::bindgen!({
@@ -1328,6 +1336,29 @@ impl editor::Host for StoreData {
             None => None,
         };
         Ok(self.host.refresh_line_markers(root, path.as_deref()).map_err(to_wit))
+    }
+
+    fn refresh_rendered_docs(&mut self, project: Resource<ProjectRes>, path: Option<String>) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("editor.refresh-rendered-docs", 25) {
+            return Ok(Err(to_wit(e)));
+        }
+        let root = &self.table.get(&project)?.root;
+        // Like refresh-line-markers: the signal needs no read grant and probes no files.
+        let path = match path {
+            Some(path) => {
+                let relative = Path::new(&path);
+                if path.is_empty()
+                    || path.len() > 4096
+                    || path.contains('\0')
+                    || !relative.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+                {
+                    return Ok(Err(wit::Error::Invalid("expected a project-relative file path".into())));
+                }
+                Some(root.join(relative.components().collect::<PathBuf>()))
+            }
+            None => None,
+        };
+        Ok(self.host.refresh_rendered_docs(root, path.as_deref()).map_err(to_wit))
     }
 
     fn document_at(&mut self, project: Resource<ProjectRes>, path: String) -> Fallible<editor::Document> {
@@ -3110,7 +3141,31 @@ impl views::Host for StoreData {
         Ok(self
             .host
             .require_api("views.open-review-diff", 24)
-            .and_then(|()| self.open_diff_review(diff.into(), key, path, review.into()))
+            .and_then(|()| self.open_diff_review(diff.into(), key, path, review.into(), None))
+            .map_err(to_wit))
+    }
+
+    fn open_review_diff_at(
+        &mut self,
+        diff: views::FileDiff,
+        key: String,
+        path: String,
+        review: views::DiffReview,
+        line: u32,
+        side: views::ReviewSide,
+    ) -> Fallible<()> {
+        if let Err(e) = self.require_presentation_window() {
+            return Ok(Err(e));
+        }
+        let side = match side {
+            views::ReviewSide::Left => crate::ReviewSide::Left,
+            views::ReviewSide::Right => crate::ReviewSide::Right,
+        };
+        let at = crate::DiffPosition { line, side };
+        Ok(self
+            .host
+            .require_api("views.open-review-diff-at", 25)
+            .and_then(|()| self.open_diff_review(diff.into(), key, path, review.into(), Some(at)))
             .map_err(to_wit))
     }
 

@@ -782,12 +782,21 @@ export async function openChangeDiff(task: DiffTask, path: string, scope: Change
 }
 
 /** Confirms and rolls back a single changed file for `task` back to task start. */
-export async function rollbackTaskFile(task: Pick<AgentTask, "id" | "isolation">, relPath: string): Promise<boolean> {
+export async function rollbackTaskFile(
+  task: Pick<AgentTask, "id" | "isolation">,
+  relPaths: string | readonly string[],
+): Promise<boolean> {
+  const paths = typeof relPaths === "string" ? [relPaths] : [...relPaths];
+  if (!paths.length) return false;
   const ok = await confirm({
     title: "Rollback Changes",
     message: (
       <>
-        <p>{tx`Roll back the changes to ${basename(relPath)}?`}</p>
+        <p>
+          {paths.length === 1
+            ? tx`Roll back the changes to ${basename(paths[0]!)}?`
+            : tx`Roll back the changes to ${paths.length} files?`}
+        </p>
         <p>
           {task.isolation === "worktree"
             ? tx("They go back to how they were when the task started, in the task's worktree.")
@@ -802,7 +811,7 @@ export async function rollbackTaskFile(task: Pick<AgentTask, "id" | "isolation">
   });
   if (!ok) return false;
   try {
-    await rollbackChanges(task.id, [relPath], "sinceStart");
+    await rollbackChanges(task.id, paths, "sinceStart");
     return true;
   } catch (e) {
     notifications().notify({
@@ -814,13 +823,22 @@ export async function rollbackTaskFile(task: Pick<AgentTask, "id" | "isolation">
   }
 }
 
-/** Confirms and copies a single changed file from a worktree task into the local checkout. */
-export async function acceptTaskFile(task: Pick<AgentTask, "id">, relPath: string): Promise<boolean> {
+/** Confirms and copies changed files from a worktree task into the local checkout. */
+export async function acceptTaskFile(
+  task: Pick<AgentTask, "id">,
+  relPaths: string | readonly string[],
+): Promise<boolean> {
+  const paths = typeof relPaths === "string" ? [relPaths] : [...relPaths];
+  if (!paths.length) return false;
   const ok = await confirm({
     title: "Accept Changes",
     message: (
       <>
-        <p>{tx`Copy the changes to ${basename(relPath)} into the local checkout?`}</p>
+        <p>
+          {paths.length === 1
+            ? tx`Copy the changes to ${basename(paths[0]!)} into the local checkout?`
+            : tx`Copy the changes to ${paths.length} files into the local checkout?`}
+        </p>
         <p>{tx("They land uncommitted. Files you changed yourself since the task started are left alone.")}</p>
       </>
     ),
@@ -829,7 +847,7 @@ export async function acceptTaskFile(task: Pick<AgentTask, "id">, relPath: strin
   });
   if (!ok) return false;
   try {
-    const outcome = await acceptChanges(task.id, [relPath]);
+    const outcome = await acceptChanges(task.id, paths);
     if (outcome.skipped.length) {
       const skippedNames = outcome.skipped.map((s) => s.path).join(", ");
       notifications().notify({

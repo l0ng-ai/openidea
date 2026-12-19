@@ -230,6 +230,7 @@ agent 工作时，对话下方的状态行显示它正在做什么：思考、�
 name = "My Agent"
 command = "/usr/local/bin/my-agent"
 args = ["--acp"]
+icon = "~/icons/my-agent.svg"
 
 [env]
 MY_AGENT_LOG = "info"
@@ -247,6 +248,14 @@ MY_AGENT_LOG = "info"
 <ParamField path="env" type="table">
   传给 agent 进程的额外环境变量。OpenIDEA 下次读取该文件时会把这些值移到系统凭据存储中，文件里只保留变量名（值为空）。从
   ACP Registry 安装的 agent 会把其注册表条目设置的环境变量保留在文件中。
+</ParamField>
+<ParamField path="icon" type="string">
+  作为 agent 图标显示的 SVG 或 PNG 文件：agent 所在机器上的绝对路径，或以 `~/` 开头的路径，最大 64 KiB。写在 `[env]`
+  之前。也可以在 **设置 › 智能体 › 编程智能体** 中选择。文件无法使用时，OpenIDEA 会记录警告并显示默认图标，agent
+  仍可正常启动。
+</ParamField>
+<ParamField path="iconDark" type="string">
+  深色主题下的图标，默认与 `icon` 相同。
 </ParamField>
 <ParamField path="driver" type="string" default="acp">
   ACP agent 用 `acp`；`claude` 和 `codex` 分别使用 Claude Code 和 Codex 的协议。

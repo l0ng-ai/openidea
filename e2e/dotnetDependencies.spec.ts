@@ -77,4 +77,11 @@ test("a project lists its packages, projects, frameworks and analyzers under Dep
   await expect(editorTabs).toHaveText(["App.csproj"]);
   await tree.getByRole("treeitem", { name: /Newtonsoft\.Json/ }).dblclick();
   await expect(editorTabs).toHaveText(["App.csproj"]);
+  // Opening a project reference selects the project it names, as in Rider (the solution's Core
+  // is the last "Core" row; the reference is the first).
+  const cores = tree.getByRole("treeitem", { name: "Core", exact: true });
+  await cores.first().dblclick();
+  await expect(cores.last()).toHaveAttribute("aria-selected", "true");
+  await expect(cores.first()).toHaveAttribute("aria-selected", "false");
+  await expect(editorTabs).toHaveText(["App.csproj"]);
 });

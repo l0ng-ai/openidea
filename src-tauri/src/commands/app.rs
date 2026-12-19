@@ -386,12 +386,12 @@ pub async fn settings_sync_now(
     window: Window,
     state: State<'_, AppState>,
     storage: SyncStorage,
-    mode: Option<ide_host::ops::settings_sync::SettingsSyncMode>,
+    answer: Option<ide_host::ops::settings_sync::SettingsSyncAnswer>,
     interactive: bool,
 ) -> IdeResult<SettingsSyncOutcome> {
     let host = state.host.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        ide_host::ops::settings_sync::sync_now(&host, &storage, mode, interactive)
+        ide_host::ops::settings_sync::sync_now(&host, &storage, answer, interactive)
     })
     .await
     .map_err(|e| IdeError::internal(e.to_string()))??;
@@ -558,7 +558,28 @@ pub async fn xcode_app_icon() -> Option<String> {
     tauri::async_runtime::spawn_blocking(crate::xcode_icon::data_url).await.ok().flatten()
 }
 
+/// The custom app icon as a base64 PNG; `None` while the installed icon is used.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn app_icon_preview(app: tauri::AppHandle) -> Option<String> {
+    crate::app_icon::preview(&app)
+}
+
+/// Changes the icon of the running app to `images`, base64 PNGs of 16, 20, 24, 32, 40, 48, 64, 128,
+/// 256, 512 and 1024 px; `None` goes back to the installed icon.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn app_icon_set(app: tauri::AppHandle, images: Option<Vec<String>>) -> IdeResult<()> {
+    tauri::async_runtime::spawn_blocking(move || crate::app_icon::set(&app, images.as_deref()))
+        .await
+        .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
 ide_command::desktop_domain!(
+    app_icon_preview,
+    app_icon_set,
     app_info,
     languages,
     light_edit_open,

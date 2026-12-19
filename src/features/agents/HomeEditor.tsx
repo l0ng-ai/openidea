@@ -29,7 +29,7 @@ const SWARM_HINT = "<task>";
 import { useEffortFocus } from "./effortFocus";
 import { useAgentFontZoomSurface } from "./fontZoom";
 import { AgentFontZoomIndicator } from "./AgentFontZoomIndicator";
-import { HOME_KEY, isBusy, providerIcon } from "./model";
+import { HOME_KEY, isBusy, providerLogo } from "./model";
 import { ADD_AGENT, providerOptions as agentOptions } from "./providerOptions";
 import {
   HOME,
@@ -269,7 +269,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   ]);
   const currentModelRequest = requestTarget === undefined || requestTarget === selectedModel;
   const homeRoot = useRef<HTMLDivElement>(null);
-  const { zoomStyle, indicator } = useAgentFontZoomSurface(homeRoot, input?.key ?? HOME_KEY, docked);
+  const { zoomStyle, customChat, indicator } = useAgentFontZoomSurface(homeRoot, input?.key ?? HOME_KEY, docked);
   const unavailableModel = config.some(
     (o) =>
       o.category === "model" &&
@@ -292,7 +292,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
           ],
     [rawAgentCommands, remote, tx],
   );
-  const providerOptions: SelectOption[] = agentOptions(providers, tx, providerIcon);
+  const providerOptions: SelectOption[] = agentOptions(providers, tx);
 
   // When the editor area focuses this tab's wrapper ([data-editor-focus]), hand focus on to the
   // Composer so typing goes straight into the prompt box (#8736). The same pattern is used by
@@ -401,6 +401,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
       ref={homeRoot}
       className={clsx(styles.home, docked && styles.docked, fitWindowWidth && styles.fitWidth)}
       style={zoomStyle}
+      data-agent-custom-chat={customChat ? "" : undefined}
     >
       {/* In the tool window the box sits at the bottom, with the question as a hint line just above it. */}
       {docked && !phone && (
@@ -413,7 +414,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
       <div className={styles.inner}>
         {(!docked || phone) && (
           <div className={styles.hero}>
-            {phone && provider && <Icon name={providerIcon(provider.id)} size={28} />}
+            {phone && provider && <Icon name={providerLogo(provider)} size={28} />}
             <h1 className={styles.heading}>
               <T>What should the agent do?</T>
             </h1>

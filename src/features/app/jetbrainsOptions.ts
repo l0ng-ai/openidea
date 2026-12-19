@@ -60,6 +60,7 @@ export const CODE_INSIGHT_FLAGS: Record<string, Mapped> = {
     "Surround selection on typing quote or brace",
   ],
   TAB_EXITS_BRACKETS_AND_QUOTES: ["editor.smartKeys.tabOutOfPair", "Jump outside closing bracket/quote with Tab"],
+  REFORMAT_BLOCK_ON_RBRACE: ["editor.smartKeys.reformatBlockOnTypingBrace", "Reformat block on typing '}'"],
   SMART_INDENT_ON_ENTER: ["editor.smartKeys.smartIndent", "Smart indent"],
   JAVADOC_STUB_ON_ENTER: ["editor.smartKeys.insertDocStub", "Insert documentation comment stub"],
   HIGHLIGHT_IDENTIFIER_UNDER_CARET: ["editor.codeEditing.highlightUsages", "Usages of element at caret"],

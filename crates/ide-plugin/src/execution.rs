@@ -50,7 +50,8 @@ pub struct FileDiff {
     pub title: Option<String>,
 }
 
-/// Where `open-file-diff-at` scrolls the diff viewer (API 1.24): a zero-based line of one side.
+/// Where `open-file-diff-at` (API 1.24) or `open-review-diff-at` (API 1.25) scrolls the diff
+/// viewer: a zero-based line of one side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DiffPosition {

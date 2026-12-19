@@ -241,7 +241,11 @@ struct InstallSlot {
 
 impl InstallSlot {
     fn broadcast(&self, e: InstallEvent) {
-        self.listeners.lock().retain(|tx| tx.try_send(e.clone()).is_ok());
+        self.listeners.lock().retain(|tx| match tx.try_send(e.clone()) {
+            Ok(()) => true,
+            Err(mpsc::TrySendError::Full(_)) => true,
+            Err(mpsc::TrySendError::Disconnected(_)) => false,
+        });
     }
 
     fn finish(&self, result: IdeResult<ToolInfo>) {

@@ -921,6 +921,7 @@ pub(crate) fn commit(
     message: &str,
     options: &CommitOptions,
     encoding: &dyn Fn(&Path) -> IdeResult<TextEncoding>,
+    cancel: &CancellationToken,
 ) -> IdeResult<String> {
     if matches!(r.operation()?.as_deref(), Some("cherry-pick" | "revert")) {
         return Err(IdeError::invalid("Use Continue to commit the paused cherry-pick or revert"));
@@ -944,7 +945,7 @@ pub(crate) fn commit(
     args.extend(flags.iter().map(String::as_str));
     if let Some(target) = specific {
         args.extend(["-F", "-"]);
-        return crate::commit_rewrite::amend(r, target, message, &args, options, encoding);
+        return crate::commit_rewrite::amend(r, target, message, &args, options, encoding, cancel);
     }
     let encoded;
     let stdin = if options.amend && message.trim().is_empty() {
@@ -959,9 +960,9 @@ pub(crate) fn commit(
         Some(encoded.as_slice())
     };
     if selects(options) {
-        commit_selected(r, &args, stdin, options, encoding)?;
+        commit_selected(r, &args, stdin, options, encoding, cancel)?;
     } else {
-        run(r.root(), &args, stdin)?;
+        cli::run_env_cancellable(r.root(), &args, stdin, &[], cancel)?;
     }
     // A commit concluding a merge brings back the local changes put aside for it.
     let _ = crate::preserve::restore(r);
@@ -994,11 +995,12 @@ fn commit_selected(
     stdin: Option<&[u8]>,
     options: &CommitOptions,
     encoding: &dyn Fn(&Path) -> IdeResult<TextEncoding>,
+    cancel: &CancellationToken,
 ) -> IdeResult<()> {
     let tmp = TempIndex(r.git_dir.join("openidea-partial-index"));
     let env = [("GIT_INDEX_FILE", tmp.0.as_os_str())];
     let rels = select_into(r, &tmp, options, encoding)?;
-    cli::run_env(r.root(), commit_args, stdin, &env)?;
+    cli::run_env_cancellable(r.root(), commit_args, stdin, &env, cancel)?;
     // The user's index still holds the partial files' previous entries: align them with
     // the commit so the remaining changes show as unstaged, nothing as staged.
     run_paths(r, &["reset", "-q", "HEAD"], &rels)

@@ -1871,7 +1871,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_terminal_program_is_reaped_when_it_exits() {
-        use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+        use ide_core::pty::native_pty_system;
+        use portable_pty::{CommandBuilder, PtySize};
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
         let pair =

@@ -50,6 +50,7 @@ import {
   type PresentationAssistantPosition,
   type PresentationAssistantSize,
 } from "../model/behaviorSchema";
+import { defaultAppIcon, pngDataUrl, readAppIcon } from "../appIcon";
 import { labelMatches } from "../model/pages";
 import { ACCENT_PRESETS, LIMITS, type ThemeId } from "../model/schema";
 import type { PageSpec } from "./spec";
@@ -703,6 +704,75 @@ function BackgroundImageRows() {
   );
 }
 
+/** Appearance › App icon: the user's own SVG instead of the installed icon. Applies at once. */
+function AppIconRow() {
+  const wayland = usePlatform((s) => s.wayland);
+  const input = useRef<HTMLInputElement>(null);
+  const choose = useRef<HTMLButtonElement>(null);
+  const [custom, setCustom] = useState<string | null>(null);
+  const [error, setError] = useState<string>();
+  const tr = useTx();
+  useEffect(() => {
+    if (!isTauri()) return;
+    let live = true;
+    commands.appIconPreview().then(
+      (png) => live && setCustom(png && pngDataUrl(png)),
+      (e: unknown) => console.warn("cannot read the app icon", e),
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+  const change = async (file: File | null) => {
+    try {
+      const icon = file && (await readAppIcon(file));
+      if (isTauri()) await call(commands.appIconSet(icon && icon.images));
+      setCustom(icon && icon.preview);
+      setError(undefined);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+  const hint =
+    error ??
+    (wayland
+      ? "On Wayland the desktop shows the launcher's icon, which this setting does not change"
+      : "Shown in the Dock or taskbar while OpenIDEA is running");
+  return (
+    <div className={styles.appIconGroup}>
+      <Row label="App icon" hint={hint}>
+        <img className={styles.appIconPreview} src={custom ?? defaultAppIcon} alt="" draggable={false} />
+        <Button ref={choose} size="small" onClick={() => input.current?.click()}>
+          Choose SVG…
+        </Button>
+        {custom && (
+          <Button
+            size="small"
+            onClick={() => {
+              choose.current?.focus();
+              void change(null);
+            }}
+          >
+            Reset
+          </Button>
+        )}
+        <input
+          ref={input}
+          type="file"
+          accept=".svg,image/svg+xml"
+          aria-label={tr("App icon")}
+          hidden
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (file) void change(file);
+          }}
+        />
+      </Row>
+    </div>
+  );
+}
+
 /** The theme the staged settings select, as `currentThemeChoice` resolves the applied ones. */
 function useStagedThemeChoice() {
   const [theme] = useSetting<string>("appearance.theme");
@@ -1216,6 +1286,12 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             label: "Use custom font",
             keywords: ["UI font size", "Size", "font family", "fallback font"],
             component: CustomFontRow,
+          },
+          {
+            kind: "custom",
+            label: "App icon",
+            keywords: ["logo", "Dock icon", "taskbar icon", "custom icon", "SVG"],
+            component: AppIconRow,
           },
         ],
       },

@@ -27,7 +27,7 @@ import { repositoryPath } from "./repositoryPaths";
 import { firstLineOf, languageFor, viewerBase } from "./cm";
 import styles from "./GitLog.module.css";
 import diffStyles from "./DiffEditor.module.css";
-import { editorIn, usePaneFind } from "./paneFind";
+import { editorIn, usePaneFind } from "@/editor/core/view/paneFind";
 import { choosePaths } from "@/platform/choosePath";
 import { openLogTab } from "./logStore";
 import { openRevisionFile, type RevisionData } from "./revisionInput";

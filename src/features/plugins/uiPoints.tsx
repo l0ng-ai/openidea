@@ -53,6 +53,7 @@ import {
   type ContextMenuId,
   type ContributedCommitProblem,
   type ProjectViewMenuContext,
+  type RenderedDocMenuContext,
   type ServiceContext,
   type ServiceItemAction,
   type ToolWindowAnchor,
@@ -141,7 +142,8 @@ interface MenuDecl {
     | "database.column.context"
     | "openIn"
     | "runConsole.toolbar"
-    | "customEditor.toolbar";
+    | "customEditor.toolbar"
+    | "renderedDoc.context";
   view?: string | null;
   command: string;
   projectViewContext?: boolean;
@@ -159,6 +161,7 @@ const CONTEXT_MENUS: Record<string, ContextMenuId> = {
   "projectView.context": "projectView",
   "editorTab.context": "editorTab",
   openIn: "openIn",
+  "renderedDoc.context": "renderedDoc",
 };
 
 const contextItems = new Map<string, { pluginId: string; decl: MenuDecl }>();
@@ -225,16 +228,21 @@ export function pluginMenuItems(
   position?: { line: number; column: number },
   dirs?: readonly boolean[],
   projectView?: ProjectViewMenuContext,
+  renderedDoc?: RenderedDocMenuContext,
 ): MenuItem[] {
   const out: MenuItem[] = [];
   const groups = new Map<string, MenuItem[]>();
   const resource =
     menu === "projectView" || menu === "editorTab" || menu === "openIn" ? resourceWhenContext(paths, dirs) : undefined;
   const evalCtx =
-    resource || projectView
+    resource || projectView || renderedDoc
       ? {
           ...getContext(),
           ...resource,
+          ...(renderedDoc && {
+            editorRenderedDoc: true,
+            editorRenderedDocTranslated: renderedDoc.translated,
+          }),
           ...(projectView && {
             projectViewId: projectView.viewId,
             projectViewNodeKind: projectView.nodes[0]?.kind,
@@ -246,11 +254,14 @@ export function pluginMenuItems(
     if (projectView && !paths.length && !decl.projectViewContext) continue;
     const action = pluginActionId(pluginId, decl.command);
     if (!getAction(action)) continue;
-    // The editor menu runs with the focused editor; the others name their file.
+    // The editor menu runs with the focused editor; rendered documentation and the
+    // others get the menu's context as their command argument.
     const arg =
-      decl.projectViewContext && projectView
-        ? { projectView, paths: [...paths] }
-        : { path: paths[0], paths: [...paths], ...(position ?? {}) };
+      menu === "renderedDoc" && renderedDoc
+        ? JSON.stringify(renderedDoc)
+        : decl.projectViewContext && projectView
+          ? { projectView, paths: [...paths] }
+          : { path: paths[0], paths: [...paths], ...(position ?? {}) };
     addGrouped(out, groups, pluginId, decl.submenu, {
       kind: "action",
       action,
@@ -1022,7 +1033,7 @@ export function startViewUi(openInput: (input: ReturnType<typeof customEditorInp
     registerServiceSelectionItems({ id: "plugins", menu: pluginServiceMenuItems, actions: pluginServiceActions }),
     registerMenuGroup({
       id: "plugins",
-      menus: ["editor", "projectView", "editorTab", "problems", "searchResults", "openIn"],
+      menus: ["editor", "projectView", "editorTab", "problems", "searchResults", "openIn", "renderedDoc"],
       order: 90,
       virtualProjectFolders: true,
       items: (menu, ctx) => {
@@ -1032,6 +1043,7 @@ export function startViewUi(openInput: (input: ReturnType<typeof customEditorInp
           ctx.line === undefined ? undefined : { line: ctx.line, column: ctx.column ?? 0 },
           ctx.dirs,
           menu === "projectView" ? ctx.projectView : undefined,
+          menu === "renderedDoc" ? ctx.renderedDoc : undefined,
         );
         const path = ctx.paths[0];
         if ((menu === "projectView" || menu === "editorTab") && path && !ctx.dirs?.[0]) {

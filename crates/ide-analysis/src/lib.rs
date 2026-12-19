@@ -9,7 +9,8 @@
 //!
 //! Both work on whole files supplied by the caller (unsaved buffers first),
 //! run on rayon and honour a [`CancellationToken`]: call them from a blocking
-//! thread. Positions are 0-based lines and UTF-16 columns.
+//! thread. Positions are 0-based lines and UTF-16 columns. Locate Duplicates
+//! refuses a scope whose token count exceeds its budget.
 
 pub mod duplicates;
 mod lines;

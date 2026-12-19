@@ -208,6 +208,98 @@ test("a deleted file keeps its original side and line in the single-pane viewer"
   await expect(page.locator('.cm-reviewControls[data-line="2"] .cm-reviewControl-toggle')).toBeVisible();
 });
 
+test("openReviewDiff with a target line scrolls straight to that line and thread on two-sided and deleted files", async ({
+  workbench: page,
+}) => {
+  await page.evaluate(async () => {
+    const backend = "/src/features/plugins/backend.ts";
+    const runtime = "/src/features/plugins/runtimeUi.tsx";
+    const { createMemoryPluginsBackend, setPluginsBackend } = await import(/* @vite-ignore */ backend);
+    const { handleRuntimeEvent } = await import(/* @vite-ignore */ runtime);
+    setPluginsBackend(createMemoryPluginsBackend());
+    const leftLines = Array.from({ length: 180 }, (_, i) => `const line${i} = ${i};`);
+    const rightLines = [...leftLines];
+    rightLines[5] = "const line5 = 999;";
+    rightLines[160] = "const targetRight = 160;";
+    handleRuntimeEvent({
+      type: "openReviewDiff",
+      pluginId: "test.review",
+      session: "positioned-two-sided",
+      path: "src/long.ts",
+      diff: {
+        left: leftLines.join("\n"),
+        right: rightLines.join("\n"),
+        title: null,
+        leftLabel: null,
+        rightLabel: null,
+      },
+      review: {
+        canComment: true,
+        threads: [
+          {
+            id: "far-thread",
+            side: "right",
+            start: 160,
+            end: 160,
+            resolved: false,
+            canReply: true,
+            canResolve: true,
+            comments: [{ author: "Reviewer", body: "Check line 160", date: "Today" }],
+          },
+        ],
+      },
+      at: { line: 160, side: "right" },
+    });
+  });
+
+  const rightPane = page.locator(".cm-editor.cm-merge-b");
+  await expect(rightPane.getByText("const targetRight = 160;", { exact: true })).toBeInViewport();
+  await expect(rightPane.locator('[data-thread-inlay="far-thread"]').getByText("Check line 160")).toBeInViewport();
+
+  // Deleted file: original text lives in the single pane and maps `side: "left"` onto that pane.
+  await page.evaluate(async () => {
+    const runtime = "/src/features/plugins/runtimeUi.tsx";
+    const { handleRuntimeEvent } = await import(/* @vite-ignore */ runtime);
+    const deletedLines = Array.from({ length: 260 }, (_, i) =>
+      i === 120 ? "const targetDeleted = 120;" : `const old${i} = ${i};`,
+    );
+    handleRuntimeEvent({
+      type: "openReviewDiff",
+      pluginId: "test.review",
+      session: "positioned-deleted",
+      path: "src/removed.ts",
+      diff: {
+        left: deletedLines.join("\n"),
+        right: null,
+        title: null,
+        leftLabel: null,
+        rightLabel: null,
+      },
+      review: {
+        canComment: false,
+        threads: [
+          {
+            id: "deleted-thread",
+            side: "left",
+            start: 120,
+            end: 120,
+            resolved: false,
+            canReply: false,
+            canResolve: false,
+            comments: [{ author: "Reviewer", body: "Deleted at 120", date: "Today" }],
+          },
+        ],
+      },
+      at: { line: 120, side: "left" },
+    });
+  });
+
+  await expect(page.getByText("const targetDeleted = 120;", { exact: true })).toBeInViewport();
+  await expect(page.locator('[data-thread-inlay="deleted-thread"]').getByText("Deleted at 120")).toBeInViewport();
+  await expect(page.getByText("const old0 = 0;", { exact: true })).not.toBeInViewport();
+  await expect(page.getByText("const old259 = 259;", { exact: true })).not.toBeInViewport();
+});
+
 test("a window-bound review keeps the pending draft across layout changes and guards the last close", async ({
   workbench: page,
 }) => {

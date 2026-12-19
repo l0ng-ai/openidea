@@ -92,7 +92,7 @@ export function useAgentFontZoomSurface(
   fallbackKey: string,
   docked: boolean,
   enabled = true,
-): { fontZoom: number; zoomStyle: CSSProperties; indicator: AgentFontZoomIndicatorState | null } {
+): { fontZoom: number; zoomStyle: CSSProperties; customChat: boolean; indicator: AgentFontZoomIndicatorState | null } {
   const shown = usePaneShown();
   const tabId = useEditorTabId();
   const surfaceKey = agentSurfaceZoomKey(fallbackKey, docked, tabId);
@@ -172,6 +172,11 @@ export function useAgentFontZoomSurface(
           "--fs-ui": `${agents.chatFontSize}px`,
           "--fs-small": `${agents.chatFontSize - 1}px`,
           "--fs-tiny": `${agents.chatFontSize - 2}px`,
+          // Fixed composer chrome (toolbar pickers, attachments, and project/branch bar) stays on
+          // the IDE interface font scale so it fits compact controls and matches portaled popups.
+          "--agent-ui-fs": `${uiBaseSize}px`,
+          "--agent-ui-fs-small": `${uiBaseSize - 1}px`,
+          "--agent-ui-fs-tiny": `${uiBaseSize - 2}px`,
         }
       : {}),
     ...(customCode
@@ -202,5 +207,5 @@ export function useAgentFontZoomSurface(
       }
     : null;
 
-  return { fontZoom, zoomStyle, indicator };
+  return { fontZoom, zoomStyle, customChat, indicator };
 }

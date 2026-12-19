@@ -228,6 +228,7 @@ struct State {
     next_child: u64,
     refreshed: Vec<String>,
     line_marker_refreshes: Vec<(String, Option<String>)>,
+    rendered_doc_refreshes: Vec<(String, Option<String>)>,
     project_view_refreshes: Vec<(String, Option<String>)>,
     project_view_selections: Vec<(String, String, bool)>,
     view_messages: Vec<(String, String)>,
@@ -247,6 +248,8 @@ struct State {
     /// `open_file_diff_at`: index into `diffs`, line and side.
     diff_positions: Vec<(usize, u32, crate::ReviewSide)>,
     review_diffs: Vec<(crate::FileDiff, String, String, crate::DiffReview)>,
+    /// `open_review_diff_at`: index into `review_diffs`, line and side.
+    review_diff_positions: Vec<(usize, u32, crate::ReviewSide)>,
     review_replies: Vec<(String, Result<crate::DiffReview, String>)>,
     revision_comparisons: Vec<RevisionComparison>,
     database_sources: BTreeMap<(String, String), PluginDataSource>,
@@ -842,6 +845,11 @@ impl MockHost {
         self.state.borrow().line_marker_refreshes.clone()
     }
 
+    /// Project roots and optional paths passed to [`crate::Project::refresh_rendered_docs`], in order.
+    pub fn rendered_doc_refreshes(&self) -> Vec<(String, Option<String>)> {
+        self.state.borrow().rendered_doc_refreshes.clone()
+    }
+
     pub fn project_view_refreshes(&self) -> Vec<(String, Option<String>)> {
         self.state.borrow().project_view_refreshes.clone()
     }
@@ -1175,6 +1183,11 @@ impl MockHost {
     }
     pub fn opened_review_diffs(&self) -> Vec<(crate::FileDiff, String, String, crate::DiffReview)> {
         self.state.borrow().review_diffs.clone()
+    }
+    /// Where `open_review_diff_at` scrolled each review diff: its index in
+    /// [`opened_review_diffs`](Self::opened_review_diffs), the line and side.
+    pub fn opened_review_diff_positions(&self) -> Vec<(usize, u32, crate::ReviewSide)> {
+        self.state.borrow().review_diff_positions.clone()
     }
     pub fn diff_review_replies(&self) -> Vec<(String, Result<crate::DiffReview, String>)> {
         self.state.borrow().review_replies.clone()
@@ -2213,6 +2226,11 @@ pub mod current {
 
     pub fn project_refresh_line_markers(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
         with(|s| s.line_marker_refreshes.push((p.root.clone(), path.map(str::to_owned))));
+        Ok(())
+    }
+
+    pub fn project_refresh_rendered_docs(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
+        with(|s| s.rendered_doc_refreshes.push((p.root.clone(), path.map(str::to_owned))));
         Ok(())
     }
 
@@ -4311,6 +4329,18 @@ pub mod current {
     ) -> Result<(), Error> {
         validate_diff_sides(diff)?;
         with(|s| s.review_diffs.push((diff.clone(), key.into(), path.into(), review.clone())));
+        Ok(())
+    }
+    pub fn open_review_diff_at(
+        diff: &crate::FileDiff,
+        key: &str,
+        path: &str,
+        review: &crate::DiffReview,
+        line: u32,
+        side: crate::ReviewSide,
+    ) -> Result<(), Error> {
+        open_review_diff(diff, key, path, review)?;
+        with(|s| s.review_diff_positions.push((s.review_diffs.len() - 1, line, side)));
         Ok(())
     }
     pub fn reply_diff_review(request: &str, reply: Result<&crate::DiffReview, &str>) -> Result<(), Error> {
