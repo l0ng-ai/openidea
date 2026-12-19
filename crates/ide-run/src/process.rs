@@ -1014,8 +1014,11 @@ impl ProcessManager {
                 }
                 #[cfg(windows)]
                 {
+                    // Read the pid on its own: a guard held through the chain would deadlock
+                    // `exits_within`, which locks the pid again.
+                    let pid = *entry.pid.lock();
                     if entry.pty.is_none()
-                        && let Some(pid) = *entry.pid.lock()
+                        && let Some(pid) = pid
                         && entry.job.as_ref().is_some_and(|job| crate::windows_console::interrupt(job, pid))
                         && exits_within(grace)
                     {
