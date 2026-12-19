@@ -1205,6 +1205,8 @@ export const commands = {
 	fsReadImage: (path: string) => typedError<string, IdeError>(__TAURI_INVOKE("fs_read_image", { path })),
 	/**  Up to `len` bytes from `offset` (capped per call), base64-encoded. */
 	fsReadRange: (path: string, offset: number, len: number) => typedError<ByteRange, IdeError>(__TAURI_INVOKE("fs_read_range", { path, offset, len })),
+	/**  An SVG file as icon markup, size-checked and sanitised like a plugin's icons. */
+	fsReadSvgIcon: (path: string) => typedError<string, IdeError>(__TAURI_INVOKE("fs_read_svg_icon", { path })),
 	/**
 	 *  Reads a text file without opening it as a document (previews, quick
 	 *  definition). Prefers the unsaved buffer when the file is open.
@@ -1948,7 +1950,7 @@ export const commands = {
 	 *  its state running.
 	 */
 	notebookDebugStart: (id: string, python: string | null, name: string, justMyCode: boolean) => typedError<DebugSessionId, IdeError>(__TAURI_INVOKE("notebook_debug_start", { id, python, name, justMyCode })),
-	notebookEdit: (id: string, version: number, edit: NotebookEdit) => typedError<NotebookSnapshot, IdeError>(__TAURI_INVOKE("notebook_edit", { id, version, edit })),
+	notebookEdit: (id: string, version: number, edit: NotebookEdit) => typedError<NotebookEditResult, IdeError>(__TAURI_INVOKE("notebook_edit", { id, version, edit })),
 	notebookExecute: (id: string, cells: string[], python: string | null, request: RequestId, onOutput: Channel<NotebookOutputEvent>) => typedError<NotebookSnapshot, IdeError>(__TAURI_INVOKE("notebook_execute", { id, cells, python, request, onOutput })),
 	notebookGet: (id: string) => typedError<NotebookSnapshot, IdeError>(__TAURI_INVOKE("notebook_get", { id })),
 	notebookInterrupt: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("notebook_interrupt", { id })),
@@ -3795,6 +3797,7 @@ export const commands = {
 	 *  `background` (`#rrggbb`) paints a new window until its page has loaded.
 	 */
 	windowOpenSettings: (page: string | null, newProjects: boolean, background: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("window_open_settings", { page, newProjects, background })),
+	windowPointerOverOther: () => typedError<boolean, IdeError>(__TAURI_INVOKE("window_pointer_over_other")),
 	/**
 	 *  Signals that this window passed its close checks and waits for peers closing in the same
 	 *  batch/tab group so they hide together in one frame. Returns `false` if the batch was cancelled.
@@ -5590,6 +5593,8 @@ export type AgentProvider_Deserialize = {
 	base?: string | null,
 	/**  A built-in agent, of which another instance can be added. */
 	canDuplicate?: boolean,
+	/**  It takes model IDs it doesn't list, so one can be typed in. */
+	acceptsAnyModel?: boolean,
 	/**  Environment variables it starts with (from its agent file). */
 	env: { [key in string]: string },
 	/**  Settings (models, modes…) the agent offered last time it ran; empty before its first session. */
@@ -5629,6 +5634,8 @@ export type AgentProvider_Serialize = {
 	base?: string | null,
 	/**  A built-in agent, of which another instance can be added. */
 	canDuplicate: boolean,
+	/**  It takes model IDs it doesn't list, so one can be typed in. */
+	acceptsAnyModel: boolean,
 	/**  Environment variables it starts with (from its agent file). */
 	env: { [key in string]: string },
 	/**  Settings (models, modes…) the agent offered last time it ran; empty before its first session. */
@@ -5812,6 +5819,11 @@ export type AgentSettings_Deserialize = {
 	/**  Settings new tasks of an agent start with: agent id → option id → value. */
 	defaults?: { [key in string]: { [key in string]: string } },
 	/**
+	 *  Model IDs typed in for an agent that doesn't list them (relay services): agent id → IDs.
+	 *  User settings only.
+	 */
+	customModels?: { [key in string]: string[] },
+	/**
 	 *  MCP servers passed to coding agents in `session/new`, `session/load` and `session/fork`,
 	 *  keyed by server name (`[agents.mcpServers.<name>]`).
 	 */
@@ -5918,6 +5930,11 @@ export type AgentSettings_Serialize = {
 	idleReleaseMinutes: number,
 	/**  Settings new tasks of an agent start with: agent id → option id → value. */
 	defaults: { [key in string]: { [key in string]: string } },
+	/**
+	 *  Model IDs typed in for an agent that doesn't list them (relay services): agent id → IDs.
+	 *  User settings only.
+	 */
+	customModels: { [key in string]: string[] },
 	/**
 	 *  MCP servers passed to coding agents in `session/new`, `session/load` and `session/fork`,
 	 *  keyed by server name (`[agents.mcpServers.<name>]`).
@@ -9154,6 +9171,8 @@ export type DataSource_Deserialize = {
 	driver?: DbDriver,
 	/**  An app-wide driver profile id; classpaths never come from a project. */
 	jdbcDriver?: string,
+	/**  JDK home the JDBC driver process runs on, on the database host; empty: detect one. */
+	jdkHome?: string,
 	host?: string,
 	port?: number | null,
 	database?: string,
@@ -9203,6 +9222,8 @@ export type DataSource_Serialize = {
 	driver: DbDriver,
 	/**  An app-wide driver profile id; classpaths never come from a project. */
 	jdbcDriver?: string,
+	/**  JDK home the JDBC driver process runs on, on the database host; empty: detect one. */
+	jdkHome?: string,
 	host: string,
 	port: number | null,
 	database: string,
@@ -15472,6 +15493,8 @@ export type MainToolbarSettings = {
 	right?: string[],
 	/**  Widgets the user removed. */
 	hidden?: string[],
+	/**  Icons the user chose, by entry: a built-in icon name or the path of an SVG or PNG file. */
+	icons?: { [key in string]: string },
 };
 
 export type ManifestDependency = {
@@ -16787,6 +16810,17 @@ export type NotebookCellDoc = {
 };
 
 export type NotebookEdit = { type: "setSource"; cell: string; source: string } | { type: "insertCell"; after: string | null; cellType: string } | { type: "deleteCell"; cell: string } | { type: "moveCell"; cell: string; before: string | null } | { type: "setCellType"; cell: string; cellType: string } | { type: "setOutputs"; cell: string; outputs: unknown[]; executionCount: number | null };
+
+/**  Compact reply for a source edit: enough to advance the UI without resending outputs. */
+export type NotebookEditAck = {
+	version: number,
+	dirty: boolean,
+	canUndo: boolean,
+	canRedo: boolean,
+};
+
+/**  Reply to `notebook_edit`: a compact acknowledgement for `SetSource`, a full snapshot otherwise. */
+export type NotebookEditResult = NotebookEditAck | NotebookSnapshot;
 
 export type NotebookOutputEvent = {
 	id: string,

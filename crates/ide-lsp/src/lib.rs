@@ -81,6 +81,8 @@ pub use message_requests::answer as answer_message_request;
 pub use notebook::{NotebookCell, NotebookCellDoc, NotebookCellText, cell_uri};
 pub use plugin_requests::plugin_method_allowed;
 pub use scope::{CandidateFiles, CandidateFn, CandidateQuery, MAX_CANDIDATES};
+#[doc(hidden)]
+pub use server::NotificationHold;
 pub use server_log::set_server_log_dir;
 pub use uri::{path_to_uri_string, uri_target, uri_to_path};
 
@@ -3906,6 +3908,7 @@ impl LspManager {
     }
 
     /// Records a published outline; whether what the open documents of `path` show changed.
+    /// A closed generation leaves the stored outline alone.
     fn set_flutter_outline(
         &self,
         path: &Path,
@@ -3913,15 +3916,23 @@ impl LspManager {
         generation: u64,
         items: Option<Vec<OutlineItem>>,
     ) -> bool {
-        let mut changed = false;
-        for d in self.docs.lock().values_mut().filter(|d| d.path == path) {
-            changed |= d.flutter_outline.is_some() || items.is_some();
-            d.flutter_outline = items.clone().map(|items| FlutterOutline { server: server.id, generation, items });
-        }
-        changed
+        // Lock order is `docs`, then `server.state`.
+        let mut docs = self.docs.lock();
+        server
+            .with_live_generation(generation, |_| {
+                let mut changed = false;
+                for d in docs.values_mut().filter(|d| d.path == path) {
+                    changed |= d.flutter_outline.is_some() || items.is_some();
+                    d.flutter_outline =
+                        items.clone().map(|items| FlutterOutline { server: server.id, generation, items });
+                }
+                changed
+            })
+            .unwrap_or(false)
     }
 
     /// Records published closing labels; whether what the open documents of `path` show changed.
+    /// A closed generation leaves the stored labels alone.
     fn set_closing_labels(
         &self,
         path: &Path,
@@ -3930,16 +3941,32 @@ impl LspManager {
         enc: Encoding,
         labels: Vec<closing_labels::Label>,
     ) -> bool {
-        let mut changed = false;
-        for d in self.docs.lock().values_mut().filter(|d| d.path == path && d.notebook.is_none()) {
-            // Not `self.conv`: it would lock `docs` again for a UTF-8 server's text.
-            let text = d.text.clone();
-            let conv = Conv::new(enc, move |_: &Path| Some(text.clone()));
-            let hints = closing_labels::hints(&conv, path, &d.text, labels.clone());
-            changed |= !hints.is_empty() || d.closing_labels.as_ref().is_some_and(|c| !c.hints.is_empty());
-            d.closing_labels = Some(ClosingLabels { server: server.id, generation, hints });
-        }
-        changed
+        // Lock order is `docs`, then `server.state`. Hints need each document's text,
+        // so they are computed while `docs` is held and before `server.state`.
+        let mut docs = self.docs.lock();
+        let prepared: Vec<(DocId, Vec<InlayHint>, bool)> = docs
+            .iter()
+            .filter(|(_, d)| d.path == path && d.notebook.is_none())
+            .map(|(id, d)| {
+                // Not `self.conv`: it would lock `docs` again for a UTF-8 server's text.
+                let text = d.text.clone();
+                let conv = Conv::new(enc, move |_: &Path| Some(text.clone()));
+                let hints = closing_labels::hints(&conv, path, &d.text, labels.clone());
+                let changed = !hints.is_empty() || d.closing_labels.as_ref().is_some_and(|c| !c.hints.is_empty());
+                (*id, hints, changed)
+            })
+            .collect();
+        server
+            .with_live_generation(generation, |_| {
+                let mut changed = false;
+                for (id, hints, doc_changed) in prepared {
+                    let Some(d) = docs.get_mut(&id) else { continue };
+                    changed |= doc_changed;
+                    d.closing_labels = Some(ClosingLabels { server: server.id, generation, hints });
+                }
+                changed
+            })
+            .unwrap_or(false)
     }
 
     fn closing_label_hints(&self, doc: DocId, range: Range) -> Vec<InlayHint> {
@@ -6491,6 +6518,13 @@ impl LspManager {
         self.resend_asmdef_diagnostics();
     }
 
+    /// Delay notifications of `server`'s current generation until the returned hold is opened.
+    #[doc(hidden)]
+    pub fn hold_notifications(&self, server: ide_core::ServerId) -> Option<Arc<NotificationHold>> {
+        let server = self.servers.lock().iter().find(|s| s.id == server).cloned()?;
+        Some(server.hold_notifications())
+    }
+
     pub fn servers(&self) -> Vec<ServerInfo> {
         self.servers
             .lock()
@@ -7112,5 +7146,120 @@ mod android_kotlin_routing_tests {
         assert_eq!(unit, fallback("app/src/testDebug/kotlin/A.kt"));
         assert_eq!(device, fallback("app/src/androidTestFreeDebug/kotlin/com/src/A.kt"));
         assert_eq!(route("kotlin-lsp", "app/src/main/A.kt"), route("kotlin-lsp", "app/src/androidTest/A.kt"));
+    }
+}
+
+#[cfg(test)]
+mod stale_generation_state_tests {
+    use super::*;
+    use ide_core::{IdeEvent, SymbolKind};
+    use ide_jsonrpc::{NoopHandler, Peer};
+
+    struct Missing;
+    impl Launcher for Missing {
+        fn launch(
+            &self,
+            _: &LanguageServerConfig,
+            _: &Path,
+            _: Arc<dyn ide_jsonrpc::Handler>,
+            _: Box<dyn Fn(String) + Send + Sync>,
+        ) -> Result<Peer, LaunchError> {
+            Err(LaunchError::Missing)
+        }
+    }
+
+    fn start(server: &Arc<Server>) -> u64 {
+        let generation = server.begin_start().unwrap();
+        let run = Running {
+            generation,
+            peer: Peer::connect(tokio::io::empty(), tokio::io::sink(), Arc::new(NoopHandler)),
+            caps: Arc::new(RwLock::new(ServerCaps::parse(json!({
+                "textDocumentSync": { "openClose": true, "change": 1 }
+            })))),
+            watchers: Default::default(),
+            documents: Default::default(),
+            opened_projects: Default::default(),
+        };
+        assert!(server.mark_ready(generation, run));
+        generation
+    }
+
+    fn outline_item(name: &str) -> OutlineItem {
+        let range = Range::new(Pos::new(0, 0), Pos::new(0, 9));
+        OutlineItem {
+            name: name.into(),
+            detail: None,
+            kind: SymbolKind::Widget,
+            range,
+            selection_range: range,
+            children: Vec::new(),
+            visibility: None,
+            implements: None,
+            self_type: None,
+            flavor: None,
+        }
+    }
+
+    /// The notification handler can still reach these setters after a generation check;
+    /// a closed generation must not replace outline or closing-label state already stored.
+    #[tokio::test]
+    async fn stale_closed_generation_does_not_overwrite_outline_or_closing_labels() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("pubspec.yaml"), "name: demo\n").unwrap();
+        let path = root.path().join("main.dart");
+        let text = "Center(\n  child: Text('x'))\n";
+        std::fs::write(&path, text).unwrap();
+        let mgr = LspManager::with_launcher(
+            dunce::canonicalize(root.path()).unwrap(),
+            Arc::new(LanguageRegistry::load(None).unwrap()),
+            Arc::new(|_: IdeEvent| {}),
+            Arc::new(Missing),
+        );
+        let language = LanguageId::new("dart");
+        let config = mgr.languages.get(&language).unwrap();
+        let dart = config.language_servers.iter().find(|s| s.name == "dart").unwrap();
+        let server = mgr.server_for(dart, &language, &path);
+        let generation = start(&server);
+        let doc = DocId::next();
+        mgr.did_open(doc, &path, &language, 1, text);
+
+        assert!(mgr.set_flutter_outline(&path, &server, generation, Some(vec![outline_item("Text")])));
+        assert_eq!(mgr.flutter_outline(doc).unwrap()[0].name, "Text");
+
+        let labels: Vec<closing_labels::Label> = serde_json::from_value(json!([
+            { "range": {"start":{"line":1,"character":9},"end":{"line":1,"character":18}}, "label": "Text" },
+            { "range": {"start":{"line":0,"character":0},"end":{"line":1,"character":19}}, "label": "Center" },
+        ]))
+        .unwrap();
+        assert!(mgr.set_closing_labels(&path, &server, generation, Encoding::Utf16, labels));
+        let whole = Range::new(Pos::new(0, 0), Pos::new(2, 0));
+        assert_eq!(mgr.closing_label_hints(doc, whole)[0].label, "// Text // Center");
+
+        let sink: SharedSink = Arc::new(|_: IdeEvent| {});
+        let run = server.begin_stop(&sink, true).unwrap();
+        server.end_stop(run.generation, &sink);
+        assert!(!server.is_live(generation));
+
+        let stale_labels: Vec<closing_labels::Label> = serde_json::from_value(json!([
+            { "range": {"start":{"line":1,"character":9},"end":{"line":1,"character":18}}, "label": "Icon" },
+        ]))
+        .unwrap();
+        mgr.set_flutter_outline(&path, &server, generation, Some(vec![outline_item("Icon")]));
+        mgr.set_closing_labels(&path, &server, generation, Encoding::Utf16, stale_labels);
+
+        let stored_outline =
+            mgr.docs.lock().get(&doc).unwrap().flutter_outline.as_ref().map(|o| o.items[0].name.clone());
+        assert_eq!(
+            stored_outline.as_deref(),
+            Some("Text"),
+            "a closed generation must not overwrite the stored Flutter outline"
+        );
+        let stored_labels =
+            mgr.docs.lock().get(&doc).unwrap().closing_labels.as_ref().map(|c| c.hints[0].label.clone());
+        assert_eq!(
+            stored_labels.as_deref(),
+            Some("// Text // Center"),
+            "a closed generation must not overwrite the stored closing labels"
+        );
     }
 }

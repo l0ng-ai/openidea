@@ -13,6 +13,8 @@ mod commands;
 #[cfg(debug_assertions)]
 mod dev;
 mod dictation;
+#[cfg(target_os = "macos")]
+mod dock_menu;
 mod events;
 mod jump_list;
 #[cfg(any(target_os = "linux", test))]
@@ -282,6 +284,8 @@ pub fn run() {
         #[cfg(target_os = "macos")]
         macos::intercept_system_quit(app.handle());
         #[cfg(target_os = "macos")]
+        dock_menu::install(app.handle());
+        #[cfg(target_os = "macos")]
         if let Some(mtm) = objc2::MainThreadMarker::new() {
             macos::prepare_window_tabbing(mtm);
         }
@@ -356,12 +360,18 @@ pub fn run() {
                 windows::close_auxiliary_windows(window.app_handle(), window.label());
                 if let Some(state) = window.try_state::<AppState>() {
                     if let Some(w) = window.try_state::<WindowsState>() {
-                        let settings = ide_host::ops::project::settings_get(&state.host, window.label());
                         let keep_for_automations = state.host.automations.keeps_local_host_alive(&state.host);
                         let keep_for_web = state.web_server.is_running();
                         let keep_for_update = state.updates.is_installing();
                         // Only macOS apps live on without windows by `closeWithoutWelcome` (the Dock).
-                        let keep_for_dock = cfg!(target_os = "macos") && settings.general.close_without_welcome;
+                        // Read that flag alone: `settings_get` would also query the credential store.
+                        let keep_for_dock = cfg!(target_os = "macos")
+                            && match state.host.project(window.label()) {
+                                Ok(project) => project.settings.read_effective(|s| s.general.close_without_welcome),
+                                Err(_) => {
+                                    state.host.global_settings.read_effective(|s| s.general.close_without_welcome)
+                                }
+                            };
                         w.keep_alive.store(
                             keep_for_dock || keep_for_automations || keep_for_web || keep_for_update,
                             std::sync::atomic::Ordering::SeqCst,

@@ -83,13 +83,13 @@ export function runFromView(path: string, view: EditorView): Promise<void> {
 function Toolbar({ path, view }: { path: string; view: EditorView }) {
   const tx = useTx();
   const projects = useGraphQL((s) => s.projects);
-  const discovering = useGraphQL((s) => s.discovering);
+  const discovery = useGraphQL((s) => s.discovery);
   const running = useGraphQL((s) => s.running !== null);
   const endpoint = useGraphQL((s) => endpointFor(s, path));
   const variablesShown = useGraphQL((s) => s.variablesShown.has(path));
   useEffect(() => {
-    if (!projects && !discovering) void discoverSchemasNow();
-  }, [projects, discovering]);
+    if (!projects && discovery === "idle") void discoverSchemasNow();
+  }, [projects, discovery]);
 
   const config = configurationFor(projects, path);
   const schema = projects ? schemaOf(projects, path) : null;

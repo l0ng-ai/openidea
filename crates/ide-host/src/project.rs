@@ -1497,6 +1497,10 @@ impl Host {
         settings: &Arc<SettingsStore>,
         sink: &SharedSink,
     ) -> (Arc<ide_db::DbManager>, Arc<ide_http::History>, Arc<ide_agent::AgentManager>) {
+        let jdbc_jdks = {
+            let (root, settings, data_dir) = (root.to_path_buf(), settings.clone(), self.data_dir.clone());
+            move || ide_sdk::apply::jdbc_jdks(&root, &settings.effective(), &data_dir)
+        };
         let db = Arc::new(
             ide_db::DbManager::new(
                 root.to_path_buf(),
@@ -1505,6 +1509,7 @@ impl Host {
                 self.ssh.clone(),
             )
             .with_global_sources(self.data_dir.clone())
+            .with_jdbc_jdks(jdbc_jdks)
             .with_local_external_tunnels(self.local_database_tunnels),
         );
         let http_history = Arc::new(ide_http::History::new(self.data_dir.join("http-history").join(project_key)));
@@ -4242,9 +4247,8 @@ impl DocumentObserver for LspObserver {
 struct NotebookLspObserver(Arc<LspManager>);
 
 impl crate::notebook::NotebookObserver for NotebookLspObserver {
-    fn changed(&self, path: &Path, snapshot: &ide_notebook::NotebookSnapshot) {
-        let cells: Vec<ide_lsp::NotebookCell> = snapshot
-            .cells
+    fn changed(&self, path: &Path, cells: &[ide_notebook::NotebookCellText]) {
+        let cells: Vec<ide_lsp::NotebookCell> = cells
             .iter()
             .filter(|c| c.cell_type == "code")
             .map(|c| ide_lsp::NotebookCell { id: c.id.clone(), source: c.source.clone() })

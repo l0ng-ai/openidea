@@ -52,6 +52,15 @@ fn primary_mouse_button_down() -> bool {
     unsafe { GetAsyncKeyState(i32::from(vk)) as u16 & 0x8000 != 0 }
 }
 
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn window_pointer_over_other(window: WebviewWindow) -> IdeResult<bool> {
+    #[cfg(target_os = "linux")]
+    let window = window.gtk_window().map_err(|error| IdeError::internal(error.to_string()))?;
+    Ok(ide_drag_out::pointer_over_other_window(&window)?)
+}
+
 /// Drags `paths` (local files and folders) out of `window` while the primary mouse button is
 /// still down, so the app they are dropped on copies them (#2867). Resolves when the drag ends,
 /// with whether a target took the files.
@@ -336,7 +345,7 @@ pub async fn window_drag_remote_files(
     Ok(matches!(done_rx.await, Ok(ide_drag_out::Outcome::Dropped)))
 }
 
-ide_command::desktop_domain!(window_start_drag, window_drag_files, window_drag_remote_files);
+ide_command::desktop_domain!(window_start_drag, window_pointer_over_other, window_drag_files, window_drag_remote_files);
 
 #[cfg(test)]
 mod tests {

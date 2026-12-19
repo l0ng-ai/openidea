@@ -78,12 +78,12 @@ function SchemasView() {
   const tx = useTx();
   const root = useProject((s) => s.project?.root ?? "");
   const projects = useGraphQL((s) => s.projects);
-  const discovering = useGraphQL((s) => s.discovering);
+  const discovery = useGraphQL((s) => s.discovery);
   const expanded = useGraphQL((s) => s.expanded);
 
   useEffect(() => {
-    if (root && !projects && !discovering) void discoverSchemasNow();
-  }, [root, projects, discovering]);
+    if (root && !projects && discovery === "idle") void discoverSchemasNow();
+  }, [root, projects, discovery]);
 
   const paths = useMemo(() => (projects ?? []).flatMap((p) => p.files.map((f) => f.path)), [projects]);
   const diagnostics = useDiagnostics(paths);
@@ -241,7 +241,7 @@ function SchemasView() {
           size="small"
           iconSize={16}
           action="graphql.restartDiscovery"
-          disabled={discovering}
+          disabled={discovery === "running"}
         />
         <IconButton
           icon="help"

@@ -5,6 +5,7 @@
  * `startPointerDrag` (or drive a `DragSession` themselves); targets register
  * an element with `registerDropTarget` and are told about drags over it.
  */
+import { pointerOverOtherWindow } from "@/platform/dragOut";
 import styles from "./pointerDrag.module.css";
 
 /** What is dragged: `type` is matched by targets (e.g. `application/x-openidea-editor-tab`). */
@@ -71,6 +72,44 @@ export function isOutsideWindow(
   y: number,
 ): boolean {
   return x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom;
+}
+
+export interface WindowLeaveWatch {
+  move(x: number, y: number): boolean;
+  stop(): void;
+}
+
+export function watchWindowLeave(onLeave: () => void): WindowLeaveWatch {
+  let watching = true;
+  let mayAsk = true;
+  const leave = () => {
+    watching = false;
+    onLeave();
+  };
+  const askWhichWindowIsInFront = async () => {
+    mayAsk = false;
+    try {
+      const overOther = await pointerOverOtherWindow();
+      mayAsk = true;
+      if (overOther && watching) leave();
+    } catch (e) {
+      console.warn("could not tell which window is under the pointer", e);
+    }
+  };
+  return {
+    move(x, y) {
+      const viewport = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+      if (isOutsideWindow(viewport, x, y)) {
+        leave();
+        return true;
+      }
+      if (mayAsk) void askWhichWindowIsInFront();
+      return false;
+    },
+    stop() {
+      watching = false;
+    },
+  };
 }
 
 export type DropEdge = "left" | "right" | "top" | "bottom";
@@ -177,8 +216,9 @@ export function startPointerDrag(
      */
     ghost?: () => HTMLElement | null;
     /**
-     * Called when the pointer leaves the viewport while the drag is active; returning `true`
-     * hands ownership to an OS drag and tears down the in-window drag ghost.
+     * Called when the pointer leaves the window while the drag is active, past its edges or over
+     * another window in front of it; returning `true` hands ownership to an OS drag and tears
+     * down the in-window drag ghost.
      */
     onLeaveWindow?: () => boolean;
   } = {},
@@ -191,6 +231,14 @@ export function startPointerDrag(
   let context: HTMLElement | null = null;
   let endDrag: (() => void) | null = null;
   const session = dragSession(data);
+  const { onLeaveWindow } = opts;
+  const windowLeave = onLeaveWindow
+    ? watchWindowLeave(() => {
+        session.cancel();
+        cleanup();
+        if (onLeaveWindow()) opts.onEnd?.(true);
+      })
+    : null;
   const onMove = (ev: PointerEvent) => {
     if (!ghost) {
       // macOS WebKit can deliver a tap's pointerup before its pointerdown, so a
@@ -229,17 +277,7 @@ export function startPointerDrag(
     }
     // Late moves after release may still precede the pointerup; ignore, don't cancel the drop.
     if (!(ev.buttons & 1)) return;
-    if (
-      opts.onLeaveWindow &&
-      isOutsideWindow({ left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight }, ev.clientX, ev.clientY)
-    ) {
-      session.cancel();
-      cleanup();
-      if (opts.onLeaveWindow()) {
-        opts.onEnd?.(true);
-        return;
-      }
-    }
+    if (windowLeave?.move(ev.clientX, ev.clientY)) return;
     ghost.style.transform = `translate(${ev.clientX - start.x}px, ${ev.clientY - start.y}px)`;
     ghost.classList.toggle(styles.noTarget!, !session.move(ev.clientX, ev.clientY));
   };
@@ -262,6 +300,7 @@ export function startPointerDrag(
     opts.onEnd?.(true);
   };
   const cleanup = () => {
+    windowLeave?.stop();
     window.removeEventListener("pointerdown", onCancel, true);
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerup", onUp);

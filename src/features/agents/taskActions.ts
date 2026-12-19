@@ -291,9 +291,35 @@ function groupSubmenu(ids: string[], groups: OrganizeGroup[], current: Array<str
   ];
 }
 
-/** A user group's row menu. */
-export function groupMenu(group: OrganizeGroup): MenuItem[] {
+/** A user group's row menu. `tasks` are the ones its row counts; `expand` opens the row. */
+export function groupMenu(group: OrganizeGroup, tasks: readonly AgentTask[], expand: () => void): MenuItem[] {
+  const archivable = tasks.filter(canArchive);
+  // Items, not actions: their shortcuts don't act on a group.
   return [
+    {
+      kind: "item",
+      id: "group:new-task",
+      label: "New Task",
+      icon: "plus",
+      run: () => {
+        expand();
+        void executeActionFrom("menu", "agents.newTask", { group: group.id });
+      },
+    },
+    {
+      kind: "item",
+      id: "group:archive",
+      label: archivable.length > 1 ? tx`Archive (${archivable.length})` : "Archive",
+      icon: "archive",
+      disabled: !archivable.length,
+      run: () =>
+        void executeActionFrom(
+          "menu",
+          "agents.archiveTasks",
+          archivable.map((t) => t.id),
+        ),
+    },
+    { kind: "separator" },
     { kind: "action", action: "agents.renameTaskGroup", label: "Rename Group…", icon: "edit", arg: group.id },
     { kind: "action", action: "agents.removeTaskGroup", label: "Remove Group", icon: "close", arg: group.id },
   ];

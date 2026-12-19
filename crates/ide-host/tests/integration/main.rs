@@ -104,6 +104,7 @@ mod shared_project;
 mod spell_check;
 mod spell_dictionary;
 mod ssh_terminal;
+mod svg_icons;
 mod svn;
 // Runs the machine's commands with `sh`.
 #[cfg(unix)]
