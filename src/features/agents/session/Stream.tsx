@@ -1306,7 +1306,7 @@ export function Stream({
           <div
             ref={ref}
             // The conversation is read and copied like a document; focusable so ⌘F reaches it.
-            className={clsx(styles.stream, selectableText)}
+            className={clsx(styles.stream, !visible && styles.streamHidden, selectableText)}
             tabIndex={-1}
             onFocusCapture={() => {
               follow.resetInput();
