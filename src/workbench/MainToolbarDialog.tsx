@@ -386,7 +386,7 @@ function ChooseIconDialog({
         { label: t("common.cancel"), role: "cancel" },
       ]}
     >
-      <div className={styles.picker}>
+      <div className={clsx(styles.picker, styles.iconPicker)}>
         <div className={styles.pickerBar}>
           <Input
             data-autofocus
