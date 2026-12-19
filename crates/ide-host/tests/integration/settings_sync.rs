@@ -147,13 +147,17 @@ async fn a_folder_of_the_repository_holds_the_settings() {
     let tmp = tempfile::tempdir().unwrap();
     let remote = tmp.path().join("settings.git");
     assert!(std::process::Command::new("git").args(["init", "--bare", "-q"]).arg(&remote).status().unwrap().success());
+    // "<path> <blob>" per file, so a file kept in place keeps its line.
     let tree = || {
-        let out = std::process::Command::new("git")
-            .current_dir(&remote)
-            .args(["ls-tree", "-r", "--format=%(path) %(objectname)", "main"])
-            .output()
-            .unwrap();
-        String::from_utf8(out.stdout).unwrap()
+        let out =
+            std::process::Command::new("git").current_dir(&remote).args(["ls-tree", "-r", "main"]).output().unwrap();
+        assert!(out.status.success());
+        let listing = String::from_utf8(out.stdout).unwrap();
+        listing
+            .lines()
+            .filter_map(|l| l.split_once('\t'))
+            .map(|(meta, path)| format!("{path} {}\n", meta.rsplit(' ').next().unwrap()))
+            .collect::<String>()
     };
     let in_folder = |folder: &str, settings: &str| {
         format!(

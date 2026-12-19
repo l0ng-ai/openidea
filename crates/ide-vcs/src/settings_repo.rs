@@ -5,7 +5,8 @@
 use crate::cli::{Output, run, run_env, run_raw, settings_transport};
 
 fn bare_args<'a>(args: &[&'a str]) -> Vec<&'a str> {
-    std::iter::once("--git-dir=.").chain(args.iter().copied()).collect()
+    // Paths in the tree keep the folder as typed, on macOS too, so every computer finds the same folder.
+    ["-c", "core.precomposeUnicode=false", "--git-dir=."].into_iter().chain(args.iter().copied()).collect()
 }
 
 fn bare_run(dir: &Path, args: &[&str], stdin: Option<&[u8]>) -> IdeResult<Output> {
@@ -304,6 +305,13 @@ mod tests {
         let synced = c.publish(&tip, &keymaps, "Sync settings").unwrap();
         let c = SettingsRepo::open(&tmp.path().join("c"), &url, cafe, false).unwrap();
         assert_eq!(c.synced().as_deref(), Some(synced.as_str()));
+        let names = run(
+            &tmp.path().join("c"),
+            &["--git-dir=.", "-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", &synced],
+            None,
+        )
+        .unwrap();
+        assert!(text(names).lines().any(|p| p == format!("{cafe}/keymaps.json")), "the tree keeps the name as typed");
 
         // A clone made before folders existed keeps its merge base at the root.
         let old = root.synced().unwrap();
