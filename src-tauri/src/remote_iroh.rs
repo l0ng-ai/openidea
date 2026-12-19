@@ -845,7 +845,7 @@ mod tests {
         }));
 
         let fs_conn = ide_ssh::FsConnection::Iroh { host: "devbox-id".into() };
-        let remote_str = remote_root.to_string_lossy().into_owned();
+        let remote_str = remote_root.to_string_lossy().replace('\\', "/");
         assert_eq!(service.resolve_path(&fs_conn, &remote_str).await.unwrap(), remote_str);
 
         // Create folder and upload a local file into it.

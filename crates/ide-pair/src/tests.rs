@@ -485,7 +485,7 @@ async fn desktop_fs_stream_supports_metadata_streaming_transfers_and_cancellatio
 
     let remote_root = tempfile::tempdir().unwrap();
     let local_root = tempfile::tempdir().unwrap();
-    let root_str = remote_root.path().to_string_lossy().into_owned();
+    let root_str = remote_root.path().to_string_lossy().replace('\\', "/");
 
     // Home & resolve.
     assert!(!client.home().await.unwrap().is_empty());
