@@ -1594,7 +1594,11 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
     if let Some(lib) = tsdk(server_root, s).or_else(|| tsdk(root, s)) {
         let lib_s = lib.to_string_lossy().into_owned();
         match name {
-            "vtsls" => merge_init_options(cfg, json!({ "typescript": { "tsdk": lib_s } })),
+            // vtsls keeps its bundled TypeScript unless told to use the configured one.
+            "vtsls" => merge_init_options(
+                cfg,
+                json!({ "typescript": { "tsdk": lib_s }, "vtsls": { "autoUseWorkspaceTsdk": true } }),
+            ),
             "typescript-language-server" => {
                 merge_init_options(cfg, json!({ "tsserver": { "path": lib.join("tsserver.js").to_string_lossy() } }))
             }
