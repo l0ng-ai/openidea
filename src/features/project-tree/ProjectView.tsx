@@ -21,7 +21,7 @@ import {
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import type { FileEntry } from "@/bindings";
-import { isLibraryPath, markLibraryFile, revealRange, useEditorRegistry } from "@/editor/api";
+import { isLibraryPath, libraryNavigationOrigin, markLibraryFile, revealRange, useEditorRegistry } from "@/editor/api";
 import { useDocMeta } from "@/editor/core/model/document";
 import { closeFilePreview, openPopup } from "@/editor/lsp/popupStore";
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
@@ -55,8 +55,8 @@ import {
   Popup,
   beginDrag,
   dragSession,
-  isOutsideWindow,
   registerDropTarget,
+  watchWindowLeave,
   Tree,
   acquirePopup,
   fileIconName,
@@ -71,6 +71,7 @@ import {
   type IconName,
   type TreeHandle,
   type TreeRowState,
+  type WindowLeaveWatch,
 } from "@/ui";
 import { badgeKind } from "@/ui/symbolKind";
 import { projectScopeForPath } from "@/ui/folderPresentation";
@@ -1059,13 +1060,13 @@ export function ProjectView() {
     ) {
       let cancelled = false;
       void reloadLoadedDirs([parent]).then(() => {
-        if (!cancelled) revealPath(activePath, false);
+        if (!cancelled) revealPath(activePath, false, { from: libraryNavigationOrigin(activePath) });
       });
       return () => {
         cancelled = true;
       };
     }
-    revealPath(activePath, false);
+    revealPath(activePath, false, { from: libraryNavigationOrigin(activePath) });
   }, [activePath, options.autoscrollFromSource]);
 
   const isExpandable = useCallback(
@@ -1162,7 +1163,8 @@ export function ProjectView() {
   }, []);
 
   const onActivate = useCallback((node: ProjectNode) => {
-    if (!node.dir && !node.placeholder && !node.group) void openClassRow(node, { focus: true });
+    if (node.target) revealPath(node.target, true);
+    else if (!node.dir && !node.placeholder && !node.group) void openClassRow(node, { focus: true });
   }, []);
 
   const onContextMenu = useCallback((node: ProjectNode | null, sel: Set<string>, e: ReactMouseEvent) => {
@@ -1270,6 +1272,7 @@ export function ProjectView() {
     // editor opens only files, so folders carry the trailing slash `findDirs`
     // uses and the editor leaves them out.
     let files: DragSession | null = null;
+    let windowLeave: WindowLeaveWatch | null = null;
     let endDrag: (() => void) | null = null;
     // While dragging, the tree scrolls only when the pointer is near its top or bottom edge
     // (IDEA's DnD autoscroll). Leaving the tree toward a drop target elsewhere (the terminal,
@@ -1321,6 +1324,15 @@ export function ProjectView() {
         frame = requestAnimationFrame(edgeScroll);
       }
     };
+    const handOverToOsDrag = () => {
+      cleanup();
+      if (canDragOut()) void dragOut(outNodes.map((n) => n.path));
+      else
+        void dragOutRemote(
+          { kind: "remoteProject" },
+          outNodes.map((n) => ({ path: n.path, name: nameOf(n.path), isDir: n.dir })),
+        );
+    };
     const move = (ev: PointerEvent) => {
       // A press with no button held is a reordered macOS tap, not a drag (see pointerDrag.ts).
       if (!(ev.buttons & 1)) {
@@ -1358,23 +1370,10 @@ export function ProjectView() {
           overflowLocked = true;
           setOverflowX("hidden");
         }
+        if (outNodes.length && (canDragOut() || canDragOutRemote("remoteProject")))
+          windowLeave = watchWindowLeave(handOverToOsDrag);
       }
-      // Leaving the window hands the files to an OS drag: the app they land on copies them.
-      const viewport = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
-      if (outNodes.length && isOutsideWindow(viewport, ev.clientX, ev.clientY)) {
-        if (canDragOut()) {
-          const out = outNodes.map((n) => n.path);
-          cleanup();
-          void dragOut(out);
-          return;
-        }
-        if (canDragOutRemote("remoteProject")) {
-          const out = outNodes.map((n) => ({ path: n.path, name: nameOf(n.path), isDir: n.dir }));
-          cleanup();
-          void dragOutRemote({ kind: "remoteProject" }, out);
-          return;
-        }
-      }
+      if (windowLeave?.move(ev.clientX, ev.clientY)) return;
       if (!pointer) scroller?.addEventListener("scroll", keep, { passive: true });
       pointer = { x: ev.clientX, y: ev.clientY };
       keep();
@@ -1408,6 +1407,7 @@ export function ProjectView() {
       }
     };
     const cleanup = () => {
+      windowLeave?.stop();
       scroller?.removeEventListener("scroll", keep);
       cancelAnimationFrame(frame);
       frame = 0;

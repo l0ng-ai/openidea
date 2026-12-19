@@ -3421,6 +3421,26 @@ impl HostApi for PluginApi {
         Ok(())
     }
 
+    fn refresh_rendered_docs(&self, root: &Path, path: Option<&Path>) -> Result<(), HostError> {
+        let languages = self.shared.providers.languages_for(super::ProviderKind::RenderedDoc, Some(self.id()));
+        if languages.is_empty() {
+            return Err(HostError::Invalid("the plugin declares no rendered-doc provider".into()));
+        }
+        if !self.shared.workspace().is_some_and(|w| w.trusted(root)) {
+            return Err(HostError::Denied("project is not trusted".into()));
+        }
+        self.shared.sink.emit(
+            None,
+            PluginEvent::RenderedDocsChanged {
+                plugin_id: self.id().into(),
+                root: root.into(),
+                path: path.map(Into::into),
+                languages,
+            },
+        );
+        Ok(())
+    }
+
     fn document(&self, path: &Path) -> Option<(u64, String)> {
         self.shared.workspace()?.document(path)
     }

@@ -82,6 +82,7 @@ const USER_ONLY: &[&[&str]] = &[
     &["editor", "customSchemes"],
     &["agentSecurity", "allowedCommands"],
     &["agents", "defaults"],
+    &["agents", "customModels"],
     &["agents", "newTaskApprovals"],
     &["agents", "observability"],
     &["agents", "resumeInterrupted"],
@@ -2630,6 +2631,7 @@ mod tests {
             ("agentSecurity", json!({"allowedCommands": ["node"], "blockedCommands": []})),
             ("agents.defaults", json!({"claude": {"mode": "bypassPermissions"}})),
             ("agents.defaults.claude", json!({"mode": "bypassPermissions"})),
+            ("agents.customModels", json!({"codex": ["relay/glm-6"]})),
             ("agents.defaults.claude.mode", json!("bypassPermissions")),
             ("agents", json!({"defaults": {"codex": {"mode": "full-access"}}})),
         ] {
@@ -3004,5 +3006,28 @@ editor.tabSize = 8"#,
         std::fs::write(project, "").unwrap();
         store.reload();
         assert!(store.warnings().is_empty());
+    }
+
+    #[test]
+    fn typescript_version_defaults_to_auto_and_preserves_explicit_choices_across_reload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("cfg");
+        let proj = tmp.path().join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+
+        let store = SettingsStore::load(&cfg, Some(&proj));
+        assert_eq!(store.effective().languages.typescript.version, "auto");
+
+        store.set(SettingsScope::Project, "languages.typescript.version", serde_json::json!("bundled")).unwrap();
+        assert_eq!(SettingsStore::load(&cfg, Some(&proj)).effective().languages.typescript.version, "bundled");
+
+        store.set(SettingsScope::Project, "languages.typescript.version", serde_json::json!("/opt/ts/lib")).unwrap();
+        assert_eq!(SettingsStore::load(&cfg, Some(&proj)).effective().languages.typescript.version, "/opt/ts/lib");
+
+        // Project `auto` overrides a Global `bundled` choice across reload.
+        store.set(SettingsScope::Global, "languages.typescript.version", serde_json::json!("bundled")).unwrap();
+        store.set(SettingsScope::Project, "languages.typescript.version", serde_json::json!("auto")).unwrap();
+        assert_eq!(SettingsStore::load(&cfg, None).effective().languages.typescript.version, "bundled");
+        assert_eq!(SettingsStore::load(&cfg, Some(&proj)).effective().languages.typescript.version, "auto");
     }
 }

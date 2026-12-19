@@ -4,7 +4,7 @@ import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
 import { useChromeIconSize } from "@/ui/density";
-import { providerIcon } from "./model";
+import { providerLogo } from "./model";
 import { draftAgentIcon, openHome, updateDraft, useAgents } from "./store";
 import styles from "./NewTaskTitleItem.module.css";
 
@@ -24,7 +24,7 @@ export function NewTaskTitleItem() {
       id: p.id,
       label: p.name,
       verbatim: true,
-      icon: providerIcon(p.id, p.base),
+      icon: providerLogo(p),
       checked: p.id === selected?.id,
       run: () => {
         if (p.id !== selected?.id) updateDraft({ provider: p.id, config: {} });

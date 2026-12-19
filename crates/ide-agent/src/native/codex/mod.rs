@@ -712,7 +712,14 @@ impl CodexShim {
             .get_mut(session)
             .and_then(|t| t.settings.as_mut())
             .ok_or_else(|| invalid(format!("no session {session}")))?;
-        settings.set(&models, option, value).map_err(invalid)?;
+        if option == translate::MODEL
+            && crate::config::asks_for_unlisted_model(params)
+            && !models.iter().any(|m| m.id == value)
+        {
+            settings.set_unlisted_model(value);
+        } else {
+            settings.set(&models, option, value).map_err(invalid)?;
+        }
         Ok(json!({ "configOptions": translate::config_options(&models, settings) }))
     }
 

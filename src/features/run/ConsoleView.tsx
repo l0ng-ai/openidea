@@ -1063,19 +1063,22 @@ export function ConsoleView({
             }
             const line = lines[row.index];
             if (!line) return null;
-            // A plugin's whole-line rule replaces the level colour. The level colour is the
-            // inherited fallback; spans with their own ANSI colour win (rule styles replace those).
+            // a plugin's whole-line rule replaces the level colour; ANSI colours printed by the
+            // program win over log-level colouring so uncoloured gaps keep the default colour.
             const ruled = matchConsoleRules(line.text, line.kind, consoleRules);
             const pluginLinks = matchConsoleLinks(line.text, line.kind, consoleLinks);
+            const hasAnsiColor = line.spans.some((s) => !!s.fg);
             const color = ruled?.line
               ? ruled.line.fg
               : line.level === "error"
                 ? "var(--danger)"
                 : line.level === "warn"
                   ? "var(--warning)"
-                  : line.level && logColors.enabled
-                    ? logColors[line.level]
-                    : logLineColor(line.text, line.kind, logColors);
+                  : hasAnsiColor
+                    ? undefined
+                    : line.level && logColors.enabled
+                      ? logColors[line.level]
+                      : logLineColor(line.text, line.kind, logColors);
             return (
               <div
                 key={item.key}

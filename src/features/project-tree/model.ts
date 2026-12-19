@@ -86,6 +86,8 @@ export interface ProjectNode {
   menuPath?: string;
   /** A group node: its own context menu (a project's Dependencies). */
   menuItems?: MenuItem[];
+  /** A leaf node: the file it stands for, whose row opening it selects (a project reference's `.csproj`). */
+  target?: string;
   /** Library sources: no new / rename / move / delete. */
   readOnly?: boolean;
   /** A declaration of the file itself ("Show Members"); navigating lands on its `selection_range`. */
@@ -422,6 +424,8 @@ export interface ExtraRoot {
   note?: string;
   /** A virtual row with no file or folder behind it (a package of a project's Dependencies): a childless group node. */
   leaf?: boolean;
+  /** A `leaf` that stands for a file the tree shows elsewhere: opening it selects that row. */
+  target?: string;
   /** A group node: the file whose context-menu groups the node shows. */
   menuPath?: string;
   /** A group node: its own context menu. */
@@ -680,6 +684,7 @@ export function withExtraRoots(
         detail: extra.detail,
         group: true,
         readOnly: true,
+        ...(extra.target && { target: extra.target }),
       };
       out.byKey.set(key, node);
       return node;

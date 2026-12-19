@@ -289,6 +289,12 @@ impl Settings {
         Ok(())
     }
 
+    /// Runs `model`, which codex doesn't list: the previous model's effort isn't known to fit it.
+    pub fn set_unlisted_model(&mut self, model: &str) {
+        self.model = model.to_owned();
+        self.effort = None;
+    }
+
     /// `turn/start.serviceTier`: omission inherits; "default" explicitly resets Fast.
     pub fn service_tier_override<'a>(&self, models: &'a [ModelInfo]) -> Option<&'a str> {
         match self.fast_override {

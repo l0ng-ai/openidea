@@ -242,7 +242,7 @@ describe("moving a conversation to a lightweight editor window", () => {
     receive({ type: "open", task: "another-task" });
     expect(backend.openTask).toHaveBeenCalledWith("another-task");
     receive({ type: "open", task: null, prompt: "Review this" });
-    expect(backend.openHome).toHaveBeenCalledWith("Review this");
+    expect(backend.openHome).toHaveBeenCalledWith("Review this", undefined);
   });
 
   it("returns the latest mirrored draft to a reloading child", async () => {

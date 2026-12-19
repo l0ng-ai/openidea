@@ -755,7 +755,8 @@ impl Shim {
                     Some(Value::String(s)) => s.clone(),
                     _ => return Err(invalid("no value")),
                 };
-                rt.block_on(session.set(&option, &value)).map_err(internal)?;
+                let unlisted_model = crate::config::asks_for_unlisted_model(&params);
+                rt.block_on(session.set(&option, &value, unlisted_model)).map_err(internal)?;
                 Ok(match method {
                     "session/set_mode" => json!({}),
                     _ => json!({ "configOptions": session.st.lock().settings.options() }),
@@ -1142,9 +1143,10 @@ impl Session {
         Ok(())
     }
 
-    async fn set(self: &Arc<Self>, option: &str, value: &str) -> Result<(), String> {
+    async fn set(self: &Arc<Self>, option: &str, value: &str, unlisted_model: bool) -> Result<(), String> {
         let proc = self.ensure().await?;
-        if !self.st.lock().settings.valid(option, value) {
+        // Claude Code also runs models it doesn't list, and answers for itself when it can't.
+        if !(unlisted_model && option == settings::MODEL) && !self.st.lock().settings.valid(option, value) {
             return Err(format!("{option} has no value {value}"));
         }
         self.apply(&proc, option, value).await?;

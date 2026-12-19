@@ -64,12 +64,15 @@ import {
   retryParts,
   untilReset,
   type ComposerDraft,
+  UNREPORTED_MODEL,
+  withCustomModels,
 } from "../composerModel";
 import { formatDuration } from "../conversation";
 import { useEffortFocus } from "../effortFocus";
-import { age, interruptionBannerText, isBusy, isInterrupted, isWaitingForNetwork, providerIcon } from "../model";
+import { age, interruptionBannerText, isBusy, isInterrupted, isWaitingForNetwork, providerLogo } from "../model";
 import { asksInCard, type PermissionEntry } from "../permission";
 import {
+  agentIcon,
   cancelQueuedEdit,
   clearQueuedEdit,
   dismissInterruptedTask,
@@ -79,6 +82,7 @@ import {
   replySettings,
   promptOf,
   NO_COMMANDS,
+  customModels,
   draftConfig,
   refreshModelsForProvider,
   removeQueued,
@@ -571,18 +575,19 @@ export function SessionComposer({
     .map((p) => ({
       value: p.id,
       label: p.name,
-      icon: providerIcon(p.id, p.base),
+      icon: providerLogo(p),
       verbatim: true,
       disabled: !p.installed,
     }));
   const catalog = useAgents((s) => s.modelCatalogs.get(replyProvider));
   const requestingModels = useAgents((s) => s.modelRequests.has(replyProvider));
   const model = task.config.find((o) => o.category === "model");
+  const typedModels = useProject((s) => customModels(provider, s.settings));
   const catalogModel = (catalog?.config ?? provider?.config)?.find((o) => o.category === "model");
   const canRefreshModels =
     !changingAgent &&
     task.status !== "archived" &&
-    (!!model || !!task.model || !!catalogModel) &&
+    (!!model || !!task.model || !!catalogModel || !!typedModels) &&
     !!provider?.installed &&
     project?.trusted !== false;
   const pickerConfig = useMemo(() => {
@@ -590,27 +595,20 @@ export function SessionComposer({
     if (!model) {
       const recovered: AgentConfigOption =
         catalogModel === undefined
-          ? {
-              id: "model",
-              name: "Model",
-              description: null,
-              category: "model",
-              current: task.model,
-              values: [],
-              via: "option",
-            }
+          ? { ...UNREPORTED_MODEL, current: task.model }
           : { ...catalogModel, current: task.model ?? catalogModel.current };
-      return [...task.config, recovered];
+      return [...task.config, ...withCustomModels([recovered], typedModels)];
     }
     // The agent's current catalog is what a chat can switch to. The session's own list only
     // keeps the model it runs selectable when the catalog no longer offers it.
     const offered = catalogModel?.values;
-    if (!offered?.length) return task.config;
+    if (!offered?.length) return [...withCustomModels(task.config, typedModels)];
     const kept = model.values.filter(
       (v) => (v.value === model.current || v.value === task.model) && !offered.some((o) => o.value === v.value),
     );
-    return task.config.map((o) => (o === model ? { ...model, values: [...offered, ...kept] } : o));
-  }, [task.config, task.model, model, model?.current, catalogModel, canRefreshModels]);
+    const config = task.config.map((o) => (o === model ? { ...model, values: [...offered, ...kept] } : o));
+    return [...withCustomModels(config, typedModels)];
+  }, [task.config, task.model, model, model?.current, catalogModel, canRefreshModels, typedModels]);
   const config = changingAgent ? draftConfig(provider, choices) : pickerConfig;
   const handoffModel = changingAgent ? config.find((o) => o.category === "model") : undefined;
   const selectedModel = handoffModel?.current ?? null;
@@ -988,7 +986,7 @@ export function SessionComposer({
                       phone ? (
                         (option?.label ?? replyProvider)
                       ) : (
-                        <Icon name={option?.icon ?? providerIcon(replyProvider)} size={14} />
+                        <Icon name={option?.icon ?? agentIcon(replyProvider, providers)} size={14} />
                       )
                     }
                     onChange={(id) => void executeAction("agents.chooseReplyAgent", { task: task.id, provider: id })}

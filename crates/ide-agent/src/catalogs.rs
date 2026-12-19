@@ -351,9 +351,24 @@ impl AgentCatalogs {
 
     /// The entry a chat may switch to: exactly what the picker offers from the cached catalog,
     /// however long ago it was read. Refreshing keeps that catalog current; a listed model is
-    /// never refused because the catalog aged.
-    pub(super) fn listed_model(&self, shared: &Shared, provider: &str, model: &str) -> Option<crate::AgentConfigValue> {
-        self.cached(shared, provider).model_option()?.values.iter().find(|value| value.value == model).cloned()
+    /// never refused because the catalog aged. An agent that accepts any model also takes one
+    /// its catalog doesn't list.
+    pub(super) fn selectable_model(
+        &self,
+        shared: &Shared,
+        provider: &str,
+        model: &str,
+    ) -> Option<crate::AgentConfigValue> {
+        let catalog = self.cached(shared, provider);
+        let listed = catalog.model_option().and_then(|o| o.values.iter().find(|value| value.value == model)).cloned();
+        listed.or_else(|| {
+            (shared.accepts_any_model(provider) && !model.trim().is_empty()).then(|| config::unlisted_model(model))
+        })
+    }
+
+    /// Whether `model` is missing from the models `provider` reported, though it accepts any.
+    pub(super) fn is_unlisted(&self, shared: &Shared, provider: &str, model: &str) -> bool {
+        shared.accepts_any_model(provider) && !self.cached(shared, provider).lists(model)
     }
 
     pub(crate) fn levels(&self, shared: &Shared, provider: &str, model: &str) -> Option<Vec<AgentConfigOption>> {
@@ -377,6 +392,12 @@ impl AgentCatalogs {
         if let Some(levels) = self.levels(shared, provider, model) {
             return Ok(levels);
         }
+        // Discovery can't describe a model the agent doesn't list: it has no known settings.
+        let no_settings =
+            || self.cached(shared, provider).model_option().is_some() && self.is_unlisted(shared, provider, model);
+        if no_settings() {
+            return Ok(Vec::new());
+        }
         let unavailable = || "The agent did not report settings for the selected model".to_owned();
         let spec = shared.spec(provider).ok_or_else(unavailable)?;
         // Taken now: the blocking task may run after a newer selection's request.
@@ -395,6 +416,9 @@ impl AgentCatalogs {
                     break;
                 }
             }
+        }
+        if no_settings() {
+            return Ok(Vec::new());
         }
         self.levels(shared, provider, model).ok_or_else(|| {
             let state = self.state.lock();

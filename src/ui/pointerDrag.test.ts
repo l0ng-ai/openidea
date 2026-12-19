@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { beginDrag, dropZoneAt, isOutsideWindow, startPointerDrag } from "./pointerDrag";
 
+const platform = vi.hoisted(() => ({ pointerOverOtherWindow: vi.fn(async () => false) }));
+vi.mock("@/platform/dragOut", () => platform);
+
 const fire = (type: string, buttons: number, x = 0, y = 0) =>
   window.dispatchEvent(new MouseEvent(type, { bubbles: true, buttons, clientX: x, clientY: y }));
 
@@ -152,6 +155,62 @@ describe("startPointerDrag with a reordered macOS tap", () => {
     expect(document.querySelector("[aria-hidden]")).toBeNull();
     fire("pointerup", 0, window.innerWidth + 10, 10);
     expect(onEnd).toHaveBeenCalledOnce();
+  });
+});
+
+describe("startPointerDrag under another window in front of this one (#11531)", () => {
+  let answers: Array<(over: boolean) => void> = [];
+  const answer = async (over: boolean) => {
+    answers.shift()!(over);
+    await new Promise((resolve) => setTimeout(resolve));
+  };
+  beforeEach(() => {
+    document.elementFromPoint = () => null;
+    answers = [];
+    platform.pointerOverOtherWindow.mockReset();
+    platform.pointerOverOtherWindow.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+  });
+  afterEach(() => (document.body.innerHTML = ""));
+  const start = () => {
+    const source = document.body.appendChild(document.createElement("div"));
+    const onLeaveWindow = vi.fn(() => true);
+    const onEnd = vi.fn();
+    startPointerDrag(
+      { button: 0, clientX: 10, clientY: 10, altKey: false },
+      source,
+      { type: "t", payload: "" },
+      { onLeaveWindow, onEnd },
+    );
+    return { onLeaveWindow, onEnd };
+  };
+
+  it("hands off to onLeaveWindow although the pointer is inside the viewport", async () => {
+    platform.pointerOverOtherWindow.mockResolvedValue(true);
+    const { onLeaveWindow, onEnd } = start();
+    fire("pointermove", 1, 40, 10);
+    await vi.waitFor(() => expect(onLeaveWindow).toHaveBeenCalledOnce());
+    expect(onEnd).toHaveBeenCalledExactlyOnceWith(true);
+    expect(document.querySelector("[aria-hidden]")).toBeNull();
+  });
+
+  it("keeps the drop when the answer arrives after the release", async () => {
+    const { onLeaveWindow, onEnd } = start();
+    fire("pointermove", 1, 40, 10);
+    fire("pointerup", 0, 40, 10);
+    await answer(true);
+    expect(onLeaveWindow).not.toHaveBeenCalled();
+    expect(onEnd).toHaveBeenCalledExactlyOnceWith(true, { x: 40, y: 10, accepted: false });
+  });
+
+  it("asks for one answer at a time", async () => {
+    start();
+    fire("pointermove", 1, 40, 10);
+    fire("pointermove", 1, 50, 10);
+    expect(platform.pointerOverOtherWindow).toHaveBeenCalledOnce();
+    await answer(false);
+    fire("pointermove", 1, 60, 10);
+    expect(platform.pointerOverOtherWindow).toHaveBeenCalledTimes(2);
+    fire("pointerup", 0, 60, 10);
   });
 });
 

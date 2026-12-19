@@ -1727,6 +1727,22 @@ pub struct PluginConnectedDataSource {
     pub driver: String,
     pub database: Option<String>,
 }
+/// One doc comment an editor is rendering (API 1.25).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenderedDoc {
+    pub path: std::path::PathBuf,
+    pub language: String,
+    /// `block` or `line`.
+    pub style: String,
+    /// Comment offsets in the document, `start` inclusive and `end` exclusive.
+    pub start: u32,
+    pub end: u32,
+    /// The comment verbatim, markers included.
+    pub text: String,
+    /// The HTML the IDE rendered from `text`.
+    pub html: String,
+}
+
 /// Summary of a table or view in a connected schema (API 1.21).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -4,7 +4,7 @@ import type { EditorInput } from "@/workbench/contributions";
 import { useContributions, useEditorTabTitles } from "@/workbench/contributions";
 import { useProject } from "@/platform/project";
 import { activate } from "./index";
-import { HOME_KEY, HOME_KIND } from "./model";
+import { HOME_KEY, HOME_KIND, providerLogo } from "./model";
 import { disconnect, updateDraft, useAgents } from "./store";
 
 vi.mock("@/platform/ipc", async (original) => {
@@ -71,6 +71,15 @@ it("follows the selected draft agent on the New Agent Task tab and notifies tabs
       ],
     });
     expect(useEditorTabTitles.getState().revision).toBe(revBeforeSame);
+
+    // A custom icon from the agent file replaces the bundled logo.
+    updateDraft({ provider: "codex" });
+    const custom = { ...provider("codex"), icon: { url: "https://example.com/codex.svg" } } as AgentProvider;
+    const revBeforeCustom = useEditorTabTitles.getState().revision;
+    useAgents.setState({ providers: [provider("claude"), custom] });
+    expect(home.icon?.(homeInput)).toBe(providerLogo(custom));
+    expect(home.icon?.(homeInput)).not.toBe("agent-codex");
+    expect(useEditorTabTitles.getState().revision).toBeGreaterThan(revBeforeCustom);
   } finally {
     dispose();
   }

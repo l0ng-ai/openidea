@@ -4,7 +4,6 @@
  * editor tab (its changed files in a Changes tab beside it), and New Task is an editor page.
  */
 import { createElement } from "react";
-import type { AgentProvider } from "@/bindings";
 import { onPhoneReconnect } from "@/phone/session";
 import { phoneServes } from "@/phone/route";
 import { registerActions } from "@/platform/actions";
@@ -163,22 +162,10 @@ function trackUnsentImages(): () => void {
   };
 }
 
-function providerIconsChanged(prev: readonly AgentProvider[], next: readonly AgentProvider[]): boolean {
-  if (prev === next) return false;
-  if (prev.length !== next.length) return true;
-  for (let i = 0; i < prev.length; i++) {
-    if (prev[i]!.id !== next[i]!.id || prev[i]!.base !== next[i]!.base) return true;
-  }
-  return false;
-}
-
 function trackTabIcons(): () => void {
   return useAgents.subscribe((s, prev) => {
     if (s.providers === prev.providers && s.draft.provider === prev.draft.provider) return;
-    if (
-      draftAgentIcon(s.providers, s.draft.provider) !== draftAgentIcon(prev.providers, prev.draft.provider) ||
-      providerIconsChanged(prev.providers, s.providers)
-    )
+    if (draftAgentIcon(s.providers, s.draft.provider) !== draftAgentIcon(prev.providers, prev.draft.provider))
       notifyTabTitlesChanged();
   });
 }
@@ -634,7 +621,10 @@ export function activate(): () => void {
         icon: "plus",
         when: "projectOpen",
         keywords: ["agent", "claude", "codex", "gemini", "ai"],
-        run: ({ arg }) => openHome(typeof arg === "string" ? arg : undefined),
+        run: ({ arg }) => {
+          const group = typeof arg === "object" && arg && "group" in arg ? arg.group : undefined;
+          openHome(typeof arg === "string" ? arg : undefined, typeof group === "string" ? group : undefined);
+        },
       },
       {
         id: "agents.refreshModels",

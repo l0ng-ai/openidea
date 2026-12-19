@@ -719,6 +719,58 @@ async fn the_ultracode_switch_follows_the_cli() {
     );
 }
 
+/// Claude Code answers for a model it doesn't list: it runs and stays listed, or its refusal is
+/// returned and the session keeps the model it had.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_claude_code_does_not_list_is_sent_as_typed() {
+    let mut process = load_fixture("simple").remove(0);
+    process.truncate(5);
+    let request = |id: &str, model: &str| {
+        Frame::Shim(json!({"type": "control_request", "request_id": id,
+            "request": {"subtype": "set_model", "model": model}}))
+    };
+    process.extend([
+        request("req_3", "relay/glm-6"),
+        Frame::Cli(json!({"type": "control_response", "response": {
+            "subtype": "success", "request_id": "req_3", "response": {}}})),
+        request("req_4", "typo"),
+        Frame::Cli(json!({"type": "control_response", "response": {
+            "subtype": "error", "request_id": "req_4", "error": "model typo not found"}})),
+        request("req_5", "relay/glm-6"),
+        Frame::Cli(json!({"type": "control_response", "response": {
+            "subtype": "success", "request_id": "req_5", "response": {}}})),
+    ]);
+    let cli = replay_cli(vec![process]);
+    let (dir, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let h = Harness::connect(cli.clone(), dir.path().into(), dir.path().join("p"), cwd.path().into(), Vec::new()).await;
+    let r = h.request("session/new", json!({ "cwd": h.cwd, "mcpServers": [] })).await.unwrap();
+    let session = r["sessionId"].as_str().unwrap().to_owned();
+    let set = |model: &'static str| {
+        h.request("session/set_config_option", {
+            let mut params = json!({ "sessionId": session, "configId": "model", "value": model });
+            params["_meta"] = json!({ "openidea": { "unlistedModel": true } });
+            params
+        })
+    };
+    for _ in 0..2 {
+        let r = set("relay/glm-6").await.unwrap();
+        let options = r["configOptions"].as_array().unwrap();
+        let model = options.iter().find(|o| o["id"] == "model").unwrap();
+        assert_eq!(model["currentValue"], "relay/glm-6");
+        let listed = model["options"].as_array().unwrap().iter().filter(|v| v["value"] == "relay/glm-6").count();
+        assert_eq!(listed, 1);
+        assert!(!options.iter().any(|o| o["id"] == "effort"), "no effort is made up for it");
+        if cli.sent.lock()[0].len() < 5 {
+            let refused = set("typo").await;
+            assert!(
+                matches!(&refused, Err(RpcError::Server { message, .. }) if message.contains("model typo not found")),
+                "{refused:?}"
+            );
+        }
+    }
+    assert!(cli.errors.lock().is_empty(), "{:?}", cli.errors.lock());
+}
+
 /// A Claude Code that doesn't offer ultracode for the session lists no switch and refuses the choice.
 #[tokio::test(flavor = "multi_thread")]
 async fn without_ultracode_the_switch_is_not_listed() {
@@ -2259,6 +2311,7 @@ for line in sys.stdin:
         login_hint: String::new(),
         source: crate::AgentSource::Builtin,
         base: None,
+        icon: Default::default(),
     };
     let found = discover(spec, tmp.path().to_path_buf()).await.unwrap();
     assert_eq!(found.commands.len(), 1, "{:?}", found.commands);

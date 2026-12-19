@@ -689,6 +689,39 @@ pub(crate) fn set_request(option: &AgentConfigOption, value: &str) -> (&'static 
     }
 }
 
+/// The entry of a model the agent doesn't list, named by its ID.
+pub(crate) fn unlisted_model(id: &str) -> AgentConfigValue {
+    AgentConfigValue {
+        value: id.to_owned(),
+        name: id.to_owned(),
+        description: None,
+        cost_category: None,
+        usage_multiplier: None,
+        pricing: None,
+    }
+}
+
+/// The model option of an agent that reported none.
+pub(crate) fn unreported_model() -> AgentConfigOption {
+    AgentConfigOption {
+        id: "model".into(),
+        name: "Model".into(),
+        description: None,
+        category: Some("model".into()),
+        current: None,
+        default_value: None,
+        values: Vec::new(),
+        via: AgentConfigVia::Option,
+        boolean: None,
+    }
+}
+
+/// Whether the user asks for a model the agent doesn't list. Otherwise a native agent refuses one
+/// its session doesn't know, and the chat reopens with a current list.
+pub(crate) fn asks_for_unlisted_model(params: &Value) -> bool {
+    params.pointer("/_meta/openidea/unlistedModel").and_then(Value::as_bool) == Some(true)
+}
+
 /// Legacy setters and agents that report the change in a notification may return no model.
 pub(super) fn accepts_model(reply: &Value, id: &str, value: &str) -> bool {
     reply
