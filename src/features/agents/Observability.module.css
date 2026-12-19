@@ -482,3 +482,21 @@ button.wfRow:enabled:hover {
   border-radius: 3px;
   background: var(--accent);
 }
+
+.lineCounts {
+  white-space: nowrap;
+}
+
+.added {
+  color: var(--vcs-added);
+}
+
+.removed {
+  color: var(--danger);
+}
+
+.changeNote {
+  display: block;
+  font-family: var(--font-ui);
+  color: var(--fg-muted);
+}

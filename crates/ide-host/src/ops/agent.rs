@@ -3785,6 +3785,16 @@ pub async fn agent_session_observability(
     .await
 }
 
+/// Writes `task`'s AI provenance into `folder` (absolute, or relative to the project root) as
+/// Markdown and JSON, replacing an earlier save of the same task; returns both files.
+#[command(trust = always)]
+pub async fn agent_save_provenance(host: &Host, window: &str, task: String, folder: String) -> IdeResult<Vec<IpcPath>> {
+    let project = host.project(window)?;
+    let agents = project.agents.clone();
+    let dir = crate::provenance::resolve_folder(&project.root, &folder);
+    blocking(move || Ok(crate::provenance::save(&agents, &task, &dir)?.into_iter().map(IpcPath).collect())).await
+}
+
 /// Returns the cross-task workspace observability rollup (Dead-Weight Context Report,
 /// Reliability & Latency Hotspots, and Unified Plugin Impact).
 /// Reuses cached per-task records from `<store_dir>/observability-index.jsonl` when both
@@ -4099,6 +4109,7 @@ ide_command::domain!(
     agent_rollback_changes,
     agent_send_queued_now,
     agent_session_observability,
+    agent_save_provenance,
     agent_session_schedule_create,
     agent_session_schedule_delete,
     agent_session_schedule_run_now,

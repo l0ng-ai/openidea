@@ -33,6 +33,7 @@ mod native;
 mod node_runtime;
 pub mod observability;
 pub mod plugins;
+pub mod provenance;
 mod provider;
 mod quota;
 pub mod registry;

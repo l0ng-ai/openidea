@@ -93,6 +93,7 @@ agent_resume_all_interrupted                 trusted            project_host bin
 agent_resume_task                            trusted            project_host bindings async
 agent_rollback                               trusted            project_host bindings async
 agent_rollback_changes                       trusted            project_host bindings async
+agent_save_provenance                        always             project_host bindings async
 agent_send_queued_now                        trusted            project_host bindings async
 agent_session_id                             always             project_host bindings sync
 agent_session_observability                  always             project_host bindings async

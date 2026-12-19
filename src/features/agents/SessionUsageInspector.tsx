@@ -13,16 +13,21 @@ import type {
   AgentSkillMode,
   AgentTask,
   AttributionConfidence,
+  FileChangeProvenance,
   MemoryUsageRow,
   ObservabilityScope,
   SessionObservabilityReport,
   SkillTriggerKind,
   TraceSpan,
 } from "@/bindings";
+import { useAgentSettings } from "@/platform/agentSettings";
+import { choosePath } from "@/platform/choosePath";
 import { formatMessage, useTx } from "@/platform/i18n";
+import { useProject } from "@/platform/project";
 import { Button, EmptyState, IconButton, Select, type SelectOption, Spinner, T, Tabs, copyText } from "@/ui";
 import { editorService, notifications, type EditorInput } from "@/workbench/contributions";
 import { costLabel } from "./composerModel";
+import { providerName } from "./session/shared";
 import {
   defaultObservabilityBackend,
   formatBytes,
@@ -135,6 +140,9 @@ export function SessionUsageInspector({
   const [report, setReport] = useState<SessionObservabilityReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const projectRoot = useProject((s) => s.project?.root ?? null);
+  const provenanceFolders = useAgentSettings().observability.provenance;
 
   const activeScopeKey = scopeKey(ui.scope);
   const entryCount = entries?.length ?? 0;
@@ -226,6 +234,34 @@ export function SessionUsageInspector({
     }
   };
 
+  const handleSaveProvenance = async () => {
+    const configured = projectRoot ? provenanceFolders?.[projectRoot]?.folder?.trim() : "";
+    const defaultPath =
+      configured && projectRoot && !/^([/\\]|[A-Za-z]:)/.test(configured) ? `${projectRoot}/${configured}` : configured;
+    const folder = await choosePath({
+      directory: true,
+      title: "Save AI Provenance To",
+      defaultPath: defaultPath || projectRoot || undefined,
+    });
+    if (!folder) return;
+    setSaving(true);
+    try {
+      const [markdown] = await backend.saveProvenance(task.id, folder);
+      notifications().notify({
+        level: "info",
+        title: tx("Saved AI provenance"),
+        body: markdown,
+        actions: markdown
+          ? [{ label: tx("Open"), run: () => void editorService().openFile(markdown, { focus: true }) }]
+          : undefined,
+      });
+    } catch (e) {
+      notifications().notify({ level: "error", title: tx("Couldn't save AI provenance"), body: String(e) });
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const mcpCount = report?.kpis.mcpCalls ?? 0;
   const usedSkills = report ? report.skills.filter((s) => s.state === "invoked").length : 0;
   const usedPlugins = report ? report.plugins.filter((p) => p.state === "invoked").length : 0;
@@ -284,6 +320,13 @@ export function SessionUsageInspector({
           {prompt || task.title}
         </span>
         <div className={styles.headActions}>
+          <IconButton
+            size="small"
+            icon="download"
+            title="Save AI Provenance…"
+            disabled={saving}
+            onClick={() => void handleSaveProvenance()}
+          />
           <IconButton
             size="small"
             icon="export"
@@ -390,6 +433,7 @@ export function SessionUsageInspector({
               { id: "skills", label: tx("Skills"), badge: `${usedSkills}/${report.skills.length}` },
               { id: "memory", label: tx("Memory"), badge: String(report.memories.length) },
               { id: "plugins", label: tx("Plugins"), badge: `${usedPlugins}/${report.plugins.length}` },
+              { id: "changes", label: tx("Changes"), badge: String(report.changes.length) },
             ].map(({ id, label, badge }) => ({
               id,
               label,
@@ -830,6 +874,60 @@ export function SessionUsageInspector({
                 </tbody>
               </table>
             )}
+            {ui.facet === "changes" && (
+              <>
+                <div className={styles.provenanceBanner}>
+                  <span>
+                    <T>
+                      Files changed by the agent's completed edits or in the working copy during its turns, with the
+                      turns and agents that changed them.
+                    </T>
+                  </span>
+                </div>
+                <table className={styles.table} data-testid="usage-changes-table">
+                  <thead>
+                    <tr>
+                      <th>
+                        <T>File</T>
+                      </th>
+                      <th className={styles.numCell}>
+                        <T>Lines</T>
+                      </th>
+                      <th>
+                        <T>Turns</T>
+                      </th>
+                      <th>
+                        <T>Changed by</T>
+                      </th>
+                      <th>
+                        <T>Action</T>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {report.changes.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className={styles.emptyPane}>
+                          <T>The agent hasn't changed any files in this scope.</T>
+                        </td>
+                      </tr>
+                    ) : (
+                      report.changes.map((change) => (
+                        <ChangeRowView
+                          key={change.displayPath}
+                          change={change}
+                          report={report}
+                          tx={tx}
+                          onOpen={handleOpenFile}
+                          onJumpToEntry={onJumpToEntry}
+                          onOpenSubagent={onOpenSubagent}
+                        />
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </>
+            )}
             {ui.facet === "trace" && (
               <div className={styles.waterfall} data-testid="usage-waterfall">
                 <div className={styles.wfHead}>
@@ -927,6 +1025,72 @@ function MemoryRowView({
         <Button variant="ghost" size="small" onClick={() => onOpen(row.path)}>
           <T>Open</T>
         </Button>
+      </td>
+    </tr>
+  );
+}
+
+function ChangeRowView({
+  change,
+  report,
+  tx,
+  onOpen,
+  onJumpToEntry,
+  onOpenSubagent,
+}: {
+  change: FileChangeProvenance;
+  report: SessionObservabilityReport;
+  tx: ReturnType<typeof useTx>;
+  onOpen: (path: string) => void;
+  onJumpToEntry?: (entryIndex: number) => void;
+  onOpenSubagent?: (subagentId: string) => void;
+}) {
+  const subagentTitle = (id: string) => report.subagents.find((s) => s.id === id)?.title ?? id;
+  const { lastEntryIndex, lastSubagentId } = change;
+  const showLatest =
+    lastSubagentId != null && onOpenSubagent
+      ? () => onOpenSubagent(lastSubagentId)
+      : lastEntryIndex != null && onJumpToEntry
+        ? () => onJumpToEntry(lastEntryIndex)
+        : null;
+  const changedBy = [
+    ...change.providers.map(providerName),
+    ...change.subagentIds.map((id) => formatMessage(tx("Subagent: {name}"), { name: subagentTitle(id) })),
+  ];
+  return (
+    <tr>
+      <td className={styles.monoCell} title={change.path}>
+        {change.displayPath}
+        {change.outsideEdit && (
+          <span
+            className={styles.changeNote}
+            title={tx("Changed in the working copy during the turn, for example by a shell command.")}
+          >
+            <T>Changed outside an edit</T>
+          </span>
+        )}
+      </td>
+      <td className={clsx(styles.numCell, styles.lineCounts)}>
+        <span className={styles.added}>+{change.added}</span> <span className={styles.removed}>−{change.removed}</span>
+      </td>
+      <td className={styles.monoCell}>{change.turns.map((t) => `T${t}`).join(", ")}</td>
+      <td>{changedBy.join(", ")}</td>
+      <td>
+        <div className={styles.headActions}>
+          <Button variant="ghost" size="small" onClick={() => onOpen(change.path)}>
+            <T>Open</T>
+          </Button>
+          {showLatest && (
+            <Button
+              variant="ghost"
+              size="small"
+              title={tx("Show the latest change in the session")}
+              onClick={showLatest}
+            >
+              <T>Show</T>
+            </Button>
+          )}
+        </div>
       </td>
     </tr>
   );

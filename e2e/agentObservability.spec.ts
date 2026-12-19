@@ -303,12 +303,19 @@ const sampleMemories: AgentMemoryCatalog = {
   workspaceTrusted: true,
 };
 
-async function setupHarness(page: import("@playwright/test").Page) {
+async function setupHarness(
+  page: import("@playwright/test").Page,
+  session: { task: AgentTask; entries: AgentEntry[]; providers: AgentProvider[] } = {
+    task: obsTask,
+    entries: obsEntries,
+    providers: [claudeProvider],
+  },
+) {
   await stubDesktop(page);
   await stubSettingsWrites(page);
 
   await page.evaluate(
-    async ({ claudeProvider, obsTask, obsEntries, sampleMcpServers, sampleSkills, sampleMemories }) => {
+    async ({ providers, obsTask, obsEntries, sampleMcpServers, sampleSkills, sampleMemories }) => {
       const storePath = "/src/features/agents/store.ts";
       const obsModelPath = "/src/features/agents/observabilityModel.ts";
       const mcpModelPath = "/src/features/agents/mcpModel.ts";
@@ -327,7 +334,7 @@ async function setupHarness(page: import("@playwright/test").Page) {
 
       const handlers = window.__ipc.handlers;
       handlers.agent_subscribe = () => [currentTask];
-      handlers.agent_providers = () => [claudeProvider];
+      handlers.agent_providers = () => providers;
       handlers.agent_entries = () => obsEntries;
       handlers.agent_changes = () => [];
       handlers.agent_grouped_changes = () => ({ uncommitted: [], commits: [] });
@@ -470,7 +477,14 @@ async function setupHarness(page: import("@playwright/test").Page) {
       await store.connect();
       store.openTask(currentTask.id);
     },
-    { claudeProvider, obsTask, obsEntries, sampleMcpServers, sampleSkills, sampleMemories },
+    {
+      providers: session.providers,
+      obsTask: session.task,
+      obsEntries: session.entries,
+      sampleMcpServers,
+      sampleSkills,
+      sampleMemories,
+    },
   );
 }
 
@@ -627,4 +641,113 @@ test("session usage inspector and workspace observability render cleanly in Ligh
     await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
     await page.screenshot({ path: `${shotDir}/workspace-narrow.png`, animations: "disabled" });
   }
+});
+
+test("the Changes facet attributes each changed file to its turns and agents", async ({ workbench: page }) => {
+  const userTurn = (
+    text: string,
+    sentMs: number,
+    doneMs: number,
+    turnDiffs: Array<{ path: string; added: number; removed: number; afterToolId: string }> = [],
+  ): AgentEntry => ({
+    type: "user",
+    turnDiffs,
+    text,
+    attachments: [],
+    images: [],
+    sentMs,
+    doneMs,
+    steered: false,
+    recovery: null,
+    retryAttempt: null,
+    turnTokens: null,
+  });
+  const edit = (
+    id: string,
+    status: "completed" | "failed",
+    startedMs: number,
+    diffs: Array<{ path: string; added: number; removed: number }>,
+  ): AgentEntry => ({
+    type: "tool",
+    id,
+    title: `Edit ${diffs[0]?.path.split("/").pop() ?? ""}`,
+    kind: "edit",
+    status,
+    locations: diffs.map((d) => d.path),
+    images: [],
+    output: status === "failed" ? "old_string not found" : null,
+    diffs,
+    startedMs,
+    endedMs: startedMs + 300,
+    command: null,
+    description: null,
+    attribution: null,
+  });
+  const entries: AgentEntry[] = [
+    userTurn("Harden the readiness probe and add a timeout setting.", 1_000, 9_000),
+    edit("e1", "completed", 2_000, [{ path: "/dev/acme-api/src/probe/readiness.rs", added: 24, removed: 6 }]),
+    edit("e2", "completed", 3_000, [{ path: "/dev/acme-api/src/probe/mod.rs", added: 3, removed: 1 }]),
+    edit("e3", "failed", 4_000, [{ path: "/dev/acme-api/src/main.rs", added: 8, removed: 8 }]),
+    edit("e4", "completed", 5_000, [{ path: "/dev/acme-api/config/default.toml", added: 2, removed: 0 }]),
+    // `cargo test` rewrote the lockfile: the working copy changed without an edit event.
+    userTurn("Cover the timeout path with a test.", 10_000, 18_000, [
+      { path: "/dev/acme-api/Cargo.lock", added: 3, removed: 1, afterToolId: "e6" },
+    ]),
+    edit("e5", "completed", 11_000, [{ path: "/dev/acme-api/src/probe/readiness.rs", added: 9, removed: 2 }]),
+    edit("e6", "completed", 12_000, [{ path: "/dev/acme-api/tests/readiness_timeout.rs", added: 41, removed: 0 }]),
+  ];
+  // Codex wrote the first turn (entries 0..4), then the task was handed to Claude Code.
+  const task: AgentTask = { ...obsTask, previousAgents: [{ provider: "codex", endEntry: 5 }] };
+  const codexProvider: AgentProvider = { ...claudeProvider, id: "codex", name: "Codex", command: "codex" };
+
+  await page.setViewportSize({ width: 1440, height: 860 });
+  await setupHarness(page, { task, entries, providers: [claudeProvider, codexProvider] });
+
+  await page.getByTestId("session-usage-toggle").click();
+  const inspector = page.getByTestId("session-usage-inspector");
+  await inspector.getByRole("tab", { name: /Changes/i }).click();
+  const table = page.getByTestId("usage-changes-table");
+  await expect(table).toBeVisible();
+  await expect(table.getByRole("row")).toHaveCount(6);
+  const readiness = table.getByRole("row").filter({ hasText: "src/probe/readiness.rs" });
+  await expect(readiness).toContainText("+33");
+  await expect(readiness).toContainText("T1, T2");
+  await expect(readiness).toContainText("Codex");
+  await expect(readiness).toContainText("Claude Code");
+  await expect(table).not.toContainText("src/main.rs");
+  const lockfile = table.getByRole("row").filter({ hasText: "Cargo.lock" });
+  await expect(lockfile).toContainText("Changed outside an edit");
+  await expect(lockfile).toContainText("T2");
+  await expect(readiness).not.toContainText("Changed outside an edit");
+
+  const shotDir = process.env.OBSERVABILITY_SHOT_DIR;
+  if (shotDir) await page.screenshot({ path: `${shotDir}/changes-light.png`, animations: "disabled" });
+  await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+  if (shotDir) await page.screenshot({ path: `${shotDir}/changes-dark.png`, animations: "disabled" });
+
+  await inspector.getByRole("button", { name: "Observability scope" }).click();
+  await page.getByRole("option", { name: "Turn 1" }).click();
+  await expect(table.getByRole("row")).toHaveCount(4);
+  if (shotDir) await page.screenshot({ path: `${shotDir}/changes-turn1-dark.png`, animations: "disabled" });
+});
+
+test("AI provenance auto-save is set per project in Observability settings", async ({ workbench: page }) => {
+  await page.setViewportSize({ width: 1440, height: 860 });
+  await page.keyboard.press("Meta+,");
+  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  await dialog.getByRole("textbox", { name: "Search settings" }).fill("Observability");
+  await dialog.getByRole("treeitem", { name: "Observability", exact: true }).click();
+
+  const toggle = dialog.getByRole("checkbox", { name: "Save AI provenance after every turn", exact: true });
+  const folder = dialog.getByRole("textbox", { name: "AI provenance folder", exact: true });
+  await expect(toggle).not.toBeChecked();
+  await folder.fill("docs/ai-provenance");
+  await toggle.check();
+  await expect(toggle).toBeChecked();
+  await expect(folder).toHaveValue("docs/ai-provenance");
+
+  const shotDir = process.env.OBSERVABILITY_SHOT_DIR;
+  if (shotDir) await page.screenshot({ path: `${shotDir}/settings-light.png`, animations: "disabled" });
+  await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+  if (shotDir) await page.screenshot({ path: `${shotDir}/settings-dark.png`, animations: "disabled" });
 });

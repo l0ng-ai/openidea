@@ -321,12 +321,30 @@ pub struct AgentObservabilitySettings {
     #[serde(deserialize_with = "non_secret_otlp_headers")]
     #[specta(type = BTreeMap<String, String>)]
     pub otlp_headers: BTreeMap<String, String>,
+    /// AI provenance auto-save, keyed by project root. Kept in user settings so a repository
+    /// can't choose where its sessions are written.
+    pub provenance: BTreeMap<String, ProvenanceAutoSave>,
 }
 
 impl Default for AgentObservabilitySettings {
     fn default() -> Self {
-        Self { enabled: true, dead_weight_min_sessions: 3, otlp_endpoint: String::new(), otlp_headers: BTreeMap::new() }
+        Self {
+            enabled: true,
+            dead_weight_min_sessions: 3,
+            otlp_endpoint: String::new(),
+            otlp_headers: BTreeMap::new(),
+            provenance: BTreeMap::new(),
+        }
     }
+}
+
+/// Writes each agent session's AI provenance (Markdown and JSON) to `folder` after every turn.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProvenanceAutoSave {
+    pub enabled: bool,
+    /// Absolute, or relative to the project root.
+    pub folder: String,
 }
 
 /// Settings › Agents › Swarm: the machines swarm members may run on and the agents they may be.

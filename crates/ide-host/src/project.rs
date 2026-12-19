@@ -1690,12 +1690,17 @@ impl Host {
                 }),
             )));
         }
+        let provenance_settings = settings.clone();
+        let provenance_root = root.clone();
         agents.set_mcp_servers_hook(Box::new(move || {
             crate::ops::agent::session_mcp_servers(&settings, &approvals, &secrets, &root)
         }));
         {
             let mcp_executable = self.mcp_executable.clone();
             agents.set_mcp_executable_hook(Box::new(move || mcp_executable.read().clone()));
+        }
+        if project_key != "__chat_automations__" {
+            crate::provenance::watch(&agents, provenance_root, provenance_settings, sink.clone(), self.runtime.clone());
         }
         agents
     }

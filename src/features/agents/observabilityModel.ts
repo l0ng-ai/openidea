@@ -7,6 +7,7 @@ import type {
   AgentEntry,
   AgentMemoryCatalog,
   AgentSkillState,
+  AgentToolDiff,
   AgentTask,
   McpServer,
   ObservabilityScope,
@@ -25,12 +26,14 @@ import { useMemoryCatalog } from "./memoryModel";
 import { useSkillsCatalog } from "./skillsModel";
 import { useAgents } from "./store";
 
-export type ObservabilityFacet = "trace" | "mcp" | "skills" | "memory" | "plugins";
+export type ObservabilityFacet = "trace" | "mcp" | "skills" | "memory" | "plugins" | "changes";
 
 export interface ObservabilityBackend {
   sessionReport(taskId: string, scope: ObservabilityScope): Promise<SessionObservabilityReport>;
   workspaceReport(filter: WorkspaceObservabilityFilter): Promise<WorkspaceObservabilityReport>;
   exportOtel(taskId: string | null, pushOtlp: boolean): Promise<OtelExportResult>;
+  /** Writes the task's AI provenance (Markdown and JSON) into `folder`; returns both files. */
+  saveProvenance(taskId: string, folder: string): Promise<string[]>;
 }
 
 /** Lightweight Level 0 usage counters computed synchronously from timeline entries (no IPC). */
@@ -234,11 +237,60 @@ export function deriveLocalSessionReport(
   }
   const calls: LocalCall[] = [];
   const promptSkills: Array<{ turnIndex: number; name: string }> = [];
+  const changes = new Map<string, SessionObservabilityReport["changes"][number]>();
+  const cwd = task.cwd.replace(/\\/g, "/").replace(/\/+$/, "");
+  const providerAt = (i: number) =>
+    task.previousAgents?.find((segment) => i < segment.endEntry)?.provider ?? task.provider;
+  const recordChanges = (
+    diffs: AgentToolDiff[],
+    turn: number,
+    entryIndex: number,
+    outsideEdit: boolean,
+    anchorOf: (diff: (typeof diffs)[number]) => number = () => entryIndex,
+  ) => {
+    if (scope.kind === "turn" && scope.turn !== turn) return;
+    const provider = providerAt(entryIndex);
+    const counted = new Set<string>();
+    for (const d of diffs) {
+      const path = d.path.replace(/\\/g, "/");
+      const key = path.startsWith("/") || /^[A-Za-z]:\//.test(path) ? path : `${cwd}/${path}`;
+      let row = changes.get(key);
+      if (!row) {
+        row = {
+          path: d.path,
+          displayPath: key.startsWith(`${cwd}/`) ? key.slice(cwd.length + 1) : key,
+          added: 0,
+          removed: 0,
+          edits: 0,
+          turns: [],
+          providers: [],
+          subagentIds: [],
+          outsideEdit: false,
+        };
+        changes.set(key, row);
+      }
+      row.added += d.added;
+      row.removed += d.removed;
+      if (outsideEdit) row.outsideEdit = true;
+      else if (!counted.has(key)) {
+        counted.add(key);
+        row.edits += 1;
+      }
+      if (!row.turns.includes(turn)) row.turns.push(turn);
+      if (!row.providers.includes(provider)) row.providers.push(provider);
+      row.lastEntryIndex = anchorOf(d);
+    }
+  };
+  const toolEntryIndex = new Map<string, number>();
+  // Working-copy changes outside edits are seen when their turn ends, after its tool calls.
+  let pendingTurnDiffs: (() => void) | null = null;
 
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i]!;
     if (entry.type === "user") {
       if (!entry.steered) {
+        pendingTurnDiffs?.();
+        pendingTurnDiffs = null;
         turnIndex += 1;
         const dur =
           entry.sentMs != null && entry.doneMs != null && entry.doneMs >= entry.sentMs
@@ -260,9 +312,22 @@ export function deriveLocalSessionReport(
           memoryOps: 0,
           failures: 0,
           subagentCount: 0,
-          addedLines: 0,
-          removedLines: 0,
+          addedLines: (entry.turnDiffs ?? []).reduce((sum, d) => sum + d.added, 0),
+          removedLines: (entry.turnDiffs ?? []).reduce((sum, d) => sum + d.removed, 0),
         });
+        const turnDiffs = entry.turnDiffs ?? [];
+        if (turnDiffs.length > 0) {
+          const turn = turnIndex;
+          const userIndex = i;
+          pendingTurnDiffs = () =>
+            recordChanges(
+              turnDiffs,
+              turn,
+              userIndex,
+              true,
+              (d) => (d.afterToolId ? toolEntryIndex.get(d.afterToolId) : undefined) ?? userIndex,
+            );
+        }
       }
       const firstTok = entry.text.trimStart().split(/\s+/)[0] ?? "";
       if (firstTok.startsWith("/") || firstTok.startsWith("$")) {
@@ -272,6 +337,7 @@ export function deriveLocalSessionReport(
         }
       }
     } else if (entry.type === "tool") {
+      toolEntryIndex.set(entry.id, i);
       const tNo = Math.max(1, turnIndex);
       const attr = entry.attribution;
       const parsedMcp = parseMcpFromTitle(entry.title, entry.kind);
@@ -341,8 +407,11 @@ export function deriveLocalSessionReport(
           turn.removedLines += d.removed;
         }
       }
+      if (entry.status === "completed" && entry.diffs.length > 0) recordChanges(entry.diffs, tNo, i, false);
     }
   }
+
+  pendingTurnDiffs?.();
 
   for (const t of turns) {
     const nonModel = t.toolMs + t.permissionWaitMs;
@@ -759,6 +828,7 @@ export function deriveLocalSessionReport(
     skills,
     memories,
     plugins,
+    changes: [...changes.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, row]) => row),
     waterfall,
     serverVerifiedIdeMcpCalls: 0,
   };
@@ -1092,6 +1162,9 @@ export const defaultObservabilityBackend: ObservabilityBackend = {
     const tasks = taskId ? [state.tasks.get(taskId)].filter((t): t is AgentTask => !!t) : [...state.tasks.values()];
     const reports = tasks.map((t) => deriveLocalSessionReport(t, state.entries.get(t.id) ?? [], { kind: "session" }));
     return buildLocalOtelResult(reports);
+  },
+  saveProvenance(taskId, folder) {
+    return call(commands.agentSaveProvenance(taskId, folder));
   },
 };
 
