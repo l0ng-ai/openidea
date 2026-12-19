@@ -35,6 +35,8 @@ struct TestWorkspace {
     global_settings: Mutex<std::collections::BTreeMap<String, serde_json::Map<String, serde_json::Value>>>,
     /// What plugins sent the language server `mock`: (method, params, whether a notification).
     server_messages: Mutex<Vec<(String, Option<serde_json::Value>, bool)>>,
+    /// Files opened with `open`: the editors of the "main" window.
+    editors: Mutex<Vec<PathBuf>>,
 }
 
 impl TestWorkspace {
@@ -54,6 +56,7 @@ impl TestWorkspace {
             settings: Mutex::default(),
             global_settings: Mutex::default(),
             server_messages: Mutex::default(),
+            editors: Mutex::default(),
         })
     }
 
@@ -61,6 +64,7 @@ impl TestWorkspace {
     fn open(&self, rel: &str, selections: &[(u32, u32, u32, u32)]) -> EditorContext {
         let path = self.root.join(rel);
         self.documents.open(&path).unwrap();
+        self.editors.lock().push(path.clone());
         let selections = selections
             .iter()
             .map(|&(a, b, c, d)| ide_core::Range::new(ide_core::Pos::new(a, b), ide_core::Pos::new(c, d)))
@@ -107,6 +111,18 @@ impl PluginWorkspace for TestWorkspace {
 
     fn projects(&self) -> Vec<PathBuf> {
         std::iter::once(self.root.clone()).chain(self.other_roots.lock().iter().cloned()).collect()
+    }
+    fn open_editors(&self, client: &str) -> Result<Vec<ide_plugin::OpenEditor>, HostError> {
+        let editors = if client == "main" { self.editors.lock().clone() } else { Vec::new() };
+        Ok(editors
+            .into_iter()
+            .map(|p| ide_plugin::OpenEditor {
+                path: p.to_string_lossy().into(),
+                language: "text".into(),
+                dirty: false,
+                active: false,
+            })
+            .collect())
     }
     /// Find in Files over the fixture's files on disk.
     fn search_text(
@@ -8180,6 +8196,55 @@ fn actionable_decorations_reach_storage_and_carry_actions() {
         })
         .expect("DecorationsChanged emitted");
     assert_eq!(carried[0].items[0].actions[0].command, "continue");
+}
+
+/// API 1.25: the EasyMotion example labels every word on screen over the text, then
+/// jumps to the chosen one and withdraws the labels.
+#[test]
+fn inline_labels_mark_word_starts_then_clear_after_the_jump() {
+    let f = fixture(Limits::default());
+    f.install(&sample("easymotion"));
+    let editor = f.workspace.open("src/notes.txt", &[(0, 0, 0, 0)]);
+    f.take_events();
+    let inv = Invocation { editor: Some(editor.clone()), ..f.inv() };
+    let at = f.host.run_command("easymotion", "jump", Some("s"), inv).map_err(|e| e.message).unwrap();
+    assert_eq!(at.as_deref(), Some("0:4"), "the second label is the second word");
+    let shown = f
+        .take_events()
+        .into_iter()
+        .find_map(|(_, e)| match e {
+            PluginEvent::DecorationsChanged { plugin_id, sets } if plugin_id == "easymotion" && !sets.is_empty() => {
+                Some(sets)
+            }
+            _ => None,
+        })
+        .expect("labels were shown");
+    let labels: Vec<_> = shown[0]
+        .items
+        .iter()
+        .map(|d| (d.label.as_deref().unwrap(), d.range.start.line, d.range.start.col, d.range.start == d.range.end))
+        .collect();
+    assert_eq!(labels, [("a", 0, 0, true), ("s", 0, 4, true), ("d", 0, 8, true), ("f", 1, 0, true), ("g", 1, 5, true)]);
+    assert!(f.host.decoration_sets().get("easymotion").is_none_or(|s| s.is_empty()), "cleared after the jump");
+}
+
+/// The labels point into the text they were drawn on: an edit while the input box is open cancels the jump.
+#[test]
+fn inline_label_jump_is_cancelled_when_the_text_changes_while_asking() {
+    let f = fixture(Limits::default());
+    f.install(&sample("easymotion"));
+    let editor = f.workspace.open("src/notes.txt", &[(0, 0, 0, 0)]);
+    f.take_events();
+    let err = std::thread::scope(|scope| {
+        let running = scope.spawn(|| f.run_in(&editor, "easymotion", "jump"));
+        let (id, prompt) = prompt_in_window(&f, "main");
+        assert!(matches!(prompt, ide_plugin::Prompt::Input { multiline: false, .. }));
+        f.workspace.type_text("src/notes.txt", "typed ");
+        assert!(f.host.answer_prompt(&id, Some(vec!["s".into()])));
+        running.join().unwrap().unwrap_err()
+    });
+    assert!(err.contains("document changed"), "{err}");
+    assert!(f.host.decoration_sets().get("easymotion").is_none_or(|s| s.is_empty()), "cleared");
 }
 
 /// API 1.21: an action whose command the plugin does not declare fails the whole call.
