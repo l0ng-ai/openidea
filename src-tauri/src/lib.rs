@@ -353,10 +353,11 @@ pub fn run() {
                         let settings = ide_host::ops::project::settings_get(&state.host, window.label());
                         let keep_for_automations = state.host.automations.keeps_local_host_alive(&state.host);
                         let keep_for_web = state.web_server.is_running();
+                        let keep_for_update = state.updates.is_installing();
                         // Only macOS apps live on without windows by `closeWithoutWelcome` (the Dock).
                         let keep_for_dock = cfg!(target_os = "macos") && settings.general.close_without_welcome;
                         w.keep_alive.store(
-                            keep_for_dock || keep_for_automations || keep_for_web,
+                            keep_for_dock || keep_for_automations || keep_for_web || keep_for_update,
                             std::sync::atomic::Ordering::SeqCst,
                         );
                     }
@@ -365,7 +366,7 @@ pub fn run() {
                         Some(w) if w.quitting() => ide_agent::AgentShutdownReason::Quit,
                         _ => ide_agent::AgentShutdownReason::WindowClose,
                     };
-                    state.updates.forget_window(window.label());
+                    crate::updates::forget_window(window.app_handle(), window.label());
                     state.close_project_with(window.label(), reason);
                     state.plugins.forget_client(window.label());
                 }
