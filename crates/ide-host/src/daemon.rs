@@ -46,6 +46,9 @@ const BUSY: u8 = b'B';
 // Build IDs are 16 ASCII hex digits. An older daemon waits for the remaining bytes and
 // times out without ever seeing a mismatched build that could make it retire.
 const PHONE_ATTACH: u8 = b'M';
+const DAEMON_LOG_ENV: &str = "OPENIDEA_DAEMON_LOG";
+const DAEMON_LOG_MAX_ENV: &str = "OPENIDEA_DAEMON_LOG_MAX_BYTES";
+const DEFAULT_DAEMON_LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
 
 pub struct DaemonPaths {
     pub key: String,
@@ -305,6 +308,8 @@ fn spawn_daemon(
     build: &str,
     connect: impl Fn() -> Result<Option<UnixStream>, String>,
 ) -> Result<UnixStream, String> {
+    rotate_daemon_log_if_needed(&paths.log, false)
+        .map_err(|e| format!("cannot rotate {}: {e}", paths.log.display()))?;
     let mut log_file = OpenOptions::new()
         .create(true)
         .append(true)
@@ -316,12 +321,11 @@ fn spawn_daemon(
     let stderr_file = log_file.try_clone().map_err(|e| format!("cannot clone log handle: {e}"))?;
 
     let mut cmd = Command::new(exe);
-    cmd.arg("--daemon")
-        .arg(&paths.socket)
-        .arg(build)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::from(stderr_file));
+    cmd.arg("--daemon").arg(&paths.socket).arg(build).env(DAEMON_LOG_ENV, &paths.log);
+    if let Ok(max_bytes) = std::env::var(DAEMON_LOG_MAX_ENV) {
+        cmd.env(DAEMON_LOG_MAX_ENV, max_bytes);
+    }
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::from(stderr_file));
     // SAFETY: `setsid` is an async-signal-safe POSIX call that detaches the daemon into
     // a new session without a controlling terminal, outliving the SSH / WSL / docker exec call.
     unsafe {
@@ -450,6 +454,50 @@ fn daemon_pids_in(ps: &str, socket: &str) -> Vec<i32> {
             (words.next() == Some(socket)).then(|| pid.parse().ok()).flatten()
         })
         .collect()
+}
+
+fn daemon_log_max_bytes() -> u64 {
+    std::env::var(DAEMON_LOG_MAX_ENV)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .filter(|&bytes| bytes > 0)
+        .unwrap_or(DEFAULT_DAEMON_LOG_MAX_BYTES)
+}
+
+fn daemon_log_backup(path: &Path) -> PathBuf {
+    let mut backup = path.as_os_str().to_os_string();
+    backup.push(".1");
+    PathBuf::from(backup)
+}
+
+/// Rotates the daemon log when it exceeds the size limit, keeping one `.1` backup.
+fn maybe_rotate_daemon_log() {
+    let Ok(path) = std::env::var(DAEMON_LOG_ENV) else {
+        return;
+    };
+    if let Err(e) = rotate_daemon_log_if_needed(Path::new(&path), true) {
+        tracing::warn!("cannot rotate daemon log {}: {e}", path);
+    }
+}
+
+/// Copies the current log to `.1`, then truncates it. In the daemon process also rebinds stderr.
+fn rotate_daemon_log_if_needed(path: &Path, rebind_stderr: bool) -> io::Result<()> {
+    let max = daemon_log_max_bytes();
+    let size = match path.metadata() {
+        Ok(meta) => meta.len(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if size < max {
+        return Ok(());
+    }
+    let backup = daemon_log_backup(path);
+    std::fs::copy(path, &backup)?;
+    let new_log = OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(path)?;
+    if rebind_stderr && std::env::var(DAEMON_LOG_ENV).is_ok() {
+        rustix::stdio::dup2_stderr(&new_log)?;
+    }
+    Ok(())
 }
 
 fn read_log_tail(file: &mut File, offset: u64) -> String {
@@ -627,6 +675,7 @@ pub async fn serve(
                 idle = None;
             }
             _ = check.tick() => {
+                maybe_rotate_daemon_log();
                 if !clients.is_empty() || has_live_work(&host) || clients.keep_alive() {
                     idle = None;
                 } else {
@@ -713,9 +762,27 @@ fn has_live_work(host: &Host) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{daemon_pids_in, wait_until_retired};
+    use super::{
+        DAEMON_LOG_MAX_ENV, daemon_log_backup, daemon_pids_in, rotate_daemon_log_if_needed, wait_until_retired,
+    };
     use std::io::Write;
     use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn rotate_daemon_log_keeps_one_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("server-test.log");
+        std::fs::write(&log, vec![b'x'; 3000]).unwrap();
+        unsafe {
+            std::env::set_var(DAEMON_LOG_MAX_ENV, "2048");
+        }
+        rotate_daemon_log_if_needed(&log, false).unwrap();
+        assert!(daemon_log_backup(&log).exists());
+        assert!(std::fs::metadata(&log).unwrap().len() < 2048);
+        unsafe {
+            std::env::remove_var(DAEMON_LOG_MAX_ENV);
+        }
+    }
 
     #[test]
     fn a_daemon_that_closed_before_the_wait_has_retired() {
