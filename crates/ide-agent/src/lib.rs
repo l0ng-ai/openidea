@@ -243,6 +243,10 @@ const MAX_EMBED: u64 = 256 * 1024;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the session import waits for an ACP agent to start and list its sessions.
 const SESSION_LIST_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a scheduled turn waits for the agent to apply a setting. A Send Later or `/loop`
+/// message stays claimed until its settings are in place, and Send Now refuses while it is.
+const SCHEDULED_CONFIG_TIMEOUT: Duration =
+    if cfg!(test) { Duration::from_millis(500) } else { Duration::from_secs(30) };
 /// Pages of `session/list` read from one agent.
 const SESSION_LIST_PAGES: usize = 10;
 /// How long deleting a task waits for its agent to exit before removing the worktree.
@@ -7456,7 +7460,9 @@ impl Task {
                 }
                 let (method, mut params) = config::set_request(&target_opt, &choice.value);
                 params["sessionId"] = json!(live.session);
-                match live.peer.request::<_, Value>(method, params, None).await {
+                let reply =
+                    tokio::time::timeout(SCHEDULED_CONFIG_TIMEOUT, live.peer.request::<_, Value>(method, params, None));
+                match reply.await.unwrap_or(Err(ide_jsonrpc::RpcError::Timeout)) {
                     Ok(reply) => {
                         let mut s = self.state.lock();
                         if let Some(options) = reply.get("configOptions") {
@@ -7519,7 +7525,8 @@ impl Task {
                 }
                 let (method, mut params) = config::set_request(&target_opt, &val);
                 params["sessionId"] = json!(live.session);
-                let reply: Value = live.peer.request(method, params, None).await.map_err(|e| {
+                let reply = tokio::time::timeout(SCHEDULED_CONFIG_TIMEOUT, live.peer.request(method, params, None));
+                let reply: Value = reply.await.unwrap_or(Err(ide_jsonrpc::RpcError::Timeout)).map_err(|e| {
                     IdeError::internal(format!(
                         "Agent rejected required approval setting ({opt_id}={val}): {}",
                         self.describe(e)
