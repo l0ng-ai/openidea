@@ -36,7 +36,8 @@ TypeScript 服务器以 `tsconfig.json`、`jsconfig.json` 或 `package.json` 所
 
 **设置 › 语言和框架 › TypeScript** 决定 `vtsls` 和 `typescript-language-server` 加载哪个 TypeScript：
 
-- **捆绑**（默认）：语言服务器自带的 TypeScript。
+- **自动**（默认）：在受信任的项目中优先使用项目已安装且兼容的 `node_modules/typescript`，未找到时回退到 **捆绑**（未受信任的项目始终使用 **捆绑**）。
+- **捆绑**：语言服务器自带的 TypeScript。
 - 项目中已安装的 `node_modules/typescript`。
 - 通过文件夹按钮选择任意 TypeScript `lib` 目录。
 
