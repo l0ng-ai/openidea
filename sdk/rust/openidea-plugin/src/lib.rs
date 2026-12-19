@@ -53,6 +53,7 @@ pub mod inlay_hints;
 pub mod mock;
 pub mod project_view;
 pub mod providers;
+pub mod rendered_doc;
 pub mod search;
 pub mod semantic_tokens;
 pub mod sse;
@@ -128,6 +129,19 @@ pub mod hover_append_bindings {
         pub_export_macro: true,
         export_macro_name: "__export_hover_append_world",
         default_bindings_module: "openidea_plugin::hover_append_bindings",
+    });
+}
+
+/// The optional rendered-documentation export (API 1.25).
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod rendered_doc_bindings {
+    wit_bindgen::generate!({
+        world: "rendered-doc-exports",
+        path: "wit",
+        pub_export_macro: true,
+        export_macro_name: "__export_rendered_doc_world",
+        default_bindings_module: "openidea_plugin::rendered_doc_bindings",
     });
 }
 
@@ -490,6 +504,9 @@ macro_rules! __optional_exports {
     };
     (hover_append, $plugin:ty, $component:ident) => {
         $crate::__hover_append_exports!($plugin, $component);
+    };
+    (rendered_doc, $plugin:ty, $component:ident) => {
+        $crate::__rendered_doc_exports!($plugin, $component);
     };
     (hover, $plugin:ty, $component:ident) => {
         $crate::__hover_exports!($plugin, $component);
@@ -948,6 +965,21 @@ macro_rules! __hover_append_exports {
 
 #[doc(hidden)]
 #[macro_export]
+macro_rules! __rendered_doc_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::rendered_doc_bindings::exports::openidea::plugin::rendered_doc_provider::Guest for $component {
+            fn render(
+                doc: $crate::rendered_doc_bindings::exports::openidea::plugin::rendered_doc_provider::RenderedDoc,
+            ) -> ::core::option::Option<::std::string::String> {
+                $crate::__rt::rendered_doc::<$plugin>(doc)
+            }
+        }
+        $crate::rendered_doc_bindings::__export_rendered_doc_world!($component with_types_in $crate::rendered_doc_bindings);
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
 macro_rules! __hover_exports {
     ($plugin:ty, $component:ident) => {
         impl $crate::hover_bindings::exports::openidea::plugin::hover_provider::Guest for $component {
@@ -1398,6 +1430,21 @@ pub mod __rt {
     ) -> Option<String> {
         let doc = crate::hover_append::HoverDocumentation { language: doc.language, kind: doc.kind, value: doc.value };
         with::<T, _>(|p| p.append_hover(&doc))
+    }
+
+    pub fn rendered_doc<T: Plugin + crate::rendered_doc::RenderedDocProvider + Default>(
+        doc: crate::rendered_doc_bindings::exports::openidea::plugin::rendered_doc_provider::RenderedDoc,
+    ) -> Option<String> {
+        let doc = crate::rendered_doc::RenderedDoc {
+            path: doc.path,
+            language: doc.language,
+            style: doc.style,
+            start: doc.start,
+            end: doc.end,
+            text: doc.text,
+            html: doc.html,
+        };
+        with::<T, _>(|p| p.render(&doc))
     }
 
     pub fn hover<T: Plugin + crate::hover::HoverProvider + Default>(
