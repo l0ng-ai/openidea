@@ -2201,6 +2201,68 @@ impl Cli for InitHandshakeFails {
     }
 }
 
+/// Emits a non-UTF-8 stdout line before answering control requests.
+struct NonUtf8Stdout {
+    kills: Mutex<Vec<CancellationToken>>,
+}
+
+impl Cli for NonUtf8Stdout {
+    fn launch(&self, _: &Launch, _: OnStderr) -> std::io::Result<cli::CliIo> {
+        let (shim_in, cli_in) = tokio::io::duplex(1 << 16);
+        let (mut cli_out, shim_out) = tokio::io::duplex(1 << 16);
+        let kill = CancellationToken::new();
+        self.kills.lock().push(kill.clone());
+        let token = kill.clone();
+        tokio::spawn(async move {
+            if cli_out.write_all(b"\xff\xfe junk\n").await.is_err() {
+                return;
+            }
+            let mut lines = BufReader::new(cli_in).lines();
+            loop {
+                let line = tokio::select! {
+                    l = lines.next_line() => l,
+                    _ = token.cancelled() => break,
+                };
+                let Ok(Some(line)) = line else { break };
+                let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+                if msg["type"] != "control_request" {
+                    continue;
+                }
+                let response = match msg["request"]["subtype"].as_str() {
+                    Some("initialize") => json!({ "commands": [], "models": [] }),
+                    _ => json!({}),
+                };
+                let reply = json!({ "type": "control_response",
+                    "response": { "subtype": "success", "request_id": msg["request_id"], "response": response } });
+                if cli_out.write_all(format!("{reply}\n").as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn non_utf8_stdout_does_not_end_session() {
+    let cli = Arc::new(NonUtf8Stdout { kills: Mutex::new(Vec::new()) });
+    let config = tempfile::tempdir().unwrap();
+    let pending = tempfile::tempdir().unwrap();
+    let h = Harness::connect(
+        cli.clone(),
+        config.path().to_path_buf(),
+        pending.path().to_path_buf(),
+        std::env::temp_dir(),
+        Vec::new(),
+    )
+    .await;
+    let result = h.request("session/new", json!({ "cwd": h.cwd, "mcpServers": [] })).await;
+    assert!(result.is_ok(), "session should survive non-UTF-8 stdout: {result:?}");
+    let kills = cli.kills.lock().clone();
+    assert_eq!(kills.len(), 1);
+    assert!(!kills[0].is_cancelled(), "the CLI process should stay running");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_initialize_cancels_the_process() {
     let cli = Arc::new(InitHandshakeFails { kills: Mutex::new(Vec::new()) });
