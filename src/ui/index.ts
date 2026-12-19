@@ -1,6 +1,7 @@
 export * from "./icons";
 export * from "./Button";
 export * from "./FloatingToolbar";
+export * from "./FontZoomIndicator";
 export * from "./Kbd";
 export * from "./Mnemonic";
 export * from "./Tooltip";
@@ -21,13 +22,14 @@ export {
   beginDrag,
   dragSession,
   dropZoneAt,
-  isOutsideWindow,
   registerDropTarget,
   setDragRequiresAlt,
   startPointerDrag,
+  watchWindowLeave,
   type DragData,
   type DragSession,
   type DropEdge,
+  type WindowLeaveWatch,
 } from "./pointerDrag";
 export * from "./Tree";
 export * from "./List";

@@ -464,6 +464,8 @@ pub struct PluginHost {
     shared: Arc<api::Shared>,
     /// Workbench events waiting for delivery: (plugin, window) → batch.
     queues: Mutex<BTreeMap<QueueKey, EventQueue>>,
+    /// Batches taken from `queues` whose delivery hasn't counted them as pending yet.
+    delivering: std::sync::atomic::AtomicUsize,
     mode_slots: ModeSlots,
     /// Serializes loading / unloading so concurrent windows can't race.
     lifecycle: ReentrantMutex<()>,
@@ -651,6 +653,7 @@ impl PluginHost {
             state: Mutex::new(state),
             shared,
             queues: Mutex::default(),
+            delivering: Default::default(),
             mode_slots: Default::default(),
             lifecycle: ReentrantMutex::new(()),
             linked_watches: Default::default(),
@@ -747,8 +750,18 @@ impl PluginHost {
                 to_start.extend(self.register_dir(&dir, PluginSource::Linked, None).1);
             }
         }
-        for plugin in self.in_start_order(to_start) {
-            let _ = self.start(&plugin);
+        let mut ledger_dirty = false;
+        let to_start = self.in_start_order(to_start);
+        let started_any = !to_start.is_empty();
+        for plugin in to_start {
+            ledger_dirty |= self.start_inner(&plugin, true).1;
+        }
+        if ledger_dirty {
+            let ledger = self.ledger.lock();
+            self.save_ledger(&ledger);
+        } else if started_any {
+            let ledger = self.ledger.lock();
+            self.refresh_pins(&ledger);
         }
         self.watch_linked();
         let (done, cv) = &self.initial_load;
@@ -2314,6 +2327,12 @@ impl PluginHost {
                 format!("plugin {id:?} needs your permission first"),
             ));
         }
+        if what != "run-configurations"
+            && budget.is_none()
+            && let Some(root) = scope_project.as_deref()
+        {
+            self.ensure_run_configurations_cached(id, root);
+        }
         // Twice at most: the instance may be reclaimed between picking it and queueing the call.
         for attempt in 0..2 {
             if cancel.is_some_and(|token| token.is_cancelled()) {
@@ -2734,6 +2753,20 @@ impl PluginHost {
             editors.remove(client);
         }
         drop(editors);
+        // Record native HTTP Client environment updates reported by this window.
+        for ev in &events {
+            if let WorkbenchEvent::HttpEnvironmentChanged(change) = ev {
+                let mut map = self.shared.http_environments.write();
+                let entry = map.entry(client.to_owned()).or_default();
+                if let Some(env) = change.environment.as_deref().filter(|s| !s.is_empty()) {
+                    entry.insert(change.path.clone(), env.to_owned());
+                    entry.insert(String::new(), env.to_owned());
+                } else {
+                    entry.remove(&change.path);
+                    entry.remove("");
+                }
+            }
+        }
         self.post_events(
             Some(client),
             events
@@ -2889,7 +2922,10 @@ impl PluginHost {
                 events: Vec::new(),
                 files_source: None,
             });
-            let modes = wanted.iter().filter(|e| matches!(e, WorkbenchEvent::InputModeChanged(_))).count();
+            let modes = wanted
+                .iter()
+                .filter(|e| matches!(e, WorkbenchEvent::InputModeChanged(_) | WorkbenchEvent::InputMethodChanged(_)))
+                .count();
             wake |= modes > 0;
             if modes != wanted.len() {
                 queue.last_event = now;
@@ -2905,14 +2941,25 @@ impl PluginHost {
             if remaining == 0 {
                 continue;
             }
-            // Even when ordinary events fill the queue, the plugin must learn the final mode.
+            // Even when ordinary events fill the queue, the plugin must learn the final mode and input method.
             let mut modes = queue.events.iter().filter(|e| matches!(e, WorkbenchEvent::InputModeChanged(_))).count();
+            let mut methods =
+                queue.events.iter().filter(|e| matches!(e, WorkbenchEvent::InputMethodChanged(_))).count();
             queue.events.retain(|event| {
-                if matches!(event, WorkbenchEvent::InputModeChanged(_)) {
-                    modes -= 1;
-                    if modes == 0 {
-                        return true;
+                match event {
+                    WorkbenchEvent::InputModeChanged(_) => {
+                        modes -= 1;
+                        if modes == 0 {
+                            return true;
+                        }
                     }
+                    WorkbenchEvent::InputMethodChanged(_) => {
+                        methods -= 1;
+                        if methods == 0 {
+                            return true;
+                        }
+                    }
+                    _ => {}
                 }
                 if remaining > 0
                     && !matches!(
@@ -2991,7 +3038,10 @@ impl PluginHost {
                         now.saturating_duration_since(q.last_event) >= *debounce
                             || now.saturating_duration_since(q.since) >= MAX_DEBOUNCE_WAIT
                     });
-                let has_mode = q.events.iter().any(|e| matches!(e, WorkbenchEvent::InputModeChanged(_)));
+                let has_mode = q
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, WorkbenchEvent::InputModeChanged(_) | WorkbenchEvent::InputMethodChanged(_)));
                 let mode = if has_mode { self.start_mode_delivery(key) } else { None };
                 // Keep subsequent transitions ordered in the capped host queue, not in the
                 // actor's unbounded job channel. File deltas have their own deadline.
@@ -3030,11 +3080,14 @@ impl PluginHost {
                 }
                 !q.events.is_empty()
             });
+            // Counted before the queue lock is released, so a batch is always either queued or in flight.
+            self.delivering.fetch_add(due.len(), Ordering::SeqCst);
             due
         };
         let mut changed = false;
         for ((id, client), queue, mode) in due {
             changed |= self.deliver(&id, client, queue, mode);
+            self.delivering.fetch_sub(1, Ordering::SeqCst);
         }
         // Batches that crashed since.
         let plugins: Vec<_> = self.plugins.read().values().cloned().collect();
@@ -3056,8 +3109,11 @@ impl PluginHost {
         let deadline = Instant::now() + timeout;
         loop {
             self.flush_events_at(Instant::now());
-            let busy =
-                self.plugins.read().values().any(|p| p.batches.lock().pending > 0) || !self.queues.lock().is_empty();
+            // Queued and in-flight batches first: a delivery counts its batch as pending before it
+            // stops counting it as in flight, so checking pending last can't miss one.
+            let busy = !self.queues.lock().is_empty()
+                || self.delivering.load(Ordering::SeqCst) > 0
+                || self.plugins.read().values().any(|p| p.batches.lock().pending > 0);
             if !busy {
                 return true;
             }
@@ -3093,8 +3149,9 @@ impl PluginHost {
     /// when a new batch with `kinds` is queued.
     fn should_soft_cancel(running: Option<&BTreeSet<EventKind>>, kinds: &BTreeSet<EventKind>) -> bool {
         running == Some(kinds)
-            // A mode handler can be saving the prior IME state for the next transition.
+            // A mode or input-method handler can be saving the prior state for the next transition.
             && !kinds.contains(&EventKind::InputModeChanged)
+            && !kinds.contains(&EventKind::InputMethodChanged)
             && !kinds.contains(&EventKind::Scheduled)
             && !kinds.contains(&EventKind::FilesChanged)
             && !kinds.iter().any(|k| {
@@ -3717,15 +3774,19 @@ impl PluginHost {
     /// Validates, checks grants and commits the contributions; activates code
     /// whose activation event already fired.
     fn start(&self, plugin: &Arc<LoadedPlugin>) -> Option<IdeError> {
+        self.start_inner(plugin, false).0
+    }
+
+    fn start_inner(&self, plugin: &Arc<LoadedPlugin>, batch: bool) -> (Option<IdeError>, bool) {
         if let Err(e) = self.check_not_uninstalling(plugin) {
             if !plugin.meta.lock().uninstalling {
                 self.set_failed(plugin, e.message);
             }
-            return None;
+            return (None, false);
         }
         if let Some(reason) = self.blocked_reason(plugin) {
             self.set_blocked(plugin, &reason);
-            return None;
+            return (None, false);
         }
         self.registry.dispose_plugin(plugin.id());
         self.clear_provider_diagnostics(plugin.id());
@@ -3733,7 +3794,7 @@ impl PluginHost {
             && let Some(reason) = self.revoked_reason(plugin.id(), &plugin.manifest().version, plugin.dir())
         {
             self.set_failed(plugin, format!("revoked: {reason}"));
-            return None;
+            return (None, false);
         }
         if plugin.source == PluginSource::Installed {
             let publisher = self.verified_publisher(plugin.dir());
@@ -3743,16 +3804,22 @@ impl PluginHost {
             Ok(set) => set,
             Err(e) => {
                 self.set_failed(plugin, e);
-                return None;
+                return (None, false);
             }
         };
         let hash = self.package_hash_of(plugin);
         let request = request_for(&plugin.subject(), plugin.manifest(), &hash, &set.capabilities);
-        let decision = {
+        let (decision, ledger_changed) = {
             let mut ledger = self.ledger.lock();
-            let d = ledger.decide(&request);
-            self.save_ledger(&ledger);
-            d
+            let (d, changed) = ledger.decide_with_change(&request);
+            if !batch {
+                if changed {
+                    self.save_ledger(&ledger);
+                } else {
+                    self.refresh_pins(&ledger);
+                }
+            }
+            (d, changed)
         };
         {
             let mut meta = plugin.meta.lock();
@@ -3767,12 +3834,12 @@ impl PluginHost {
                 meta.status = PluginStatus::NeedsConsent;
                 meta.pending = new;
                 meta.granted.clear();
-                return None;
+                return (None, ledger_changed);
             }
         };
         if let Err(e) = self.registry.commit(set) {
             self.set_failed(plugin, e);
-            return None;
+            return (None, ledger_changed);
         }
         // Setting-derived network grants materialize their approved host while
         // the setting holds it: `net:setting:server` acts as `net:<host>`, so
@@ -3804,9 +3871,13 @@ impl PluginHost {
                         && plugin.manifest().activation.iter().any(|a| activation_matches(a, event))
                 }));
         if eager && plugin.manifest().wasm.is_some() {
-            return self.ensure_active(plugin, None).err();
+            if batch {
+                // An event fired while the batch loads: the plugin may start a program as it activates.
+                self.refresh_pins(&self.ledger.lock());
+            }
+            return (self.ensure_active(plugin, None).err(), ledger_changed);
         }
-        None
+        (None, ledger_changed)
     }
 
     fn confirm_install(&self, plugin: &LoadedPlugin) {
@@ -4201,6 +4272,9 @@ impl PluginHost {
     fn package_hash_of(&self, plugin: &LoadedPlugin) -> String {
         if plugin.source != PluginSource::Installed {
             return String::new();
+        }
+        if let Some(digest) = plugin.pkg.digest.as_deref() {
+            return digest.to_owned();
         }
         let file = plugin.dir().join(install::HASH_FILE);
         if let Ok(h) = std::fs::read_to_string(&file) {

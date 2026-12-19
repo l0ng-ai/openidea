@@ -578,9 +578,23 @@ fn missing_outputs(cp: &JavaClasspath, project_root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// `vscode.java.startDebugSession` answers the port as a number (or numeric string).
-pub fn parse_port(v: &Value) -> Option<u16> {
-    v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).and_then(|p| u16::try_from(p).ok())
+/// `vscode.java.startDebugSession` answers the port as a number (or numeric string); asked for
+/// protocol version 2, java-debug 0.60.1+ answers `{port, authToken}` instead, and a connection
+/// must present that token before its first message ([`java_debug_auth_preamble`]).
+pub fn parse_debug_server(v: &Value) -> Option<(u16, Option<String>)> {
+    let port = |v: &Value| {
+        v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).and_then(|p| u16::try_from(p).ok())
+    };
+    let Some(server) = v.as_object() else { return port(v).map(|p| (p, None)) };
+    let token = server.get("authToken").and_then(Value::as_str);
+    // java-debug's tokens are short and alphanumeric; anything else would break the framing.
+    let valid = |t: &&str| (1..=64).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    Some((port(server.get("port")?)?, Some(token.filter(valid)?.to_owned())))
+}
+
+/// What a connection to java-debug's DAP server sends first when the server handed out `token`.
+pub fn java_debug_auth_preamble(token: &str) -> String {
+    format!("JavaDebug-Auth: {token}\r\n\r\n")
 }
 
 /// `vscode.java.resolveMainClass` → the Java project `main_class` belongs to, or, without a match,
@@ -1191,6 +1205,13 @@ impl LspManager {
         self.servers_for(&LanguageId::new("java"), path).into_iter().find(|s| s.name == SERVER)
     }
 
+    /// Whether jdtls is among the Java servers serving `path` right now. A `fallback` jdtls
+    /// only appears here once every server before it has given up, so this is false while
+    /// another server (java-analyzer by default) owns Java.
+    pub fn jdtls_serves(&self, path: &Path) -> bool {
+        self.jdtls_server(path).is_some()
+    }
+
     /// Whether no jdtls serves `path` and none comes back by itself: not configured, not
     /// installed, stopped on request or given up on.
     pub fn jdtls_stopped(&self, path: &Path) -> bool {
@@ -1636,7 +1657,9 @@ impl LspManager {
 
     /// Starts (or reuses) java-debug's DAP server inside jdtls and returns its port.
     pub async fn java_debug_server(&self, path: &Path) -> IdeResult<u16> {
-        let v = self.jdtls_command(path, "vscode.java.startDebugSession", Vec::new()).await.map_err(|e| {
+        // Version 2 hands out a session token; older java-debug ignores the argument.
+        let args = vec![json!(json!({ "protocolVersion": 2 }).to_string())];
+        let v = self.jdtls_command(path, "vscode.java.startDebugSession", args).await.map_err(|e| {
             if missing_bundle(&e) {
                 IdeError::unavailable("the Java debugger (java-debug) is not loaded into jdtls")
             } else {
@@ -1654,9 +1677,9 @@ impl LspManager {
         {
             tracing::debug!("vscode.java.updateDebugSettings: {e}");
         }
-        let port = parse_port(&v)
+        let (port, token) = parse_debug_server(&v)
             .ok_or_else(|| IdeError::new(ErrorKind::Protocol, format!("unexpected debug server port: {v}")))?;
-        self.debug_servers.lock().insert(port, path.to_path_buf());
+        self.debug_servers.lock().insert(port, (path.to_path_buf(), token));
         Ok(port)
     }
 
@@ -1671,7 +1694,12 @@ impl LspManager {
 
     /// The module path whose jdtls started the debug server on `port`.
     pub fn java_debug_server_module(&self, port: u16) -> Option<PathBuf> {
-        self.debug_servers.lock().get(&port).cloned()
+        self.debug_servers.lock().get(&port).map(|(module, _)| module.clone())
+    }
+
+    /// The token a connection to the debug server on `port` presents first (java-debug 0.60.1+).
+    pub fn java_debug_server_token(&self, port: u16) -> Option<String> {
+        self.debug_servers.lock().get(&port).and_then(|(_, token)| token.clone())
     }
 }
 
@@ -1995,6 +2023,34 @@ mod tests {
         assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
     }
 
+    #[tokio::test]
+    async fn a_fallback_jdtls_hidden_behind_an_available_server_is_not_said_to_serve() {
+        let tmp = tempfile::tempdir().unwrap();
+        let languages = Arc::new(ide_language::LanguageRegistry::load(None).unwrap());
+        let manager = LspManager::new(tmp.path().to_owned(), languages, Arc::new(|_: ide_core::IdeEvent| {}));
+        let module = tmp.path().join("module");
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(module.join("pom.xml"), "<project/>").unwrap();
+        let file = module.join("A.kt");
+        // Default order: the java-analyzer route stands before jdtls, so the `fallback`
+        // rule hides jdtls even before anything was launched.
+        assert!(!manager.jdtls_serves(&file), "jdtls is a fallback behind java-analyzer");
+        manager.set_servers_hook(Box::new(|language, servers| {
+            servers
+                .iter()
+                .filter(|s| language.as_str() != "java" || s.name != "java-analyzer")
+                .cloned()
+                .map(|mut s| {
+                    if s.name == "jdtls" {
+                        s.fallback = false;
+                    }
+                    s
+                })
+                .collect()
+        }));
+        assert!(manager.jdtls_serves(&file), "with java-analyzer out of the way, jdtls serves the file");
+    }
+
     #[test]
     fn launch_errors_are_sorted_and_capped() {
         let diag = |line: u32, severity, message: &str| lsp_types::Diagnostic {
@@ -2291,10 +2347,18 @@ mod tests {
 
     #[test]
     fn ports_settings_and_status() {
-        assert_eq!(parse_port(&json!(53122)), Some(53122));
-        assert_eq!(parse_port(&json!("4711")), Some(4711));
-        assert_eq!(parse_port(&json!(70000)), None);
-        assert_eq!(parse_port(&Value::Null), None);
+        assert_eq!(parse_debug_server(&json!(53122)), Some((53122, None)));
+        assert_eq!(parse_debug_server(&json!("4711")), Some((4711, None)));
+        assert_eq!(parse_debug_server(&json!(70000)), None);
+        assert_eq!(parse_debug_server(&Value::Null), None);
+        // java-debug 0.60.1+ asked for protocol version 2.
+        assert_eq!(
+            parse_debug_server(&json!({ "port": 53122, "authToken": "a1B2_c3", "host": "127.0.0.1" })),
+            Some((53122, Some("a1B2_c3".to_owned())))
+        );
+        assert_eq!(parse_debug_server(&json!({ "port": 53122 })), None);
+        assert_eq!(parse_debug_server(&json!({ "port": 53122, "authToken": "x\r\nContent-Length: 2" })), None);
+        assert_eq!(java_debug_auth_preamble("a1B2_c3"), "JavaDebug-Auth: a1B2_c3\r\n\r\n");
         let s = json!({ "org.eclipse.jdt.ls.core.vm.location": "/jdk21" });
         assert_eq!(parse_vm_location(&s), Some(PathBuf::from("/jdk21")));
         assert_eq!(parse_vm_location(&json!({})), None);

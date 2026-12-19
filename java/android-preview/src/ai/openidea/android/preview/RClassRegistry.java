@@ -1,0 +1,373 @@
+package ai.openidea.android.preview;
+
+import com.android.ide.common.rendering.api.ResourceNamespace;
+import com.android.ide.common.rendering.api.ResourceReference;
+import com.android.resources.ResourceType;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
+
+/**
+ * Shared resource ID table and on-demand ASM R-class synthesizer for exploded AARs.
+ *
+ * Under AGP 8+/9+ with nonTransitiveRClass=true, runtime classpaths omit transitive
+ * AAR R classes while every exploded AAR carries AndroidManifest.xml + R.txt.
+ * Parsing those text files and synthesizing R$* bytecode on demand with ASM gives
+ * 100% consistent resource IDs without invoking aapt2 or processDebugResources.
+ */
+public final class RClassRegistry {
+    private static final Pattern MANIFEST_PACKAGE = Pattern.compile("\\bpackage\\s*=\\s*\"([^\"]+)\"");
+
+    private final Map<Integer, ResourceReference> idToRef = new ConcurrentHashMap<>();
+    private final Map<ResourceReference, Integer> refToId = new ConcurrentHashMap<>();
+    private final AtomicInteger nextId = new AtomicInteger(0x7f01_0001);
+
+    // pkg -> (typeName -> (fieldName -> int value))
+    private final Map<String, Map<String, Map<String, Integer>>> intFields = new ConcurrentHashMap<>();
+    // pkg -> (styleableName -> int[] attr ids)
+    private final Map<String, Map<String, int[]>> styleableArrays = new ConcurrentHashMap<>();
+    // pkg -> (styleable_attr -> index)
+    private final Map<String, Map<String, Integer>> styleableIndices = new ConcurrentHashMap<>();
+
+    public ResourceReference resolveResourceId(int id) {
+        return idToRef.get(id);
+    }
+
+    public int getOrGenerateResourceId(ResourceReference ref) {
+        if (ref == null) {
+            return 0;
+        }
+        ResourceReference normalized = new ResourceReference(
+                ref.getNamespace() != null ? ref.getNamespace() : ResourceNamespace.RES_AUTO,
+                ref.getResourceType(),
+                ref.getName());
+        Integer existing = refToId.get(normalized);
+        if (existing != null) {
+            return existing;
+        }
+        if (normalized.getNamespace() != ResourceNamespace.RES_AUTO) {
+            ResourceReference autoRef = new ResourceReference(
+                    ResourceNamespace.RES_AUTO, normalized.getResourceType(), normalized.getName());
+            existing = refToId.get(autoRef);
+            if (existing != null) {
+                return existing;
+            }
+        }
+        int id = nextId.getAndIncrement();
+        registerMapping(id, normalized);
+        return id;
+    }
+
+    public void registerMapping(int id, ResourceReference ref) {
+        if (id == 0 || ref == null) {
+            return;
+        }
+        idToRef.putIfAbsent(id, ref);
+        refToId.putIfAbsent(ref, id);
+    }
+
+    public void indexExplodedAars(List<Path> aarResDirs) {
+        if (aarResDirs == null || aarResDirs.isEmpty()) {
+            return;
+        }
+        int aarCount = 0;
+        int symbolCount = 0;
+        for (Path resDir : aarResDirs) {
+            if (resDir == null) {
+                continue;
+            }
+            Path aarRoot = resDir.getParent();
+            if (aarRoot == null || !Files.isDirectory(aarRoot)) {
+                continue;
+            }
+            Path rTxt = aarRoot.resolve("R.txt");
+            Path manifest = aarRoot.resolve("AndroidManifest.xml");
+            if (!Files.isRegularFile(rTxt) || !Files.isRegularFile(manifest)) {
+                continue;
+            }
+            try {
+                String pkg = readManifestPackage(manifest);
+                if (pkg == null || pkg.isBlank()) {
+                    continue;
+                }
+                symbolCount += parseRTxt(pkg, rTxt);
+                aarCount++;
+            } catch (IOException ignored) {
+            }
+        }
+        System.err.println("[preview] Indexed " + symbolCount + " symbols from " + aarCount + " exploded AAR R.txt files");
+    }
+
+    private static String readManifestPackage(Path manifest) throws IOException {
+        String xml = Files.readString(manifest, StandardCharsets.UTF_8);
+        Matcher m = MANIFEST_PACKAGE.matcher(xml);
+        return m.find() ? m.group(1).trim() : null;
+    }
+
+    private int parseRTxt(String pkg, Path rTxt) throws IOException {
+        List<String> lines = Files.readAllLines(rTxt, StandardCharsets.UTF_8);
+        Map<String, Map<String, Integer>> pkgTypes =
+                intFields.computeIfAbsent(pkg, k -> new ConcurrentHashMap<>());
+        Map<String, int[]> pkgArrays =
+                styleableArrays.computeIfAbsent(pkg, k -> new ConcurrentHashMap<>());
+        Map<String, Integer> pkgIndices =
+                styleableIndices.computeIfAbsent(pkg, k -> new ConcurrentHashMap<>());
+
+        // Temporary storage to backfill 0 entries in int[] styleable arrays using their index entries.
+        Map<String, int[]> localArrays = new LinkedHashMap<>();
+        List<String[]> styleableIndexLines = new ArrayList<>();
+
+        int count = 0;
+        for (String raw : lines) {
+            String line = raw.trim();
+            if (line.isEmpty()) {
+                continue;
+            }
+            if (line.startsWith("int[] styleable ")) {
+                int braceOpen = line.indexOf('{');
+                int braceClose = line.lastIndexOf('}');
+                if (braceOpen < 0 || braceClose <= braceOpen) {
+                    continue;
+                }
+                String name = line.substring("int[] styleable ".length(), braceOpen).trim();
+                String inner = line.substring(braceOpen + 1, braceClose).trim();
+                int[] arr;
+                if (inner.isEmpty()) {
+                    arr = new int[0];
+                } else {
+                    String[] parts = inner.split(",");
+                    arr = new int[parts.length];
+                    for (int i = 0; i < parts.length; i++) {
+                        arr[i] = parseIntLiteral(parts[i].trim());
+                    }
+                }
+                localArrays.put(name, arr);
+                pkgArrays.put(name, arr);
+                count++;
+                continue;
+            }
+
+            String[] parts = line.split("\\s+");
+            if (parts.length < 4 || !"int".equals(parts[0])) {
+                continue;
+            }
+            String typeName = parts[1];
+            String fieldName = parts[2];
+            int rawVal = parseIntLiteral(parts[3]);
+
+            if ("styleable".equals(typeName)) {
+                pkgIndices.put(fieldName, rawVal);
+                styleableIndexLines.add(new String[] { fieldName, String.valueOf(rawVal) });
+                count++;
+                continue;
+            }
+
+            ResourceType type = ResourceType.fromClassName(typeName);
+            int id = rawVal;
+            if (type != null) {
+                ResourceReference ref = new ResourceReference(ResourceNamespace.RES_AUTO, type, fieldName);
+                if (id == 0) {
+                    id = getOrGenerateResourceId(ref);
+                } else {
+                    registerMapping(id, ref);
+                }
+            } else if (id == 0) {
+                id = nextId.getAndIncrement();
+            }
+            pkgTypes.computeIfAbsent(typeName, k -> new ConcurrentHashMap<>()).put(fieldName, id);
+            count++;
+        }
+
+        // Backfill 0 entries in styleable int[] arrays with allocated attr IDs.
+        for (String[] entry : styleableIndexLines) {
+            String full = entry[0];
+            int idx = Integer.parseInt(entry[1]);
+            for (Map.Entry<String, int[]> arrEntry : localArrays.entrySet()) {
+                String styleableName = arrEntry.getKey();
+                String prefix = styleableName + "_";
+                if (!full.startsWith(prefix)) {
+                    continue;
+                }
+                int[] arr = arrEntry.getValue();
+                if (idx >= 0 && idx < arr.length && arr[idx] == 0) {
+                    String attrName = full.substring(prefix.length());
+                    if (!attrName.startsWith("android_")) {
+                        ResourceReference attrRef =
+                                new ResourceReference(ResourceNamespace.RES_AUTO, ResourceType.ATTR, attrName);
+                        arr[idx] = getOrGenerateResourceId(attrRef);
+                    }
+                }
+                break;
+            }
+        }
+        return count;
+    }
+
+    private static int parseIntLiteral(String token) {
+        try {
+            if (token.startsWith("0x") || token.startsWith("0X")) {
+                return (int) Long.parseLong(token.substring(2), 16);
+            }
+            return (int) Long.parseLong(token);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    public boolean canSynthesize(String className) {
+        if (className == null) {
+            return false;
+        }
+        if (className.endsWith(".R")) {
+            String pkg = className.substring(0, className.length() - 2);
+            return intFields.containsKey(pkg) || styleableArrays.containsKey(pkg);
+        }
+        int marker = className.lastIndexOf(".R$");
+        if (marker > 0) {
+            String pkg = className.substring(0, marker);
+            return intFields.containsKey(pkg) || styleableArrays.containsKey(pkg);
+        }
+        return false;
+    }
+
+    /**
+     * Generates JVM bytecode for `<pkg>.R` or `<pkg>.R$<type>` on demand.
+     */
+    public byte[] generateRClassBytes(String className) {
+        if (className == null) {
+            return null;
+        }
+        if (className.endsWith(".R")) {
+            String pkg = className.substring(0, className.length() - 2);
+            if (!intFields.containsKey(pkg) && !styleableArrays.containsKey(pkg)) {
+                return null;
+            }
+            return emitEmptyContainerR(className);
+        }
+        int marker = className.lastIndexOf(".R$");
+        if (marker <= 0) {
+            return null;
+        }
+        String pkg = className.substring(0, marker);
+        String typeName = className.substring(marker + 3);
+        if (!intFields.containsKey(pkg) && !styleableArrays.containsKey(pkg)) {
+            return null;
+        }
+        if ("styleable".equals(typeName)) {
+            return emitStyleableClass(
+                    className,
+                    styleableArrays.getOrDefault(pkg, Map.of()),
+                    styleableIndices.getOrDefault(pkg, Map.of()));
+        }
+        Map<String, Integer> fields = intFields.getOrDefault(pkg, Map.of()).getOrDefault(typeName, Map.of());
+        return emitIntFieldsClass(className, fields);
+    }
+
+    private static byte[] emitEmptyContainerR(String className) {
+        String internal = className.replace('.', '/');
+        ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+        cw.visit(Opcodes.V17, Opcodes.ACC_PUBLIC | Opcodes.ACC_FINAL | Opcodes.ACC_SUPER,
+                internal, null, "java/lang/Object", null);
+        emitDefaultCtor(cw);
+        cw.visitEnd();
+        return cw.toByteArray();
+    }
+
+    private static byte[] emitIntFieldsClass(String className, Map<String, Integer> fields) {
+        String internal = className.replace('.', '/');
+        ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+        cw.visit(Opcodes.V17, Opcodes.ACC_PUBLIC | Opcodes.ACC_FINAL | Opcodes.ACC_SUPER,
+                internal, null, "java/lang/Object", null);
+        for (String name : fields.keySet()) {
+            cw.visitField(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, name, "I", null, null).visitEnd();
+        }
+        emitDefaultCtor(cw);
+        if (!fields.isEmpty()) {
+            MethodVisitor clinit = cw.visitMethod(Opcodes.ACC_STATIC, "<clinit>", "()V", null, null);
+            clinit.visitCode();
+            for (Map.Entry<String, Integer> e : fields.entrySet()) {
+                pushInt(clinit, e.getValue());
+                clinit.visitFieldInsn(Opcodes.PUTSTATIC, internal, e.getKey(), "I");
+            }
+            clinit.visitInsn(Opcodes.RETURN);
+            clinit.visitMaxs(0, 0);
+            clinit.visitEnd();
+        }
+        cw.visitEnd();
+        return cw.toByteArray();
+    }
+
+    private static byte[] emitStyleableClass(
+            String className, Map<String, int[]> arrays, Map<String, Integer> indices) {
+        String internal = className.replace('.', '/');
+        ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+        cw.visit(Opcodes.V17, Opcodes.ACC_PUBLIC | Opcodes.ACC_FINAL | Opcodes.ACC_SUPER,
+                internal, null, "java/lang/Object", null);
+        for (String name : arrays.keySet()) {
+            cw.visitField(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, name, "[I", null, null).visitEnd();
+        }
+        for (String name : indices.keySet()) {
+            cw.visitField(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, name, "I", null, null).visitEnd();
+        }
+        emitDefaultCtor(cw);
+        if (!arrays.isEmpty() || !indices.isEmpty()) {
+            MethodVisitor clinit = cw.visitMethod(Opcodes.ACC_STATIC, "<clinit>", "()V", null, null);
+            clinit.visitCode();
+            for (Map.Entry<String, int[]> e : arrays.entrySet()) {
+                int[] arr = e.getValue();
+                pushInt(clinit, arr.length);
+                clinit.visitIntInsn(Opcodes.NEWARRAY, Opcodes.T_INT);
+                for (int i = 0; i < arr.length; i++) {
+                    clinit.visitInsn(Opcodes.DUP);
+                    pushInt(clinit, i);
+                    pushInt(clinit, arr[i]);
+                    clinit.visitInsn(Opcodes.IASTORE);
+                }
+                clinit.visitFieldInsn(Opcodes.PUTSTATIC, internal, e.getKey(), "[I");
+            }
+            for (Map.Entry<String, Integer> e : indices.entrySet()) {
+                pushInt(clinit, e.getValue());
+                clinit.visitFieldInsn(Opcodes.PUTSTATIC, internal, e.getKey(), "I");
+            }
+            clinit.visitInsn(Opcodes.RETURN);
+            clinit.visitMaxs(0, 0);
+            clinit.visitEnd();
+        }
+        cw.visitEnd();
+        return cw.toByteArray();
+    }
+
+    private static void emitDefaultCtor(ClassWriter cw) {
+        MethodVisitor mv = cw.visitMethod(Opcodes.ACC_PRIVATE, "<init>", "()V", null, null);
+        mv.visitCode();
+        mv.visitVarInsn(Opcodes.ALOAD, 0);
+        mv.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
+        mv.visitInsn(Opcodes.RETURN);
+        mv.visitMaxs(1, 1);
+        mv.visitEnd();
+    }
+
+    private static void pushInt(MethodVisitor mv, int value) {
+        if (value >= -1 && value <= 5) {
+            mv.visitInsn(Opcodes.ICONST_0 + value);
+        } else if (value >= Byte.MIN_VALUE && value <= Byte.MAX_VALUE) {
+            mv.visitIntInsn(Opcodes.BIPUSH, value);
+        } else if (value >= Short.MIN_VALUE && value <= Short.MAX_VALUE) {
+            mv.visitIntInsn(Opcodes.SIPUSH, value);
+        } else {
+            mv.visitLdcInsn(value);
+        }
+    }
+}

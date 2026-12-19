@@ -5,7 +5,7 @@ import { getContext } from "@/platform/context";
 import { lazyComponent } from "@/ui";
 import { registerMenuGroup, registerToolWindow, toolWindowService } from "@/workbench/contributions";
 import { selectionCode } from "./selection";
-import { clearOutput, execute, installConsole } from "./store";
+import { clearOutput, execute, installConsole, toggleShowVariables, useShowVariables } from "./store";
 
 const ID = "pythonConsole";
 
@@ -37,6 +37,15 @@ export function activate(): () => void {
         icon: "trash",
         when: "projectOpen",
         run: () => clearOutput(),
+      },
+      {
+        id: "python.console.showVariables",
+        title: "Show Variables",
+        category: "Tools",
+        icon: "variable",
+        when: "projectOpen",
+        toggled: () => useShowVariables.getState(),
+        run: () => toggleShowVariables(),
       },
       {
         id: "python.console.executeSelection",

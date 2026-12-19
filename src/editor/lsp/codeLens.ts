@@ -543,8 +543,8 @@ class UsagesLensPlugin {
       const allowNoUsages = editorPrefs().inlay.codeVisionNoUsages;
       const holdRows = usages && !!placeholderSyntax(view.state) && placeholdersWanted(view.state);
       const lenses: CodeLens[] = [];
-      // WebStorm's Code Vision on a Vue single-file component: its usages from other files, on request.
-      if (usagesWanted && doc.language === "vue" && !doc.virtual) {
+      // WebStorm's Code Vision on a Vue or Svelte component: its usages from other files, on request.
+      if (usagesWanted && (doc.language === "vue" || doc.language === "svelte") && !doc.virtual) {
         const path = doc.path;
         lenses.push({
           pos: 0,

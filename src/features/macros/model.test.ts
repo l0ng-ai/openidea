@@ -3,6 +3,7 @@ import { editorKeyName } from "./editorKeys";
 import {
   _reloadMacros,
   deleteMacro,
+  deleteMacroStep,
   describeStep,
   playSteps,
   recordStep,
@@ -51,6 +52,25 @@ describe("macros", () => {
     deleteMacro("Two");
     _reloadMacros();
     expect(useMacros.getState().saved.map((m) => m.name)).toEqual(["Duplicate"]);
+  });
+
+  it("removes one recorded step of the named macro and persists it", () => {
+    const a = { kind: "text", text: "a" } as const;
+    const b = { kind: "key", key: "Enter" } as const;
+    saveMacro("One", [a, b, a]);
+    saveMacro("Other", [a, b]);
+    deleteMacroStep("One", 2);
+    deleteMacroStep("One", 5);
+    deleteMacroStep("Missing", 0);
+    _reloadMacros();
+    expect(useMacros.getState().saved).toEqual([
+      { name: "One", steps: [a, b] },
+      { name: "Other", steps: [a, b] },
+    ]);
+    deleteMacroStep("One", 0);
+    deleteMacroStep("One", 0);
+    _reloadMacros();
+    expect(useMacros.getState().saved[0]).toEqual({ name: "One", steps: [] });
   });
 
   it("only replaces the confirmed version of a named macro", () => {

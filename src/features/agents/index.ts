@@ -58,6 +58,7 @@ import {
   backToAutomation,
   closeAutomationDialog,
   confirmDiscardAutomationPrompt,
+  hasUnsavedAutomationPrompt,
   openAutomationDialog,
   openAutomationPrompt,
   openAutomations,
@@ -88,6 +89,7 @@ import {
   closeAndNewTask,
   connect,
   disconnect,
+  hasUnsentImages,
   openHome,
   openTaskWithPrompt,
   refreshModels,
@@ -97,6 +99,7 @@ import {
   setAutoResumeOnce,
   trackNetworkOnline,
   trackPromptHistory,
+  trackRemovedElsewhere,
   useAgents,
   sessionLocation,
 } from "./store";
@@ -112,6 +115,7 @@ import {
 import { installReadAloud } from "./readAloud";
 import { replyActions } from "./replyActions";
 import { copyImageAction } from "./imageActions";
+import { watchTaskbarFlash } from "./taskbarFlash";
 import { activateTaskWindows, moveTaskToWindow, prepareTaskWindowInput, taskTabClosed } from "./taskWindows";
 import { auxiliaryWindow } from "@/platform/auxWindow";
 
@@ -134,6 +138,28 @@ function trackAgentButtonSetting(): () => void {
   };
 }
 
+function trackAutomationPromptDirty(): () => void {
+  const sync = () => setContext("unsavedAutomationPrompt", hasUnsavedAutomationPrompt());
+  sync();
+  const off = useAutomations.subscribe(sync);
+  return () => {
+    off();
+    clearContext("unsavedAutomationPrompt");
+  };
+}
+
+function trackUnsentImages(): () => void {
+  const sync = () => setContext("unsentAgentImages", hasUnsentImages());
+  sync();
+  const off = useAgents.subscribe((s, prev) => {
+    if (s.composers !== prev.composers || s.stashes !== prev.stashes || s.queuedEdits !== prev.queuedEdits) sync();
+  });
+  return () => {
+    off();
+    clearContext("unsentAgentImages");
+  };
+}
+
 /** A lightweight editor window has agents only once it shows a conversation. */
 const agentsHere = () => !auxiliaryWindow() || useAgents.getState().loaded;
 
@@ -150,7 +176,10 @@ export function activate(): () => void {
   sync(useProject.getState().project?.root);
   const disposers = [
     activateTaskWindows(),
+    trackAutomationPromptDirty(),
+    trackUnsentImages(),
     trackPromptHistory(),
+    trackRemovedElsewhere(),
     trackNetworkOnline(),
     onPhoneReconnect({
       async resume(signal) {
@@ -166,6 +195,7 @@ export function activate(): () => void {
     trackComparisonAvailability(),
     registerActions(copyAgentReferenceActions),
     registerCopyAgentReference(),
+    watchTaskbarFlash(),
     registerAgentContextSource({
       id: "changes",
       title: "Changes",
@@ -583,7 +613,10 @@ export function activate(): () => void {
         icon: "plus",
         when: "projectOpen",
         keywords: ["agent", "claude", "codex", "gemini", "ai"],
-        run: ({ arg }) => openHome(typeof arg === "string" ? arg : undefined),
+        run: ({ arg }) => {
+          const group = typeof arg === "object" && arg && "group" in arg ? arg.group : undefined;
+          openHome(typeof arg === "string" ? arg : undefined, typeof group === "string" ? group : undefined);
+        },
       },
       {
         id: "agents.refreshModels",

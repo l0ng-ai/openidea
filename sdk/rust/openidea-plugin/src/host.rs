@@ -307,6 +307,14 @@ mod imp {
         wit::ui::locale()
     }
 
+    pub fn http_environment(path: Option<&str>) -> Option<String> {
+        wit::ui::http_environment(path)
+    }
+
+    pub fn set_http_environment(path: Option<&str>, environment: Option<&str>) -> Result<(), Error> {
+        wit::ui::set_http_environment(path, environment).map_err(error)
+    }
+
     pub fn storage_get(key: &str) -> Result<Option<String>, Error> {
         wit::storage::get(key).map_err(error)
     }
@@ -571,6 +579,20 @@ mod imp {
             })
             .collect::<Vec<_>>();
         wit::decorations::set_actionable(path, set, &items).map_err(error)
+    }
+    pub fn set_inline_labels(path: &str, set: &str, items: &[InlineLabel]) -> Result<(), Error> {
+        let items = items
+            .iter()
+            .map(|d| wit::decorations::InlineLabel {
+                position: wit::types::Position { line: d.position.line, character: d.position.character },
+                text: d.text.clone(),
+                colors: d.colors.as_ref().map(|c| wit::decorations::DecorationColors {
+                    foreground: c.foreground.clone(),
+                    background: c.background.clone(),
+                }),
+            })
+            .collect::<Vec<_>>();
+        wit::decorations::set_labels(path, set, &items).map_err(error)
     }
     pub fn clear_decorations(set: &str) -> Result<(), Error> {
         wit::decorations::clear(set).map_err(error)
@@ -2792,6 +2814,19 @@ pub fn locale() -> String {
     imp::locale()
 }
 
+/// Returns the active HTTP Client environment selected in the calling window
+/// for `path`, or the one selected there last when `path` is `None`.
+pub fn http_environment(path: Option<&str>) -> Option<String> {
+    imp::http_environment(path)
+}
+
+/// Sets the active HTTP Client environment in the calling window for `path`
+/// (or the active `.http` editor when `path` is `None`), immediately updating
+/// OpenIDEA's native `.http` toolbar dropdown.
+pub fn set_http_environment(path: Option<&str>, environment: Option<&str>) -> Result<(), Error> {
+    imp::set_http_environment(path, environment)
+}
+
 /// Subscribe to project-relative path globs for file-opened, file-saved or files-changed.
 /// Replaces the previous filter. Empty globs pause delivery; `subscribe` restores all paths.
 /// Requires `events`. Register during activation before the events you want to observe.
@@ -3150,6 +3185,13 @@ pub fn set_styled_decorations(path: &str, set: &str, items: &[StyledDecoration])
 /// Requires project.read; the same limits and set ids as [`set_decorations`].
 pub fn set_actionable_decorations(path: &str, set: &str, items: &[ActionableDecoration]) -> Result<(), Error> {
     imp::set_actionable_decorations(path, set, items)
+}
+/// Replace a file's editor decorations with short labels drawn over the text at a position
+/// (API 1.25), such as jump labels: they cover the characters under them instead of moving
+/// them. Each text is one line of 1-8 characters. Requires project.read; the same limits and
+/// set ids as [`set_decorations`].
+pub fn set_inline_labels(path: &str, set: &str, items: &[InlineLabel]) -> Result<(), Error> {
+    imp::set_inline_labels(path, set, items)
 }
 /// Clear this plugin's editor decoration set in all projects. Requires project.read.
 pub fn clear_decorations(set: &str) -> Result<(), Error> {

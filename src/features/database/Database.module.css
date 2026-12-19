@@ -661,6 +661,9 @@
   align-content: start;
   padding: var(--space-3) var(--space-4);
 }
+.sourceLayout .form.formFlush {
+  padding: 0;
+}
 .sourceLayout .formLabel {
   text-align: left;
 }
@@ -1742,12 +1745,20 @@
   width: 100%;
   height: min(60vh, 480px);
   padding: 8px;
-  font: inherit;
-  color: inherit;
-  background: inherit;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-input);
+  color: var(--fg-strong);
+  font-family: var(--openidea-editor-font, var(--font-mono));
+  font-size: var(--fs-code);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   resize: vertical;
+}
+
+.largeCellEditor:focus {
+  outline: none;
+  border-color: var(--focus-ring);
 }
 
 /* The grid beside the Record / Value / Aggregates panel, under its search bar. */

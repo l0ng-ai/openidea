@@ -46,7 +46,7 @@ impl From<OpenedProject> for LightEditInfo {
 
 /// The name File › Rename Project… stored in the settings of the project at `root`, read from its
 /// own settings file alone (no merge or validation: this runs for window titles).
-fn own_name(root: &Path) -> Option<String> {
+pub fn own_name(root: &Path) -> Option<String> {
     let text = std::fs::read_to_string(ide_core::project_dir::path(root, "settings.toml")).ok()?;
     let value: toml::Value = toml::from_str(&text).ok()?;
     let name = value.get("general")?.get("projectName")?.as_str()?.trim();
@@ -122,19 +122,30 @@ pub fn close_project(host: &Host, window: &str) {
 
 /// Effective settings for the window's project, or global settings without one. What plugins
 /// contribute (`project-structure.set`) is left out: the Settings dialog writes from these.
-#[command(trust = always, desktop_body = sync)]
-pub fn settings_get(host: &Host, window: &str) -> Settings {
+fn settings_for_window(host: &Host, window: &str) -> Settings {
     host.with_settings_sync_password(host.with_proxy_password(match host.project(window) {
         Ok(p) => p.settings.own(),
         Err(_) => host.global_settings.effective(),
     }))
 }
 
+/// Effective settings for the window's project, or global settings without one. What plugins
+/// contribute (`project-structure.set`) is left out: the Settings dialog writes from these.
+#[command(trust = always, desktop_body = async)]
+pub async fn settings_get(host: &Arc<Host>, window: &str) -> Settings {
+    let (h, window) = (host.clone(), window.to_owned());
+    host.runtime.spawn_blocking(move || settings_for_window(&h, &window)).await.expect("settings_get worker")
+}
+
 /// Defaults plus the global layer, without any project's values: what new
 /// projects (and projects without their own value) get.
 #[command(trust = always)]
-pub fn settings_get_global(host: &Host) -> Settings {
-    host.with_settings_sync_password(host.with_proxy_password(host.global_settings.effective()))
+pub async fn settings_get_global(host: &Arc<Host>) -> Settings {
+    let h = host.clone();
+    host.runtime
+        .spawn_blocking(move || h.with_settings_sync_password(h.with_proxy_password(h.global_settings.effective())))
+        .await
+        .expect("settings_get_global worker")
 }
 
 /// Read the same host-wide value for the close dialog and the idle timer: another project's
@@ -200,22 +211,26 @@ pub fn apply_setting(host: &Arc<Host>, window: &str, key: &str) {
 /// `value` is JSON text, e.g. `14` or `"dark"`. Every window (for a project
 /// value: that project's windows) is told (`IdeEvent::SettingsChanged`) so it
 /// re-reads its effective settings.
-#[command(trust = always, desktop_body = sync)]
-pub fn settings_set(
+#[command(trust = always, desktop_body = async)]
+pub async fn settings_set(
     host: &Arc<Host>,
     window: &str,
     scope: SettingsScope,
     key: String,
     value: String,
 ) -> IdeResult<Settings> {
-    let applied = set_settings(host, window, scope, &key, &value)?;
-    apply_setting(host, window, &key);
-    let sink = host.window_sink(window);
-    sink.emit(IdeEvent::SettingsChanged { key });
-    if let Some(root) = applied.roots_changed {
-        sink.emit(IdeEvent::ProjectRootsChanged { root });
-    }
-    Ok(applied.settings)
+    let (h, window) = (host.clone(), window.to_owned());
+    host.blocking(move || {
+        let applied = set_settings(&h, &window, scope, &key, &value)?;
+        apply_setting(&h, &window, &key);
+        let sink = h.window_sink(&window);
+        sink.emit(IdeEvent::SettingsChanged { key });
+        if let Some(root) = applied.roots_changed {
+            sink.emit(IdeEvent::ProjectRootsChanged { root });
+        }
+        Ok(applied.settings)
+    })
+    .await
 }
 
 /// Effective source / test / resource / excluded roots of the window's project:
@@ -517,13 +532,12 @@ pub fn set_settings(
     let current = host.project(window).ok();
     // A LightEdit window has no project layer: its values are global.
     let project_scope = matches!(scope, SettingsScope::Project) && current.as_ref().is_some_and(|p| !p.light);
-    let is_proxy = key == "proxy" || key.starts_with("proxy.");
     let Some(value) = host.take_proxy_password(key, value)? else {
         host.apply_proxy();
-        return Ok(SettingsApplied { settings: settings_get(host, window), project_scope, roots_changed: None });
+        return Ok(SettingsApplied { settings: settings_for_window(host, window), project_scope, roots_changed: None });
     };
     let Some(mut value) = host.take_settings_sync_password(key, value)? else {
-        return Ok(SettingsApplied { settings: settings_get(host, window), project_scope, roots_changed: None });
+        return Ok(SettingsApplied { settings: settings_for_window(host, window), project_scope, roots_changed: None });
     };
     // One canonical spelling per linked POM, including a project outside the opened root.
     if project_scope
@@ -553,6 +567,23 @@ pub fn set_settings(
         }
         None => host.global_settings.set(SettingsScope::Global, key, value)?,
     };
+    Ok(apply_written(host, current, project_scope, key, settings, variants_before))
+}
+
+/// Each project's selected Android build variants: what [`apply_written`] compares them with.
+type VariantsBefore = Vec<(std::path::PathBuf, std::collections::BTreeMap<String, String>)>;
+
+/// Applies `key`, just written to `current`'s project file (`project_scope`) or the user file,
+/// to the open projects; `settings` are the effective settings of `current` (else the global ones).
+fn apply_written(
+    host: &Host,
+    current: Option<Arc<Project>>,
+    project_scope: bool,
+    key: &str,
+    settings: Settings,
+    variants_before: VariantsBefore,
+) -> SettingsApplied {
+    let is_proxy = key == "proxy" || key.starts_with("proxy.");
     if let Some(p) = &current {
         p.documents.set_settings_defaults(ide_workspace::FileDefaults::from_settings(&settings, Some(&p.root)));
     }
@@ -742,6 +773,10 @@ pub fn set_settings(
         host.runtime.spawn_blocking(move || {
             for project in affected {
                 project.refresh_index_scope();
+                // An added content root or linked module may be a repository of its own.
+                if roots_changed {
+                    project.refresh_repositories();
+                }
                 if notify {
                     project.sink.emit(IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
                 }
@@ -755,11 +790,59 @@ pub fn set_settings(
     }
     let roots_changed = current.as_ref().filter(|_| roots_changed && project_scope).map(|p| p.root.clone().into());
     let settings = current.as_ref().map_or(settings, |p| p.settings.own());
-    Ok(SettingsApplied {
+    SettingsApplied {
         settings: host.with_settings_sync_password(host.with_proxy_password(settings)),
         project_scope,
         roots_changed,
-    })
+    }
+}
+
+/// The project at `root` may have a new `.openidea/settings.toml`, changed outside the Settings
+/// UI: by hand, by a `git pull` or by a tool. Applies it off the watcher's thread.
+pub(crate) fn project_settings_file_changed(host: &Arc<Host>, root: &Path) {
+    let (h, root) = (host.clone(), root.to_path_buf());
+    host.runtime.spawn_blocking(move || {
+        if let Some(project) = h.projects().into_iter().find(|p| p.root == root && !p.light) {
+            apply_project_settings_file(&h, &project);
+        }
+    });
+}
+
+/// Applies each top-level key that changed in the project's settings file as `settings_set`
+/// does (pushed to the language servers, a server restarted for a new environment, roots
+/// refreshed), and tells the project's windows. The Settings UI's own writes are already in
+/// effect; a file that isn't valid is logged and the settings in effect stay.
+fn apply_project_settings_file(host: &Arc<Host>, project: &Arc<Project>) {
+    let (before, after) = match project.settings.reload_project_file() {
+        Ok(Some(change)) => change,
+        Ok(None) => return,
+        Err(e) => {
+            tracing::warn!("{e}");
+            return;
+        }
+    };
+    let (Ok(serde_json::Value::Object(old)), Ok(serde_json::Value::Object(new))) =
+        (serde_json::to_value(&before), serde_json::to_value(&after))
+    else {
+        return;
+    };
+    let changed: Vec<&String> =
+        new.iter().filter(|(key, value)| old.get(*key) != Some(value)).map(|(k, _)| k).collect();
+    for key in changed {
+        let variants_before = if crate::android_env::affects_setting(key, "languages.android.buildVariants") {
+            vec![(project.root.clone(), before.languages.android.build_variants.clone())]
+        } else {
+            Vec::new()
+        };
+        let applied = apply_written(host, Some(project.clone()), true, key, after.clone(), variants_before);
+        if let Some(window) = project.views.windows().first() {
+            apply_setting(host, window, key);
+        }
+        project.sink.emit(IdeEvent::SettingsChanged { key: key.clone() });
+        if let Some(root) = applied.roots_changed {
+            project.sink.emit(IdeEvent::ProjectRootsChanged { root });
+        }
+    }
 }
 
 /// Applies a changed Project Structure no settings file holds (what plugins contribute) as
@@ -965,20 +1048,27 @@ mod tests {
         // Project scope is rejected (USER_ONLY).
         assert!(
             settings_set(&host, "main", SettingsScope::Project, "agents.idleReleaseMinutes".into(), "0".into())
+                .await
                 .is_err()
         );
         assert_eq!(project1.agents.idle_release_delay(), Some(std::time::Duration::from_secs(5 * 60)));
 
         // Global scope updates every open project window immediately, including 0 (off) and clamping.
-        settings_set(&host, "main", SettingsScope::Global, "agents.idleReleaseMinutes".into(), "0".into()).unwrap();
+        settings_set(&host, "main", SettingsScope::Global, "agents.idleReleaseMinutes".into(), "0".into())
+            .await
+            .unwrap();
         assert_eq!(project1.agents.idle_release_delay(), None);
         assert_eq!(project2.agents.idle_release_delay(), None);
 
-        settings_set(&host, "main", SettingsScope::Global, "agents.idleReleaseMinutes".into(), "30".into()).unwrap();
+        settings_set(&host, "main", SettingsScope::Global, "agents.idleReleaseMinutes".into(), "30".into())
+            .await
+            .unwrap();
         assert_eq!(project1.agents.idle_release_delay(), Some(std::time::Duration::from_secs(30 * 60)));
         assert_eq!(project2.agents.idle_release_delay(), Some(std::time::Duration::from_secs(30 * 60)));
 
-        settings_set(&host, "main", SettingsScope::Global, "agents.idleReleaseMinutes".into(), "5000".into()).unwrap();
+        settings_set(&host, "main", SettingsScope::Global, "agents.idleReleaseMinutes".into(), "5000".into())
+            .await
+            .unwrap();
         assert_eq!(project1.agents.idle_release_delay(), Some(std::time::Duration::from_secs(1440 * 60)));
         assert_eq!(project2.agents.idle_release_delay(), Some(std::time::Duration::from_secs(1440 * 60)));
 
@@ -989,14 +1079,18 @@ mod tests {
         let chat_mgr = host.automations.test_chat_agents(&host).unwrap();
         assert_eq!(headless_mgr.idle_release_delay(), Some(std::time::Duration::from_secs(1440 * 60)));
         assert_eq!(chat_mgr.idle_release_delay(), Some(std::time::Duration::from_secs(1440 * 60)));
-        settings_set(&host, "main", SettingsScope::Global, "agents.idleReleaseMinutes".into(), "15".into()).unwrap();
+        settings_set(&host, "main", SettingsScope::Global, "agents.idleReleaseMinutes".into(), "15".into())
+            .await
+            .unwrap();
         assert_eq!(headless_mgr.idle_release_delay(), Some(std::time::Duration::from_secs(15 * 60)));
         assert_eq!(chat_mgr.idle_release_delay(), Some(std::time::Duration::from_secs(15 * 60)));
 
         open_project(&host, "third", headless_root).await.unwrap();
         let project3 = host.project("third").unwrap();
         assert_eq!(project3.agents.idle_release_delay(), Some(std::time::Duration::from_secs(15 * 60)));
-        settings_set(&host, "main", SettingsScope::Global, "agents.idleReleaseMinutes".into(), "0".into()).unwrap();
+        settings_set(&host, "main", SettingsScope::Global, "agents.idleReleaseMinutes".into(), "0".into())
+            .await
+            .unwrap();
         assert_eq!(project3.agents.idle_release_delay(), None);
 
         close_project(&host, "third");

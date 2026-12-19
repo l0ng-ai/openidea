@@ -298,7 +298,7 @@ pub async fn sdk_php_language_level(host: &Host, window: &str, path: PathBuf) ->
         };
         PhpLanguageLevels {
             effective: ide_sdk::php::language_level(root, &settings),
-            auto: ide_sdk::php::composer_level(root),
+            auto: ide_sdk::php::composer_level_with_settings(root, &settings),
             member: member.map(ide_core::IpcPath),
         }
     })
@@ -325,9 +325,9 @@ pub async fn sdk_php_composer_install(
     if !project.is_trusted() {
         return Ok(None);
     }
-    let root = project.root.clone();
+    let (root, settings) = (project.root.clone(), project.settings.effective());
     blocking_value(move || {
-        ide_sdk::php::composer_install(&path, &root)
+        ide_sdk::php::composer_install_with_settings(&path, &root, &settings)
             .map(|(root, reason)| ComposerInstallState { root: ide_core::IpcPath::from(root), reason })
     })
     .await

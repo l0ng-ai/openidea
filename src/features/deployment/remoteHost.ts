@@ -10,7 +10,7 @@ import { copyText } from "@/ui";
 import { editorService, notifications, projectViewSelection } from "@/workbench/contributions";
 import { promptInput } from "@/workbench/inputDialogs";
 import { confirm } from "@/workbench/messages";
-import { downloadPaths, downloadRemoteInto, openComparison, showReport } from "./actions";
+import { compareRemoteFile, downloadPaths, downloadRemoteInto, openComparison, showReport } from "./actions";
 import {
   joinRemote,
   localPathForRemote,
@@ -142,7 +142,12 @@ export async function readRemoteFile(
   remotePath: string,
   maxBytes: number,
 ): Promise<Uint8Array | null> {
-  const target = resolveRemoteHostTarget(workflowSettings().deployment, workflowSettings().ssh.configs, serverId);
+  const target = resolveRemoteHostTarget(
+    workflowSettings().deployment,
+    workflowSettings().ssh.configs,
+    serverId,
+    useDeployment.getState().irohHosts,
+  );
   if (!target) return null;
   try {
     const b64 = await withSsh(
@@ -250,13 +255,13 @@ export async function downloadToProject(server: DeploymentServerValid, entries: 
   if (locals.length) await downloadPaths(server, locals);
 }
 
-/** Sync with Local…: compares the remote `path` with the local folder or file its mapping gives. */
-export async function syncWithLocal(server: DeploymentServerValid, path: string) {
+/** The local path the mappings of `server` give the remote `path`; null (reported) when unmapped. */
+async function mappedLocalPath(server: DeploymentServerValid, path: string): Promise<string | null> {
   await ensureRoot(server);
   const { root, mappings } = tree(server.id);
-  if (!root || tree(server.id).error) return;
+  if (!root || tree(server.id).error) return null;
   const local = localPathForRemote(path, mappings);
-  if (!local) {
+  if (!local)
     notifications().notify({
       level: "warning",
       title: "Not mapped to a project path",
@@ -264,9 +269,23 @@ export async function syncWithLocal(server: DeploymentServerValid, path: string)
       group: "tools",
       key: "deployment.unmapped",
     });
-    return;
-  }
-  await openComparison(server, [local]);
+  return local;
+}
+
+/** Sync with Local…: compares the remote `path` with the local folder or file its mapping gives. */
+export async function syncWithLocal(server: DeploymentServerValid, path: string) {
+  const local = await mappedLocalPath(server, path);
+  if (local) await openComparison(server, [local]);
+}
+
+/** Compare with Local Version: the remote file `path` and its mapped local file in the diff viewer. */
+export async function compareWithLocal(server: DeploymentServerValid, path: string) {
+  const local = await mappedLocalPath(server, path);
+  if (!local) return;
+  const size = Object.values(tree(server.id).listings)
+    .flat()
+    .find((e) => e.path === path)?.size;
+  await compareRemoteFile(server, local, { path, size: size ?? 0 });
 }
 
 /** Download to…: the entries into a chosen local folder (the Project view's selected folder, or

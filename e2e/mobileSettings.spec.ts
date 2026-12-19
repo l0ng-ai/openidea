@@ -1,4 +1,4 @@
-import { expect, stubDesktop, test } from "./fixtures";
+import { expect, stubDesktop, test, waitForPhoneSheetLayout } from "./fixtures";
 
 test.use({ hasTouch: true, isMobile: true, viewport: { width: 402, height: 874 } });
 
@@ -9,6 +9,13 @@ test("phone Settings gives the Font options and preview a usable height", async 
   await settingsButton.tap();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
+  const actions = dialog.locator("[data-dialog-titlebar] button");
+  await expect(actions).toHaveCount(2);
+  await waitForPhoneSheetLayout(page);
+  for (const button of await actions.all()) {
+    const box = (await button.boundingBox())!;
+    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+  }
   await dialog.getByRole("treeitem", { name: "Editor", exact: true }).tap();
   const fontItem = dialog.getByRole("treeitem", { name: "Font", exact: true });
   await fontItem.tap();
@@ -156,4 +163,28 @@ test("Language Servers uses the full phone width for the list and the selected l
   await expect(filter).toHaveValue("gopls");
   await dialog.getByRole("button", { name: "Settings", exact: true }).tap();
   await expect(search).toHaveValue("lsp");
+});
+
+test("a phone theme preview follows the settings draft until cancel", async ({ page }) => {
+  await page.goto("/");
+  const root = page.locator("html");
+  await page.getByRole("button", { name: "Settings", exact: true }).tap();
+  const dialog = page.getByRole("dialog");
+  const appearance = dialog.getByRole("treeitem", {
+    name: "Appearance",
+    exact: true,
+  });
+  await appearance.tap();
+  await dialog.getByRole("button", { name: "Theme", exact: true }).tap();
+  await page.getByRole("option", { name: "Islands Dark", exact: true }).tap();
+  await expect(root).toHaveAttribute("data-theme", "dark");
+  await dialog.getByRole("button", { name: "Settings", exact: true }).tap();
+  await expect(appearance).toBeVisible();
+  await appearance.tap();
+  await expect(dialog.getByRole("button", { name: "Theme", exact: true })).toContainText("Islands Dark");
+  await expect(root).toHaveAttribute("data-theme", "dark");
+  await dialog.getByRole("button", { name: "Settings", exact: true }).tap();
+  await dialog.locator("[data-dialog-titlebar] button").first().tap();
+  await expect(dialog).toHaveCount(0);
+  await expect(root).toHaveAttribute("data-theme", "light");
 });

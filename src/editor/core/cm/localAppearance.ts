@@ -2,7 +2,7 @@
  * Gutter icon groups and an editor's local appearance overrides, apart from the editor
  * preferences so gutter providers can read them without loading the editor setup.
  */
-import { StateEffect, StateField, type EditorState } from "@codemirror/state";
+import { Facet, StateEffect, StateField, type EditorState } from "@codemirror/state";
 import { editorPrefs, gutterIconGroupOn, type EditorExtras } from "@/platform/editorSettings";
 
 /**
@@ -57,6 +57,11 @@ export function gutterIconsOn(
   const local = state?.field(localAppearanceField, false)?.gutterIcons;
   return (local ?? prefs.showGutterIcons) && (!group || gutterIconGroupOn(prefs, group));
 }
+
+/** Settings › Editor › General › Appearance › Show CSS color preview as background. */
+export const colorPreviewBackground = Facet.define<boolean, boolean>({
+  combine: (values) => values.some(Boolean),
+});
 
 /**
  * The editor's highlighting level (IDEA's Configure Current File Analysis): All Problems

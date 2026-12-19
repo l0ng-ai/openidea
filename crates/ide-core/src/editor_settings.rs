@@ -79,6 +79,8 @@ pub struct EditorAppearanceSettings {
     /// Gutter numbering: `absolute` | `relative` | `hybrid` (absolute on the caret line, distances elsewhere).
     pub line_number_mode: String,
     pub method_separators: bool,
+    /// Paint color values in style sheets with their own color behind the text.
+    pub color_preview_background: bool,
     /// Sub-options of `editor.showWhitespace`.
     pub whitespace_leading: bool,
     pub whitespace_inner: bool,
@@ -111,6 +113,7 @@ impl Default for EditorAppearanceSettings {
             line_numbers: true,
             line_number_mode: "absolute".into(),
             method_separators: false,
+            color_preview_background: false,
             whitespace_leading: true,
             whitespace_inner: true,
             whitespace_trailing: true,
@@ -246,6 +249,8 @@ pub struct EditorTabsSettings {
     /// One row that doesn't fit: `scroll` the tabs panel | `squeeze` the tabs.
     pub one_row_overflow: String,
     pub pinned_separate_row: bool,
+    /// Tab titles in the small UI font.
+    pub small_labels: bool,
     pub show_file_icon: bool,
     pub show_extension: bool,
     pub show_directory_for_non_unique: bool,
@@ -272,6 +277,7 @@ impl Default for EditorTabsSettings {
             multiple_rows: false,
             one_row_overflow: "scroll".into(),
             pinned_separate_row: false,
+            small_labels: false,
             show_file_icon: true,
             show_extension: true,
             show_directory_for_non_unique: true,

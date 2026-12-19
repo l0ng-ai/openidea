@@ -248,7 +248,7 @@ fn read_pool(r: &mut Bytes<'_>) -> Option<Pool> {
         let entry = match tag {
             1 => {
                 let len = r.u2()? as usize;
-                Entry::Utf8(String::from_utf8_lossy(r.take(len)?).into_owned())
+                Entry::Utf8(simd_cesu8::mutf8::decode_lossy(r.take(len)?).into_owned())
             }
             3 | 4 => Entry::Number(r.take(4)?.to_vec()),
             5 | 6 => Entry::Number(r.take(8)?.to_vec()),
@@ -297,6 +297,23 @@ pub fn class_file_name(data: &[u8]) -> Option<String> {
     let pool = read_pool(&mut r)?;
     r.u2()?; // access_flags
     Some(pool.class(r.u2()?)?.to_owned())
+}
+
+/// The access flags and the internal name of the superclass (`None` for `java/lang/Object`).
+pub fn class_file_header(data: &[u8]) -> Option<(u16, Option<String>)> {
+    let mut r = Bytes { data, pos: 0 };
+    let pool = read_pool(&mut r)?;
+    let access = r.u2()?;
+    r.u2()?; // this_class
+    Some((access, pool.class(r.u2()?).map(str::to_owned)))
+}
+
+/// The `access_flags` of a class file (JVMS §4.1), without parsing the rest of
+/// the file. `None` for a malformed or non-class file.
+pub fn class_file_access(data: &[u8]) -> Option<u16> {
+    let mut r = Bytes { data, pos: 0 };
+    let _pool = read_pool(&mut r)?;
+    r.u2()
 }
 
 /// A compile-time constant: the value of a `static final` field's `ConstantValue`.

@@ -4,6 +4,7 @@
  * pulling in CodeMirror-backed plugin editors.
  */
 import {
+  projectViewSelection,
   registerEndpointProvider,
   registerSearchCategory,
   useSettingsPages,
@@ -11,7 +12,7 @@ import {
 } from "@/workbench/contributions";
 import type { PluginInfo, ThemeDef } from "@/bindings";
 import { pluginIconName } from "./pluginIcon";
-import { executeAction, registerAction } from "@/platform/actions";
+import { type ActionContext, executeAction, registerAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { addContributedScheme, addContributedTheme, pluginSchemeRef, pluginThemeRef } from "@/platform/themes";
 import { isEditorPalette } from "@/platform/colorScheme";
@@ -27,6 +28,18 @@ import { pluginsBackend } from "./backend";
 import { isLive, runPluginCommand, usePlugins } from "./store";
 import { focusedViewItem } from "./views/PluginView";
 import styles from "./PluginsPage.module.css";
+
+/** Only commands contributed to the Project view accept its resource selection. */
+function projectCommandArg(pluginId: string, command: string) {
+  const acceptsPaths = usePlugins.getState().ui.some((item) => {
+    if (item.pluginId !== pluginId || item.point !== "menus") return false;
+    const menu = item.decl as { menu: string; command: string; projectViewContext?: boolean };
+    return menu.menu === "projectView.context" && menu.command === command && !menu.projectViewContext;
+  });
+  if (!acceptsPaths) return;
+  const paths = projectViewSelection();
+  return { path: paths[0], paths };
+}
 
 /** Unpacks an action argument: a bare path, or a menu's `{ path, paths }`. */
 export function commandArgs(arg: unknown): [string | null, string[]] {
@@ -283,13 +296,17 @@ export function defineCoreUiPoints(): () => void {
           indicatesRunning: true,
           keywords: ["plugin", plugin.name, pluginId],
           description: tx`From plugin ${plugin.name}`,
-          run: async ({ arg }: { arg?: unknown }) => {
+          run: async ({ arg, ctx }: ActionContext) => {
             if (isGitActionArgument(arg)) {
               await runPluginCommand(pluginId, decl.id, null, [], arg.gitAction);
               return;
             }
-            // A shortcut passes nothing: the plugin's focused view supplies its selected item.
-            const [path, paths] = commandArgs(arg ?? focusedViewItem(pluginId, action.id));
+            // Never use a retained Project selection after focus moves to the editor.
+            const [path, paths] = commandArgs(
+              arg ??
+                focusedViewItem(pluginId, action.id) ??
+                (ctx.projectViewFocus ? projectCommandArg(pluginId, decl.id) : undefined),
+            );
             await runPluginCommand(pluginId, decl.id, path, paths);
           },
         };

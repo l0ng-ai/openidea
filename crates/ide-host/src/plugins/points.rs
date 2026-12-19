@@ -101,6 +101,8 @@ pub fn register_builtin_points(
     registry.register(Arc::new(UiPoint::new(super::mcp::POINT, ui.clone(), super::mcp::declaration)))?;
     use super::ui_points as p;
     registry.register(Arc::new(UiPoint::new(p::MENUS, ui.clone(), p::menu)))?;
+    registry.register(Arc::new(UiPoint::new(p::DOCUMENT_SESSIONS, ui.clone(), p::document_session)))?;
+    registry.register(Arc::new(UiPoint::new(p::TOOLS_SUBMENUS, ui.clone(), p::tools_submenu)))?;
     registry.register(Arc::new(UiPoint::new(p::KEYMAPS, ui.clone(), p::keymap)))?;
     registry.register(Arc::new(UiPoint::new(p::STATUS_BAR, ui.clone(), p::status_item)))?;
     registry.register(Arc::new(UiPoint::new(p::SETTINGS, ui.clone(), p::settings)))?;

@@ -24,6 +24,7 @@ The same page also has:
 
 - **Accent color**: the UI's accent color.
 - **Different tool window background**: set tool windows apart from the editor.
+- **App icon**: **Choose SVG…** replaces the icon in the Dock or taskbar, the windows and the tray with your own square SVG while OpenIDEA is running. **Reset** goes back to the installed icon. Finder, shortcuts and the Dock or taskbar show the installed icon while the app is closed. On Linux it applies to windows on X11.
 - **Background Image**: an image shown through the project window, with its **Opacity**, **Fill** (scale, original size or tile) and **Anchor**.
 - **Accessibility**: **Use contrast scrollbars** and **Adjust colors for red-green vision deficiency** (for protanopia and deuteranopia).
 - **Compact mode** under **UI Options**, also in **View › Appearance**. As in IntelliJ IDEA, it uses shorter tree and list rows, a smaller main toolbar, tool window stripes and status bar, 16px toolbar and stripe icons, and 1px smaller text in the toolbar, status bar, editor tabs and tool window headers.
@@ -34,9 +35,9 @@ The editor's syntax colours come from a color scheme. In **Settings › Appearan
 
 **Settings › Editor › Color Scheme** edits schemes:
 
-- Select an element in the tree and change its foreground, background, bold, italic and effects. Changes are stored per scheme; **Restore Defaults** drops them.
+- Select an element in the tree and change its foreground, background, bold, italic and effects. Changes are stored per scheme; **Restore** in the gear menu next to the scheme list drops them.
 - **Language Defaults** has **Semantic highlighting** (local variables and parameters get a colour derived from their name) and **Rainbow brackets** (brackets coloured by depth). Below it, choose which kinds are coloured and how many colours (2–5) the depth cycles through. A kind switched off keeps counting toward the depth of the others. **Angle brackets and tags** colours type argument and parameter lists and HTML, XML and JSX tags only where the syntax tree marks them, never comparisons; they count toward the depth of what they enclose, with an element's start and end tags at one level and its content at the next.
-- **Import Scheme** reads an IntelliJ color scheme (`.icls`) exported from a JetBrains IDE. If a scheme with the same name exists, choose **Overwrite** or **Keep Both**. **Export Scheme** writes the selected scheme as `.icls`.
+- The gear menu's **Import…** reads an IntelliJ color scheme (`.icls`) exported from a JetBrains IDE. If a scheme with the same name exists, choose **Overwrite** or **Keep Both**. **Export…** writes the selected scheme as `.icls`.
 
 ## IntelliJ themes
 

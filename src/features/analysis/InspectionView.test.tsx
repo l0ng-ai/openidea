@@ -1,0 +1,142 @@
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import type { Diagnostic } from "@/platform/ipc";
+import { resetInspection, useInspection } from "./inspect";
+import { InspectionHeaderActions, InspectionView, useInspectionOptions } from "./InspectionView";
+
+const diag = (line: number, code: string): Diagnostic => ({
+  range: { start: { line, col: 0 }, end: { line, col: 4 } },
+  severity: "error",
+  message: `${code} at ${line}`,
+  source: "ts",
+  code,
+  unnecessary: false,
+  deprecated: false,
+});
+
+const show = (files: Array<[string, Diagnostic[]]>) =>
+  act(() =>
+    useInspection.setState({
+      files: new Map(
+        files.map(([name, diagnostics]) => [`/p/${name}`, { path: `/p/${name}`, relPath: name, diagnostics }]),
+      ),
+    }),
+  );
+
+const renderResults = () =>
+  render(
+    <>
+      <InspectionHeaderActions />
+      <InspectionView />
+    </>,
+  );
+const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+const toggle = (label: string) =>
+  fireEvent.mouseDown(screen.getByText(label).closest('[role="treeitem"]')!.querySelector("[data-tree-toggle]")!, {
+    button: 0,
+  });
+
+describe("InspectionView", () => {
+  const initialOptions = useInspectionOptions.getState();
+  afterEach(() => {
+    act(() => {
+      resetInspection();
+      useInspectionOptions.setState(initialOptions, true);
+    });
+  });
+
+  it("expands and collapses every group from the toolbar, as IDEA", () => {
+    show([
+      ["a.ts", [diag(0, "2304")]],
+      ["b.ts", [diag(1, "2304"), diag(2, "7006")]],
+    ]);
+    renderResults();
+    expect(screen.getByText("2304 at 0")).toBeVisible();
+
+    click("Collapse All");
+    expect(screen.getByText("ts(2304)")).toBeVisible();
+    expect(screen.getByText("ts(7006)")).toBeVisible();
+    expect(screen.queryByText("a.ts")).toBeNull();
+
+    click("Expand All");
+    for (const text of ["2304 at 0", "2304 at 1", "7006 at 2"]) expect(screen.getByText(text)).toBeVisible();
+  });
+
+  it("opens files that start collapsed in a large run", () => {
+    // Over 200 problems, files start collapsed; their arrow and Expand All must still open them.
+    const many = Array.from({ length: 201 }, (_, i) => diag(i, "7006"));
+    show([
+      ["a.ts", [diag(0, "2304")]],
+      ["b.ts", many],
+    ]);
+    renderResults();
+    expect(screen.getByText("b.ts")).toBeVisible();
+    expect(screen.queryByText("2304 at 0")).toBeNull();
+    expect(screen.queryByText("7006 at 0")).toBeNull();
+
+    toggle("a.ts");
+    expect(screen.getByText("2304 at 0")).toBeVisible();
+
+    click("Expand All");
+    expect(screen.getByText("7006 at 0")).toBeVisible();
+  });
+
+  it("reopens a group closed by hand one level deep, after Expand All", () => {
+    show([
+      ["a.ts", [diag(0, "2304")]],
+      ["b.ts", [diag(1, "2304")]],
+    ]);
+    renderResults();
+    click("Expand All");
+    toggle("ts(2304)");
+    expect(screen.queryByText("a.ts")).toBeNull();
+
+    toggle("ts(2304)");
+    expect(screen.getByText("a.ts")).toBeVisible();
+    expect(screen.getByText("b.ts")).toBeVisible();
+    expect(screen.queryByText("2304 at 0")).toBeNull();
+  });
+
+  it("keeps Expand All for files reported later in the run", () => {
+    const many = Array.from({ length: 201 }, (_, i) => diag(i, "7006"));
+    show([["a.ts", [diag(0, "2304")]]]);
+    renderResults();
+    click("Expand All");
+    show([
+      ["a.ts", [diag(0, "2304")]],
+      ["b.ts", many],
+    ]);
+    expect(screen.getByText("2304 at 0")).toBeVisible();
+    expect(screen.getByText("7006 at 0")).toBeVisible();
+  });
+
+  it("starts at the default depth after a project switch", () => {
+    show([["a.ts", [diag(0, "2304")]]]);
+    renderResults();
+    click("Collapse All");
+    expect(screen.queryByText("a.ts")).toBeNull();
+
+    act(() => resetInspection());
+    show([["a.ts", [diag(0, "2304")]]]);
+    expect(screen.getByText("2304 at 0")).toBeVisible();
+  });
+
+  it("expands the grouping shown, with Group by Severity on", () => {
+    act(() => useInspectionOptions.setState({ groupBySeverity: true }));
+    show([["a.ts", [diag(0, "2304")]]]);
+    renderResults();
+
+    click("Collapse All");
+    expect(screen.getByText("Errors")).toBeVisible();
+    expect(screen.queryByText("ts(2304)")).toBeNull();
+
+    click("Expand All");
+    expect(screen.getByText("2304 at 0")).toBeVisible();
+  });
+
+  it("disables both buttons without results", () => {
+    renderResults();
+    expect(screen.getByRole("button", { name: "Expand All" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Collapse All" })).toBeDisabled();
+  });
+});

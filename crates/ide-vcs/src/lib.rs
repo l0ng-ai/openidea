@@ -267,6 +267,11 @@ pub struct Commit {
     /// Reachability from HEAD, computed independently of the visible filters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_current_branch: Option<bool>,
+    /// Local and remote branches whose tip reaches this commit, computed without the visible
+    /// filters. The graph colours a commit by the highest-priority branch here, so a stretch two
+    /// branches share takes the colour of the branch that outranks the other.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub containing_branches: Vec<String>,
     pub author: String,
     pub email: String,
     #[serde(default)]
@@ -1228,6 +1233,8 @@ pub struct Repo {
     mailmaps: std::sync::Mutex<Option<Vec<PathBuf>>>,
     /// A watcher saw an edit, even if size and mtime are unchanged. Never block it on a Log walk.
     mailmap_dirty: std::sync::atomic::AtomicBool,
+    /// CR flag and CRLF-normalized hash of worktree files already read for the status check.
+    line_endings: std::sync::Mutex<status::LineEndingCache>,
 }
 
 impl Repo {
@@ -1298,10 +1305,11 @@ impl Repo {
         if paths.is_empty() {
             return status::status_paths(self, &[]);
         }
-        let rel: Vec<String> = paths.iter().filter_map(|p| self.given_rel_path(p).ok()).collect();
+        let mut rel: Vec<String> = paths.iter().filter_map(|p| self.given_rel_path(p).ok()).collect();
         if rel.is_empty() {
             return Ok(Vec::new());
         }
+        self.include_index_spellings(&mut rel);
         status::status_paths(self, &rel)
     }
     pub fn branch_info(&self) -> IdeResult<BranchInfo> {
@@ -2641,7 +2649,8 @@ impl Repo {
     }
     pub fn tags(&self) -> IdeResult<Vec<String>> {
         let _scope = self.execution_scope();
-        ops::tags(self)
+        let repo = self.gix()?;
+        self.cached_tags(&repo)
     }
     /// Files that differ between revisions `from` and `to`.
     pub fn diff_revisions(&self, from: &str, to: &str) -> IdeResult<Vec<ChangedFile>> {

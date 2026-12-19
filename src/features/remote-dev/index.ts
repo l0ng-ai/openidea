@@ -4,6 +4,7 @@
  * to it (platform/remote.ts).
  */
 import { executeAction, registerActions } from "@/platform/actions";
+import { openPopup, type ListPopupItem } from "@/editor/lsp/popupStore";
 import { call, commands, type RemoteTarget } from "@/platform/ipc";
 import {
   connectRemote,
@@ -389,6 +390,41 @@ export function activate(): () => void {
         icon: "remote",
         keywords: ["ssh", "remote", "server", "gateway", "connect", "host", "p2p", "iroh"],
         run: () => showConnect(),
+      },
+      {
+        id: "remote.browseP2pHost",
+        title: "Browse P2P Host…",
+        description: "Opens the Remote Host file browser for a paired P2P host (`arg`: its id; otherwise a chooser).",
+        category: "Tools",
+        icon: "folder",
+        when: "!projectRemote",
+        keywords: ["p2p", "iroh", "remote", "files", "browser", "host", "finder"],
+        run: async ({ arg }) => {
+          if (typeof arg === "string" && arg) {
+            void executeAction("deployment.browseRemoteHost", `p2p:${arg}`);
+            return;
+          }
+          const hosts = await commands.irohHosts().catch(() => []);
+          const items: ListPopupItem[] = hosts.map((host) => ({
+            id: host.id,
+            label: host.name.trim() || host.id.slice(0, 12),
+            detail: `${host.id.slice(0, 12)}…`,
+            icon: "folder",
+            run: () => void executeAction("deployment.browseRemoteHost", `p2p:${host.id}`),
+          }));
+          items.push({
+            id: "<manage>",
+            label: tx(hosts.length ? "Manage P2P Hosts…" : "No paired P2P hosts. Pair one…"),
+            icon: "settings",
+            run: () => showConnect(),
+          });
+          openPopup({
+            kind: "list",
+            anchor: { x: window.innerWidth / 2 - 200, y: 96 },
+            title: tx("Browse P2P Host"),
+            items,
+          });
+        },
       },
       {
         id: "remote.reconnect",

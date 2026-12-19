@@ -1,0 +1,22 @@
+name: Closed PR
+on:
+  # Runs with the fork's read-only token and no secrets. It only records the PR number;
+  # cancel-on-close.yml (workflow_run) cancels the runs.
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: read
+
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "$PR_NUMBER" > pr-number.txt
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: closed-pr-number
+          path: pr-number.txt
+          retention-days: 1

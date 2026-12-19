@@ -271,6 +271,12 @@ fn keys_for(path: &Path) -> Vec<PathBuf> {
     keys
 }
 
+fn canonicalize_document_path(path: &Path) -> std::io::Result<PathBuf> {
+    #[cfg(test)]
+    tests::before_canonicalize(path);
+    dunce::canonicalize(path)
+}
+
 fn absolute(path: &Path) -> PathBuf {
     if path.is_absolute() {
         path.to_path_buf()
@@ -676,7 +682,7 @@ impl Documents {
         if reg.docs.is_empty() {
             return None;
         }
-        dunce::canonicalize(path).ok().and_then(|c| reg.by_key.get(&c).copied())
+        canonicalize_document_path(path).ok().and_then(|c| reg.by_key.get(&c).copied())
     }
 
     /// Opens (or re-references) the document at `path`.
@@ -1407,8 +1413,16 @@ impl Documents {
         Ok(true)
     }
 
+    /// Whether any open document still has unsaved edits.
+    ///
+    /// Slots are locked only after the registry lock is dropped. `save_as` holds a slot and then
+    /// locks the registry, so the opposite order deadlocks.
     pub fn has_unsaved_changes(&self) -> bool {
-        self.registry.lock().docs.values().any(|entry| entry.slot.lock().dirty)
+        let slots: Vec<Slot> = {
+            let reg = self.registry.lock();
+            reg.docs.values().map(|e| e.slot.clone()).collect()
+        };
+        slots.iter().any(|slot| slot.lock().dirty)
     }
 
     /// Saves every dirty document; reports the first failure after trying all.
@@ -1446,7 +1460,21 @@ impl Documents {
     }
 
     pub fn by_path(&self, path: &Path) -> Option<DocId> {
-        Self::lookup(&self.registry.lock(), path)
+        {
+            let reg = self.registry.lock();
+            if let Some(id) = reg.by_key.get(path) {
+                return Some(*id);
+            }
+            if reg.docs.is_empty() {
+                return None;
+            }
+        }
+        let canonical = canonicalize_document_path(path);
+        let reg = self.registry.lock();
+        if let Some(id) = reg.by_key.get(path) {
+            return Some(*id);
+        }
+        canonical.ok().and_then(|c| (c != path).then(|| reg.by_key.get(&c).copied()).flatten())
     }
 
     /// Current text of an open document; `None` if not open (callers read disk).
@@ -1458,13 +1486,17 @@ impl Documents {
     /// Search overlays include closed properties files when their disk spelling
     /// differs from the text that opening the document would display.
     pub fn search_text_of(&self, path: &Path) -> Option<String> {
-        self.text_of(path).or_else(|| {
-            if !self.native_to_ascii_for(path) {
-                return None;
-            }
-            let loaded = self.load_file(path).ok()?;
-            (!loaded.binary && !loaded.too_large).then(|| ide_text::normalize_line_endings(&loaded.text).into_owned())
-        })
+        if let Some(id) = self.by_path(path)
+            && let Ok(text) = self.with_doc(id, |st| Ok(st.doc.text()))
+        {
+            return Some(text);
+        }
+        // Closed files skip a second `by_path`; conversion comes from defaults.
+        if !self.file_defaults().native_to_ascii_for(path) {
+            return None;
+        }
+        let loaded = self.load_file(path).ok()?;
+        (!loaded.binary && !loaded.too_large).then(|| ide_text::normalize_line_endings(&loaded.text).into_owned())
     }
 
     /// Toggle Read-only Attribute: sets the file's writable bit and, when the
@@ -2084,4 +2116,146 @@ fn first_line_on_disk(path: &Path) -> Option<String> {
     let mut line = String::new();
     std::io::BufReader::new(std::fs::File::open(path).ok()?.take(1024)).read_line(&mut line).ok()?;
     Some(line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ide_core::NullSink;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    type CanonicalizeHook = Box<dyn FnMut(&Path)>;
+
+    thread_local! {
+        static BEFORE_CANONICALIZE: std::cell::RefCell<Option<CanonicalizeHook>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn before_canonicalize(path: &Path) {
+        BEFORE_CANONICALIZE.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().as_mut() {
+                hook(path);
+            }
+        });
+    }
+
+    fn set_before_canonicalize(hook: impl FnMut(&Path) + 'static) {
+        BEFORE_CANONICALIZE.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    fn clear_before_canonicalize() {
+        BEFORE_CANONICALIZE.with(|slot| *slot.borrow_mut() = None);
+    }
+
+    #[test]
+    fn has_unsaved_changes_locks_slots_after_releasing_the_registry() {
+        let docs = Arc::new(Documents::new(Arc::new(NullSink), Box::new(|_, _| LanguageId::plain_text())));
+        let info = docs.open_untitled(None).unwrap();
+        assert!(!docs.has_unsaved_changes());
+        let slot = docs.registry.lock().docs.get(&info.id).unwrap().slot.clone();
+        slot.lock().dirty = true;
+        assert!(docs.has_unsaved_changes());
+
+        // `save_as` holds the slot, then locks the registry. Hold both here so the checker
+        // blocks inside `has_unsaved_changes` (on the registry) before it can touch the slot.
+        let registry_guard = docs.registry.lock();
+        let slot_guard = slot.lock();
+        let docs_for_check = Arc::clone(&docs);
+        let (tx, rx) = mpsc::channel();
+        let checker = thread::spawn(move || {
+            tx.send(docs_for_check.has_unsaved_changes()).unwrap();
+        });
+        drop(registry_guard);
+
+        let wait_until = Instant::now() + Duration::from_millis(200);
+        while Instant::now() < wait_until && !docs.registry.is_locked() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "has_unsaved_changes returned while its document slot was still locked"
+        );
+        // Must make progress while the slot stays locked. The old order keeps the registry
+        // and blocks here; releasing the slot afterwards lets the checker finish either way.
+        let acquired = docs.registry.try_lock_for(Duration::from_millis(500));
+        let acquired_registry = acquired.is_some();
+        drop(acquired);
+        drop(slot_guard);
+        let reported = rx.recv_timeout(Duration::from_secs(2));
+        checker.join().unwrap();
+        assert!(acquired_registry, "has_unsaved_changes held the registry while waiting for a document slot");
+        assert!(reported.expect("has_unsaved_changes did not return"));
+    }
+
+    fn test_docs() -> Documents {
+        Documents::new(Arc::new(NullSink), Box::new(|_, _| LanguageId::plain_text()))
+    }
+
+    #[test]
+    fn by_path_finds_open_documents_including_canonicalized_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let docs = test_docs();
+        let path = root.join("open.txt");
+        std::fs::write(&path, "buffer\n").unwrap();
+        let info = docs.open(&path).unwrap();
+
+        assert_eq!(docs.by_path(&path), Some(info.id));
+        assert_eq!(docs.text_of(&path).as_deref(), Some("buffer\n"));
+        assert_eq!(docs.search_text_of(&path).as_deref(), Some("buffer\n"));
+
+        let closed = root.join("closed.txt");
+        std::fs::write(&closed, "disk\n").unwrap();
+        assert_eq!(docs.by_path(&closed), None);
+        assert_eq!(docs.text_of(&closed), None);
+
+        #[cfg(unix)]
+        {
+            let link = root.join("link.txt");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            assert_ne!(link, path);
+            assert_eq!(docs.by_path(&link), Some(info.id), "symlink path must resolve to the open document");
+            assert_eq!(docs.text_of(&link).as_deref(), Some("buffer\n"));
+            assert_eq!(docs.search_text_of(&link).as_deref(), Some("buffer\n"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn by_path_releases_registry_before_canonicalize() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let docs = Arc::new(test_docs());
+        let path = root.join("open.txt");
+        std::fs::write(&path, "x\n").unwrap();
+        let info = docs.open(&path).unwrap();
+        let link = root.join("link.txt");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let docs_for_lookup = Arc::clone(&docs);
+        let link_for_lookup = link.clone();
+        let lookup = thread::spawn(move || {
+            set_before_canonicalize(move |_| {
+                started_tx.send(()).unwrap();
+                release_rx.recv_timeout(Duration::from_secs(2)).expect("canonicalize hook was not released");
+            });
+            let found = docs_for_lookup.by_path(&link_for_lookup);
+            clear_before_canonicalize();
+            found
+        });
+
+        started_rx.recv_timeout(Duration::from_secs(2)).expect("by_path did not canonicalize the symlink");
+        // If by_path still holds the registry across canonicalize, this times out.
+        let acquired = docs.registry.try_lock_for(Duration::from_millis(500));
+        let acquired_registry = acquired.is_some();
+        drop(acquired);
+        release_tx.send(()).unwrap();
+        let found = lookup.join().unwrap();
+        assert!(acquired_registry, "by_path held the document registry across canonicalize");
+        assert_eq!(found, Some(info.id));
+    }
 }

@@ -74,6 +74,17 @@ manifest fields are described in [`plugins/README.md`](README.md).
 - Metrics (`--fs-*`, `--h-*`, `--radius-*`) and fonts (`--font-ui`,
   `--font-mono`) can be overridden too, but a theme normally leaves them alone
   so that compact mode and the user's font settings keep working.
+- The conversation's layout is themeable through `--agent-conversation-width`
+  and the `--agent-chat-*` variables of the `:root` block in `tokens.css`:
+  `--agent-conversation-width` sets the message column width (ignored while the
+  **Fit conversation to the window width** setting is on),
+  `--agent-chat-line-height` and `--agent-chat-line-height-phone` set the line
+  height of message text, and `--agent-chat-row-gap`, `--agent-chat-process-gap`,
+  `--agent-chat-block-gap`, `--agent-chat-list-gap`, `--agent-chat-head-gap`,
+  `--agent-chat-agent-gap`, `--agent-chat-stream-padding`,
+  `--agent-chat-bubble-padding-x`/`-y` and `--agent-chat-code-padding-x`/`-y`
+  set the gaps and padding around and inside messages. Their values in
+  `tokens.css` are the built-in layout.
 
 ### Background image and glass surfaces
 
@@ -375,7 +386,7 @@ a token.
 
 <!-- BEGIN GENERATED TOKEN REFERENCE: pnpm gen:theme-docs -->
 
-300 themeable tokens: 147 in the UI theme file, 153 in the editor colour scheme file.
+302 themeable tokens: 148 in the UI theme file, 154 in the editor colour scheme file.
 
 ### Surfaces (UI theme)
 
@@ -389,6 +400,7 @@ a token.
 | `--bg-selected` | `#2a4371` | `#d0dffe` |
 | `--bg-selected-strong` | `#2e4d89` | `#bdd3ff` |
 | `--bg-current-line` | `#1f2024` | `#f5f8fe` |
+| `--bg-injected-fragment` | `#332c29` | `#edfced` |
 | `--bg-debug-line` | `#2a5091` | `#d4e2ff` |
 | `--bg-backdrop` | `#26282c` | `#e9eaee` |
 | `--bg-input` | `#191a1c` | `#ffffff` |
@@ -525,6 +537,7 @@ a token.
 | `--syn-python-constant` | `var(--syn-constant)` | `var(--syn-constant)` |
 | `--syn-python-property` | `var(--syn-property)` | `var(--syn-property)` |
 | `--syn-python-type-parameter` | `var(--syn-type)` | `var(--syn-type)` |
+| `--syn-java-type-parameter` | `#16baac` | `#007e8a` |
 | `--syn-python-parentheses` | `var(--syn-punct)` | `var(--syn-punct)` |
 | `--syn-python-brackets` | `var(--syn-punct)` | `var(--syn-punct)` |
 | `--syn-python-braces` | `var(--syn-punct)` | `var(--syn-punct)` |

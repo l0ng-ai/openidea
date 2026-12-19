@@ -7,7 +7,7 @@
  * placeholders, typeset by the preview (`renderMath`). YAML front matter is shown
  * as a table of its top-level fields.
  */
-import { Marked, Renderer, type Token, type Tokens, type TokensList } from "marked";
+import { Marked, Renderer, type Token, type TokenizerObject, type Tokens, type TokensList } from "marked";
 import DOMPurify from "dompurify";
 import { mathExtension } from "@/editor/lsp/markdownMath";
 import { takeDetachedHtml } from "@/platform/detachedDocument";
@@ -17,8 +17,26 @@ import { yieldPreviewWork } from "./previewTasks";
 
 export const ANCHOR_PREFIX = "user-content-";
 
-const escapeHtml = (s: string) =>
+export const escapeHtml = (s: string) =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/** Recognize only Live Preview's sized image form; preserve richer HTML as raw source. */
+export function sizedImageWidth(source: string): number | null {
+  const match = /^ {0,3}<img src="[^"<>\n]*" alt="[^"<>\n]*"(?: title="[^"<>\n]*")? width="([1-9]\d*)"\s*\/?>/.exec(
+    source,
+  );
+  if (!match) return null;
+  const width = Number(match[1]);
+  return Number.isSafeInteger(width) ? width : null;
+}
+
+// Keep these tags inline. Otherwise a leading <img> starts an HTML block
+// and Marked stops parsing the rest of the paragraph as Markdown.
+export const sizedImageTokenizer: TokenizerObject = {
+  html(src) {
+    return sizedImageWidth(src) === null ? false : undefined;
+  },
+};
 
 const FENCE_ATTR = "data-markdown-fence";
 export const markdownFenceMarker = Array.from(crypto.getRandomValues(new Uint32Array(4)), (value) =>
@@ -51,6 +69,7 @@ function previewParser(marker: string, breaks: boolean, blockMath: boolean, foot
   return new Marked({
     gfm: true,
     breaks,
+    tokenizer: sizedImageTokenizer,
     renderer: {
       listitem(item) {
         const line = listItemLines.get(item);
@@ -228,14 +247,15 @@ export type MarkdownMarkup = string | readonly MarkdownBlock[];
 function lexBlocks(body: string, parser: Marked): TokensList {
   // Marked repeatedly scans the remaining input for block boundaries. Keep the bytes of
   // standalone embedded images out of those scans and restore their URLs before rendering.
+  // Match destinations only so Marked parses the alt text, then validate the resulting tokens.
   const prefix = "openidea-embedded-image-";
   if (!body.includes(";base64,") || body.includes(prefix)) return parser.lexer(body);
   const urls: string[] = [];
   const compact = body.replace(
-    /^!\[\]\((data:image\/[\w.+-]+;base64,[A-Za-z0-9+/]{256,}={0,2})\)(?=[ \t]*\r?$)/gm,
+    /\]\((data:image\/[\w.+-]+;base64,[A-Za-z0-9+/]{256,}={0,2})\)(?=[ \t]*\r?$)/gm,
     (_, url: string) => {
       urls.push(url);
-      return `![](${prefix}${urls.length - 1})`;
+      return `](${prefix}${urls.length - 1})`;
     },
   );
   const tokens = parser.lexer(compact);
@@ -574,6 +594,21 @@ function decodeLenient(s: string): string {
     return decodeURIComponent(s);
   } catch {
     return s;
+  }
+}
+
+/** Normalizes an http(s) or protocol-relative image URL for opt-in remote loading, or null otherwise. */
+export function remoteImageUrl(source: string): { url: string; host: string } | null {
+  const src = source.trim();
+  if (!src || [...src].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) return null;
+  if (!/^https?:\/\//i.test(src) && !src.startsWith("//")) return null;
+  const candidate = src.startsWith("//") ? `https:${src}` : src;
+  try {
+    const parsed = new URL(candidate);
+    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.host) return null;
+    return { url: parsed.href, host: parsed.host };
+  } catch {
+    return null;
   }
 }
 

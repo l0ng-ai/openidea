@@ -4,6 +4,7 @@
  */
 import { Compartment, EditorState, Facet, Prec, type StateEffect, type Extension, type Range } from "@codemirror/state";
 import { touchReadMode } from "./touchReadMode";
+import { readOnlyHintExtension } from "./readOnlyHint";
 import {
   Decoration,
   EditorView,
@@ -208,7 +209,11 @@ export function fontExtension(settings: EditorSettings | undefined): Extension {
 }
 
 export function readOnlyExtension(readOnly: boolean): Extension {
-  return readOnly ? [EditorState.readOnly.of(true)] : [];
+  // Like IDEA: the caret stays visible and text can be selected/copied, but every edit
+  // attempt is refused (commands and the DOM observer both check state.readOnly) and
+  // reported with a "File is read-only" balloon above the caret. Do not set
+  // EditorView.editable.of(false): that hides the caret and makes the view unfocusable.
+  return readOnly ? [EditorState.readOnly.of(true), readOnlyHintExtension] : [];
 }
 
 /** Soft wraps per settings (file patterns), unless toggled for the file (`override`). */

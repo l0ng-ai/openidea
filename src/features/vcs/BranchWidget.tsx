@@ -7,7 +7,6 @@ import type { Branch } from "@/bindings";
 import { executeAction, useActions } from "@/platform/actions";
 import { useContextKeys } from "@/platform/context";
 import { useFormFactor } from "@/platform/formFactor";
-import { call, commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { bindingsFor, normalizeBinding, registerKeyClaim, shortcutLabel, strokeOf } from "@/platform/keymap";
 import {
@@ -54,11 +53,13 @@ import {
   type RepoRow,
 } from "./repoBranches";
 import {
+  branchLines,
   currentRepo,
   currentRepoRoot,
   focusRepo,
   loadBranches,
   repoName,
+  tagLines,
   unfetchedBranch,
   useVcs,
   useVcsKind,
@@ -539,13 +540,19 @@ function BranchesPanel({ onClose, actions: baseActions, worktreeFor, root, fallb
   const favoritesOf = useFavoriteBranchesOf();
   const favorites = useMemo(() => favoritesOf(root), [favoritesOf, root]);
   const [tags, setTags] = useState<string[]>([]);
+  const repoHasTags = useVcs((s) => s.repoHasTags);
+  const tagTarget = root ?? selected ?? currentRepo();
+  const visibleTags = useMemo(
+    () => (tagTarget && repoHasTags[tagTarget] === false ? [] : tags),
+    [tagTarget, repoHasTags, tags],
+  );
   useEffect(() => {
     if (live) void loadBranches().catch(() => undefined);
   }, [root, live]);
   useEffect(() => {
     if (!root || live || fallback) return;
     let active = true;
-    call(commands.vcsBranches(root)).then(
+    branchLines(root).then(
       (branches) => active && setFetched({ root, branches }),
       () => undefined,
     );
@@ -555,14 +562,15 @@ function BranchesPanel({ onClose, actions: baseActions, worktreeFor, root, fallb
   }, [root, live, fallback]);
   useEffect(() => {
     let live = true;
-    call(commands.vcsTags(root ?? currentRepo())).then(
+    if (tagTarget && repoHasTags[tagTarget] === false) return;
+    tagLines(tagTarget).then(
       (t) => live && setTags(t),
       () => live && setTags([]),
     );
     return () => {
       live = false;
     };
-  }, [root, selected, branches]);
+  }, [tagTarget, repoHasTags, branches]);
 
   const op = useVcs((s) => inProgress(root ? s.operations[root] : s.branch?.operation));
   const conflicts = useVcs((s) => s.status.filter((f) => f.unstaged === "conflicted").length);
@@ -570,8 +578,8 @@ function BranchesPanel({ onClose, actions: baseActions, worktreeFor, root, fallb
   const options = usePopupOptions();
   const [expanded, setOpen] = useExpanded("single", root);
   const rows = useMemo(
-    () => buildBranchRows(branches, recent, query, actions, favorites, tags, { ...options, expanded }),
-    [branches, recent, query, actions, favorites, tags, options, expanded],
+    () => buildBranchRows(branches, recent, query, actions, favorites, visibleTags, { ...options, expanded }),
+    [branches, recent, query, actions, favorites, visibleTags, options, expanded],
   );
   const isSection = (r: BranchRow) => r.type === "section";
   const activeIndex = pickActive(rows, active, isSection, () => preferredBranchRow(rows, query));
@@ -806,17 +814,23 @@ function MultiRepoPanel({
       live = false;
     };
   }, [roots, version]);
+  const repoHasTags = useVcs((s) => s.repoHasTags);
+  const visibleTags = useMemo(
+    () => (current && repoHasTags[current] === false ? [] : tags),
+    [current, repoHasTags, tags],
+  );
   useEffect(() => {
     let live = true;
-    if (current)
-      call(commands.vcsTags(current)).then(
+    if (current && repoHasTags[current] !== false) {
+      tagLines(current).then(
         (t) => live && setTags(t),
         () => live && setTags([]),
       );
+    }
     return () => {
       live = false;
     };
-  }, [current, version]);
+  }, [current, version, repoHasTags]);
 
   const repos = useMemo<RepoEntry[]>(
     () =>
@@ -857,10 +871,10 @@ function MultiRepoPanel({
         favorites,
         current,
         recent,
-        tags,
+        tags: visibleTags,
         sync,
       }),
-    [repos, all, query, actions, expanded, favorites, current, recent, tags, options, sync],
+    [repos, all, query, actions, expanded, favorites, current, recent, visibleTags, options, sync],
   );
   const isSection = (r: RepoRow) => r.type === "section" || r.type === "notice";
   const activeIndex = pickActive(rows, active, isSection, () => preferredRepoRow(rows, query));

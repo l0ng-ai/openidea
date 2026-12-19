@@ -1315,7 +1315,8 @@ pub async fn plugin_line_marker_languages(
 }
 
 /// Where other files import the document's file (Find Usages on a file, a Vue component's
-/// usages). Cancel with `cancel_request(request)`.
+/// usages); for a Svelte component, also its tags and script references. Cancel with
+/// `cancel_request(request)`.
 #[command(trust = trusted)]
 pub async fn lsp_file_references(
     host: &Host,
@@ -1802,6 +1803,38 @@ pub async fn lsp_library_sources(
 pub async fn lsp_resolve_class_file(host: &Host, window: &str, path: std::path::PathBuf) -> IdeResult<String> {
     let archive = ide_vfs::split_archive_path(&path);
     host.project(window)?.lsp.java_class_file(&path, archive, read_internal_class_name(&path)).await
+}
+
+/// The Java server's document for a `.java` entry of a library archive (`src.zip`, a sources jar).
+/// The entry itself is no file a server knows, so nothing in it can be navigated.
+#[command(trust = trusted)]
+pub async fn lsp_resolve_library_source(
+    host: &Host,
+    window: &str,
+    path: std::path::PathBuf,
+) -> IdeResult<LibrarySourceDocument> {
+    let (archive, entry) = ide_vfs::split_archive_path(&path)
+        .ok_or_else(|| IdeError::invalid(format!("not an archive entry: {}", path.display())))?;
+    let (uri, used) = host.project(window)?.lsp.java_library_source(&archive, &entry).await?;
+    let used = used.as_deref().and_then(src_zip_jdk);
+    let asked = used.as_ref().and_then(|_| src_zip_jdk(&archive));
+    let other_java = used.map(|jdk| jdk.major).filter(|used| asked.is_some_and(|asked| asked.major != *used));
+    Ok(LibrarySourceDocument { uri, other_java })
+}
+
+/// A library source as the Java server shows it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LibrarySourceDocument {
+    /// A path, or a `jdt://` URI.
+    pub uri: String,
+    /// The Java version it is from, when the server uses another one than the JDK asked for.
+    pub other_java: Option<u32>,
+}
+
+/// The JDK whose sources are `src_zip` (`<home>/lib/src.zip`, `<home>/src.zip` in JDK 8).
+fn src_zip_jdk(src_zip: &Path) -> Option<ide_sdk::java::Jdk> {
+    src_zip.ancestors().skip(1).take(2).find_map(ide_sdk::java::jdk_at)
 }
 
 /// The archive entry behind a library file in java-analyzer's cache, for selecting it under
@@ -4820,6 +4853,7 @@ ide_command::domain!(
     lsp_rename,
     lsp_resend_diagnostics,
     lsp_resolve_class_file,
+    lsp_resolve_library_source,
     lsp_resolve_code_action,
     lsp_resolve_command,
     lsp_resolve_enum,

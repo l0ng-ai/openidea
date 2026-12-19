@@ -19,6 +19,8 @@ tracing.workspace = true
 parking_lot.workspace = true
 semver = "1"
 url = "2"
+bytes = "1"
+tokio = { workspace = true, features = ["io-util"] }
 wasmtime = { version = "51.0.1", default-features = false, features = ["runtime", "cranelift", "component-model", "std", "parallel-compilation", "async"] }
 wasmtime-wasi = { version = "51.0.1", default-features = false, features = ["p2"] }
 

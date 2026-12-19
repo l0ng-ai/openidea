@@ -4,7 +4,7 @@ use base64::Engine;
 use ide_core::error::ErrorKind;
 use ide_core::{CancellationToken, IdeError, IdeEvent, IdeResult, IpcPath, SharedSink};
 use ide_notebook::kernel::{KernelManager, KernelOutput, KernelTarget};
-use ide_notebook::{NotebookDocument, NotebookEdit, NotebookSnapshot};
+use ide_notebook::{NotebookCellText, NotebookDocument, NotebookEdit, NotebookEditAck, NotebookSnapshot};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -116,10 +116,27 @@ pub struct NotebookService {
     observer: parking_lot::RwLock<Option<Arc<dyn NotebookObserver>>>,
 }
 
+/// Reply to `notebook_edit`: a compact acknowledgement for `SetSource`, a full snapshot otherwise.
+#[derive(Clone, Debug, Serialize, Type)]
+#[serde(untagged)]
+pub enum NotebookEditResult {
+    Ack(NotebookEditAck),
+    Snapshot(NotebookSnapshot),
+}
+
+impl NotebookEditResult {
+    pub fn version(&self) -> u32 {
+        match self {
+            Self::Ack(ack) => ack.version,
+            Self::Snapshot(snapshot) => snapshot.version,
+        }
+    }
+}
+
 /// Learns each open notebook's contents after every change of them, and when it closes (the
 /// language servers' copy of its code cells).
 pub trait NotebookObserver: Send + Sync {
-    fn changed(&self, path: &Path, snapshot: &NotebookSnapshot);
+    fn changed(&self, path: &Path, cells: &[NotebookCellText]);
     fn closed(&self, path: &Path);
 }
 
@@ -166,9 +183,9 @@ impl NotebookService {
     }
 
     /// Called with the document's state locked, so observers see its changes in order.
-    fn changed(&self, path: &Path, snapshot: &NotebookSnapshot) {
+    fn changed(&self, path: &Path, document: &NotebookDocument) {
         if let Some(observer) = self.observer.read().clone() {
-            observer.changed(path, snapshot);
+            observer.changed(path, &document.cell_texts());
         }
     }
 
@@ -196,7 +213,7 @@ impl NotebookService {
         }
         let document = NotebookDocument::load(&path)?;
         let initial = document.snapshot();
-        self.changed(&path, &initial);
+        self.changed(&path, &document);
         let id = initial.id.clone();
         registry.paths.insert(path.clone(), id.clone());
         registry.documents.insert(
@@ -231,13 +248,18 @@ impl NotebookService {
         snapshot(self.resolve(id)?.as_ref())
     }
 
-    pub fn edit(&self, id: &str, version: u32, edit: NotebookEdit) -> IdeResult<NotebookSnapshot> {
+    pub fn edit(&self, id: &str, version: u32, edit: NotebookEdit) -> IdeResult<NotebookEditResult> {
         let document = self.resolve(id)?;
         let mut state = document.state.lock();
         mutable(&state)?;
-        let snapshot = state.document.edit(version, edit)?;
-        self.changed(&document.path, &snapshot);
-        Ok(snapshot)
+        let source_only = matches!(edit, NotebookEdit::SetSource { .. });
+        state.document.apply_edit(version, edit)?;
+        self.changed(&document.path, &state.document);
+        if source_only {
+            Ok(NotebookEditResult::Ack(state.document.edit_ack()))
+        } else {
+            Ok(NotebookEditResult::Snapshot(state.document.snapshot()))
+        }
     }
 
     pub fn save(&self, id: &str) -> IdeResult<NotebookSnapshot> {
@@ -255,7 +277,7 @@ impl NotebookService {
             return Err(IdeError::unavailable("stop notebook execution before undo or redo"));
         }
         let snapshot = if redo { state.document.redo() } else { state.document.undo() }?;
-        self.changed(&document.path, &snapshot);
+        self.changed(&document.path, &state.document);
         Ok(snapshot)
     }
 
@@ -304,7 +326,7 @@ impl NotebookService {
             return Ok(None);
         }
         let snapshot = state.document.reload()?;
-        self.changed(&document.path, &snapshot);
+        self.changed(&document.path, &state.document);
         Ok(Some(snapshot))
     }
 
@@ -325,7 +347,7 @@ impl NotebookService {
                 self.kernels.shutdown_kernel(&document.path).await?;
                 let mut state = document.state.lock();
                 let snapshot = state.document.reload()?;
-                self.changed(&document.path, &snapshot);
+                self.changed(&document.path, &state.document);
                 Ok(snapshot)
             }
         }
@@ -757,8 +779,8 @@ mod tests {
         #[derive(Default)]
         struct Seen(Mutex<Vec<String>>);
         impl NotebookObserver for Seen {
-            fn changed(&self, path: &Path, snapshot: &NotebookSnapshot) {
-                let sources: Vec<&str> = snapshot.cells.iter().map(|c| c.source.as_str()).collect();
+            fn changed(&self, path: &Path, cells: &[NotebookCellText]) {
+                let sources: Vec<&str> = cells.iter().map(|c| c.source.as_str()).collect();
                 let name = path.file_name().unwrap().to_string_lossy();
                 self.0.lock().push(format!("{name}: {}", sources.join(" | ")));
             }
@@ -780,7 +802,7 @@ mod tests {
         service.undo(&opened.id, false).unwrap();
         // A second view of the open notebook changes nothing.
         service.open(&dir.path().join("session.ipynb")).unwrap();
-        assert!(edited.version > opened.version);
+        assert!(edited.version() > opened.version);
         service.close(&opened.id).await.unwrap();
         assert_eq!(
             *seen.0.lock(),
@@ -918,6 +940,33 @@ mod tests {
     }
 
     #[test]
+    fn output_truncated_marker_is_delivered_without_revising_the_document() {
+        let (_dir, service, initial) = fixture();
+        let document = service.resolve(&initial.id).unwrap();
+        let cell = initial.cells[0].id.clone();
+        let admission = admit(document.clone(), vec![cell.clone()], CancellationToken::new()).unwrap();
+        let event = commit_output(
+            &document,
+            &admission.guard.batch,
+            admission.generation,
+            &cell,
+            output("output_truncated", json!({"reason": "messages"})),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(event.kind, "output_truncated");
+        assert_eq!(event.content["reason"], "messages");
+        assert_eq!(event.msg_id, "actual-parent-request");
+        assert_eq!(event.version, initial.version);
+        assert!(!event.dirty);
+        assert!(event.changed_cells.is_empty());
+        let committed = service.get(&initial.id).unwrap();
+        assert_eq!(committed.version, initial.version);
+        assert!(!committed.dirty);
+        assert!(committed.cells[0].outputs.is_empty());
+    }
+
+    #[test]
     fn invalidated_or_completed_batches_cannot_commit_and_deleted_cells_stay_deleted() {
         let (_dir, service, initial) = fixture();
         let document = service.resolve(&initial.id).unwrap();
@@ -936,7 +985,7 @@ mod tests {
             .unwrap()
             .is_none()
         );
-        assert_eq!(service.get(&initial.id).unwrap().version, deleted.version);
+        assert_eq!(service.get(&initial.id).unwrap().version, deleted.version());
         let other = initial.cells[1].id.clone();
         invalidate(&mut document.state.lock()).unwrap();
         assert!(admission.guard.batch.cancel.is_cancelled());
@@ -965,7 +1014,7 @@ mod tests {
             .unwrap()
             .is_none()
         );
-        assert_eq!(service.get(&initial.id).unwrap().version, deleted.version);
+        assert_eq!(service.get(&initial.id).unwrap().version, deleted.version());
     }
 
     #[tokio::test]
@@ -980,7 +1029,7 @@ mod tests {
             .unwrap();
         let reloaded = service.reload(&initial.id, false).await.unwrap();
         assert_eq!(reloaded.id, initial.id);
-        assert!(reloaded.version > changed.version);
+        assert!(reloaded.version > changed.version());
         assert_eq!(reloaded.cells[0].source, "x = 1");
         assert!(!reloaded.dirty);
         let document = service.resolve(&initial.id).unwrap();
@@ -1036,7 +1085,7 @@ mod tests {
         external("x = 3");
         assert!(service.reload_external(&initial.id).unwrap().is_none());
         assert_eq!(service.get(&initial.id).unwrap().cells[0].source, "mine");
-        assert_eq!(service.get(&initial.id).unwrap().version, edited.version);
+        assert_eq!(service.get(&initial.id).unwrap().version, edited.version());
     }
 
     #[test]
@@ -1088,5 +1137,110 @@ mod tests {
         let undone = service.undo(&initial.id, false).unwrap();
         assert_eq!(undone.cells[0].source, "x = 1");
         service.close(&initial.id).await.unwrap();
+    }
+
+    fn fixture_with_outputs() -> (tempfile::TempDir, Arc<NotebookService>, NotebookSnapshot) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("outputs.ipynb");
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&json!({
+                "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+                "cells": [{
+                    "id": "plot",
+                    "cell_type": "code",
+                    "metadata": {},
+                    "source": "plot()",
+                    "outputs": [{
+                        "output_type": "display_data",
+                        "data": { "image/png": "A".repeat(2048), "text/plain": "<Figure>" },
+                        "metadata": {}
+                    }],
+                    "execution_count": 1
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let service = NotebookService::new(dir.path().join("kernels"), Arc::new(ide_core::NullSink));
+        let snapshot = service.open(&path).unwrap();
+        (dir, service, snapshot)
+    }
+
+    #[test]
+    fn set_source_does_not_return_full_outputs() {
+        let (_dir, service, initial) = fixture_with_outputs();
+        assert_eq!(initial.cells[0].outputs[0]["data"]["image/png"].as_str().unwrap().len(), 2048);
+        let edited = service
+            .edit(
+                &initial.id,
+                initial.version,
+                NotebookEdit::SetSource { cell: "plot".into(), source: "plot(1)".into() },
+            )
+            .unwrap();
+        let value = serde_json::to_value(&edited).unwrap();
+        assert!(value.get("cells").is_none(), "SetSource must acknowledge without resending cell outputs: {value}");
+        assert_eq!(value["version"], edited.version());
+        assert_eq!(value["dirty"], true);
+        assert_eq!(value["canUndo"], true);
+        assert!(matches!(edited, NotebookEditResult::Ack(_)));
+        assert_eq!(service.get(&initial.id).unwrap().cells[0].source, "plot(1)");
+        assert_eq!(
+            service.get(&initial.id).unwrap().cells[0].outputs[0]["data"]["image/png"].as_str().unwrap().len(),
+            2048
+        );
+    }
+
+    #[test]
+    fn structural_edit_still_returns_a_snapshot() {
+        let (_dir, service, initial) = fixture_with_outputs();
+        let edited = service
+            .edit(
+                &initial.id,
+                initial.version,
+                NotebookEdit::InsertCell { after: Some("plot".into()), cell_type: "markdown".into() },
+            )
+            .unwrap();
+        let NotebookEditResult::Snapshot(edited) = edited else {
+            panic!("structural edit must return a snapshot");
+        };
+        assert_eq!(edited.cells.len(), 2);
+        assert_eq!(edited.cells[0].outputs[0]["data"]["image/png"].as_str().unwrap().len(), 2048);
+        assert_eq!(edited.cells[1].cell_type, "markdown");
+    }
+
+    #[test]
+    fn set_source_after_a_cell_ran_does_not_return_full_outputs() {
+        let (_dir, service, initial) = fixture_with_outputs();
+        let document = service.resolve(&initial.id).unwrap();
+        let admission = admit(document.clone(), vec!["plot".into()], CancellationToken::new()).unwrap();
+        commit_output(
+            &document,
+            &admission.guard.batch,
+            admission.generation,
+            "plot",
+            output("stream", json!({"name":"stdout","text":"ran\n"})),
+        )
+        .unwrap();
+        drop(admission);
+        let ran = service.get(&initial.id).unwrap();
+        assert!(ran.version > initial.version);
+        let edited = service
+            .edit(
+                &initial.id,
+                initial.version,
+                NotebookEdit::SetSource { cell: "plot".into(), source: "plot(2)".into() },
+            )
+            .unwrap();
+        let value = serde_json::to_value(&edited).unwrap();
+        assert!(
+            value.get("cells").is_none(),
+            "SetSource after execution must acknowledge without resending outputs: {value}"
+        );
+        assert!(edited.version() > ran.version);
+        assert!(matches!(edited, NotebookEditResult::Ack(_)));
+        let current = service.get(&initial.id).unwrap();
+        assert_eq!(current.cells[0].source, "plot(2)");
+        assert!(current.cells[0].outputs.iter().any(|output| output["text"] == "ran\n"));
     }
 }

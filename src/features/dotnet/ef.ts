@@ -47,14 +47,28 @@ export function migrationNameError(name: string): string | null {
   return /^[\p{L}_][\p{L}\p{Nd}_]*$/u.test(name.trim()) ? null : tx("Use letters, digits and underscores");
 }
 
-export function efArgs(command: EfCommand, value: string, context: string): string[] {
+export interface EfExtraArgs {
+  outputDir?: string;
+  configuration?: string;
+  noBuild?: boolean;
+  additionalArgs?: string;
+}
+
+export function efArgs(command: EfCommand, value: string, context: string, extra?: EfExtraArgs): string[] {
   const base = {
     add: ["migrations", "add", value],
     remove: ["migrations", "remove"],
     list: ["migrations", "list"],
     update: ["database", "update", ...(value ? [value] : [])],
   }[command];
-  return [...base, ...(context ? ["--context", context] : [])];
+  return [
+    ...base,
+    ...(context ? ["--context", context] : []),
+    ...(extra?.outputDir ? ["--output-dir", extra.outputDir] : []),
+    ...(extra?.configuration ? ["--configuration", extra.configuration] : []),
+    ...(extra?.noBuild ? ["--no-build"] : []),
+    ...(extra?.additionalArgs?.trim() ? extra.additionalArgs.trim().split(/\s+/) : []),
+  ];
 }
 
 /** The file `migrations add <name>` wrote: the newest `<timestamp>_<name>.cs` of the project. */
@@ -278,6 +292,114 @@ async function flow(command: EfCommand, arg: unknown, abort: AbortController) {
     const file = await newestMigration(cwd, value);
     if (file) await maybeEditorService()?.openFile(file, { focus: true });
   });
+}
+
+/** Runs an EF command with settings from the dialog. */
+export async function runEfFromDialog(
+  request: import("./efDialogState").EfDialogRequest,
+  settings: import("./efDialogState").EfSettings,
+): Promise<void> {
+  if (running) return;
+  const abort = (running = new AbortController());
+  const root = useProject.getState().project?.root;
+  const unsubscribe = useProject.subscribe((s) => {
+    if (s.project?.root !== root) abort.abort();
+  });
+  try {
+    const { command, project } = request;
+    const { startup, context, framework, migrationName, outputDir, configuration, noBuild, additionalArgs } = settings;
+    const cwd = dirname(project);
+    const extra: EfExtraArgs = {
+      outputDir: command === "add" ? outputDir : undefined,
+      configuration,
+      noBuild,
+      additionalArgs,
+    };
+
+    if (command === "update") {
+      // For update, still need to pick the target migration.
+      const { signal } = abort;
+      const query = (args: string[]) =>
+        dotnet(
+          [
+            "ef",
+            ...args,
+            "--project",
+            project,
+            "--startup-project",
+            startup,
+            ...(framework ? ["--framework", framework] : []),
+            "--json",
+            "--prefix-output",
+          ],
+          cwd,
+          signal,
+        );
+      let migrations: Array<{ id: string }>;
+      try {
+        migrations = efData(
+          await progress(tx("Listing migrations"), abort, () =>
+            query([...efArgs("list", "", context), "--no-connect", "--no-build"]),
+          ),
+        );
+      } catch (e) {
+        if (!signal.aborted) fail(tx("Could not list the migrations"), e);
+        return;
+      }
+      const picked = await pickOne(
+        tx("Update Database"),
+        [
+          { key: "latest", label: tx("Latest migration") },
+          ...migrations.map((m) => ({ key: m.id, label: m.id })).reverse(),
+          { key: "0", label: tx("0 (revert all migrations)") },
+        ],
+        signal,
+      );
+      if (!picked) return;
+      const value = picked === "latest" ? "" : picked;
+      await maybeEditorService()?.saveAll();
+      await executeAction("build.dotnetEf", {
+        file: project,
+        startup,
+        framework,
+        args: efArgs(command, value, context, extra),
+        rerun: `dotnet.ef.${command}`,
+      });
+      return;
+    }
+
+    if (command === "remove") {
+      const name = basename(project);
+      const sure = await confirm({
+        title: tx("Remove Last Migration"),
+        message: tx`Delete the files of the last migration in ${name}?`,
+        ok: tx("Remove"),
+      });
+      if (!sure) return;
+    }
+
+    await maybeEditorService()?.saveAll();
+    const value = command === "add" ? migrationName : "";
+    await executeAction("build.dotnetEf", {
+      file: project,
+      startup,
+      framework,
+      args: efArgs(command, value, context, extra),
+      rerun: `dotnet.ef.${command}`,
+      onDone: async (success: boolean) => {
+        if (!success) return;
+        if (command === "list") toolWindowService().show("build", true);
+        if (command !== "add") return;
+        const file = await newestMigration(cwd, value);
+        if (file) await maybeEditorService()?.openFile(file, { focus: true });
+      },
+    });
+  } catch (e) {
+    if (!abort.signal.aborted) fail(tx("Could not run dotnet ef"), e);
+  } finally {
+    unsubscribe();
+    running = undefined;
+  }
 }
 
 /** One EF action at a time: its dialogs and the builds would otherwise interleave. */

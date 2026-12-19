@@ -15,6 +15,7 @@ import { applicationConfig, junitRunnerConfig, jvmTestConfig, runsJunitInIde } f
 import { goTestParts, withoutGoSelection } from "./goArguments";
 import { cargoDirTarget, contextConfig, doctestConfig, relToCwd, testConfigFor } from "./context";
 import { djangoLabel, djangoTestsOf } from "./djangoTypes";
+import { unittestAt, unittestSelection } from "./testing/pythonUnittest";
 import { scanJvmTargets, simpleClassName, stripCommentsAndStrings } from "./jvmTargets";
 import { escapeRegExp } from "./testing/rerun";
 import { pestFilter, phpunitArgs, phpunitFilter } from "./testing/phpunit";
@@ -284,7 +285,7 @@ function pythonDoctestTargets(lines: string[], strings = inTripleQuotes(lines)):
     if (strings[i] || !line.trim() || /^\s*#/.test(line)) continue;
     const indent = indentOf(line);
     while (scopes.length && scopes[scopes.length - 1]!.indent >= indent) scopes.pop();
-    const m = /^\s*(?:async\s+)?(def|class)\s+(\w+)/.exec(line);
+    const m = /^\s*(?:async\s+)?(def|class)\s+([\p{XID_Start}_]\p{XID_Continue}*)/u.exec(line);
     if (!m) continue;
     const cls = m[1] === "class";
     const reachable = scopes.every((s) => s.cls);
@@ -741,6 +742,8 @@ export function targetConfig(
           : [target.path.join(".")];
       return { ...named(file.args), params: { ...file.params, testMethods: JSON.stringify(methods) } };
     }
+    case "unity-test":
+      return { ...named(file.args), params: { ...file.params, filter: target.path.join(".") } };
     case "npm":
     case "bun":
     case "deno":
@@ -760,9 +763,14 @@ export function targetConfig(
           : pestFilter(target.path.slice(0, -1), target.path[target.path.length - 1]);
       return named(phpunitArgs(file.args, { target: relToCwd(relPath, file), filter }));
     }
-    case "unittest":
-      // The file's run ends with the module's dotted name: the class or test follows it.
-      return target.unittest ? named(withLast(file.args, (m) => `${m}.${target.path.join(".")}`)) : null;
+    case "unittest": {
+      if (!target.unittest) return null;
+      // A command line the selection can't read ends with the module's dotted name: the class or test follows it.
+      if (unittestAt(file.args) < 0) return named(withLast(file.args, (m) => `${m}.${target.path.join(".")}`));
+      const label = [djangoLabel(relToCwd(relPath, file)), ...target.path].join(".");
+      const tests = unittestSelection(file, { module: label });
+      return { ...named(tests.args), ...(tests.params && { params: tests.params }) };
+    }
     case "django-test": {
       // unittest's loader would call a module-level `test_*` function (or a plain class) to build the suite.
       if (!target.unittest) return null;

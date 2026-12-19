@@ -10,6 +10,8 @@ const windowOpenProject = vi.fn();
 const windowOpenFiles = vi.fn();
 const windowGroupJoin = vi.fn();
 const windowGroupSelect = vi.fn();
+const windowGroupHibernate = vi.fn();
+const windowGroupSetHibernationBlocked = vi.fn();
 const windowTakeLaunch = vi.fn();
 const windowCompleteLaunch = vi.fn();
 const wslResolve = vi.fn();
@@ -62,6 +64,8 @@ vi.mock("@/platform/ipc", async (orig) => {
       windowOpenFiles: (...a: unknown[]) => windowOpenFiles(...a),
       windowGroupJoin: (...a: unknown[]) => windowGroupJoin(...a),
       windowGroupSelect: (...a: unknown[]) => windowGroupSelect(...a),
+      windowGroupHibernate: (...a: unknown[]) => windowGroupHibernate(...a),
+      windowGroupSetHibernationBlocked: (...a: unknown[]) => windowGroupSetHibernationBlocked(...a),
       windowTakeLaunch: () => windowTakeLaunch(),
       windowCompleteLaunch: () => windowCompleteLaunch(),
       wslResolve: (p: string) => wslResolve(p),
@@ -84,6 +88,7 @@ vi.mock("@/features/vcs/diffInput", () => ({ openVcsDiff: (data: unknown) => ope
 const {
   openProjectInWindow,
   consumeLaunch,
+  installHibernationGuard,
   installLaunchHandling,
   openFiles,
   openPaths,
@@ -91,8 +96,11 @@ const {
   openProjectWithPolicy,
   windowActions,
 } = await import("../windows");
-const { useProject, startupLaunchHandled, confirmLeaveProject } = await import("@/platform/project");
+const { useProject, startupLaunchHandled, startupLaunchedProject, _resetStartupLaunchForTests, confirmLeaveProject } =
+  await import("@/platform/project");
 const { provideEditorService, provideNotificationService } = await import("@/workbench/contributions");
+const { notifyEditorDocumentChanged } = await import("@/workbench/contributions");
+const { _emitEditorEvent } = await import("@/editor/api");
 const { isRemoteWindow, connectRemote } = await import("@/platform/remote");
 const { ask, confirm } = await import("@/workbench/messages");
 const { confirmProjectTrust } = await import("@/platform/projectTrust");
@@ -107,6 +115,8 @@ const openEditorFile = vi.fn<import("@/workbench/contributions").EditorService["
       `${path}${options?.focus ? " (focus)" : ""}${options?.selection ? ` @${options.selection.line}:${options.selection.col}` : ""}`,
     ),
 );
+const dirtyDocuments = vi.fn<() => number[]>(() => []);
+const dirtyCustomDocuments = vi.fn<() => number>(() => 0);
 provideEditorService({
   openFile: openEditorFile,
   openInput: async () => {},
@@ -114,6 +124,8 @@ provideEditorService({
   activeCursor: () => null,
   saveAll: async () => {},
   cancelClose,
+  dirtyDocumentIds: () => dirtyDocuments(),
+  dirtyCustomDocumentCount: () => dirtyCustomDocuments(),
 });
 
 const ok = (data: unknown) => ({ status: "ok", data });
@@ -138,13 +150,18 @@ beforeEach(() => {
     windowOpenFiles,
     windowGroupJoin,
     windowGroupSelect,
+    windowGroupHibernate,
+    windowGroupSetHibernationBlocked,
     windowTakeLaunch,
     wslResolve,
   ])
     f.mockReset();
   windowGroupJoin.mockResolvedValue(ok(null));
   windowGroupSelect.mockResolvedValue(ok(null));
+  windowGroupHibernate.mockResolvedValue(ok(null));
+  windowGroupSetHibernationBlocked.mockResolvedValue(ok(null));
   windowTakeLaunch.mockResolvedValue(null);
+  _resetStartupLaunchForTests();
   windowCompleteLaunch.mockReset().mockResolvedValue(ok(null));
   wslResolve.mockResolvedValue(null);
   vi.mocked(connectRemote).mockClear();
@@ -155,6 +172,8 @@ beforeEach(() => {
   listen.mockReset();
   holdSplash.mockClear();
   openEditorFile.mockClear();
+  dirtyDocuments.mockReset().mockReturnValue([]);
+  dirtyCustomDocuments.mockReset().mockReturnValue(0);
   openDiff.mockClear();
   vi.mocked(isRemoteWindow).mockReturnValue(false);
   opened.length = 0;
@@ -485,6 +504,20 @@ describe("launch", () => {
     await consumeLaunch();
     expect(connectRemote).toHaveBeenCalledWith({ kind: "ssh", config: "box" }, "/srv/idea");
     expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("marks a launch that opened its project here as an explicit launch", async () => {
+    listen.mockResolvedValue(() => {});
+    windowTakeLaunch.mockResolvedValueOnce({ project: "/p", files: [] });
+    await consumeLaunch();
+    expect(startupLaunchedProject()).toBe(true);
+  });
+
+  it("does not mark a files-only launch as an explicit project launch", async () => {
+    listen.mockResolvedValue(() => {});
+    windowTakeLaunch.mockResolvedValueOnce({ files: ["/p/a.txt"] });
+    await consumeLaunch();
+    expect(startupLaunchedProject()).toBe(false);
   });
 
   it("serializes launch events while their project is opening", async () => {
@@ -903,6 +936,7 @@ describe("Project tabs", () => {
         "window.closeTabsToLeft",
         "window.closeTabsToRight",
         "window.detachTab",
+        "window.hibernateTab",
         "window.reorderTabs",
         "window.setTabColor",
       ];
@@ -914,6 +948,8 @@ describe("Project tabs", () => {
       expect(isActionEnabled(windowActions().find((a) => a.id === "window.new")!)).toBe(false);
       expect(await executeAction("window.selectTab", "main")).toBe(true);
       expect(windowGroupSelect).toHaveBeenCalledWith("main");
+      expect(await executeAction("window.hibernateTab", "main")).toBe(true);
+      expect(windowGroupHibernate).toHaveBeenCalledWith("main");
 
       // Outside a window group, tab actions still honour `when: "windowGrouped"`.
       useWindowGroup.setState({ tabs: [] });
@@ -922,6 +958,115 @@ describe("Project tabs", () => {
       dispose();
       useWindowGroup.setState({ tabs: [] });
       useProject.setState({ project: null, opening: false, openingPath: null } as never);
+    }
+  });
+});
+
+describe("Hibernate Tab action", () => {
+  it("notifies the user when the backend refuses to hibernate a tab", async () => {
+    windowGroupHibernate.mockRejectedValueOnce(new Error("Project has an open terminal session"));
+    const action = windowActions().find((a) => a.id === "window.hibernateTab")!;
+    await action.run({ arg: "project-1" } as never);
+    expect(notify).toHaveBeenCalledWith({
+      level: "error",
+      title: "Cannot hibernate tab",
+      body: "Project has an open terminal session",
+    });
+  });
+});
+
+describe("installHibernationGuard", () => {
+  const blockedCalls = () => windowGroupSetHibernationBlocked.mock.calls.map(([blocked]) => blocked);
+
+  it("reports only changes of what keeps this window from being hibernated", async () => {
+    const { clearContext, setContext } = await import("@/platform/context");
+    const dispose = installHibernationGuard();
+    try {
+      // Nothing blocks at first, which the backend is told once.
+      expect(blockedCalls()).toEqual([false]);
+      setContext("pullRequestDraft", true);
+      expect(blockedCalls()).toEqual([false, true]);
+      // More blockers, and unrelated context changes, do not reach the backend again.
+      setContext("editorFocus", true);
+      setContext("databaseSessionState", true);
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(blockedCalls()).toEqual([false, true]);
+
+      clearContext("pullRequestDraft");
+      expect(blockedCalls()).toEqual([false, true]);
+      clearContext("databaseSessionState");
+      expect(blockedCalls()).toEqual([false, true, false]);
+
+      // After disposal the backend is not told any more.
+      dispose();
+      setContext("pullRequestDraft", true);
+      expect(blockedCalls()).toEqual([false, true, false]);
+    } finally {
+      dispose();
+      clearContext("pullRequestDraft");
+      clearContext("databaseSessionState");
+      clearContext("editorFocus");
+    }
+  });
+
+  it("counts dirty documents, custom documents and an unsaved Automation prompt", async () => {
+    const { clearContext, setContext } = await import("@/platform/context");
+    const dispose = installHibernationGuard();
+    try {
+      expect(blockedCalls()).toEqual([false]);
+      dirtyDocuments.mockReturnValue([1]);
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(blockedCalls()).toEqual([false, true]);
+      dirtyDocuments.mockReturnValue([]);
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(blockedCalls()).toEqual([false, true, false]);
+
+      dirtyCustomDocuments.mockReturnValue(1);
+      notifyEditorDocumentChanged();
+      expect(blockedCalls()).toEqual([false, true, false, true]);
+      dirtyCustomDocuments.mockReturnValue(0);
+      notifyEditorDocumentChanged();
+      expect(blockedCalls()).toEqual([false, true, false, true, false]);
+
+      dirtyCustomDocuments.mockReturnValue(1);
+      _emitEditorEvent({ type: "docSaved", doc: 1, path: "/p/a.ts" });
+      expect(blockedCalls()).toEqual([false, true, false, true, false, true]);
+      dirtyCustomDocuments.mockReturnValue(0);
+      _emitEditorEvent({ type: "docSaved", doc: 1, path: "/p/a.ts" });
+      expect(blockedCalls()).toEqual([false, true, false, true, false, true, false]);
+
+      setContext("unsavedAutomationPrompt", true);
+      expect(blockedCalls()).toEqual([false, true, false, true, false, true, false, true]);
+      clearContext("unsavedAutomationPrompt");
+      expect(blockedCalls()).toEqual([false, true, false, true, false, true, false, true, false]);
+
+      setContext("unsentAgentImages", true);
+      expect(blockedCalls().slice(-1)).toEqual([true]);
+      clearContext("unsentAgentImages");
+      expect(blockedCalls().slice(-1)).toEqual([false]);
+    } finally {
+      dispose();
+      dirtyDocuments.mockReturnValue([]);
+      dirtyCustomDocuments.mockReturnValue(0);
+      clearContext("unsavedAutomationPrompt");
+      clearContext("unsentAgentImages");
+    }
+  });
+
+  it("counts an open dialog, re-checked when the page's visibility changes", async () => {
+    const dispose = installHibernationGuard();
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    document.body.append(dialog);
+    try {
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(blockedCalls()).toEqual([false, true]);
+      dialog.remove();
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(blockedCalls()).toEqual([false, true, false]);
+    } finally {
+      dialog.remove();
+      dispose();
     }
   });
 });

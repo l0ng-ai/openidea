@@ -1,31 +1,41 @@
 /** Three-pane merge editor: Yours | Result | Theirs, after IntelliJ's merge tool. */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { setDiagnostics } from "@codemirror/lint";
 import { LanguageSupport } from "@codemirror/language";
 import {
   Compartment,
   Prec,
+  StateEffect,
+  StateField,
   Transaction,
   type EditorState,
   type Extension,
+  type Text,
   type TransactionSpec,
 } from "@codemirror/state";
-import { EditorView, keymap } from "@codemirror/view";
+import { EditorView, ViewPlugin, keymap, type ViewUpdate } from "@codemirror/view";
 import { history, historyKeymap, undoDepth } from "@codemirror/commands";
-import type { MergeSides } from "@/bindings";
-import { embeddedEditorExtensions } from "@/editor/api";
+import type { Diagnostic, MergeSides } from "@/bindings";
+import { embeddedEditorExtensions, scrollbarMarks, type ScrollbarMark } from "@/editor/api";
 import { setFindOpen } from "@/editor/core/cm/find";
 import { FindPanel, searchAgain, seedFind, type FindTarget } from "@/editor/core/view/FindBar";
-import { formatAsFile } from "@/editor/lsp/format";
+import { diagnosticMarks, diagnosticsExtension, toLintDiagnostics, type ProblemMark } from "@/editor/lsp/diagnostics";
+import { formatAsFile, snapshotImportsCleanup } from "@/editor/lsp/format";
+import { hoverExtension } from "@/editor/lsp/hover";
+import { lspTheme } from "@/editor/lsp/theme";
+import { javaUnresolvedTypeClass } from "@/editor/lsp/unresolvedTypes";
 import { executeAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { tx, useTxTemplate } from "@/platform/i18n";
+import { applyProfileMixed, inspectionProfile, subscribeInspectionProfile } from "@/platform/inspections";
 import { bindingsFor, normalizeBinding, registerKeyClaim, strokeOf } from "@/platform/keymap";
-import { call, commands } from "@/platform/ipc";
+import { call, commands, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
+import { hasInvokeRoute } from "@/platform/tauriCore";
 import { copyText } from "@/ui/selectableText";
 import { Button, Spinner, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
 import { editorService, type EditorInput } from "@/workbench/contributions";
 import { blameSlot, toggleAnnotations } from "./blame";
-import { firstLineOf, languageFor, viewerBase } from "./cm";
+import { documentTooltips, firstLineOf, languageFor, viewerBase } from "./cm";
 import { applyDiffFontZoom, currentDiffSurfaceFontZoom, useDiffFontZoomSurface } from "./diffFontZoom";
 import { loadDiffOptions, saveDiffOptions } from "./diffOptions";
 import { codeSoftWraps, softWrapActive } from "@/editor/core/cm/prefs";
@@ -52,7 +62,7 @@ import {
   type MergeControls,
 } from "./mergeGutters";
 import { COMPARISONS, showCompareMenu, showResultMenu, showSettingsMenu, showSideMenu } from "./mergeMenus";
-import { resolveJavaImportConflicts } from "./mergeJavaImports";
+import { deduplicateJavaImports, resolveJavaImportConflicts } from "./mergeJavaImports";
 import { openDiffOverEditor } from "./diffInput";
 import {
   clearFocusedMergeEditor,
@@ -140,6 +150,110 @@ type MergePane = MergeSide | "result";
 type FindWatcher = (u: { docChanged: boolean; selectionSet: boolean }) => void;
 
 const FIND_ACTIONS = ["find.inFile", "find.replaceInFile", "find.next", "find.previous"];
+const RESULT_DIAGNOSTICS_DELAY = 400;
+
+const setResultDiagMarks = StateEffect.define<readonly ProblemMark[]>();
+
+const resultDiagMarksField = StateField.define<readonly ProblemMark[]>({
+  create: () => [],
+  update(marks, tr) {
+    for (const e of tr.effects) if (e.is(setResultDiagMarks)) return e.value;
+    if (!tr.docChanged || !marks.length) return marks;
+    return marks.map((m) => {
+      const from = tr.changes.mapPos(m.from);
+      return { ...m, from, to: Math.max(from, tr.changes.mapPos(m.to)) };
+    });
+  },
+  provide: (f) => scrollbarMarks.from(f, (marks): readonly ScrollbarMark[] => marks),
+});
+
+/**
+ * Pulls LSP diagnostics for the merge result's unsaved text snapshot (debounced, cancellable)
+ * without publishing to Problems or modifying the open document.
+ */
+export function mergeResultDiagnostics(path: string, isJava: boolean, delay = RESULT_DIAGNOSTICS_DELAY): Extension {
+  return [
+    diagnosticsExtension(),
+    resultDiagMarksField,
+    hoverExtension(),
+    lspTheme,
+    documentTooltips,
+    ViewPlugin.define((view) => {
+      if (!isTauri() && !hasInvokeRoute()) return {};
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let inFlight: ReturnType<typeof nextRequestId> | null = null;
+      let seq = 0;
+      let destroyed = false;
+      let lastItems: Diagnostic[] = [];
+      let lastDoc: Text | null = null;
+
+      const cancelInFlight = () => {
+        if (inFlight === null) return;
+        const id = inFlight;
+        inFlight = null;
+        void commands.cancelRequest(id).catch(() => {});
+      };
+
+      const applyItems = (items: Diagnostic[], doc: Text) => {
+        if (destroyed || view.state.doc !== doc) return;
+        const filtered = applyProfileMixed(inspectionProfile(), items);
+        const lint = toLintDiagnostics(doc, filtered, undefined, isJava ? javaUnresolvedTypeClass : undefined);
+        const tr = setDiagnostics(view.state, lint);
+        view.dispatch({
+          ...tr,
+          effects: [...[tr.effects ?? []].flat(), setResultDiagMarks.of(diagnosticMarks(lint))],
+        });
+      };
+
+      const run = async () => {
+        const mine = ++seq;
+        const doc = view.state.doc;
+        cancelInFlight();
+        const request = (inFlight = nextRequestId());
+        try {
+          const items = await call(commands.lspSnapshotDiagnostics(path, doc.toString(), request));
+          if (inFlight === request) inFlight = null;
+          if (destroyed || mine !== seq || view.state.doc !== doc) return;
+          lastItems = items;
+          lastDoc = doc;
+          applyItems(items, doc);
+        } catch {
+          if (inFlight === request) inFlight = null;
+          // Background diagnostics fail silently (cancelled or no language server).
+        }
+      };
+
+      const schedule = () => {
+        clearTimeout(timer);
+        cancelInFlight();
+        seq++;
+        timer = setTimeout(() => void run(), delay);
+      };
+
+      schedule();
+      const offServer = onIdeEvent("languageServer", (e) => {
+        if (e.status === "ready") schedule();
+      });
+      const offProfile = subscribeInspectionProfile(() => {
+        if (lastDoc) applyItems(lastItems, lastDoc);
+      });
+
+      return {
+        update(u: ViewUpdate) {
+          if (u.docChanged) schedule();
+        },
+        destroy() {
+          destroyed = true;
+          clearTimeout(timer);
+          cancelInFlight();
+          seq++;
+          offServer();
+          offProfile();
+        },
+      };
+    }),
+  ];
+}
 
 /** Whether `e` is one of the strokes bound to `actionId`. */
 function isStrokeOf(e: React.KeyboardEvent, actionId: string): boolean {
@@ -342,6 +456,8 @@ export function MergeEditor({ input }: { input: EditorInput }) {
         mergeHistory,
         embeddedEditorExtensions(path),
         formatAsFile.of(path),
+        mergeResultDiagnostics(path, supportsImportResolve),
+        supportsImportResolve ? snapshotImportsCleanup.of(deduplicateJavaImports) : [],
         lang,
         resultMarks(words),
         mergeStripe("result"),

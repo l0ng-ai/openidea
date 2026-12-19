@@ -25,6 +25,12 @@ const fileKey = (p: string) => `file:${p}`;
 const open = (s: TabsState, path: string, opts = {}) => openTab(s, s.activePane, file(path), opts).state;
 const paths = (s: TabsState, pane: string) => s.panes[pane]!.tabs.map((t) => t.input.path);
 
+it("omits non-reopenable documents even when the editor kind normally restores tabs", () => {
+  const state = initialTabsState();
+  const next = openTab(state, state.activePane, { kind: "pluginContent", key: "private", skipReopen: true }).state;
+  expect(serializeSession(next, {}, () => true)).toBeNull();
+});
+
 describe("editor session", () => {
   it("round-trips tabs, flags, splits, active pane and carets", () => {
     let s = initialTabsState();

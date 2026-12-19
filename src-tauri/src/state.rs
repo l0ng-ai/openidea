@@ -111,36 +111,35 @@ impl AppState {
         let sink_runtime = runtime.clone();
         let mobile = Arc::new(crate::mobile::Mobile::new(&config_dir, &data_dir));
         let sink_mobile = mobile.clone();
-        let host = Arc::new(
-            Host::new(ide_host::HostConfig {
-                config_dir: config_dir.clone(),
-                data_dir: data_dir.clone(),
-                local_data_dir,
-                languages: languages.clone(),
-                syntax,
-                sink_for: Box::new(move |window| {
-                    if let Some(sink) = sink_mobile.sink(window) {
-                        return sink;
-                    }
-                    with_tray_sync(
-                        sink_app.clone(),
-                        coalescing_sink(
-                            Arc::new(TauriSink { app: sink_app.clone(), window: Some(window.to_owned()) }),
-                            sink_runtime.clone(),
-                        ),
-                        tray_refresh.clone(),
-                    )
-                }),
-                owner: Self::owner_window,
-                runtime,
-                project_environment: false,
-            })
-            .with_local_desktop()
-            .with_local_database_tunnels()
-            .with_subversion(true)
-            .with_vcs_provider(ide_host::ops::vcs::p4::provider())
-            .with_global_sink(global_sink.clone()),
-        );
+        let host = Host::new(ide_host::HostConfig {
+            config_dir: config_dir.clone(),
+            data_dir: data_dir.clone(),
+            local_data_dir,
+            languages: languages.clone(),
+            syntax,
+            sink_for: Box::new(move |window| {
+                if let Some(sink) = sink_mobile.sink(window) {
+                    return sink;
+                }
+                with_tray_sync(
+                    sink_app.clone(),
+                    coalescing_sink(
+                        Arc::new(TauriSink { app: sink_app.clone(), window: Some(window.to_owned()) }),
+                        sink_runtime.clone(),
+                    ),
+                    tray_refresh.clone(),
+                )
+            }),
+            owner: Self::owner_window,
+            runtime,
+            project_environment: false,
+        })
+        .with_local_desktop()
+        .with_local_database_tunnels()
+        .with_subversion(true)
+        .with_vcs_provider(ide_host::ops::vcs::p4::provider())
+        .with_global_sink(global_sink.clone())
+        .shared();
         let announce = global_sink.clone();
         host.set_background_projects_observer(Arc::new(move || announce.emit(IdeEvent::McpBackgroundProjectsChanged)));
         host.start_background_sweeper();
@@ -150,6 +149,13 @@ impl AppState {
             // An encrypted SSH key's passphrase is asked for in the same dialog as `ssh`'s.
             host.ssh.set_auth_prompt(server.prompter());
         }
+        let iroh = Arc::new(crate::remote_iroh::RemoteIroh::new(&config_dir, &data_dir));
+        let iroh_fs = iroh.clone();
+        host.remote.set_iroh_fs(Arc::new(move |host_id: &str| {
+            let iroh = iroh_fs.clone();
+            let host_id = host_id.to_owned();
+            Box::pin(async move { iroh.open_fs(&host_id).await })
+        }));
         Ok(Self {
             recent: RecentProjects::load(&config_dir),
             updates: Default::default(),
@@ -157,7 +163,7 @@ impl AppState {
             sink: global_sink,
             plugins: crate::commands::plugin::create_host(&app, &data_dir, &host)?,
             remote_dev: crate::remote_dev::Connections::default(),
-            iroh: Arc::new(crate::remote_iroh::RemoteIroh::new(&config_dir, &data_dir)),
+            iroh,
             mobile,
             built_in_server: crate::built_in_server::BuiltInServer::default(),
             web_server: crate::web_server::DesktopWebServer::default(),

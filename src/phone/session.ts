@@ -1,7 +1,7 @@
 import { create } from "zustand";
 
 interface Recovery {
-  phase: "silent" | "connecting" | "slow" | "failed";
+  phase: "silent" | "connecting" | "slow" | "failed" | "stopped";
   leave(): void;
   retry(): void;
 }

@@ -64,7 +64,7 @@ impl Connection {
         routed_target(source, self.route.as_ref())
     }
 
-    fn is_closed(&self) -> bool {
+    pub(super) fn is_closed(&self) -> bool {
         self.pool.is_closed() || self.route.as_ref().and_then(|s| s.get()).is_some_and(Route::is_closed)
     }
 }

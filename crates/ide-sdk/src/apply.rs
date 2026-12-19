@@ -4,7 +4,7 @@
 use crate::discover::{project_venv_python, workspace_tsdk};
 use crate::exec::{path_with, search_path, which};
 use crate::npm::{has_ts_api, native_typescript, own_typescript};
-use crate::{angular, astro, godot, pinned, vue};
+use crate::{angular, astro, godot, pinned, svelte, vue};
 use crate::{bin_dir, exe, venv_of};
 use ide_core::settings::{
     DependencyScope, InspectionLevel, InspectionSettings, LanguageServerSettings, ProjectLibrary, Settings, TsServerLog,
@@ -296,6 +296,17 @@ pub fn jdtls_jdk(root: &Path, s: &Settings) -> Result<Option<crate::java::Jdk>, 
             Err(format!("The language server JDK {} (Settings › Languages & Frameworks › Java).", not_a_jdk(&p)))
         }
     }
+}
+
+/// JDKs to try for a custom JDBC driver process, best first: the project JDK, the one the
+/// Java language server runs on, then every discovered one. The caller applies its minimum.
+pub fn jdbc_jdks(root: &Path, s: &Settings, data_dir: &Path) -> Vec<crate::java::Jdk> {
+    let found = crate::java::jdtls_jdks(crate::java::JDTLS_MIN_JAVA, data_dir);
+    let server = jdtls_jdk(root, s)
+        .ok()
+        .flatten()
+        .or_else(|| crate::java::jdtls_runtime(&found, crate::java::JDTLS_MIN_JAVA).cloned());
+    project_jdk(root, s).into_iter().chain(server).chain(found.iter().cloned()).collect()
 }
 
 /// Why the configured JDK path `p` is not used: gone (e.g. a version manager removed
@@ -793,13 +804,21 @@ pub fn prepare_maven_run(config: &mut RunConfig, root: &Path, s: &Settings) {
     config.detected = original;
 }
 
-/// The Maven local repository from settings: the configured one, else
-/// `<localRepository>` of the configured user `settings.xml`; `None` = Maven's default.
+/// The user `settings.xml` from settings, else the existing one `-s` in `.mvn/maven.config`
+/// names, as `mvn` reads it; `None` = Maven's default (`~/.m2/settings.xml`).
+fn maven_user_settings(root: &Path, m: &ide_core::settings::MavenSettings) -> Option<PathBuf> {
+    setting_path(root, &m.user_settings).or_else(|| ide_core::maven_config::MavenConfig::user_settings_in(root))
+}
+
+/// The Maven local repository from settings: the configured one, else `<localRepository>` of
+/// the user `settings.xml` ([`maven_user_settings`]), else `~/.m2/repository` (Maven reads no
+/// other user settings then); `None` = Maven's default.
 pub fn maven_local_repository(root: &Path, s: &Settings) -> Option<PathBuf> {
     let m = &s.languages.java.maven;
     setting_path(root, &m.local_repository).or_else(|| {
-        let home = crate::home_dir().unwrap_or_default();
-        settings_local_repository(&setting_path(root, &m.user_settings)?, &home)
+        let file = maven_user_settings(root, m)?;
+        let home = crate::home_dir()?;
+        Some(settings_local_repository(&file, &home).unwrap_or_else(|| home.join(".m2").join("repository")))
     })
 }
 
@@ -857,15 +876,15 @@ pub(crate) fn with_local_repository(settings_xml: &str, repo: &str) -> Option<St
     Some(format!("{}{element}{}", &settings_xml[..=end], &settings_xml[end + 1..]))
 }
 
-/// The user settings m2e (the JDTLS Maven import) reads, as a file and its text: the
-/// configured `settings.xml`, else `~/.m2/settings.xml`, with the configured local
+/// The user settings m2e (the JDTLS Maven import) reads, as a file and its text: the user
+/// `settings.xml` ([`maven_user_settings`]), else `~/.m2/settings.xml`, with the configured local
 /// repository as its `<localRepository>`. m2e reads mirrors, servers and the local
 /// repository from this file only, never from `-Dmaven.repo.local`, which is how the IDE's
 /// own `mvn` runs get the configured repository (#1739). The file is `None` when there is none.
 pub(crate) fn m2e_user_settings(root: &Path, s: &Settings, home: &Path) -> (Option<PathBuf>, String) {
     let m = &s.languages.java.maven;
-    let file = setting_path(root, &m.user_settings)
-        .or_else(|| Some(home.join(".m2").join("settings.xml")).filter(|f| f.is_file()));
+    let file =
+        maven_user_settings(root, m).or_else(|| Some(home.join(".m2").join("settings.xml")).filter(|f| f.is_file()));
     let text = file
         .as_ref()
         .and_then(|f| std::fs::read_to_string(f).ok())
@@ -891,7 +910,7 @@ fn write_m2e_settings(root: &Path, text: &str) -> Option<PathBuf> {
     Some(file)
 }
 
-/// The user settings file m2e should read (see [`m2e_user_settings`]): the configured
+/// The user settings file m2e should read (see [`m2e_user_settings`]): the user
 /// `settings.xml` as it is when no local repository is configured or it already names that
 /// one, else a derived copy under `<root>/.openidea/`. `None` = m2e's default applies.
 pub fn maven_user_settings_for_m2e(root: &Path, s: &Settings) -> Option<PathBuf> {
@@ -900,8 +919,8 @@ pub fn maven_user_settings_for_m2e(root: &Path, s: &Settings) -> Option<PathBuf>
 
 pub(crate) fn maven_user_settings_for_m2e_in(root: &Path, s: &Settings, home: &Path) -> Option<PathBuf> {
     let m = &s.languages.java.maven;
-    let configured = setting_path(root, &m.user_settings);
     setting_path(root, &m.local_repository)?;
+    let configured = maven_user_settings(root, m);
     let (file, text) = m2e_user_settings(root, s, home);
     if file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|original| original == text) {
         return file;
@@ -1519,7 +1538,7 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
         // derived file carries the configured local repository so the import
         // downloads where the IDE's own `mvn` runs do (#1739).
         if let Some(file) =
-            maven_user_settings_for_m2e(root, s).or_else(|| setting_path(root, &s.languages.java.maven.user_settings))
+            maven_user_settings_for_m2e(root, s).or_else(|| maven_user_settings(root, &s.languages.java.maven))
         {
             let file = file.to_string_lossy();
             merge_init_options(
@@ -1590,7 +1609,8 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
     // TypeScript 7 serves LSP itself: it replaces the tsserver-based server, whose plugin
     // host goes away with it. The Vue language server's `@vue/typescript-plugin` loads into
     // that host, so a Vue project that has the server keeps the vtsls route and its `.vue`
-    // support; elsewhere the native server still wins.
+    // support; elsewhere the native server still wins. Svelte's `typescript-svelte-plugin`
+    // doesn't: `.svelte` files work without it, so the TypeScript 7 the user chose stays.
     if matches!(name, "vtsls" | "typescript-language-server")
         && !is_vue
         && let Some(native) = native_tsdk(server_root, s).or_else(|| native_tsdk(root, s))
@@ -1617,6 +1637,18 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
             cfg,
             json!({ "typescript": { "tsserver": { "useSyntaxServer": "never", "maxTsServerMemory": 8192 } } }),
         );
+    }
+    // Walks the project, so only for vtsls.
+    let svelte_plugin = if name == "vtsls" {
+        let command = s.tool_path(svelte::COMMAND).and_then(|p| setting_path(root, p));
+        let command = command.as_deref().map_or(svelte::COMMAND.into(), Path::to_string_lossy);
+        svelte::plugin_location(&command, &search_path()).filter(|_| svelte::used(server_root, root))
+    } else {
+        None
+    };
+    if let Some(location) = svelte_plugin {
+        push_global_plugin(cfg, svelte::tsserver_plugin(&location));
+        cfg.tsserver_project_extras.extensions.push(svelte::EXTENSION.into());
     }
     if name == "vtsls"
         && server_root.ancestors().any(|d| d.join("tsconfig.json").is_file() || d.join("jsconfig.json").is_file())
@@ -3029,6 +3061,26 @@ mod maven_linkage_tests {
             .insert(vue::SERVER.into(), ide_core::settings::ToolSettings { path: bin.to_string_lossy().into_owned() });
         // A Vue project whose TypeScript is 7: the native executable would take over.
         std::fs::write(root.join("package.json"), r#"{"dependencies":{"vue":"^3.0.0"}}"#).unwrap();
+        let native = workspace_typescript_7(root, &mut s);
+
+        // vtsls hosts the Vue plugin's tsserver; the native server cannot, so it loses.
+        let mut cfg = crate::tests::server("vtsls");
+        configure_server(&mut cfg, root, root, &s);
+        assert_eq!(cfg.command, "vtsls");
+        assert_eq!(
+            serde_json::to_value(cfg.initialization_options).unwrap().pointer("/vtsls/tsserver/globalPlugins/0/name"),
+            Some(&json!("@vue/typescript-plugin"))
+        );
+        assert_eq!(cfg.tsserver_project_extras.extensions, [vue::EXTENSION.to_string()]);
+
+        // typescript-language-server gets no plugin route: the native server still applies.
+        let mut cfg = crate::tests::server("typescript-language-server");
+        configure_server(&mut cfg, root, root, &s);
+        assert_eq!(Path::new(&cfg.command), native);
+    }
+
+    /// TypeScript 7 installed in `root`'s `node_modules` and selected; its native executable.
+    fn workspace_typescript_7(root: &Path, s: &mut Settings) -> PathBuf {
         let modules = root.join("node_modules");
         let os = match std::env::consts::OS {
             "macos" => "darwin",
@@ -3046,21 +3098,112 @@ mod maven_linkage_tests {
         std::fs::create_dir_all(native.parent().unwrap()).unwrap();
         std::fs::write(&native, "").unwrap();
         s.languages.typescript.version = "workspace".into();
+        native
+    }
 
-        // vtsls hosts the Vue plugin's tsserver; the native server cannot, so it loses.
-        let mut cfg = crate::tests::server("vtsls");
-        configure_server(&mut cfg, root, root, &s);
-        assert_eq!(cfg.command, "vtsls");
-        assert_eq!(
-            serde_json::to_value(cfg.initialization_options).unwrap().pointer("/vtsls/tsserver/globalPlugins/0/name"),
-            Some(&json!("@vue/typescript-plugin"))
+    /// The Svelte server tool under `root/tools`, with `typescript-svelte-plugin` when `plugin`.
+    fn svelte_tool(root: &Path, plugin: bool) -> Settings {
+        let bin = root.join("tools/node_modules/.bin/svelteserver");
+        for file in [&bin, &root.join("tools/node_modules/svelte-language-server/package.json")] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "{}").unwrap();
+        }
+        if plugin {
+            let manifest = root.join("tools/node_modules").join(svelte::PLUGIN).join("package.json");
+            std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+            std::fs::write(manifest, "{}").unwrap();
+        }
+        let mut s = Settings::default();
+        s.tools.insert(
+            svelte::COMMAND.into(),
+            ide_core::settings::ToolSettings { path: bin.to_string_lossy().into_owned() },
         );
-        assert_eq!(cfg.tsserver_project_extras.extensions, [vue::EXTENSION.to_string()]);
+        s
+    }
 
-        // typescript-language-server gets no plugin route: the native server still applies.
-        let mut cfg = crate::tests::server("typescript-language-server");
+    fn global_plugins(cfg: &LanguageServerConfig) -> Option<Value> {
+        serde_json::to_value(&cfg.initialization_options).unwrap().pointer("/vtsls/tsserver/globalPlugins").cloned()
+    }
+
+    #[test]
+    fn typescript_7_wins_over_the_svelte_plugin() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut s = svelte_tool(root, true);
+        std::fs::write(root.join("package.json"), r#"{"devDependencies":{"svelte":"^5.0.0"}}"#).unwrap();
+        let native = workspace_typescript_7(root, &mut s);
+
+        // The TypeScript 7 the user chose serves the project; it has no plugin host, and
+        // `.svelte` files keep the Svelte language server.
+        for name in ["vtsls", "typescript-language-server"] {
+            let mut cfg = crate::tests::server(name);
+            configure_server(&mut cfg, root, root, &s);
+            assert_eq!(Path::new(&cfg.command), native, "{name}");
+            assert_eq!(global_plugins(&cfg), None, "{name}");
+            assert!(cfg.tsserver_project_extras.extensions.is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_svelte_plugin_loads_in_svelte_projects_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let s = svelte_tool(root, true);
+        let vtsls = || {
+            let mut cfg = custom_server("vtsls", &LanguageServerSettings::default());
+            configure_server(&mut cfg, root, root, &s);
+            cfg
+        };
+        std::fs::write(root.join("package.json"), r#"{"dependencies":{"react":"^19.0.0"}}"#).unwrap();
+        let cfg = vtsls();
+        assert_eq!(global_plugins(&cfg), None);
+        assert!(cfg.tsserver_project_extras.extensions.is_empty());
+
+        std::fs::write(root.join("package.json"), r#"{"devDependencies":{"@sveltejs/kit":"^2.0.0"}}"#).unwrap();
+        let cfg = vtsls();
+        let plugins = global_plugins(&cfg).unwrap();
+        assert_eq!(plugins.as_array().unwrap().len(), 1);
+        assert_eq!(plugins[0]["name"], svelte::PLUGIN);
+        assert_eq!(plugins[0]["location"], root.join("tools").to_string_lossy().as_ref());
+        assert_eq!(plugins[0]["enableForWorkspaceTypeScriptVersions"], true);
+        assert_eq!(cfg.tsserver_project_extras.extensions, [svelte::EXTENSION.to_string()]);
+        // Unlike Vue's hybrid mode, the syntax server and the heap stay as they are.
+        let options = serde_json::to_value(&cfg.initialization_options).unwrap();
+        assert!(options.pointer("/typescript/tsserver/useSyntaxServer").is_none());
+        assert!(options.pointer("/typescript/tsserver/maxTsServerMemory").is_none());
+
+        // Other servers of the language get nothing.
+        let mut other = crate::tests::server("typescript-language-server");
+        configure_server(&mut other, root, root, &s);
+        assert_eq!(global_plugins(&other), None);
+
+        // An existing install of the server without the plugin: no plugin, no error.
+        let s = svelte_tool(&root.join("old"), false);
+        let mut cfg = custom_server("vtsls", &LanguageServerSettings::default());
         configure_server(&mut cfg, root, root, &s);
-        assert_eq!(Path::new(&cfg.command), native);
+        assert_eq!(global_plugins(&cfg), None);
+        assert!(cfg.launch_error.is_none());
+    }
+
+    #[test]
+    fn a_project_using_vue_and_svelte_gets_both_plugins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut s = svelte_tool(root, true);
+        let bin = root.join("tools/node_modules/.bin/vue-language-server");
+        let pkg = root.join("tools/node_modules/@vue/language-server/package.json");
+        std::fs::create_dir_all(pkg.parent().unwrap()).unwrap();
+        std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+        std::fs::write(&pkg, "{}").unwrap();
+        s.tools
+            .insert(vue::SERVER.into(), ide_core::settings::ToolSettings { path: bin.to_string_lossy().into_owned() });
+        std::fs::write(root.join("package.json"), r#"{"dependencies":{"vue":"^3.5.0","svelte":"^5.0.0"}}"#).unwrap();
+        let mut cfg = custom_server("vtsls", &LanguageServerSettings::default());
+        configure_server(&mut cfg, root, root, &s);
+        let plugins = global_plugins(&cfg).unwrap();
+        let names: Vec<_> = plugins.as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
+        assert_eq!(names, [vue::PLUGIN, svelte::PLUGIN]);
+        assert_eq!(cfg.tsserver_project_extras.extensions, [vue::EXTENSION, svelte::EXTENSION]);
     }
 
     #[test]
@@ -3223,6 +3366,29 @@ mod maven_linkage_tests {
         let bare: Vec<&str> = script.lines().filter(|line| line.trim_start().starts_with("apply ")).collect();
         assert!(bare.is_empty(), "{bare:?}");
         assert!(script.contains("project.apply plugin: 'eclipse'"));
+    }
+
+    #[test]
+    fn jdbc_drivers_try_the_project_jdk_then_the_server_jdk_then_discovery() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let home = |name: &str, major: u32| {
+            let home = root.join(name);
+            std::fs::create_dir_all(home.join("bin")).unwrap();
+            std::fs::write(home.join("bin").join(crate::exe("javac")), "").unwrap();
+            crate::java::write_test_java(&home);
+            std::fs::write(home.join("release"), format!("JAVA_VERSION=\"{major}\"\nMODULES=\"java.base java.compiler jdk.compiler jdk.jdi jdk.unsupported\"\n")).unwrap();
+            home.to_string_lossy().into_owned()
+        };
+        let mut settings = Settings::default();
+        settings.languages.java.jdk = home("project", 11);
+        settings.languages.java.jdtls_jdk = home("server", 25);
+        let jdks = jdbc_jdks(root, &settings, &root.join("data"));
+        let name = |i: usize| jdks[i].home.file_name().unwrap().to_string_lossy().into_owned();
+        // The project's 11 stays first in the list; the bridge's minimum of 17 passes over it.
+        assert_eq!((name(0), name(1)), ("project".into(), "server".into()));
+        assert!(jdks.len() >= 2 + crate::java::installed_jdks().len());
+        assert_eq!(crate::java::java_runtime(&jdks, 17), Some(&jdks[1]));
     }
 
     #[test]

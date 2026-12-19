@@ -76,7 +76,7 @@ PHPantom reads the PHP version from `composer.json` (or its own `.phpantom.toml`
 
 ### Composer
 
-In a Composer project without `vendor/`, or whose installed packages differ from `composer.lock`, a banner "Composer dependencies are not installed" appears above PHP files and `composer.json`, with **Install** (runs `composer install` on the configured PHP) and **Ignore**.
+In a Composer project without `vendor/`, or whose installed packages differ from `composer.lock`, a banner "Composer dependencies are not installed" appears above PHP files and `composer.json`, with **Install** (runs `composer install` on the configured PHP) and **Ignore**. If your `composer.json` lives in a subfolder or nested packages have their own manifests without `vendor/`, set **Settings › Languages & Frameworks › PHP › Composer › composer.json** to that manifest or its folder (also used for **Auto** PHP language level and Intelephense `ext-*` stubs).
 
 ## Static analysis and formatting
 
@@ -86,6 +86,7 @@ In a Composer project without `vendor/`, or whose installed packages differ from
 - **Laravel Pint**: when the project has `vendor/bin/pint` and a `pint.json` next to its `vendor` folder, **Reformat Code** formats PHP files with Pint and that configuration, as `vendor/bin/pint <file>` does. Pint formats a copy of the editor's text, so rules that depend on the file's location (such as `psr_autoloading` with `dir`) are not applied. The **Laravel Pint › Configuration file** setting picks another configuration. Pint formats the whole file, also for a selection, and needs Pint 1.15 or later. Pint does not format Blade templates.
 - **Reformat with**: this setting chooses the formatter of PHP files. **Auto** (the default) uses PHP-CS-Fixer when the project has it, else Laravel Pint when the project has `vendor/bin/pint` and `pint.json` or the file set in **Laravel Pint › Configuration file**, else the language server. **PHP-CS-Fixer** and **Laravel Pint** always use that tool and say what the project lacks when it is not set up. **Language server** keeps the language server's formatting.
 - **Alignment**: **Settings › Editor › Code Style › PHP › Alignment** has PhpStorm's **Align key-value pairs** (`=>` in multi-line arrays) and **Align consecutive assignments** (`=` in assignment statements on consecutive lines), both off by default. They apply after the language server, PHP-CS-Fixer or Laravel Pint formats, on save too; for a selection, only to its lines. A blank line, a comment line, another statement or a value spanning several lines starts a new group, and nested arrays align on their own.
+- **Replace quotes**: with the caret on a string literal, **Alt+Enter** (macOS: **⌥↵**) › **Replace quotes** turns `'…'` into `"…"` and back, escaping the text so the string's value stays the same (`'it\'s'` becomes `"it's"`, `$` becomes `\$`). It is not offered on a double-quoted string that interpolates variables or uses escapes such as `\n`, which a single-quoted string can't express.
 
 ## Run and test
 

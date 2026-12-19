@@ -863,6 +863,20 @@ describe("Git Log branches pane with several repositories", () => {
     ]);
   });
 
+  it("does not send a branch only another repository owns to a log scoped away from it", async () => {
+    // `other` exists in /p/b only; the Paths filter scopes this log to /p/a, so /p/a's
+    // query must drop it instead of failing on a revision it cannot resolve. The path is
+    // a subdirectory so the Recent entry it leaves behind is not labelled like repo "a".
+    useGitLog.setState({ filters: { ...emptyFilters(), branches: ["main", "other"], paths: ["/p/a/src"] } });
+    render(<FilterBar />);
+    act(() => setLogBranches(["main", "other"]));
+    await waitFor(() => expect(vcsLog).toHaveBeenCalled());
+    for (const [repo, query] of vcsLog.mock.calls) {
+      expect(repo).toBe("/p/a");
+      expect(query.branches).toEqual(["main"]);
+    }
+  });
+
   it("keeps the Paths filter when activating and clearing a repository branch", async () => {
     useGitLog.setState({ filters: { ...emptyFilters(), paths: ["/p/a/src", "/p/b/test"] } });
     render(

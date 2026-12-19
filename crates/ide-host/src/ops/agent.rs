@@ -24,7 +24,7 @@ use ide_core::error::ErrorKind;
 use ide_core::{IdeError, IdeEvent, IdeResult, IpcPath, RequestId, SharedSink, TaskId};
 use ide_tools::InstallEvent;
 use std::collections::HashSet;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 /// Streams the project's agent events to `subscriber`, one of the project's windows (a remote
 /// host sees them all as one `window`); returns every task.
@@ -461,6 +461,21 @@ pub async fn agent_custom_save(host: &Host, window: &str, input: CustomAgentInpu
     host.blocking(move || agents.save_custom_agent(input)).await?;
     clear_provider_limits_across_projects(host, &id);
     Ok(())
+}
+
+/// Sets the SVG or PNG file (a path on this host) shown as custom agent `id`'s logo, or with `dark`
+/// its logo in dark themes; `None` clears it.
+#[command(trust = trusted)]
+pub async fn agent_custom_set_icon(
+    host: &Host,
+    window: &str,
+    id: String,
+    dark: bool,
+    icon: Option<String>,
+) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.set_custom_agent_icon(&id, dark, icon.as_deref())).await
 }
 
 /// Removes a custom agent's file (registry installs go through `agent_registry_remove`).
@@ -1380,8 +1395,22 @@ fn take_mcp_values(secrets: &AgentSecrets, map: &mut McpServerMap) -> IdeResult<
     Ok(kept)
 }
 
+/// One MCP settings change at a time: the command reads the maps, applies the change, and
+/// writes them back. Two at once would drop one of the changes. The settings file write
+/// itself is already serialized by `SettingsStore`.
+static MCP_SETTINGS: Mutex<()> = Mutex::new(());
+
+fn mcp_settings_lock() -> std::sync::MutexGuard<'static, ()> {
+    MCP_SETTINGS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Values written into the user settings (by hand, by an older version, by an import) move to [`AgentSecrets`].
 pub fn move_user_mcp_values(host: &Host) {
+    let _guard = mcp_settings_lock();
+    move_user_mcp_values_locked(host);
+}
+
+fn move_user_mcp_values_locked(host: &Host) {
     let mut user = host.global_settings.effective().agents.mcp_servers;
     if !has_mcp_values(&user) {
         return;
@@ -1393,7 +1422,12 @@ pub fn move_user_mcp_values(host: &Host) {
 }
 
 fn mcp_maps(host: &Host, window: &str) -> (McpServerMap, McpServerMap, Option<std::sync::Arc<crate::Project>>) {
-    move_user_mcp_values(host);
+    let _guard = mcp_settings_lock();
+    mcp_maps_locked(host, window)
+}
+
+fn mcp_maps_locked(host: &Host, window: &str) -> (McpServerMap, McpServerMap, Option<std::sync::Arc<crate::Project>>) {
+    move_user_mcp_values_locked(host);
     let mut user = host.global_settings.effective().agents.mcp_servers;
     fill_mcp_values(&host.agent_secrets, &mut user);
     let project = host.project(window).ok().filter(|p| !p.light);
@@ -1447,24 +1481,28 @@ fn update_mcp_maps<F>(host: &Host, window: &str, approve: &[String], f: F) -> Id
 where
     F: FnOnce(&mut McpServerMap, &mut McpServerMap, Option<&std::path::Path>) -> Result<Vec<String>, String>,
 {
-    let (mut user, mut workspace, project) = mcp_maps(host, window);
-    let prev_user = user.clone();
-    let prev_workspace = workspace.clone();
-    let project_root = project.as_ref().map(|p| p.root.as_path());
-    let extra_approved = f(&mut user, &mut workspace, project_root).map_err(IdeError::invalid)?;
-    if let Some(p) = &project {
-        for name in approve.iter().chain(extra_approved.iter()) {
-            if let Some(server) = workspace.get(name.as_str()) {
-                host.mcp_approvals.approve(&p.root, name, server)?;
+    let (user, workspace, project) = {
+        let _guard = mcp_settings_lock();
+        let (mut user, mut workspace, project) = mcp_maps_locked(host, window);
+        let prev_user = user.clone();
+        let prev_workspace = workspace.clone();
+        let project_root = project.as_ref().map(|p| p.root.as_path());
+        let extra_approved = f(&mut user, &mut workspace, project_root).map_err(IdeError::invalid)?;
+        if let Some(p) = &project {
+            for name in approve.iter().chain(extra_approved.iter()) {
+                if let Some(server) = workspace.get(name.as_str()) {
+                    host.mcp_approvals.approve(&p.root, name, server)?;
+                }
             }
         }
-    }
-    if workspace != prev_workspace {
-        persist_mcp_map(host, project.as_ref(), McpScope::Workspace, &workspace)?;
-    }
-    if user != prev_user {
-        persist_mcp_map(host, project.as_ref(), McpScope::User, &user)?;
-    }
+        if workspace != prev_workspace {
+            persist_mcp_map(host, project.as_ref(), McpScope::Workspace, &workspace)?;
+        }
+        if user != prev_user {
+            persist_mcp_map(host, project.as_ref(), McpScope::User, &user)?;
+        }
+        (user, workspace, project)
+    };
     Ok(listed(host, project.as_ref(), &user, workspace))
 }
 
@@ -1532,79 +1570,108 @@ pub(crate) fn session_mcp_servers(
 
 /// Lists configured and discovered MCP servers across User, Workspace, Plugin, and Built-In scopes.
 #[command(trust = always)]
-pub fn agent_mcp_list(host: &Host, window: &str) -> IdeResult<Vec<McpServer>> {
+pub async fn agent_mcp_list(host: &Arc<Host>, window: &str) -> IdeResult<Vec<McpServer>> {
     // Configured servers of the User (`settings.toml`) and Workspace (`.openidea/settings.toml`) scopes.
-    let (user, workspace, project) = mcp_maps(host, window);
-    Ok(listed(host, project.as_ref(), &user, workspace))
+    let (host, window) = (host.clone(), window.to_owned());
+    blocking(move || {
+        let (user, workspace, project) = mcp_maps(&host, &window);
+        Ok(listed(&host, project.as_ref(), &user, workspace))
+    })
+    .await
 }
 
 /// Creates or updates a User or Workspace MCP server and returns the updated list.
 #[command(trust = always)]
-pub fn agent_mcp_save(host: &Host, window: &str, input: McpServerInput) -> IdeResult<Vec<McpServer>> {
-    // A Workspace server saved here is one the user turned on.
-    let approve: Vec<String> =
-        (input.scope == McpScope::Workspace).then(|| input.name.trim().to_owned()).into_iter().collect();
-    update_mcp_maps(host, window, &approve, |user, workspace, project_root| {
-        ide_agent::mcp::apply_save(user, workspace, project_root.is_some(), input).map(|()| Vec::new())
+pub async fn agent_mcp_save(host: &Arc<Host>, window: &str, input: McpServerInput) -> IdeResult<Vec<McpServer>> {
+    let (host, window) = (host.clone(), window.to_owned());
+    blocking(move || {
+        // A Workspace server saved here is one the user turned on.
+        let approve: Vec<String> =
+            (input.scope == McpScope::Workspace).then(|| input.name.trim().to_owned()).into_iter().collect();
+        update_mcp_maps(&host, &window, &approve, |user, workspace, project_root| {
+            ide_agent::mcp::apply_save(user, workspace, project_root.is_some(), input).map(|()| Vec::new())
+        })
     })
+    .await
 }
 
 /// Parses and saves one or more MCP servers from a pasted JSON snippet (`{"mcpServers": {...}}` or
 /// single server object).
 #[command(trust = always)]
-pub fn agent_mcp_save_json(
-    host: &Host,
+pub async fn agent_mcp_save_json(
+    host: &Arc<Host>,
     window: &str,
     scope: McpScope,
     raw_json: String,
     fallback_name: Option<String>,
     agents: Vec<String>,
 ) -> IdeResult<Vec<McpServer>> {
-    // Workspace servers explicitly saved here by the user are approved.
-    update_mcp_maps(host, window, &[], |user, workspace, project_root| {
-        let saved = ide_agent::mcp::apply_save_json(
-            user,
-            workspace,
-            project_root.is_some(),
-            scope,
-            &raw_json,
-            fallback_name.as_deref(),
-            agents,
-        )?;
-        Ok(if scope == McpScope::Workspace { saved } else { Vec::new() })
+    let (host, window) = (host.clone(), window.to_owned());
+    blocking(move || {
+        // Workspace servers explicitly saved here by the user are approved.
+        update_mcp_maps(&host, &window, &[], |user, workspace, project_root| {
+            let saved = ide_agent::mcp::apply_save_json(
+                user,
+                workspace,
+                project_root.is_some(),
+                scope,
+                &raw_json,
+                fallback_name.as_deref(),
+                agents,
+            )?;
+            Ok(if scope == McpScope::Workspace { saved } else { Vec::new() })
+        })
     })
+    .await
 }
 
 /// Enables or disables an MCP server and returns the updated list.
 #[command(trust = always)]
-pub fn agent_mcp_set_enabled(host: &Host, window: &str, id: String, enabled: bool) -> IdeResult<Vec<McpServer>> {
-    let approve: Vec<String> = ide_agent::mcp::parse_server_id(&id)
-        .filter(|(scope, _)| enabled && *scope == McpScope::Workspace)
-        .map(|(_, name)| name.to_owned())
-        .into_iter()
-        .collect();
-    update_mcp_maps(host, window, &approve, |user, workspace, _| {
-        ide_agent::mcp::apply_set_enabled(user, workspace, &id, enabled).map(|_| Vec::new())
+pub async fn agent_mcp_set_enabled(
+    host: &Arc<Host>,
+    window: &str,
+    id: String,
+    enabled: bool,
+) -> IdeResult<Vec<McpServer>> {
+    let (host, window) = (host.clone(), window.to_owned());
+    blocking(move || {
+        let approve: Vec<String> = ide_agent::mcp::parse_server_id(&id)
+            .filter(|(scope, _)| enabled && *scope == McpScope::Workspace)
+            .map(|(_, name)| name.to_owned())
+            .into_iter()
+            .collect();
+        update_mcp_maps(&host, &window, &approve, |user, workspace, _| {
+            ide_agent::mcp::apply_set_enabled(user, workspace, &id, enabled).map(|_| Vec::new())
+        })
     })
+    .await
 }
 
 /// Removes a User or Workspace MCP server and returns the updated list.
 #[command(trust = always)]
-pub fn agent_mcp_remove(host: &Host, window: &str, id: String) -> IdeResult<Vec<McpServer>> {
-    update_mcp_maps(host, window, &[], |user, workspace, _| {
-        ide_agent::mcp::apply_remove(user, workspace, &id).map(|_| Vec::new())
+pub async fn agent_mcp_remove(host: &Arc<Host>, window: &str, id: String) -> IdeResult<Vec<McpServer>> {
+    let (host, window) = (host.clone(), window.to_owned());
+    blocking(move || {
+        update_mcp_maps(&host, &window, &[], |user, workspace, _| {
+            ide_agent::mcp::apply_remove(user, workspace, &id).map(|_| Vec::new())
+        })
     })
+    .await
 }
 
 /// Copies MCP servers from `.mcp.json` and `.vscode/mcp.json` into the workspace settings once.
 #[command(trust = always)]
-pub fn agent_mcp_import(host: &Host, window: &str) -> IdeResult<Vec<McpServer>> {
-    // They stay off until the user turns them on.
-    update_mcp_maps(host, window, &[], |_, workspace, project_root| {
-        let root = project_root.ok_or_else(|| "Open a project to import workspace MCP servers".to_string())?;
-        ide_agent::mcp::apply_import(workspace, root);
-        Ok(Vec::new())
+pub async fn agent_mcp_import(host: &Arc<Host>, window: &str) -> IdeResult<Vec<McpServer>> {
+    let (host, window) = (host.clone(), window.to_owned());
+    blocking(move || {
+        // They stay off until the user turns them on.
+        update_mcp_maps(&host, &window, &[], |_, workspace, project_root| {
+            let root = project_root.ok_or_else(|| "Open a project to import workspace MCP servers".to_string())?;
+            ide_agent::mcp::apply_import(workspace, root);
+            Ok(Vec::new())
+        })
     })
+    .await
 }
 
 /// Discovers external MCP configuration files on disk (CLI user configs + workspace `.mcp.json`).
@@ -1618,26 +1685,30 @@ pub async fn agent_mcp_discover_sources(host: &Host, window: &str) -> IdeResult<
 /// Imports selected servers from discovered external MCP configuration files into User or Workspace scope.
 #[command(trust = always)]
 pub async fn agent_mcp_import_selected(
-    host: &Host,
+    host: &Arc<Host>,
     window: &str,
     scope: McpScope,
     selections: Vec<McpImportSelection>,
     overwrite: bool,
 ) -> IdeResult<Vec<McpServer>> {
-    // Imported Workspace entries remain unapproved (disabled) until the user explicitly enables them.
-    let home = dirs::home_dir();
-    update_mcp_maps(host, window, &[], move |user, workspace, project_root| {
-        ide_agent::mcp::apply_import_selected(
-            user,
-            workspace,
-            home.as_deref(),
-            project_root,
-            scope,
-            &selections,
-            overwrite,
-        )?;
-        Ok(Vec::new())
+    let (host, window) = (host.clone(), window.to_owned());
+    blocking(move || {
+        // Imported Workspace entries remain unapproved (disabled) until the user explicitly enables them.
+        let home = dirs::home_dir();
+        update_mcp_maps(&host, &window, &[], move |user, workspace, project_root| {
+            ide_agent::mcp::apply_import_selected(
+                user,
+                workspace,
+                home.as_deref(),
+                project_root,
+                scope,
+                &selections,
+                overwrite,
+            )?;
+            Ok(Vec::new())
+        })
     })
+    .await
 }
 
 /// Searches or lists MCP servers from an open MCP Registry (`v0.1` / `v0`).
@@ -1678,24 +1749,30 @@ pub async fn agent_mcp_registry_search(
 
 /// Tests an MCP server by connecting (`initialize`) and listing its tools (`tools/list`).
 #[command(trust = trusted)]
-pub async fn agent_mcp_test(host: &Host, window: &str, id: String) -> IdeResult<McpProbeResult> {
+pub async fn agent_mcp_test(host: &Arc<Host>, window: &str, id: String) -> IdeResult<McpProbeResult> {
     host.require_trust(window)?;
-    let (user, workspace, project) = mcp_maps(host, window);
-    let (scope, name) = ide_agent::mcp::parse_server_id(&id)
-        .ok_or_else(|| IdeError::not_found(format!("MCP server `{id}` not found")))?;
-    let server = match scope {
-        McpScope::User => user.get(name),
-        McpScope::Workspace => workspace.get(name),
-    }
-    .cloned()
-    .ok_or_else(|| IdeError::not_found(format!("MCP server `{name}` not found")))?;
-    if scope == McpScope::Workspace {
-        let p = project.as_ref().ok_or_else(|| IdeError::invalid("Open a project to test workspace MCP servers"))?;
-        if !host.mcp_approvals.approved(&p.root, name, &server) {
-            return Err(IdeError::invalid("Enable this workspace MCP server first before testing it"));
+    let (host_for_maps, window, id) = (host.clone(), window.to_owned(), id);
+    let (server, cwd) = blocking(move || {
+        let (user, workspace, project) = mcp_maps(&host_for_maps, &window);
+        let (scope, name) = ide_agent::mcp::parse_server_id(&id)
+            .ok_or_else(|| IdeError::not_found(format!("MCP server `{id}` not found")))?;
+        let server = match scope {
+            McpScope::User => user.get(name),
+            McpScope::Workspace => workspace.get(name),
         }
-    }
-    let cwd = project.as_ref().map(|p| p.root.clone()).or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir);
+        .cloned()
+        .ok_or_else(|| IdeError::not_found(format!("MCP server `{name}` not found")))?;
+        if scope == McpScope::Workspace {
+            let p =
+                project.as_ref().ok_or_else(|| IdeError::invalid("Open a project to test workspace MCP servers"))?;
+            if !host_for_maps.mcp_approvals.approved(&p.root, name, &server) {
+                return Err(IdeError::invalid("Enable this workspace MCP server first before testing it"));
+            }
+        }
+        let cwd = project.as_ref().map(|p| p.root.clone()).or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir);
+        Ok((server, cwd))
+    })
+    .await?;
     match server.transport {
         McpTransport::Stdio => Ok(ide_agent::mcp::probe_stdio_server(&server, &cwd).await),
         McpTransport::Http | McpTransport::Sse => {
@@ -3513,6 +3590,32 @@ pub async fn agent_swarm_move_member(
     host.project(window)?.agents.swarm_move_member(&swarm, &member, machine.as_deref()).await
 }
 
+/// Renames a swarm.
+#[command(trust = always)]
+pub fn agent_swarm_rename(host: &Host, window: &str, swarm: String, title: String) -> IdeResult<()> {
+    host.project(window)?.agents.swarm_rename(&swarm, &title)
+}
+
+/// Switches a swarm member's model, effort, or agent in place while keeping its conversation.
+#[command(trust = trusted)]
+#[allow(clippy::too_many_arguments)]
+pub async fn agent_swarm_switch_model(
+    host: &Host,
+    window: &str,
+    swarm: String,
+    member: String,
+    agent: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    reason: Option<String>,
+) -> IdeResult<String> {
+    host.require_trust(window)?;
+    host.project(window)?
+        .agents
+        .swarm_switch_model(&swarm, &member, agent.as_deref(), model.as_deref(), effort.as_deref(), reason.as_deref())
+        .await
+}
+
 /// This computer and the SSH configurations swarm members may run on.
 #[command(trust = always)]
 pub fn agent_swarm_machines(host: &Host, window: &str) -> IdeResult<Vec<ide_agent::swarm::SwarmMachineInfo>> {
@@ -3911,6 +4014,7 @@ ide_command::domain!(
     agent_custom_import,
     agent_custom_remove,
     agent_custom_save,
+    agent_custom_set_icon,
     agent_delete,
     agent_dismiss_interrupted,
     agent_entries,
@@ -4005,8 +4109,10 @@ ide_command::domain!(
     agent_swarm_machines,
     agent_swarm_move_member,
     agent_swarm_remove_member,
+    agent_swarm_rename,
     agent_swarm_resume,
     agent_swarm_stop,
+    agent_swarm_switch_model,
     agent_unarchive,
     agent_session_id,
     agent_unqueue,

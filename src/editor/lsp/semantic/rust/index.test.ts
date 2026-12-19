@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { Text } from "@codemirror/state";
 import { semanticRanges } from "../index";
 
-const token = (text: string, type: string, modifiers: string[] = []) =>
+const token = (text: string, type: string, modifiers: string[] = [], rainbow = false) =>
   semanticRanges(
     Text.of([text]),
     {
@@ -10,7 +10,7 @@ const token = (text: string, type: string, modifiers: string[] = []) =>
       tokenModifiers: modifiers,
       data: [0, 0, text.length, 0, (1 << modifiers.length) - 1],
     },
-    false,
+    rainbow,
     "rust",
   )[0]?.className.split(" ");
 
@@ -52,5 +52,23 @@ describe("Rust semantic tokens", () => {
     expect(token("AppError", "enum")).toEqual(["cm-sem-type", "cm-sem-rust-enum"]);
     expect(token("Io", "enumMember")).toEqual(["cm-sem-constant", "cm-sem-rust-enum-variant"]);
     expect(token("Display", "interface")).toEqual(["cm-sem-type", "cm-sem-rust-trait"]);
+  });
+
+  it("gives rust-analyzer's const and const parameter tokens the Constant colour (#11176)", () => {
+    // `const MAX_RETRIES: u32 = 3;` and its uses.
+    expect(token("MAX_RETRIES", "const", ["constant", "declaration"])).toEqual([
+      "cm-sem-constant",
+      "cm-sem-declaration",
+    ]);
+    expect(token("MAX_RETRIES", "const", ["constant"])).toEqual(["cm-sem-constant"]);
+    // `Self::MAX` of `impl Limits { const MAX: u32 = 8; }`.
+    expect(token("MAX", "const", ["constant", "associated", "static"])).toEqual(["cm-sem-constant"]);
+    // `u32::MAX`: no Predefined colour, as for the rest of the standard library.
+    expect(token("MAX", "const", ["constant", "associated", "static", "defaultLibrary"])).toEqual(["cm-sem-constant"]);
+    // `fn take<const N: usize>()`.
+    expect(token("N", "constParameter", ["declaration"])).toEqual(["cm-sem-constant", "cm-sem-declaration"]);
+    // Never a rainbow local.
+    expect(token("N", "constParameter", [], true)).toEqual(["cm-sem-constant"]);
+    expect(token("MAX_RETRIES", "const", ["constant"], true)).toEqual(["cm-sem-constant"]);
   });
 });

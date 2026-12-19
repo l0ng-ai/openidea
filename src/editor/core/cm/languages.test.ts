@@ -6,6 +6,8 @@ import { describe, expect, it } from "vitest";
 import { getIndentation } from "@codemirror/language";
 import { highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
 import { TreeFragment } from "@lezer/common";
+import { registerLanguageMode } from "@/editor/api";
+import { httpLanguage, httpLanguageDescription } from "@/features/http-client/language";
 import { logWarning, rustMacro, rustSelf } from "./highlight";
 import { commentTokens, fencedCodeMode, findLanguageDescription, loadSupport } from "./languages";
 
@@ -60,6 +62,50 @@ describe("language modes", () => {
       ["Point", "function-call"],
       ["# comment", "comment"],
     ]);
+  });
+
+  it.each([
+    ["CSS", "/tmp/a.css", ".used-class { font-style: italic; }"],
+    ["HTML", "/tmp/a.html", '<style>.used-class { font-style: italic; }</style><p style="font-style: italic"></p>'],
+    ["Vue", "/tmp/a.vue", "<template><p></p></template>\n<style scoped>.used-class { font-style: italic; }</style>"],
+    ["Vue", "/tmp/b.vue", '<style lang="scss">.used-class { font-style: italic; }</style>'],
+    ["Svelte", "/tmp/a.svelte", "<p></p>\n<style>.used-class { font-style: italic; }</style>"],
+  ])("colours CSS in %s (%s) as in a .css file (#11390)", async (name, path, doc) => {
+    const support = await loadSupport(findLanguageDescription(name, path)!);
+    const found: string[] = [];
+    highlightTree(
+      support!.language.parser.parse(doc),
+      tagHighlighter([
+        { tag: t.tagName, class: "tag" },
+        { tag: t.attributeName, class: "attribute" },
+        { tag: t.attributeValue, class: "value" },
+        { tag: [t.propertyName, t.atom, t.className], class: "stock" },
+      ]),
+      (from, to, cls) => {
+        const text = doc.slice(from, to);
+        if (["used-class", "font-style", "italic"].includes(text)) found.push(`${cls}:${text}`);
+      },
+    );
+    const css = ["tag:used-class", "attribute:font-style", "value:italic"];
+    expect(found).toEqual(name === "HTML" ? [...css, "attribute:font-style", "value:italic"] : css);
+  });
+
+  it.each([
+    ["HTML", "/tmp/a.html", "<script>this.a?.b</script>"],
+    ["Vue", "/tmp/a.vue", '<script setup lang="ts">this.a?.b</script>'],
+    ["Svelte", "/tmp/a.svelte", "<script>this.a?.b</script>"],
+  ])("colours a script in %s as in a .js file", async (name, path, doc) => {
+    const support = await loadSupport(findLanguageDescription(name, path)!);
+    const found: string[] = [];
+    highlightTree(
+      support!.language.parser.parse(doc),
+      tagHighlighter([
+        { tag: t.keyword, class: "keyword" },
+        { tag: t.derefOperator, class: "deref" },
+      ]),
+      (from, to, cls) => found.push(`${cls}:${doc.slice(from, to)}`),
+    );
+    expect(found).toEqual(["keyword:this", "deref:.", "deref:?."]);
   });
 
   it("colours SQL quoted identifiers as names, not strings", async () => {
@@ -916,6 +962,60 @@ describe("language modes", () => {
     ]);
   });
 
+  it("honours backslash escapes in properties keys and at the end of a value", async () => {
+    const support = await loadSupport(findLanguageDescription("Properties files", "/p/app.properties")!);
+    const source = [
+      // `Properties.store` escapes `:` and `=` in keys.
+      "http\\://example.com\\=1=home",
+      // An escaped backslash before the separator does not escape it.
+      "a\\\\=b",
+      // An escaped backslash ends the value; an odd one continues it.
+      "dir=C:\\\\",
+      "next=1",
+      "odd=a\\\\\\",
+      "  b",
+      "last=\\",
+      "  \\\\",
+      "z=2",
+      // An escaped `#` starts a key, not a comment; a comment never continues.
+      "\\#k=v",
+      "# note\\",
+      "y=3",
+    ].join("\n");
+    expect(highlightProperties(support!.language, source)).toEqual([
+      ["http\\://example.com\\=1", "keyword"],
+      ["=", "operator"],
+      ["home", "string"],
+      ["a\\\\", "keyword"],
+      ["=", "operator"],
+      ["b", "string"],
+      ["dir", "keyword"],
+      ["=", "operator"],
+      ["C:\\\\", "string"],
+      ["next", "keyword"],
+      ["=", "operator"],
+      ["1", "string"],
+      ["odd", "keyword"],
+      ["=", "operator"],
+      ["a\\\\\\", "string"],
+      ["  b", "string"],
+      ["last", "keyword"],
+      ["=", "operator"],
+      ["\\", "string"],
+      ["  \\\\", "string"],
+      ["z", "keyword"],
+      ["=", "operator"],
+      ["2", "string"],
+      ["\\#k", "keyword"],
+      ["=", "operator"],
+      ["v", "string"],
+      ["# note\\", "comment"],
+      ["y", "keyword"],
+      ["=", "operator"],
+      ["3", "string"],
+    ]);
+  });
+
   it("colours properties keys in ```ini and ```properties code blocks", async () => {
     await Promise.all(
       ["ini", "properties"].map(async (info) => {
@@ -1055,5 +1155,30 @@ describe("Slint indentation", () => {
     expect(enter(`${app}\n    Text {\n    }\n    Rectangle {`)).toBe(
       `${app}\n    Text {\n    }\n    Rectangle {\n        `,
     );
+  });
+});
+
+describe("language mode cache", () => {
+  it("keeps the HTTP client mode for .http files after a Markdown http block", async () => {
+    const unregister = registerLanguageMode(httpLanguageDescription);
+    try {
+      const block = fencedCodeMode("http")!.language;
+      if (block instanceof LanguageDescription) await block.load();
+      const support = await loadSupport(findLanguageDescription("HTTP", "/p/requests.http")!);
+      expect(support?.language).toBe(httpLanguage);
+    } finally {
+      unregister();
+    }
+  });
+
+  it("gives .http files the HTTP client mode when it registers after one was loaded", async () => {
+    await loadSupport(findLanguageDescription("HTTP", "/p/a.http")!);
+    const unregister = registerLanguageMode(httpLanguageDescription);
+    try {
+      const support = await loadSupport(findLanguageDescription("HTTP", "/p/b.http")!);
+      expect(support?.language).toBe(httpLanguage);
+    } finally {
+      unregister();
+    }
   });
 });

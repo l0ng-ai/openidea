@@ -16,6 +16,8 @@ import { systemPython } from "./pythonTypes";
 import { cypressSelection, isCypressComponentSpec } from "./testing/cypress";
 import { phpunitArgs } from "./testing/phpunit";
 import { pytestSelection } from "./testing/pytest";
+import { unittestSelection } from "./testing/pythonUnittest";
+import { rspecSelection } from "./rubyTypes";
 import { frameworkFor } from "./testing";
 import { goTestParts } from "./goArguments";
 import { goBuildType } from "./goTypes";
@@ -25,6 +27,7 @@ import { typeFor } from "./types";
 import { runTemplate } from "./runTemplates";
 import { appendScriptArgs } from "./scriptArgs";
 import { csharpTargets } from "./csharpTargets";
+import { unityTestFilterForPaths } from "./testing/unity";
 
 export type FileRole = "test" | "main" | "script" | null;
 
@@ -100,7 +103,7 @@ const stem = (p: string) => (p.split("/").pop() ?? p).replace(/\.[^.]+$/, "");
 
 /** Kinds whose test configs can run a file of this extension. */
 function testKinds(relPath: string): string[] {
-  if (/\.cs$/i.test(relPath)) return ["dotnet-test"];
+  if (/\.cs$/i.test(relPath)) return ["unity-test", "dotnet-test"];
   if (/\.[cm]?[jt]sx?$/.test(relPath)) return ["npm", "deno", "bun", "node", "cypress"];
   if (/\.py$/.test(relPath)) return ["pytest", "unittest", "python", "django-test"];
   if (/\.php$/.test(relPath)) return ["phpunit"];
@@ -365,6 +368,11 @@ export function testConfigFor(
           })
         : null;
     }
+    case "unity-test": {
+      const tests = csharpTargets(content ?? "").filter((t) => t.kind === "test");
+      const filter = unityTestFilterForPaths(tests.map((t) => t.path));
+      return derived(base, relPath, filter ? { params: { ...base.params, filter } } : {});
+    }
     case "npm":
     case "bun": {
       const args = appendScriptArgs(base.command, base.args, [file]);
@@ -377,10 +385,10 @@ export function testConfigFor(
     case "python":
       return derived(base, relPath, pytestSelection(base, [file]));
     case "rspec":
-      return derived(base, relPath, { args: [...base.args, file] });
+      return derived(base, relPath, rspecSelection(base, [file]));
     case "unittest":
       // unittest's dotted name of the module, which also runs a module of a namespace package.
-      return derived(base, relPath, { args: [...base.args, djangoLabel(file)] });
+      return derived(base, relPath, unittestSelection(base, { module: djangoLabel(file) }));
     case "phpunit":
       return derived(base, relPath, { args: phpunitArgs(base.args, { target: file }) });
     case "rake": {

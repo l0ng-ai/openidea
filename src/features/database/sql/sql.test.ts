@@ -6,7 +6,7 @@ import { analyze, analyzeInserts, templateContexts, valuesSlot } from "./analyze
 import { aliasFor, quoteIdent, sqlCandidates, type SqlCandidate } from "./complete";
 import { expandColumnList } from "./expand";
 import { identName, inLiteral, lex } from "./lexer";
-import { DATA_TYPES, statementStarters, type SqlDriver } from "./dialect";
+import { DATA_TYPES, isReserved, statementStarters, type SqlDriver } from "./dialect";
 import { bindParams, findParams, unbindRange } from "./params";
 import { SqlResolver } from "./resolve";
 import { jdbcDialect } from "../vendors";
@@ -219,6 +219,18 @@ describe("DuckDB SQL", () => {
     expect(labels(candidates)).not.toContain("email");
     expect(candidates.every((c) => c.kind === "column")).toBe(true);
     expect(labels(complete("select * excl| from orders", "jdbc"), "keyword")).not.toContain("exclude");
+  });
+
+  it("quotes SQL Server's reserved words, and only there", () => {
+    for (const word of ["Plan", "rule", "File", "Key", "Open", "User"]) {
+      expect(quoteIdent(word, "sqlServer"), word).toBe(`"${word}"`);
+      expect(isReserved(word, "sqlServer"), word).toBe(true);
+    }
+    expect(quoteIdent("plan", "postgres")).toBe("plan");
+    expect(isReserved("Plan", "postgres")).toBe(false);
+    // Called like functions, so no reserved words.
+    for (const word of ["COALESCE", "CONVERT", "NULLIF"]) expect(isReserved(word, "sqlServer"), word).toBe(false);
+    expect(quoteIdent("Name", "sqlServer")).toBe("Name");
   });
 
   it("completes table functions and preserves spelling of identifiers using DuckDB quoting", () => {
@@ -1066,6 +1078,72 @@ describe("resolve", () => {
     expect(at("users")).toMatchObject({ kind: "table", table: { name: "users" } });
     expect(at("u join")).toMatchObject({ kind: "alias", table: { name: "users" } });
     expect(at("user_id")).toMatchObject({ kind: "column", owner: "o", column: { dataType: "INTEGER" } });
+  });
+
+  it("ignores ClickHouse INSERT ... FORMAT inline data and bounds large single-statement resolution", () => {
+    const row = JSON.stringify({ id: 1, email: "a@example.com", nope: "x".repeat(900) });
+    const rows = Array.from({ length: 500 }, () => row).join("\n");
+    const chSql = `INSERT INTO users (id, email) FORMAT JSONEachRow\n${rows}`;
+    const t0 = performance.now();
+    const chProblems = new SqlResolver(chSql, "clickhouse", model).problems();
+    expect(performance.now() - t0).toBeLessThan(250);
+    expect(chProblems).toEqual([]);
+
+    const badCol = new SqlResolver('INSERT INTO users (missing_col) FORMAT JSONEachRow\n{"id":1}', "clickhouse", model)
+      .problems()
+      .map((p) => p.message);
+    expect(badCol).toEqual(["Unable to resolve column 'missing_col'"]);
+
+    const selProblems = new SqlResolver("SELECT nope FROM users FORMAT JSONEachRow", "clickhouse", model)
+      .problems()
+      .map((p) => p.message);
+    expect(selProblems).toEqual(["Unable to resolve column 'nope'"]);
+
+    const cteInsert = `WITH c AS (SELECT 1)) INSERT INTO users (id, email) FORMAT JSONEachRow\n${rows}`;
+    expect(new SqlResolver(cteInsert, "clickhouse", model).problems()).toEqual([]);
+
+    const formatAlias = new SqlResolver("INSERT INTO users SELECT 1 AS format FROM missing_table", "clickhouse", model)
+      .problems()
+      .map((p) => p.message);
+    expect(formatAlias).toEqual(["Unable to resolve table 'missing_table'"]);
+
+    const inputFn = new SqlResolver(
+      'INSERT INTO missing_tbl SELECT id FROM input(\'id Int32\') FORMAT JSONEachRow\n{"id":1,"nope":2}',
+      "clickhouse",
+      model,
+    )
+      .problems()
+      .map((p) => p.message);
+    expect(inputFn).toEqual(["Unable to resolve table 'missing_tbl'"]);
+
+    const csvSemicolons = new SqlResolver(
+      "INSERT INTO users (id, email) FORMAT CSV\n1;a@example.com\n2;b@example.com",
+      "clickhouse",
+      model,
+    ).problems();
+    expect(csvSemicolons).toEqual([]);
+
+    const heavySelect = `SELECT ${Array.from({ length: 4_000 }, () => "id").join(", ")} FROM users`;
+    const tName = performance.now();
+    const heavyResolver = new SqlResolver(heavySelect, "postgres", model);
+    expect(heavyResolver.problems()).toEqual([]);
+    expect(performance.now() - tName).toBeLessThan(500);
+    expect(heavyResolver.resolveAt(heavySelect.lastIndexOf("id") + 1)?.symbol).toMatchObject({
+      kind: "column",
+      name: "id",
+    });
+
+    const manyShort =
+      Array.from({ length: 4_000 }, () => "SELECT id FROM users;").join(" ") + " SELECT missing_col FROM users;";
+    const manyProblems = new SqlResolver(manyShort, "postgres", model).problems().map((p) => p.message);
+    expect(manyProblems).toEqual(["Unable to resolve column 'missing_col'"]);
+
+    const valueRow = "(1, 'a@example.com', 'User', '2026-01-01')";
+    const pgSql = `INSERT INTO users (id, email, name, created_at) VALUES ${Array.from({ length: 2000 }, () => valueRow).join(", ")};`;
+    const t1 = performance.now();
+    const pgProblems = new SqlResolver(pgSql, "postgres", model).problems();
+    expect(performance.now() - t1).toBeLessThan(250);
+    expect(pgProblems).toEqual([]);
   });
 });
 

@@ -387,8 +387,10 @@ impl Fixture {
             jar_version: "test",
             local_repo: None,
             ignored_maven_compile_goals,
+            javac_heap_mb: None,
             service: &self.service,
             jdk: &|_| None,
+            fallback_encoding: None,
         }
     }
 
@@ -513,6 +515,37 @@ fn maven_resource_goals_work_without_plugin_metadata_at_the_reactor_root() {
     assert_eq!(fs::read_to_string(f.out("t.app/test-classes/test.txt")).unwrap(), "two");
     assert_eq!(f.launch(true).failure, None);
     assert!(f.steps().is_empty());
+}
+
+#[test]
+fn refreshes_maven_resources_without_a_newer_timestamp() {
+    // #7340: before 3.4.0 the plugin compares timestamps. Maven uses the plugin's
+    // configuration in lib and the default-cli execution's configuration in app.
+    let root = ROOT_POM.replace("3.4.0", "3.3.1");
+    let app = APP_POM.replace(
+        "</build>",
+        "<plugins><plugin><artifactId>maven-resources-plugin</artifactId><executions>\
+         <execution><id>default-cli</id><configuration><encoding>UTF-8</encoding></configuration></execution>\
+         </executions></plugin></plugins></build>",
+    );
+    let main = "lib/src/main/resources/mapper.xml";
+    let test = "app/src/test/resources/test.txt";
+    let Some(f) = Fixture::new(&[("pom.xml", &root), ("app/pom.xml", &app), (main, "old"), (test, "old")]) else {
+        return;
+    };
+    assert_eq!(f.launch(true).failure, None);
+    let copies = [f.out("t.lib/classes/mapper.xml"), f.out("t.app/test-classes/test.txt")];
+    for (source, copy) in [main, test].into_iter().zip(&copies) {
+        assert_eq!(fs::read_to_string(copy).unwrap(), "old");
+        let path = f.root.join(source);
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        f.write(source, "updated");
+        fs::File::options().write(true).open(path).unwrap().set_modified(modified).unwrap();
+    }
+    assert_eq!(f.launch(true).failure, None);
+    for copy in copies {
+        assert_eq!(fs::read_to_string(copy).unwrap(), "updated");
+    }
 }
 
 #[test]
@@ -930,7 +963,7 @@ fn reads_the_compile_time_constants_of_a_class_file() {
     write(
         tmp.path(),
         "p/Api.java",
-        "package p;\npublic interface Api {\n  String BASE = \"/manage/api\";\n  String V1 = BASE + \"/1\";\n  int PORT = 8080; long BIG = 1L << 40; boolean ON = true; char SEP = '/'; double RATIO = 0.5;\n  java.util.List<String> NOT_CONSTANT = java.util.List.of();\n}\n",
+        "package p;\npublic interface Api {\n  String BASE = \"/manage/api\";\n  String V1 = BASE + \"/1\";\n  String TEXT = \"\\0\\uD83D\\uDE00\";\n  int PORT = 8080; long BIG = 1L << 40; boolean ON = true; char SEP = '/'; double RATIO = 0.5;\n  java.util.List<String> NOT_CONSTANT = java.util.List.of();\n}\n",
     );
     let status = std::process::Command::new(home.join("bin/javac"))
         .args(["-d", "out", "p/Api.java"])
@@ -945,6 +978,7 @@ fn reads_the_compile_time_constants_of_a_class_file() {
         [
             ("BASE".to_owned(), V::String("/manage/api".into())),
             ("V1".to_owned(), V::String("/manage/api/1".into())),
+            ("TEXT".to_owned(), V::String("\0\u{1f600}".into())),
             ("PORT".to_owned(), V::Integer(8080)),
             ("BIG".to_owned(), V::Integer(1 << 40)),
             ("ON".to_owned(), V::Boolean(true)),
@@ -993,6 +1027,11 @@ fn reads_what_a_class_file_declares() {
         "package p;\nimport java.util.List;\npublic class C extends Thread implements Runnable {\n  public static final String K = \"k\";\n  @Deprecated public List<javax.swing.JLabel> f;\n  public Object g() { return \"x\"; }\n}\nclass Z {}\n",
     );
     assert_ne!(a.api, d.api);
+
+    // A change between supplementary characters must invalidate callers that inlined K.
+    let first = compile(r#"package p; public class C { public static final String K = "\uD83D\uDE00"; }"#);
+    let second = compile(r#"package p; public class C { public static final String K = "\uD83D\uDE01"; }"#);
+    assert_ne!(first.constants, second.constants);
 }
 
 #[test]
@@ -1040,7 +1079,7 @@ fn javac_options_follow_the_compiler_configuration() {
         }),
         ..Default::default()
     };
-    let args = javac_options(&set, &[PathBuf::from("/lib.jar")], Path::new("/gen"), Some(21));
+    let args = javac_options(&set, &[PathBuf::from("/lib.jar")], Path::new("/gen"), Some(21), None);
     let joined = args.join(" ");
     let separator = if cfg!(windows) { ";" } else { ":" };
     assert!(joined.starts_with(&format!("-d /o -classpath /o{separator}/lib.jar -sourcepath  -s /gen")), "{joined}");
@@ -1059,8 +1098,42 @@ fn javac_options_follow_the_compiler_configuration() {
     }
     assert!(joined.ends_with("-Xlint:unchecked"), "{joined}");
     // JDK 8 has no --release: source and target instead.
-    let old = javac_options(&set, &[], Path::new("/gen"), Some(8)).join(" ");
+    let old = javac_options(&set, &[], Path::new("/gen"), Some(8), None).join(" ");
     assert!(old.contains("-source 1.8") && !old.contains("--release"), "{old}");
+}
+
+#[test]
+fn javac_options_uses_fallback_encoding_only_when_build_declares_none() {
+    let options = |compiler: CompilerConfig, fallback: Option<&str>| {
+        let set = SourceSet { output: PathBuf::from("/o"), compiler: Some(compiler), ..Default::default() };
+        javac_options(&set, &[], Path::new("/gen"), Some(21), fallback)
+    };
+    fn encodings(args: &[String]) -> Vec<&str> {
+        args.windows(2).filter(|w| w[0] == "-encoding").map(|w| w[1].as_str()).collect()
+    }
+
+    // No build encoding -> fallback applies.
+    let with_fallback = options(CompilerConfig::default(), Some("GBK"));
+    assert_eq!(encodings(&with_fallback), ["GBK"]);
+    assert_eq!(explicit_encoding_arg(&with_fallback), Some("GBK"));
+
+    // No build encoding and no fallback -> no `-encoding` flag added.
+    let without_fallback = options(CompilerConfig::default(), None);
+    assert!(encodings(&without_fallback).is_empty());
+    assert_eq!(explicit_encoding_arg(&without_fallback), None);
+
+    // Explicit `<encoding>` / `options.encoding` in build file wins over fallback.
+    let from_build = options(CompilerConfig { encoding: Some("UTF-8".into()), ..Default::default() }, Some("GBK"));
+    assert_eq!(encodings(&from_build), ["UTF-8"]);
+    assert_eq!(explicit_encoding_arg(&from_build), Some("UTF-8"));
+
+    // Explicit `-encoding` in `compilerArgs` also wins over fallback.
+    let from_args = options(
+        CompilerConfig { compiler_args: vec!["-encoding".into(), "ISO-8859-1".into()], ..Default::default() },
+        Some("GBK"),
+    );
+    assert_eq!(encodings(&from_args), ["ISO-8859-1"]);
+    assert_eq!(explicit_encoding_arg(&from_args), Some("ISO-8859-1"));
 }
 
 #[test]
@@ -1080,7 +1153,7 @@ fn javac_options_join_annotation_processor_arguments() {
         }),
         ..Default::default()
     };
-    let args = javac_options(&set, &[], Path::new("/gen"), Some(21));
+    let args = javac_options(&set, &[], Path::new("/gen"), Some(21), None);
     assert!(args.iter().any(|a| a == "-AmoduleName=testcenter-framework"), "{args:?}");
     assert!(!args.iter().any(|a| a == "-AmoduleName" || a == "testcenter-framework"), "{args:?}");
     // Other map-form arguments stay two arguments, as maven-compiler-plugin passes them.
@@ -1101,7 +1174,7 @@ fn javac_options_keep_class_path_processors_running_on_jdk_23() {
         ..Default::default()
     };
     let proc = |set: &SourceSet, jdk: Option<u32>| {
-        javac_options(set, &[], Path::new("/gen"), jdk)
+        javac_options(set, &[], Path::new("/gen"), jdk, None)
             .into_iter()
             .filter(|a| a.starts_with("-proc:"))
             .collect::<Vec<_>>()
@@ -1143,7 +1216,7 @@ fn javac_options_always_keep_debug_info() {
         }),
         ..Default::default()
     };
-    let args = javac_options(&set, &[], Path::new("/gen"), Some(21));
+    let args = javac_options(&set, &[], Path::new("/gen"), Some(21), None);
     let debug: Vec<_> = args.iter().filter(|a| a.starts_with("-g")).collect();
     assert_eq!(debug, ["-g"], "{args:?}");
     assert!(args.iter().any(|a| a == "-Xlint:all") && args.iter().any(|a| a == "-Xlint:none"), "{args:?}");
@@ -1173,8 +1246,8 @@ fn javac_options_drop_launcher_only_options() {
     launcher.compiler_argument = Some("-J-Duser.language=en_us -Xlint:none -J-Xmx2g -Xlint:deprecation".into());
     launcher.compiler_arguments.insert("J-Duser.language=en_us".to_owned(), None);
 
-    let options = javac_options(&set(launcher), &[], Path::new("/gen"), Some(21));
-    let plain_options = javac_options(&set(plain), &[], Path::new("/gen"), Some(21));
+    let options = javac_options(&set(launcher), &[], Path::new("/gen"), Some(21), None);
+    let plain_options = javac_options(&set(plain), &[], Path::new("/gen"), Some(21), None);
     assert!(!options.iter().any(|a| a.starts_with("-J")), "{options:?}");
     // Only the launcher options go: the other arguments, and their order, stay as Maven passes them.
     for kept in ["-Xlint:unchecked", "-Xlint:processing", "-parameters", "-Xlint:all", "v", "-Xlint:none"] {
@@ -1281,8 +1354,10 @@ fn leaves_gradle_projects_with_other_compilers_to_gradle() {
         jar_version: "test",
         local_repo: None,
         ignored_maven_compile_goals: &[],
+        javac_heap_mb: None,
         service: &f.service,
         jdk: &jdk,
+        fallback_encoding: None,
     };
     let target = Target::Launch { module: &f.root.join("app"), test: false, include_provided: false };
     match build.build(target, BuildKind::Build, &CancellationToken::new(), &|_| {}) {
@@ -2425,4 +2500,263 @@ fn concurrent_launches_of_mutually_dependent_reactors_do_not_deadlock() {
     for launch in launches {
         launch.join().unwrap();
     }
+}
+
+#[test]
+fn compile_dependencies_unlocks_independent_modules_in_parallel() {
+    let project = |name: &str, cp: &[&str], proc_path: &[&str]| ProjectModel {
+        group_id: "demo".into(),
+        artifact_id: name.into(),
+        dir: PathBuf::from(format!("/ws/{name}")),
+        main: SourceSet {
+            output: PathBuf::from(format!("/out/{name}/classes")),
+            classpath: cp.iter().map(PathBuf::from).collect(),
+            compiler: if proc_path.is_empty() {
+                None
+            } else {
+                Some(CompilerConfig {
+                    processor_path: Some(proc_path.iter().map(PathBuf::from).collect()),
+                    ..Default::default()
+                })
+            },
+            ..Default::default()
+        },
+        test: SourceSet {
+            output: PathBuf::from(format!("/out/{name}/test-classes")),
+            classpath: cp.iter().map(PathBuf::from).collect(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let base = project("base", &[], &[]);
+    let proc_mod = project("proc", &[], &[]);
+    let left = project("left", &["/out/base/classes"], &[]);
+    let right = project("right", &["/out/base/classes"], &["/out/proc/classes"]);
+    let app = project("app", &["/out/left/classes", "/out/right/classes"], &[]);
+
+    let sets: Vec<(&ProjectModel, bool)> =
+        vec![(&base, false), (&proc_mod, false), (&left, false), (&right, false), (&app, false), (&app, true)];
+    let (remaining, dependents) = compile_dependencies(&sets);
+
+    // base and proc have no upstream dependencies -> both start ready together.
+    assert_eq!(remaining, vec![0, 0, 1, 2, 2, 3]);
+    // Completing base unlocks left and decrements right; left and right do not depend on each other.
+    assert_eq!(dependents[0], vec![2, 3]);
+    assert_eq!(dependents[1], vec![3]);
+    assert_eq!(dependents[2], vec![4, 5]);
+    assert_eq!(dependents[3], vec![4, 5]);
+    assert_eq!(dependents[4], vec![5]);
+    assert!(dependents[5].is_empty());
+}
+
+#[test]
+fn parallel_compilation_matches_sequential_outputs_byte_for_byte() {
+    let Some(java_home) = std::env::var_os("JAVA_HOME").map(PathBuf::from).filter(|h| h.join("bin").is_dir()) else {
+        eprintln!("skipped: needs JAVA_HOME");
+        return;
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    // javac reports the classes it writes by their real path (`/private/var`, 8.3 names on Windows).
+    let root = &dunce::canonicalize(tmp.path()).unwrap();
+    write(
+        root,
+        "base/src/main/java/demo/Base.java",
+        "package demo; public class Base { @Deprecated public static int old() { return 1; } public static int v() { return 1; } }\n",
+    );
+    write(
+        root,
+        "util/src/main/java/demo/Util.java",
+        "package demo; public class Util { @Deprecated public static int old() { return 2; } public static int u() { return 2; } }\n",
+    );
+    write(
+        root,
+        "left/src/main/java/demo/Left.java",
+        "package demo; public class Left { public static int v() { return Base.old() + 10; } }\n",
+    );
+    write(
+        root,
+        "right/src/main/java/demo/Right.java",
+        "package demo; public class Right { public static int v() { return Base.v() + Util.old() + 20; } }\n",
+    );
+    write(
+        root,
+        "extra/src/main/java/demo/Extra.java",
+        "package demo; public class Extra { public static class Inner { public static int v() { return 30; } } }\n",
+    );
+    write(
+        root,
+        "app/src/main/java/demo/App.java",
+        "package demo; public class App { public static int total() { return Left.v() + Right.v() + Extra.Inner.v(); } }\n",
+    );
+    write(
+        root,
+        "app/src/test/java/demo/AppTest.java",
+        "package demo; public class AppTest { public static int check() { return App.total(); } }\n",
+    );
+
+    let run = |label: &str, workers: usize| {
+        let out_root = root.join(format!("out-{label}"));
+        let cache = root.join(format!("cache-{label}"));
+        let state_dir = cache.join("state");
+        fs::create_dir_all(&state_dir).unwrap();
+
+        let make_project = |name: &str, deps: &[&str], with_test: bool| {
+            let dir = root.join(name);
+            let cp: Vec<PathBuf> = deps.iter().map(|d| out_root.join(d).join("classes")).collect();
+            let compiler =
+                Some(CompilerConfig { compiler_args: vec!["-Xlint:deprecation".into()], ..Default::default() });
+            ProjectModel {
+                group_id: "demo".into(),
+                artifact_id: name.into(),
+                dir: dir.clone(),
+                main: SourceSet {
+                    source_roots: vec![dir.join("src/main/java")],
+                    output: out_root.join(name).join("classes"),
+                    classpath: cp.clone(),
+                    compiler: compiler.clone(),
+                    ..Default::default()
+                },
+                test: SourceSet {
+                    source_roots: if with_test { vec![dir.join("src/test/java")] } else { Vec::new() },
+                    output: out_root.join(name).join("test-classes"),
+                    classpath: cp,
+                    compiler: if with_test { compiler } else { None },
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        };
+
+        let base = make_project("base", &[], false);
+        let util = make_project("util", &[], false);
+        let left = make_project("left", &["base"], false);
+        let right = make_project("right", &["base", "util"], false);
+        let extra = make_project("extra", &[], false);
+        let app = make_project("app", &["base", "util", "left", "right", "extra"], true);
+
+        let projects: Vec<(&ProjectModel, bool)> = vec![
+            (&base, false),
+            (&util, false),
+            (&left, false),
+            (&right, false),
+            (&extra, false),
+            (&app, false),
+            (&app, true),
+        ];
+        let mut outputs = HashMap::new();
+        for &(project, test) in &projects {
+            outputs.insert(project.set(test).output.clone(), state_path(&state_dir, project, test, "compile"));
+        }
+
+        let service = JavaBuildService::default();
+        let build_model = BuildModel::default();
+        let maven_project = maven::MavenProject::default();
+        let jdk = |_release: Option<u32>| Some(java_home.clone());
+        let build = JavaBuild {
+            root,
+            model: &build_model,
+            cache: &cache,
+            jar: Path::new(JAR),
+            jar_version: "test",
+            local_repo: None,
+            ignored_maven_compile_goals: &[],
+            javac_heap_mb: None,
+            service: &service,
+            jdk: &jdk,
+            fallback_encoding: None,
+        };
+        let force = BTreeSet::new();
+        let cancel = CancellationToken::new();
+        let mut messages = Vec::new();
+        let mut written_classes = Vec::new();
+        let failed = build
+            .compile_projects_with_workers(
+                Reactor::Maven(&maven_project),
+                &state_dir,
+                &projects,
+                &outputs,
+                &force,
+                workers,
+                &cancel,
+                &|_| {},
+                &mut messages,
+                &mut written_classes,
+            )
+            .unwrap();
+        assert!(!failed, "{label} build failed: {messages:?}");
+
+        let rel_written: Vec<PathBuf> =
+            written_classes.iter().map(|p| p.strip_prefix(&out_root).unwrap().to_path_buf()).collect();
+        let mut class_bytes: BTreeMap<PathBuf, Vec<u8>> = BTreeMap::new();
+        fn collect(base: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    collect(base, &path, out);
+                } else if path.extension().is_some_and(|e| e == "class") {
+                    let rel = path.strip_prefix(base).unwrap().to_path_buf();
+                    out.insert(rel, fs::read(&path).unwrap());
+                }
+            }
+        }
+        collect(&out_root, &out_root, &mut class_bytes);
+        let msg_summary: Vec<_> = messages.into_iter().map(|m| (m.severity, m.path, m.range, m.text)).collect();
+        service.servers.shutdown();
+        (rel_written, msg_summary, class_bytes)
+    };
+
+    let (seq_written, seq_msgs, seq_classes) = run("seq", 1);
+    let (par_written, par_msgs, par_classes) = run("par", 4);
+
+    assert_eq!(seq_classes.len(), 8, "expected 8 compiled .class files (including Extra$Inner)");
+    assert_eq!(par_written, seq_written, "written_classes must match in order");
+    assert_eq!(par_msgs, seq_msgs, "diagnostics must match in order");
+    assert!(seq_msgs.len() >= 2, "expected deprecation warnings from both left and right: {seq_msgs:?}");
+    assert_eq!(par_classes, seq_classes, "compiled .class files must be byte-for-byte identical");
+}
+
+#[test]
+fn maven_build_without_declared_encoding_falls_back_to_project_encoding() {
+    // Maven 3.10's super POM declares UTF-8; an empty property leaves the encoding undeclared.
+    let stripped_pom = ROOT_POM.replace(
+        "<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>",
+        "<project.build.sourceEncoding/>",
+    );
+    assert_ne!(ROOT_POM, stripped_pom);
+    let Some(f) = Fixture::new(&[("pom.xml", &stripped_pom)]) else {
+        return;
+    };
+    let (gbk_bytes, _, _) = encoding_rs::GBK.encode(
+        "package app;\n// 中文注释\npublic class GbkOnly {\n    public static String msg() { return \"你好\"; }\n}\n",
+    );
+    let gbk_file = f.root.join("app/src/main/java/app/GbkOnly.java");
+    fs::create_dir_all(gbk_file.parent().unwrap()).unwrap();
+    fs::write(&gbk_file, gbk_bytes).unwrap();
+
+    let target = Target::Launch { module: &f.root.join("app"), test: false, include_provided: false };
+    let build_with = |fallback: Option<&str>| {
+        let fallback_fn = |_: &Path| fallback.map(str::to_owned);
+        let mut build = f.java_build(&[]);
+        build.fallback_encoding = fallback.map(|_| &fallback_fn as FallbackEncoding<'_>);
+        let on_event = |e: BuildEvent| f.events.lock().unwrap().push(e);
+        match build.build(target, BuildKind::Build, &CancellationToken::new(), &on_event).unwrap() {
+            Built::Done(outputs) => outputs,
+            Built::Unsupported(reason) => panic!("unsupported: {reason}"),
+        }
+    };
+
+    // With UTF-8 fallback, the GBK source fails to compile.
+    let utf8_out = build_with(Some("UTF-8"));
+    assert!(utf8_out.failure.is_some(), "expected UTF-8 build to reject GBK source");
+
+    // Switching fallback to GBK invalidates the stamp and compiles cleanly.
+    let gbk_out = build_with(Some("GBK"));
+    assert_eq!(gbk_out.failure, None, "{:?}", gbk_out.messages);
+    assert!(f.out("t.app/classes/app/GbkOnly.class").is_file());
+
+    // Switching fallback back to UTF-8 invalidates the cached GBK build and fails again.
+    let back_to_utf8 = build_with(Some("UTF-8"));
+    assert!(back_to_utf8.failure.is_some(), "expected changing fallback back to UTF-8 to recompile and fail");
 }

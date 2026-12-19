@@ -17,6 +17,7 @@ ide-core = { path = "crates/ide-core" }
 ide-vfs = { path = "crates/ide-vfs" }
 ide-text = { path = "crates/ide-text" }
 ide-language = { path = "crates/ide-language" }
+ide-unity = { path = "crates/ide-unity" }
 ide-index = { path = "crates/ide-index" }
 ide-syntax = { path = "crates/ide-syntax" }
 ide-search = { path = "crates/ide-search" }

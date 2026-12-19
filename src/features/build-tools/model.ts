@@ -7,6 +7,7 @@
  * Tasks (grouped), Run Configurations and its subprojects.
  */
 import { tx } from "@/platform/i18n";
+import { gradleRunTasks, isSyncedGradleTestTask } from "@/platform/buildModel";
 import type {
   GradleModel,
   GradleProject,
@@ -65,7 +66,15 @@ export type BuildNode =
   | { kind: "plugin"; key: string; project: MavenProject; plugin: MavenPlugin }
   | { kind: "goal"; key: string; project: MavenProject; plugin: MavenPlugin; goal: string }
   | { kind: "dependencies"; key: string; project: MavenProject; dependencies: MavenDependency[] }
-  | { kind: "dependency"; key: string; dependency: MavenDependency }
+  | {
+      kind: "dependency";
+      key: string;
+      dependency: MavenDependency;
+      /** The module whose Dependencies list this node is under. */
+      pom: string;
+      /** The module's own dependency that brings this one in (itself when direct). */
+      direct: MavenDependency;
+    }
   | { kind: "runConfigs"; key: string; configs: RunConfig[] }
   | { kind: "runConfig"; key: string; config: RunConfig }
   | { kind: "gradleProject"; key: string; build: GradleModel; project: GradleProject }
@@ -202,6 +211,7 @@ export function mavenChildren(
   node: BuildNode,
   model: MavenModel,
   configs: readonly RunConfig[],
+  basicPhasesOnly = true,
 ): BuildNode[] | undefined {
   switch (node.kind) {
     case "profiles":
@@ -231,7 +241,12 @@ export function mavenChildren(
       return out;
     }
     case "lifecycle":
-      return LIFECYCLE.map((phase) => ({ kind: "phase", key: `${node.key}:${phase}`, project: node.project, phase }));
+      return (basicPhasesOnly ? LIFECYCLE : ALL_PHASES).map((phase) => ({
+        kind: "phase",
+        key: `${node.key}:${phase}`,
+        project: node.project,
+        phase,
+      }));
     case "plugins":
       return node.project.plugins.map((plugin) => ({
         kind: "plugin",
@@ -248,9 +263,9 @@ export function mavenChildren(
         goal,
       }));
     case "dependencies":
-      return dependencyNodes(node.key, node.dependencies);
+      return dependencyNodes(node.key, node.project.pom, node.dependencies);
     case "dependency": {
-      const kids = dependencyNodes(node.key, node.dependency.children);
+      const kids = dependencyNodes(node.key, node.pom, node.dependency.children, node.direct);
       return kids.length ? kids : undefined;
     }
     case "runConfigs":
@@ -261,7 +276,12 @@ export function mavenChildren(
 }
 
 /** The resolved dependencies; occurrences Maven omitted are shown by the Dependency Analyzer only. */
-function dependencyNodes(parent: string, deps: readonly MavenDependency[]): BuildNode[] {
+function dependencyNodes(
+  parent: string,
+  pom: string,
+  deps: readonly MavenDependency[],
+  direct?: MavenDependency,
+): BuildNode[] {
   return deps.flatMap((dependency, i) =>
     dependency.omitted == null
       ? [
@@ -269,6 +289,8 @@ function dependencyNodes(parent: string, deps: readonly MavenDependency[]): Buil
             kind: "dependency" as const,
             key: `${parent}/${dependency.groupId}:${dependency.artifactId}:${i}`,
             dependency,
+            pom,
+            direct: direct ?? dependency,
           },
         ]
       : [],
@@ -487,14 +509,14 @@ export function splitArgs(line: string): string[] {
 /** Goals typed in "Execute Maven Goal" (a leading `mvn` / `mvnw` is ignored). */
 export function parseGoalLine(line: string): string[] {
   const args = splitArgs(line.trim());
-  if (args[0] && /^(\.\/)?mvnw?(\.cmd)?$/.test(args[0])) args.shift();
+  if (args[0] && /^(\.[/\\])?mvnw?(\.cmd)?$/i.test(args[0])) args.shift();
   return args;
 }
 
 /** Tasks typed in "Execute Gradle Task" (a leading `gradle` / `gradlew` is ignored). */
 export function parseTaskLine(line: string): string[] {
   const args = splitArgs(line.trim());
-  if (args[0] && /^(\.\/)?gradlew?(\.bat)?$/.test(args[0])) args.shift();
+  if (args[0] && /^(\.[/\\])?gradlew?(\.bat)?$/i.test(args[0])) args.shift();
   return args;
 }
 
@@ -634,20 +656,91 @@ function excludesTest(args: readonly string[]): boolean {
   });
 }
 
+/**
+ * Gradle options whose value is the next argument and not a task: command-line options
+ * (`-x`/`--exclude-task` names a task, so it is not here) and the value options of the
+ * built-in tasks (`test --tests`, `tasks --group`, `wrapper --gradle-version`, …).
+ */
+const GRADLE_OPTIONS_WITH_VALUE = new Set([
+  "-b",
+  "--build-file",
+  "-c",
+  "--settings-file",
+  "-g",
+  "--gradle-user-home",
+  "-p",
+  "--project-dir",
+  "--project-cache-dir",
+  "-I",
+  "--init-script",
+  "-D",
+  "--system-prop",
+  "-P",
+  "--project-prop",
+  "-F",
+  "--dependency-verification",
+  "-M",
+  "--write-verification-metadata",
+  "--console",
+  "--warning-mode",
+  "--max-workers",
+  "--priority",
+  "--include-build",
+  "--update-locks",
+  "--configuration-cache-problems",
+  "--tests",
+  "--dependency",
+  "--configuration",
+  "--task",
+  "--type",
+  "--dsl",
+  "--package",
+  "--project-name",
+  "--test-framework",
+  "--gradle-version",
+  "--distribution-type",
+  "--gradle-distribution-url",
+  "--gradle-distribution-sha256-sum",
+  "--args",
+  "--jvm-version",
+  "--jvm-vendor",
+  "--group",
+  "--property",
+  "--variant",
+  "--java-version",
+  "--insecure-protocol",
+  "--network-timeout",
+]);
+
 export function gradleTaskConfig(
   model: GradleModel,
   project: GradleProject,
   tasks: readonly string[],
   options: GradleRunOptions,
 ): RunConfig {
-  const args = tasks.map((t) => (t.startsWith("-") || t.startsWith(":") ? t : gradleTaskPath(project, t)));
+  // The value of an option such as `--tests com.Foo` is not a task and keeps its text.
+  const args: string[] = [];
+  const names: string[] = [];
+  let value = false;
+  for (const t of tasks) {
+    if (value || t.startsWith("-")) {
+      args.push(t);
+      value = !value && GRADLE_OPTIONS_WITH_VALUE.has(t);
+    } else {
+      args.push(t.startsWith(":") ? t : gradleTaskPath(project, t));
+      names.push(t);
+    }
+  }
   if (options.offline && !args.includes("--offline")) args.push("--offline");
   // Typed task names are project-path prefixed above, so the typed line is the one to inspect.
   if (options.skipTests && gradleHasTestTask([model]) && !excludesTest(tasks)) args.push("-x", "test");
-  const names = tasks.filter((t) => !t.startsWith("-"));
   const android = model.projects.some((p) => p.android);
+  // Synced builds report their `Test` tasks (`unitTests`, `functionalTest`); the names cover
+  // aggregate tasks (`check`, `build`) and builds not synced yet.
   const isTest = (t: string) =>
-    /(^|:)(test|check|build|integrationTest)$/.test(t) || (android && /(^|:)test\w+UnitTest$/.test(t));
+    isSyncedGradleTestTask(model.projects, t) ||
+    /(^|:)(test|check|build|integrationTest)$/.test(t) ||
+    (android && /(^|:)test\w+UnitTest$/.test(t));
   return {
     id: `gradle:task:${JSON.stringify([model.dir, project.path])}:${tasks.join(" ")}`,
     name: `${project.name} [${names.join(",")}]`,
@@ -658,7 +751,7 @@ export function gradleTaskConfig(
     // As for Maven: the Gradle JVM / `JAVA_HOME` is derived from Settings at launch, not frozen here.
     env: {},
     detected: false,
-    isTest: !options.skipTests && names.some(isTest),
+    isTest: !options.skipTests && gradleRunTasks(args).some(isTest),
     debugAdapter: null,
   };
 }

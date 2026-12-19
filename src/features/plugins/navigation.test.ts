@@ -380,6 +380,58 @@ describe("a plugin that crashes on a batch", () => {
   });
 });
 
+describe("discovery retry while indexing", () => {
+  it("does not schedule a 1s retry while inventory.indexing is true", async () => {
+    mocks.files.mockResolvedValue({
+      status: "ok",
+      data: { paths: ["/project/A.java"], indexing: true, extensions: ["java"] },
+    });
+    off = startPluginNavigation();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.files).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(mocks.files).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears a pending discovery retry in reset", async () => {
+    mocks.files.mockRejectedValue(new Error("inventory unavailable"));
+    off = startPluginNavigation();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.files).toHaveBeenCalledTimes(1);
+    usePlugins.setState({
+      plugins: usePlugins.getState().plugins.map((p) => ({ ...p, version: "2" })),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.files).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(mocks.files).toHaveBeenCalledTimes(3);
+  });
+
+  it("runs discovery after indexState(false) that arrived during an in-flight request", async () => {
+    let resolve!: (value: { status: "ok"; data: { paths: string[]; indexing: boolean; extensions: string[] } }) => void;
+    mocks.files.mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    );
+    mocks.files.mockResolvedValue({
+      status: "ok",
+      data: { paths: ["/project/A.java"], indexing: false, extensions: ["java"] },
+    });
+    off = startPluginNavigation();
+    await Promise.resolve();
+    expect(mocks.files).toHaveBeenCalledTimes(1);
+    mocks.events.get("indexState")?.({ indexing: false, extensions: ["java"] });
+    resolve({
+      status: "ok",
+      data: { paths: ["/project/A.java"], indexing: true, extensions: ["java"] },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.files).toHaveBeenCalledTimes(2);
+  });
+});
+
 it("matches file names exactly or with * and ?", () => {
   expect(fileNameMatches("BUILD", "BUILD")).toBe(true);
   expect(fileNameMatches("BUILD", "BUILD.bazel")).toBe(false);

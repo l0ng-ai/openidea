@@ -2,11 +2,12 @@ use ide_core::{IdeEvent, RunId, SharedSink};
 #[cfg(unix)]
 use ide_run::CondaEnvironment;
 use ide_run::junit::ReportSnapshot;
-use ide_run::{OutputChunk, ProcessManager, RunConfig, StartOptions};
+use ide_run::{OutputChunk, ProcessManager, RunClient, RunConfig, RunInfo, StartOptions};
 use parking_lot::Mutex;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
@@ -51,15 +52,26 @@ fn cfg(id: &str, command: &str, args: &[&str]) -> RunConfig {
 type Chunks = Arc<Mutex<Vec<OutputChunk>>>;
 
 fn start(h: &Harness, config: &RunConfig) -> (RunId, Chunks) {
+    let (info, chunks) = launch(h, config);
+    assert!(info.running);
+    (info.id, chunks)
+}
+
+/// Starts `config` without expecting it to be running yet: `true` may have exited already.
+fn start_short(h: &Harness, config: &RunConfig) -> (RunId, Chunks) {
+    let (info, chunks) = launch(h, config);
+    (info.id, chunks)
+}
+
+fn launch(h: &Harness, config: &RunConfig) -> (RunInfo, Chunks) {
     let chunks: Chunks = Arc::default();
     let sink = chunks.clone();
     let info = h
         .pm
         .start(h.root.path(), config, &StartOptions::default(), h.sink.clone(), Box::new(move |c| sink.lock().push(c)))
         .expect("start");
-    assert!(info.running);
     assert_eq!(info.config_id, config.id);
-    (info.id, chunks)
+    (info, chunks)
 }
 
 fn wait_exit(h: &Harness, id: RunId, timeout: Duration) -> Option<i32> {
@@ -97,6 +109,17 @@ fn wait_for(chunks: &Chunks, needle: &str) -> String {
         assert!(Instant::now() < deadline, "timed out waiting for {needle:?}; got {out:?}");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+fn descendant_output_after_exit_does_not_hold_run_open() {
+    let h = harness();
+    let config = cfg("t:yes-bg", "/bin/sh", &["-c", "(yes) & exit 0"]);
+    let (id, _chunks) = start_short(&h, &config);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let code = wait_exit(&h, id, deadline.saturating_duration_since(Instant::now()));
+    assert_eq!(code, Some(0));
+    assert!(Instant::now() < deadline, "RunExited arrived only after the drain deadline window");
 }
 
 #[test]
@@ -344,7 +367,7 @@ fn stop_kills_whole_process_group() {
 #[test]
 fn running_in_lists_the_live_runs_of_one_project_root() {
     let h = harness();
-    let (done, _) = start(&h, &cfg("t:done", "true", &[]));
+    let (done, _) = start_short(&h, &cfg("t:done", "true", &[]));
     wait_exit(&h, done, Duration::from_secs(5));
     let (id, _) = start(&h, &cfg("t:serve", "sleep", &["30"]));
     let running: Vec<_> = h.pm.running_in(h.root.path()).into_iter().map(|r| (r.id, r.name)).collect();
@@ -361,7 +384,7 @@ fn running_in_lists_the_live_runs_of_one_project_root() {
 fn list_prunes_finished_runs_of_same_config() {
     let h = harness();
     let config = cfg("t:list", "true", &[]);
-    let (first, _) = start(&h, &config);
+    let (first, _) = start_short(&h, &config);
     wait_exit(&h, first, Duration::from_secs(10));
     assert!(h.pm.list().iter().any(|r| r.id == first && !r.running));
 
@@ -468,7 +491,7 @@ fn relative_program_resolves_against_cwd() {
 fn exit_event_goes_to_the_starters_sink_only() {
     let h = harness();
     let (other_sink, other_events) = channel_sink();
-    let (mine, _) = start(&h, &cfg("t:mine", "true", &[]));
+    let (mine, _) = start_short(&h, &cfg("t:mine", "true", &[]));
     let info =
         h.pm.start(h.root.path(), &cfg("t:other", "true", &[]), &StartOptions::default(), other_sink, Box::new(|_| {}))
             .unwrap();
@@ -1067,4 +1090,113 @@ fn generic_conda_launchers_use_the_selected_interpreter() {
         assert_eq!(code, Some(0), "{command}");
         assert_eq!(out, expected, "{command}");
     }
+}
+
+fn wait_file_contains(path: &Path, needle: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(saved) = std::fs::read_to_string(path)
+            && saved.contains(needle)
+        {
+            return saved;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {needle:?} in {}", path.display());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn wait_exit_code(h: &Harness, id: RunId, timeout: Duration) -> Option<i32> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match h.pm.exit_code(id) {
+            Ok(Some(code)) => return code,
+            Ok(None) => {}
+            Err(e) => panic!("exit_code: {e}"),
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for run {id} to exit");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn two_line_output_file_config(id: &str) -> RunConfig {
+    let mut config = cfg(id, "/bin/sh", &["-c", "printf 'first\\n'; sleep 1; printf 'second\\n'"]);
+    config.extras.output_file = Some("logs/out.log".into());
+    config
+}
+
+fn assert_output_file_kept_both_lines(root: &Path) {
+    let saved = std::fs::read_to_string(root.join("logs/out.log")).unwrap();
+    assert!(saved.contains("first\n"), "{saved}");
+    assert!(saved.contains("second\n"), "{saved}");
+    assert_eq!(saved.matches("first\n").count(), 1, "reconnect must not rewrite the file: {saved}");
+}
+
+#[test]
+fn reattach_keeps_saving_console_output_to_file() {
+    let h = harness();
+    let config = two_line_output_file_config("t:reattach-file");
+    let (id, _) = start(&h, &config);
+    wait_file_contains(&h.root.path().join("logs/out.log"), "first\n");
+    let attached: Chunks = Arc::default();
+    let sink = attached.clone();
+    let (reattach_sink, _) = channel_sink();
+    h.pm.reattach(id, reattach_sink, Box::new(move |c| sink.lock().push(c))).expect("reattach");
+    assert_eq!(wait_exit_code(&h, id, Duration::from_secs(10)), Some(0));
+    wait_for(&attached, "second");
+    assert_output_file_kept_both_lines(h.root.path());
+}
+
+#[test]
+fn detach_output_keeps_saving_console_output_to_file() {
+    let h = harness();
+    let config = two_line_output_file_config("t:detach-file");
+    let (id, _) = start(&h, &config);
+    wait_file_contains(&h.root.path().join("logs/out.log"), "first\n");
+    h.pm.detach_output();
+    assert_eq!(wait_exit(&h, id, Duration::from_secs(10)), Some(0));
+    assert_output_file_kept_both_lines(h.root.path());
+}
+
+#[test]
+fn reattach_keeps_the_start_time_sink_wrapper() {
+    let h = harness();
+    let seen_exit = Arc::new(AtomicBool::new(false));
+    let flag = seen_exit.clone();
+    let chunks: Chunks = Arc::default();
+    let output = chunks.clone();
+    let client = RunClient::new(h.sink.clone(), move |c| output.lock().push(c));
+    let inner = client.shared_sink();
+    let wrapped: SharedSink = Arc::new(move |event: IdeEvent| {
+        if matches!(event, IdeEvent::RunExited { .. }) {
+            flag.store(true, Ordering::SeqCst);
+        }
+        inner.emit(event);
+    });
+    let tap = client.clone();
+    let config = cfg("t:reattach-sink", "/bin/sh", &["-c", "printf 'first\\n'; sleep 1; printf 'second\\n'"]);
+    let info =
+        h.pm.start_tapped(
+            h.root.path(),
+            &config,
+            &StartOptions::default(),
+            client,
+            wrapped,
+            Box::new(move |c| tap.emit_output(c)),
+        )
+        .expect("start");
+    wait_for(&chunks, "first");
+    let (reattach_sink, reattach_events) = channel_sink();
+    h.pm.reattach(info.id, reattach_sink, Box::new(|_| {})).expect("reattach");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match reattach_events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(IdeEvent::RunExited { run, code }) if run == info.id => {
+                assert_eq!(code, Some(0));
+                break;
+            }
+            Ok(_) => {}
+            Err(e) => panic!("RunExited did not reach the reattached sink: {e}"),
+        }
+    }
+    assert!(seen_exit.load(Ordering::SeqCst), "start-time sink wrapper missed RunExited");
 }

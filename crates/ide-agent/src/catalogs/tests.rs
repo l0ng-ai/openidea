@@ -713,6 +713,62 @@ async fn a_task_replaces_a_discovery_session_reported_missing_in_error_details()
 }
 
 #[tokio::test]
+async fn a_task_replaces_a_discovery_session_reported_resource_not_found_by_qwen() {
+    use crate::{AgentPrompt, AgentStatus, NewAgentTask};
+
+    let tmp = tempfile::tempdir().unwrap();
+    configure(tmp.path(), "one");
+    let mut harness = Harness::with_initialize(json!({
+        "protocolVersion": 1,
+        "agentCapabilities": { "sessionCapabilities": { "resume": {} } },
+    }));
+    let manager = make_manager(tmp.path(), Arc::default(), &harness);
+    let mut updates = events(&manager);
+    manager.refresh_models(PROVIDER, true, None).unwrap();
+    let discovery = harness.next().await;
+    assert_eq!(discovery.method, "session/new");
+    discovery.reply.send(Ok(response(&["a"], &["low"]))).unwrap();
+    completed(&mut updates).await;
+    stopped(&harness).await;
+
+    let task = manager
+        .create(NewAgentTask {
+            prompt: AgentPrompt { text: "Test".into(), ..Default::default() },
+            provider: PROVIDER.into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let resume = harness.next().await;
+    assert_eq!(resume.method, "session/resume");
+    assert_eq!(resume.params["sessionId"], "discovery-only");
+    resume
+        .reply
+        .send(Err(json!({
+            "code": -32002,
+            "message": "Resource not found: session:discovery-only"
+        })))
+        .unwrap();
+    let new = tokio::select! {
+        request = harness.next() => request,
+        _ = wait_for_chat(&manager, &task.id, AgentStatus::Failed) => {
+            panic!("expected session/new, got {:?}", manager.task(&task.id).unwrap().state.lock().task.error)
+        }
+    };
+    assert_eq!(new.method, "session/new");
+    let mut fresh = response(&["a"], &["low"]);
+    fresh["sessionId"] = json!("fresh");
+    new.reply.send(Ok(fresh)).unwrap();
+    let prompt = harness.next().await;
+    assert_eq!(prompt.method, "session/prompt");
+    assert_eq!(prompt.params["sessionId"], "fresh");
+    prompt.reply.send(Ok(json!({ "stopReason": "end_turn" }))).unwrap();
+    wait_for_chat(&manager, &task.id, AgentStatus::Ready).await;
+    assert!(!AgentCatalogs::is_reserved_session(&manager.shared, PROVIDER, "discovery-only"));
+    manager.shutdown();
+}
+
+#[tokio::test]
 async fn a_session_adds_the_efforts_of_a_model_discovery_did_not_read() {
     let tmp = tempfile::tempdir().unwrap();
     configure(tmp.path(), "one");

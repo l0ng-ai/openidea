@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { PluginInfo, ViewEvent } from "@/bindings";
 import { useContributions } from "@/workbench/contributions";
-import { createMemoryPluginsBackend, setPluginsBackend } from "../backend";
+import { createMemoryPluginsBackend, setPluginsBackend, type PluginsBackend } from "../backend";
+import { projectSettingsDialog } from "../settingsPages";
 import { usePlugins } from "../store";
 import { FRAME_TAG, frameDocument } from "../views/frame";
 import {
@@ -89,6 +90,42 @@ describe("frame bridge: autofocus", () => {
 });
 
 describe("plugin dialogs", () => {
+  it("opens page action dialogs in Settings and returns focus on close", async () => {
+    let emit!: Parameters<PluginsBackend["onEvent"]>[0];
+    const off = vi.fn();
+    const viewEvent = vi.fn(async () => {});
+    setPluginsBackend({
+      ...createMemoryPluginsBackend([]),
+      webPageUrl: async () => "about:blank",
+      viewEvent,
+      onEvent(handler) {
+        emit = handler;
+        return off;
+      },
+    });
+    usePlugins.setState({ plugins: [{ id: "acme.sql", hasCode: true, capabilities: [] } as unknown as PluginInfo] });
+    const dispose = projectSettingsDialog("acme.sql", decl);
+    try {
+      const action = render(<button>Manage password</button>).getByRole("button");
+      action.focus();
+      emit({ type: "revealView", pluginId: "other", view: decl.id });
+      expect(registered()).toBeUndefined();
+      emit({ type: "revealView", pluginId: "acme.sql", view: decl.id });
+      await waitFor(() => expect(registered()).toBeDefined());
+      const Overlay = registered()!.component;
+      render(<Overlay />);
+      await waitFor(() => expect(document.activeElement?.tagName).toBe("IFRAME"));
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(viewEvent).toHaveBeenCalledWith("acme.sql", decl.id, { kind: "closed" }, null);
+      expect(document.activeElement).toBe(action);
+    } finally {
+      dispose();
+    }
+    expect(off).toHaveBeenCalledOnce();
+    expect(registered()).toBeUndefined();
+  });
+
   async function opened(d: DialogDecl = decl) {
     const events: ViewEvent[] = [];
     setPluginsBackend({

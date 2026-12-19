@@ -78,12 +78,17 @@ export function findTab(s: TabsState, key: string, paneId?: string): { paneId: s
   return null;
 }
 
-/** Pane ids in visual order (depth-first through the layout). */
-export function paneIds(s: TabsState): string[] {
+/** Pane ids in visual order (depth-first through a layout tree). */
+export function layoutPaneIds(node: LayoutNode): string[] {
   const out: string[] = [];
   const walk = (n: LayoutNode) => (n.kind === "pane" ? out.push(n.paneId) : n.children.forEach(walk));
-  walk(s.layout);
+  walk(node);
   return out;
+}
+
+/** Pane ids in visual order (depth-first through the layout). */
+export function paneIds(s: TabsState): string[] {
+  return layoutPaneIds(s.layout);
 }
 
 /** Every distinct input key open in any pane. */
@@ -216,6 +221,28 @@ export function openTab(
   pane = { ...pane, tabs, active, mru: activate ? mru : [...mru, tab.id] };
   pane = activate ? touch(pane, tab.id) : { ...pane, active: pane.active ?? tab.id };
   return { state: { ...withPane(s, pane), activePane: activate ? paneId : s.activePane }, tabId: tab.id };
+}
+
+/**
+ * Shows `input` in place of tab `tabId`, as a new tab with its pins and position. A tab of the pane
+ * that already shows `input` stands in for it.
+ */
+export function replaceTab(
+  s: TabsState,
+  paneId: string,
+  tabId: string,
+  input: EditorInput,
+): { state: TabsState; tabId: string } {
+  const pane = paneOf(s, paneId);
+  const active = pane.active === tabId;
+  const open = pane.tabs.find((t) => t.input.key === input.key);
+  const id = open?.id ?? nextId("tab");
+  const tabs = open
+    ? pane.tabs.filter((t) => t.id !== tabId)
+    : pane.tabs.map((t) => (t.id === tabId ? { ...t, id, input } : t));
+  const mru = open ? pane.mru.filter((t) => t !== tabId) : pane.mru.map((t) => (t === tabId ? id : t));
+  const next = { ...pane, tabs, mru };
+  return { state: withPane(s, active ? touch(next, id) : next), tabId: id };
 }
 
 export function activateTab(s: TabsState, paneId: string, tabId: string): TabsState {

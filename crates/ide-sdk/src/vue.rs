@@ -61,30 +61,7 @@ pub(crate) fn vue_project(root: &Path) -> bool {
 /// `server_root`, or a `.vue` source file under `server_root`) uses Vue. Used to keep the
 /// Vue tsserver plugins and 8 GB hybrid-mode heap cap out of non-Vue JS/TS projects.
 pub(crate) fn used(server_root: &Path, project_root: &Path) -> bool {
-    if server_root.ancestors().any(vue_project)
-        || (server_root != project_root && project_root.ancestors().any(vue_project))
-    {
-        return true;
-    }
-    const MAX_DEPTH: usize = 4;
-    const MAX_ENTRIES: usize = 50_000;
-    let mut walker = ignore::WalkBuilder::new(server_root);
-    walker
-        .max_depth(Some(MAX_DEPTH))
-        .require_git(ide_core::ignored::inside_git_repo(server_root))
-        .follow_links(false)
-        .filter_entry(|e| {
-            e.depth() == 0
-                || !matches!(e.file_name().to_str(), Some("node_modules" | ".git" | "dist" | "build" | "target"))
-        });
-    walker.build().take(MAX_ENTRIES).flatten().any(|entry| {
-        if !entry.file_type().is_some_and(|t| t.is_file()) {
-            return false;
-        }
-        let path = entry.path();
-        path.extension().and_then(OsStr::to_str) == Some(EXTENSION)
-            || (entry.file_name() == "package.json" && manifest_uses_vue(path))
-    })
+    crate::npm::project_uses(server_root, project_root, vue_project, manifest_uses_vue, EXTENSION)
 }
 
 /// vtsls `globalPlugins` entry loading the Vue plugin shipped with `package`.

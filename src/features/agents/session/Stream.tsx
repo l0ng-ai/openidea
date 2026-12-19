@@ -41,6 +41,7 @@ import {
   type ReplyTurn,
   type SubagentEntry,
 } from "../model";
+import { isHiddenPermission } from "../permission";
 import { selectionIn } from "../selection";
 import styles from "../Session.module.css";
 import { useObservabilityUi } from "../observabilityModel";
@@ -56,6 +57,7 @@ import {
   type ConversationRow,
 } from "./conversationRows";
 import { firstEntry, firstTurn } from "../historyPage";
+import { useActiveWorkspace } from "@/platform/phoneWorkspace";
 import { FindBar } from "./FindBar";
 import { KeepFoldHeader, OpenFolds } from "./Folds";
 import { Entry, UserMessage } from "./messages";
@@ -402,11 +404,13 @@ function isInteractiveTarget(target: EventTarget | null): boolean {
   );
 }
 
+const isProcessOrHidden = (entry: AgentEntry) => isProcessEntry(entry) || isHiddenPermission(entry);
+
 /** First entry index painted for a `shown` tail cap, keeping a leading process run intact. */
 function historyStart(entries: readonly AgentEntry[], shown: number): number {
   let start = Math.max(0, entries.length - shown);
   // Keep a process run intact so prepending never replaces the anchored row.
-  while (start > 0 && isProcessEntry(entries[start]!) && isProcessEntry(entries[start - 1]!)) start--;
+  while (start > 0 && isProcessOrHidden(entries[start]!) && isProcessOrHidden(entries[start - 1]!)) start--;
   return start;
 }
 
@@ -446,6 +450,7 @@ export function Stream({
   const offset = firstEntry(entries);
   const child = subagent?.id ?? null;
   const positions = useAgents.getState().scrollPositions;
+  const phone = useActiveWorkspace((s) => !!s.current);
   const [follow] = useState(() => createStreamFollow(key, positions, entries === null));
   const restored = useRef(false);
   const pending = useAgents((s) => (subagent ? undefined : s.pendingPrompts.get(task.id)));
@@ -908,10 +913,11 @@ export function Stream({
       if (restored.current) {
         const top =
           latest.current.visible && el.ownerDocument.visibilityState !== "hidden" ? el.scrollTop : follow.position.top;
-        follow.save(top);
+        // Restore the same suffix after a phone workspace switch, not this offset in a newer tail.
+        follow.save(top, follow.position.stick, phone ? firstEntry(latest.current.entries) : undefined);
       }
     };
-  }, [follow, loadWhenStill, pinEnd, trimSlack, updateJumpVisibility]);
+  }, [follow, loadWhenStill, pinEnd, trimSlack, updateJumpVisibility, phone]);
   /**
    * The wheel scrolls the innermost container under the pointer, and only that one: a run of
    * calls from its headers, a tool output from its text, the conversation elsewhere. A container
@@ -1300,7 +1306,7 @@ export function Stream({
           <div
             ref={ref}
             // The conversation is read and copied like a document; focusable so ⌘F reaches it.
-            className={clsx(styles.stream, selectableText)}
+            className={clsx(styles.stream, !visible && styles.streamHidden, selectableText)}
             tabIndex={-1}
             onFocusCapture={() => {
               follow.resetInput();

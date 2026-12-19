@@ -284,6 +284,25 @@ describe("Find in Files popup", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("closes when focus leaves it for an editor, not when a closing menu refocuses the editor", async () => {
+    render(
+      <>
+        <button type="button">Menu item</button>
+        <div className="cm-editor">
+          <input aria-label="Editor input" />
+        </div>
+        <FindInFilesOverlay />
+      </>,
+    );
+    act(() => showFindPopup(false, { query: "order" }));
+    await settle();
+    const editor = screen.getByLabelText("Editor input");
+    fireEvent.focusIn(editor, { relatedTarget: screen.getByRole("button", { name: "Menu item" }) });
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    fireEvent.focusIn(editor, { relatedTarget: field() });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
   it("ignores a saved pin on phones", async () => {
     useFindPopup.setState({ pinned: true });
     useFormFactor.setState({ formFactor: "phone", touch: true });

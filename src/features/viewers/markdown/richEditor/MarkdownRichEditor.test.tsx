@@ -295,6 +295,62 @@ describe("MarkdownRichEditor (TipTap strictly-Markdown WYSIWYG)", () => {
     });
   });
 
+  it("previews a drag at the displayed zoom, cancels cleanly, and commits only on release", async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"></svg>';
+    vi.mocked(imageUrl).mockResolvedValue(`data:image/svg+xml;base64,${btoa(svg)}`);
+    const source = '![Diagram](./flow.svg "Steps")\n';
+    const { view } = mountBackedEditor(source);
+    const handle = await screen.findByRole("slider", { name: "Image width (px)" });
+    const image = screen.getByRole("img", { name: "Diagram" });
+    const wrap = image.closest<HTMLElement>("[data-natural-width]")!;
+    // The 800px original is fitted to a 400px column, then zoomed to 150%.
+    vi.spyOn(image, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 600, 300));
+    Object.defineProperty(image.closest("p")!, "clientWidth", { value: 400 });
+    handle.style.setProperty("--markdown-zoom-scale", "1.5");
+    handle.setPointerCapture = vi.fn();
+    const start = { pointerId: 1, button: 0, clientX: 600, clientY: 300 };
+    const end = { ...start, clientX: 450, clientY: 225 };
+
+    fireEvent.pointerDown(handle, start);
+    fireEvent.pointerMove(handle, end);
+    expect(wrap.style.getPropertyValue("--image-width")).toBe("300px");
+    expect(view.state.doc.toString()).toBe(source);
+    fireEvent.pointerCancel(handle, end);
+    expect(wrap.style.getPropertyValue("--image-width")).toBe("800px");
+    expect(view.state.doc.toString()).toBe(source);
+
+    fireEvent.pointerDown(handle, start);
+    fireEvent.pointerMove(handle, { ...start, clientX: 900 });
+    fireEvent.pointerUp(handle, { ...start, clientX: 900 });
+    expect(view.state.doc.toString()).toBe(source);
+
+    fireEvent.pointerDown(handle, start);
+    fireEvent.pointerMove(handle, end);
+    fireEvent.pointerUp(handle, end);
+    expect(view.state.doc.toString()).toBe('<img src="./flow.svg" alt="Diagram" title="Steps" width="300">\n');
+    expect(imageUrl).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(view.state.doc.toString()).toBe(source);
+  });
+
+  it("shows saved widths without enabling edits or loading remote images in read-only files", async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"></svg>';
+    vi.mocked(imageUrl).mockResolvedValue(`data:image/svg+xml;base64,${btoa(svg)}`);
+    const source = [
+      '<img src="diagram.svg" alt="Diagram" width="200">',
+      "",
+      '<img src="https://example.com/cover.png" alt="Cover" width="160">',
+      "",
+    ].join("\n");
+    const { view } = mountBackedEditor(source, true);
+    const image = await screen.findByRole("img", { name: "Diagram" });
+    expect(image.closest<HTMLElement>("[data-natural-width]")?.style.getPropertyValue("--image-width")).toBe("200px");
+    expect(screen.queryByRole("slider")).toBeNull();
+    expect(screen.queryByRole("img", { name: "Cover" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Load image from example.com" })).toBeInTheDocument();
+    expect(view.state.doc.toString()).toBe(source);
+  });
+
   it("highlights matching occurrences when selecting a word in Live Preview according to highlightSelection", async () => {
     const doc = "Across yolo, mango, and ops.\n\nSee yolo/lib/blobfile and yolo/lib/boostedblob.\n";
     const { rendered } = mountBackedEditor(doc);

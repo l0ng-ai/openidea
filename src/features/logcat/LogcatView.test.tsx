@@ -6,6 +6,8 @@ import type { AndroidDevice, IdeError, BootedSimulator, LogcatLine, RequestId } 
 import { LogcatView } from "./LogcatView";
 import { resetLogcat, useLogcat } from "./store";
 import { initAndroidModules, useAndroidModules } from "@/platform/android";
+import { useProject } from "@/platform/project";
+import styles from "./Logcat.module.css";
 
 const android = vi.hoisted(() => ({ users: 0 }));
 vi.mock("@/platform/android", async (original) => ({
@@ -200,4 +202,54 @@ it("loads the Android modules while open, without the Project tool window", asyn
   cleanup();
   expect(android.users).toBe(0);
   clearMocks();
+});
+
+describe("Soft-Wrap", () => {
+  let writes: [string, string, string][];
+  beforeEach(() => {
+    resetLogcat();
+    writes = [];
+    useProject.setState({ settings: null });
+    mockIPC((cmd, args) => {
+      if (cmd === "android_devices") return devices;
+      if (cmd === "ios_booted_simulators") return [];
+      if (cmd === "android_logcat") return new Promise(() => {});
+      if (cmd === "settings_set") {
+        // The host writes the dotted key and answers with the new settings.
+        const { scope, key, value } = args as { scope: string; key: string; value: string };
+        writes.push([scope, key, value]);
+        return { console: { softWrap: JSON.parse(value) as boolean } };
+      }
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    clearMocks();
+    resetLogcat();
+    useProject.setState({ settings: null });
+  });
+  const toggle = () => screen.getByRole("button", { name: "Soft-Wrap" });
+
+  it("keeps long lines on one row by default, as the consoles do", async () => {
+    await act(async () => void render(<LogcatView />));
+    expect(toggle()).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("log", { name: "Device log" })).toHaveClass(styles.noWrap!);
+  });
+
+  it("follows and writes the shared console setting", async () => {
+    useProject.setState({ settings: { console: { softWrap: true } } as never });
+    await act(async () => void render(<LogcatView />));
+    const log = screen.getByRole("log", { name: "Device log" });
+    expect(toggle()).toHaveAttribute("aria-pressed", "true");
+    expect(log).not.toHaveClass(styles.noWrap!);
+
+    await act(async () => void fireEvent.click(toggle()));
+    expect(writes).toEqual([["global", "console.softWrap", "false"]]);
+    expect(toggle()).toHaveAttribute("aria-pressed", "false");
+    expect(log).toHaveClass(styles.noWrap!);
+
+    await act(async () => void fireEvent.click(toggle()));
+    expect(writes.at(-1)).toEqual(["global", "console.softWrap", "true"]);
+    expect(log).not.toHaveClass(styles.noWrap!);
+  });
 });

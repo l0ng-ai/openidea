@@ -208,6 +208,10 @@ pub struct AgentTask {
     pub usage: Option<AgentUsage>,
     /// Messages waiting for the current turn to end, oldest first.
     pub queue: Vec<AgentQueued>,
+    /// Messages sent into the running turn that the agent has not taken yet, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub steering: Vec<AgentQueued>,
     #[serde(default)]
     pub capabilities: AgentCapabilities,
     /// When a [`AgentStatus::Limited`] task's limit resets (ms since the epoch), if the agent said.
@@ -554,9 +558,29 @@ pub struct AgentPrompt {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[specta(optional)]
     pub target_config: Vec<AgentConfigChoice>,
+    /// Promote this task to a swarm coordinator before dispatching this message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub swarm: bool,
     pub text: String,
     pub files: Vec<IpcPath>,
     pub images: Vec<AgentImage>,
+    /// The file open in the editor when the message was sent. Only a hint of where the user
+    /// is looking; unlike `files`, its text is never embedded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub editor: Option<EditorContext>,
+}
+
+/// The editor state the user's message was sent from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorContext {
+    pub path: IpcPath,
+    /// The file's tab was shown; `false` while another tab (this chat) was.
+    pub visible: bool,
+    /// The editor holds changes that are not saved to the file.
+    pub dirty: bool,
 }
 
 /// Provenance carried with a scheduled turn (`SameTask`, `Send Later`, or `/loop`), including
@@ -731,6 +755,14 @@ pub struct AgentFormOption {
     pub label: String,
     #[serde(default)]
     pub description: String,
+}
+
+/// A URL the agent asks the user to open out of band (ACP `elicitation/create`, URL mode).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentUrlElicitation {
+    pub elicitation_id: String,
+    pub url: String,
 }
 
 /// High-level semantic category of an agent tool call for observability attribution.
@@ -959,11 +991,19 @@ pub enum AgentEntry {
         /// field name to its values, `decline`, or nothing to cancel.
         #[serde(default)]
         form: Option<AgentForm>,
+        /// Set when the agent asks the user to open an external URL out of band (ACP URL elicitation);
+        /// answered with `accept`, `decline`, or nothing to cancel.
+        #[serde(default)]
+        url_elicitation: Option<AgentUrlElicitation>,
         /// Name of the chosen option, or `None` while pending. Cancelled requests read "Cancelled".
         chosen: Option<String>,
     },
     Error {
         message: String,
+        /// A notice the agent reported (a config warning) rather than a failure.
+        #[serde(default)]
+        #[specta(optional)]
+        warning: bool,
     },
 }
 
@@ -1000,9 +1040,15 @@ pub struct AgentProvider {
     /// The built-in agent this one is an instance of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
+    /// The logo its agent file or the ACP Registry gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<AgentIcon>,
     /// A built-in agent, of which another instance can be added.
     #[serde(default)]
     pub can_duplicate: bool,
+    /// It takes model IDs it doesn't list, so one can be typed in.
+    #[serde(default)]
+    pub accepts_any_model: bool,
     /// Environment variables it starts with (from its agent file).
     pub env: BTreeMap<String, String>,
     /// Settings (models, modes…) the agent offered last time it ran; empty before its first session.
@@ -1013,6 +1059,20 @@ pub struct AgentProvider {
     /// Slash commands it offered last time.
     pub commands: Vec<AgentCommand>,
     pub source: AgentSource,
+}
+
+/// An agent's own logo. Images are `data:` or HTTPS URLs, to be shown only as an `<img>`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentIcon {
+    /// The files its own agent file names (`icon`, `iconDark`).
+    pub file: Option<String>,
+    pub file_dark: Option<String>,
+    /// The images in those files; `None` for one that cannot be used.
+    pub url: Option<String>,
+    pub url_dark: Option<String>,
+    /// The ACP Registry's single-colour icon, drawn in black.
+    pub registry_url: Option<String>,
 }
 
 /// The installs of a built-in agent's CLI that its Executable setting offers, and how to
@@ -1365,6 +1425,15 @@ pub enum AgentEvent {
         task: String,
         event_id: String,
         reason: AgentAttentionReason,
+    },
+    /// A transient notice from the agent (`session/update` with `sessionUpdate: "notice"`).
+    Notice {
+        task: String,
+        severity: String,
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        description: Option<String>,
     },
 }
 
@@ -2246,6 +2315,13 @@ pub struct CustomAgentInput {
     pub args: Vec<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// SVG or PNG files on the machine that runs the agent, shown as its logo.
+    #[serde(default)]
+    #[specta(optional)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub icon_dark: Option<String>,
 }
 
 /// What importing one entry of a JetBrains `acp.json` file did.

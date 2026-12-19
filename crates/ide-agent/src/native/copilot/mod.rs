@@ -38,6 +38,10 @@ const DISCOVER_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(5) } else
 const CATALOG_FRESH_FOR: Duration = Duration::from_secs(15 * 60);
 const EARLY_CANCEL: Duration = Duration::from_secs(2);
 const EXIT_GRACE: Duration = Duration::from_millis(100);
+const TITLE_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(5) } else { Duration::from_secs(20) };
+const TITLE_SYSTEM_PROMPT: &str = "Name this task for a sidebar list. Reply with only a short, specific title \
+    (3 to 6 words, sentence case) in the language the user writes in. Preserve product names, technical terms, and \
+    identifiers. Drop filler like \"help with\" or \"question about\". No quotes, markdown, or trailing punctuation.";
 
 /// How a Copilot headless failure should fall back to `copilot --acp`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -497,6 +501,8 @@ pub(super) fn attach_with_context(
         state: Mutex::new(State::default()),
         catalog: Mutex::new(None),
         catalog_fetch: tokio::sync::Mutex::new(()),
+        utility_model: Mutex::new(UtilityModelState::Unknown),
+        utility_model_fetch: tokio::sync::Mutex::new(()),
         config_mu: tokio::sync::Mutex::new(()),
         refresh_queue: Mutex::new(RefreshQueue::default()),
     });
@@ -588,6 +594,20 @@ struct RefreshQueue {
     sessions: HashSet<String>,
 }
 
+#[derive(Default)]
+enum UtilityModelState {
+    #[default]
+    Unknown,
+    Unavailable,
+    Model(translate::UtilityModel),
+}
+
+struct UtilitySession {
+    reply: String,
+    streamed: bool,
+    done: Option<oneshot::Sender<Option<String>>>,
+}
+
 struct CopilotShim {
     me: Weak<CopilotShim>,
     runtime: tokio::runtime::Handle,
@@ -599,6 +619,8 @@ struct CopilotShim {
     state: Mutex<State>,
     catalog: Mutex<Option<CatalogSlot>>,
     catalog_fetch: tokio::sync::Mutex<()>,
+    utility_model: Mutex<UtilityModelState>,
+    utility_model_fetch: tokio::sync::Mutex<()>,
     config_mu: tokio::sync::Mutex<()>,
     refresh_queue: Mutex<RefreshQueue>,
 }
@@ -606,6 +628,7 @@ struct CopilotShim {
 #[derive(Default)]
 struct State {
     sessions: HashMap<String, SessionEntry>,
+    utility_sessions: HashMap<String, UtilitySession>,
     gone: bool,
 }
 
@@ -623,10 +646,30 @@ struct SessionEntry {
     /// Counts explicit `session/set_config_option` commits so an async catalog refresh never
     /// overwrites a newer user setting change.
     config_seq: u64,
+    /// `_meta.openidea.ephemeral`: short-lived internal sessions skip automatic naming.
+    ephemeral: bool,
+    /// The session already has a genuine title (generated, renamed, or persisted on disk).
+    named: bool,
+    /// A background utility-model title generation is currently in flight for this session.
+    naming: bool,
+    /// Prevents retrying naming twice within the same turn (reset at the start of each turn).
+    tried_this_turn: bool,
+    /// Whether `workspace.yaml` already answered whether a resumed session had a real name.
+    workspace_named_known: bool,
+    /// Exact prompt text sent on the first turn, used to detect raw-prompt `session.title_changed` echoes.
+    first_sent_prompt: Option<String>,
+    /// Exact prompt text sent on the latest turn, so late raw-prompt echoes (e.g. after an image-only turn) are also filtered.
+    last_sent_prompt: Option<String>,
+    /// Clean user text from the first prompt (without generated image filenames), for title summarization.
+    title_prompt: Option<String>,
+    /// Attached file names from the first prompt, for title summarization context.
+    title_files: Vec<String>,
+    /// Most recent title emitted via `session_info_update`, to avoid duplicate notifications.
+    last_title: Option<String>,
 }
 
 impl SessionEntry {
-    fn new(settings: Settings) -> Self {
+    fn new(settings: Settings, ephemeral: bool, named: bool, workspace_named_known: bool) -> Self {
         Self {
             settings,
             translator: EventTranslator::default(),
@@ -636,6 +679,16 @@ impl SessionEntry {
             main_busy: false,
             tasks_seq: 0,
             config_seq: 0,
+            ephemeral,
+            named,
+            naming: false,
+            tried_this_turn: false,
+            workspace_named_known,
+            first_sent_prompt: None,
+            last_sent_prompt: None,
+            title_prompt: None,
+            title_files: Vec::new(),
+            last_title: None,
         }
     }
 }
@@ -966,8 +1019,9 @@ impl CopilotShim {
                 .await;
         }
 
+        let ephemeral = params.pointer("/_meta/openidea/ephemeral").and_then(Value::as_bool).unwrap_or(false);
         let options = models::config_options(&catalog, &settings);
-        self.state.lock().sessions.insert(session_id.clone(), SessionEntry::new(settings));
+        self.state.lock().sessions.insert(session_id.clone(), SessionEntry::new(settings, ephemeral, false, false));
         self.publish_commands(&session_id, cwd);
         Ok(json!({
             "sessionId": session_id,
@@ -1031,8 +1085,12 @@ impl CopilotShim {
                 needs_refresh = true;
             }
         }
+        let already_named = workspace_already_named(&resumed).await;
         let options = models::config_options(&catalog, &settings);
-        self.state.lock().sessions.insert(actual_id.clone(), SessionEntry::new(settings));
+        self.state.lock().sessions.insert(
+            actual_id.clone(),
+            SessionEntry::new(settings, false, already_named.unwrap_or(false), already_named.is_some()),
+        );
         self.publish_commands(&actual_id, cwd);
         self.sync_usage_metrics(&actual_id);
         if needs_refresh {
@@ -1142,6 +1200,20 @@ impl CopilotShim {
         let updates = {
             let mut state = self.state.lock();
             let Some(entry) = state.sessions.get_mut(session_id) else { return };
+            for event in events {
+                if event.get("type").and_then(Value::as_str) == Some("user.message")
+                    && event.get("agentId").and_then(Value::as_str).is_none_or(str::is_empty)
+                    && let Some(text) = event.pointer("/data/content").and_then(Value::as_str).map(str::trim)
+                    && !text.is_empty()
+                {
+                    entry.first_sent_prompt.get_or_insert_with(|| text.to_owned());
+                    entry.title_prompt.get_or_insert_with(|| text.to_owned());
+                    if !entry.workspace_named_known {
+                        entry.named = true;
+                    }
+                    break;
+                }
+            }
             events
                 .iter()
                 .flat_map(|event| entry.translator.translate_history(session_id, event, None).updates)
@@ -1466,8 +1538,9 @@ impl CopilotShim {
             return Ok(json!({}));
         }
 
+        let (user_text, attached_files) = prompt_title_inputs(blocks);
         let (done_tx, done_rx) = oneshot::channel();
-        let (agent_mode, cancelled_early) = {
+        let (agent_mode, cancelled_early, set_first_sent, prev_last_sent, set_title_prompt, set_title_files) = {
             let mut st = self.state.lock();
             let entry =
                 st.sessions.get_mut(&session_id).ok_or_else(|| invalid(format!("unknown session {session_id}")))?;
@@ -1475,11 +1548,31 @@ impl CopilotShim {
             entry.translator.reset_turn();
             entry.temp_files.extend(temp_files);
             let mode = entry.settings.mode.wire();
+            let mut set_first_sent = false;
+            let mut prev_last_sent = None;
+            let mut set_title_prompt = false;
+            let mut set_title_files = false;
             if !early {
                 entry.prompt = Some(done_tx);
                 entry.main_busy = true;
+                entry.tried_this_turn = false;
+                if !text.trim().is_empty() {
+                    if entry.first_sent_prompt.is_none() {
+                        entry.first_sent_prompt = Some(text.clone());
+                        set_first_sent = true;
+                    }
+                    prev_last_sent = Some(entry.last_sent_prompt.replace(text.clone()));
+                }
+                if entry.title_prompt.is_none() && !user_text.is_empty() {
+                    entry.title_prompt = Some(user_text);
+                    set_title_prompt = true;
+                }
+                if entry.title_files.is_empty() && !attached_files.is_empty() {
+                    entry.title_files = attached_files;
+                    set_title_files = true;
+                }
             }
-            (mode, early)
+            (mode, early, set_first_sent, prev_last_sent, set_title_prompt, set_title_files)
         };
         if cancelled_early {
             return Ok(json!({ "stopReason": "cancelled" }));
@@ -1499,6 +1592,18 @@ impl CopilotShim {
             if let Some(entry) = self.state.lock().sessions.get_mut(&session_id) {
                 entry.prompt = None;
                 entry.main_busy = false;
+                if set_first_sent {
+                    entry.first_sent_prompt = None;
+                }
+                if let Some(prev) = prev_last_sent {
+                    entry.last_sent_prompt = prev;
+                }
+                if set_title_prompt {
+                    entry.title_prompt = None;
+                }
+                if set_title_files {
+                    entry.title_files.clear();
+                }
             }
             return Err(e);
         }
@@ -1579,6 +1684,74 @@ impl CopilotShim {
                 let _ = tx.send(TurnTerminal::Error { message: "GitHub Copilot exited".into(), data: None });
             }
         }
+        for (_, mut util) in st.utility_sessions.drain() {
+            if let Some(tx) = util.done.take() {
+                let _ = tx.send(None);
+            }
+        }
+    }
+
+    fn handle_utility_event(self: &Arc<Self>, session_id: &str, event: &Value) -> bool {
+        let event_type = event.get("type").and_then(Value::as_str).unwrap_or_default();
+        let data = event.get("data").unwrap_or(&Value::Null);
+        let (matched, finished) = {
+            let mut st = self.state.lock();
+            let Some(util) = st.utility_sessions.get_mut(session_id) else {
+                return false;
+            };
+            let finished = match event_type {
+                "assistant.message_delta" => {
+                    if let Some(delta) = data.get("deltaContent").and_then(Value::as_str)
+                        && !delta.is_empty()
+                    {
+                        util.reply.push_str(delta);
+                        util.streamed = true;
+                    }
+                    None
+                }
+                "assistant.message" => {
+                    if (!util.streamed || util.reply.is_empty())
+                        && let Some(content) = data.get("content").and_then(Value::as_str)
+                        && !content.is_empty()
+                    {
+                        util.reply = content.to_owned();
+                    }
+                    None
+                }
+                "session.idle" => util.done.take().map(|tx| (tx, Some(std::mem::take(&mut util.reply)))),
+                "session.error" => util.done.take().map(|tx| (tx, None)),
+                _ => None,
+            };
+            (true, finished)
+        };
+        if !matched {
+            return false;
+        }
+        if event_type == "permission.requested"
+            && data.get("resolvedByHook").and_then(Value::as_bool) != Some(true)
+            && let Some(request_id) = data.get("requestId").and_then(Value::as_str).map(str::to_owned)
+        {
+            let shim = self.clone();
+            let sid = session_id.to_owned();
+            self.runtime.spawn(async move {
+                let _ = shim
+                    .copilot()
+                    .request::<_, Value>(
+                        "session.permissions.handlePendingPermissionRequest",
+                        json!({
+                            "sessionId": sid,
+                            "requestId": request_id,
+                            "result": { "kind": "denied-interactively-by-user" },
+                        }),
+                        None,
+                    )
+                    .await;
+            });
+        }
+        if let Some((tx, reply)) = finished {
+            let _ = tx.send(reply);
+        }
+        true
     }
 
     fn on_copilot_notification(self: &Arc<Self>, method: &str, params: &Value) {
@@ -1587,6 +1760,10 @@ impl CopilotShim {
         }
         let Some(session_id) = params.get("sessionId").and_then(Value::as_str) else { return };
         let Some(event) = params.get("event") else { return };
+
+        if self.handle_utility_event(session_id, event) {
+            return;
+        }
 
         if event.get("type").and_then(Value::as_str) == Some("permission.requested") {
             self.handle_permission_event(session_id, event);
@@ -1600,7 +1777,8 @@ impl CopilotShim {
         }
 
         let catalog_snapshot = self.cached_catalog();
-        let (updates, done) = {
+        let utility_unavailable = matches!(*self.utility_model.lock(), UtilityModelState::Unavailable);
+        let (updates, done, title_source) = {
             let mut st = self.state.lock();
             let Some(entry) = st.sessions.get_mut(session_id) else { return };
             let state = main_agent.then(|| main_loop_state(event_type)).flatten();
@@ -1612,11 +1790,57 @@ impl CopilotShim {
                 catalog_snapshot.as_deref().and_then(|models| entry.settings.active_context_tokens(models));
             let translated = entry.translator.translate(session_id, event, fallback_limit);
             let mut updates = translated.updates;
+            if let Some(raw_title) = translated.title_changed {
+                let is_echo = entry
+                    .first_sent_prompt
+                    .as_deref()
+                    .is_some_and(|prompt| translate::is_prompt_echo(&raw_title, prompt))
+                    || entry
+                        .last_sent_prompt
+                        .as_deref()
+                        .is_some_and(|prompt| translate::is_prompt_echo(&raw_title, prompt));
+                if !is_echo && let Some(title) = translate::sanitize_title(&raw_title) {
+                    entry.named = true;
+                    if entry.last_title.as_deref() != Some(title.as_str()) {
+                        entry.last_title = Some(title.clone());
+                        updates.push((
+                            session_id.to_owned(),
+                            json!({ "sessionUpdate": "session_info_update", "title": title }),
+                        ));
+                    }
+                }
+            }
             if let Some(state) = autonomous {
                 updates.push((session_id.to_owned(), json!({ "sessionUpdate": SESSION_STATE_UPDATE, "state": state })));
             }
+            let title_source = if main_agent
+                && !utility_unavailable
+                && !entry.ephemeral
+                && !entry.named
+                && !entry.naming
+                && !entry.tried_this_turn
+            {
+                let candidate = if event_type == "assistant.turn_start" {
+                    translate::title_source(entry.title_prompt.as_deref().unwrap_or(""), "", &entry.title_files)
+                } else if matches!(translated.terminal, Some(TurnTerminal::Idle { aborted: false })) {
+                    translate::title_source(
+                        entry.title_prompt.as_deref().unwrap_or(""),
+                        entry.translator.tail_reply(session_id),
+                        &entry.title_files,
+                    )
+                } else {
+                    None
+                };
+                if candidate.is_some() {
+                    entry.naming = true;
+                    entry.tried_this_turn = true;
+                }
+                candidate
+            } else {
+                None
+            };
             let done = translated.terminal.and_then(|t| entry.prompt.take().map(|tx| (tx, t)));
-            (updates, done)
+            (updates, done, title_source)
         };
         for (target_session, update) in updates {
             self.send_update(&target_session, update);
@@ -1627,6 +1851,207 @@ impl CopilotShim {
         }
         if let Some((tx, outcome)) = done {
             let _ = tx.send(outcome);
+        }
+        if let Some(source) = title_source {
+            let shim = self.clone();
+            let sid = session_id.to_owned();
+            self.runtime.spawn(async move { shim.name_session(&sid, source).await });
+        }
+    }
+
+    async fn utility_model(&self) -> Option<translate::UtilityModel> {
+        {
+            let state = self.utility_model.lock();
+            match &*state {
+                UtilityModelState::Model(model) => return Some(model.clone()),
+                UtilityModelState::Unavailable => return None,
+                UtilityModelState::Unknown => {}
+            }
+        }
+        let _guard = self.utility_model_fetch.lock().await;
+        {
+            let state = self.utility_model.lock();
+            match &*state {
+                UtilityModelState::Model(model) => return Some(model.clone()),
+                UtilityModelState::Unavailable => return None,
+                UtilityModelState::Unknown => {}
+            }
+        }
+        match self.call("models.list", json!({ "includeUtilityModels": true })).await {
+            Ok(list) => match translate::preferred_utility_model(&list) {
+                Some(model) => {
+                    *self.utility_model.lock() = UtilityModelState::Model(model.clone());
+                    Some(model)
+                }
+                None => {
+                    *self.utility_model.lock() = UtilityModelState::Unavailable;
+                    None
+                }
+            },
+            Err(e) => {
+                tracing::debug!("querying copilot utility model: {}", e.message);
+                None
+            }
+        }
+    }
+
+    async fn disabled_mcp_servers_for_utility(&self) -> Vec<String> {
+        let mut names = vec!["github-mcp-server".to_owned()];
+        if let Ok(res) = self.call("mcp.discover", json!({ "includeEffectiveSource": false })).await
+            && let Some(servers) = res.get("servers").and_then(Value::as_array)
+        {
+            for server in servers {
+                if let Some(name) = server.get("name").and_then(Value::as_str).filter(|s| !s.is_empty())
+                    && !names.iter().any(|existing| existing == name)
+                {
+                    names.push(name.to_owned());
+                }
+            }
+        }
+        names
+    }
+
+    async fn run_utility_completion(
+        &self,
+        model: &translate::UtilityModel,
+        system: &str,
+        prompt: &str,
+    ) -> Result<String, ()> {
+        let disabled_mcp = self.disabled_mcp_servers_for_utility().await;
+        let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+        let mut req = json!({
+            "workingDirectory": cwd,
+            "clientName": "openidea",
+            "model": model.id,
+            "streaming": true,
+            "availableTools": [],
+            "systemMessage": { "mode": "replace", "content": system },
+            "enableConfigDiscovery": false,
+            "infiniteSessions": { "enabled": false },
+            "disabledMcpServers": disabled_mcp,
+            "skipCustomInstructions": true,
+            "enableHostHooks": false,
+            "enableRepositoryHooks": false,
+        });
+        if let Some(effort) = &model.reasoning_effort {
+            req["reasoningEffort"] = json!(effort);
+        }
+        let created = self
+            .call("session.create", req)
+            .await
+            .map_err(|e| tracing::debug!("creating copilot utility session: {}", e.message))?;
+        let Some(util_sid) =
+            created.get("sessionId").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned)
+        else {
+            return Err(());
+        };
+
+        let (done_tx, done_rx) = oneshot::channel();
+        let gone = {
+            let mut st = self.state.lock();
+            if st.gone {
+                true
+            } else {
+                st.utility_sessions.insert(
+                    util_sid.clone(),
+                    UtilitySession { reply: String::new(), streamed: false, done: Some(done_tx) },
+                );
+                false
+            }
+        };
+        if gone {
+            let _ = self.call("session.detach", json!({ "sessionId": util_sid })).await;
+            let _ = self.call("session.delete", json!({ "sessionId": util_sid })).await;
+            return Err(());
+        }
+
+        let mut completed_cleanly = false;
+        let result = match self.call("session.send", json!({ "sessionId": util_sid, "prompt": prompt })).await {
+            Ok(_) => match tokio::time::timeout(TITLE_TIMEOUT, done_rx).await {
+                Ok(Ok(Some(reply))) => {
+                    completed_cleanly = true;
+                    Ok(reply)
+                }
+                Ok(Ok(None)) => {
+                    completed_cleanly = true;
+                    Err(())
+                }
+                Ok(Err(_)) => Err(()),
+                Err(_) => {
+                    tracing::debug!("copilot utility title generation timed out");
+                    Err(())
+                }
+            },
+            Err(e) => {
+                tracing::debug!("sending copilot utility prompt: {}", e.message);
+                Err(())
+            }
+        };
+
+        self.state.lock().utility_sessions.remove(&util_sid);
+        if !completed_cleanly {
+            let _ = self.call("session.abort", json!({ "sessionId": util_sid })).await;
+        }
+        let _ = self.call("session.detach", json!({ "sessionId": util_sid })).await;
+        let _ = self.call("session.delete", json!({ "sessionId": util_sid })).await;
+        result
+    }
+
+    /// Names an unnamed Copilot session with a zero-cost utility model and persists the name
+    /// back to Copilot (`session.name.set`). Without a title the next turn tries again.
+    async fn name_session(&self, session_id: &str, source: String) {
+        struct ClearNaming<'a> {
+            shim: &'a CopilotShim,
+            session_id: &'a str,
+        }
+        impl Drop for ClearNaming<'_> {
+            fn drop(&mut self) {
+                if let Some(entry) = self.shim.state.lock().sessions.get_mut(self.session_id) {
+                    entry.naming = false;
+                }
+            }
+        }
+        let _guard = ClearNaming { shim: self, session_id };
+
+        let Some(model) = self.utility_model().await else { return };
+        let reply = match self.run_utility_completion(&model, TITLE_SYSTEM_PROMPT, &source).await {
+            Ok(reply) => reply,
+            Err(()) => {
+                if !self.state.lock().gone {
+                    let mut slot = self.utility_model.lock();
+                    if matches!(&*slot, UtilityModelState::Model(cached) if cached.id == model.id) {
+                        *slot = UtilityModelState::Unknown;
+                    }
+                }
+                return;
+            }
+        };
+        let Some(title) = translate::generated_title(&reply) else { return };
+
+        let still_unnamed = self.state.lock().sessions.get(session_id).is_some_and(|e| !e.named);
+        if !still_unnamed {
+            return;
+        }
+        if let Err(e) = self.call("session.name.set", json!({ "sessionId": session_id, "name": title })).await {
+            tracing::debug!("persisting copilot session title for {session_id}: {}", e.message);
+        }
+        let should_emit = {
+            let mut st = self.state.lock();
+            match st.sessions.get_mut(session_id) {
+                Some(entry) if !entry.named => {
+                    entry.named = true;
+                    if entry.last_title.as_deref() != Some(title.as_str()) {
+                        entry.last_title = Some(title.clone());
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            }
+        };
+        if should_emit {
+            self.send_update(session_id, json!({ "sessionUpdate": "session_info_update", "title": title }));
         }
     }
 
@@ -1718,6 +2143,9 @@ impl CopilotShim {
                 let Some(session_id) = params.get("sessionId").and_then(Value::as_str) else {
                     return Ok(json!({ "answer": "", "wasFreeform": false }));
                 };
+                if self.state.lock().utility_sessions.contains_key(session_id) {
+                    return Ok(json!({ "answer": "", "wasFreeform": false }));
+                }
                 let ask = translate::user_input_permission_request(session_id, params);
                 let reply = self.runtime.block_on(self.to_client().request::<_, Value>(
                     "session/request_permission",
@@ -1765,6 +2193,68 @@ fn parse_compact_command(text: &str) -> Option<Option<&str>> {
     } else {
         None
     }
+}
+
+fn prompt_title_inputs(blocks: &[Value]) -> (String, Vec<String>) {
+    let mut text_parts = Vec::new();
+    let mut files = Vec::new();
+    for block in blocks {
+        match block.get("type").and_then(Value::as_str) {
+            Some("text") => {
+                if let Some(t) = block.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
+                    text_parts.push(t);
+                }
+            }
+            Some("resource") => {
+                if let Some(uri) = block.pointer("/resource/uri").and_then(Value::as_str)
+                    && let Some(path) = file_path_from_uri(uri)
+                    && let Some(name) = Path::new(&path).file_name().and_then(|n| n.to_str())
+                    && !files.iter().any(|existing| existing == name)
+                {
+                    files.push(name.to_owned());
+                }
+            }
+            Some("resource_link") => {
+                let name =
+                    block.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned).or_else(
+                        || {
+                            block
+                                .get("uri")
+                                .and_then(Value::as_str)
+                                .and_then(file_path_from_uri)
+                                .and_then(|p| Path::new(&p).file_name().and_then(|n| n.to_str()).map(str::to_owned))
+                        },
+                    );
+                if let Some(name) = name
+                    && !files.iter().any(|existing| existing == &name)
+                {
+                    files.push(name);
+                }
+            }
+            _ => {}
+        }
+    }
+    (text_parts.join("\n\n"), files)
+}
+
+async fn workspace_already_named(resumed: &Value) -> Option<bool> {
+    let workspace_dir = resumed.get("workspacePath").and_then(Value::as_str).filter(|s| !s.is_empty())?;
+    let content = tokio::fs::read_to_string(Path::new(workspace_dir).join("workspace.yaml")).await.ok()?;
+    let mut user_named = false;
+    let mut vscode_owned = false;
+    for line in content.lines() {
+        if line.starts_with([' ', '\t']) {
+            continue;
+        }
+        let Some((key, val)) = line.split_once(':') else { continue };
+        let val = val.trim().trim_matches(|c| matches!(c, '"' | '\''));
+        match key.trim() {
+            "user_named" if val == "true" => user_named = true,
+            "client_name" if val == "vscode-agent-host" => vscode_owned = true,
+            _ => {}
+        }
+    }
+    Some(user_named || vscode_owned)
 }
 
 fn build_prompt_payload(session_id: &str, blocks: &[Value]) -> (String, Vec<Value>, Vec<PathBuf>) {

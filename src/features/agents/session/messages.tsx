@@ -8,7 +8,17 @@ import { basename, useProject } from "@/platform/project";
 import { Button, copyText, fileIconName, Icon, IconButton, T } from "@/ui";
 import { notifications, usePaneShown } from "@/workbench/contributions";
 import clsx from "clsx";
-import { memo, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
+import {
+  memo,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type RefObject,
+} from "react";
+import { PhoneSession } from "../phoneTasks";
 import { AgentReply, MessageActions, ReplyActions } from "../AgentReply";
 import { CliSignInDialog } from "@/workbench/CliSignInDialog";
 import { Composer } from "../Composer";
@@ -46,6 +56,7 @@ import {
   useAgentCommands,
   useAgents,
 } from "../store";
+import { isHiddenPermission } from "../permission";
 import { PermissionLine, QuestionForm, QuestionRecord, type QuestionAnswer } from "./QuestionForm";
 import { providerName, type RowTask, samePropsExcept, type UserEntry } from "./shared";
 import { PlanEntry, SubagentCard, ThoughtEntry, ToolEntry } from "./toolEntries";
@@ -177,6 +188,7 @@ function EntryView({
   onOpenSubagent,
   onDiagramDrawn,
 }: EntryProps) {
+  const phone = useContext(PhoneSession);
   switch (entry.type) {
     case "user":
       return <UserMessage task={task} entry={entry} turn={turn} turnCount={turnCount} />;
@@ -248,21 +260,23 @@ function EntryView({
       );
     case "permission":
       // An open AskUserQuestion is the card itself, scrolling with the conversation; answered,
-      // the record stays. Permission forms and plain approvals wait above the composer.
+      // the record stays. Pinned requests and settled plain approvals stay out of the stream.
+      if (isHiddenPermission(entry)) return null;
       if (entry.chosen) return <PermissionLine task={task} entry={entry} onDiagramDrawn={onDiagramDrawn} />;
-      if (!entry.questions?.length) return null;
+      if (phone) return null;
       return (
         <QuestionForm
           key={entry.id}
           task={task}
           entry={entry}
-          questions={entry.questions}
+          questions={entry.questions!}
           drafts={drafts}
           onDiagramDrawn={onDiagramDrawn}
         />
       );
     case "question":
       if (entry.chosen) return <QuestionRecord task={task} entry={entry} onDiagramDrawn={onDiagramDrawn} />;
+      if (phone) return null;
       return (
         <div className={clsx(styles.permissionLine, styles.permissionAsking)}>
           <Icon name="warning" size={14} />
@@ -277,6 +291,14 @@ function EntryView({
           <div className={clsx(styles.permissionLine, styles.permissionDone)} role="status">
             <Icon name="green-checkmark" size={14} />
             <span className={styles.permissionDetail}>{entry.message}</span>
+          </div>
+        );
+      }
+      if (entry.warning) {
+        return (
+          <div className={styles.notice} role="status">
+            <Icon name="warning" size={14} />
+            <span>{entry.message}</span>
           </div>
         );
       }
@@ -458,49 +480,42 @@ export function UserMessage({
   const files = entry.attachments.slice(0, entry.attachments.length - images.length).filter((a) => !mentioned.has(a));
   return (
     <div className={clsx(styles.message, styles.userMessage)}>
-      {/* Actions and the time sit beside the author on hover: the reply under it has the turn's duration. */}
       <div className={styles.messageHead}>
         {!pending && !(editing && turn !== null) && (
-          <MessageActions>
-            <IconButton size="small" icon="copy" title="Copy" onClick={() => void copyText(text)} />
-            {inPlace && entry.text && <IconButton size="small" icon="edit" title="Edit" onClick={startEditing} />}
-            {canRewind && (
-              <IconButton
-                size="small"
-                icon="diff-revert"
-                iconSize={14}
-                title={expired ? "File rollback is unavailable because this checkpoint expired." : "Roll Back to Here"}
-                disabled={expired}
-                action="agents.rollBackToMessage"
-                actionArg={{ task: task.id, turn }}
-              />
-            )}
-            {!archived && entry.text && entry.attachments.length === 0 && (
-              <IconButton
-                size="small"
-                icon="refresh"
-                title={inPlace ? "Run Again From Here" : "Send Again"}
-                onClick={() =>
-                  void (
-                    inPlace
-                      ? rerunFrom(task.id, turn, entry.text, images, {
-                          title: "Run Again From Here",
-                          later: turn < turnCount - 1,
-                        })
-                      : resendMessage(task.id, entry.text)
-                  ).catch(fail)
-                }
-              />
-            )}
-            {canFork && (
-              <IconButton
-                size="small"
-                icon="branch"
-                title="Fork"
-                onClick={() => void forkTask(task.id, turn + 1).catch(failed("Couldn't fork the task"))}
-              />
-            )}
-          </MessageActions>
+          <MessageActions
+            items={[
+              { icon: "copy", title: "Copy", onClick: () => void copyText(text) },
+              inPlace && !!entry.text && { icon: "edit", title: "Edit", onClick: startEditing },
+              canRewind && {
+                icon: "diff-revert",
+                iconSize: 14,
+                title: expired ? "File rollback is unavailable because this checkpoint expired." : "Roll Back to Here",
+                disabled: expired,
+                action: "agents.rollBackToMessage",
+                actionArg: { task: task.id, turn },
+              },
+              !archived &&
+                !!entry.text &&
+                entry.attachments.length === 0 && {
+                  icon: "refresh",
+                  title: inPlace ? "Run Again From Here" : "Send Again",
+                  onClick: () =>
+                    void (
+                      inPlace
+                        ? rerunFrom(task.id, turn, entry.text, images, {
+                            title: "Run Again From Here",
+                            later: turn < turnCount - 1,
+                          })
+                        : resendMessage(task.id, entry.text)
+                    ).catch(fail),
+                },
+              canFork && {
+                icon: "branch",
+                title: "Fork",
+                onClick: () => void forkTask(task.id, turn + 1).catch(failed("Couldn't fork the task")),
+              },
+            ]}
+          />
         )}
         <MessageTime sentMs={entry.sentMs ?? null} doneMs={null} />
         <span className={styles.role}>

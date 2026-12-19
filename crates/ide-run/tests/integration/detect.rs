@@ -46,9 +46,13 @@ fn npm_scripts_with_lockfile_package_manager() {
     let dev = find(&c, "npm:dev");
     assert_eq!(cmdline(dev), "pnpm run dev");
     assert!(dev.detected && !dev.is_test);
+    assert!(dev.extras.emulate_terminal);
+    assert!(find(&c, "npm:build").extras.emulate_terminal);
     assert_eq!(dev.kind, "npm");
     assert!(find(&c, "npm:test").is_test);
+    assert!(!find(&c, "npm:test").extras.emulate_terminal);
     assert!(find(&c, "npm:test:e2e").is_test);
+    assert!(!find(&c, "npm:test:e2e").extras.emulate_terminal);
 }
 
 #[test]

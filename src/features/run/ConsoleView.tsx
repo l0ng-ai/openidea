@@ -1,4 +1,4 @@
-import { writeClipboardText } from "@/platform/clipboard";
+import { readClipboardPlainText, writeClipboardText } from "@/platform/clipboard";
 import { copySelectionOnKeyDown } from "@/ui/selectableText";
 import {
   memo,
@@ -16,7 +16,7 @@ import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { useConsoleFont } from "@/platform/consoleFont";
 import { Icon, showContextMenu } from "@/ui";
 import { spanStyle } from "@/ui/ansi";
-import { logLineColor } from "@/ui/logColors";
+import { detectLogLevel, logLineColor, type LogLevel } from "@/ui/logColors";
 import {
   compileConsoleLinks,
   compileConsoleRules,
@@ -26,7 +26,7 @@ import {
   type ConsoleRuleMatch,
   type PluginConsoleLinkMatch,
 } from "@/ui/consoleRules";
-import { useConsoleLinks, useConsoleRules, useOccurrenceNavigator } from "@/workbench/contributions";
+import { notifications, useConsoleLinks, useConsoleRules, useOccurrenceNavigator } from "@/workbench/contributions";
 import type { ConsoleLine, ConsoleModel } from "./console";
 import { findOutputLinks, type OutputLink } from "./links";
 import { debugConsoleUrl, openTarget, openUrl } from "./navigate";
@@ -45,6 +45,12 @@ import { AppendedFind, DEFAULT_FIND_OPTIONS, marksByRow, type FindOptions } from
 
 /** A row cut at MAX_LINE_LENGTH: the next row continues its line. */
 const cut = (line: ConsoleLine) => !!line.continues;
+
+/** A line's filterable level: explicit (Unity Console) or recognised in its text. */
+export function consoleLineLevel(line: ConsoleLine): LogLevel | null {
+  if (line.level) return line.level;
+  return line.kind === "system" ? null : detectLogLevel(line.text);
+}
 const MARK_COLOR = "var(--bg-search-match)";
 const CURRENT_MARK_COLOR = "var(--bg-search-match-current)";
 /** A wheel gesture's events arrive closer together than this; a pause starts a new one. */
@@ -357,6 +363,9 @@ export interface ConsoleInput {
   onEof(): void;
 }
 
+/** Each Compare with Clipboard opens a diff tab of its own. */
+let clipboardDiffs = 0;
+
 export interface ConsoleViewProps {
   model: ConsoleModel;
   version: number;
@@ -377,6 +386,8 @@ export interface ConsoleViewProps {
   onFindOpenChange?: (open: boolean) => void;
   /** Tool window whose Previous / Next Occurrence step through the file links in the output. */
   occurrences?: string;
+  /** Levels to show; absent shows every line. Lines without a level are always shown. */
+  levels?: ReadonlySet<LogLevel>;
   "aria-label"?: string;
 }
 
@@ -394,6 +405,7 @@ export function ConsoleView({
   findOpen: controlledFindOpen,
   onFindOpenChange,
   occurrences,
+  levels,
   ...aria
 }: ConsoleViewProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -402,7 +414,17 @@ export function ConsoleView({
   // writing; resuming shows everything that arrived meanwhile.
   const [, setPauseChanged] = useState(0);
   const paused = model.paused;
-  const lines = paused ?? model.lines;
+  const allLines = paused ?? model.lines;
+  const lines = useMemo(
+    () =>
+      levels
+        ? allLines.filter((line) => {
+            const level = consoleLineLevel(line);
+            return !level || levels.has(level);
+          })
+        : allLines,
+    [allLines, levels, version], // eslint-disable-line react-hooks/exhaustive-deps -- `version` marks in-place appends
+  );
   const setPaused = (snapshot: readonly ConsoleLine[] | null) => {
     model.paused = snapshot;
     setPauseChanged((n) => n + 1);
@@ -583,10 +605,13 @@ export function ConsoleView({
     mount,
   });
 
-  // Find (⌘F): search the whole buffer, not just the rendered rows.
+  // Find (⌘F): search the whole buffer, not just the rendered rows, from the line the search started at.
   const [appendedFind] = useState(() => new AppendedFind(cut));
   const found = useMemo(
-    () => (findOpen ? appendedFind.find(lines, query, findOptions) : { matches: [], overflow: false, invalid: false }),
+    () =>
+      findOpen
+        ? appendedFind.find(lines, query, findOptions, findAnchor.current)
+        : { matches: [], overflow: false, invalid: false },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` marks in-place appends to `lines`
     [appendedFind, findOpen, lines, version, query, findOptions],
   );
@@ -791,6 +816,24 @@ export function ConsoleView({
     return line && line.kind !== "system" ? line.text : null;
   };
 
+  /** IDEA's Compare with Clipboard: the selected output, or all of it without a selection. */
+  const compareWithClipboard = async (selection: string) => {
+    let clipboard: string;
+    try {
+      clipboard = await readClipboardPlainText();
+    } catch {
+      notifications().notify({ group: "run", level: "info", title: "The clipboard could not be read" });
+      return;
+    }
+    const file = tx("Console");
+    await executeAction("diff.compareTexts", {
+      path: `console-clipboard:${++clipboardDiffs}`,
+      title: selection ? tx`Clipboard ↔ ${file} (selection)` : tx`Clipboard ↔ ${file}`,
+      left: { text: clipboard, label: tx("From Clipboard") },
+      right: { text: selection || model.text(), label: selection ? tx`Selection from ${file}` : file },
+    });
+  };
+
   const onContextMenu = (e: MouseEvent) => {
     e.preventDefault();
     const selection = selectedOutput();
@@ -805,6 +848,7 @@ export function ConsoleView({
       },
       { label: "Select All", shortcut: formatBinding(hostBinding("Meta+A")), run: selectAll },
       { label: "Copy All", run: () => void writeClipboardText(model.text()).catch(() => undefined) },
+      { label: "Compare with Clipboard", icon: "diff", run: () => void compareWithClipboard(selection) },
       {
         label: "Find…",
         icon: "search",
@@ -829,7 +873,6 @@ export function ConsoleView({
         icon: "trash",
         disabled: !onClear,
         run: () => {
-          setPaused(null);
           onClear?.();
         },
       },
@@ -1020,11 +1063,22 @@ export function ConsoleView({
             }
             const line = lines[row.index];
             if (!line) return null;
-            // A plugin's whole-line rule replaces the level colour. The level colour is the
-            // inherited fallback; spans with their own ANSI colour win (rule styles replace those).
+            // a plugin's whole-line rule replaces the level colour; ANSI colours printed by the
+            // program win over log-level colouring so uncoloured gaps keep the default colour.
             const ruled = matchConsoleRules(line.text, line.kind, consoleRules);
             const pluginLinks = matchConsoleLinks(line.text, line.kind, consoleLinks);
-            const color = ruled?.line ? ruled.line.fg : logLineColor(line.text, line.kind, logColors);
+            const hasAnsiColor = line.spans.some((s) => !!s.fg);
+            const color = ruled?.line
+              ? ruled.line.fg
+              : line.level === "error"
+                ? "var(--danger)"
+                : line.level === "warn"
+                  ? "var(--warning)"
+                  : hasAnsiColor
+                    ? undefined
+                    : line.level && logColors.enabled
+                      ? logColors[line.level]
+                      : logLineColor(line.text, line.kind, logColors);
             return (
               <div
                 key={item.key}

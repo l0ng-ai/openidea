@@ -50,6 +50,8 @@ interface OverlayState {
   streamAbort: DebugSessionId | null;
   /** View as Table; it stays open across steps, so it lives here rather than in the Variables view. */
   tableView: { expression: string; session: DebugSessionId } | null;
+  /** Mark Object dialog: assigns a session-scoped label to a JVM object instance. */
+  markObject: { session: DebugSessionId; objectId: string; display: string } | null;
 }
 
 export const useOverlays = create<OverlayState>(() => ({
@@ -62,6 +64,7 @@ export const useOverlays = create<OverlayState>(() => ({
   streamChooser: null,
   streamAbort: null,
   tableView: null,
+  markObject: null,
 }));
 
 export function openBreakpointPopover(path: string, id: string, at: { x: number; y: number }, focusLog = false) {
@@ -80,6 +83,14 @@ export function moveBreakpointPopover(moves: readonly FileMove[]) {
 
 export function openTableView(expression: string, session: DebugSessionId) {
   useOverlays.setState({ tableView: { expression, session } });
+}
+
+export function openMarkObjectDialog(target: { session: DebugSessionId; objectId: string; display: string }) {
+  useOverlays.setState({ markObject: target });
+}
+
+export function closeMarkObjectDialog() {
+  useOverlays.setState({ markObject: null });
 }
 
 export function openEvaluateDialog(expression = "") {

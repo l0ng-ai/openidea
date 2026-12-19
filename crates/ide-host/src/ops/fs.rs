@@ -15,6 +15,18 @@ pub async fn fs_entry_kind(host: &Host, path: PathBuf) -> IdeResult<ide_vfs::Ent
     .await
 }
 
+/// The folder of the Java package `name` in the first of `roots` (folders or `<archive>!`) that has
+/// it, preferring one that also has the longer package `within`.
+#[command(trust = always)]
+pub async fn fs_find_package_dir(
+    host: &Host,
+    roots: Vec<PathBuf>,
+    name: String,
+    within: Option<String>,
+) -> IdeResult<Option<ide_core::IpcPath>> {
+    host.blocking(move || Ok(ide_vfs::find_package_dir(&roots, &name, within.as_deref()).map(Into::into))).await
+}
+
 /// Rejects relative paths and any `..` parent traversal without touching the filesystem.
 fn reject_parent_traversal(path: &Path) -> Option<PathBuf> {
     use std::path::Component;
@@ -228,6 +240,28 @@ pub async fn fs_read_dir(host: &Host, window: &str, path: PathBuf) -> IdeResult<
             return ide_vfs::read_dir_in(&path, &root, &excludes);
         }
         p.watcher.read_dir(&path, &excludes)
+    })
+    .await
+}
+
+/// Reload from Disk: what changed at or below `paths` without the file watcher hearing of it
+/// (events the OS dropped) is reported as the watcher would, so the index and the language
+/// servers catch up, as IDEA's Synchronize refreshes its VFS for every listener.
+#[command(trust = always)]
+pub async fn fs_refresh(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<()> {
+    let project = host.project(window)?;
+    host.blocking(move || {
+        let changes = project.index.disk_changes(&paths);
+        if !changes.is_empty() {
+            tracing::info!(
+                created = changes.created.len(),
+                modified = changes.modified.len(),
+                removed = changes.removed.len(),
+                "reload from disk found changes the file watcher missed"
+            );
+            project.report_disk_changes(&changes);
+        }
+        Ok(())
     })
     .await
 }
@@ -704,10 +738,12 @@ ide_command::domain!(
     fs_delete_many,
     fs_delete_with_undo,
     fs_entry_kind,
+    fs_find_package_dir,
     fs_has_trash,
     fs_read_dir,
     fs_read_text,
     fs_read_texts,
+    fs_refresh,
     fs_rename,
     fs_same_file,
     fs_scratches_dir,

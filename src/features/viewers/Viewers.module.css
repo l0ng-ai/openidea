@@ -153,6 +153,18 @@
     0 0,
     8px 8px;
 }
+/* Pixel grid over a zoomed image; offset, size and --cell (one image pixel) are set inline.
+   Repeating gradients keep fractional cells exact, where a background tile would be rounded. */
+.grid {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  --grid-line: color-mix(in srgb, var(--fg-strong) 45%, transparent);
+  background-image:
+    repeating-linear-gradient(to right, var(--grid-line) 0 1px, transparent 1px var(--cell)),
+    repeating-linear-gradient(to bottom, var(--grid-line) 0 1px, transparent 1px var(--cell));
+}
 
 /* --- hex view ---------------------------------------------------------------- */
 

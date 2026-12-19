@@ -609,6 +609,10 @@ impl Shared {
 
     fn full_scan(&self, found: Option<Vec<Found>>, guard: SystemTime) {
         self.scan(None, &[], found, guard);
+        self.data.write().shrink();
+        if let Some(store) = &self.store {
+            store.release_db();
+        }
         // Parsing every file churns through far more memory than the index keeps.
         ide_core::memory::release_free_pages();
     }
@@ -657,18 +661,16 @@ impl Shared {
         }
         let classify_started = Instant::now();
         let seen: HashSet<&Path> = found.iter().map(|f| f.path.as_path()).collect();
+        let stale_roots = ScanStaleRoots::new(dirs, shallow);
         let (todo, stale) = {
             let d = self.data.read();
             let todo: Vec<(&Found, Option<ContentHash>)> =
                 found.iter().filter_map(|f| prev_hash_if_stale(&d, f).map(|h| (f, h))).collect();
             let stale: Vec<PathBuf> = d
                 .paths()
-                .filter(|p| {
-                    dirs.is_none_or(|dirs| dirs.iter().any(|dir| p.starts_with(dir)))
-                        || p.parent().is_some_and(|parent| shallow.iter().any(|dir| dir == parent))
-                })
-                .filter(|p| !seen.contains(p.as_path()))
-                .cloned()
+                .filter(|p| stale_roots.contains(p))
+                .filter(|p| !seen.contains(p))
+                .map(Path::to_path_buf)
                 .collect();
             (todo, stale)
         };
@@ -999,6 +1001,9 @@ impl Shared {
             Err(e) => tracing::warn!("index snapshot: {e}"),
         }
         *self.snapshot_saved.lock() = Some((Instant::now(), snapshot_gap(cost)));
+        if store.release_db() {
+            ide_core::memory::release_free_pages_soon();
+        }
     }
 
     /// Reconciles the folders the watcher reported since the last snapshot, then refreshes it.
@@ -1145,7 +1150,7 @@ impl Shared {
         self.pending_dirs.lock().retain(|d| !filter.is_excluded(d));
         let excluded: Vec<PathBuf> = {
             let d = self.data.read();
-            d.paths().filter(|p| filter.is_excluded(p)).cloned().collect()
+            d.paths().filter(|p| filter.is_excluded(p)).map(Path::to_path_buf).collect()
         };
         if !excluded.is_empty() {
             {
@@ -1393,7 +1398,7 @@ impl Shared {
                     .filter(|p| before.detect(p, None) != self.languages.detect(p, None))
                     .filter_map(|p| {
                         let e = d.get(p)?;
-                        Some((Found { path: p.clone(), mtime: e.mtime, size: e.size, ignored: e.ignored }, None))
+                        Some((Found { path: p.to_path_buf(), mtime: e.mtime, size: e.size, ignored: e.ignored }, None))
                     })
                     .collect()
             };
@@ -1422,6 +1427,71 @@ impl Shared {
 }
 
 type ContentHash = [u8; 32];
+
+/// Reported reconcile folders used to drop indexed paths the walk did not revisit.
+struct ScanStaleRoots<'a> {
+    full_scan: bool,
+    single_tree: Option<&'a Path>,
+    trees: HashSet<&'a Path>,
+    shallow: HashSet<&'a Path>,
+}
+
+impl<'a> ScanStaleRoots<'a> {
+    fn new(trees: Option<&'a [PathBuf]>, shallow: &'a [PathBuf]) -> Self {
+        let shallow: HashSet<&Path> = shallow.iter().map(PathBuf::as_path).collect();
+        match trees {
+            None => Self { full_scan: true, single_tree: None, trees: HashSet::new(), shallow },
+            Some([]) => Self { full_scan: false, single_tree: None, trees: HashSet::new(), shallow },
+            Some([one]) => Self { full_scan: false, single_tree: Some(one.as_path()), trees: HashSet::new(), shallow },
+            Some(many) => Self {
+                full_scan: false,
+                single_tree: None,
+                trees: many.iter().map(PathBuf::as_path).collect(),
+                shallow,
+            },
+        }
+    }
+
+    fn contains(&self, p: &Path) -> bool {
+        if self.full_scan {
+            return true;
+        }
+        if self.single_tree.is_some_and(|dir| p.starts_with(dir)) {
+            return true;
+        }
+        if !self.trees.is_empty() && p.ancestors().any(|a| self.trees.contains(a)) {
+            return true;
+        }
+        p.parent().is_some_and(|parent| self.shallow.contains(parent))
+    }
+
+    #[cfg(test)]
+    fn contains_with_comparisons(&self, p: &Path) -> (bool, usize) {
+        let mut comparisons = 0;
+        if self.full_scan {
+            return (true, comparisons);
+        }
+        if self.single_tree.is_some_and(|dir| {
+            comparisons += 1;
+            p.starts_with(dir)
+        }) {
+            return (true, comparisons);
+        }
+        if !self.trees.is_empty()
+            && p.ancestors().any(|a| {
+                comparisons += 1;
+                self.trees.contains(a)
+            })
+        {
+            return (true, comparisons);
+        }
+        let hit = p.parent().is_some_and(|parent| {
+            comparisons += 1;
+            self.shallow.contains(parent)
+        });
+        (hit, comparisons)
+    }
+}
 
 /// A file validated on a warm start, with its stored symbols.
 type Indexed = (FileEntry, Vec<StoredSymbol>);
@@ -1591,6 +1661,114 @@ mod metric_tests {
             Arc::new(ide_core::NullSink),
             None,
         )
+    }
+
+    fn stale_set_naive(paths: &[PathBuf], trees: Option<&[PathBuf]>, shallow: &[PathBuf]) -> (HashSet<PathBuf>, usize) {
+        let mut comparisons = 0;
+        let stale = paths
+            .iter()
+            .filter(|p| {
+                let under_tree = trees.is_none_or(|dirs| {
+                    dirs.iter().any(|dir| {
+                        comparisons += 1;
+                        p.starts_with(dir)
+                    })
+                });
+                under_tree
+                    || p.parent().is_some_and(|parent| {
+                        shallow.iter().any(|dir| {
+                            comparisons += 1;
+                            dir.as_path() == parent
+                        })
+                    })
+            })
+            .cloned()
+            .collect();
+        (stale, comparisons)
+    }
+
+    fn stale_set_optimized(
+        paths: &[PathBuf],
+        trees: Option<&[PathBuf]>,
+        shallow: &[PathBuf],
+    ) -> (HashSet<PathBuf>, usize) {
+        let roots = ScanStaleRoots::new(trees, shallow);
+        let mut comparisons = 0;
+        let stale = paths
+            .iter()
+            .filter(|p| {
+                let (hit, cost) = roots.contains_with_comparisons(p);
+                comparisons += cost;
+                hit
+            })
+            .cloned()
+            .collect();
+        (stale, comparisons)
+    }
+
+    #[test]
+    fn reconcile_stale_filter_matches_naive_with_fewer_comparisons() {
+        let root = PathBuf::from("/proj");
+        let mut paths = Vec::new();
+        for i in 0..50 {
+            paths.push(root.join(format!("treeA/nested/batch{i}/file.rs")));
+            paths.push(root.join(format!("treeB/deep/batch{i}/file.rs")));
+        }
+        for i in 0..20 {
+            paths.push(root.join(format!("shallow/only{i}.rs")));
+        }
+        for i in 0..20 {
+            paths.push(root.join(format!("keep/outside{i}.rs")));
+        }
+        let nested_trees = vec![root.join("treeA/nested"), root.join("treeB/deep"), root.join("treeB")];
+        let shallow_dirs = vec![root.join("shallow")];
+        for (label, trees, shallow) in [
+            ("full scan", None, vec![]),
+            ("empty tree list + shallow", Some(vec![]), shallow_dirs.clone()),
+            ("single removed tree", Some(vec![root.join("treeA")]), vec![]),
+            ("nested trees + shallow", Some(nested_trees.clone()), shallow_dirs.clone()),
+        ] {
+            let trees_ref = trees.as_deref();
+            let (naive, _) = stale_set_naive(&paths, trees_ref, &shallow);
+            let (optimized, _) = stale_set_optimized(&paths, trees_ref, &shallow);
+            assert_eq!(naive, optimized, "stale set mismatch for {label}");
+        }
+
+        let mut many_trees = nested_trees;
+        many_trees.extend((0..50).map(|i| root.join(format!("unrelated/report{i}"))));
+        let trees = Some(many_trees);
+        let tree_count = trees.as_ref().unwrap().len();
+        let keep_root = root.join("keep");
+        let outside_only: Vec<PathBuf> = paths.iter().filter(|p| p.starts_with(&keep_root)).cloned().collect();
+        let (_, naive_outside) = stale_set_naive(&outside_only, trees.as_deref(), &[]);
+        let (_, opt_outside) = stale_set_optimized(&outside_only, trees.as_deref(), &[]);
+        assert_eq!(
+            naive_outside,
+            outside_only.len() * tree_count,
+            "without a tree prefix match the nested loop checks every removed tree"
+        );
+        assert_eq!(
+            opt_outside,
+            outside_only
+                .iter()
+                .map(|p| ScanStaleRoots::new(trees.as_deref(), &[]).contains_with_comparisons(p).1)
+                .sum::<usize>(),
+            "one ancestor walk per path, independent of how many trees were reported"
+        );
+        assert!(
+            opt_outside < naive_outside,
+            "ancestor lookup ({opt_outside}) should beat nested-loop ({naive_outside}) when many trees are reported"
+        );
+
+        let (_, naive_cmp) = stale_set_naive(&paths, trees.as_deref(), &shallow_dirs);
+        let (_, opt_cmp) = stale_set_optimized(&paths, trees.as_deref(), &shallow_dirs);
+        assert!(
+            opt_cmp < naive_cmp,
+            "optimized comparisons ({opt_cmp}) should beat nested-loop ({naive_cmp}) on the mixed fixture"
+        );
+        let roots = ScanStaleRoots::new(trees.as_deref(), &shallow_dirs);
+        let per_path: usize = paths.iter().map(|p| roots.contains_with_comparisons(p).1).sum();
+        assert_eq!(opt_cmp, per_path, "one ancestor walk (plus shallow parent check) per indexed path");
     }
 
     #[test]

@@ -7,10 +7,10 @@
 import { indentNodeProp, LanguageSupport, type LRLanguage, type TreeIndentContext } from "@codemirror/language";
 import { html } from "@codemirror/lang-html";
 import { lessLanguage } from "@codemirror/lang-less";
-import { sassLanguage } from "@codemirror/lang-sass";
 import { vue } from "@codemirror/lang-vue";
 import { customTagNames } from "./customTags";
-import { HTML_SCRIPT_TYPES } from "./htmlScripts";
+import { HTML_SCRIPT_TYPES, HTML_STYLE_ATTRIBUTE } from "./htmlScripts";
+import { sassParser } from "./sassParser";
 
 /**
  * WebStorm's Vue code style indents the children of the top-level `<template>` only: code in
@@ -29,14 +29,15 @@ function elementIndent(context: TreeIndentContext): number | null {
 export function vueLanguage(): LanguageSupport {
   const base = html({
     selfClosingTags: true,
-    // `<style>` without `lang` (or with `lang="css"`) keeps HTML's own CSS
-    // nesting; only an explicit SCSS/Sass/Less dialect re-parses it.
+    nestedAttributes: HTML_STYLE_ATTRIBUTE,
+    // `<style>` without `lang` (or with `lang="css"`) is CSS (`HTML_SCRIPT_TYPES`);
+    // an explicit SCSS/Sass/Less dialect re-parses it.
     nestedLanguages: [
       ...HTML_SCRIPT_TYPES,
       {
         tag: "style",
         attrs: (a) => a.lang === "scss" || a.lang === "sass",
-        parser: sassLanguage.parser,
+        parser: sassParser,
       },
       { tag: "style", attrs: (a) => a.lang === "less", parser: lessLanguage.parser },
     ],

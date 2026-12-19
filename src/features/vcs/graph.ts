@@ -62,6 +62,14 @@ export interface GraphCommit {
   dashed?: readonly boolean[];
   refs?: readonly string[];
   remoteNames?: readonly string[];
+  /**
+   * Branches whose own first-parent line reaches this commit, computed without the visible
+   * filters (`Commit.containingBranches`). A commit two branches share takes the colour of the
+   * branch that outranks the other, which is how the stretch a local branch has already pushed
+   * shows as the remote branch's colour. This is narrower than the details panel's list, which
+   * counts every branch that reaches the commit through any parent.
+   */
+  containingBranches?: readonly string[];
   edgeTypes?: readonly ("normal" | "filtered" | "collapsed" | "shallow" | "unloaded")[];
 }
 
@@ -182,14 +190,59 @@ export function computeGraph(
   const track = commits.some((c) => c.refs !== undefined);
   const positions = new Map(commits.map((c, i) => [c.id, i]));
   const layout = graphLayout(commits);
-  const refAware = commits.some((c) => c.refs?.length);
+  const refAware = commits.some((c) => c.refs?.length || c.containingBranches?.length);
+  // The branch that colours a commit when several contain it: the one the branch order ranks
+  // first (origin/main, other remotes, main, other locals; ties by name).
+  const colourBranch = new Map<string, string | undefined>();
+  const branchOf = (c: GraphCommit) => {
+    if (colourBranch.has(c.id)) return colourBranch.get(c.id);
+    let best: string | undefined;
+    for (const name of c.containingBranches ?? []) {
+      if (best === undefined) {
+        best = name;
+        continue;
+      }
+      const rank = refKindRank(c, name) - refKindRank(c, best);
+      if (rank < 0 || (rank === 0 && name < best)) best = name;
+    }
+    colourBranch.set(c.id, best);
+    return best;
+  };
+  /** Whether `a` outranks `b` in the branch order (lower rank, then ASCII name). */
+  const outranks = (c: GraphCommit, a: string, b: string) => {
+    const rank = refKindRank(c, a) - refKindRank(c, b);
+    return rank < 0 || (rank === 0 && a < b);
+  };
+  // Node colour: `headFragmentIndex` is the layout index of the head that owns the commit and
+  // `fragmentIndex` the commit's own. When the two match the commit started a walk, so it is a
+  // branch head and takes the hash of its reference name; otherwise the layout index itself is
+  // the colour id.
   const stableColor = (id: string, fallback: number) => {
     if (!refAware) return fallback;
     const index = positions.get(id);
-    const owner = index == null ? id : layout.owners[index]!;
-    let hash = 2166136261;
-    for (const char of owner) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
-    return hash >>> 0;
+    if (index == null) return fallback;
+    const head = layout.headOf(index);
+    const headFragmentIndex = layout.layout[head]!;
+    const fragmentIndex = layout.layout[index]!;
+    const ref = layout.headRefs[head];
+    // Overlap: when a branch that outranks the one whose walk claimed this commit also contains
+    // it, the commit shows that branch's colour. That is the stretch a local branch has already
+    // pushed (the remote's colour) and the history two remotes share (the higher one's colour);
+    // the commits only the walking branch holds keep their own colour.
+    const containing = branchOf(commits[index]!);
+    if (containing !== undefined && (ref === undefined || outranks(commits[index]!, containing, ref)))
+      return javaHash(containing);
+    if (headFragmentIndex !== fragmentIndex) return fragmentIndex;
+    return ref ? javaHash(ref) : 0;
+  };
+  // An edge takes the colour of whichever endpoint has the larger layout index. That is what
+  // colours the stretch two branches share with the branch that claimed it first, and the edge
+  // into it with the branch that forked.
+  const edgeColor = (child: string, parent: string, fallback: number) => {
+    const a = positions.get(child);
+    const b = positions.get(parent);
+    if (!refAware || a == null || b == null) return fallback;
+    return layout.layout[a]! >= layout.layout[b]! ? stableColor(child, fallback) : stableColor(parent, fallback);
   };
   const describe = (s: GraphSegment, lane: Lane) =>
     track ? { ...s, edge: `${lane.source ?? ""}\0${lane.id}`, source: lane.source, kind: lane.kind } : s;
@@ -222,6 +275,9 @@ export function computeGraph(
       lane = !lanes.get(preferred) ? preferred : lanes.firstFree();
       color = stableColor(c.id, nextColor++);
     }
+    // Every row asks for its colour, not just the row that opened the lane: a stretch two
+    // branches share changes colour where the branch that owns it changes.
+    if (refAware) color = stableColor(c.id, color);
     const widthBefore = lanes.length;
 
     const up: GraphSegment[] = [];
@@ -265,24 +321,21 @@ export function computeGraph(
       // The first parent continues this lane even if another lane also leads to it
       // (both lines then converge at the parent's node, like `git log --graph`).
       if (k === 0) {
-        lanes.set(lane, { ...laneOf(p, color, dashed), ...info });
-        down.push(describe(seg(lane, lane, color, dashed), { ...info, color }));
+        const col = edgeColor(c.id, p, color);
+        lanes.set(lane, { ...laneOf(p, col, dashed), ...info });
+        down.push(describe(seg(lane, lane, col, dashed), { ...info, color: col }));
         downTargets.push(p);
         return;
       }
       const existing = lanes.slotsOf(p)[0] ?? -1;
       if (existing >= 0) {
-        down.push(
-          describe(seg(lane, existing, lanes.get(existing)!.color, dashed), {
-            ...info,
-            color: lanes.get(existing)!.color,
-          }),
-        );
+        const col = edgeColor(c.id, p, lanes.get(existing)!.color);
+        down.push(describe(seg(lane, existing, col, dashed), { ...info, color: col }));
         downTargets.push(p);
         return;
       }
       const slot = lanes.firstFree();
-      const col = stableColor(p, nextColor++);
+      const col = edgeColor(c.id, p, stableColor(p, nextColor++));
       lanes.set(slot, { ...laneOf(p, col, dashed), ...info });
       down.push(describe(seg(lane, slot, col, dashed), { ...info, color: col }));
       downTargets.push(p);
@@ -445,8 +498,98 @@ export function reachableFrom(
   return out;
 }
 
+/**
+ * Which reference names a branch's colour and which head lays its lanes out first: the branch
+ * order — `origin/main`, other remote branches, `main`/`master`,
+ * other local branches, tags, then `HEAD`. A remote-tracking branch therefore runs its walk
+ * before its local counterpart and claims the commits both contain.
+ */
+const REF_RANK = { originTrunk: 0, remote: 1, trunk: 2, local: 3, tag: 4, head: 5 } as const;
+
+/**
+ * Whether a reference is a remote-tracking branch. `remoteNames` misses some of them: a remote's
+ * symbolic `HEAD` (`Chrnova-internal/HEAD`) is not listed by `git for-each-ref`, so it would read
+ * as a local branch and lose to the branch it points at. A reference under a remote's prefix
+ * belongs to that remote either way.
+ */
+const isRemoteRef = (c: GraphCommit, ref: string) =>
+  !!c.remoteNames?.some((name) => {
+    // The remote is the first segment: `origin` in `origin/release/main`, not `origin/release`.
+    const remote = name.slice(0, name.indexOf("/") < 0 ? name.length : name.indexOf("/"));
+    return ref === name || ref === remote || ref.startsWith(`${remote}/`);
+  });
+
+const refKindRank = (c: GraphCommit, ref: string): number =>
+  ref.startsWith("tag: ")
+    ? REF_RANK.tag
+    : ref === "HEAD"
+      ? REF_RANK.head
+      : isRemoteRef(c, ref)
+        ? ref === "origin/main" || ref === "origin/master"
+          ? REF_RANK.originTrunk
+          : REF_RANK.remote
+        : ref === "main" || ref === "master"
+          ? REF_RANK.trunk
+          : REF_RANK.local;
+
+/**
+ * Java's `String.hashCode`, which is the colour id a branch is keyed by.
+ */
+function javaHash(text: string): number {
+  let hash = 0;
+  for (let i = 0; i < text.length; i++) hash = (Math.imul(31, hash) + text.charCodeAt(i)) | 0;
+  return hash;
+}
+
+/** Fold a colour component back into 70..169. */
+const rangeFix = (value: number) => Math.abs(value % 100) + 70;
+
+/**
+ * A colour id becomes a base hue through three folded
+ * components, then saturation and brightness are pinned so every branch colour carries the same
+ * weight against the log background.
+ *
+ * Adapted from the Apache-2.0 reference implementation.
+ */
+export function laneColor(id: number): string {
+  // Java computes these as `int`, so the products wrap at 32 bits; a plain JS number would lose
+  // precision and land on another hue.
+  const r = rangeFix(Math.imul(id, 200) + 30);
+  const g = rangeFix(Math.imul(id, 130) + 50);
+  const b = rangeFix(Math.imul(id, 90) + 100);
+  const max = Math.max(r, g, b);
+  const delta = max - Math.min(r, g, b);
+  let hue = 0;
+  if (delta !== 0) {
+    hue = max === r ? (g - b) / delta / 6 : max === g ? (2 + (b - r) / delta) / 6 : (4 + (r - g) / delta) / 6;
+    if (hue < 0) hue += 1;
+  }
+  const saturation = 0.6;
+  const brightness = 0.6;
+  const sector = hue * 6;
+  const index = Math.floor(sector) % 6;
+  const fraction = sector - Math.floor(sector);
+  const p = brightness * (1 - saturation);
+  const q = brightness * (1 - saturation * fraction);
+  const t = brightness * (1 - saturation * (1 - fraction));
+  const [red, green, blue] =
+    index === 0
+      ? [brightness, t, p]
+      : index === 1
+        ? [q, brightness, p]
+        : index === 2
+          ? [p, brightness, t]
+          : index === 3
+            ? [p, q, brightness]
+            : index === 4
+              ? [t, p, brightness]
+              : [brightness, p, q];
+  const channel = (value: number) => Math.round(value * 255);
+  return `rgb(${channel(red)} ${channel(green)} ${channel(blue)})`;
+}
+
 /** Ref-priority DFS layout, shared by Bek fragment recognition and lane colours.
- * Adapted from IntelliJ GraphLayoutBuilder (JetBrains contributors, Apache-2.0). */
+ * Adapted from the Apache-2.0 reference implementation. */
 export function graphLayout(commits: readonly GraphCommit[]) {
   const positions = new Map(commits.map((c, i) => [c.id, i]));
   const parents = commits.map((c) =>
@@ -457,44 +600,68 @@ export function graphLayout(commits: readonly GraphCommit[]) {
   );
   const children = commits.map(() => [] as number[]);
   parents.forEach((ps, i) => ps.forEach((p) => children[p]!.push(i)));
-  const refRank = (c: GraphCommit, ref: string) =>
-    `${ref === "HEAD" ? 0 : ref === "main" || ref === "master" ? 1 : ref.startsWith("tag: ") ? 4 : c.remoteNames?.includes(ref) ? 3 : 2}${ref}`;
+  const refRank = (c: GraphCommit, ref: string) => `${refKindRank(c, ref)}${ref}`;
   const priority = (i: number) =>
     commits[i]!.refs?.length ? commits[i]!.refs!.map((r) => refRank(commits[i]!, r)).sort()[0]! : `5${commits[i]!.id}`;
   const heads = commits
     .flatMap((c, i) => (!children[i]!.length || c.refs?.length ? [i] : []))
     .sort((a, b) => priority(a).localeCompare(priority(b)));
+
+  // `layoutIndex` counts the DFS walks, incremented only when a walk
+  // dead-ends, so every commit a single walk reaches shares one number. `headNodes` keeps the
+  // heads that started a walk, in walk order; a commit's head is found by binary search.
   const layout = commits.map(() => 0);
-  const owners = commits.map(() => "");
-  let next = 1;
+  const headNodes: number[] = [];
+  const headRefs: Array<string | undefined> = commits.map(() => undefined);
+  let current = 1;
   for (const head of heads) {
     if (layout[head]) continue;
-    const owner =
-      commits[head]!.refs?.filter((r) => r !== "HEAD").sort((a, b) =>
+    headNodes.push(head);
+    const branches = commits[head]!.refs?.filter((r) => r !== "HEAD" && !r.startsWith("tag: "));
+    if (branches?.length)
+      headRefs[head] = branches.sort((a, b) =>
         refRank(commits[head]!, a).localeCompare(refRank(commits[head]!, b)),
-      )[0] ?? (commits[head]!.refs?.includes("HEAD") ? "HEAD" : commits[head]!.id);
-    const startLayout = next;
+      )[0]!;
+    // The walk is depth first, taking the first unvisited parent; `firstVisit` gates the index bump.
     const stack = [head];
     while (stack.length) {
       const node = stack.at(-1)!;
-      const first = !layout[node];
-      if (first) {
-        layout[node] = next;
-        owners[node] = `${owner}\0${next - startLayout}`;
-      }
-      const parent = parents[node]!.find((p) => !layout[p]);
-      if (parent != null) stack.push(parent);
-      else {
-        if (first) next++;
+      const firstVisit = !layout[node];
+      if (firstVisit) layout[node] = current;
+      const next = parents[node]!.find((p) => !layout[p]);
+      if (next == null) {
+        if (firstVisit) current++;
         stack.pop();
-      }
+      } else stack.push(next);
     }
   }
-  return { layout, owners, parents, children };
+  const layoutIndexForHeads = headNodes.map((h) => layout[h]!);
+  /** The head owning a commit's layout index. */
+  const headOf = (node: number) => {
+    const at = layout[node]!;
+    let lo = 0;
+    let hi = layoutIndexForHeads.length - 1;
+    let found = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const value = layoutIndexForHeads[mid]!;
+      if (value === at) {
+        found = mid;
+        break;
+      }
+      if (value < at) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    // The head whose index is at or below this one.
+    const order = found >= 0 ? found : Math.max(0, lo - 1);
+    return headNodes[order]!;
+  };
+  const owners = commits.map((_, i) => headRefs[headOf(i)] ?? "");
+  return { layout, owners, headNodes, headOf, headRefs, parents, children };
 }
 
 /** LinearBek fragment recognition and nested expansion.
- * Adapted from JetBrains LinearBekGraphBuilder, Copyright 2000-2025, Apache-2.0. */
+ * Adapted from the Apache-2.0 reference implementation. */
 export function linearizeMerges(commits: readonly GraphCommit[], expanded: ReadonlySet<string> = new Set()) {
   const positions = new Map(commits.map((c, i) => [c.id, i]));
   const { layout } = graphLayout(commits);
@@ -637,7 +804,7 @@ function passingLanes(row: GraphRow): Set<number> {
 
 /**
  * Show Long Edges off: the middle of a straight run of a lane through `minLength` or
- * more rows is not drawn; the visible stubs end in arrows (IDEA's long-edge arrows).
+ * more rows is not drawn; the visible stubs end in arrows (long-edge arrows).
  */
 export function hideLongEdges(rows: readonly GraphRow[], minLength = LONG_EDGE): GraphRow[] {
   // Collect every row's hidden lanes and arrows first, then copy each row once: copying a row
@@ -766,7 +933,7 @@ export function compactLanes(rows: readonly GraphRow[]): GraphRow[] {
 }
 
 /**
- * Draws a lane change as one straight diagonal across the row boundary, like IDEA: a half-row
+ * Draws a lane change as one straight diagonal across the row boundary, like a half-row
  * segment that changes lane and the vertical half of the neighbouring row that continues it meet
  * halfway between the two lanes. Only the drawn positions change; `from` / `to` stay the lanes.
  */
@@ -801,17 +968,3 @@ export function straightenLaneChanges(rows: readonly GraphRow[]): GraphRow[] {
   }
   return out;
 }
-
-/** Lane colours (tokens), cycled by colour index. */
-export const LANE_COLORS = [
-  "var(--accent)",
-  "var(--vcs-added)",
-  "var(--vcs-modified)",
-  "var(--syn-annotation)",
-  "var(--syn-number)",
-  "var(--syn-string)",
-  "var(--syn-type)",
-  "var(--danger)",
-];
-
-export const laneColor = (i: number) => LANE_COLORS[i % LANE_COLORS.length]!;

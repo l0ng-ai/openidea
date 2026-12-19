@@ -370,6 +370,9 @@ pub enum PluginEvent {
     /// emitted window (every window when the client is `None`).
     #[serde(rename_all = "camelCase")]
     ContextChanged { plugin_id: String, key: String, value: Option<String> },
+    /// A plugin changed the active HTTP Client environment for a file (or active `.http` editor).
+    #[serde(rename_all = "camelCase")]
+    HttpEnvironmentChanged { plugin_id: String, path: Option<String>, environment: Option<String> },
     /// A plugin began a task: show it with the background tasks.
     #[serde(rename_all = "camelCase")]
     TaskStarted { plugin_id: String, task_id: String, title: String, cancellable: bool },
@@ -506,6 +509,7 @@ impl PluginEvent {
             | Self::StatusItemChanged { plugin_id, .. }
             | Self::WindowStatusItemChanged { plugin_id, .. }
             | Self::ContextChanged { plugin_id, .. }
+            | Self::HttpEnvironmentChanged { plugin_id, .. }
             | Self::TaskStarted { plugin_id, .. }
             | Self::TaskProgress { plugin_id, .. }
             | Self::TaskEnded { plugin_id, .. }

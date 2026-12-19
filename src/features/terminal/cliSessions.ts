@@ -5,9 +5,9 @@
  * Sessions outlive React: they belong to the tab, which reattaches the same xterm
  * host when it is shown again.
  */
-import { editorService } from "@/workbench/contributions";
+import { editorService, notifyTabTitlesChanged } from "@/workbench/contributions";
 import { workflowSettings } from "@/platform/workflowSettings";
-import { CLI_KIND, useClis } from "./cli";
+import { APP_TITLE_MAX, CLI_KIND, programTitle, trimMiddle, useClis } from "./cli";
 import { completionAlert, completionPrefs, raiseCompletionNotification, type CompletionInfo } from "./completion";
 import { TerminalSession, type SessionSnapshot } from "./session";
 
@@ -38,8 +38,16 @@ export function isCliSession(session: TerminalSession): boolean {
   return allCliSessions().includes(session);
 }
 
+/** The part of the editor tab's label that the session decides. */
+const shownTitle = (s: SessionSnapshot | undefined) => {
+  const app = programTitle(s);
+  return app && trimMiddle(app, APP_TITLE_MAX);
+};
+
 function onChange(key: string, snapshot: SessionSnapshot) {
+  const shown = shownTitle(useClis.getState().sessions[key]);
   useClis.setState((s) => ({ sessions: { ...s.sessions, [key]: snapshot } }));
+  if (shownTitle(snapshot) !== shown) notifyTabTitlesChanged();
 }
 
 /**

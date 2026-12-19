@@ -211,6 +211,7 @@ struct State {
     markdown_decorations: BTreeMap<(String, String), Vec<MarkdownDecoration>>,
     styled_decorations: BTreeMap<(String, String), Vec<StyledDecoration>>,
     actionable_decorations: BTreeMap<(String, String), Vec<ActionableDecoration>>,
+    inline_labels: BTreeMap<(String, String), Vec<InlineLabel>>,
     file_decorations: BTreeMap<(String, String), FileDecoration>,
     file_notes: BTreeMap<(String, String), (String, Option<String>)>,
     file_icons: BTreeMap<(String, String), (String, Option<String>)>,
@@ -291,6 +292,7 @@ struct State {
     locations: Vec<(String, u32, u32)>,
     settings: BTreeMap<String, String>,
     locale: Option<String>,
+    http_environments: BTreeMap<String, String>,
 }
 
 /// What the plugin sent a language server.
@@ -496,6 +498,9 @@ impl MockHost {
     /// Styled decoration snapshots (API 1.17) keyed by (set id, absolute path), colors normalized.
     pub fn styled_decorations(&self) -> BTreeMap<(String, String), Vec<StyledDecoration>> {
         self.state.borrow().styled_decorations.clone()
+    }
+    pub fn inline_labels(&self) -> BTreeMap<(String, String), Vec<InlineLabel>> {
+        self.state.borrow().inline_labels.clone()
     }
     pub fn actionable_decorations(&self) -> BTreeMap<(String, String), Vec<ActionableDecoration>> {
         self.state.borrow().actionable_decorations.clone()
@@ -1647,6 +1652,31 @@ pub mod current {
         with(|s| s.locale.clone().unwrap_or_else(|| "en".into()))
     }
 
+    pub fn http_environment(path: Option<&str>) -> Option<String> {
+        with(|s| {
+            if let Some(p) = path
+                && let Some(v) = s.http_environments.get(p)
+            {
+                return Some(v.clone());
+            }
+            s.http_environments.get("").cloned()
+        })
+    }
+
+    pub fn set_http_environment(path: Option<&str>, environment: Option<&str>) -> Result<(), Error> {
+        with(|s| {
+            let key = path.unwrap_or("").to_owned();
+            if let Some(env) = environment.filter(|e| !e.is_empty()) {
+                s.http_environments.insert(key, env.to_owned());
+                s.http_environments.insert(String::new(), env.to_owned());
+            } else {
+                s.http_environments.remove(&key);
+                s.http_environments.remove("");
+            }
+            Ok(())
+        })
+    }
+
     pub fn open_url(url: &str) -> Result<(), Error> {
         let trimmed = url.trim();
         if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
@@ -2356,25 +2386,30 @@ pub mod current {
             s.markdown_decorations.clone(),
             s.styled_decorations.clone(),
             s.actionable_decorations.clone(),
+            s.inline_labels.clone(),
         );
         s.decorations.remove(&key);
         s.markdown_decorations.remove(&key);
         s.styled_decorations.remove(&key);
         s.actionable_decorations.remove(&key);
+        s.inline_labels.remove(&key);
         insert(s, key);
         let names = (s.decorations.keys())
             .chain(s.markdown_decorations.keys())
             .chain(s.styled_decorations.keys())
             .chain(s.actionable_decorations.keys())
+            .chain(s.inline_labels.keys())
             .map(|(set, _)| set)
             .collect::<BTreeSet<_>>()
             .len();
         let count = per_file(&s.decorations, path)
             + per_file(&s.markdown_decorations, path)
             + per_file(&s.styled_decorations, path)
-            + per_file(&s.actionable_decorations, path);
+            + per_file(&s.actionable_decorations, path)
+            + per_file(&s.inline_labels, path);
         if set.is_empty() || set.len() > 128 || names > 50 || count > 10_000 {
-            (s.decorations, s.markdown_decorations, s.styled_decorations, s.actionable_decorations) = saved;
+            (s.decorations, s.markdown_decorations, s.styled_decorations, s.actionable_decorations, s.inline_labels) =
+                saved;
             return Err(Error::Invalid("decoration limit".into()));
         }
         Ok(())
@@ -2452,6 +2487,33 @@ pub mod current {
             })
         })
     }
+    /// The host's checks: labels are 1-8 characters on one line, colors as for styled items.
+    pub fn set_inline_labels(path: &str, set: &str, items: &[InlineLabel]) -> Result<(), Error> {
+        with(|s| {
+            require(s, "project.read")?;
+            let path = decoration_path(s, path)?;
+            let mut kept = Vec::new();
+            for item in items {
+                let mut item = item.clone();
+                let n = item.text.chars().count();
+                if !(1..=8).contains(&n)
+                    || item.text.trim().is_empty()
+                    || item.text.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+                {
+                    return Err(Error::Invalid("a label is 1-8 characters on one line".into()));
+                }
+                if let Some(c) = &mut item.colors {
+                    c.foreground = c.foreground.as_deref().map(color).transpose()?;
+                    c.background = c.background.as_deref().map(color).transpose()?;
+                }
+                item.colors = item.colors.filter(|c| c.foreground.is_some() || c.background.is_some());
+                kept.push(item);
+            }
+            replace_decorations(s, set, &path, |s, key| {
+                s.inline_labels.insert(key, kept);
+            })
+        })
+    }
     fn check_card_actions(actions: &[CardAction]) -> Result<(), Error> {
         if actions.len() > 4 {
             return Err(Error::Invalid("at most 4 actions per decoration".into()));
@@ -2476,6 +2538,7 @@ pub mod current {
             s.markdown_decorations.retain(|(id, _), _| id != set);
             s.styled_decorations.retain(|(id, _), _| id != set);
             s.actionable_decorations.retain(|(id, _), _| id != set);
+            s.inline_labels.retain(|(id, _), _| id != set);
             Ok(())
         })
     }
@@ -2816,7 +2879,9 @@ pub mod current {
     pub fn subscribe(kind: EventKind) -> Result<(), Error> {
         with(|s| {
             let cap = match kind {
-                EventKind::ActionPerformed | EventKind::InputModeChanged => Some("events.input"),
+                EventKind::ActionPerformed | EventKind::InputModeChanged | EventKind::InputMethodChanged => {
+                    Some("events.input")
+                }
                 EventKind::RunOutput => Some("run.output"),
                 EventKind::AgentLimitsChanged => Some("agents.limits"),
                 EventKind::Scheduled

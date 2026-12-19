@@ -83,7 +83,29 @@ export interface Analysis {
   selectColumns?: string[];
 }
 
-const WORD_BEFORE = /[\p{L}\p{N}_$]*$/u;
+/** A word character at `lastIndex` (a whole surrogate pair). */
+const WORD_CHAR = /[\p{L}\p{N}_$]/uy;
+/** How far back the word before the caret is read. */
+const MAX_WORD = 256;
+
+/**
+ * The word ending at `pos` (at most `MAX_WORD` characters back). Read backwards: an end-anchored regex
+ * would try every start position, and analysing each name of a long text made that the hot spot.
+ */
+function wordBefore(text: string, pos: number): string {
+  const limit = Math.max(0, pos - MAX_WORD);
+  let i = pos;
+  while (i > limit) {
+    const low = text.charCodeAt(i - 1);
+    const high = i - 2 >= limit ? text.charCodeAt(i - 2) : 0;
+    // A character past U+FFFF is a surrogate pair.
+    const at = low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff ? i - 2 : i - 1;
+    WORD_CHAR.lastIndex = at;
+    if (!WORD_CHAR.test(text)) break;
+    i = at;
+  }
+  return text.slice(i, pos);
+}
 const TABLE_INTRO = new Set(["FROM", "JOIN", "UPDATE", "INTO", "TABLE", "TRUNCATE", "DESCRIBE", "STRAIGHT_JOIN"]);
 const CLAUSES: Record<string, Clause> = {
   SELECT: "select",
@@ -158,25 +180,68 @@ export function statementTokenRange(tokens: readonly Token[], pos: number) {
   return { start, end: tokens.length };
 }
 
-export function analyze(text: string, pos: number, driver: SqlDriver, lexed: Lexed = lex(text, driver)): Analysis {
-  const word = WORD_BEFORE.exec(text.slice(Math.max(0, pos - 256), pos))![0];
-  const prefix = { from: pos - word.length, text: word };
-  const all = lexed.tokens;
+/** What does not depend on the caret within a statement: shared by every analysis of its names. */
+interface StatementParts {
+  driver: SqlDriver;
+  st: Token[];
+  parens: Parens;
+  statement: Analysis["statement"];
+  verb: string;
+  lowerKeywords: boolean;
+  ctes: TableRef[];
+  bodyStart: number;
+  /** `parseRefs` by block, range and depth. Shared by the analyses: read-only once made. */
+  refs: Map<string, ReadonlyArray<{ readonly ref: TableRef; readonly end: number }>>;
+}
 
-  const { start: a, end: b } = statementTokenRange(all, prefix.from);
+/**
+ * By lexed text (and so by text: a `Lexed` is made from one), then by the statement's token range:
+ * name colouring analyses every name of it.
+ */
+const statementParts = new WeakMap<Lexed, Map<number, StatementParts>>();
+
+function partsOf(text: string, driver: SqlDriver, lexed: Lexed, a: number, b: number): StatementParts {
+  let byStart = statementParts.get(lexed);
+  if (!byStart) statementParts.set(lexed, (byStart = new Map()));
+  const cached = byStart.get(a);
+  if (cached && cached.driver === driver && cached.st.length === b - a) return cached;
+  const all = lexed.tokens;
   const st = all.slice(a, b);
   const sFrom = a > 0 ? all[a - 1]!.to : 0;
   const sTo = b < all.length ? all[b]!.from : text.length;
-  const statement = { from: sFrom, to: sTo, text: text.slice(sFrom, sTo) };
-  const verb = st[0]?.kind === "word" ? st[0].upper : "";
   const firstKeyword = st.find((t) => t.kind === "word" && CLAUSE_WORDS.has(t.upper));
-  const lowerKeywords = !!firstKeyword && firstKeyword.text === firstKeyword.text.toLowerCase();
-
   const parens = new Parens(st);
+  const parts: StatementParts = {
+    driver,
+    st,
+    parens,
+    statement: { from: sFrom, to: sTo, text: text.slice(sFrom, sTo) },
+    verb: st[0]?.kind === "word" ? st[0].upper : "",
+    lowerKeywords: !!firstKeyword && firstKeyword.text === firstKeyword.text.toLowerCase(),
+    ...parseCtes(st, parens, driver),
+    refs: new Map(),
+  };
+  byStart.set(a, parts);
+  return parts;
+}
+
+export function analyze(
+  text: string,
+  pos: number,
+  driver: SqlDriver,
+  lexed: Lexed = lex(text, driver),
+  opts?: { skipText?: boolean },
+): Analysis {
+  const word = wordBefore(text, pos);
+  const prefix = { from: pos - word.length, text: word };
+
+  const { start: a, end: b } = statementTokenRange(lexed.tokens, prefix.from);
+  const shared = partsOf(text, driver, lexed, a, b);
+  const { st, parens, verb, lowerKeywords, ctes, bodyStart } = shared;
+  const statement = { ...shared.statement, ...(opts?.skipText && { text: "" }) };
   // Tokens before the caret word (a word the caret is inside of is the prefix).
   let nb = 0;
   while (nb < st.length && st[nb]!.to <= prefix.from) nb++;
-  const before = st.slice(0, nb);
 
   // Open parens around the caret, innermost last.
   const open: number[] = [];
@@ -191,13 +256,15 @@ export function analyze(text: string, pos: number, driver: SqlDriver, lexed: Lex
   const block = blocks[0]!;
   const range = blockRange(st, parens, block, nb);
 
-  const { ctes, bodyStart } = parseCtes(st, parens, driver);
   const refs: TableRef[] = [];
   const refEnds = new Map<number, TableRef>();
   blocks.forEach((g, depth) => {
     // Within an enclosing block, the "caret" is the paren of the block nested in it.
     const [ra, rb] = depth === 0 ? range : blockRange(st, parens, g, blocks[depth - 1]!);
-    for (const r of parseRefs(st, parens, g, ra, rb, ctes, depth, driver)) {
+    const key = `${g}:${ra}:${rb}:${depth}`;
+    let parsed = shared.refs.get(key);
+    if (!parsed) shared.refs.set(key, (parsed = parseRefs(st, parens, g, ra, rb, ctes, depth, driver)));
+    for (const r of parsed) {
       refs.push(r.ref);
       if (depth === 0) refEnds.set(r.end, r.ref);
     }
@@ -205,16 +272,17 @@ export function analyze(text: string, pos: number, driver: SqlDriver, lexed: Lex
 
   const literal = inLiteral(lexed, pos);
   const qualifier: string[] = [];
-  let k = before.length - 1;
+  let k = nb - 1;
   while (
-    isP(before[k], ".") &&
-    (before[k - 1]?.kind === "word" || before[k - 1]?.kind === "quoted") &&
-    before[k]!.to === (k + 1 < before.length ? before[k + 1]!.from : prefix.from)
+    k >= 0 &&
+    isP(st[k], ".") &&
+    (st[k - 1]?.kind === "word" || st[k - 1]?.kind === "quoted") &&
+    st[k]!.to === (k + 1 < nb ? st[k + 1]!.from : prefix.from)
   ) {
-    qualifier.unshift(identName(before[k - 1]!));
+    qualifier.unshift(identName(st[k - 1]!));
     k -= 2;
   }
-  const p = before[k];
+  const p = k >= 0 ? st[k] : undefined;
   const pi = k;
   const innermost = open.at(-1) ?? -1;
   const clause = clauseAt(st, parens, block, innermost, nb, driver);
@@ -222,8 +290,7 @@ export function analyze(text: string, pos: number, driver: SqlDriver, lexed: Lex
   const projectionStar = starAt(pi);
   const excludedStar = isW(p, "EXCLUDE") ? pi - 1 : isW(st[innermost - 1], "EXCLUDE") ? innermost - 2 : -1;
   // Snowflake `col:path`: the keys of a VARIANT are not in the model.
-  const variantPath =
-    driver === "snowflake" && isP(p, ":") && p!.to === (pi + 1 < before.length ? before[pi + 1]!.from : prefix.from);
+  const variantPath = driver === "snowflake" && isP(p, ":") && p!.to === (pi + 1 < nb ? st[pi + 1]!.from : prefix.from);
 
   let context: SqlContext;
   if (literal) context = { kind: "none" };
@@ -234,11 +301,11 @@ export function analyze(text: string, pos: number, driver: SqlDriver, lexed: Lex
   else if (
     p.kind === "word" &&
     TABLE_INTRO.has(p.upper) &&
-    !(p.upper === "TABLE" && verb !== "TABLE" && !isW(before[pi - 1], "ALTER", "DROP", "TRUNCATE", "LOCK"))
+    !(p.upper === "TABLE" && verb !== "TABLE" && !isW(st[pi - 1], "ALTER", "DROP", "TRUNCATE", "LOCK"))
   )
     context = { kind: "table", join: p.upper === "JOIN" || p.upper === "STRAIGHT_JOIN" };
-  else if (isW(p, "LATERAL", "ONLY") && isW(before[pi - 1], "JOIN", "FROM"))
-    context = { kind: "table", join: isW(before[pi - 1], "JOIN") };
+  else if (isW(p, "LATERAL", "ONLY") && isW(st[pi - 1], "JOIN", "FROM"))
+    context = { kind: "table", join: isW(st[pi - 1], "JOIN") };
   else if (isP(p, ",") && clause === "from" && parens.parent[pi] === block) context = { kind: "table", join: false };
   else if (isW(p, "AS") || isP(p, "::") || variantPath) context = { kind: "none" };
   else if (refEnds.has(pi) && !qualifier.length && (clause === "from" || clause === "other")) {
@@ -265,10 +332,10 @@ export function analyze(text: string, pos: number, driver: SqlDriver, lexed: Lex
     qualifier: qualifier.length ? qualifier : null,
     prefix,
     refs,
-    ctes,
+    ctes: [...ctes],
     statement,
     verb,
-    fromInsert: fromInsertPos(st, parens, block, pos),
+    fromInsert: opts?.skipText ? null : fromInsertPos(st, parens, block, pos),
     lowerKeywords,
     previous: p ? p.upper : null,
     ...(duckdb && {
@@ -834,7 +901,7 @@ export function analyzeInserts(text: string, driver: SqlDriver) {
         if (isW(statement[header.source], "VALUES", "VALUE")) {
           const list = readInsertValues(statement, tokens[i]?.from ?? text.length, header);
           if (list) values.push(list);
-        } else {
+        } else if (isW(statement[header.source], "SELECT", "WITH") || isP(statement[header.source], "(")) {
           const branches = insertSelectBranches(statement.slice(header.source), driver);
           if (branches.length) selects.push({ target: header.target, fields: header.fields, branches });
         }

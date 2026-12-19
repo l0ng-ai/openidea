@@ -206,6 +206,7 @@ pub(crate) fn discover(path: &Path) -> IdeResult<Option<Repo>> {
         blames: Default::default(),
         mailmaps: Default::default(),
         mailmap_dirty: std::sync::atomic::AtomicBool::new(true),
+        line_endings: Default::default(),
     }))
 }
 
@@ -456,6 +457,31 @@ impl Repo {
         }
         let Ok(index) = repo.index_or_empty() else { return rel };
         index_spelling(&index, &rel).unwrap_or(rel)
+    }
+
+    /// Appends the index's spelling for any path in `rels` whose ASCII case differs from the
+    /// index on a case-insensitive worktree (`core.ignoreCase`), so case-sensitive pathspecs
+    /// (such as `git status --literal-pathspecs`) find tracked entries while keeping the disk
+    /// spelling for untracked files.
+    pub(crate) fn include_index_spellings(&self, rels: &mut Vec<String>) {
+        if rels.is_empty() || rels.iter().any(String::is_empty) {
+            return;
+        }
+        let Ok(repo) = self.gix() else { return };
+        if !ignores_case(&repo) {
+            return;
+        }
+        let Ok(index) = repo.index_or_empty() else { return };
+        let mut extra = Vec::new();
+        for rel in rels.iter() {
+            if let Some(spelled) = index_spelling(&index, rel)
+                && !rels.iter().any(|existing| existing == &spelled)
+                && !extra.iter().any(|existing| existing == &spelled)
+            {
+                extra.push(spelled);
+            }
+        }
+        rels.extend(extra);
     }
 
     fn strip_root(&self, path: &Path) -> Option<PathBuf> {

@@ -124,6 +124,60 @@ it("offers Change Project Color… in the context menu", () => {
   expect(executeAction).toHaveBeenLastCalledWith("window.setTabColor", "project-1");
 });
 
+it("marks a dormant tab with a moon marker and a Sleeping tooltip", () => {
+  useWindowGroup.setState({
+    tabs: [
+      { label: "main", name: "Frontend", root: "/front", current: true },
+      { label: "project-1", name: "Backend", root: "/back", current: false },
+      { label: "dormant-1", name: "Docs", root: "/docs", current: false, dormant: true },
+    ],
+  });
+  render(<WindowGroupTabs />);
+  const docs = screen.getByRole("tab", { name: "Docs" });
+  expect(docs).toHaveAttribute("title", "/docs (Sleeping)");
+  const item = docs.closest("[data-project-tab='dormant-1']")!;
+  expect(item).toHaveAttribute("data-dormant", "");
+  expect(docs.querySelector(`.${styles.dormantIcon}`)).not.toBeNull();
+  // Live tabs carry neither the marker nor the state.
+  for (const name of ["Frontend", "Backend"]) {
+    const tab = screen.getByRole("tab", { name });
+    expect(tab.getAttribute("title")).not.toContain("Sleeping");
+    expect(tab.querySelector(`.${styles.dormantIcon}`)).toBeNull();
+    expect(tab.closest("[data-project-tab]")!.hasAttribute("data-dormant")).toBe(false);
+  }
+  // Selecting it is the same action as for any tab; the backend wakes the window in place.
+  fireEvent.click(docs);
+  expect(executeAction).toHaveBeenLastCalledWith("window.selectTab", "dormant-1");
+});
+
+it("offers Hibernate Tab on a live local background tab only", () => {
+  useWindowGroup.setState({
+    tabs: [
+      { label: "main", name: "Frontend", root: "/front", current: true },
+      { label: "project-1", name: "Backend", root: "/back", current: false },
+      { label: "project-2", name: "idea", root: "ssh://box/srv/idea", remoteHost: "box", current: false },
+      { label: "dormant-1", name: "Docs", root: "/docs", current: false, dormant: true },
+    ],
+  });
+  render(<WindowGroupTabs />);
+  const hibernate = () =>
+    useContextMenuStore.getState().menu!.items.find((i) => "label" in i && i.label === "Hibernate Tab") as
+      | { run?: () => unknown }
+      | undefined;
+  fireEvent.contextMenu(screen.getByRole("tab", { name: "Backend" }));
+  void hibernate()?.run?.();
+  expect(executeAction).toHaveBeenLastCalledWith("window.hibernateTab", "project-1");
+  const labels = useContextMenuStore.getState().menu!.items.map((i) => ("label" in i ? i.label : "separator"));
+  expect(labels[labels.indexOf("Hibernate Tab") + 1]).toBe("Close Tab");
+
+  // Not the active tab, a remote project or a tab that already sleeps.
+  for (const name of ["Frontend", "idea", "Docs"]) {
+    fireEvent.contextMenu(screen.getByRole("tab", { name: new RegExp(name) }));
+    expect(hibernate()).toBeUndefined();
+    // The tab's own actions stay available on a dormant tab.
+    expect(useContextMenuStore.getState().menu!.items.some((i) => "label" in i && i.label === "Close Tab")).toBe(true);
+  }
+});
 it("renders a flat remote host label on remote project tabs and leaves local tabs plain", () => {
   useWindowGroup.setState({
     tabs: [

@@ -106,11 +106,15 @@ for line in sys.stdin:
         continue
     if method == 'initialize':
         result = {}
+    elif method == 'config/read':
+        result = {'config': {'model': 'one', 'model_reasoning_effort': 'high',
+            'approval_policy': 'never', 'sandbox_mode': 'danger-full-access'}}
     elif method == 'model/list':
         cursor = request['params']['cursor']
         model = 'one' if cursor is None else 'two'
         result = {'data': [{'id': model, 'isDefault': cursor is None,
-            'defaultReasoningEffort': 'low', 'supportedReasoningEfforts': [{'reasoningEffort': 'low'}],
+            'defaultReasoningEffort': 'low',
+            'supportedReasoningEfforts': [{'reasoningEffort': 'low'}, {'reasoningEffort': 'high'}],
             'serviceTiers': [{'id': 'fast', 'name': 'Fast', 'description': ''}] if cursor is None else []}],
             'nextCursor': 'second-page' if cursor is None else None}
     else:
@@ -133,6 +137,7 @@ for line in sys.stdin:
         login_hint: String::new(),
         source: crate::AgentSource::Builtin,
         base: None,
+        icon: Default::default(),
     };
     let found = discover(spec, tmp.path().to_path_buf()).await.unwrap();
     let models: Vec<_> = found
@@ -143,6 +148,21 @@ for line in sys.stdin:
         .collect();
     assert_eq!(models, ["one", "two"]);
     assert_eq!(found.levels.keys().map(String::as_str).collect::<Vec<_>>(), ["one", "two"]);
+    // The configured values, not the catalog defaults: the user's model and effort, and
+    // the mode its approval/sandbox config spells.
+    let current = |id: &str| {
+        found
+            .config
+            .iter()
+            .find(|o| o.id == id)
+            .unwrap_or_else(|| panic!("no {id} option"))
+            .current
+            .clone()
+            .unwrap_or_default()
+    };
+    assert_eq!(current("model"), "one");
+    assert_eq!(current(EFFORT), "high");
+    assert_eq!(current(MODE), "full-access");
     assert!(found.config.iter().any(|o| o.id == SERVICE_TIER));
     assert!(found.levels["one"].iter().any(|o| o.id == SERVICE_TIER));
     assert!(found.levels["two"].iter().all(|o| o.id != SERVICE_TIER));
@@ -150,10 +170,11 @@ for line in sys.stdin:
     let requests: Vec<Value> = requests.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
     assert_eq!(
         requests.iter().map(|r| r["method"].as_str().unwrap()).collect::<Vec<_>>(),
-        ["initialize", "initialized", "model/list", "model/list"]
+        ["initialize", "initialized", "model/list", "model/list", "config/read"]
     );
     assert_eq!(requests[2]["params"]["cursor"], Value::Null);
     assert_eq!(requests[3]["params"]["cursor"], "second-page");
+    assert_eq!(requests[4]["params"]["cwd"], tmp.path().to_string_lossy().into_owned());
     let pid = std::fs::read_to_string(tmp.path().join("pid")).unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -236,6 +257,47 @@ fn fast_defaults_do_not_become_user_overrides() {
     }
 }
 
+#[test]
+fn configured_values_fill_the_discovery_defaults() {
+    let models = models();
+    let read = |config: Value| Settings::of(&config_as_thread_result(&config), &models);
+
+    let s = read(json!({
+        "model": "big", "model_reasoning_effort": "xhigh",
+        "approval_policy": "never", "sandbox_mode": "danger-full-access",
+    }));
+    assert_eq!(s.model, "big");
+    assert_eq!(s.effort.as_deref(), Some("xhigh"));
+    assert_eq!(s.mode, Mode::FullAccess);
+    assert_eq!(s.service_tier, None);
+    assert!(!s.reports_reviewer);
+    let s = read(json!({"service_tier": "priority"}));
+    assert_eq!(s.service_tier.as_deref(), Some("priority"));
+
+    // A model the catalog doesn't list stays verbatim, keeping its configured effort.
+    let s = read(json!({"model": "custom-sol", "model_reasoning_effort": "xhigh"}));
+    assert_eq!(s.model, "custom-sol");
+    assert_eq!(s.effort.as_deref(), Some("xhigh"));
+
+    // The IDE's model service overrides; an unsupported effort goes back to the default.
+    let mut result = config_as_thread_result(&json!({"model": "custom-sol", "model_reasoning_effort": "max"}));
+    result["model"] = json!("big");
+    let s = Settings::of(&result, &models);
+    assert_eq!(s.model, "big");
+    assert_eq!(s.effort.as_deref(), Some("low"));
+
+    // Nulls and empty strings mean unset: the catalog defaults stand, unreported reviewer.
+    let s = read(json!({
+        "model": null, "model_reasoning_effort": null, "service_tier": null,
+        "approval_policy": null, "sandbox_mode": null, "approvals_reviewer": null,
+    }));
+    assert_eq!(s.model, "big");
+    assert_eq!(s.effort.as_deref(), Some("low"));
+    assert_eq!(s.mode, Mode::Auto);
+    assert_eq!(s.service_tier, None);
+    assert!(!s.reports_reviewer);
+}
+
 fn models() -> Vec<ModelInfo> {
     models_of(&json!({"data": [
         {"id": "big", "model": "big", "displayName": "Big", "description": "d", "hidden": false, "isDefault": true,
@@ -300,6 +362,14 @@ fn settings_follow_the_thread_and_the_models() {
     assert_eq!(config_options(&models, &s).as_array().unwrap().len(), 3);
     assert!(s.set(&models, EFFORT, "low").is_err());
     assert!(s.set(&models, MODEL, "nope").is_err());
+    // A typed model codex doesn't list (a relay's) is sent as written, without another model's effort.
+    let mut relay = Settings::of(&result, &models);
+    relay.set_unlisted_model("relay/glm-6");
+    assert_eq!((relay.effort.as_deref(), relay.model_slug(&models).as_str()), (None, "relay/glm-6"));
+    let options = config_options(&models, &relay);
+    assert_eq!(options[0]["currentValue"], "relay/glm-6");
+    assert_eq!(options[0]["options"][2], json!({"value": "relay/glm-6", "name": "relay/glm-6"}));
+    assert_eq!(options[1]["id"], MODE, "no effort is made up for it");
     s.set(&models, MODE, "full-access").unwrap();
     assert_eq!((s.mode.approval_policy(), s.mode.sandbox_policy()), ("never", json!({"type": "dangerFullAccess"})));
     s.set(&models, COLLABORATION_MODE, PLAN_COLLABORATION_MODE).unwrap();
@@ -330,6 +400,22 @@ fn prompts_become_user_input() {
             json!({"type": "text", "text": "<file path=\"/p/a b.rs\">\nfn x() {}\n</file>"}),
             json!({"type": "text", "text": "/p/big.bin"}),
             json!({"type": "image", "url": "data:image/jpeg;base64,AAA"}),
+        ]
+    );
+}
+
+#[test]
+fn native_codex_passes_the_editor_context_block_as_text() {
+    let input = user_input(&json!([
+        {"type": "text", "text": "fix it"},
+        {"type": "text", "text": "<ide-context>\nThe user has a.rs open in the editor.\n</ide-context>",
+         "_meta": {"openidea": {"editorContext": true}}},
+    ]));
+    assert_eq!(
+        input,
+        vec![
+            json!({"type": "text", "text": "fix it"}),
+            json!({"type": "text", "text": "<ide-context>\nThe user has a.rs open in the editor.\n</ide-context>"}),
         ]
     );
 }

@@ -888,6 +888,8 @@ pub(super) struct Shared {
     pub registry: Arc<ide_extension::ExtensionRegistry>,
     /// The UI language the windows report (BCP 47).
     pub locale: RwLock<String>,
+    /// Active HTTP Client environment per window: window -> (file_path -> env_name, plus "" -> last active).
+    pub http_environments: RwLock<HashMap<String, HashMap<String, String>>>,
     /// (plugin, window) → the log tabs its code opened there, oldest first:
     /// what a tab may run when it starts.
     log_tabs: Mutex<HashMap<(String, String), LogTabs>>,
@@ -938,6 +940,7 @@ impl Shared {
             ui,
             registry,
             locale: RwLock::new("en".into()),
+            http_environments: RwLock::default(),
             sink: sink.clone(),
             websockets: super::websocket::WebSocketHub::new(sink.clone()),
             workspace: RwLock::new(None),
@@ -4818,6 +4821,46 @@ impl HostApi for PluginApi {
         self.shared.locale.read().clone()
     }
 
+    fn http_environment(&self, client: Option<&str>, path: Option<&str>) -> Option<String> {
+        // Only the calling window's own selection: another window's file may share the path.
+        let map = self.shared.http_environments.read();
+        let window = map.get(client?)?;
+        match path {
+            Some(path) => window.get(path).cloned(),
+            None => window.get("").cloned(),
+        }
+    }
+
+    fn set_http_environment(
+        &self,
+        client: Option<&str>,
+        path: Option<&str>,
+        environment: Option<&str>,
+    ) -> Result<(), HostError> {
+        let win_key = client.unwrap_or("").to_owned();
+        {
+            let mut map = self.shared.http_environments.write();
+            let entry = map.entry(win_key).or_default();
+            let key = path.unwrap_or("").to_owned();
+            if let Some(env) = environment.filter(|s| !s.is_empty()) {
+                entry.insert(key, env.to_owned());
+                entry.insert(String::new(), env.to_owned());
+            } else {
+                entry.remove(&key);
+                entry.remove("");
+            }
+        }
+        self.shared.sink.emit(
+            client,
+            PluginEvent::HttpEnvironmentChanged {
+                plugin_id: self.id().to_owned(),
+                path: path.map(ToOwned::to_owned),
+                environment: environment.filter(|s| !s.is_empty()).map(ToOwned::to_owned),
+            },
+        );
+        Ok(())
+    }
+
     fn setting(&self, root: Option<&Path>, key: &str) -> Option<String> {
         let schema: Vec<super::ui_points::SettingSchema> = self
             .shared
@@ -5085,8 +5128,19 @@ impl PluginApi {
                 }
             }
         }
-        // An item with its own colors (API 1.17) may leave the style empty.
-        items.retain(|d| decoration_style(&d.style) || (d.style.is_empty() && d.colors.is_some()));
+        // Inline labels (API 1.25) are drawn over the text, so they stay short and on one line.
+        if items.iter().filter_map(|d| d.label.as_deref()).any(|t| {
+            let n = t.chars().count();
+            !(1..=8).contains(&n)
+                || t.trim().is_empty()
+                || t.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        }) {
+            return Err(HostError::Invalid("a label is 1-8 characters on one line".into()));
+        }
+        // An item with its own colors (API 1.17) may leave the style empty, and so may a label.
+        items.retain(|d| {
+            decoration_style(&d.style) || (d.style.is_empty() && (d.colors.is_some() || d.label.is_some()))
+        });
         if items.iter().any(|d| d.range.start > d.range.end) {
             return Err(HostError::Invalid("reversed decoration range".into()));
         }
