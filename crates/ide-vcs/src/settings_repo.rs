@@ -38,11 +38,31 @@ const IDENTITY: [(&str, &str); 4] = [
     ("GIT_COMMITTER_EMAIL", "settings-sync@openidea.invalid"),
 ];
 
+/// The clone's record of the folder its merge base belongs to.
+const FOLDER_KEY: &str = "openidea.folder";
+
+/// `folder` as a path inside the repository (`a/b`, without the slashes around it), or an
+/// error for one that is absolute or leaves the repository.
+pub fn settings_folder(folder: &str) -> IdeResult<String> {
+    let folder = folder.trim().trim_end_matches('/');
+    let invalid = folder.starts_with('/')
+        || folder.contains(['\\', ':'])
+        || folder.split('/').any(|part| matches!(part, "" | "." | "..") || part.eq_ignore_ascii_case(".git"));
+    if !folder.is_empty() && invalid {
+        return Err(IdeError::invalid(format!(
+            "invalid settings folder \"{folder}\": use a relative path inside the repository, such as openidea/settings"
+        )));
+    }
+    Ok(folder.to_owned())
+}
+
 /// Longest a fetch or push may take, credential prompts included.
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub struct SettingsRepo {
     dir: PathBuf,
+    /// Where the settings files live in the tree: empty for the root, else `<folder>/`.
+    prefix: String,
     /// Whether fetch and push may ask for credentials; otherwise only saved ones are used.
     prompts: bool,
 }
@@ -84,16 +104,26 @@ fn network(dir: &Path, args: &[&str], prompts: bool) -> IdeResult<Output> {
 
 impl SettingsRepo {
     /// The clone of `url` in `dir`, created on first use and started over for another URL.
+    /// `folder`: the folder of the repository the settings files live in, empty for its root.
+    /// Another folder is synced with as a new repository: nothing is moved or deleted.
     /// `prompts`: whether fetch and push may ask for credentials.
-    pub fn open(dir: &Path, url: &str, prompts: bool) -> IdeResult<Self> {
+    pub fn open(dir: &Path, url: &str, folder: &str, prompts: bool) -> IdeResult<Self> {
         let url = url.trim();
         if url.is_empty() || url.starts_with('-') {
             return Err(IdeError::invalid("invalid settings repository URL"));
         }
-        let repo = Self { dir: dir.to_path_buf(), prompts };
+        let folder = settings_folder(folder)?;
+        let prefix = if folder.is_empty() { String::new() } else { format!("{folder}/") };
+        let repo = Self { dir: dir.to_path_buf(), prefix, prompts };
         if dir.join("HEAD").is_file() {
             let current = bare_run_raw(dir, &["config", "--get", "remote.origin.url"], None)?;
             if text(current) == url {
+                let synced_folder = text(bare_run_raw(dir, &["config", "--get", FOLDER_KEY], None)?);
+                if synced_folder != folder {
+                    // The last sync's files are not this folder's: no merge base until the next sync.
+                    bare_run_raw(dir, &["update-ref", "-d", SYNCED], None)?;
+                    bare_run(dir, &["config", FOLDER_KEY, &folder], None)?;
+                }
                 return Ok(repo);
             }
             std::fs::remove_dir_all(dir)?;
@@ -101,6 +131,7 @@ impl SettingsRepo {
         std::fs::create_dir_all(dir)?;
         run(dir, &["init", "--bare", "-q"], None)?;
         bare_run(dir, &["remote", "add", "--", "origin", url], None)?;
+        bare_run(dir, &["config", FOLDER_KEY, &folder], None)?;
         Ok(repo)
     }
 
@@ -138,11 +169,11 @@ impl SettingsRepo {
         bare_run(&self.dir, &["update-ref", SYNCED, commit], None).map(drop)
     }
 
-    /// The named top-level files of `commit` that it has.
+    /// The named files of `commit`'s settings folder that it has.
     pub fn files(&self, commit: &str, names: &[String]) -> IdeResult<BTreeMap<String, String>> {
         let mut files = BTreeMap::new();
         for name in names {
-            let out = bare_run_raw(&self.dir, &["cat-file", "blob", &format!("{commit}:{name}")], None)?;
+            let out = bare_run_raw(&self.dir, &["cat-file", "blob", &format!("{commit}:{}{name}", self.prefix)], None)?;
             if out.code == Some(0) {
                 files.insert(name.clone(), String::from_utf8_lossy(&out.stdout).into_owned());
             }
@@ -150,7 +181,7 @@ impl SettingsRepo {
         Ok(files)
     }
 
-    /// Commits `files` on top of `branch`, replacing those top-level files and keeping the rest
+    /// Commits `files` on top of `branch`, replacing those files of the settings folder and keeping the rest
     /// of its tree, and pushes it. Returns the new commit, or an `OutOfSync` error when the
     /// branch moved on since it was fetched.
     pub fn publish(
@@ -169,7 +200,7 @@ impl SettingsRepo {
             };
             for (name, contents) in files {
                 let blob = text(bare_run(&self.dir, &["hash-object", "-w", "--stdin"], Some(contents.as_bytes()))?);
-                let entry = format!("100644,{blob},{name}");
+                let entry = format!("100644,{blob},{}{name}", self.prefix);
                 bare_run_env(&self.dir, &["update-index", "--add", "--cacheinfo", &entry], None, &env)?;
             }
             Ok::<_, IdeError>(text(bare_run_env(&self.dir, &["write-tree"], None, &env)?))
@@ -210,8 +241,8 @@ mod tests {
     fn publishes_reads_back_and_detects_a_moved_branch() {
         let tmp = tempfile::tempdir().unwrap();
         let url = bare(&tmp.path().join("remote.git"));
-        let a = SettingsRepo::open(&tmp.path().join("a"), &url, false).unwrap();
-        let b = SettingsRepo::open(&tmp.path().join("b"), &url, false).unwrap();
+        let a = SettingsRepo::open(&tmp.path().join("a"), &url, "", false).unwrap();
+        let b = SettingsRepo::open(&tmp.path().join("b"), &url, "", false).unwrap();
 
         let empty = a.fetch().unwrap();
         assert_eq!(empty, SettingsBranch { name: "main".into(), commit: None });
@@ -233,8 +264,52 @@ mod tests {
 
         // Another URL starts the clone over.
         let other = bare(&tmp.path().join("other.git"));
-        let a = SettingsRepo::open(&tmp.path().join("a"), &other, false).unwrap();
+        let a = SettingsRepo::open(&tmp.path().join("a"), &other, "", false).unwrap();
         assert_eq!(a.synced(), None);
+    }
+
+    #[test]
+    fn reads_and_writes_the_settings_folder_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let url = bare(&tmp.path().join("remote.git"));
+        let root = SettingsRepo::open(&tmp.path().join("root"), &url, "", false).unwrap();
+        let editor = BTreeMap::from([("editor.json".to_owned(), "{\"fontSize\": 14}\n".to_owned())]);
+        let first = root.publish(&root.fetch().unwrap(), &editor, "Sync settings").unwrap();
+
+        let a = SettingsRepo::open(&tmp.path().join("a"), &url, " ide/openidea/ ", false).unwrap();
+        let branch = a.fetch().unwrap();
+        assert!(a.files(&first, &["editor.json".into()]).unwrap().is_empty(), "the root's files are not the folder's");
+        let keymaps = BTreeMap::from([("keymaps.json".to_owned(), "{}\n".to_owned())]);
+        let second = a.publish(&branch, &keymaps, "Sync settings").unwrap();
+        let tree =
+            text(run(&tmp.path().join("a"), &["--git-dir=.", "ls-tree", "-r", "--name-only", &second], None).unwrap());
+        assert_eq!(tree, "editor.json\nide/openidea/keymaps.json");
+        let b = SettingsRepo::open(&tmp.path().join("b"), &url, "ide/openidea", false).unwrap();
+        b.fetch().unwrap();
+        assert_eq!(b.files(&second, &["editor.json".into(), "keymaps.json".into()]).unwrap(), keymaps);
+        root.fetch().unwrap();
+        assert_eq!(root.files(&second, &["editor.json".into(), "keymaps.json".into()]).unwrap(), editor);
+
+        // Another folder has no merge base yet; the same one keeps it.
+        assert_eq!(a.synced().as_deref(), Some(second.as_str()));
+        let a = SettingsRepo::open(&tmp.path().join("a"), &url, "ide/openidea", false).unwrap();
+        assert_eq!(a.synced().as_deref(), Some(second.as_str()));
+        let a = SettingsRepo::open(&tmp.path().join("a"), &url, "other", false).unwrap();
+        assert_eq!(a.synced(), None);
+    }
+
+    #[test]
+    fn refuses_a_folder_outside_the_repository() {
+        assert_eq!(settings_folder("").unwrap(), "");
+        assert_eq!(settings_folder(" a/b/ ").unwrap(), "a/b");
+        for folder in ["/abs", "..", "a/../b", "a/./b", "a//b", ".git", "a/.GIT", "C:/x", "a\\b", "\\\\server\\x"] {
+            let error = settings_folder(folder).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::InvalidInput, "{folder}");
+            assert!(error.message.contains("relative path inside the repository"), "{folder}");
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(SettingsRepo::open(&tmp.path().join("c"), "https://example.invalid/x.git", "../x", false).is_err());
+        assert!(!tmp.path().join("c").exists(), "nothing is created for an invalid folder");
     }
 
     #[cfg(unix)]
@@ -263,7 +338,7 @@ mod tests {
         fixture_transport("fetch");
         let before = tree("FETCH_HEAD");
 
-        let repo = SettingsRepo::open(&tmp.path().join("clone"), &url, false).unwrap();
+        let repo = SettingsRepo::open(&tmp.path().join("clone"), &url, "", false).unwrap();
         let branch = repo.fetch().unwrap();
         let files = BTreeMap::from([("editor.json".to_owned(), "{\"fontSize\": 14}\n".to_owned())]);
         repo.publish(&branch, &files, "Sync settings").unwrap();

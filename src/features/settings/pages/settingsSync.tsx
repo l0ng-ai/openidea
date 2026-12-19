@@ -28,7 +28,9 @@ function SyncNowRow() {
   const key = targetKey(backend);
   const [staged] = useSetting<string>(key);
   const applied = useAppliedSetting<string>(key).trim();
-  const pending = staged.trim() !== applied;
+  const [folder] = useSetting<string>("settingsSync.repositoryFolder");
+  const folderApplied = useAppliedSetting<string>("settingsSync.repositoryFolder");
+  const pending = staged.trim() !== applied || (backend !== "webdav" && folder.trim() !== folderApplied.trim());
   return (
     <div className={clsx(styles.syncRow, matched && formStyles.matched)} data-search-match={matched || undefined}>
       <Button disabled={!canSync || pending || !applied} onClick={() => void executeAction("file.syncSettings")}>
@@ -135,11 +137,18 @@ function BackendFields() {
       </>
     );
   return (
-    <SettingText
-      k="settingsSync.repository"
-      label="Repository URL"
-      hint="A Git repository only you can read and write. A secret Gist's clone URL works too, but anyone with its link can read it. Git signs in with your own credentials; OpenIDEA stores none."
-    />
+    <>
+      <SettingText
+        k="settingsSync.repository"
+        label="Repository URL"
+        hint="A Git repository only you can read and write. A secret Gist's clone URL works too, but anyone with its link can read it. Git signs in with your own credentials; OpenIDEA stores none."
+      />
+      <SettingText
+        k="settingsSync.repositoryFolder"
+        label="Folder"
+        hint="The folder of the repository the settings are kept in, such as openidea. Leave empty for the repository root. Settings outside the folder are left as they are."
+      />
+    </>
   );
 }
 
@@ -163,7 +172,7 @@ export const SETTINGS_SYNC_PAGE: PageSpec = {
         {
           kind: "custom",
           label: "Repository URL",
-          keywords: ["server url", "username", "password", "webdav"],
+          keywords: ["server url", "username", "password", "webdav", "folder", "directory"],
           component: BackendFields,
         },
         {

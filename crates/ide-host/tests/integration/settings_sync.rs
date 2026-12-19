@@ -141,6 +141,71 @@ async fn an_answer_applies_only_to_the_repository_it_was_asked_about() {
     assert!(editor().contains("\"fontSize\": 15"), "{}", editor());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_of_the_repository_holds_the_settings() {
+    use_memory_store();
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = tmp.path().join("settings.git");
+    assert!(std::process::Command::new("git").args(["init", "--bare", "-q"]).arg(&remote).status().unwrap().success());
+    let tree = || {
+        let out = std::process::Command::new("git")
+            .current_dir(&remote)
+            .args(["ls-tree", "-r", "--name-only", "main"])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let in_folder = |folder: &str, settings: &str| {
+        format!(
+            "repositoryFolder = {folder:?}
+{settings}"
+        )
+    };
+    let macros = storage(&[("macros", "openidea.macros.v1", "[\"a\"]")]);
+
+    // A machine left at the root (settings from before the folder existed) syncs as before.
+    let root = machine(&tmp.path().join("root"), &remote, "[editor]\nfontSize = 13\n");
+    sync_now(&root, &Storage::new(), None, false).unwrap();
+    let root_tree = tree();
+    assert!(root_tree.lines().all(|f| !f.contains('/')) && root_tree.contains("editor.json"), "{root_tree}");
+
+    // A writes into its folder only; the root's files stay as they are.
+    let a = machine(&tmp.path().join("a"), &remote, &in_folder("ide/openidea", "[editor]\nfontSize = 15\n"));
+    sync_now(&a, &macros, None, false).unwrap();
+    let after = tree();
+    let (inside, outside): (Vec<_>, Vec<_>) = after.lines().partition(|f| f.starts_with("ide/openidea/"));
+    assert_eq!(outside.join("\n") + "\n", root_tree);
+    assert!(inside.contains(&"ide/openidea/editor.json") && inside.contains(&"ide/openidea/macros.json"), "{after}");
+
+    // A fresh machine with the same folder gets A's settings, not the root's.
+    let b = machine(&tmp.path().join("b"), &remote, &in_folder("ide/openidea/", ""));
+    let asked = sync_now(&b, &Storage::new(), None, false).unwrap();
+    assert!(asked.needs_choice);
+    let pulled = sync_now(&b, &Storage::new(), answer(&asked, SettingsSyncMode::ReplaceLocal), false).unwrap();
+    assert_eq!(pulled.storage, macros);
+    assert_eq!(b.global_settings.effective().editor.font_size, 15.0);
+    sync_now(&root, &Storage::new(), None, false).unwrap();
+    assert_eq!(root.global_settings.effective().editor.font_size, 13.0, "the root keeps its own settings");
+
+    // Moving A to an empty folder uploads its settings there; the old folder is left alone.
+    let old = tree();
+    a.global_settings
+        .set(ide_workspace::settings::SettingsScope::Global, "settingsSync.repositoryFolder", "moved".into())
+        .unwrap();
+    assert!(has_local_changes(&a, &macros).unwrap(), "no merge base for the new folder");
+    assert_eq!(sync_now(&a, &macros, None, false).unwrap(), SettingsSyncResult::default());
+    let moved = tree();
+    assert!(old.lines().all(|f| moved.contains(f)) && moved.contains("moved/editor.json"), "{moved}");
+
+    // An invalid folder stops the sync, naming the folder, before anything is written.
+    a.global_settings
+        .set(ide_workspace::settings::SettingsScope::Global, "settingsSync.repositoryFolder", "../up".into())
+        .unwrap();
+    let error = sync_now(&a, &macros, None, false).unwrap_err();
+    assert!(error.message.contains("../up") && error.message.contains("relative path"), "{}", error.message);
+    assert_eq!(tree(), moved);
+}
+
 /// Commits `contents` over `name` in the repository (`None` deletes it), as another tool would.
 fn edit_remote(remote: &Path, work: &Path, name: &str, contents: Option<&str>) {
     let git = |dir: &Path, args: &[&str]| {
