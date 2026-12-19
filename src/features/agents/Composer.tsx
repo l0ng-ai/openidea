@@ -1373,18 +1373,18 @@ export function Composer(props: ComposerProps) {
   /**
    * Text copied in the IDE: an editor's lines become a reference to them (a ``` block when the
    * file is outside the project), a terminal's output a terminal block. A single line from an
-   * editor is pasted as text.
+   * editor or terminal is pasted as text.
    */
   const pasteCopied = (pasted: string, view: EditorView): boolean => {
     const source = copySourceOf(pasted);
     if (!source) return false;
+    if (!pasted.replace(/\s+$/, "").includes("\n")) return false;
     const { from, to } = view.state.selection.main;
     const block = (info: string) => insertBlock(view, from, to, info, pasted);
     if (source.kind === "terminal") {
       block(`terminal ${source.title}`.trim());
       return true;
     }
-    if (!pasted.replace(/\s+$/, "").includes("\n")) return false;
     const ref = refOf(source.path);
     if (!ref || ref.rel === ".") {
       const ext = /\.([\w+-]+)$/.exec(source.path)?.[1] ?? "";

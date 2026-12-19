@@ -202,6 +202,56 @@ pub fn prepare_windows_path(cmd: &mut Command, inherit_path: bool) {
     }
 }
 
+/// [`prepare_windows_path`] for a program the user runs (a run configuration): see
+/// [`windows_run_path`].
+#[cfg(windows)]
+pub fn prepare_windows_run_path(cmd: &mut Command, inherit_path: bool) {
+    let path = match cmd.get_envs().find(|(key, _)| key.eq_ignore_ascii_case("PATH")) {
+        Some((_, path)) => path.map(OsStr::to_owned),
+        None if inherit_path => std::env::var_os("PATH"),
+        None => None,
+    };
+    if let Some(path) = path
+        && let Some(path) = windows_run_path(&path)
+    {
+        cmd.env("PATH", path);
+    }
+}
+
+/// The PATH for a program the user runs. Whatever the program, its scripts may go through
+/// cmd.exe (npm, bun, `.cmd` shims), which ignores a PATH over its limit outright: past the
+/// limit, directories that don't exist (such as those of managed tools not installed) are
+/// left out and long ones take their 8.3 aliases.
+#[cfg(windows)]
+pub fn windows_run_path(path: &OsStr) -> Option<OsString> {
+    windows_run_path_with(path, short_path, |dir| dir.is_dir())
+}
+
+#[cfg(any(windows, test))]
+fn windows_run_path_with(
+    path: &OsStr,
+    shorten: impl Fn(&Path) -> Option<std::path::PathBuf>,
+    exists: impl Fn(&Path) -> bool,
+) -> Option<OsString> {
+    let deduped = deduplicate_path(path);
+    if !exceeds_windows_cmd_limit(&deduped) {
+        return (deduped != path).then_some(deduped);
+    }
+    // Network shares are kept unchecked: probing one can take long.
+    let unc = |dir: &Path| dir.as_os_str().to_string_lossy().starts_with(r"\\");
+    let present = std::env::split_paths(&deduped).filter(|dir| !dir.is_absolute() || unc(dir) || exists(dir));
+    let pruned = std::env::join_paths(present).unwrap_or_else(|_| deduped.clone());
+    let compact = compact_path_list(&pruned, CMD_ENV_LIMIT, shorten).unwrap_or(pruned);
+    if exceeds_windows_cmd_limit(&compact) {
+        tracing::warn!(
+            path_length = path_width(&compact),
+            limit = CMD_ENV_LIMIT,
+            "PATH is too long for cmd.exe; scripts run through cmd.exe will not see it"
+        );
+    }
+    (compact != path).then_some(compact)
+}
+
 /// Normalizes the effective PATH before spawning a Windows child, including PTY children.
 #[cfg(windows)]
 pub fn windows_child_path(program: &OsStr, path: &OsStr) -> Option<OsString> {
@@ -1790,6 +1840,60 @@ mod tests {
         assert!(exceeds_windows_cmd_limit(&path));
         assert!(!exceeds_windows_cmd_limit(&deduplicated));
         (path, deduplicated)
+    }
+
+    #[test]
+    fn a_run_path_over_the_cmd_limit_leaves_out_missing_directories_first() {
+        let root = tempfile::tempdir().unwrap();
+        let present: Vec<std::path::PathBuf> = (0..3).map(|i| root.path().join(format!("present-{i}"))).collect();
+        for dir in &present {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let missing: Vec<std::path::PathBuf> =
+            (0..100).map(|i| root.path().join(format!("{}-{i}", "tool".repeat(20)))).collect();
+        let relative = std::path::PathBuf::from("relative");
+        let entries: Vec<&Path> = [present[0].as_path()]
+            .into_iter()
+            .chain(missing.iter().map(std::path::PathBuf::as_path))
+            .chain([present[1].as_path(), relative.as_path(), present[2].as_path()])
+            .collect();
+        let path = std::env::join_paths(&entries).unwrap();
+        assert!(exceeds_windows_cmd_limit(&path));
+        let no_alias = |_: &Path| None;
+        let kept = windows_run_path_with(&path, no_alias, |d| d.is_dir()).unwrap();
+        let expected = std::env::join_paths([&present[0], &present[1], &relative, &present[2]]).unwrap();
+        assert_eq!(kept, expected);
+
+        // Within the limit nothing is left out, missing directories included.
+        let short = std::env::join_paths([&present[0], &missing[0], &present[0]]).unwrap();
+        assert_eq!(
+            windows_run_path_with(&short, no_alias, |_| panic!("not over the limit")),
+            Some(std::env::join_paths([&present[0], &missing[0]]).unwrap())
+        );
+        let fits = std::env::join_paths([&present[0], &missing[0]]).unwrap();
+        assert_eq!(windows_run_path_with(&fits, no_alias, |_| panic!("not over the limit")), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_script_run_through_cmd_keeps_its_path_when_missing_tool_dirs_overflow_it() {
+        let root = tempfile::tempdir().unwrap();
+        let tools = root.path().join("My Tools");
+        std::fs::create_dir(&tools).unwrap();
+        let script = root.path().join("dev.cmd");
+        std::fs::write(&script, "@echo off\r\nif not defined PATH exit /b 42\r\necho path=%PATH%\r\n").unwrap();
+        let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        let missing = (0..100).map(|i| root.path().join(format!("{}-{i}", "uninstalled".repeat(8))));
+        let path = std::env::join_paths([tools.clone(), system].into_iter().chain(missing)).unwrap();
+        assert!(exceeds_windows_cmd_limit(&path));
+        // The program is not cmd.exe: a script it starts is.
+        let mut cmd = Command::new(std::env::var_os("ComSpec").unwrap());
+        cmd.args(["/D", "/C"]).arg(&script).env("PATH", &path);
+        prepare_windows_run_path(&mut cmd, true);
+        let output = cmd.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let out = String::from_utf8_lossy(&output.stdout).to_ascii_lowercase();
+        assert!(out.contains(&tools.to_string_lossy().to_ascii_lowercase()), "{out}");
     }
 
     #[test]

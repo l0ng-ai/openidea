@@ -57,6 +57,7 @@ import {
   launchedBrowser,
   launchedUrl,
   loopbackUrls,
+  withBrowserExecutable,
 } from "./browser";
 import { missingAdapter } from "./missingAdapter";
 import { startFailureMessage } from "./startFailure";
@@ -806,7 +807,7 @@ export async function startBrowserSession(
   const running = Object.values(sessions).find(
     (s) => s.parent == null && isLive(s) && s.launch?.cwd === launch.cwd && launchedBrowser(s.launch) === browser,
   );
-  if (!running) return startSession(launch, options);
+  if (!running) return startSession(await withBrowserExecutable(launch), options);
   const page = Object.values(sessions).find((s) => s.parent === running.id && isLive(s));
   if (!page) return running.id;
   selectSession(page.id);

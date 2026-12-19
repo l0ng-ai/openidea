@@ -414,6 +414,15 @@ it("lists every repository on Push all, checks those with commits, expands none 
   expect(mocks.ops[0]?.repo).toBe("/p/a");
 });
 
+it("focuses Push once the repositories resolve, not the pane splitter", async () => {
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog());
+
+  const push = await screen.findByRole("button", { name: "Push" });
+  await waitFor(() => expect(push).toBeEnabled());
+  expect(document.activeElement).toBe(push);
+});
+
 it("selects a repository row to show its files without unticking it; the checkbox or Space includes it", async () => {
   await openPushDialog();
   const box = () => screen.getByRole("checkbox", { name: "b" });

@@ -124,3 +124,36 @@ it("saves text typed while the closing save is written before it releases the do
     stop();
   }
 });
+
+it("keeps a file changed on disk since it was edited in the comparison, with autosave on", async () => {
+  mocks.destroy.mockClear();
+  mocks.error.mockClear();
+  const project = new DocumentManager(backend, { settings: () => null, notify: () => {} });
+  mocks.listeners.set("openidea://documents/adopt", async ({ payload }) => {
+    const { id, paths } = payload as { id: string; paths: string[] };
+    const docs = await Promise.all(paths.map(async (path) => (await project.acquire(path)).doc));
+    await mocks.listeners.get("openidea://documents/adopted")?.({ payload: { id, docs } });
+  });
+  const stop = activateDeploymentWindow("project-2");
+  const doc = await attachDocument("/p/a.php");
+  const view = new EditorView({ doc: doc.text(), extensions: [doc.extension] });
+  const before = backend.files.get("/p/a.php");
+  // The backend's autosave refuses a file changed on disk after the buffer was edited.
+  backend.autosave = vi.fn(async () => false);
+  try {
+    view.dispatch({ changes: { from: 0, insert: "mine " } });
+    view.destroy();
+    doc.release();
+    await vi.waitFor(() => expect(mocks.closeRequested).not.toBeNull());
+    await mocks.closeRequested!({ preventDefault: () => {} });
+    expect(mocks.error).not.toHaveBeenCalled();
+    expect(mocks.destroy).toHaveBeenCalledOnce();
+    expect(backend.files.get("/p/a.php")).toBe(before);
+    expect(backend.docs.get(doc.doc)?.text).toBe(`mine ${before}`);
+    expect(project.get("/p/a.php")?.getMeta().dirty).toBe(true);
+  } finally {
+    delete backend.autosave;
+    stop();
+    await Promise.all([...project.byId.values()].map((model) => backend.close(model.doc)));
+  }
+});

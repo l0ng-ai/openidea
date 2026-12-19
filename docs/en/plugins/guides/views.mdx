@@ -514,7 +514,9 @@ description. Web links in the preview open in the browser.
 
 ### Inline review in a diff
 
-API 1.24 adds `host::open_review_diff(&file_diff, key, path, &review)`. Pass a
+API 1.24 adds `host::open_review_diff(&file_diff, key, path, &review)` and API 1.25 adds
+`host::open_review_diff_at(&file_diff, key, path, &review, line, side)` to open scrolled
+to zero-based `line` of `side` (a line past the end shows that side's last line). Pass a
 revision key and a `DiffReview` snapshot with thread IDs, sides, zero-based inclusive
 line ranges and permissions. Handle `event.diff_review_action()` in the opening
 plugin. Each comment, reply or resolution returns the key, path and a request ID.

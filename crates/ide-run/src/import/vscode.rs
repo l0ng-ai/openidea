@@ -47,7 +47,7 @@ const PYTHON_ATTACH: &[&str] = &["connect", "host", "port", "pathMappings"];
 const NODE_LAUNCH: &[&str] = &["program", "args", "runtimeExecutable", "runtimeArgs"];
 const NODE_ATTACH: &[&str] = &["address", "port", "localRoot", "remoteRoot", "restart"];
 const NODE_TERMINAL: &[&str] = &["command"];
-const BROWSER_LAUNCH: &[&str] = &["url", "webRoot"];
+const BROWSER_LAUNCH: &[&str] = &["url", "webRoot", "runtimeExecutable"];
 const DART_LAUNCH: &[&str] = &["program", "args", "toolArgs", "deviceId", "flutterMode"];
 const COMPOUND: &[&str] = &["configurations"];
 
@@ -383,6 +383,12 @@ impl Cx<'_> {
             if web_root != "." {
                 c.extras.params.insert("webRoot".into(), web_root);
             }
+        }
+        // A browser program path; `stable`, `canary` and the like are js-debug's own names.
+        if let Some(exe) = self.string(obj, "runtimeExecutable")?
+            && (exe.contains('/') || exe.contains('\\'))
+        {
+            c.extras.params.insert("runtimeExecutable".into(), exe);
         }
         Ok(c)
     }

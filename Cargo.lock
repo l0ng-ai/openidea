@@ -4600,6 +4600,8 @@ dependencies = [
  "ide-run",
  "libc",
  "memchr",
+ "memmap2",
+ "object",
  "parking_lot 0.12.5",
  "percent-encoding",
  "portable-pty",

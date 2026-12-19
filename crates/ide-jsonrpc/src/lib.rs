@@ -439,6 +439,14 @@ impl Framing {
 /// How long a process that exited is given for its last output to be read.
 const OUTPUT_DRAIN: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// A notification whose JSON-RPC body is already serialized.
+///
+/// Built by [`Peer::prepare_notify`] so a caller can serialise outside a lock
+/// and enqueue later with [`Peer::send_prepared`].
+pub struct PreparedNotify {
+    body: Vec<u8>,
+}
+
 /// A connected JSON-RPC peer. Cloning shares the connection.
 #[derive(Clone)]
 pub struct Peer {
@@ -857,12 +865,29 @@ impl Peer {
     }
 
     pub fn notify<P: Serialize>(&self, method: &str, params: P) -> Result<(), RpcError> {
+        self.send_prepared(Self::prepare_notify(method, params)?)
+    }
+
+    /// Serializes a notification. Call this outside locks that must stay short;
+    /// then [`Self::send_prepared`] enqueues the bytes without serialising again.
+    pub fn prepare_notify<P: Serialize>(method: &str, params: P) -> Result<PreparedNotify, RpcError> {
         let params = serde_json::to_value(params).map_err(|e| RpcError::Protocol(e.to_string()))?;
         let mut msg = json!({ "jsonrpc": "2.0", "method": method });
         if !params.is_null() {
             msg["params"] = params;
         }
-        self.inner.send_value(&msg)
+        let body = serde_json::to_vec(&msg).map_err(|e| RpcError::Protocol(e.to_string()))?;
+        Ok(PreparedNotify { body })
+    }
+
+    /// Enqueues a notification prepared by [`Self::prepare_notify`]. Does not wait
+    /// for queue space: a full bounded queue fails the same way as [`Self::notify`].
+    pub fn send_prepared(&self, prepared: PreparedNotify) -> Result<(), RpcError> {
+        if self.inner.transport_closed.load(Ordering::Acquire) {
+            return Err(RpcError::Closed);
+        }
+        self.inner.trace_message("-->", &prepared.body);
+        self.inner.enqueue(Outgoing::Message(prepared.body))
     }
 
     /// Waits until previously queued messages have been written.

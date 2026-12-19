@@ -478,6 +478,10 @@ focusing a document to receive it.
 positions over the text without moving it, for jump labels such as EasyMotion's. See
 _Decorations_.
 
+`host::open_review_diff_at` (`views.open-review-diff-at`) opens an immutable reviewable diff
+scrolled to a zero-based line of a side (clamped to that side's last line), combining inline
+discussions with the positioning of `views.open-file-diff-at`. See _Reviewable diffs_.
+
 ### API 1.24
 
 API 1.24.0 shipped with OpenIDEA 0.1.61. New in 1.24:
@@ -2870,7 +2874,9 @@ text reaches the plugin unchanged.
 ### Reviewable diffs
 
 With `engines.openidea = "^1.24"`, call
-`host::open_review_diff(&file_diff, key, path, &review)` from a window command or event.
+`host::open_review_diff(&file_diff, key, path, &review)` from a window command or event
+(or with `^1.25`, `host::open_review_diff_at(&file_diff, key, path, &review, line, side)`
+to scroll to zero-based `line` of `side`, clamped to that side's last line).
 The existing `open_diff` and `open_file_diff` calls stay read-only. The key identifies
 the immutable revision in your plugin. The path names the file and picks its syntax
 highlighting. Neither value grants access to a local file.
