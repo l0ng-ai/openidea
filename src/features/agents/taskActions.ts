@@ -888,15 +888,11 @@ export function taskMenu(
           },
         ] satisfies MenuItem[])
       : []),
-    ...(!options?.phoneActions || archived
-      ? ([
-          {
-            kind: "action",
-            action: "agents.deleteTasks",
-            label: multiple ? tx`Delete (${tasks.length})…` : "Delete…",
-            arg: ids,
-          },
-        ] satisfies MenuItem[])
-      : []),
+    {
+      kind: "action",
+      action: "agents.deleteTasks",
+      label: multiple ? tx`Delete (${tasks.length})…` : "Delete…",
+      arg: ids,
+    },
   ];
 }
