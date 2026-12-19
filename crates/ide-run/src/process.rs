@@ -1615,6 +1615,9 @@ fn spawn_pump(
 
         loop {
             let now = Instant::now();
+            if drain_deadline.is_some_and(|d| now >= d) {
+                break;
+            }
             let wait = [
                 batch_started.map(|t| (t + batch_interval()).saturating_duration_since(now)),
                 held_since.map(|t| (t + batch_interval()).saturating_duration_since(now)),
@@ -2170,5 +2173,68 @@ mod tests {
         assert!(gone.try_recv().is_err(), "the reader ended while its pump was still there");
         drop(rx);
         gone.recv_timeout(Duration::from_secs(30)).expect("the reader stayed blocked after the pump was gone");
+    }
+
+    /// A descendant that keeps filling the queue after exit must not hold the run past
+    /// [`EXIT_DRAIN`]. Mirrors `sh -c '(yes) & exit 0'` when the writer outlives the shell.
+    #[test]
+    fn drain_deadline_finishes_the_pump_while_output_keeps_arriving() {
+        use ide_core::{IdeEvent, SharedSink};
+        use std::sync::atomic::AtomicBool;
+        use std::sync::mpsc;
+
+        let (events_tx, events_rx) = mpsc::channel();
+        let sink: SharedSink = Arc::new(move |e: IdeEvent| {
+            let _ = events_tx.send(e);
+        });
+        let id = RunId::next();
+        let dir = tempfile::tempdir().unwrap();
+        let entry = Arc::new(Entry {
+            project_root: dir.path().to_path_buf(),
+            test_reports: None,
+            id,
+            config: bare_config(BTreeMap::new()),
+            config_id: "t".into(),
+            name: "t".into(),
+            pid: Mutex::new(None),
+            stdin: Mutex::new(None),
+            pty: None,
+            #[cfg(windows)]
+            job: None,
+            stop: None,
+            output: Mutex::new(RunOutputState::new(Arc::new(|_| {}))),
+            sink: Mutex::new(sink),
+            exited: AtomicBool::new(false),
+            code: Mutex::new(None),
+            stopping: AtomicBool::new(false),
+        });
+        // Use a deeper queue than production so Exited can sit ahead of a flood of output.
+        let (tx, rx) = mpsc::sync_channel(10_000);
+        let chunk = vec![b'y'; READ_BUF];
+        std::thread::spawn(move || {
+            for _ in 0..5_000 {
+                tx.send(Msg::Data(Stream::Stdout, chunk.clone())).expect("data");
+            }
+            let status = std::process::Command::new("true").status().expect("true");
+            tx.send(Msg::Exited(Exit::Pipes(Ok(status)))).expect("exited");
+            loop {
+                let _ = tx.send(Msg::Data(Stream::Stdout, chunk.clone()));
+            }
+        });
+        spawn_pump(rx, entry.clone(), [OutputDecoder::for_pipes(None), OutputDecoder::for_pipes(None)], None).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match events_rx.recv_timeout(left) {
+                Ok(IdeEvent::RunExited { run, code }) if run == id => {
+                    assert_eq!(code, Some(0));
+                    assert!(Instant::now() < deadline, "RunExited took longer than 2s");
+                    return;
+                }
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => panic!("RunExited did not arrive within 2s"),
+                Err(mpsc::RecvTimeoutError::Disconnected) => panic!("event channel disconnected"),
+            }
+        }
     }
 }
