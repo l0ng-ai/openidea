@@ -201,7 +201,7 @@ function SheetHeader({
           data-dialog-default=""
           onClick={() => done.onClick && dismiss(done.onClick)}
         >
-          <Icon name="check" size={18} />
+          <Icon name="check" size={16} />
         </button>
       ) : (
         <span aria-hidden="true" />
@@ -752,6 +752,7 @@ function DialogInner({
         overlayTitleBar && styles.belowTitleBar,
         sheet && styles.sheetBackdrop,
         sheet && phoneBottomSheet && styles.bottomBackdrop,
+        !sheet && (message || !!icon) && styles.alertBackdrop,
       )}
       data-dialog-backdrop=""
       onPointerDown={(e) => {

@@ -86,6 +86,10 @@
 .bar .actions {
   min-width: var(--phone-hit, 44px);
 }
+.bar button {
+  width: var(--phone-hit, 44px);
+  height: var(--phone-hit, 44px);
+}
 .panel {
   flex: 1;
   min-height: 0;

@@ -525,6 +525,10 @@
   align-items: flex-end;
   background: transparent;
 }
+.alertBackdrop {
+  /* Confirmation and error alerts must sit above phone bottom sheets. */
+  z-index: calc(var(--z-popup) + 1);
+}
 .bottomBackdrop::before {
   content: "";
   position: absolute;

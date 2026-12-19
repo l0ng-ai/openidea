@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import type { AgentTask } from "@/bindings";
 import { useActiveWorkspace, type TaskTarget } from "@/platform/phoneWorkspace";
@@ -22,11 +22,13 @@ import { canSend } from "./composerModel";
 import { isBusy, isInterrupted, taskStatusLabel, type TaskListState } from "./model";
 import { execution, isOpenRequest, requestLabel } from "./phoneTasks";
 import { openTaskChanges, useLocalHead } from "./session/ChangesTab";
-import { agentIcon, openHome, useAgents } from "./store";
+import { agentIcon, archiveTask, openHome, useAgents } from "./store";
 import { useSwarm } from "./swarm";
-import { taskMenu } from "./taskActions";
+import { canArchive, taskMenu } from "./taskActions";
 import { TaskStatusMark } from "./TaskStatusMark";
 import { useTaskList } from "./useTaskList";
+import { installSwipe } from "@/ui/swipe";
+import { confirm } from "@/workbench/messages";
 import styles from "./AgentsPhone.module.css";
 
 interface ActionTarget {
@@ -128,6 +130,8 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<Map<string, boolean>>(() => new Map());
   const [menu, setMenu] = useState<ActionTarget | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const swipeTarget = useRef<{ id: string; element: HTMLElement } | null>(null);
   const head = useLocalHead(workspace && project?.isGit && !project.workspace ? "ready" : null, null);
   const { tasks, unread, matches, organize, pinned, custom, groups, swarmMembers } = useTaskList(
     query,
@@ -153,13 +157,47 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
     if (rest.length) sections.push({ ...section, tasks: rest });
   }
   const list = useHeldSections(sections.filter((s) => s.tasks.length));
-  const active = [...tasks.values()].filter((t) => t.status !== "archived" && !swarmMembers.nested.has(t.id));
+  useEffect(() => {
+    const root = listRef.current;
+    if (!root) return;
+    return installSwipe(root, {
+      axis: "x",
+      direction: "negative",
+      accept: (_touch, event) => {
+        const target = (event.target as Element).closest<HTMLElement>("[data-agent-task-row]");
+        const id = target?.dataset.agentTaskRow;
+        const task = id ? useAgents.getState().tasks.get(id) : undefined;
+        if (
+          !target ||
+          !id ||
+          !task ||
+          !canArchive(task) ||
+          (event.target as Element).closest('button[title="Task Actions"], button[title="Swarm members"]')
+        )
+          return false;
+        swipeTarget.current = { id, element: target };
+        return true;
+      },
+      target: () => swipeTarget.current?.element ?? null,
+      complete: () => {
+        const id = swipeTarget.current?.id;
+        swipeTarget.current = null;
+        if (!id) return;
+        const task = useAgents.getState().tasks.get(id);
+        if (!task || !canArchive(task)) return;
+        void confirm({
+          title: tx("Archive Task?"),
+          message: task.title,
+          ok: tx("Archive"),
+          presentation: "message",
+        }).then((ok) => {
+          if (ok) void archiveTask(id);
+        });
+      },
+    });
+  }, [loaded, tx]);
   const visibleCount = source.filter((s) => s.key !== "g:archived").reduce((sum, s) => sum + s.tasks.length, 0);
   const count = needs.tasks.length;
-  const running = active.filter((task: AgentTask & TaskListState) => {
-    const status = task.swarmStatus ?? task.status;
-    return status === "running" || status === "starting";
-  }).length;
   const toggle = (key: string, value: boolean) => setExpanded((before) => new Map(before).set(key, value));
   if (!loaded)
     return (
@@ -201,7 +239,7 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
           )}
         </div>
       )}
-      <div className={styles.list} onPointerDownCapture={list.hold}>
+      <div ref={listRef} className={styles.list} onPointerDownCapture={list.hold}>
         {list.sections.length === 0 && (
           <div className={styles.center}>
             {matches ? (
@@ -278,22 +316,12 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
           );
         })}
       </div>
-      {!picker && (count > 0 || running > 0) && (
+      {!picker && count > 0 && (
         <footer className={styles.footer}>
-          {count > 0 && (
-            <>
-              <Badge dot tone="warning">
-                {tx("Needs Input")}
-              </Badge>
-              <span>{count === 1 ? tx("1 needs input") : tx`${count} need input`}</span>
-            </>
-          )}
-          {running > 0 && (
-            <span>
-              <Spinner variant="spokes" size={13} label={tx("Running")} />
-              {tx`${running} running`}
-            </span>
-          )}
+          <Badge dot tone="warning">
+            {tx("Needs Input")}
+          </Badge>
+          <span>{count === 1 ? tx("1 needs input") : tx`${count} need input`}</span>
         </footer>
       )}
       {menu && <TaskActions {...menu} close={() => setMenu(null)} />}
@@ -356,7 +384,10 @@ function TaskRow({
     !team && (branch ? branch !== currentBranch : task.isolation === "worktree") ? (branch ?? tx("Worktree")) : null;
   const showDetail = details.length > 0 || branchLabel !== null;
   return (
-    <li className={clsx(styles.line, member && styles.member, current === task.id && styles.selected)}>
+    <li
+      className={clsx(styles.line, member && styles.member, current === task.id && styles.selected)}
+      data-agent-task-row={task.id}
+    >
       <button
         type="button"
         data-workspace-row=""
