@@ -211,6 +211,15 @@ export const providerDefaults = (provider: string | undefined): Record<string, s
 export const agentIcon = (id: string, providers: readonly AgentProvider[] = useAgents.getState().providers) =>
   providerIcon(id, providers.find((p) => p.id === id)?.base);
 
+/** The logo of the New Task page's selected agent, matching the toolbar New Task button. */
+export function draftAgentIcon(
+  providers: readonly AgentProvider[] = useAgents.getState().providers,
+  providerId: string = useAgents.getState().draft.provider,
+): string {
+  const selected = providers.find((p) => p.id === providerId) ?? providers[0];
+  return selected ? providerIcon(selected.id, selected.base) : "toolwindow-agents";
+}
+
 /**
  * New Task settings use the authoritative catalog, retaining an explicitly selected
  * model even if it disappears so the user must choose its replacement.

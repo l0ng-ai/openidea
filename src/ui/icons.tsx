@@ -603,6 +603,7 @@ const ICONS = {
   "gutter-spring-event-publisher": "openidea/gutter/springEventPublisher",
   "gutter-spring-event-listener": "openidea/gutter/springEventListener",
   "gutter-spring-request": "openidea/gutter/springRequest",
+  "gutter-endpoint": "openidea/gutter/endpoint",
   stop: "run/stop",
   rerun: "run/rerun",
   "rerun-automatically": "actions/rerunAutomatically",
