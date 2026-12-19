@@ -8,23 +8,28 @@ import type { UnrealProjectInfo, UnityProjectInfo } from "@/bindings";
 import { call } from "@/platform/ipc";
 import { commands, type FileEntry, type OutlineItem } from "@/bindings";
 import { withDocument } from "@/editor/lsp/files";
+import { fromBase64 } from "@/platform/base64";
 import { IpcError } from "@/platform/ipc";
 import {
   cachedVirtualDescription,
+  isDotnetLibraryDocument,
+  isRoslynMetadataAsSourcePath,
   isVirtualUri,
   libraryEntryPaths,
-  matchDotnetDependencyPath,
+  matchDotnetDependency,
   matchKotlinTempEntry,
   parseCSharpVirtualUri,
   parseJvmSourceHeader,
   parseKotlinTempLibraryPath,
+  parseRoslynMetadataAsSource,
+  ROSLYN_HEAD_SIZE,
   sourceOriginEntryPaths,
   type CSharpVirtualUri,
   type KotlinTempLibraryPath,
 } from "@/platform/virtualDocs";
 import { isIgnoredName } from "@/platform/ignoredNames";
 import { tx, txPart } from "@/platform/i18n";
-import { notifications, toolWindowService } from "@/workbench/contributions";
+import { maybeEditorService, notifications, toolWindowService } from "@/workbench/contributions";
 import {
   isPluginProjectViewPane,
   provideProjectViewPaneService,
@@ -389,14 +394,24 @@ const solutionRoots = (
   return showAll ? roots.map(withAllFiles) : roots;
 };
 
+/** Scratches and Database Consoles: the roots Show Scratches and Consoles shows and hides. */
+const isScratchRoot = (r: { scope?: string }) => r.scope === "scratches";
+
+/** Everything the Solution pane lists: its solutions and projects, then the Scratches and Database Consoles roots. */
+const solutionPaneRoots = (
+  all: readonly ProjectViewRootContribution[],
+  options: ViewOptions,
+): ProjectViewRootContribution[] => [
+  ...solutionRoots(all, options.showAllFiles),
+  ...(options.showScratches ? all.filter(isScratchRoot) : []),
+];
+
 /** The contributed roots the current pane lists. Unity generates a C# project per assembly: its pane hides them. */
 function paneViewRoots(
   s: ProjectTreeState,
-  extras: ReadonlyMap<string, ProjectViewRootContribution>,
+  all: readonly ProjectViewRootContribution[],
 ): ProjectViewRootContribution[] {
-  const roots = projectViewRoots(extras).filter((r) =>
-    s.mode === "solution" ? r.view === "solution" : r.view !== "solution",
-  );
+  const roots = all.filter((r) => (s.mode === "solution" ? r.view === "solution" : r.view !== "solution"));
   return s.mode === "unity" && s.unity && !s.options.showUnityGenerated ? roots.filter((r) => !r.generated) : roots;
 }
 
@@ -435,7 +450,8 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
     ...attached.flatMap((p) => webResourceRoots(p.root, p.structure.facets)),
   ];
   if (webRoots.length) options = { ...options, resourceRoots: new Set(webRoots) };
-  const contributed = paneViewRoots(s, extras);
+  const all = projectViewRoots(extras);
+  const contributed = paneViewRoots(s, all);
   const unityRoot = s.mode === "unity" && s.unity && s.root ? s.root : null;
   const memberRoots = s.members
     ?.map((path) => ({ path, label: s.memberNames[path] ?? nameOf(path), icon: "" }))
@@ -484,13 +500,7 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
   if (s.root) {
     if (s.mode === "projectFiles") model = project();
     else if (s.mode === "scratches")
-      model = withExtraRoots(
-        EMPTY_MODEL,
-        contributed.filter((r) => r.scope === "scratches"),
-        s.listings,
-        options,
-        placeholder,
-      );
+      model = withExtraRoots(EMPTY_MODEL, contributed.filter(isScratchRoot), s.listings, options, placeholder);
     else if (files)
       model = buildPathsModel(
         [
@@ -501,17 +511,9 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
         s.options.foldersFirst,
       );
     else if (s.mode === "solution")
-      model = withExtraRoots(
-        EMPTY_MODEL,
-        solutionRoots(contributed, s.options.showAllFiles),
-        s.listings,
-        options,
-        placeholder,
-      );
+      model = withExtraRoots(EMPTY_MODEL, solutionPaneRoots(all, s.options), s.listings, options, placeholder);
     else {
-      const roots = s.options.showScratches
-        ? unityContributed
-        : unityContributed.filter((r) => r.scope !== "scratches");
+      const roots = s.options.showScratches ? unityContributed : unityContributed.filter((r) => !isScratchRoot(r));
       const modelRoots: ExtraRoot[] =
         unityRoot && !s.members
           ? [
@@ -767,7 +769,7 @@ function initialExpanded(
   if (mode === "scratches")
     return new Set(
       projectViewRoots(useProjectViewRoots.getState().roots).flatMap((r) =>
-        r.scope === "scratches" && r.path ? [r.path] : [],
+        isScratchRoot(r) && r.path ? [r.path] : [],
       ),
     );
   // The tree as the user left it, like IDEA: a collapsed project root stays collapsed, and
@@ -812,10 +814,15 @@ let solutionRootsPending = false;
 export function expandSolutionRoots() {
   const s = get();
   if (!solutionRootsPending || s.mode !== "solution") return;
-  const roots = solutionRoots(projectViewRoots(useProjectViewRoots.getState().roots));
+  const contributed = projectViewRoots(useProjectViewRoots.getState().roots);
+  const roots = solutionRoots(contributed);
   if (!roots.some((r) => r.children?.length || r.path !== undefined)) return;
   solutionRootsPending = false;
-  const keys = currentModel().roots.map((n) => n.key);
+  // Only the solution opens: the scratch roots below it, keyed by their paths, stay closed.
+  const scratchPaths = new Set(contributed.flatMap((r) => (isScratchRoot(r) && r.path ? [r.path] : [])));
+  const keys = currentModel()
+    .roots.filter((n) => !scratchPaths.has(n.path))
+    .map((n) => n.key);
   set({ expanded: new Set([...s.expanded, ...keys]) });
 }
 
@@ -993,7 +1000,7 @@ export function startProjectViewPanes(): () => void {
       } catch {
         /* The tool window service is not installed in model tests. */
       }
-      return revealPath(target, focus, true);
+      return revealPath(target, focus, { explain: true });
     },
   });
   const unsubscribeTree = useProjectTree.subscribe((s, previous) => {
@@ -1668,10 +1675,14 @@ function excludedInFolder(
 const DOTNET_PROJECT_EXT = /\.(?:cs|fs|vb)proj$/i;
 const DOTNET_PROJECT_ID = "dotnetProject:";
 
+/** A path as a key that matches its other spellings: a Windows drive path ignores case. */
+function fsPathKey(path: string): string {
+  const p = ipcPath(path);
+  return /^[A-Za-z]:\//.test(p) ? p.toLowerCase() : p;
+}
+
 function sameFsPath(a: string, b: string): boolean {
-  const na = ipcPath(a);
-  const nb = ipcPath(b);
-  return na === nb || (/^[A-Za-z]:\//.test(na) && na.toLowerCase() === nb.toLowerCase());
+  return fsPathKey(a) === fsPathKey(b);
 }
 
 /**
@@ -1682,6 +1693,8 @@ function resolveCSharpRevealTarget(
   contributed: readonly ExtraRoot[],
   csharp: CSharpVirtualUri,
   uri: string,
+  /** A project file the document was reached from: its project goes first when the document names none. */
+  from?: string | null,
 ): RevealTarget | null {
   interface DotnetProjectNode {
     label: string;
@@ -1748,29 +1761,48 @@ function resolveCSharpRevealTarget(
   walk(contributed, null, false);
   if (!projects.length) return null;
 
-  let candidates: DotnetProjectNode[];
-  let requireLeaf = false;
-  if (csharp.projectPath) {
-    candidates = projects.filter((p) => p.csprojPath && sameFsPath(p.csprojPath, csharp.projectPath!));
-  } else if (csharp.projectName) {
-    const wanted = csharp.projectName.toLowerCase();
-    candidates = projects.filter(
-      (p) =>
-        p.label.toLowerCase() === wanted ||
-        (!!p.csprojPath && nameOf(ipcPath(p.csprojPath)).replace(DOTNET_PROJECT_EXT, "").toLowerCase() === wanted),
-    );
-  } else {
-    candidates = projects;
-    requireLeaf = true;
-  }
-  if (!candidates.length) return null;
-
   const cachedAssembly = cachedVirtualDescription(uri);
+  const match = (project: DotnetProjectNode) => matchDotnetDependency(project.deps, csharp, cachedAssembly);
   let best: { project: DotnetProjectNode; segs: string[] } | null = null;
-  for (const project of candidates) {
-    const segs = matchDotnetDependencyPath(project.deps, csharp, cachedAssembly);
-    if (requireLeaf && segs.length < 3) continue;
-    if (!best || segs.length > best.segs.length) best = { project, segs };
+  if (csharp.projectPath || csharp.projectName) {
+    const wanted = csharp.projectName?.toLowerCase();
+    const candidates = projects.filter((p) =>
+      csharp.projectPath
+        ? p.csprojPath && sameFsPath(p.csprojPath, csharp.projectPath)
+        : p.label.toLowerCase() === wanted ||
+          (!!p.csprojPath && nameOf(ipcPath(p.csprojPath)).replace(DOTNET_PROJECT_EXT, "").toLowerCase() === wanted),
+    );
+    for (const project of candidates) {
+      const { segs } = match(project);
+      if (!best || segs.length > best.segs.length) best = { project, segs };
+    }
+  } else {
+    // The project folder that holds `from` (the innermost, for a project nested in another's folder).
+    const home = from
+      ? projects.reduce<DotnetProjectNode | undefined>(
+          (found, p) =>
+            p.loadRoot && isSameOrInside(from, p.loadRoot) && (!found || p.loadRoot.length > found.loadRoot!.length)
+              ? p
+              : found,
+          undefined,
+        )
+      : undefined;
+    if (home) {
+      // As Rider: the navigation's own project, where it lists the assembly, else its reference that
+      // brings it in (through the fewest projects), else its Dependencies.
+      const own = match(home);
+      best = {
+        project: home,
+        segs: own.score ? own.segs : (viaProjectReference(home, projects, match) ?? [own.segs[0]!]),
+      };
+    } else {
+      // No project to start from: the surest match of all, the first project's on a tie.
+      let bestScore = 0;
+      for (const project of projects) {
+        const { segs, score } = match(project);
+        if (score > bestScore) [best, bestScore] = [{ project, segs }, score];
+      }
+    }
   }
   if (!best) return null;
 
@@ -1785,18 +1817,62 @@ function resolveCSharpRevealTarget(
   };
 }
 
+/**
+ * The key segments, in `home`'s Dependencies, of its project reference whose own Dependencies list
+ * the assembly `match` looks for: the nearest such reference (breadth first), the surest at one depth.
+ */
+function viaProjectReference<P extends { csprojPath: string | null; deps: ExtraRoot }>(
+  home: P,
+  projects: readonly P[],
+  match: (project: P) => { score: number },
+): string[] | null {
+  const byPath = new Map(projects.flatMap((p) => (p.csprojPath ? [[fsPathKey(p.csprojPath), p] as const] : [])));
+  /** `project`'s project references, each with its leaf under Dependencies › Projects. */
+  const references = (project: P) =>
+    (project.deps.children?.find((g) => g.id === "projects")?.children ?? []).flatMap((leaf) => {
+      const target = byPath.get(fsPathKey(decodeURIComponent(leaf.id ?? "")));
+      return target ? [{ project: target, leaf }] : [];
+    });
+  const seen = new Set<P>([home]);
+  /** The entries of `level` whose project no earlier level or entry reached, now marked as reached. */
+  const unseen = <T extends { project: P }>(level: T[]) => {
+    const fresh: T[] = [];
+    for (const entry of level) {
+      if (seen.has(entry.project)) continue;
+      seen.add(entry.project);
+      fresh.push(entry);
+    }
+    return fresh;
+  };
+  // Each project reached, with the leaf of `home`'s reference it came through.
+  let level = unseen(references(home));
+  while (level.length) {
+    let found: { leaf: ExtraRoot; score: number } | null = null;
+    for (const { project, leaf } of level) {
+      const { score } = match(project);
+      if (score && (!found || score > found.score)) found = { leaf, score };
+    }
+    if (found) return [home.deps.id ?? home.deps.label, "projects", found.leaf.id ?? found.leaf.label];
+    level = unseen(
+      level.flatMap(({ project, leaf }) => references(project).map((r) => ({ project: r.project, leaf }))),
+    );
+  }
+  return null;
+}
+
 function resolveRevealTarget(requested: string, origin?: SourceOrigin): RevealTarget | null {
   const state = get();
   const project = state.root;
   if (!project) return null;
-  const contributed = paneViewRoots(state, useProjectViewRoots.getState().roots);
+  const all = projectViewRoots(useProjectViewRoots.getState().roots);
+  const contributed = paneViewRoots(state, all);
   if (state.mode === "solution") {
     const key = selectNativeModel(state).keyOfPath.get(requested);
     if (key) return { path: requested, root: null, rootKey: key, expandKeys: [], leaf: true };
     const csharp = !origin ? parseCSharpVirtualUri(requested) : null;
     const csharpTarget = csharp ? resolveCSharpRevealTarget(contributed, csharp, requested) : null;
     if (csharpTarget) return csharpTarget;
-    const folders = extraFolders(solutionRoots(contributed, state.options.showAllFiles));
+    const folders = extraFolders(solutionPaneRoots(all, state.options));
     let best: string | null = null;
     for (const r of folders)
       if (
@@ -1887,6 +1963,27 @@ function rankLibraryRoot(rawRoot: string, pkg: string): number {
   if (isBinaryJar) return 2;
   if (isArchive) return 3;
   return 4;
+}
+
+/**
+ * A type Roslyn decompiled into its temporary `MetadataAsSource` folder: the package, project or
+ * framework its header names, under the Dependencies of a project that lists it.
+ */
+function resolveRoslynMetadataTarget(requested: string, text: string, from?: string | null): RevealTarget | null {
+  const parsed = parseRoslynMetadataAsSource(requested, text);
+  if (!parsed) return null;
+  return resolveCSharpRevealTarget(
+    paneViewRoots(get(), projectViewRoots(useProjectViewRoots.getState().roots)),
+    parsed,
+    requested,
+    from,
+  );
+}
+
+/** The start of `path`'s text in the last active editor, which holds the header and namespace of a decompiled type. */
+function openEditorHead(path: string): string | null {
+  const open = maybeEditorService()?.lastTextEditor?.();
+  return open?.path === path ? open.state.doc.sliceString(0, ROSLYN_HEAD_SIZE) : null;
 }
 
 async function resolveKotlinTempTarget(
@@ -1984,36 +2081,59 @@ async function resolveKotlinTempTarget(
 
 /** Whether `requested` lies inside any root the Project tree can show. */
 export function canRevealInProjectTree(requested: string): boolean {
-  return resolveRevealTarget(requested) !== null;
+  // A type Roslyn decompiled is found from its header when revealed, in a .NET project's Solution pane.
+  return (
+    (isRoslynMetadataAsSourcePath(requested) && solutionAvailable(get())) || resolveRevealTarget(requested) !== null
+  );
 }
 
-/** Expands the ancestors of `path` (and `path` itself when `expand` is true) and selects it once visible. */
-export function revealPath(requested: string, focus = false, explain = false, expand = false) {
+const utf8 = new TextDecoder();
+
+/** The start of a file: the header and namespace of a type Roslyn decompiled, without reading it all. */
+async function readHead(path: string): Promise<string> {
+  const { data } = await call(commands.fsReadRange(path, 0, ROSLYN_HEAD_SIZE));
+  // A character cut at the end decodes as U+FFFD, past everything the header needs.
+  return utf8.decode(fromBase64(data));
+}
+
+/**
+ * Expands the ancestors of `path` (and `path` itself when `expand` is true) and selects it once visible.
+ * `from`: the project file a navigation into the library file `path` started from; for a type Roslyn
+ * decompiled, its project's Dependencies go first.
+ */
+export function revealPath(
+  requested: string,
+  focus = false,
+  { explain = false, expand = false, from }: { explain?: boolean; expand?: boolean; from?: string | null } = {},
+) {
   const seq = ++originSeq;
-  const resolved = resolveRevealTarget(requested);
-  if (!resolved) {
-    if (!isVirtualUri(requested)) {
-      const kotlinTemp = parseKotlinTempLibraryPath(requested);
-      if (kotlinTemp) {
-        void resolveKotlinTempTarget(requested, kotlinTemp, seq)
-          .then((target) => {
-            if (target && seq === originSeq) revealTarget(target, focus, explain, expand);
-          })
-          .catch(() => {});
-        return false;
-      }
-      // java-analyzer opens library classes as files in its cache; it tells which archive entry they came from.
-      if (requested.endsWith(".java"))
-        void call(commands.lspLibrarySourceOrigin(requested))
-          .then((origin) => {
-            const target = origin && seq === originSeq ? resolveRevealTarget(requested, origin) : null;
-            if (target) revealTarget(target, focus, explain, expand);
-          })
-          .catch(() => {});
-    }
+  const reveal = (target: RevealTarget | null) => !!target && revealTarget(target, focus, explain, expand);
+  /** Selects the target found later, unless another reveal started meanwhile. */
+  const later = (find: () => Promise<RevealTarget | null>) => {
+    void find()
+      .then((target) => seq === originSeq && reveal(target))
+      .catch(() => {});
     return false;
+  };
+  const resolved = resolveRevealTarget(requested);
+  if (resolved) return reveal(resolved);
+  if (isVirtualUri(requested)) return false;
+  const kotlinTemp = parseKotlinTempLibraryPath(requested);
+  if (kotlinTemp) return later(() => resolveKotlinTempTarget(requested, kotlinTemp, seq));
+  if (isRoslynMetadataAsSourcePath(requested)) {
+    // Only the Solution pane lists a project's Dependencies: elsewhere there is nothing to read the header for.
+    if (get().mode !== "solution") return false;
+    const head = openEditorHead(requested);
+    if (head !== null) return reveal(resolveRoslynMetadataTarget(requested, head, from));
+    return later(async () => resolveRoslynMetadataTarget(requested, await readHead(requested), from));
   }
-  return revealTarget(resolved, focus, explain, expand);
+  // java-analyzer opens library classes as files in its cache; it tells which archive entry they came from.
+  if (requested.endsWith(".java"))
+    return later(async () => {
+      const origin = await call(commands.lspLibrarySourceOrigin(requested));
+      return origin ? resolveRevealTarget(requested, origin) : null;
+    });
+  return false;
 }
 
 function revealTarget(resolved: RevealTarget, focus: boolean, explain: boolean, expand: boolean) {
@@ -2095,7 +2215,7 @@ function extraRootOf(path: string, folders: readonly ExtraRoot[]): string | null
 
 const inScratches = (path: string) =>
   projectViewRoots(useProjectViewRoots.getState().roots).some(
-    (r) => r.scope === "scratches" && r.path !== undefined && isSameOrInside(path, r.path),
+    (r) => isScratchRoot(r) && r.path !== undefined && isSameOrInside(path, r.path),
   );
 
 /** A scratch the Project pane leaves out (Show Scratches and Consoles off); ones inside the project stay. */
@@ -2120,12 +2240,14 @@ export function modeShows(path: string, mode = get().mode): boolean {
       if (!state.unity || !unityPathVisible(path, treeOptions({ ...state, mode })) || hiddenScratch(path, state))
         return false;
       if (state.root && unityViewRootFor(state.root, path)) return true;
-      const contributed = paneViewRoots(state, useProjectViewRoots.getState().roots);
+      const contributed = paneViewRoots(state, projectViewRoots(useProjectViewRoots.getState().roots));
       return extraFolders(contributed).some((r) => r.path !== undefined && isSameOrInside(path, r.path));
     }
     case "unreal":
       return !!state.unreal && unrealPathVisible(path, treeOptions({ ...state, mode })) && !hiddenScratch(path, state);
     case "project":
+      // In a .NET project a project's Dependencies, which show decompiled types, are in the Solution pane only.
+      if (solutionAvailable(state) && isDotnetLibraryDocument(path)) return false;
       return !hiddenScratch(path, state);
     case "projectFiles":
       return memberRootOf(path) !== null || (!state.members && isSameOrInside(path, state.root));
@@ -2133,7 +2255,11 @@ export function modeShows(path: string, mode = get().mode): boolean {
       return inScratches(path);
     case "solution": {
       if (!solutionViewAvailable(state.unity, undefined, state.dotnet, state.unreal)) return false;
-      const roots = solutionRoots(projectViewRoots(useProjectViewRoots.getState().roots), state.options.showAllFiles);
+      // A decompiled or source-generated type shows under a project's Dependencies; a Roslyn one's
+      // header, which names its assembly, is read when it is revealed.
+      if (isDotnetLibraryDocument(path)) return true;
+      const all = projectViewRoots(useProjectViewRoots.getState().roots);
+      const roots = solutionPaneRoots(all, state.options);
       return roots.some((root) => solutionExtraShows(path, root));
     }
     default: {

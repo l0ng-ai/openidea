@@ -147,6 +147,18 @@ mod framing_tests {
     }
 
     #[tokio::test]
+    async fn long_noise_line_before_the_first_message_is_skipped() {
+        let mut input = "x".repeat(20_000).into_bytes();
+        input.push(b'\n');
+        input.extend(b"Content-Length: 2\r\n\r\n{}");
+        let (msgs, noise) = read_with_noise(&input).await;
+        assert_eq!(msgs.unwrap(), vec![b"{}".to_vec()]);
+        assert_eq!(noise.len(), 1);
+        assert_eq!(noise[0].len(), 8 * 1024);
+        assert!(noise[0].chars().all(|c| c == 'x'));
+    }
+
+    #[tokio::test]
     async fn handles_partial_reads() {
         let (mut client, server) = tokio::io::duplex(4);
         let writer = tokio::spawn(async move {

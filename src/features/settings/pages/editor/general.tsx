@@ -760,7 +760,7 @@ const GUTTER_OPTIONS: ReadonlyArray<{ id: string; label: string; icon?: IconName
   {
     id: "springRequests",
     label: "Spring request mappings",
-    icon: "file-http",
+    icon: "gutter-spring-request",
     keywords: ["Spring", "HTTP", "API"],
   },
   { id: "recursion", label: "Recursive call", icon: "gutter-recursive", keywords: ["recursion", "recursive"] },

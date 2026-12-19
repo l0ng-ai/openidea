@@ -1,0 +1,42 @@
+package openidea:plugin@1.25.0;
+
+/// Optional export for `rendered-doc` providers (API 1.25). An editor that
+/// renders a file's doc comments in place (Render Documentation Comments) asks
+/// these providers for alternate HTML to show for each comment — a
+/// translation, for instance — after it rendered the original. The provider
+/// runs on the editor's rendering path: answer from memory (calling
+/// `editor.refresh-rendered-docs` when the answer changes). Return `none` to
+/// show the IDE's own HTML.
+interface rendered-doc-provider {
+    /// One doc comment as the editor renders it.
+    record rendered-doc {
+        /// The file the comment is in (absolute path).
+        path: string,
+        language: string,
+        /// The comment's doc style: `block` or `line`.
+        style: string,
+        /// The comment's offset range in the document: `start` inclusive, `end` exclusive.
+        start: u32,
+        end: u32,
+        /// The comment verbatim, markers included.
+        text: string,
+        /// The HTML the IDE rendered from `text` for the comment's view.
+        html: string,
+    }
+
+    /// HTML to show instead of `html` for this comment, or none to show the
+    /// original. It is placed inside the documentation view, so it uses the
+    /// same classes and theme as the IDE's own rendered HTML.
+    render: func(doc: rendered-doc) -> option<string>;
+}
+
+/// The optional export-only world for `rendered-doc` providers.
+world rendered-doc-exports {
+    export rendered-doc-provider;
+}
+
+/// The host-side world used to instantiate a component that exports it.
+world plugin-rendered-doc {
+    include plugin;
+    export rendered-doc-provider;
+}

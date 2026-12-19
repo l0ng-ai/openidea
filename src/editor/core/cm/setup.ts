@@ -47,7 +47,7 @@ import { stickyMaxLines, stickyScroll } from "./stickyScroll";
 import { findExtension } from "./find";
 import { codeLensExtension } from "./codeLens";
 import { iconAreaExtension } from "./iconArea";
-import { renderedDocsExtension } from "./renderedDocs";
+import { documentLanguage, renderedDocsExtension } from "./renderedDocs";
 import {
   caretExtension,
   effectiveAppearance,
@@ -448,6 +448,7 @@ export function baseExtensions(o: SetupOptions): Extension {
     horizontalScrollHold,
     gutterLineDrag,
     clipboardDocumentPath.of(o.ctx.path),
+    documentLanguage.of(o.ctx.language ?? ""),
     clipboardFilesExtension,
     primarySelectionYield,
     indentOnInput(),

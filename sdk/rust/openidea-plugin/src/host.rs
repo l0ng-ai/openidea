@@ -367,6 +367,10 @@ mod imp {
         wit::editor::refresh_line_markers(p, path).map_err(error)
     }
 
+    pub fn project_refresh_rendered_docs(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
+        wit::editor::refresh_rendered_docs(p, path).map_err(error)
+    }
+
     pub fn project_apply_document_edits(
         p: &ProjectRes,
         path: &str,
@@ -2132,6 +2136,12 @@ impl Project {
     /// declared language in this trusted project. Works from timers too (API 1.24).
     pub fn refresh_line_markers(&self, path: Option<&str>) -> Result<(), Error> {
         imp::project_refresh_line_markers(&self.inner, path)
+    }
+
+    /// Refresh rendered documentation for one path or every open editor of a
+    /// declared language in this trusted project (API 1.25). Works from timers too.
+    pub fn refresh_rendered_docs(&self, path: Option<&str>) -> Result<(), Error> {
+        imp::project_refresh_rendered_docs(&self.inner, path)
     }
 
     /// Applies versioned edits to an explicitly named open document. Returns
