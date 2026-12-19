@@ -19,7 +19,7 @@ use specta::Type;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::Instant;
 
 /// Fragments of one group whose text is sent with the report (each capped).
@@ -28,9 +28,9 @@ const MAX_FRAGMENT_TEXT: usize = 32 * 1024;
 const MAX_BUCKET: usize = 64;
 /// Groups reported at most.
 const MAX_GROUPS: usize = 500;
-/// Token budget for one run. Above this the window index is refused so memory
-/// stays bounded; the proposal left the exact limit open pending measurement.
-const MAX_TOKENS: u32 = 2_000_000;
+/// Token budget for one run: about 2 GB of tokens, prefix hashes and window index.
+/// Past it the run is refused instead of risking the process's memory.
+const MAX_TOKENS: u64 = 50_000_000;
 /// Base of the polynomial rolling hash.
 const BASE: u64 = 0x100_0000_01b3;
 
@@ -142,11 +142,11 @@ fn find_duplicates_limited(
     load: Loader<'_>,
     options: &DuplicateOptions,
     cancel: &CancellationToken,
-    max_tokens: u32,
+    max_tokens: u64,
 ) -> IdeResult<DuplicatesReport> {
     let started = Instant::now();
     let k = options.min_tokens.max(5) as usize;
-    let tokens_seen = AtomicU32::new(0);
+    let tokens_seen = AtomicU64::new(0);
     let over_budget = AtomicBool::new(false);
     let docs: Vec<Tokenized> = files
         .par_iter()
@@ -156,7 +156,7 @@ fn find_duplicates_limited(
             }
             let (language, text) = load(&file.path)?;
             let tokens = tokenize(syntax, &language, &text, options, cancel)?;
-            let n = u32::try_from(tokens.len()).unwrap_or(u32::MAX);
+            let n = tokens.len() as u64;
             let prev = tokens_seen.fetch_add(n, Relaxed);
             if prev.saturating_add(n) > max_tokens {
                 over_budget.store(true, Relaxed);
@@ -296,13 +296,22 @@ fn find_duplicates_limited(
     Ok(report)
 }
 
+fn floor_char_boundary(text: &str, at: usize) -> usize {
+    let mut at = at.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
 fn same(a: &Tokenized, pa: usize, b: &Tokenized, pb: usize, k: usize) -> bool {
     a.tokens[pa..pa + k].iter().zip(&b.tokens[pb..pb + k]).all(|(x, y)| x.hash == y.hash)
 }
 
 fn fragment(d: &Tokenized, text: &str, at: usize, len: usize) -> Fragment {
-    let start = (d.tokens[at].start as usize).min(text.len());
-    let end = (d.tokens[at + len - 1].end as usize).min(text.len()).max(start);
+    // The text is read again for the report; if the file changed since, keep the offsets inside it.
+    let start = floor_char_boundary(text, d.tokens[at].start as usize);
+    let end = floor_char_boundary(text, d.tokens[at + len - 1].end as usize).max(start);
     let lines = Lines::new(text);
     let from = text[..start].rfind('\n').map_or(0, |i| i + 1);
     let mut to = end.min(from + MAX_FRAGMENT_TEXT);
@@ -550,5 +559,40 @@ fn grand_total(entries: &[Entry]) -> u64 {
         assert!(r.groups[0].fragments[1].text.starts_with("fn grand_total"));
         // Three files tokenised, then the two reported files reloaded.
         assert_eq!(loads.load(Relaxed), 5);
+    }
+
+    #[test]
+    fn a_file_changed_before_the_report_does_not_split_a_character() {
+        use std::sync::Mutex;
+
+        let syntax = Syntax::new();
+        let sources: Vec<SourceFile> = [("a.rs", A), ("b.rs", B)]
+            .iter()
+            .map(|(name, _)| SourceFile { path: PathBuf::from(name), rel_path: (*name).into() })
+            .collect();
+        let seen = Mutex::new(Vec::<PathBuf>::new());
+        let load = |p: &Path| {
+            let mut seen = seen.lock().unwrap();
+            let again = seen.iter().any(|s| s == p);
+            seen.push(p.to_path_buf());
+            // Reloaded for the report: every character now takes two bytes.
+            let text = if again {
+                "é".repeat(A.len())
+            } else if p == Path::new("a.rs") {
+                A.into()
+            } else {
+                B.into()
+            };
+            Some((LanguageId::new("rust"), text))
+        };
+        let r = find_duplicates(
+            &syntax,
+            &sources,
+            &load,
+            &DuplicateOptions { min_tokens: 20, ..Default::default() },
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(r.groups.len(), 1);
     }
 }
