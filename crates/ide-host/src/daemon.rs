@@ -308,7 +308,7 @@ fn spawn_daemon(
     build: &str,
     connect: impl Fn() -> Result<Option<UnixStream>, String>,
 ) -> Result<UnixStream, String> {
-    rotate_daemon_log_if_needed(&paths.log, false)
+    rotate_daemon_log(&paths.log, daemon_log_max_bytes())
         .map_err(|e| format!("cannot rotate {}: {e}", paths.log.display()))?;
     let mut log_file = OpenOptions::new()
         .create(true)
@@ -322,9 +322,6 @@ fn spawn_daemon(
 
     let mut cmd = Command::new(exe);
     cmd.arg("--daemon").arg(&paths.socket).arg(build).env(DAEMON_LOG_ENV, &paths.log);
-    if let Ok(max_bytes) = std::env::var(DAEMON_LOG_MAX_ENV) {
-        cmd.env(DAEMON_LOG_MAX_ENV, max_bytes);
-    }
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::from(stderr_file));
     // SAFETY: `setsid` is an async-signal-safe POSIX call that detaches the daemon into
     // a new session without a controlling terminal, outliving the SSH / WSL / docker exec call.
@@ -475,14 +472,15 @@ fn maybe_rotate_daemon_log() {
     let Ok(path) = std::env::var(DAEMON_LOG_ENV) else {
         return;
     };
-    if let Err(e) = rotate_daemon_log_if_needed(Path::new(&path), true) {
+    if let Err(e) = rotate_daemon_log(Path::new(&path), daemon_log_max_bytes()) {
         tracing::warn!("cannot rotate daemon log {}: {e}", path);
     }
 }
 
-/// Copies the current log to `.1`, then truncates it. In the daemon process also rebinds stderr.
-fn rotate_daemon_log_if_needed(path: &Path, rebind_stderr: bool) -> io::Result<()> {
-    let max = daemon_log_max_bytes();
+/// Copies the log to `.1` once it reaches `max` bytes, then truncates it in place. The daemon's
+/// stderr (and what its children inherited) was opened for appending, so it keeps writing at the
+/// new end of the file.
+fn rotate_daemon_log(path: &Path, max: u64) -> io::Result<()> {
     let size = match path.metadata() {
         Ok(meta) => meta.len(),
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -491,13 +489,8 @@ fn rotate_daemon_log_if_needed(path: &Path, rebind_stderr: bool) -> io::Result<(
     if size < max {
         return Ok(());
     }
-    let backup = daemon_log_backup(path);
-    std::fs::copy(path, &backup)?;
-    let new_log = OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(path)?;
-    if rebind_stderr && std::env::var(DAEMON_LOG_ENV).is_ok() {
-        rustix::stdio::dup2_stderr(&new_log)?;
-    }
-    Ok(())
+    std::fs::copy(path, daemon_log_backup(path))?;
+    OpenOptions::new().write(true).open(path)?.set_len(0)
 }
 
 fn read_log_tail(file: &mut File, offset: u64) -> String {
@@ -762,9 +755,7 @@ fn has_live_work(host: &Host) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        DAEMON_LOG_MAX_ENV, daemon_log_backup, daemon_pids_in, rotate_daemon_log_if_needed, wait_until_retired,
-    };
+    use super::{daemon_log_backup, daemon_pids_in, rotate_daemon_log, wait_until_retired};
     use std::io::Write;
     use std::os::unix::net::UnixStream;
 
@@ -773,15 +764,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("server-test.log");
         std::fs::write(&log, vec![b'x'; 3000]).unwrap();
-        unsafe {
-            std::env::set_var(DAEMON_LOG_MAX_ENV, "2048");
-        }
-        rotate_daemon_log_if_needed(&log, false).unwrap();
-        assert!(daemon_log_backup(&log).exists());
-        assert!(std::fs::metadata(&log).unwrap().len() < 2048);
-        unsafe {
-            std::env::remove_var(DAEMON_LOG_MAX_ENV);
-        }
+        rotate_daemon_log(&log, 4096).unwrap();
+        assert!(!daemon_log_backup(&log).exists(), "a log under the limit stays");
+        // The daemon's stderr: opened for appending before the rotation.
+        let mut stderr = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+        rotate_daemon_log(&log, 2048).unwrap();
+        assert_eq!(std::fs::metadata(daemon_log_backup(&log)).unwrap().len(), 3000);
+        assert_eq!(std::fs::metadata(&log).unwrap().len(), 0);
+        stderr.write_all(b"after").unwrap();
+        assert_eq!(std::fs::read(&log).unwrap(), b"after", "writes continue at the new end, without a hole");
     }
 
     #[test]
