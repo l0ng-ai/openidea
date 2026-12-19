@@ -3,13 +3,11 @@
  * `@Select` …) and after `language=sql` comments, against the file's data source: its SQL
  * resolution scope, or the project's only data source.
  */
-import type { CompletionContext } from "@codemirror/autocomplete";
 import { EditorState, type Extension } from "@codemirror/state";
 import type { EditorDocContext } from "@/editor/api";
 import { javaSqlStatements, type SqlLiteral } from "@/editor/core/cm/javaInjections";
-import { completionSource } from "./console";
+import { embeddedCompletionSource } from "./console";
 import type { SqlText } from "./sqlSupport";
-import { allowsPassiveConsoleMetadata, consoleSource, loadCompletion, loadSources, useDatabase } from "./store";
 
 const literalAt = (state: EditorState, pos: number): SqlLiteral | undefined =>
   javaSqlStatements(state)
@@ -58,15 +56,5 @@ export const JAVA_SQL: SqlText = {
 };
 
 export function javaSqlExtension(ctx: EditorDocContext): Extension {
-  const complete = completionSource(ctx.path, JAVA_SQL);
-  const source = async (c: CompletionContext) => {
-    if (!literalAt(c.state, c.pos)) return null;
-    // A Java file can be the first thing opened: the sources and the schema may not be read yet.
-    if (!useDatabase.getState().loaded) await loadSources();
-    const id = consoleSource(ctx.path);
-    // Wait for the first read, so the popup that opens while typing already lists columns.
-    if (id && allowsPassiveConsoleMetadata(id)) await loadCompletion(id);
-    return complete(c);
-  };
-  return EditorState.languageData.of(() => [{ openideaCompletion: source }]);
+  return EditorState.languageData.of(() => [{ openideaCompletion: embeddedCompletionSource(ctx.path, JAVA_SQL) }]);
 }

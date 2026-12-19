@@ -15,6 +15,7 @@ import {
   editorDropAllowsSplit,
   menuGroupItems,
   useContributions,
+  useEditorTabTitles,
   type EditorInput,
 } from "@/workbench/contributions";
 import { initialTabsState, openTab, paneIds, type TabsState } from "@/editor/core/model/tabs";
@@ -22,6 +23,7 @@ import { parseSession, restoreTabsState, serializeSession } from "@/editor/core/
 import { CLI_KIND, TERMINAL_TAB_MIME, cliInput, useClis } from "./cli";
 import { CliEditor } from "./CliEditor";
 import { activate } from "./index";
+import type { SessionSnapshot } from "./session";
 
 const runtime = vi.hoisted(() => ({
   loaded: false,
@@ -170,6 +172,107 @@ describe("terminal editor kind", () => {
       const file = { type: EDITOR_TAB_MIME, payload: JSON.stringify({ paneId: "p1", tabId: "tab2" }) };
       expect(tw.onStripeDrop?.accepts(EDITOR_TAB_MIME, valid)).toBe(true);
       expect(tw.onStripeDrop?.accepts(EDITOR_TAB_MIME, file)).toBe(false);
+    } finally {
+      deactivate();
+    }
+  });
+});
+
+describe("terminal editor tab title", () => {
+  const snap = (appTitle: string | null, commandRunning = true, ssh = false): SessionSnapshot => ({
+    status: "running",
+    exitCode: null,
+    title: "zsh",
+    appTitle,
+    commandRunning,
+    progress: null,
+    working: commandRunning,
+    cwd: "/repo",
+    unseenDone: false,
+    ...(ssh ? { ssh } : {}),
+  });
+  const titleOf = (input: EditorInput) => useContributions.getState().editorKinds.get("cli")!.title(input);
+  const local2 = (): EditorInput => ({ kind: CLI_KIND, key: "cli:r2-x", data: { name: "Local (2)", command: "" } });
+
+  it("follows the title the running program sets, like a Terminal tool window tab", () => {
+    const deactivate = activate();
+    try {
+      const input = local2();
+      expect(titleOf(input)).toBe("Local (2)");
+      useClis.setState({ sessions: { "cli:r2-x": snap("Test Title") } });
+      expect(titleOf(input)).toBe("Test Title");
+      // At the prompt the title is the shell's own: the tab keeps its name.
+      useClis.setState({ sessions: { "cli:r2-x": snap("thomas@mac: ~/repo", false) } });
+      expect(titleOf(input)).toBe("Local (2)");
+      const long = "ssh deploy@build-server-01.internal.example.com";
+      useClis.setState({ sessions: { "cli:r2-x": snap(long) } });
+      expect(titleOf(input)).toBe("ssh deploy@buil…al.example.com");
+      expect(titleOf(input)).toHaveLength(30);
+    } finally {
+      deactivate();
+    }
+  });
+
+  it("uses the program's title always, never, or not for SSH, per Settings › Terminal", () => {
+    const deactivate = activate();
+    const set = (terminal: object) => useProject.setState({ settings: { terminal } as never });
+    try {
+      const input = local2();
+      set({ appTitleAsTabName: "always" });
+      useClis.setState({ sessions: { "cli:r2-x": snap("claude", false) } });
+      expect(titleOf(input)).toBe("claude");
+      set({ appTitleAsTabName: "off" });
+      useClis.setState({ sessions: { "cli:r2-x": snap("vim notes.md") } });
+      expect(titleOf(input)).toBe("Local (2)");
+      set({ appTitleAsTabName: "always", keepSshTabName: true });
+      useClis.setState({ sessions: { "cli:r2-x": snap("deploy@build-01: ~", true, true) } });
+      expect(titleOf(input)).toBe("Local (2)");
+    } finally {
+      deactivate();
+    }
+  });
+
+  it("falls back to a moved tab's default name, not the title it showed when it moved", () => {
+    const deactivate = activate();
+    try {
+      const moved: EditorInput = {
+        kind: CLI_KIND,
+        key: "cli:r4-x",
+        data: { name: "vim notes.md", command: "", baseName: "Local (3)", generatedName: true },
+      };
+      expect(titleOf(moved)).toBe("Local (3)");
+      useClis.setState({ sessions: { "cli:r4-x": snap("htop") } });
+      expect(titleOf(moved)).toBe("htop");
+    } finally {
+      deactivate();
+    }
+  });
+
+  it("renames the tab over the program's title; an empty name restores the automatic title", () => {
+    const deactivate = activate();
+    try {
+      const kind = useContributions.getState().editorKinds.get("cli")!;
+      expect(kind.rename).toBeTypeOf("function");
+      const input = local2();
+      useClis.setState({ sessions: { "cli:r2-x": snap("pi") } });
+      const before = useEditorTabTitles.getState().revision;
+      void kind.rename!(input, "API server");
+      expect(titleOf(input)).toBe("API server");
+      expect(useEditorTabTitles.getState().revision).toBeGreaterThan(before);
+      // The name is saved with the editor session and survives a restart.
+      const saved = parseSession(
+        JSON.parse(JSON.stringify(serializeSession(withTabs(input), {}, (i) => i.kind === CLI_KIND))),
+      );
+      const restored = Object.values(restoreTabsState(saved!, (p) => `file:${p}`).panes).flatMap((p) => p.tabs);
+      expect(restored[0]!.input.data).toMatchObject({ name: "Local (2)", customName: "API server" });
+      expect(titleOf(restored[0]!.input)).toBe("API server");
+      void kind.rename!(input, "");
+      expect(input.data).not.toHaveProperty("customName");
+      expect(titleOf(input)).toBe("pi");
+      const broken: EditorInput = { kind: CLI_KIND, key: "cli:r9", data: {} };
+      void kind.rename!(broken, "API");
+      expect(broken.data).toEqual({});
+      expect(titleOf(broken)).toBe("Terminal");
     } finally {
       deactivate();
     }

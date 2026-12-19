@@ -4,6 +4,7 @@ import { executeAction, executeActionOrThrow } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { ICON_NAMES, type IconName } from "@/ui";
 import { pluginsBackend } from "../backend";
+import { itemsOf } from "../projection";
 import { usePlugins } from "../store";
 import { onViewMessage } from "./viewStore";
 
@@ -21,7 +22,14 @@ export interface PluginContentActionSpec {
   save?: boolean;
 }
 
+export interface DocumentSessionDecl {
+  loadAction: string;
+  closeAction: string;
+  label?: { editor: string; setting: string; suffix: string };
+}
+
 export interface PluginContentEditorData {
+  session?: DocumentSessionDecl;
   pluginId: string;
   view: string;
   key: string;
@@ -111,7 +119,16 @@ export function contentTabData(pluginId: string, view: string, value: object, le
   if (!plugin?.enabled) {
     throw new Error(tx("Invalid content editor configuration"));
   }
+  // Capture the contract at open time. Other commands of the same plugin
+  // may open ordinary tabs, even with similarly named toolbar actions.
+  const session =
+    readOnly && content === "" && saveCount === 1
+      ? itemsOf<DocumentSessionDecl>(usePlugins.getState().ui, "documentSessions", pluginId).find(({ decl }) =>
+          [decl.loadAction, decl.closeAction].every((id) => parsedActions.some((a) => a.id === id && !a.save)),
+        )?.decl
+      : undefined;
   return {
+    ...(session ? { session } : {}),
     pluginId,
     view,
     key,
@@ -214,11 +231,12 @@ export function pluginDiffData(diff: ContentTabDiff | FileDiff, name: string, ti
   };
 }
 
+export function reviewDiffPrefix(mount: string, comparison: string) {
+  return "plugin-diff:/review/" + mount + "/" + encodeURIComponent(comparison) + "/";
+}
+
 export function reviewDiffPath(path: string, mount: string, comparison: string) {
-  return path.replace(
-    "plugin-diff:/",
-    () => "plugin-diff:/review/" + mount + "/" + encodeURIComponent(comparison) + "/",
-  );
+  return path.replace("plugin-diff:/", () => reviewDiffPrefix(mount, comparison));
 }
 
 export function openPluginReviewDiff(
@@ -228,7 +246,7 @@ export function openPluginReviewDiff(
     diff,
     path,
   }: Pick<Extract<PluginEvent, { type: "openReviewDiff" }>, "session" | "review" | "diff" | "path">,
-  origin?: { mount: string; comparison: string },
+  origin?: { mount: string; comparison: string; preview: boolean },
 ) {
   const backend = pluginsBackend();
   // DiffEditor shows a deleted file's original text in its only (right) pane.
@@ -247,7 +265,11 @@ export function openPluginReviewDiff(
   );
   const data = pluginDiffData(diff, path, path, session);
   if (origin) data.path = reviewDiffPath(data.path, origin.mount, origin.comparison);
-  void executeActionOrThrow("vcs.openDiff", { ...data, context }).catch((error: unknown) => {
+  const input = { ...data, context };
+  return executeActionOrThrow(
+    "vcs.openDiff",
+    origin?.preview ? { ...input, preview: true, focus: false } : input,
+  ).catch((error: unknown) => {
     closeDiffReview(context);
     console.warn("Could not open review diff", error);
   });

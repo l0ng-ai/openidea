@@ -34,6 +34,7 @@ import {
 import { useStore } from "zustand";
 import {
   attachDocument,
+  diffEditSideExtensions,
   diffSideExtensions,
   embeddedEditorExtensions,
   revisionSideExtensions,
@@ -1033,6 +1034,8 @@ function TwoPaneDiff({
       att?.extension ?? [],
       // The file's open document: quick docs and ⌘/Ctrl-click navigation, as in its editor.
       att ? [diffSideExtensions(att.context()), documentTooltips] : [],
+      // Editable panes edit the document as its editor does: completion, live templates…
+      att && editable ? diffEditSideExtensions(att.context()) : [],
       !att && (key === "a" ? left : right).type === "rev" ? revisionSideExtensions(toWorkingCopy) : [],
       editable ? [stage && key === indexSide ? [] : editableExtensions(), embeddedEditorExtensions(path)] : [],
       diffAnnotations(

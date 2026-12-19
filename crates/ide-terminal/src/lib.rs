@@ -127,6 +127,10 @@ pub struct TerminalOptions {
     #[serde(default)]
     #[specta(optional)]
     pub shell_integration: bool,
+    /// Only interactive project shells opt into the selected local SDKs.
+    #[serde(default)]
+    #[specta(optional)]
+    pub use_project_sdks: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -892,12 +896,26 @@ fn terminate(session: &Session) {
                 std::thread::sleep(Duration::from_millis(25));
             }
             if !exited.load(Ordering::Acquire) {
-                unsafe {
-                    libc::kill(-pid, libc::SIGKILL);
-                    libc::kill(pid, libc::SIGKILL);
-                }
+                force_kill_group(pid);
             }
         });
+    }
+}
+
+/// SIGKILL the shell's process group. The bare pid is not signaled: after the leader
+/// is reaped that id may already belong to another process.
+#[cfg(unix)]
+fn force_kill_group(pid: i32) {
+    unix_kill(-pid, libc::SIGKILL);
+}
+
+#[cfg(unix)]
+fn unix_kill(pid: libc::pid_t, sig: libc::c_int) {
+    #[cfg(test)]
+    tests::record_kill(pid, sig);
+    // SAFETY: plain syscall; a stale pid yields ESRCH rather than affecting this process.
+    unsafe {
+        libc::kill(pid, sig);
     }
 }
 
@@ -1027,6 +1045,9 @@ fn spawn_pump(
 
         loop {
             let now = Instant::now();
+            if drain_deadline.is_some_and(|d| now >= d) {
+                break;
+            }
             let batch_wait = batch_started.map(|t| (t + batch_interval()).saturating_duration_since(now));
             let drain_wait = drain_deadline.map(|t| t.saturating_duration_since(now));
             let wait = match (batch_wait, drain_wait) {
@@ -1297,6 +1318,17 @@ fn default_chere_invoking(shell: &str, user: &BTreeMap<String, String>, inherite
 mod tests {
     use super::*;
 
+    static KILL_TRACE: Mutex<Vec<(libc::pid_t, libc::c_int)>> = Mutex::new(Vec::new());
+    static KILL_TRACE_LOCK: Mutex<()> = Mutex::new(());
+
+    pub(super) fn record_kill(pid: libc::pid_t, sig: libc::c_int) {
+        KILL_TRACE.lock().push((pid, sig));
+    }
+
+    fn take_kill_trace() -> Vec<(libc::pid_t, libc::c_int)> {
+        std::mem::take(&mut *KILL_TRACE.lock())
+    }
+
     #[test]
     fn output_past_the_byte_budget_blocks_the_producer_until_the_pump_drains() {
         let (feed, receiver) = feed();
@@ -1407,6 +1439,7 @@ mod tests {
             cols: 80,
             rows: 24,
             shell_integration: false,
+            use_project_sdks: false,
         }
     }
 
@@ -1447,6 +1480,77 @@ mod tests {
             }
         }
         all
+    }
+
+    #[test]
+    fn drain_deadline_finishes_the_pump_while_output_keeps_arriving() {
+        use std::collections::HashMap;
+        use std::sync::atomic::AtomicBool;
+
+        let id = TerminalId::next();
+        let (events_tx, events_rx) = mpsc::channel();
+        let sink: SharedSink = Arc::new(move |e: IdeEvent| {
+            let _ = events_tx.send(e);
+        });
+        let output = Arc::new(Mutex::new(OutputState::new(String::new(), "test".into(), Box::new(|_| {}))));
+        let exited = Arc::new(AtomicBool::new(false));
+        let sessions: Sessions = Arc::new(Mutex::new(HashMap::new()));
+        let (feed, feed_receiver) = feed();
+        spawn_pump(id, feed_receiver.into_parts(), output, exited, sessions, Arc::new(Mutex::new(sink)), None)
+            .expect("pump");
+        let flood = feed;
+        std::thread::spawn(move || {
+            flood.exited(Some(0));
+            let chunk = vec![b'y'; 16 * 1024];
+            // Saturate the feed before output stops fitting, like a noisy descendant.
+            for _ in 0..4096 {
+                flood.output(&chunk);
+            }
+            loop {
+                flood.output(&chunk);
+            }
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match events_rx.recv_timeout(left) {
+                Ok(IdeEvent::TerminalExited { terminal, code }) if terminal == id => {
+                    assert_eq!(code, Some(0));
+                    assert!(Instant::now() < deadline, "TerminalExited took longer than 2s");
+                    return;
+                }
+                Ok(_) => {}
+                Err(RecvTimeoutError::Timeout) => panic!("TerminalExited did not arrive within 2s"),
+                Err(RecvTimeoutError::Disconnected) => panic!("event channel disconnected"),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn descendant_output_after_exit_does_not_hold_terminal_open() {
+        let h = harness();
+        let (info, _output) = spawn_collect(&h, sh("(yes) & exit 0"));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let code = wait_exit_bounded(&h, info.id, deadline);
+        assert_eq!(code, Some(0), "TerminalExited did not arrive within 2s");
+        assert!(Instant::now() < deadline, "TerminalExited arrived only after the drain deadline window");
+    }
+
+    fn wait_exit_bounded(h: &Harness, id: TerminalId, deadline: Instant) -> Option<i32> {
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            match h.events.recv_timeout(left.min(Duration::from_millis(50))) {
+                Ok(IdeEvent::TerminalExited { terminal, code }) if terminal == id => return code,
+                Ok(_) => {}
+                Err(RecvTimeoutError::Timeout) if Instant::now() >= deadline => return None,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return None,
+            }
+        }
     }
 
     #[cfg(unix)]
@@ -1975,6 +2079,29 @@ mod tests {
         drop(feed);
         assert_eq!(wait_exit(&h, info.id), None);
     }
+
+    /// After the shell is reaped its process group is gone. Escalation must not
+    /// SIGKILL the bare pid: that id may already belong to another process.
+    #[test]
+    fn force_kill_does_not_signal_a_pid_after_its_group_is_gone() {
+        use std::os::unix::process::CommandExt;
+        let mut cmd = std::process::Command::new("true");
+        cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        cmd.process_group(0);
+        let mut child = cmd.spawn().expect("true");
+        let pid = child.id() as i32;
+        child.wait().expect("reap group leader");
+        let _trace_guard = KILL_TRACE_LOCK.lock();
+        let _ = take_kill_trace();
+        force_kill_group(pid);
+        let trace = take_kill_trace();
+        let bare: Vec<_> = trace.iter().copied().filter(|(target, _)| *target == pid).collect();
+        assert!(bare.is_empty(), "force_kill_group signaled pid {pid} after its process group was gone: {trace:?}");
+        assert!(
+            trace.iter().any(|(target, sig)| *target == -pid && *sig == libc::SIGKILL),
+            "force_kill_group should still signal the process group: {trace:?}"
+        );
+    }
 }
 
 /// `resolve_shell` / `default_msystem` / `default_chere_invoking` behave the
@@ -2138,6 +2265,7 @@ mod windows_sessions {
             cols: 120,
             rows: 30,
             shell_integration,
+            use_project_sdks: false,
         }
     }
 
@@ -2242,6 +2370,7 @@ mod windows_environment {
             cols: 120,
             rows: 30,
             shell_integration: false,
+            use_project_sdks: false,
         }
     }
 
@@ -2332,6 +2461,7 @@ mod windows_busy {
             cols: 120,
             rows: 30,
             shell_integration,
+            use_project_sdks: false,
         };
         let on_output = Box::new(move |s| {
             let _ = tx.send(s);

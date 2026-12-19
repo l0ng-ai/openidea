@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { copyMenuFor, copySelectionOnKeyDown, copyText, selectableText } from "./selectableText";
+import { usePlatform } from "@/platform/platformInfo";
+import { copyMenuFor, copySelectionOnKeyDown, copyText, selectableText, textFieldMenuFor } from "./selectableText";
 
 function mount(html: string) {
   document.body.innerHTML = html;
@@ -199,5 +200,27 @@ describe("copySelectionOnKeyDown", () => {
     expect(copied).toBe(true);
     await Promise.resolve();
     expect(writeText).toHaveBeenCalledWith("detached output");
+  });
+});
+
+describe("textFieldMenuFor shortcuts", () => {
+  const initialOs = usePlatform.getState().os;
+  afterEach(() => usePlatform.setState({ os: initialOs }));
+  const shortcuts = () => {
+    const input = document.createElement("input");
+    document.body.append(input);
+    const items = textFieldMenuFor(input) ?? [];
+    input.remove();
+    return items.flatMap((item) => ("shortcut" in item && item.shortcut ? [item.shortcut] : []));
+  };
+
+  it("labels Cut, Copy, Paste and Select All with Ctrl outside macOS", () => {
+    usePlatform.setState({ os: "windows" });
+    expect(shortcuts()).toEqual(["Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+A"]);
+  });
+
+  it("labels them with ⌘ on macOS", () => {
+    usePlatform.setState({ os: "macos" });
+    expect(shortcuts()).toEqual(["⌘X", "⌘C", "⌘V", "⌘A"]);
   });
 });

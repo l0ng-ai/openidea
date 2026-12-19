@@ -161,6 +161,14 @@ pub(crate) mod hover_append_bindings {
     });
 }
 
+/// The optional rendered-documentation export (API 1.25), bound on its own when present.
+pub(crate) mod rendered_doc_bindings {
+    wasmtime::component::bindgen!({
+        world: "rendered-doc-exports",
+        path: "../../wit",
+    });
+}
+
 /// The optional `completion-resolve-provider` export (API 1.21), bound on its own when present.
 pub(crate) mod completion_resolve_bindings {
     wasmtime::component::bindgen!({
@@ -1021,6 +1029,14 @@ impl ui::Host for StoreData {
     fn locale(&mut self) -> wasmtime::Result<String> {
         Ok(self.host.locale())
     }
+
+    fn http_environment(&mut self, path: Option<String>) -> wasmtime::Result<Option<String>> {
+        Ok(self.host.http_environment(self.client(), path.as_deref()))
+    }
+
+    fn set_http_environment(&mut self, path: Option<String>, environment: Option<String>) -> Fallible<()> {
+        Ok(self.host.set_http_environment(self.client(), path.as_deref(), environment.as_deref()).map_err(to_wit))
+    }
 }
 
 impl storage::Host for StoreData {
@@ -1320,6 +1336,29 @@ impl editor::Host for StoreData {
             None => None,
         };
         Ok(self.host.refresh_line_markers(root, path.as_deref()).map_err(to_wit))
+    }
+
+    fn refresh_rendered_docs(&mut self, project: Resource<ProjectRes>, path: Option<String>) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("editor.refresh-rendered-docs", 25) {
+            return Ok(Err(to_wit(e)));
+        }
+        let root = &self.table.get(&project)?.root;
+        // Like refresh-line-markers: the signal needs no read grant and probes no files.
+        let path = match path {
+            Some(path) => {
+                let relative = Path::new(&path);
+                if path.is_empty()
+                    || path.len() > 4096
+                    || path.contains('\0')
+                    || !relative.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+                {
+                    return Ok(Err(wit::Error::Invalid("expected a project-relative file path".into())));
+                }
+                Some(root.join(relative.components().collect::<PathBuf>()))
+            }
+            None => None,
+        };
+        Ok(self.host.refresh_rendered_docs(root, path.as_deref()).map_err(to_wit))
     }
 
     fn document_at(&mut self, project: Resource<ProjectRes>, path: String) -> Fallible<editor::Document> {
@@ -2054,6 +2093,11 @@ impl events::Host for StoreData {
         }
         if matches!(kind, EventKind::RunStarted | EventKind::RunOutput | EventKind::ProjectTreeExpanded)
             && let Err(e) = self.host.require_api(kind.name(), 21)
+        {
+            return Ok(Err(to_wit(e)));
+        }
+        if kind == EventKind::InputMethodChanged
+            && let Err(e) = self.host.require_api(kind.name(), 25)
         {
             return Ok(Err(to_wit(e)));
         }
@@ -4351,6 +4395,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                 markdown_hover: None,
                 colors: None,
                 actions: vec![],
+                label: None,
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -4371,6 +4416,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                 markdown_hover: d.markdown_hover,
                 colors: None,
                 actions: vec![],
+                label: None,
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -4393,6 +4439,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                     .colors
                     .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
                 actions: vec![],
+                label: None,
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -4428,6 +4475,36 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                         argument: a.argument,
                     })
                     .collect(),
+                label: None,
+            })
+            .collect();
+        self.replace_decorations(path, set_id, items)
+    }
+    fn set_labels(
+        &mut self,
+        path: String,
+        set_id: String,
+        items: Vec<bindings::openidea::plugin::decorations::InlineLabel>,
+    ) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("decorations.set-labels", 25) {
+            return Ok(Err(to_wit(e)));
+        }
+        let items = items
+            .into_iter()
+            .map(|d| {
+                let at = pos(d.position);
+                crate::Decoration {
+                    range: ide_core::Range::new(at, at),
+                    style: String::new(),
+                    hover: None,
+                    after: None,
+                    markdown_hover: None,
+                    colors: d
+                        .colors
+                        .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
+                    actions: vec![],
+                    label: Some(d.text),
+                }
             })
             .collect();
         self.replace_decorations(path, set_id, items)

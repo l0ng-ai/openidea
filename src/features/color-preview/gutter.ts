@@ -46,7 +46,7 @@ function isColorName(word: string): boolean {
 
 let probe: HTMLElement | null = null;
 /** The literal's components, as the browser parses it. */
-function rgbaOf(text: string): Rgba | null {
+export function rgbaOf(text: string): Rgba | null {
   if (!probe?.isConnected) {
     probe = document.createElement("span");
     probe.hidden = true;
@@ -369,7 +369,7 @@ function docSwatches(state: EditorState): number | null {
  * In markup (HTML, Vue…) a literal counts only inside a style, which the syntax tree tells: the
  * background parse finishing after the editor opened changes the swatches of lines it reached.
  */
-function parsedFurther(update: ViewUpdate): boolean {
+export function parsedFurther(update: ViewUpdate): boolean {
   const ctx = update.state.facet(colorContext);
   return !!ctx && isMarkupLanguage(ctx.language) && syntaxTree(update.startState) !== syntaxTree(update.state);
 }

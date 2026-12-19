@@ -6,8 +6,17 @@
  * tables' columns, dialect pseudo-columns) are left alone.
  */
 import type { DbCompletion, DbCompletionColumn, DbCompletionTable } from "@/platform/ipc";
-import { analyze, type TableRef } from "./analyze";
-import { CLAUSE_WORDS, DATA_TYPES, functions, identifierKey, isReserved, nameMatcher, type SqlDriver } from "./dialect";
+import { analyze, type Analysis, type TableRef } from "./analyze";
+import {
+  CLAUSE_WORDS,
+  DATA_TYPES,
+  functions,
+  identifierKey,
+  isReserved,
+  nameMatcher,
+  statementStarters,
+  type SqlDriver,
+} from "./dialect";
 import { identName, lex, type Lexed, type Token } from "./lexer";
 
 export type SqlSymbol =
@@ -17,6 +26,29 @@ export type SqlSymbol =
   | { kind: "alias"; name: string; def: Span; table?: DbCompletionTable }
   | { kind: "column"; name: string; column?: DbCompletionColumn; table?: DbCompletionTable; owner: string }
   | { kind: "schema"; name: string };
+
+type NameKind = "table" | "alias" | "column";
+
+/** Statements that call a procedure. */
+const CALLS = new Set(["EXEC", "EXECUTE", "CALL"]);
+
+const starterWords = new Map<SqlDriver, Set<string>>();
+/** The words a statement of the dialect starts with (`SELECT`, `PRAGMA`, `EXEC`…), upper-cased. */
+function startersOf(driver: SqlDriver): Set<string> {
+  let words = starterWords.get(driver);
+  if (!words)
+    starterWords.set(driver, (words = new Set([...statementStarters(driver).map((s) => s.split(" ")[0]!), ...CALLS])));
+  return words;
+}
+
+/** How a resolved name is coloured; a schema keeps the plain colour. */
+const SYMBOL_NAMES: Record<SqlSymbol["kind"], NameKind | null> = {
+  table: "table",
+  cte: "table",
+  alias: "alias",
+  column: "column",
+  schema: null,
+};
 
 export interface Span {
   from: number;
@@ -75,13 +107,73 @@ export function findTable(
 const isName = (t: Token | undefined): t is Token => !!t && (t.kind === "word" || t.kind === "quoted");
 const isP = (t: Token | undefined, p: string) => !!t && t.kind === "punct" && t.text === p;
 
+/** Skip bulk inspection on single statements above this token count; on-demand `resolveAt()` still works. */
+const MAX_INSPECT_STATEMENT_TOKENS = 1_500;
+/** Cap total quadratic work (`tokens_checked * statement_tokens`) across multi-statement files. */
+const MAX_INSPECT_WORK = 2_000_000;
+
+/**
+ * For ClickHouse `INSERT ... FORMAT <fmt> <data>`, returns the first inline data token index.
+ * Ignores `SELECT ... FORMAT` output clauses, `FORMAT` column aliases, and `INSERT ... VALUES`.
+ */
+function clickhouseFormatDataStart(tokens: readonly Token[], a: number, b: number): number {
+  let k = a;
+  if (tokens[k]?.kind === "word" && tokens[k]!.upper === "WITH") {
+    let depth = 0;
+    k++;
+    while (k < b) {
+      if (isP(tokens[k], "(")) depth++;
+      else if (isP(tokens[k], ")")) depth = Math.max(0, depth - 1);
+      else if (depth === 0 && tokens[k]?.kind === "word" && tokens[k]!.upper === "INSERT") break;
+      k++;
+    }
+  }
+  if (k >= b || tokens[k]?.kind !== "word" || tokens[k]!.upper !== "INSERT") return b;
+  let depth = 0;
+  let sawSelect = false;
+  let sawInputCall = false;
+  for (let i = k + 1; i + 1 < b; i++) {
+    const t = tokens[i]!;
+    if (isP(t, "(")) depth++;
+    else if (isP(t, ")")) depth = Math.max(0, depth - 1);
+    else if (depth === 0 && t.kind === "word") {
+      if (t.upper === "VALUES" && !sawSelect) return b;
+      if (t.upper === "SELECT") {
+        sawSelect = true;
+        continue;
+      }
+      if (sawSelect && t.upper === "INPUT" && isP(tokens[i + 1], "(")) {
+        sawInputCall = true;
+        continue;
+      }
+      if (t.upper === "FORMAT") {
+        const prev = tokens[i - 1];
+        const next = tokens[i + 1];
+        if (
+          (!sawSelect || sawInputCall) &&
+          !isP(prev, ".") &&
+          !isP(prev, ",") &&
+          !(prev?.kind === "word" && (prev.upper === "AS" || prev.upper === "SELECT")) &&
+          next?.kind === "word" &&
+          (!CLAUSE_WORDS.has(next.upper) || next.upper === "VALUES")
+        ) {
+          return i + 2;
+        }
+      }
+    }
+  }
+  return b;
+}
+
 export class SqlResolver {
   readonly lexed: Lexed;
   private readonly words: Set<string>;
   /** Token ranges `[a, b)` of the statements (`;` included), and each token's statement. */
   private readonly statements: Array<[number, number]> = [];
   private readonly statementOf: number[] = [];
+  private readonly statementInspectEnd: number[] = [];
   private readonly statementLexed = new Map<number, Lexed>();
+  private readonly statementAliases = new Map<number, Set<string>>();
 
   constructor(
     readonly text: string,
@@ -93,27 +185,48 @@ export class SqlResolver {
       ...DATA_TYPES[driver].map((t) => t.toUpperCase()),
       ...functions(driver).map((f) => f.name.toUpperCase()),
     ]);
+    const toks = this.lexed.tokens;
     let a = 0;
-    this.lexed.tokens.forEach((t, i) => {
-      this.statementOf.push(this.statements.length);
-      if (isP(t, ";")) {
-        this.statements.push([a, i + 1]);
-        a = i + 1;
+    for (let i = 0; i < toks.length; i++) {
+      if (!isP(toks[i], ";")) continue;
+      let end = i + 1;
+      const inspectEnd = driver === "clickhouse" ? clickhouseFormatDataStart(toks, a, end) : end;
+      if (inspectEnd < end) {
+        // Inline FORMAT data extends opaquely to EOF so semicolons in unquoted rows never split statements.
+        end = toks.length;
+        i = toks.length;
       }
-    });
-    this.statements.push([a, this.lexed.tokens.length]);
+      this.statements.push([a, end]);
+      this.statementInspectEnd.push(inspectEnd);
+      while (this.statementOf.length < end) this.statementOf.push(this.statements.length - 1);
+      a = end;
+    }
+    if (a < toks.length || !this.statements.length) {
+      const end = toks.length;
+      const inspectEnd = driver === "clickhouse" ? clickhouseFormatDataStart(toks, a, end) : end;
+      this.statements.push([a, end]);
+      this.statementInspectEnd.push(inspectEnd);
+      while (this.statementOf.length < end) this.statementOf.push(this.statements.length - 1);
+    }
   }
 
-  /** The tokens of token `i`'s statement: analysing only those keeps a long console linear. */
+  /** Tokens of token `i`'s statement up to inline ClickHouse FORMAT data. */
   private lexedFor(i: number): Lexed {
     const s = this.statementOf[i]!;
     let l = this.statementLexed.get(s);
     if (!l) {
-      const [a, b] = this.statements[s]!;
-      l = { tokens: this.lexed.tokens.slice(a, b), comments: this.lexed.comments };
+      const [a] = this.statements[s]!;
+      const end = this.statementInspectEnd[s]!;
+      l = { tokens: this.lexed.tokens.slice(a, end), comments: this.lexed.comments };
       this.statementLexed.set(s, l);
     }
     return l;
+  }
+
+  /** Whether token `i` is SQL to read: not inline ClickHouse FORMAT data. */
+  private inspected(i: number): boolean {
+    const s = this.statementOf[i];
+    return s !== undefined && i < this.statementInspectEnd[s]!;
   }
 
   /** The name token at `pos` (caret inside or at either edge). */
@@ -133,7 +246,8 @@ export class SqlResolver {
   }
 
   /** Resolves token `i`; `null` when it is no name (keywords, function names…). */
-  resolve(i: number): Resolved | null {
+  resolve(i: number, analysis?: Analysis): Resolved | null {
+    if (!this.inspected(i)) return null;
     const eq = nameMatcher(this.driver);
     const toks = this.lexed.tokens;
     const t = toks[i]!;
@@ -143,7 +257,7 @@ export class SqlResolver {
     const next = toks[i + 1];
     const name = identName(t);
     const span = { from: t.from, to: t.to };
-    const a = analyze(this.text, t.from, this.driver, this.lexedFor(i));
+    const a = analysis ?? analyze(this.text, t.from, this.driver, this.lexedFor(i), { skipText: true });
     const checked = CHECKED.has(a.verb) || (this.driver === "duckdb" && a.verb === "FROM");
     const loaded = !!this.model?.tables.length;
     const ctx = a.context;
@@ -175,8 +289,19 @@ export class SqlResolver {
 
     switch (ctx.kind) {
       case "none":
-      case "statement":
         return null;
+      case "statement":
+        // A fragment's first name (`// language=sql` on `id, name` or a condition, a mapper's `<sql>`):
+        // a column, like the names after it. A statement's word (`SHOW TABLES`, `THROW 50000`) is followed
+        // by a name or a value, a column by punctuation, a keyword or nothing.
+        if (t.kind === "word" && startersOf(this.driver).has(t.upper)) return null;
+        if (
+          next &&
+          next.kind !== "punct" &&
+          !(next.kind === "word" && (CLAUSE_WORDS.has(next.upper) || isReserved(next.text, this.driver)))
+        )
+          return null;
+        break;
       case "table": {
         // Table functions (`generate_series(1, 3)`), `DROP TABLE IF EXISTS`.
         if (isP(next, "(") && !isIntoTarget(toks, i)) return null;
@@ -273,15 +398,74 @@ export class SqlResolver {
       : { ...span, symbol: null };
   }
 
-  /** Every unresolved name of the text. */
+  /**
+   * What each name of the text is, as DataGrip colours it: a table (or CTE), an alias (of a table or
+   * of an output column) or a column; a procedure call's names are none of them. Lexical, so it needs
+   * no schema model.
+   */
+  names(): Array<Span & { kind: NameKind }> {
+    const eq = nameMatcher(this.driver);
+    const toks = this.lexed.tokens;
+    const out: Array<Span & { kind: NameKind }> = [];
+    toks.forEach((t, i) => {
+      if (!isName(t) || (t.kind === "word" && CLAUSE_WORDS.has(t.upper)) || !this.inspected(i)) return;
+      const a = analyze(this.text, t.from, this.driver, this.lexedFor(i), { skipText: true });
+      // A procedure call names a routine and passes values: neither is a table or a column.
+      if (CALLS.has(a.verb)) return;
+      const prev = toks[i - 1];
+      const next = toks[i + 1];
+      const tables = a.refs.filter((r) => r.kind !== "derived");
+      let kind: NameKind | null = null;
+      if (tables.some((r) => r.from === t.from) || a.ctes.some((c) => c.from === t.from)) kind = "table";
+      else if (a.refs.some((r) => r.aliasAt?.from === t.from)) kind = "alias";
+      else if (isP(next, ".") && next!.from === t.to && isName(toks[i + 2])) {
+        // The qualifier of `x.name`: an alias or a table (a schema keeps the plain colour).
+        const name = identName(t);
+        if (a.refs.some((r) => r.alias !== null && eq(r.alias, name))) kind = "alias";
+        else if (tables.some((r) => eq(r.name, name)) || a.ctes.some((c) => eq(c.name, name))) kind = "table";
+      } else if (
+        prev?.kind === "word" &&
+        prev.upper === "AS" &&
+        !(t.kind === "word" && (isReserved(t.text, this.driver) || this.words.has(t.upper)))
+      )
+        kind = "alias";
+      else {
+        const symbol = this.resolve(i, a)?.symbol;
+        if (symbol !== undefined) kind = symbol ? SYMBOL_NAMES[symbol.kind] : "column";
+      }
+      if (kind) out.push({ from: t.from, to: t.to, kind });
+    });
+    return out;
+  }
+
+  /**
+   * Every unresolved name within the inspection budget; oversized statements/files skip bulk
+   * checking while on-demand `resolveAt()` continues to work.
+   */
   problems(): SqlProblem[] {
     const out: SqlProblem[] = [];
     if (!this.model?.tables.length) return out;
-    this.lexed.tokens.forEach((t, i) => {
-      if (!isName(t)) return;
-      const r = this.resolve(i);
-      if (r?.problem) out.push({ from: r.from, to: r.to, message: r.problem });
-    });
+    const toks = this.lexed.tokens;
+    let workBudget = MAX_INSPECT_WORK;
+    for (let s = 0; s < this.statements.length && workBudget > 0; s++) {
+      const [a] = this.statements[s]!;
+      const first = toks[a];
+      if (!first) continue;
+      if (first.kind === "word") {
+        const verb = first.upper;
+        if (!CHECKED.has(verb) && verb !== "DROP" && verb !== "ALTER" && !(this.driver === "duckdb" && verb === "FROM"))
+          continue;
+      }
+      const end = this.statementInspectEnd[s]!;
+      const stmtLen = end - a;
+      if (stmtLen <= 0 || stmtLen > MAX_INSPECT_STATEMENT_TOKENS) continue;
+      for (let i = a; i < end && workBudget > 0; i++) {
+        if (!isName(toks[i])) continue;
+        workBudget -= stmtLen;
+        const r = this.resolve(i);
+        if (r?.problem) out.push({ from: r.from, to: r.to, message: r.problem });
+      }
+    }
     return out;
   }
 
@@ -322,6 +506,9 @@ export class SqlResolver {
 
   /** Select-list aliases of token `i`'s statement (usable in ORDER BY / GROUP BY / HAVING). */
   private outputAliases(i: number): Set<string> {
+    const s = this.statementOf[i]!;
+    const cached = this.statementAliases.get(s);
+    if (cached) return cached;
     const out = new Set<string>();
     const toks = this.lexedFor(i).tokens;
     for (let k = 1; k < toks.length; k++) {
@@ -336,6 +523,7 @@ export class SqlResolver {
       )
         out.add(identifierKey(identName(t), this.driver));
     }
+    this.statementAliases.set(s, out);
     return out;
   }
 }

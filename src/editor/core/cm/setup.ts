@@ -4,6 +4,7 @@
  */
 import { Compartment, EditorState, Facet, Prec, type StateEffect, type Extension, type Range } from "@codemirror/state";
 import { touchReadMode } from "./touchReadMode";
+import { readOnlyHintExtension } from "./readOnlyHint";
 import {
   Decoration,
   EditorView,
@@ -46,7 +47,7 @@ import { stickyMaxLines, stickyScroll } from "./stickyScroll";
 import { findExtension } from "./find";
 import { codeLensExtension } from "./codeLens";
 import { iconAreaExtension } from "./iconArea";
-import { renderedDocsExtension } from "./renderedDocs";
+import { documentLanguage, renderedDocsExtension } from "./renderedDocs";
 import {
   caretExtension,
   effectiveAppearance,
@@ -64,6 +65,7 @@ import { columnModeExtension } from "./columnMode";
 import { bracketBlockSelect } from "./bracketBlockSelect";
 import { visibleGoalColumns } from "./verticalMotion";
 import { tabKeymap } from "./smartKeys";
+import { joinBraceReformat } from "./reformatOnBrace";
 import { editorBaseKeymap } from "./baseKeymap";
 import { occurrenceSearch } from "./editing";
 import { gutterLineDrag } from "./gutterDrag";
@@ -208,7 +210,11 @@ export function fontExtension(settings: EditorSettings | undefined): Extension {
 }
 
 export function readOnlyExtension(readOnly: boolean): Extension {
-  return readOnly ? [EditorState.readOnly.of(true)] : [];
+  // Like IDEA: the caret stays visible and text can be selected/copied, but every edit
+  // attempt is refused (commands and the DOM observer both check state.readOnly) and
+  // reported with a "File is read-only" balloon above the caret. Do not set
+  // EditorView.editable.of(false): that hides the caret and makes the view unfocusable.
+  return readOnly ? [EditorState.readOnly.of(true), readOnlyHintExtension] : [];
 }
 
 /** Soft wraps per settings (file patterns), unless toggled for the file (`override`). */
@@ -428,7 +434,7 @@ export function baseExtensions(o: SetupOptions): Extension {
     highlightActiveLineGutter(),
     highlightSpecialChars(),
     zeroWidthJoiners,
-    history(),
+    history({ joinToEvent: joinBraceReformat }),
     compartments.caret.of(caretFor(o.settings)),
     dropCursor(),
     EditorState.allowMultipleSelections.of(true),
@@ -443,6 +449,7 @@ export function baseExtensions(o: SetupOptions): Extension {
     horizontalScrollHold,
     gutterLineDrag,
     clipboardDocumentPath.of(o.ctx.path),
+    documentLanguage.of(o.ctx.language ?? ""),
     clipboardFilesExtension,
     primarySelectionYield,
     indentOnInput(),

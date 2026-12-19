@@ -151,9 +151,10 @@ export interface TreeProps<T> {
   activateExpandable?: boolean | ((node: T) => boolean);
   /**
    * Jump to Source (F4 / ⌘↓) on the lead row. Without it the key activates like Enter; trees
-   * whose activation opens a diff pass this to open the file itself.
+   * whose activation opens a diff pass this to open the file itself. Returning `false` leaves
+   * the row to that Enter fallback.
    */
-  onJumpToSource?: (node: T, selection: ReadonlySet<string>) => void;
+  onJumpToSource?: (node: T, selection: ReadonlySet<string>) => boolean | void | Promise<void>;
   /** A customized keymap action replaces the local F4 / ⌘↓ fallback. */
   jumpToSourceAction?: string;
   /** Nodes Next / Previous Occurrence stops at (`TreeHandle.selectOccurrence`); default: leaves. */
@@ -374,6 +375,9 @@ export function Tree<T>(props: TreeProps<T>) {
   };
   const [onlyMatches, setOnlyMatches] = useState(false);
   const filterMatches = speedSearchMode === "filter" || (speedSearchField && onlyMatches);
+  // Rows expanded while a filter shows only matches: their contents show in full.
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
+  if (!query && opened.size) setOpened(new Set());
   const scrollRef = useRef<HTMLDivElement>(null);
   const localHandleRef = useRef<TreeHandle | null>(null);
   const baseId = useId();
@@ -426,8 +430,17 @@ export function Tree<T>(props: TreeProps<T>) {
       if (!matchMap.has(r.key)) return;
       for (let j = i; j >= 0 && !keep.has(j); j = allRows[j]!.parent) keep.add(j);
     });
+    if (opened.size) {
+      // Parents precede their children, so one pass reaches every row below an opened one.
+      const whole = new Set<number>();
+      allRows.forEach((r, i) => {
+        const inside = r.parent >= 0 && whole.has(r.parent);
+        if (inside) keep.add(i);
+        if (keep.has(i) && (inside || opened.has(r.key))) whole.add(i);
+      });
+    }
     return allRows.filter((_, i) => keep.has(i));
-  }, [allRows, matchMap, query, filterMatches]);
+  }, [allRows, matchMap, query, filterMatches, opened]);
 
   const byKey = useMemo(() => new Map(allRows.map((r) => [r.key, r])), [allRows]);
   const emptyState = !rows.length && !!empty && !query;
@@ -605,6 +618,12 @@ export function Tree<T>(props: TreeProps<T>) {
       }
     }
     if (!expandedControlled) setExpandedInner(next);
+    if (query && filterMatches && opened.has(row.key) !== open) {
+      const shown = new Set(opened);
+      if (open) shown.add(row.key);
+      else shown.delete(row.key);
+      setOpened(shown);
+    }
     props.onExpandedChange?.(next, row.node, open);
     if (open && getChildren(row.node) === undefined) void loadChildren?.(row.node);
   };
@@ -806,9 +825,7 @@ export function Tree<T>(props: TreeProps<T>) {
     if (e.key === "F4" || (e.key === "ArrowDown" && e.metaKey && !e.shiftKey && !e.altKey)) {
       if (!row || (props.jumpToSourceAction && hasShortcutOverride(props.jumpToSourceAction))) return;
       endSearch();
-      if (onJumpToSource) {
-        if (!row.loading) onJumpToSource(row.node, selected);
-      } else activate(row, e);
+      if (!onJumpToSource || (!row.loading && onJumpToSource(row.node, selected) === false)) activate(row, e);
       e.preventDefault();
       e.stopPropagation();
       return;
@@ -1135,7 +1152,7 @@ export function Tree<T>(props: TreeProps<T>) {
           {virtualizer.getVirtualItems().map((v) => {
             const row = rows[v.index]!;
             const pad = (extra = 0) => treeRowInset(row.depth, indent, props.maxRowInset, extra);
-            const style = { transform: `translateY(${v.start}px)`, height: v.size, paddingLeft: pad() };
+            const style = { top: v.start, height: v.size, paddingLeft: pad() };
             if (row.loading) {
               return (
                 <div

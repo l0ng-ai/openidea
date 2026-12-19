@@ -463,11 +463,11 @@ describe("changed files pane", () => {
     useGitLog.setState({ commits: [commit], selected: commit.id, selection: [commit.id] });
     render(<CommitDetails commits={[commit]} />);
     expect(await screen.findByLabelText("2 lines added")).toBeInTheDocument();
-    // The file, its directory and the toolbar each report the deleted line.
-    expect(screen.getAllByLabelText("1 line deleted")).toHaveLength(3);
-    expect(screen.getAllByLabelText("6 lines added")).toHaveLength(2);
+    // The file, its directory, the changes root and the toolbar each report the deleted line.
+    expect(screen.getAllByLabelText("1 line deleted")).toHaveLength(4);
+    // The directory, the changes root and the toolbar each aggregate the files' added lines.
+    expect(screen.getAllByLabelText("6 lines added")).toHaveLength(3);
     expect(vcsDiffNumstat.mock.calls[0]!.slice(1)).toEqual([commit.parents[0], commit.id, ["src/a.ts", "src/b.ts"]]);
-
     useLogOptions.setState({ showLineStats: false });
     await waitFor(() => expect(screen.queryByLabelText("2 lines added")).not.toBeInTheDocument());
   });

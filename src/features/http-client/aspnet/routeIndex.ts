@@ -34,6 +34,11 @@ let gutterMemo: { index: Index; version: number; path: string; text: string; rou
 export function registerAspnetEndpointProvider(): () => void {
   cached = null;
   const unregister = registerEndpointProvider({ id: ASPNET_ENDPOINTS, endpoints: aspnetRouteIndex });
+  const offProject = useProject.subscribe((state, previous) => {
+    if (state.project?.root === previous.project?.root && state.project?.trusted === previous.project?.trusted) return;
+    cached = null;
+    gutterMemo = null;
+  });
   const unsubscribe = onIdeEvent("fsChanged", (e) => {
     const index = cached;
     if (!index) return;
@@ -46,9 +51,11 @@ export function registerAspnetEndpointProvider(): () => void {
     endpointsChanged();
   });
   return () => {
+    offProject();
     unsubscribe();
     unregister();
     cached = null;
+    gutterMemo = null;
   };
 }
 
@@ -56,7 +63,7 @@ export async function aspnetRouteIndex(root: string): Promise<EndpointEntry[]> {
   const index = current(root);
   if (index.routes) return index.routes;
   const files = await settled(index);
-  if (cached !== index) return cached && cached.root !== root ? [] : aspnetRouteIndex(root);
+  if (cached !== index) return projectOf(root)?.trusted ? aspnetRouteIndex(root) : [];
   return (index.routes ??= aspnetRoutes([...files.values()]).map(entry));
 }
 

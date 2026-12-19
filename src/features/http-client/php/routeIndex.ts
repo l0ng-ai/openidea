@@ -28,6 +28,9 @@ let cached: Index | null = null;
 export function registerPhpEndpointProvider(): () => void {
   reset();
   const unregister = registerEndpointProvider({ id: PHP_ENDPOINTS, endpoints: phpRouteIndex });
+  const offProject = useProject.subscribe((state, previous) => {
+    if (state.project?.root !== previous.project?.root || state.project?.trusted !== previous.project?.trusted) reset();
+  });
   const unsubscribe = onIdeEvent("fsChanged", (e) => {
     const index = cached;
     if (!index) return;
@@ -40,6 +43,7 @@ export function registerPhpEndpointProvider(): () => void {
     endpointsChanged();
   });
   return () => {
+    offProject();
     unsubscribe();
     unregister();
     reset();
@@ -61,7 +65,7 @@ export async function phpRouteIndex(root: string): Promise<EndpointEntry[]> {
     // oxlint-disable-next-line no-await-in-loop -- each round drains the latest reads before checking for more changes.
     await Promise.all(index.reading.values());
   }
-  if (cached !== index) return cached && cached.root !== root ? [] : phpRouteIndex(root);
+  if (cached !== index) return projectOf(root)?.trusted ? phpRouteIndex(root) : [];
   return (index.routes ??= [...files.values()].flat().map(entry));
 }
 

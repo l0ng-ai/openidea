@@ -28,6 +28,7 @@ import styles from "./Workflow.module.css";
 import terminalStyles from "./TerminalSettings.module.css";
 import { tx } from "@/platform/i18n";
 import { DEFAULT_WORKFLOW, TERMINAL_MAX_FPS_OPTIONS } from "@/platform/workflowSettings";
+import { AGENT_IDLE_RELEASE_LIMITS } from "@/platform/agentSettings";
 import { DEFAULT_SETTINGS } from "../model/schema";
 import { updateWebSettings, useWebSettings } from "@/features/web/settings";
 
@@ -483,7 +484,7 @@ function ChatCodeFont() {
         <Row label="Font" stacked disabled={useDefault}>
           <span className={terminalStyles.fontPicker}>
             <FontPicker
-              value={family}
+              value={useDefault ? DEFAULT_SETTINGS.agents.codeFontFamily : family}
               onChange={setFamily}
               monoOnly={monoOnly}
               disabled={useDefault}
@@ -502,7 +503,7 @@ function ChatCodeFont() {
         </Row>
         <Row label="Fallback font" stacked hint="Used for characters the main font lacks." disabled={useDefault}>
           <FontPicker
-            value={fallback}
+            value={useDefault ? DEFAULT_SETTINGS.agents.codeFontFallback : fallback}
             onChange={setFallback}
             allowEmpty
             disabled={useDefault}
@@ -513,7 +514,7 @@ function ChatCodeFont() {
       <div className={terminalStyles.metrics}>
         <Row label="Size" disabled={useDefault}>
           <NumberInput
-            value={size}
+            value={useDefault ? DEFAULT_SETTINGS.agents.codeFontSize : size}
             onChange={setSize}
             {...L.agentCodeFontSize}
             step={1}
@@ -653,19 +654,31 @@ function ToolField({
   className?: string;
 }) {
   const id = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const insert = (macro: string) => {
+    const field = input.current;
+    const from = field?.selectionStart ?? value.length;
+    const to = field?.selectionEnd ?? from;
+    onChange(value.slice(0, from) + macro + value.slice(to));
+    requestAnimationFrame(() => {
+      field?.focus();
+      const arg = macro.indexOf("(");
+      const end = from + macro.length;
+      field?.setSelectionRange(arg < 0 ? end : from + arg + 1, arg < 0 ? end : end - 2);
+    });
+  };
   return (
     <Row label={label} htmlFor={id} className={className}>
       <span className={styles.toolField}>
         <Input
+          ref={input}
           id={id}
           mono={macros}
           value={value}
           placeholder={placeholder}
           onChange={(e) => onChange(e.target.value)}
         />
-        {macros && (
-          <MacroButton onInsert={(m) => onChange(value ? `${value}${value.endsWith(" ") ? "" : " "}${m}` : m)} />
-        )}
+        {macros && <MacroButton onInsert={insert} />}
       </span>
     </Row>
   );
@@ -871,6 +884,16 @@ export const TOOLS_PAGES: PageSpec[] = [
           },
         ],
       },
+      {
+        title: "Data Editor and Viewer",
+        options: [
+          {
+            kind: "toggle",
+            key: "database.alternateRowColors",
+            label: "Alternate row colors",
+          },
+        ],
+      },
     ],
   },
   {
@@ -886,6 +909,12 @@ export const TOOLS_PAGES: PageSpec[] = [
         options: [
           { kind: "custom", label: "Start directory", component: StartDirectoryRow },
           { kind: "custom", label: "Environment variables", keywords: ["env"], component: EnvRow },
+          {
+            kind: "toggle",
+            key: "terminal.useProjectSdks",
+            label: "Use project SDKs in new terminals",
+            hint: "Adds selected SDK directories to the start of PATH unless you set PATH above. Python virtualenv activation is configured separately.",
+          },
         ],
       },
       {
@@ -1006,10 +1035,18 @@ export const TOOLS_PAGES: PageSpec[] = [
       "tokens",
       "meter",
       "send",
+      "open file",
+      "active file",
+      "editor context",
       "reasoning",
       "resume",
       "interrupted",
       "recovery",
+      "idle",
+      "timeout",
+      "release",
+      "cache",
+      "prompt cache",
       "network",
       "offline",
       "width",
@@ -1040,6 +1077,15 @@ export const TOOLS_PAGES: PageSpec[] = [
             hint: "Tasks waiting for tool permission or sharing a local checkout always ask before resuming.",
           },
           {
+            kind: "number",
+            key: "agents.idleReleaseMinutes",
+            label: "Stop idle resumable agents after",
+            ...AGENT_IDLE_RELEASE_LIMITS,
+            integer: true,
+            unit: "min",
+            hint: "Resumable agents restart automatically on your next message. 0 keeps them running until archived, the window closes, or OpenIDEA quits.",
+          },
+          {
             kind: "toggle",
             key: "agents.confirmTerminateOnClose",
             label: "Confirm before closing window with running agent tasks",
@@ -1056,6 +1102,12 @@ export const TOOLS_PAGES: PageSpec[] = [
             label: "While the agent works, sending",
             options: WHILE_RUNNING_OPTIONS,
             hint: "For the other choice, press ⌘↵ (or ⌘⇧↵ when sending with ⌘↵).",
+          },
+          {
+            kind: "toggle",
+            key: "agents.attachOpenFile",
+            label: "Attach the open editor file",
+            hint: "Shows the active editor file in the composer and sends its path with the prompt. Remove the chip to omit it for a message.",
           },
         ],
       },
@@ -1109,6 +1161,12 @@ export const TOOLS_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "agents.fitWindowWidth",
             label: "Fit conversation to the window width",
+          },
+          {
+            kind: "toggle",
+            key: "agents.optimizePromptButton",
+            label: "Show the Optimize Prompt button",
+            hint: "Sits left of Send in the message box.",
           },
         ],
       },

@@ -14,6 +14,7 @@ test("the Git Merge form shows the command and selected options", async ({ workb
       behind: 0,
       operation: null,
     });
+    localStorage.setItem(`openidea.vcs.recentBranches:${root}`, JSON.stringify(["feature/api"]));
     const handlers = window.__ipc.handlers;
     handlers.vcs_branch_info = ({ repo }) => branchInfo(repo);
     handlers.vcs_branches = ({ repo }) => [
@@ -98,4 +99,33 @@ test("the Git Merge form shows the command and selected options", async ({ workb
         },
       },
     ]);
+});
+
+test("the branch list shows a remembered branch at its end in a short window", async ({ workbench: page }) => {
+  await page.setViewportSize({ width: 1000, height: 640 });
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const root = "/dev/acme-api";
+    localStorage.setItem(`openidea.vcs.mergeOptions:${root}`, JSON.stringify({ ref: "refs/remotes/origin/main" }));
+    const info = { head: "topic", headCommit: "a1234567", upstream: null, ahead: 0, behind: 0, operation: null };
+    window.__ipc.handlers.vcs_branch_info = () => info;
+    window.__ipc.handlers.vcs_branches = () => [
+      ...Array.from({ length: 30 }, (_, i) => ({ name: `feature/${i}`, remote: false, current: false })),
+      { name: "origin/main", remote: true, current: false },
+    ];
+    const store = "/src/features/vcs/store.ts";
+    const { useVcs } = await import(/* @vite-ignore */ store);
+    useVcs.setState({ root, roots: [root], repo: root, branch: info, available: true });
+    const context = "/src/platform/context.ts";
+    (await import(/* @vite-ignore */ context)).setContext("vcsAvailable", true);
+    const actions = "/src/platform/actions.ts";
+    await (await import(/* @vite-ignore */ actions)).executeAction("vcs.merge");
+  });
+
+  const branch = page.getByRole("button", { name: "Branch to merge", exact: true });
+  await expect(branch).toHaveText("origin/main");
+  await branch.press("ArrowDown");
+  await expect(page.getByRole("option", { name: "origin/main" })).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press("Escape");
+  await expect(branch).toBeFocused();
 });

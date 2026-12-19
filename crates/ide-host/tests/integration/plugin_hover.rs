@@ -106,3 +106,28 @@ fn deferred_hover_respects_the_documents_project_when_active_elsewhere() {
     assert_eq!(run(&first), ["Delayed documentation fixture"]);
     assert!(run(&second).is_empty());
 }
+
+#[test]
+fn rendered_doc_provider_returns_alternate_html_under_editor_read() {
+    let temp = tempfile::tempdir().unwrap();
+    let host = host(temp.path());
+    host.install_from_dir(&fixture_dir().with_file_name("rendered-doc"), &Consent::all()).unwrap();
+    let doc = ide_plugin::RenderedDoc {
+        path: temp.path().join("A.java"),
+        language: "java".into(),
+        style: "block".into(),
+        start: 3,
+        end: 24,
+        text: "/** Doc. */".into(),
+        html: "<p>Doc.</p>".into(),
+    };
+    let cancel = ide_core::CancellationToken::new();
+    let run = |doc: &ide_plugin::RenderedDoc| {
+        host.provide_rendered_doc(&doc.path, doc, ide_plugin::Invocation::default(), &cancel)
+    };
+    assert_eq!(run(&doc).as_deref(), Some("<p>Translated documentation of 3</p>"));
+    let other = ide_plugin::RenderedDoc { language: "rust".into(), ..doc.clone() };
+    assert!(run(&other).is_none());
+    host.set_capability("test.rendered-doc", "editor.read", false).unwrap();
+    assert!(run(&doc).is_none());
+}

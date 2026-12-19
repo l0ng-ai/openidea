@@ -34,7 +34,7 @@ import {
 } from "@/ui/consoleRules";
 import { useConsoleLinks, useConsoleRules } from "@/workbench/contributions";
 import { ConsoleFindBar } from "@/ui/ConsoleFindBar";
-import { DEFAULT_FIND_OPTIONS, findInCutLines, marksByRow, type FindOptions, type FindResult } from "@/ui/consoleFind";
+import { AppendedFind, DEFAULT_FIND_OPTIONS, marksByRow, type FindOptions, type FindResult } from "@/ui/consoleFind";
 import {
   appendConsole,
   clearConsole,
@@ -60,6 +60,7 @@ import { textColumns, WidestColumns } from "@/platform/consoleColumns";
 
 const EMPTY_LINE: ConsoleLine = { id: -1, category: "", text: "", spans: [] };
 const EMPTY_FIND: FindResult = { matches: [], overflow: false, invalid: false };
+const NO_LINES: readonly ConsoleLine[] = [];
 /** A full row without a line break was cut at MAX_LINE_LENGTH: the next row continues its line. */
 const cut = (line: ConsoleLine) => line.text.length >= MAX_LINE_LENGTH && !line.text.endsWith("\n");
 
@@ -264,10 +265,12 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
   const module = session.runConfig?.module;
   const container = containerTarget(session.runConfig);
 
-  // Find (⌘F): search the whole buffer, not just the rendered rows.
+  // Find (⌘F): search the whole buffer, not just the rendered rows, from the line the search started at.
+  // Streamed output is searched only from the last line on.
+  const [appendedFind] = useState(() => new AppendedFind(cut));
   const found = useMemo(
-    () => (findOpen ? findInCutLines(lines ?? [], cut, query, findOptions) : EMPTY_FIND),
-    [findOpen, lines, query, findOptions],
+    () => (findOpen ? appendedFind.find(lines ?? NO_LINES, query, findOptions, findAnchor.current) : EMPTY_FIND),
+    [appendedFind, findOpen, lines, query, findOptions],
   );
   const activeIndex = found.matches.length ? Math.min(Math.max(activeMatchIndex, 0), found.matches.length - 1) : -1;
   const current = activeIndex >= 0 ? found.matches[activeIndex] : undefined;
@@ -587,10 +590,15 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
               const atPrompt = program && item.index === rowCount - 1;
               const l = lines?.[item.index] ?? (atPrompt ? EMPTY_LINE : undefined);
               if (!l) return null;
-              // As in the Run console: a whole-line rule replaces the level colour.
+              // As in the Run console: a whole-line rule replaces the level colour, and a line the
+              // program coloured itself keeps its own colours.
               const ruled = matchConsoleRules(l.text, l.category, consoleRules);
               const pluginLinks = matchConsoleLinks(l.text, l.category, consoleLinks);
-              const color = ruled?.line ? ruled.line.fg : logLineColor(l.text, l.category, logColors);
+              const color = ruled?.line
+                ? ruled.line.fg
+                : l.spans.some((s) => s.fg)
+                  ? undefined
+                  : logLineColor(l.text, l.category, logColors);
               return (
                 <span
                   key={item.key}

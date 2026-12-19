@@ -1814,7 +1814,7 @@ pub fn usages_bundle(data_dir: &Path) -> Option<PathBuf> {
     install_bundle(
         data_dir,
         "java-usages",
-        "1.20.1",
+        "1.20.2",
         include_bytes!("../../../java/java-usages/openidea-java-usages.jar"),
     )
 }
@@ -1836,6 +1836,16 @@ pub fn junit_runner_jar(data_dir: &Path) -> Option<PathBuf> {
         "junit-runner",
         "1.0.0",
         include_bytes!("../../../java/junit-runner/openidea-junit-runner.jar"),
+    )
+}
+
+/// Extracts the Android preview host helper (`java/android-preview`) into the application's data directory.
+pub fn android_preview_jar(data_dir: &Path) -> Option<PathBuf> {
+    install_bundle(
+        data_dir,
+        "android-preview",
+        "1.0.0",
+        include_bytes!("../../../java/android-preview/openidea-android-preview.jar"),
     )
 }
 
@@ -2051,5 +2061,16 @@ mod usages_bundle_tests {
         assert_eq!(std::fs::read(&jar).unwrap(), include_bytes!("../../../java/java-usages/openidea-java-usages.jar"));
         assert_eq!(super::usages_bundle(dir.path()), Some(jar));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn android_preview_jar_installs_and_matches_embedded_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let jar = super::android_preview_jar(dir.path()).unwrap();
+        assert_eq!(jar, dir.path().join("android-preview-1.0.0.jar"));
+        assert_eq!(
+            std::fs::read(&jar).unwrap(),
+            include_bytes!("../../../java/android-preview/openidea-android-preview.jar")
+        );
     }
 }

@@ -36,6 +36,9 @@ test("a project's own icon replaces its initials; any project's colour changes f
   const color = () => avatar.evaluate((el) => getComputedStyle(el).backgroundImage);
   const before = await color();
   await acme.click({ button: "right" });
+  // An open project has the recent project's folder actions too.
+  await expect(page.getByRole("menuitem", { name: /^Show in / })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Copy Path" })).toBeVisible();
   await page.getByRole("menuitem", { name: "Change Project Color…" }).click();
   const picker = page.getByRole("dialog", { name: "Project Color" });
   await expect(picker).toBeVisible();

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FileEntry } from "@/bindings";
+import { isArchiveEntryPath, isArchiveFilePath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import {
   DEFAULT_TREE_OPTIONS,
@@ -301,5 +302,56 @@ describe("visibleEntries sorting", () => {
   it("sorts by modification time, newest first", () => {
     expect(names("modified")).toEqual(["src", "b.ts", "c.md", "a.md"]);
     expect(names("modified", false)).toEqual(["b.ts", "c.md", "a.md", "src"]);
+  });
+});
+
+describe("archives", () => {
+  const CHART = "/r/charts/openbao-0.29.5.tgz";
+  const dirs = (withEntries: boolean) =>
+    listings({
+      "/r": [entry("/r/charts", "dir")],
+      "/r/charts": [entry(CHART), entry("/r/charts/notes.txt")],
+      ...(withEntries && {
+        [`${CHART}!`]: [entry(`${CHART}!/openbao`, "dir")],
+        [`${CHART}!/openbao`]: [entry(`${CHART}!/openbao/templates`, "dir"), entry(`${CHART}!/openbao/values.yaml`)],
+      }),
+    });
+
+  it("lists an archive's entries as the children of its file row, read-only", () => {
+    const model = buildModel(ROOT, dirs(true), DEFAULT_TREE_OPTIONS);
+    const chart = model.byKey.get(CHART)!;
+    expect(chart).toMatchObject({ dir: false, label: "openbao-0.29.5.tgz" });
+    expect(chart.readOnly).toBeUndefined();
+    expect(labels(model, CHART)).toEqual(["openbao"]);
+    expect(labels(model, `${CHART}!/openbao`)).toEqual(["templates", "values.yaml"]);
+    expect(model.byKey.get(`${CHART}!/openbao/values.yaml`)?.readOnly).toBe(true);
+    expect(model.byKey.get(`${CHART}!/openbao`)?.readOnly).toBe(true);
+    expect(model.byKey.get("/r/charts/notes.txt")?.readOnly).toBeUndefined();
+    expect(nodeKeyFor(model, `${CHART}!/openbao/missing.yaml`)).toBe(`${CHART}!/openbao`);
+    expect(model.keyOfPath.get(`${CHART}!`)).toBe(CHART);
+  });
+
+  it("loads the archive's root folder when its row is expanded", () => {
+    const model = buildModel(ROOT, dirs(false), DEFAULT_TREE_OPTIONS);
+    expect(model.children.has(CHART)).toBe(false);
+    expect(visibleInfo(model, new Set(["/r", "/r/charts", CHART])).pending).toEqual([`${CHART}!`]);
+    expect(visibleInfo(model, new Set(["/r", "/r/charts", "/r/charts/notes.txt"])).pending).toEqual([]);
+  });
+
+  it("recognizes the archive files the backend browses, but not archives inside archives", () => {
+    for (const name of ["a.jar", "a.ZIP", "a.war", "a.whl", "a.nupkg", "a.tar", "a.tgz", "a.tar.gz"])
+      expect(isArchiveFilePath(`/r/${name}`), name).toBe(true);
+    for (const name of ["a.gz", "a.7z", "a.rar", "a.tar.xz", "tar"])
+      expect(isArchiveFilePath(`/r/${name}`), name).toBe(false);
+    expect(isArchiveFilePath("/r/a.zip!/lib/b.jar")).toBe(false);
+    expect(isArchiveEntryPath("C:\\r\\a.zip!\\b")).toBe(true);
+  });
+
+  it("re-reads an archive's loaded folders when it changes and drops them when it goes", () => {
+    const loaded = new Set(["/r/charts", `${CHART}!`, `${CHART}!/openbao`, "/r/charts/other.zip!"]);
+    const changed = planRefresh({ created: [], modified: [CHART], removed: [] }, loaded);
+    expect(changed.reload.sort()).toEqual(["/r/charts", `${CHART}!`, `${CHART}!/openbao`]);
+    const removed = planRefresh({ created: [], modified: [], removed: [CHART] }, loaded);
+    expect(removed).toEqual({ reload: ["/r/charts"], drop: [`${CHART}!`, `${CHART}!/openbao`] });
   });
 });

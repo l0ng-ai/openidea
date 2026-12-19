@@ -87,6 +87,25 @@ describe("cycle identifier case", () => {
     expect(cycleIdentifierCase("Grüße")).toBe("GRÜSSE");
   });
 
+  it("reads the words of a name without lower-case letters in lower case for camelCase and PascalCase", () => {
+    expect(cycleIdentifierCase("MY_VAR_NAME", { kebab: false })).toBe("myVarName");
+    expect(cycleIdentifierCase("MY_VAR_NAME", { kebab: false, camel: false })).toBe("MyVarName");
+    expect(cycleIdentifierCase("USER NAME")).toBe("userName");
+    expect(cycleIdentifierCase("NAME", { snake: false })).toBe("name");
+    expect(cycleIdentifierCase("NAME", { snake: false, camel: false })).toBe("Name");
+    expect(cycleIdentifierCase("ÜBER_GRÖSSE", { kebab: false })).toBe("überGrösse");
+    expect(cycleIdentifierCase("HTTP2_SERVER", { kebab: false })).toBe("http2Server");
+    expect(cycleIdentifierCase("ΟΔΟΣ_ΚΑΛΟΣ", { kebab: false })).toBe("οδοςΚαλος");
+    // With a lower-case letter the acronyms stay, except in camelCase's first word.
+    expect(cycleIdentifierCase("parseHTTP", { snake: false, screaming: false, kebab: false })).toBe("ParseHTTP");
+    expect(cycleIdentifierCase("XMLHttpRequest", { snake: false, screaming: false, kebab: false })).toBe(
+      "xmlHttpRequest",
+    );
+    expect(cycleIdentifierCase("HTTP_server", { screaming: false, kebab: false })).toBe("httpServer");
+    // The other styles keep converting the letters themselves.
+    expect(cycleIdentifierCase("MY_VAR_NAME")).toBe("my-var-name");
+  });
+
   it("leaves text without a cased letter alone", () => {
     expect(cycleIdentifierCase("2024")).toBeNull();
     expect(cycleIdentifierCase("")).toBeNull();

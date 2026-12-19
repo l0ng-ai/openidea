@@ -42,7 +42,7 @@ To initialize an empty local lake, choose **Create New DuckLake…** and confirm
 
 For presets with a built-in driver, **Driver** defaults to **Built-in** in the **General** tab. Use **Manage Drivers…** to view or add JDBC profiles for that data source type. Select the profile from **Driver** to use JDBC while keeping the source type and icon. **Go to Driver** opens the selected profile and its JAR list. Choose **New › Data Source › Custom JDBC** for databases without a preset, or open its **Manage Drivers…** to see all profiles and change their associated types.
 
-Add a named profile with the vendor's driver JAR, any dependency JARs, the fully qualified driver class, and an optional JDBC URL template. OpenIDEA reads the driver classes declared in the selected JARs. You can choose a different class or enter its full name manually. Use `{host}`, `{port}`, `{database}` or `{file}` in a template to get matching connection fields, or edit the JDBC URL directly. Only import drivers you trust. OpenIDEA loads their code in a separate process using an installed Java 17 or newer runtime.
+Add a named profile with the vendor's driver JAR, any dependency JARs, the fully qualified driver class, and an optional JDBC URL template. OpenIDEA reads the driver classes declared in the selected JARs. You can choose a different class or enter its full name manually. Use `{host}`, `{port}`, `{database}` or `{file}` in a template to get matching connection fields, or edit the JDBC URL directly. Only import drivers you trust. OpenIDEA loads their code in a separate process on Java 17 or newer. It uses the project JDK, then the Java language server JDK, then an installed one, skipping any that is too old. To choose a specific runtime, set **JDK home** on the data source's **Advanced** tab; in a remote window it is a path on the remote host. A path that is missing, is not a Java home, or is older than 17 is reported instead of replaced.
 
 When switching to JDBC, configure TLS and driver-specific settings in the JDBC URL or **Advanced** properties. If the built-in source used an SSH tunnel, configure an equivalent route for the JDBC connection. JDBC uses auto-commit. Review the built-in startup script, default schema, and time zone, and configure equivalent settings supported by your JDBC driver or database. For enforced read-only access, use a database account with read-only privileges. Enter a separate JDBC password when converting a Snowflake source that used key pair, token, or browser authentication and your JDBC driver needs a password.
 
@@ -103,6 +103,8 @@ The data source dialog has a name, an optional **Color:** (tints the tree and co
 - Global data sources: `data-sources.toml` in the IDE's data directory (see [Data directories](/en/reference/data-directories)).
 - You can edit these files by hand or have a coding agent edit them while the project is open: the Database tool window picks up the change, and connections of data sources whose settings changed or that were removed are closed.
 - Passwords are never written to these files. Saved passwords go to the OS credential store (Keychain, Windows Credential Manager or Secret Service). Unsaved ones are kept in memory for the session; OpenIDEA asks for them when it connects.
+
+A project that has a JetBrains `.idea/dataSources.xml` offers its data sources when it opens: **Import** adds the ones this project doesn't have yet as project data sources (user names from `.idea/dataSources.local.xml`, `$PROJECT_DIR$` paths resolved). Passwords stay in the JetBrains credential store, so OpenIDEA asks for each one at the first connection. **Ignore** stops offering those sources for this project.
 
 ## Browse the database
 
@@ -200,6 +202,7 @@ Closing a selected result activates its left neighbor, or its right neighbor if 
 - **Search in results** and a per-column local filter on the loaded rows.
 - A side panel with **Record**, **Value** and **Aggregates** (count, distinct, nulls, sum, average, median, min, max).
 - JSON values get a JSON editor with **Reformat** and **Open in Window**. In a read-only grid, double-click a JSON cell or press `Enter` to view it.
+- **Alternate row colors** under **Settings** → **Tools** → **Database** shades every second row of every data grid, including query workspaces and CSV tables. **Alternate Row Colors** in Find Action toggles the same switch. It is off by default.
 
 ### Edit data
 

@@ -76,6 +76,16 @@ and may not leave it. The other manifest fields are on [Manifest](/en/plugins/ma
 - Metrics (`--fs-*`, `--h-*`, `--radius-*`) and fonts (`--font-ui`, `--font-mono`) can be
   overridden too, but a theme normally leaves them alone so that compact mode and the user's
   font settings keep working.
+- The conversation's layout is themeable through `--agent-conversation-width` and the
+  `--agent-chat-*` variables of the `:root` block in `tokens.css`:
+  `--agent-conversation-width` sets the message column width (ignored while the **Fit
+  conversation to the window width** setting is on), `--agent-chat-line-height` and
+  `--agent-chat-line-height-phone` set the line height of message text, and
+  `--agent-chat-row-gap`, `--agent-chat-process-gap`, `--agent-chat-block-gap`,
+  `--agent-chat-list-gap`, `--agent-chat-head-gap`, `--agent-chat-agent-gap`,
+  `--agent-chat-stream-padding`, `--agent-chat-bubble-padding-x`/`-y` and
+  `--agent-chat-code-padding-x`/`-y` set the gaps and padding around and inside messages.
+  Their values in `tokens.css` are the built-in layout.
 
 ### Background image and glass surfaces
 

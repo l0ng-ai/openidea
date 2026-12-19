@@ -2,6 +2,7 @@
 import { registerEditorContribution, registerNavigationProvider } from "@/editor/api";
 import { docOf } from "@/editor/lsp/lsp";
 import { executeAction, registerActions } from "@/platform/actions";
+import { onIndexListChanged } from "@/platform/indexState";
 import { call, commands, onIdeEvent, type RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { notifications, registerEditorBanner, registerRunAnythingProvider } from "@/workbench/contributions";
@@ -69,8 +70,7 @@ export function activate(): () => void {
       if (changed.some(isModels)) forgetModels();
     }),
     // A fresh open races the index: manage.py, urls.py and models.py may be there once indexing ends.
-    onIdeEvent("indexState", (e) => {
-      if (e.indexing) return;
+    onIndexListChanged(() => {
       forgetUrlNames();
       forgetModels();
       if (!useStubs.getState().python) void checkProject();

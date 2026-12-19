@@ -11,7 +11,14 @@ import { notifications } from "@/workbench/contributions";
 const MACRO = /\$([A-Za-z_][A-Za-z0-9_]*)\$/g;
 
 /** The macros a working directory may use. */
-export const CWD_MACROS = ["PROJECT_DIR", "ContentRoot", "MODULE_DIR", "MODULE_WORKING_DIR", "USER_HOME"] as const;
+export const CWD_MACROS = [
+  "PROJECT_DIR",
+  "ContentRoot",
+  "MODULE_DIR",
+  "MODULE_WORKING_DIR",
+  "ModuleFileDir",
+  "USER_HOME",
+] as const;
 
 export interface CwdContext {
   root: string;
@@ -34,6 +41,7 @@ export function expandCwd(cwd: string, ctx: CwdContext): { cwd: string } | { err
     ContentRoot: ctx.root,
     MODULE_DIR: module,
     MODULE_WORKING_DIR: module,
+    ModuleFileDir: module,
     USER_HOME: ctx.home,
   };
   const out = cwd.replace(MACRO, (all, name: string) => {

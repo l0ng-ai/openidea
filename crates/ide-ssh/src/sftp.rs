@@ -6,7 +6,8 @@ use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// A remote directory entry.
@@ -65,6 +66,48 @@ fn entry(path: String, name: String, attrs: &FileAttributes, target_is_dir: bool
         size: attrs.size.unwrap_or(0),
         mtime: attrs.mtime,
         permissions: attrs.permissions.map(mode_string).unwrap_or_default(),
+    }
+}
+
+struct UploadDest {
+    path: String,
+    permissions: Option<u32>,
+    exists: bool,
+}
+
+fn not_found(e: &SftpError) -> bool {
+    matches!(e, SftpError::Status(s) if s.status_code == StatusCode::NoSuchFile)
+}
+
+fn staged_upload_name() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    format!(".openidea-upload-{}-{nanos}-{n}", std::process::id())
+}
+
+fn parent_dir(path: &Path) -> &Path {
+    match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    }
+}
+
+/// `File::create` follows a symlink. Stage beside the file it points at so a failed download
+/// does not replace or delete the link.
+async fn local_download_target(local: &Path) -> IdeResult<PathBuf> {
+    match tokio::fs::symlink_metadata(local).await {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            let real = tokio::fs::canonicalize(local).await?;
+            if tokio::fs::metadata(&real).await?.is_dir() {
+                return Err(IdeError::invalid(format!("{} is a folder", real.display())));
+            }
+            Ok(real)
+        }
+        Ok(meta) if meta.is_dir() => Err(IdeError::invalid(format!("{} is a folder", local.display()))),
+        Ok(_) => Ok(local.to_path_buf()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(local.to_path_buf()),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -181,9 +224,110 @@ impl SftpFs {
     }
 
     pub async fn upload(&self, local: &Path, remote: &str, preserve_time: bool) -> IdeResult<()> {
-        let data = tokio::fs::read(local).await?;
-        let mtime = if preserve_time { mtime_of(local) } else { None };
-        self.write(remote, &data, mtime).await
+        self.upload_cancellable(local, remote, preserve_time, &CancellationToken::new()).await
+    }
+
+    /// Streams `local` to a new file beside `remote` and renames it into place only after it is
+    /// closed. The previous file is not removed first, so a failed rename leaves it unchanged.
+    pub async fn upload_cancellable(
+        &self,
+        local: &Path,
+        remote: &str,
+        preserve_time: bool,
+        cancel: &CancellationToken,
+    ) -> IdeResult<()> {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let dest = self.follow_file(remote).await?;
+        let folder = parent(&dest.path).unwrap_or(".");
+        if !matches!(folder, "/" | "." | "") {
+            self.mkdir_all(folder).await?;
+        }
+        let temp = if folder == "." { staged_upload_name() } else { join(folder, &staged_upload_name()) };
+        let mut input = tokio::fs::File::open(local).await?;
+        let opened = self
+            .sftp
+            .open_with_flags(&temp, OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE)
+            .await
+            .map_err(|e| err(&temp, e));
+        let mut output = match opened {
+            Ok(file) => file,
+            Err(e) => return Err(e),
+        };
+        let copied = crate::filesystem::copy_stream(&mut input, &mut output, cancel).await;
+        let closed = output.shutdown().await.map_err(IdeError::from);
+        drop(output);
+        let result = async {
+            copied.and(closed)?;
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            if let Some(mode) = dest.permissions {
+                self.sftp
+                    .set_metadata(&temp, FileAttributes { permissions: Some(mode & 0o7777), ..FileAttributes::empty() })
+                    .await
+                    .map_err(|e| err(&temp, e))?;
+            }
+            if let Some(t) = preserve_time.then(|| mtime_of(local)).flatten() {
+                let attrs = FileAttributes { atime: Some(t), mtime: Some(t), ..FileAttributes::empty() };
+                if let Err(e) = self.sftp.set_metadata(&temp, attrs).await {
+                    tracing::debug!("SFTP: cannot set the time of {temp}: {e}");
+                }
+            }
+            // SFTP v3 rename refuses an existing destination (OpenSSH): move the old file aside
+            // first, and put it back if the completed upload cannot take its name.
+            let backup = dest
+                .exists
+                .then(|| if folder == "." { staged_upload_name() } else { join(folder, &staged_upload_name()) });
+            if let Some(backup) = &backup {
+                self.rename(&dest.path, backup).await?;
+            }
+            if let Err(error) = self.rename(&temp, &dest.path).await {
+                if let Some(backup) = &backup
+                    && self.rename(backup, &dest.path).await.is_err()
+                {
+                    return Err(IdeError::invalid(format!("{error}; the original file is preserved at {backup}")));
+                }
+                return Err(error);
+            }
+            if let Some(backup) = backup
+                && let Err(e) = self.sftp.remove_file(&backup).await
+            {
+                tracing::debug!("SFTP: cannot remove the replaced file {backup}: {e}");
+            }
+            Ok(())
+        }
+        .await;
+        if result.is_err() {
+            let _ = self.sftp.remove_file(&temp).await;
+        }
+        result
+    }
+
+    /// The file `create` would truncate: a symlink is followed, so the link itself stays.
+    async fn follow_file(&self, remote: &str) -> IdeResult<UploadDest> {
+        let mut path = remote.to_owned();
+        for _ in 0..16 {
+            match self.sftp.symlink_metadata(&path).await {
+                Ok(attrs) if attrs.is_symlink() => {
+                    let link = self.sftp.read_link(&path).await.map_err(|e| err(&path, e))?;
+                    path = if link.starts_with('/') {
+                        link
+                    } else {
+                        match parent(&path) {
+                            Some(dir) => join(dir, &link),
+                            None => link,
+                        }
+                    };
+                }
+                Ok(attrs) if attrs.is_dir() => return Err(IdeError::invalid(format!("{path} is a folder"))),
+                Ok(attrs) => return Ok(UploadDest { path, permissions: attrs.permissions, exists: true }),
+                Err(e) if not_found(&e) => return Ok(UploadDest { path, permissions: None, exists: false }),
+                Err(e) => return Err(err(&path, e)),
+            }
+        }
+        Err(IdeError::invalid(format!("Too many symbolic links: {remote}")))
     }
 
     /// Imports a local file without replacing an existing remote entry.
@@ -238,24 +382,45 @@ impl SftpFs {
         Ok(buf)
     }
 
-    /// Streams `remote` into `local`, aborting promptly and cleaning up partial data on cancel or error.
+    /// Streams `remote` into a new file beside `local` and replaces `local` only after the
+    /// transfer is closed. A cancel or error removes that partial file and leaves the previous one.
     pub async fn download_cancellable(&self, remote: &str, local: &Path, cancel: &CancellationToken) -> IdeResult<()> {
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
+        let dest = local_download_target(local).await?;
         let mut input = self.sftp.open(remote).await.map_err(|e| err(remote, e))?;
-        if let Some(dir) = local.parent() {
-            tokio::fs::create_dir_all(dir).await?;
-        }
-        let mut output = tokio::fs::File::create(local).await?;
+        let dir = parent_dir(&dest);
+        tokio::fs::create_dir_all(dir).await?;
+        let partial = {
+            let mut builder = tempfile::Builder::new();
+            builder.prefix(".openidea-download-");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                // `0o666` is masked by the process umask, matching `File::create`.
+                builder.permissions(std::fs::Permissions::from_mode(0o666));
+            }
+            builder.tempfile_in(dir)?
+        };
+        let mut output = tokio::fs::File::from_std(partial.reopen()?);
         let copied = crate::filesystem::copy_stream(&mut input, &mut output, cancel).await;
         let closed = output.shutdown().await.map_err(IdeError::from);
         drop(output);
-        let result = copied.and(closed);
-        if result.is_err() {
-            let _ = tokio::fs::remove_file(local).await;
+        async {
+            copied.and(closed)?;
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            if let Ok(existing) = tokio::fs::symlink_metadata(&dest).await
+                && existing.is_file()
+            {
+                tokio::fs::set_permissions(partial.path(), existing.permissions()).await?;
+            }
+            partial.persist(&dest).map_err(|e| IdeError::from(e.error))?;
+            Ok(())
         }
-        result
+        .await
     }
 
     /// `mkdir -p`.

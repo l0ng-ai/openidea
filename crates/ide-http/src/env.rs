@@ -13,7 +13,8 @@
 //! dynamic variables. `{{var}}` inside an override value is resolved without the
 //! override layer.
 //! Dynamic variables (`$uuid` / `$random.uuid`, `$timestamp`, `$isoTimestamp`,
-//! `$randomInt` / `$random.integer`) are cached only for requests with pre-request scripts.
+//! `$randomInt` / `$random.integer`, `$random.integer(from, to)`) are cached only for requests
+//! with pre-request scripts.
 
 use ide_core::{IdeError, IdeResult};
 use std::cell::RefCell;
@@ -274,11 +275,27 @@ fn dynamic(name: &str) -> Option<String> {
         "$uuid" | "$random.uuid" => Some(uuid::Uuid::new_v4().to_string()),
         "$timestamp" => Some(now.as_secs().to_string()),
         "$isoTimestamp" => Some(iso8601(now.as_secs())),
-        "$randomInt" | "$random.integer" | "$random.integer()" => {
-            Some((uuid::Uuid::new_v4().as_u128() % 1000).to_string())
-        }
-        _ => None,
+        "$randomInt" | "$random.integer" | "$random.integer()" => Some(random_in(0, 1000)),
+        _ => random_integer_in(name),
     }
+}
+
+/// `$random.integer(from, to)` with integer bounds and `from < to`; `None` for any other form.
+fn random_integer_in(name: &str) -> Option<String> {
+    let args = name.strip_prefix("$random.integer(")?.strip_suffix(')')?;
+    let (from, to) = args.split_once(',')?;
+    let (from, to) = (from.trim().parse::<i64>().ok()?, to.trim().parse::<i64>().ok()?);
+    (from < to).then(|| random_in(from, to))
+}
+
+/// A random integer in `[from, to)`. Needs `from < to`.
+fn random_in(from: i64, to: i64) -> String {
+    // The low 64 bits of a v4 UUID start with two fixed variant bits: take the 62 random bits
+    // below them from two UUIDs, so a span up to 2^64 is covered evenly.
+    const LOW_62: u128 = (1 << 62) - 1;
+    let bits = (uuid::Uuid::new_v4().as_u128() & LOW_62) << 62 | uuid::Uuid::new_v4().as_u128() & LOW_62;
+    let span = (i128::from(to) - i128::from(from)) as u128;
+    (i128::from(from) + (bits % span) as i128).to_string()
 }
 
 /// `secs` since the epoch as `YYYY-MM-DDTHH:MM:SSZ` (UTC).
@@ -680,6 +697,61 @@ mod tests {
         };
         let mut missing = BTreeSet::new();
         assert_eq!(r.substitute("{{a}}", &mut missing), "{{a}}");
+    }
+
+    #[test]
+    fn random_integer_with_bounds_stays_in_the_half_open_range() {
+        for _ in 0..200 {
+            let v: i64 = dynamic("$random.integer(100, 105)").unwrap().parse().unwrap();
+            assert!((100..105).contains(&v), "{v}");
+            let v: i64 = dynamic("$random.integer( -3 ,-1 )").unwrap().parse().unwrap();
+            assert!((-3..-1).contains(&v), "{v}");
+        }
+        assert_eq!(dynamic("$random.integer(7, 8)").as_deref(), Some("7"));
+        let wide = format!("$random.integer({}, {})", i64::MIN, i64::MAX);
+        assert!(dynamic(&wide).unwrap().parse::<i64>().is_ok());
+        // A power-of-two span reaches both halves (UUID variant bits are fixed).
+        let half = format!("$random.integer({}, {})", -(1_i64 << 62), 1_i64 << 62);
+        let signs: BTreeSet<bool> = (0..64).map(|_| dynamic(&half).unwrap().starts_with('-')).collect();
+        assert_eq!(signs.len(), 2);
+        for _ in 0..200 {
+            let v: i64 = dynamic("$randomInt").unwrap().parse().unwrap();
+            assert!((0..1000).contains(&v), "{v}");
+        }
+        for bad in [
+            "$random.integer(5, 5)",
+            "$random.integer(9, 1)",
+            "$random.integer(1)",
+            "$random.integer(1, 2, 3)",
+            "$random.integer(a, 10)",
+            "$random.integer(1.5, 10)",
+            "$random.integer(1, 10",
+            "$random.integer(, 10)",
+            "$random.integer(1, 99999999999999999999)",
+        ] {
+            assert_eq!(dynamic(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn random_integer_with_bounds_is_substituted_and_bad_bounds_are_reported_missing() {
+        let empty = HashMap::new();
+        let r = Resolver {
+            overrides: &[],
+            file_vars: &[],
+            env: Rc::new(HashMap::new()),
+            globals: &empty,
+            request_vars: &empty,
+            env_first: true,
+            dynamic: None,
+            budget: Default::default(),
+        };
+        let mut missing = BTreeSet::new();
+        let page: i64 = r.substitute("{{ $random.integer(1, 3) }}", &mut missing).parse().unwrap();
+        assert!((1..3).contains(&page), "{page}");
+        assert!(missing.is_empty());
+        assert_eq!(r.substitute("n={{$random.integer(3, 1)}}", &mut missing), "n={{$random.integer(3, 1)}}");
+        assert_eq!(missing.into_iter().collect::<Vec<_>>(), vec!["$random.integer(3, 1)"]);
     }
 
     #[test]

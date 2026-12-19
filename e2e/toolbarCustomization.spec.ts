@@ -169,6 +169,53 @@ test("the project colour gradient follows the Project widget", async ({ workbenc
   await expect.poll(anchor).toBe("");
 });
 
+test("full-width project color stays even across the toolbar and fades only downwards", async ({ workbench: page }) => {
+  const frame = page.locator("[data-project-frame]");
+  const toolbar = frame.locator("header").first();
+  const setColors = (projectColorFullWidth: boolean, projectColorsInToolbar = true) =>
+    page.evaluate(
+      async (options) => {
+        const path = "/src/platform/project.ts";
+        const { useProject } = await import(/* @vite-ignore */ path);
+        const { settings } = useProject.getState();
+        useProject.setState({ settings: { ...settings, appearance: { ...settings?.appearance, ...options } } });
+      },
+      { projectColorFullWidth, projectColorsInToolbar, projectColorStrength: 70 },
+    );
+
+  await expect(frame).toHaveCSS("background-image", /^radial-gradient\(/);
+  await setColors(true);
+  await expect(frame).toHaveCSS("background-image", /^linear-gradient\(/);
+  // Use a known tint and sample the toolbar padding, away from text and icons.
+  await frame.evaluate((el) => {
+    el.style.setProperty("--project-color", "black");
+    el.style.setProperty("--bg-frame", "white");
+  });
+  const png = await toolbar.screenshot({ scale: "css", animations: "disabled" });
+  const [left, center, right, lower] = await page.evaluate(async (data) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${data}`;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const ctx = canvas.getContext("2d")!;
+    ctx.drawImage(image, 0, 0);
+    const sample = (x: number, y: number) => ctx.getImageData(x, y, 1, 1).data[0]!;
+    return [sample(2, 1), sample(image.width / 2, 1), sample(image.width - 3, 1), sample(2, image.height - 2)] as const;
+  }, png.toString("base64"));
+  expect(Math.abs(left - 255 * 0.3)).toBeLessThan(3);
+  expect(Math.abs(center - left)).toBeLessThanOrEqual(1);
+  expect(Math.abs(right - left)).toBeLessThanOrEqual(1);
+  expect(lower).toBeGreaterThan(left);
+
+  await setColors(true, false);
+  // Only the project gradient layer is cleared; the frame keeps its other background layers.
+  await expect(frame).toHaveCSS("background-image", /^none(, none)*$/);
+  await setColors(false);
+  await expect(frame).toHaveCSS("background-image", /^radial-gradient\(/);
+});
+
 test("main toolbar editor actions keep editor focus and run Collapse All / Expand All", async ({ workbench: page }) => {
   const editor = await openFromTree(page, "App.tsx");
   const content = editor.locator(".cm-content");

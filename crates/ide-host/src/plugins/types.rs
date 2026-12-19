@@ -340,6 +340,15 @@ pub enum PluginEvent {
         path: Option<ide_core::IpcPath>,
         languages: Vec<String>,
     },
+    /// The plugin's rendered documentation may have changed in one file or
+    /// throughout the project (API 1.25): ask its `rendered-doc` provider again.
+    #[serde(rename_all = "camelCase")]
+    RenderedDocsChanged {
+        plugin_id: String,
+        root: ide_core::IpcPath,
+        path: Option<ide_core::IpcPath>,
+        languages: Vec<String>,
+    },
     /// The routes `plugin_id` reports for the project `root` may have changed:
     /// ask `plugin_endpoints` again.
     #[serde(rename_all = "camelCase")]
@@ -370,6 +379,9 @@ pub enum PluginEvent {
     /// emitted window (every window when the client is `None`).
     #[serde(rename_all = "camelCase")]
     ContextChanged { plugin_id: String, key: String, value: Option<String> },
+    /// A plugin changed the active HTTP Client environment for a file (or active `.http` editor).
+    #[serde(rename_all = "camelCase")]
+    HttpEnvironmentChanged { plugin_id: String, path: Option<String>, environment: Option<String> },
     /// A plugin began a task: show it with the background tasks.
     #[serde(rename_all = "camelCase")]
     TaskStarted { plugin_id: String, task_id: String, title: String, cancellable: bool },
@@ -493,6 +505,7 @@ impl PluginEvent {
             | Self::OpenDiff { plugin_id, .. }
             | Self::OpenReviewDiff { plugin_id, .. }
             | Self::LineMarkersChanged { plugin_id, .. }
+            | Self::RenderedDocsChanged { plugin_id, .. }
             | Self::DecorationsChanged { plugin_id, .. }
             | Self::ConsoleRulesChanged { plugin_id, .. }
             | Self::OpenDatabaseConsole { plugin_id, .. }
@@ -506,6 +519,7 @@ impl PluginEvent {
             | Self::StatusItemChanged { plugin_id, .. }
             | Self::WindowStatusItemChanged { plugin_id, .. }
             | Self::ContextChanged { plugin_id, .. }
+            | Self::HttpEnvironmentChanged { plugin_id, .. }
             | Self::TaskStarted { plugin_id, .. }
             | Self::TaskProgress { plugin_id, .. }
             | Self::TaskEnded { plugin_id, .. }

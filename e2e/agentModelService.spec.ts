@@ -91,12 +91,14 @@ for (const theme of ["light", "dark"] as const) {
     const testConnection = settings.getByRole("button", { name: "Test Connection" });
     await testConnection.click();
     await expect(settings.getByRole("status").filter({ hasText: "Models found: 2" })).toBeVisible();
-    const model = settings.getByRole("combobox", { name: "Model ID" });
-    await model.focus();
-    await page.keyboard.press("ArrowDown");
-    await page.getByRole("option", { name: "demo-model", exact: true }).click();
+    // The fetched models are listed to pick from; Model ID takes one by hand.
+    const listed = settings.getByRole("checkbox", { name: "demo-model", exact: true });
+    await listed.focus();
+    await page.keyboard.press("Space");
+    await expect(listed).toBeChecked();
+    await settings.getByRole("button", { name: "Add selected (1)", exact: true }).click();
+    const model = settings.getByRole("textbox", { name: "Model ID" });
     const addModel = settings.getByRole("button", { name: "Add model", exact: true });
-    await addModel.click();
     await settings.getByRole("button", { name: "Protocol for demo-model" }).click();
     await page.getByRole("option", { name: "Anthropic Messages (API key)" }).click();
     await model.fill("manual-model");

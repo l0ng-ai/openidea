@@ -3,6 +3,7 @@ import { useTabs } from "@/editor/core/controller";
 import { useContextKeys } from "@/platform/context";
 import {
   bindingsFor,
+  isFindStroke,
   keyboardDispatchSuspended,
   normalizeBinding,
   registerKeyClaim,
@@ -95,7 +96,7 @@ export function PreviewFind({
         if (matchesFindBinding("find.previous", stroke)) return "previous";
       }
       if (!inPreview && !(previewOnly && ownsPreviewPane(pane, target))) return;
-      if (matchesFindBinding("find.inFile", stroke)) return "open";
+      if (isFindStroke(stroke)) return "open";
       if (matchesFindBinding("find.replaceInFile", stroke)) return "ignoreReplace";
     };
     const off = registerKeyClaim((event, stroke) => {
@@ -201,9 +202,6 @@ function ownsPreviewPane(host: HTMLElement, target: Node) {
   );
 }
 
-function matchesFindBinding(
-  action: "find.inFile" | "find.replaceInFile" | "find.next" | "find.previous",
-  stroke: string,
-) {
+function matchesFindBinding(action: "find.replaceInFile" | "find.next" | "find.previous", stroke: string) {
   return bindingsFor(action).some((binding) => normalizeBinding(binding) === stroke);
 }

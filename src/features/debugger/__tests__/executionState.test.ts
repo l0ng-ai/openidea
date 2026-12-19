@@ -14,7 +14,7 @@ const ipc = vi.hoisted(() => {
     ),
     debugStackTrace: vi.fn(async () => ok([] as StackFrame[])),
     debugScopes: vi.fn(async () => ok([{ name: "Locals", variablesReference: 10, expensive: false }])),
-    debugVariables: vi.fn(async () => ok([] as Variable[])),
+    debugVariables: vi.fn(async (_sessionId?: number) => ok([] as Variable[])),
   };
 });
 vi.mock("@/platform/ipc", async (orig) => {
@@ -31,6 +31,7 @@ import {
   handleDebugEvent,
   isThreadSuspended,
   markInstructionStep,
+  selectSession,
   selectThread,
   resumeExecution,
   useDebug,
@@ -362,5 +363,23 @@ describe("invalidated variables", () => {
     await settle();
     expect(ipc.debugScopes).not.toHaveBeenCalled();
     expect(useDebug.getState().variablesEpoch).toBe(0);
+  });
+
+  it("reloads locals when switching between two paused sessions stopped at the same line", async () => {
+    adoptSession(2, { adapter: "java-debug" });
+    ipc.debugVariables.mockImplementation(async (sessionId?: number) =>
+      ipc.ok([library(sessionId === 1 ? "Library@1" : "Library@2")]),
+    );
+    stopped();
+    await settle();
+    expect(useExecutionPoint.getState()).toMatchObject({ sessionId: 1, values: { library: "Library@1" } });
+
+    handleDebugEvent(2, { kind: "stopped", threadId: 5, allThreadsStopped: false, reason: "step", description: null });
+    await settle();
+    expect(useExecutionPoint.getState()).toMatchObject({ sessionId: 2, values: { library: "Library@2" } });
+
+    selectSession(1);
+    await settle();
+    expect(useExecutionPoint.getState()).toMatchObject({ sessionId: 1, values: { library: "Library@1" } });
   });
 });

@@ -264,9 +264,6 @@
   border-bottom: 1px solid var(--border);
   color: var(--fg-subtle);
 }
-.columnHeader:hover {
-  background: var(--bg-app);
-}
 .columnCell {
   flex: 0 1 auto;
   min-width: 0;
@@ -373,14 +370,14 @@
   --log-row-bg: var(--bg-log-current-branch);
   background: var(--log-row-bg);
 }
-.row:hover {
+/* The sticky header stays opaque under the pointer; a translucent tint would let rows show through it. */
+.row:not(.columnHeader, .selected):hover {
   background: var(--bg-tree-hover);
 }
-.list[data-hover-paused] .row:not(.columnHeader):hover {
+.list[data-hover-paused] .row:not(.columnHeader, .selected):hover {
   background: var(--log-row-bg, transparent);
 }
-.selected,
-.selected:hover {
+.selected {
   --log-row-bg: var(--bg-tree-selected-inactive);
   background: var(--log-row-bg);
 }
@@ -1018,7 +1015,6 @@
 .rootCell {
   display: flex;
   align-items: center;
-  cursor: pointer;
   /* IDEA paints the column as an unselected, unhovered row. */
   background: var(--bg-island);
 }
@@ -1088,11 +1084,27 @@
 :global(:root[data-form-factor="phone"]) :is(.branchesBar, .filters, .detailsBar) {
   --size-icon-button-small: var(--h-list-row);
 }
-:global(:root[data-form-factor="phone"]) .filterButton {
-  height: var(--h-list-row);
+/* Leave enough room for the query even with Clear, Regex and Match Case visible. */
+:global(:root[data-form-factor="phone"]) .filterControls {
+  display: flex;
+  flex: 1 0 100%;
 }
-:global(:root[data-form-factor="phone"]) .filterClear {
-  min-width: var(--h-list-row);
-  justify-content: center;
-  padding: 0;
+:global(:root[data-form-factor="phone"]) .textFilter {
+  flex: 1;
+  max-width: none;
+}
+.filterActive[data-filter-count] {
+  position: relative;
+}
+.filterActive[data-filter-count]::after {
+  content: attr(data-filter-count);
+  position: absolute;
+  top: 0;
+  right: 0;
+  min-width: var(--space-4);
+  line-height: var(--space-4);
+  border-radius: var(--space-2);
+  background: var(--accent);
+  color: var(--fg-on-accent);
+  font-size: var(--fs-small);
 }

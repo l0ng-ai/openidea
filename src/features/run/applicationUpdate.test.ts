@@ -267,6 +267,16 @@ describe("Spring Boot application updates", () => {
       "Restart",
     ]);
   });
+  it("opens the chooser under the button that asked, or in the middle of the window from the action (#11279)", () => {
+    mocks.state.sessions = [boot];
+    const button = document.createElement("button");
+    button.getBoundingClientRect = () => ({ left: 640, bottom: 512 }) as DOMRect;
+    showApplicationUpdate(boot.id, button);
+    expect(mocks.menu.mock.calls[0]![0]).toEqual({ x: 640, y: 512 });
+    expect(mocks.menu.mock.calls[0]![2]).toEqual({ owner: button });
+    showApplicationUpdate(boot.id);
+    expect(mocks.menu.mock.calls[1]![0]).toBe("center");
+  });
   it("uses current saved policies and defaults deactivation to doing nothing", async () => {
     mocks.state.sessions = [boot];
     updateOnDeactivation();

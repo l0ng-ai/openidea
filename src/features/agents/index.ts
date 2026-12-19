@@ -8,6 +8,7 @@ import { onPhoneReconnect } from "@/phone/session";
 import { phoneServes } from "@/phone/route";
 import { registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
+import { projectLocation, useRemote } from "@/platform/remote";
 import { tx } from "@/platform/i18n";
 import { clearContext, setContext } from "@/platform/context";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
@@ -17,6 +18,7 @@ import { isVirtualUri } from "@/platform/virtualDocs";
 import { call, commands } from "@/platform/ipc";
 import {
   maybeEditorService,
+  notifyTabTitlesChanged,
   provideAgentsService,
   registerAgentContextSource,
   registerEditorDropHandler,
@@ -57,6 +59,7 @@ import {
   backToAutomation,
   closeAutomationDialog,
   confirmDiscardAutomationPrompt,
+  hasUnsavedAutomationPrompt,
   openAutomationDialog,
   openAutomationPrompt,
   openAutomations,
@@ -87,6 +90,8 @@ import {
   closeAndNewTask,
   connect,
   disconnect,
+  draftAgentIcon,
+  hasUnsentImages,
   openHome,
   openTaskWithPrompt,
   refreshModels,
@@ -96,6 +101,7 @@ import {
   setAutoResumeOnce,
   trackNetworkOnline,
   trackPromptHistory,
+  trackRemovedElsewhere,
   useAgents,
   sessionLocation,
 } from "./store";
@@ -111,6 +117,7 @@ import {
 import { installReadAloud } from "./readAloud";
 import { replyActions } from "./replyActions";
 import { copyImageAction } from "./imageActions";
+import { watchTaskbarFlash } from "./taskbarFlash";
 import { activateTaskWindows, moveTaskToWindow, prepareTaskWindowInput, taskTabClosed } from "./taskWindows";
 import { auxiliaryWindow } from "@/platform/auxWindow";
 
@@ -133,6 +140,36 @@ function trackAgentButtonSetting(): () => void {
   };
 }
 
+function trackAutomationPromptDirty(): () => void {
+  const sync = () => setContext("unsavedAutomationPrompt", hasUnsavedAutomationPrompt());
+  sync();
+  const off = useAutomations.subscribe(sync);
+  return () => {
+    off();
+    clearContext("unsavedAutomationPrompt");
+  };
+}
+
+function trackUnsentImages(): () => void {
+  const sync = () => setContext("unsentAgentImages", hasUnsentImages());
+  sync();
+  const off = useAgents.subscribe((s, prev) => {
+    if (s.composers !== prev.composers || s.stashes !== prev.stashes || s.queuedEdits !== prev.queuedEdits) sync();
+  });
+  return () => {
+    off();
+    clearContext("unsentAgentImages");
+  };
+}
+
+function trackTabIcons(): () => void {
+  return useAgents.subscribe((s, prev) => {
+    if (s.providers === prev.providers && s.draft.provider === prev.draft.provider) return;
+    if (draftAgentIcon(s.providers, s.draft.provider) !== draftAgentIcon(prev.providers, prev.draft.provider))
+      notifyTabTitlesChanged();
+  });
+}
+
 /** A lightweight editor window has agents only once it shows a conversation. */
 const agentsHere = () => !auxiliaryWindow() || useAgents.getState().loaded;
 
@@ -144,10 +181,16 @@ export function activate(): () => void {
     if (root) void connect().catch((e: unknown) => console.warn("agents unavailable", e));
     void refreshAutomations();
   };
+  let prevLocation = projectLocation(useProject.getState().project?.root);
+  let prevSession = useRemote.getState().session;
   sync(useProject.getState().project?.root);
   const disposers = [
     activateTaskWindows(),
+    trackAutomationPromptDirty(),
+    trackUnsentImages(),
+    trackTabIcons(),
     trackPromptHistory(),
+    trackRemovedElsewhere(),
     trackNetworkOnline(),
     onPhoneReconnect({
       async resume(signal) {
@@ -163,6 +206,7 @@ export function activate(): () => void {
     trackComparisonAvailability(),
     registerActions(copyAgentReferenceActions),
     registerCopyAgentReference(),
+    watchTaskbarFlash(),
     registerAgentContextSource({
       id: "changes",
       title: "Changes",
@@ -190,12 +234,23 @@ export function activate(): () => void {
         ])
       : () => {},
     useProject.subscribe((s, prev) => {
-      if (s.project?.root !== prev.project?.root && useAutomations.getState().promptEditor !== "inline") {
-        closeAutomationDialog();
+      if (s.project !== prev.project) {
+        const nextLocation = projectLocation(s.project?.root);
+        const nextSession = useRemote.getState().session;
+        const locationChanged = nextLocation !== prevLocation;
+        const sessionChanged = nextSession !== prevSession;
+        prevLocation = nextLocation;
+        prevSession = nextSession;
+        if (locationChanged && useAutomations.getState().promptEditor !== "inline") {
+          closeAutomationDialog();
+        }
+        if (locationChanged || sessionChanged || s.project?.trusted !== prev.project?.trusted) {
+          sync(s.project?.root);
+          return;
+        }
       }
-      if (s.project?.root !== prev.project?.root || s.project?.trusted !== prev.project?.trusted) sync(s.project?.root);
       // What new tasks start with comes from the agents' list.
-      else if (s.settings?.agents?.newTaskApprovals !== prev.settings?.agents?.newTaskApprovals && s.project?.root)
+      if (s.settings?.agents?.newTaskApprovals !== prev.settings?.agents?.newTaskApprovals && s.project?.root)
         void refreshProviders();
     }),
     registerToolWindow({
@@ -391,10 +446,7 @@ export function activate(): () => void {
       kind: HOME_KIND,
       component: lazyComponent(() => import("./HomeEditor").then((m) => m.HomeEditor), { prefetch: true }),
       title: () => "New Agent Task",
-      icon: (input) => {
-        const task = useAgents.getState().tasks.get((input.data as { task: string }).task);
-        return task ? agentIcon(task.provider) : "toolwindow-agents";
-      },
+      icon: () => draftAgentIcon(),
       onTabClose: (tabId) => clearAgentTabFontZoom(tabId),
       restorable: true,
       // Mounting it again on every switch rebuilds the composer and refetches the agent, models and branches.
@@ -569,7 +621,10 @@ export function activate(): () => void {
         icon: "plus",
         when: "projectOpen",
         keywords: ["agent", "claude", "codex", "gemini", "ai"],
-        run: ({ arg }) => openHome(typeof arg === "string" ? arg : undefined),
+        run: ({ arg }) => {
+          const group = typeof arg === "object" && arg && "group" in arg ? arg.group : undefined;
+          openHome(typeof arg === "string" ? arg : undefined, typeof group === "string" ? group : undefined);
+        },
       },
       {
         id: "agents.refreshModels",

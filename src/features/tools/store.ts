@@ -3,7 +3,7 @@ import { create } from "zustand";
 import type { RequestId, ToolInfo, ToolUpdate } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { isCancelled, nextRequestId } from "@/platform/ipc";
-import { notifications, useToolUpdates } from "@/workbench/contributions";
+import { notifications, useToolInstalls, useToolUpdates } from "@/workbench/contributions";
 import { cancelTask, queueTask, upsertTask, useTasks } from "@/workbench/tasks";
 import { toolsBackend } from "./backend";
 import { tx } from "@/platform/i18n";
@@ -131,15 +131,30 @@ function forgetToolUpdates(names: readonly string[]) {
   }));
 }
 
-/** Publishes the found updates to this window's status bar. */
+/** Publishes the found updates and installability to this window's status bar. */
 export function publishToolUpdates(): () => void {
-  const publish = (updates: Readonly<Record<string, ToolUpdate>>) =>
+  const publish = (s: Pick<ToolsState, "updates" | "tools">) =>
     useToolUpdates.setState({
-      latest: Object.fromEntries(Object.values(updates).map((u) => [u.name, u.latest])),
+      latest: Object.fromEntries(Object.values(s.updates).map((u) => [u.name, u.latest])),
+      canInstall: Object.fromEntries(s.tools.map((t) => [t.name, t.canInstall])),
     });
-  publish(useTools.getState().updates);
+  publish(useTools.getState());
   return useTools.subscribe((s, prev) => {
-    if (s.updates !== prev.updates) publish(s.updates);
+    if (s.updates !== prev.updates || s.tools !== prev.tools) publish(s);
+  });
+}
+
+/** Publishes the installs in progress to this window's status bar. */
+export function publishToolInstalls(): () => void {
+  const publish = (jobs: Readonly<Record<string, InstallJob>>) =>
+    useToolInstalls.setState({
+      installing: Object.fromEntries(
+        Object.entries(jobs).map(([name, j]) => [name, { fraction: j.fraction, message: j.message }]),
+      ),
+    });
+  publish(useTools.getState().jobs);
+  return useTools.subscribe((s, prev) => {
+    if (s.jobs !== prev.jobs) publish(s.jobs);
   });
 }
 

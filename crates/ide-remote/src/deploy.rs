@@ -266,8 +266,9 @@ impl Deployment<'_> {
                 continue;
             };
             progress(&rel, i, files.len());
-            match self.fs.upload(local, &remote, self.preserve_time).await {
+            match self.upload_one(local, &remote).await {
                 Ok(()) => report.files += 1,
+                Err(e) if Self::cancelled(&e) => break,
                 Err(e) => report.fail(rel, e),
             }
         }
@@ -320,8 +321,9 @@ impl Deployment<'_> {
                 report.fail(rel, e);
                 continue;
             }
-            match self.fs.download(remote, local).await {
+            match self.download_one(remote, local).await {
                 Ok(()) => report.files += 1,
+                Err(e) if Self::cancelled(&e) => break,
                 Err(e) => report.fail(rel, e),
             }
         }
@@ -419,9 +421,9 @@ impl Deployment<'_> {
             };
             progress(&step.path, i, steps.len());
             let r = match step.action {
-                SyncAction::Upload => self.fs.upload(&local, &remote, self.preserve_time).await,
+                SyncAction::Upload => self.upload_one(&local, &remote).await,
                 SyncAction::Download => match self.confined(&local).await {
-                    Ok(()) => self.fs.download(&remote, &local).await,
+                    Ok(()) => self.download_one(&remote, &local).await,
                     Err(e) => Err(e),
                 },
                 SyncAction::DeleteRemote => self.fs.remove(&remote).await,
@@ -432,10 +434,26 @@ impl Deployment<'_> {
             };
             match r {
                 Ok(()) => report.files += 1,
+                Err(e) if Self::cancelled(&e) => break,
                 Err(e) => report.fail(step.path.clone(), e),
             }
         }
         report
+    }
+
+    fn cancelled(e: &IdeError) -> bool {
+        e.kind == ide_core::error::ErrorKind::Cancelled
+    }
+
+    async fn upload_one(&self, local: &Path, remote: &str) -> IdeResult<()> {
+        self.fs.upload_cancellable(local, remote, self.preserve_time, &self.cancel).await
+    }
+
+    async fn download_one(&self, remote: &str, local: &Path) -> IdeResult<()> {
+        match self.fs {
+            RemoteFs::Sftp(_) | RemoteFs::Custom(_) => self.fs.download_cancellable(remote, local, &self.cancel).await,
+            _ => self.fs.download(remote, local).await,
+        }
     }
 
     /// Uploads what changed locally under `local` (new, newer or resized files): sync before a run.

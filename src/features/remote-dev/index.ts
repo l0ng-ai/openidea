@@ -4,13 +4,16 @@
  * to it (platform/remote.ts).
  */
 import { executeAction, registerActions } from "@/platform/actions";
+import { openPopup, type ListPopupItem } from "@/editor/lsp/popupStore";
 import { call, commands, type RemoteTarget } from "@/platform/ipc";
 import {
+  connectRemote,
   disconnectRemote,
   provideBackendBusyPrompt,
   provideRemoteRetryPrompt,
   stopRemoteBackend,
   switchRemoteTransport,
+  upgradeRemoteServer,
   useRemote,
 } from "@/platform/remote";
 import { lazyComponent } from "@/ui";
@@ -20,6 +23,7 @@ import {
   registerOverlay,
   registerStatusItem,
   registerToolWindow,
+  registerWorkbenchBanner,
 } from "@/workbench/contributions";
 import { isStatusItemVisible, setStatusWidgetAvailable, setStatusWidgetVisible } from "@/workbench/statusBarWidgets";
 import { ask, confirm } from "@/workbench/messages";
@@ -32,6 +36,7 @@ import { installDevContainerNotifications, registerDevContainerBanner, reopenInC
 import { installDirenvNotifications, reloadEnvironment } from "./environment";
 import { REMOTE_RESOURCES_WIDGET, RemoteResources } from "./RemoteResources";
 import { RemoteStatus } from "./RemoteStatus";
+import { ServerMismatchBanner } from "./ServerMismatchBanner";
 import { closeConnectDialog } from "./model";
 import { restorePorts, usePorts } from "./ports";
 import { installReconnect, reconnectNow } from "./reconnect";
@@ -134,6 +139,7 @@ export function activate(): () => void {
     installDirenvNotifications(),
     installDevContainerNotifications(),
     registerDevContainerBanner(),
+    registerWorkbenchBanner({ id: "remote.serverMismatch", component: ServerMismatchBanner }),
     registerOverlay({ id: "remote.connect", component: ConnectHost }),
     registerOverlay({ id: "remote.devcontainerLimits", component: DevContainerLimitsDialogHost }),
     installConnectHandoff(),
@@ -296,6 +302,87 @@ export function activate(): () => void {
         },
       },
       {
+        id: "remote.reconnectViaSsh",
+        title: "Reconnect via SSH to Update Server",
+        description: "Reconnects this P2P remote project over SSH so the matching openidea-server build is installed.",
+        category: "File",
+        keywords: ["remote", "ssh", "p2p", "iroh", "update", "upgrade", "server", "mismatch", "reconnect"],
+        when: "projectRemote && !remoteConnectionLost",
+        enabled: () => useRemote.getState().session?.target.kind === "iroh",
+        run: async ({ arg }) => {
+          const { session, reconnecting } = useRemote.getState();
+          if (!session || session.target.kind !== "iroh" || reconnecting) return;
+          let sshId = typeof arg === "string" && arg ? arg : null;
+          if (!sshId) {
+            const hostId = session.target.host;
+            const hosts = await commands.irohHosts();
+            sshId = hosts.find((h) => h.id === hostId)?.sshConfig ?? null;
+          }
+          if (!sshId) {
+            notifications().notify({
+              level: "warning",
+              title: tx("Reconnect via SSH"),
+              body: tx("Link an SSH configuration in Remote Development Settings before reconnecting via SSH."),
+            });
+            return;
+          }
+          if (!(await confirmLeaveProject(false))) return;
+          try {
+            if (session !== useRemote.getState().session) {
+              maybeEditorService()?.cancelClose?.();
+              return;
+            }
+            await connectRemote({ kind: "ssh", config: sshId }, session.root);
+          } catch (error) {
+            maybeEditorService()?.cancelClose?.();
+            throw error;
+          }
+        },
+      },
+      {
+        id: "remote.upgradeServer",
+        title: "Update Remote Server…",
+        description: "Updates openidea-server on the active P2P remote host and reconnects.",
+        category: "File",
+        icon: "refresh",
+        keywords: ["remote", "p2p", "iroh", "server", "update", "upgrade", "backend", "restart"],
+        when: "projectRemote && !remoteConnectionLost",
+        enabled: () => useRemote.getState().session?.target.kind === "iroh",
+        run: async () => {
+          const { session, reconnecting } = useRemote.getState();
+          if (!session || session.target.kind !== "iroh" || reconnecting) return;
+          if (!(await confirmLeaveProject(false))) return;
+          const ok = await confirm({
+            title: tx("Update Remote Server"),
+            message: tx`Update openidea-server on ${session.host} to match this OpenIDEA build? The remote backend will restart, ending its running terminals, runs, and agent sessions, and this window will reconnect automatically.`,
+            ok: tx("Update and Restart"),
+            icon: "warning",
+          });
+          if (!ok) {
+            maybeEditorService()?.cancelClose?.();
+            return;
+          }
+          try {
+            const result = await upgradeRemoteServer();
+            if (!result) return;
+            notifications().notify({
+              group: "remote",
+              level: "info",
+              title: tx("Remote Server Updated"),
+              body: tx`Updated openidea-server on ${session.host} to ${result.version} and reconnected.`,
+            });
+          } catch (error) {
+            maybeEditorService()?.cancelClose?.();
+            notifications().notify({
+              group: "remote",
+              level: "error",
+              title: tx("Could not update remote server"),
+              body: error instanceof Error ? error.message : String(error),
+            });
+          }
+        },
+      },
+      {
         id: "remote.connect",
         title: "Remote Development…",
         description: "Opens a project on an SSH host, in WSL, or in a dev container.",
@@ -303,6 +390,41 @@ export function activate(): () => void {
         icon: "remote",
         keywords: ["ssh", "remote", "server", "gateway", "connect", "host", "p2p", "iroh"],
         run: () => showConnect(),
+      },
+      {
+        id: "remote.browseP2pHost",
+        title: "Browse P2P Host…",
+        description: "Opens the Remote Host file browser for a paired P2P host (`arg`: its id; otherwise a chooser).",
+        category: "Tools",
+        icon: "folder",
+        when: "!projectRemote",
+        keywords: ["p2p", "iroh", "remote", "files", "browser", "host", "finder"],
+        run: async ({ arg }) => {
+          if (typeof arg === "string" && arg) {
+            void executeAction("deployment.browseRemoteHost", `p2p:${arg}`);
+            return;
+          }
+          const hosts = await commands.irohHosts().catch(() => []);
+          const items: ListPopupItem[] = hosts.map((host) => ({
+            id: host.id,
+            label: host.name.trim() || host.id.slice(0, 12),
+            detail: `${host.id.slice(0, 12)}…`,
+            icon: "folder",
+            run: () => void executeAction("deployment.browseRemoteHost", `p2p:${host.id}`),
+          }));
+          items.push({
+            id: "<manage>",
+            label: tx(hosts.length ? "Manage P2P Hosts…" : "No paired P2P hosts. Pair one…"),
+            icon: "settings",
+            run: () => showConnect(),
+          });
+          openPopup({
+            kind: "list",
+            anchor: { x: window.innerWidth / 2 - 200, y: 96 },
+            title: tx("Browse P2P Host"),
+            items,
+          });
+        },
       },
       {
         id: "remote.reconnect",

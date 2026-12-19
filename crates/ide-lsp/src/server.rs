@@ -59,7 +59,7 @@ pub enum Phase {
     Down,
 }
 
-struct State {
+pub(crate) struct State {
     nested_java_builds: Vec<PathBuf>,
     generation: u64,
     conn: Conn,
@@ -230,6 +230,53 @@ pub struct Server {
     java_ready: std::sync::atomic::AtomicBool,
     /// kotlin-lsp's project import as the current instance last reported it.
     pub(crate) import_state: watch::Sender<Option<crate::kotlin_lsp::ImportState>>,
+    /// Test-only: delay this generation's notifications until the gate opens.
+    notify_hold: Mutex<Option<(u64, Arc<NotificationHold>)>>,
+}
+
+/// Holds [`ClientHandler`] notification handling for one generation until the test opens it.
+#[doc(hidden)]
+pub struct NotificationHold {
+    entered: std::sync::atomic::AtomicBool,
+    open: std::sync::atomic::AtomicBool,
+    handled: std::sync::atomic::AtomicUsize,
+}
+
+impl NotificationHold {
+    fn new() -> Self {
+        Self {
+            entered: std::sync::atomic::AtomicBool::new(false),
+            open: std::sync::atomic::AtomicBool::new(false),
+            handled: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn hold(&self) {
+        self.entered.store(true, std::sync::atomic::Ordering::SeqCst);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !self.open.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Whether a notification of the held generation has reached the handler.
+    pub fn entered(&self) -> bool {
+        self.entered.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Lets delayed notifications of the held generation run.
+    pub fn open(&self) {
+        self.open.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Notifications of the held generation that finished handling.
+    pub fn handled(&self) -> usize {
+        self.handled.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn mark_handled(&self) {
+        self.handled.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 impl Server {
@@ -287,6 +334,38 @@ impl Server {
             external_loading: std::sync::atomic::AtomicU64::new(0),
             java_ready: std::sync::atomic::AtomicBool::new(false),
             import_state: watch::channel(None).0,
+            notify_hold: Mutex::new(None),
+        }
+    }
+
+    /// Generation of the current (or last) instance.
+    pub fn generation(&self) -> u64 {
+        self.state.lock().generation
+    }
+
+    /// Delay notifications of the current generation until [`NotificationHold::open`].
+    #[doc(hidden)]
+    pub fn hold_notifications(&self) -> Arc<NotificationHold> {
+        let hold = Arc::new(NotificationHold::new());
+        *self.notify_hold.lock() = Some((self.generation(), hold.clone()));
+        hold
+    }
+
+    pub(crate) fn wait_if_notifications_held(&self, generation: u64) {
+        let hold = self.notify_hold.lock().clone();
+        if let Some((held, hold)) = hold
+            && held == generation
+        {
+            hold.hold();
+        }
+    }
+
+    pub(crate) fn mark_notification_handled(&self, generation: u64) {
+        let hold = self.notify_hold.lock().clone();
+        if let Some((held, hold)) = hold
+            && held == generation
+        {
+            hold.mark_handled();
         }
     }
 
@@ -506,6 +585,17 @@ impl Server {
     pub(crate) fn with_running_generation<T>(&self, generation: u64, publish: impl FnOnce() -> T) -> Option<T> {
         let st = self.state.lock();
         (st.generation == generation && matches!(st.conn, Conn::Ready(_))).then(publish)
+    }
+
+    /// Run `apply` while `generation` is still starting or running. The state lock is held
+    /// for the call: `apply` may take progress, loading, or diagnostics locks, but must not
+    /// take `state` or `docs`, and must not publish.
+    pub(crate) fn with_live_generation<T>(&self, generation: u64, apply: impl FnOnce(&mut State) -> T) -> Option<T> {
+        let mut st = self.state.lock();
+        if st.generation != generation || !matches!(st.conn, Conn::Starting | Conn::Ready(_)) {
+            return None;
+        }
+        Some(apply(&mut st))
     }
 
     /// Instance `generation` is starting or running: not stopped, crashed or replaced.
@@ -780,9 +870,27 @@ impl Server {
         self.publish(sink);
     }
 
+    /// Whether the server is busy, using a progress map the caller already holds.
+    pub(crate) fn busy_with_progress(&self, progress: &HashMap<String, Progress>) -> bool {
+        progress.values().any(|p| !p.stalled) || *self.loading.lock() == Some(true)
+    }
+
+    pub(crate) fn queue_event(st: &mut State, event: IdeEvent) {
+        st.events.push_back(event);
+    }
+
+    /// Queue Ready or Busy from work already observed, without publishing.
+    pub(crate) fn queue_ready_or_busy(&self, st: &mut State, busy: bool) {
+        if !matches!(st.conn, Conn::Ready(_)) {
+            return;
+        }
+        let message = self.expired_message(st.generation);
+        self.queue_status(st, if busy { ServerStatus::Busy } else { ServerStatus::Ready }, message);
+    }
+
     /// One drainer preserves event order, including when a sink reenters
     /// the server. No state or manager lock is held across an external callback.
-    fn publish(&self, sink: &SharedSink) {
+    pub(crate) fn publish(&self, sink: &SharedSink) {
         let mut st = self.state.lock();
         if st.publishing {
             return;
@@ -856,8 +964,13 @@ impl Server {
     /// Whether the server says it is still loading the project, so an empty
     /// answer may not be final. Only `serverStatus` tells: `$/progress` also
     /// covers background work (indexing, builds) during which answers are final.
+    /// vtsls is the exception: until its semantic server has loaded the project
+    /// (`Initializing '…'`, `Analyzing '…' and its dependencies`) its single-file
+    /// syntax server answers instead.
     pub fn is_loading(&self) -> bool {
         *self.loading.lock() == Some(true)
+            || (self.config.tsserver_project
+                && self.progress.lock().values().any(|p| !p.stalled && is_tsserver_loading(&p.title)))
     }
 
     /// Records `experimental/serverStatus`: `quiescent` false while the project loads (also
@@ -868,6 +981,22 @@ impl Server {
         }
         self.refresh_busy_status(sink);
         self.phase_ended();
+    }
+
+    /// [`Self::set_loading`] only while `generation` is still starting or running.
+    pub(crate) fn set_loading_if_live(&self, generation: u64, sink: &SharedSink, loading: bool) {
+        let changed = self.with_live_generation(generation, |st| {
+            if self.loading.lock().replace(loading) == Some(loading) {
+                return false;
+            }
+            let busy = self.is_busy();
+            self.queue_ready_or_busy(st, busy);
+            true
+        });
+        if changed == Some(true) {
+            self.publish(sink);
+            self.phase_ended();
+        }
     }
 
     /// Whether an empty search answer may only mean the server has not indexed the project
@@ -993,6 +1122,10 @@ impl Server {
             closed_at: None,
             diagnostics: None,
         });
+        // A late holder of a retired instance must not replace the current copy.
+        if t.holders > 0 && generation < t.generation {
+            return false;
+        }
         if t.holders == 0 || t.generation != generation {
             *t = Transient { holders: 1, generation, taken: false, closed_at: None, diagnostics: None };
             return true;
@@ -1011,7 +1144,7 @@ impl Server {
     pub fn release_transient(&self, path: &Path, generation: u64) -> bool {
         let mut map = self.transient.lock();
         let Some(t) = map.get_mut(path) else { return false };
-        if t.holders == 0 {
+        if t.generation != generation || t.holders == 0 {
             return false;
         }
         t.holders -= 1;
@@ -1270,6 +1403,11 @@ fn is_expired_build_line(line: &str) -> bool {
 pub(crate) fn reports_expired_license(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
     text.contains("jetbrains license has expired") || text.contains("license gate: parked")
+}
+
+/// vtsls' progress titles while its semantic server loads a project or a file's dependencies.
+fn is_tsserver_loading(title: &str) -> bool {
+    title.starts_with("Initializing '") || (title.starts_with("Analyzing '") && title.ends_with("and its dependencies"))
 }
 
 #[cfg(test)]
@@ -1730,5 +1868,31 @@ mod tests {
         assert_eq!(crash_excerpt(&plain, 2), "listening\nbye");
         // "Error" in prose is not a headline.
         assert_eq!(crash_excerpt(&["No Error here: fine", "a", "b"], 2), "a\nb");
+    }
+
+    #[test]
+    fn a_release_from_a_retired_generation_does_not_drop_the_current_hold() {
+        let s = server();
+        let path = PathBuf::from("/p/f.mk");
+        assert!(s.hold_transient(&path, 1));
+        assert!(s.hold_transient(&path, 2));
+        assert!(!s.release_transient(&path, 1), "a retired generation must not close the current copy");
+        assert!(s.suppresses_diagnostics(&path), "the current generation still holds the file");
+        assert!(s.holds_transient(&path));
+        assert!(s.release_transient(&path, 2));
+        assert!(!s.holds_transient(&path));
+    }
+
+    #[test]
+    fn a_hold_from_a_retired_generation_does_not_replace_the_current_hold() {
+        let s = server();
+        let path = PathBuf::from("/p/f.mk");
+        assert!(s.hold_transient(&path, 2));
+        assert!(!s.hold_transient(&path, 1), "an older generation must not take the file over");
+        assert!(s.holds_transient(&path));
+        assert!(s.suppresses_diagnostics(&path));
+        assert!(!s.release_transient(&path, 1));
+        assert!(s.holds_transient(&path), "the current generation still holds the file");
+        assert!(s.release_transient(&path, 2));
     }
 }

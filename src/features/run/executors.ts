@@ -9,7 +9,8 @@ import { notifications, useRunExecutors, type ExecutorLaunch } from "@/workbench
 import { containerExecutorBlocked } from "./remote";
 import { prepareLaunch, startRun } from "./store";
 
-export async function runWithExecutor(config: RunConfig, executorId: string): Promise<void> {
+/** `base`: the configuration `config` was derived from (tests selected in a run's tree), kept for reruns. */
+export async function runWithExecutor(config: RunConfig, executorId: string, base?: RunConfig): Promise<void> {
   const executor = useRunExecutors.getState().executors.get(executorId);
   if (!executor) return;
   if (!executor.checksTarget && containerExecutorBlocked(config)) return;
@@ -34,7 +35,7 @@ export async function runWithExecutor(config: RunConfig, executorId: string): Pr
     await executeAction("run.debugConfig", launch);
     return;
   }
-  await startRun(config, undefined, undefined, {
+  await startRun(config, undefined, base, {
     launch,
     onExit: (exitCode, stopped) => finished({ exitCode, stopped }),
     beforeStop,

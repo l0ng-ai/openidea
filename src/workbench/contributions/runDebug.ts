@@ -159,6 +159,10 @@ export interface RunConfigTypeContribution {
   matches?(config: RunConfig): boolean;
   /** "Emulate terminal in output console" applies (default true). */
   terminal?: boolean;
+  /** New configurations of the type are test runs. */
+  isTest?: boolean;
+  /** The type runs in-process rather than launching a command (e.g. Unity tests). */
+  noProcess?: boolean;
   /** Adjusts what is launched right before it starts (e.g. the environment selecting a Docker daemon). */
   prepareLaunch?(
     config: RunConfig,

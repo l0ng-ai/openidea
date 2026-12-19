@@ -56,7 +56,23 @@ html[data-os="windows"] {
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
+  /* Conversation layout (agents): the column width, the gaps between messages and inside
+     them, and the line height of message text. Themes may override them (plugins/themes.md);
+     these are the built-in values. */
   --agent-conversation-width: 900px;
+  --agent-chat-line-height: 1.4;
+  --agent-chat-line-height-phone: 1.55;
+  --agent-chat-stream-padding: var(--space-3);
+  --agent-chat-row-gap: var(--space-3);
+  --agent-chat-process-gap: var(--space-2);
+  --agent-chat-block-gap: 8px;
+  --agent-chat-list-gap: 0px;
+  --agent-chat-head-gap: calc(var(--space-2) / 2);
+  --agent-chat-agent-gap: var(--space-1);
+  --agent-chat-bubble-padding-y: 6px;
+  --agent-chat-bubble-padding-x: 10px;
+  --agent-chat-code-padding-y: 8px;
+  --agent-chat-code-padding-x: 10px;
   --splash-logo-size: 56px;
   --splash-bar-width: 120px;
   --splash-bar-height: 2px;
@@ -73,6 +89,7 @@ html[data-os="windows"] {
   --bg-selected: #2a4371;
   --bg-selected-strong: #2e4d89;
   --bg-current-line: #1f2024;
+  --bg-injected-fragment: #332c29;
   --bg-debug-line: #2a5091;
   --bg-breakpoint-line: #3b2425;
   --bg-backdrop: #26282c;
@@ -186,6 +203,7 @@ html[data-os="windows"] {
   --syn-python-constant: var(--syn-constant);
   --syn-python-property: var(--syn-property);
   --syn-python-type-parameter: var(--syn-type);
+  --syn-java-type-parameter: #16baac;
   --syn-python-parentheses: var(--syn-punct);
   --syn-python-brackets: var(--syn-punct);
   --syn-python-braces: var(--syn-punct);
@@ -635,6 +653,7 @@ html[data-os="windows"] {
   --bg-selected: #d0dffe;
   --bg-selected-strong: #bdd3ff;
   --bg-current-line: #f5f8fe;
+  --bg-injected-fragment: #edfced;
   --bg-debug-line: #d4e2ff;
   --bg-breakpoint-line: #faeae6;
   --bg-backdrop: #e9eaee;
@@ -747,6 +766,7 @@ html[data-os="windows"] {
   --syn-python-constant: var(--syn-constant);
   --syn-python-property: var(--syn-property);
   --syn-python-type-parameter: var(--syn-type);
+  --syn-java-type-parameter: #007e8a;
   --syn-python-parentheses: var(--syn-punct);
   --syn-python-brackets: var(--syn-punct);
   --syn-python-braces: var(--syn-punct);
@@ -975,6 +995,7 @@ html[data-os="windows"] {
   --bg-selected: #1f3a73;
   --bg-selected-strong: #2a4b8f;
   --bg-current-line: #131418;
+  --bg-injected-fragment: #2b2420;
   --bg-debug-line: #002673;
   --bg-breakpoint-line: #3a1c1f;
   --bg-backdrop: #1a1b1e;
@@ -1078,6 +1099,7 @@ html[data-os="windows"] {
   --syn-python-constant: var(--syn-constant);
   --syn-python-property: var(--syn-property);
   --syn-python-type-parameter: var(--syn-type);
+  --syn-java-type-parameter: #37cccc;
   --syn-python-parentheses: var(--syn-punct);
   --syn-python-brackets: var(--syn-punct);
   --syn-python-braces: var(--syn-punct);
@@ -1331,6 +1353,7 @@ html[data-os="windows"] {
   --bg-matched-tag: var(--palette-selection);
   --bg-identifier-under-caret: var(--palette-selection);
   --bg-current-line: var(--palette-line);
+  --bg-injected-fragment: color-mix(in srgb, var(--palette-orange) 8%, var(--palette-bg));
   --border: var(--palette-border);
   --border-gutter: var(--palette-border);
   --border-indent-guide: var(--palette-border);
@@ -1489,6 +1512,7 @@ html[data-os="windows"] {
   --syn-python-constant: var(--syn-constant);
   --syn-python-property: var(--syn-property);
   --syn-python-type-parameter: var(--syn-type);
+  --syn-java-type-parameter: var(--syn-type);
   --syn-python-parentheses: var(--syn-punct);
   --syn-python-brackets: var(--syn-punct);
   --syn-python-braces: var(--syn-punct);
@@ -1733,14 +1757,14 @@ html[data-os="windows"] {
   --h-row: 36px;
   --h-list-row: 36px;
   --h-statusbar: 36px;
-  --h-field: 40px;
-  --h-button: 40px;
+  --h-field: 34px;
+  --h-button: 34px;
   --h-floating-toolbar-button: 36px;
   --fs-chrome: var(--fs-ui);
   --island-gap: 6px;
   --island-radius: 10px;
   --tree-inset: 6px;
-  --radius-control: 4px;
+  --radius-control: 6px;
   --radius-toolbar-button: 6px;
   -webkit-touch-callout: none;
   -webkit-tap-highlight-color: transparent;

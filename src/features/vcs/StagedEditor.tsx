@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Compartment } from "@codemirror/state";
+import { Compartment, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { useStore } from "zustand";
 import type { Pos } from "@/bindings";
@@ -33,6 +33,8 @@ import {
   type StagedDocument,
 } from "./stagedDocument";
 import styles from "./StagedEditor.module.css";
+import diffStyles from "./DiffEditor.module.css";
+import { editorIn, usePaneFind } from "@/editor/core/view/paneFind";
 
 const KIND = "git-staged";
 const LOCAL_ACTION = "vcs.showLocalVersion";
@@ -78,14 +80,15 @@ async function mapCaret(from: string, to: string, caret: Pos): Promise<Pos> {
 
 const lifecycle = stagedDocumentLifecycle();
 
-function mountStagedView(doc: StagedDocument, parent: HTMLElement, caret?: Pos) {
+function mountStagedView(doc: StagedDocument, parent: HTMLElement, find: Extension, caret?: Pos) {
   const language = new Compartment();
   const view = new EditorView({
     parent,
     doc: doc.status.getState().text,
     extensions: [
       doc.extension(),
-      viewerBase({ readOnly: false, path: doc.path }),
+      viewerBase({ readOnly: false, path: doc.path, findBar: true }),
+      find,
       language.of([]),
       embeddedEditorExtensions(doc.path),
       EditorView.contentAttributes.of({ "aria-label": tx("Staged version editor") }),
@@ -127,11 +130,14 @@ function StagedEditor({ input }: { input: EditorInput }) {
   const data = input.data as StagedInput;
   const [doc] = useState(() => stagedDocument(data.path, input.key));
   const host = useRef<HTMLDivElement>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const find = usePaneFind(`staged:${input.key}`, root, () => editorIn(host.current));
+  const findKeys = find.keys;
   const { error, loading, closing } = useStore(doc?.status ?? emptyStagedStatus);
   const shown = usePaneShown();
   useEffect(
-    () => (doc && host.current ? mountStagedView(doc, host.current, data.caret) : undefined),
-    [doc, data.caret],
+    () => (doc && host.current ? mountStagedView(doc, host.current, findKeys(0), data.caret) : undefined),
+    [doc, data.caret, findKeys],
   );
   useEffect(() => {
     if (!shown || loading) return;
@@ -157,7 +163,7 @@ function StagedEditor({ input }: { input: EditorInput }) {
     await doc.reload(true);
   };
   return (
-    <div className={styles.root}>
+    <div className={styles.root} ref={root} onKeyDown={find.onKeyDown}>
       <div className={styles.banner}>
         <span>{tx`This is the staged version of ${baseName(data.path)}`}</span>
         <Button variant="ghost" onClick={() => void executeAction(LOCAL_ACTION, input.key)}>
@@ -188,6 +194,7 @@ function StagedEditor({ input }: { input: EditorInput }) {
           {tx("Loading…")}
         </div>
       )}
+      {find.pane !== null && <div className={diffStyles.findRow}>{find.panel()}</div>}
       <div className={styles.editor} ref={host} />
     </div>
   );

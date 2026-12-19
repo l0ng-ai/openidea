@@ -36,6 +36,19 @@ test("External Tools pairs metadata and separates command fields from advanced o
   await expect(command.getByRole("textbox", { name: /^Program/ })).toBeVisible();
   await expect(command.getByRole("textbox", { name: /^Arguments/ })).toBeVisible();
   await expect(command.getByRole("textbox", { name: /^Working directory/ })).toBeVisible();
+  const buttons = command.getByRole("button", { name: /Insert Macro/ });
+  for (const [index, field, macro] of [
+    [0, /^Program/, "$PROJECT_DIR$"],
+    [1, /^Arguments/, "$FileClass$"],
+    [2, /^Working directory/, "$ModuleFileDir$"],
+  ] as const) {
+    const input = command.getByRole("textbox", { name: field });
+    await input.fill("prefix/suffix");
+    await input.evaluate((el: HTMLInputElement) => el.setSelectionRange(6, 6));
+    await buttons.nth(index).click();
+    await page.getByRole("menuitem", { name: macro }).click();
+    await expect(input).toHaveValue(`prefix${macro}/suffix`);
+  }
   const sync = dialog.getByRole("checkbox", { name: "Synchronize files after execution" });
   await expect(sync).toBeHidden();
   await search.fill("Synchronize files after execution");

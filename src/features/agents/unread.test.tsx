@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import type { AgentEntry, AgentEvent, AgentTask } from "@/bindings";
+import type { AgentEntry, AgentEvent, AgentProvider_Serialize, AgentTask } from "@/bindings";
 import {
   dropOnEditor,
   menuGroupItems,
@@ -15,11 +15,12 @@ import { activate } from "./index";
 import { chainNeighbour, loadSide } from "@/features/vcs/diffInput";
 import { openChangeDiff } from "./session/ChangesTab";
 import * as actions from "@/platform/actions";
+import { getContext } from "@/platform/context";
 import { commands } from "@/platform/ipc";
 import { deferred } from "@/test/deferred";
 import feedbackStyles from "@/ui/Feedback.module.css";
 import agentsStyles from "./Agents.module.css";
-import { CHANGES_KIND, changesKey, SESSION_KIND, sessionKey, TASK_DRAG, taskAttentionTone } from "./model";
+import { CHANGES_KIND, changesKey, compareKey, SESSION_KIND, sessionKey, TASK_DRAG, taskAttentionTone } from "./model";
 import {
   HOME,
   connect,
@@ -30,9 +31,11 @@ import {
   openHome,
   openTask,
   refreshChanges,
+  refreshProviders,
   runQuietly,
   setSessionLocation,
   undockTask,
+  updateComposer,
   useAgents,
 } from "./store";
 
@@ -53,6 +56,9 @@ vi.mock("@tauri-apps/api/core", async (original) => ({
   Channel: class {
     onmessage = () => {};
   },
+}));
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+  getCurrentWebviewWindow: () => ({ listen: async () => () => {} }),
 }));
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
@@ -170,6 +176,68 @@ it.each(["before", "after"])("ignores late replies when a cancelled rewrite is r
   expect(backend.notify).not.toHaveBeenCalled();
 });
 
+it("drops a comparison's composer draft once its last attempt is deleted", () => {
+  const batch = (index: number) => ({ id: "b1", role: "attempt" as const, index, count: 2 });
+  emit({ type: "task", task: { ...task("a1", "ready"), batch: batch(0) } });
+  emit({ type: "task", task: { ...task("a2", "ready"), batch: batch(1) } });
+  act(() => updateComposer(compareKey("b1"), { text: "compare this" }));
+  emit({ type: "removed", id: "a1" });
+  expect(useAgents.getState().composers.has(compareKey("b1"))).toBe(true);
+  emit({ type: "removed", id: "a2" });
+  expect(useAgents.getState().composers.has(compareKey("b1"))).toBe(false);
+});
+
+it("keeps the window awake while a composer holds unsent images, also after switching projects", () => {
+  const image = { inlineNumber: 1, name: null, mimeType: "image/png", data: "png" };
+  const dispose = activate();
+  try {
+    expect(getContext().unsentAgentImages).toBe(false);
+    act(() => updateComposer("one", { text: "look [Image #1]", images: [image] }));
+    expect(getContext().unsentAgentImages).toBe(true);
+    // Another project in this window: the draft stays in memory, so it still counts.
+    act(() => disconnect());
+    expect(getContext().unsentAgentImages).toBe(true);
+    act(() => updateComposer("one", { text: "look " }));
+    expect(getContext().unsentAgentImages).toBe(false);
+  } finally {
+    dispose();
+  }
+});
+
+it("drops a deleted task's draft that another project's window still holds", () => {
+  const image = { inlineNumber: 1, name: null, mimeType: "image/png", data: "png" };
+  const dispose = activate();
+  try {
+    act(() => updateComposer("one", { text: "look [Image #1]", images: [image] }));
+    act(() => updateComposer("edit:one:2", { text: "[Image #1]", images: [image] }));
+    act(() => updateComposer("two", { text: "keep [Image #1]", images: [image] }));
+    act(() => disconnect());
+    const removedElsewhere = (newValue: string) =>
+      act(() => window.dispatchEvent(new StorageEvent("storage", { key: "openidea.agents.removed.v1", newValue })));
+    removedElsewhere(JSON.stringify({ keys: ["unrelated"], at: 1 }));
+    expect(useAgents.getState().composers.has("one")).toBe(true);
+    removedElsewhere(JSON.stringify({ keys: ["one"], at: 2 }));
+    expect(useAgents.getState().composers.has("one")).toBe(false);
+    expect(useAgents.getState().composers.has("edit:one:2")).toBe(false);
+    expect(getContext().unsentAgentImages).toBe(true);
+    removedElsewhere(JSON.stringify({ keys: ["two"], at: 3 }));
+    expect(getContext().unsentAgentImages).toBe(false);
+  } finally {
+    dispose();
+  }
+});
+
+it("tells the other windows which drafts a deletion leaves unreachable", () => {
+  const batch = (index: number) => ({ id: "b1", role: "attempt" as const, index, count: 2 });
+  emit({ type: "task", task: { ...task("a1", "ready"), batch: batch(0) } });
+  emit({ type: "task", task: { ...task("a2", "ready"), batch: batch(1) } });
+  const sent = () => JSON.parse(localStorage.getItem("openidea.agents.removed.v1") ?? "{}").keys;
+  emit({ type: "removed", id: "a1" });
+  expect(sent()).toEqual(["a1"]);
+  emit({ type: "removed", id: "a2" });
+  expect(sent()).toEqual(["a2", compareKey("b1")]);
+});
+
 describe("agent tab titles", () => {
   it("refreshes restored tab titles when tasks finish loading", async () => {
     disconnect();
@@ -178,6 +246,22 @@ describe("agent tab titles", () => {
     await connect();
     expect(useAgents.getState().tasks.get("one")?.title).toBe("Saved rename");
     expect(useEditorTabTitles.getState().revision).toBe(revision + 1);
+  });
+
+  it("refreshes tabs when the agent list changes their logo, and only then", async () => {
+    useAgents.setState({ tasks: new Map([["one", { ...task("one"), provider: "mine" }]]), providers: [] });
+    const list = vi.spyOn(commands, "agentProviders");
+    const provide = async (url: string | null) => {
+      const icon = { file: "/mine.svg", fileDark: null, url, urlDark: null, registryUrl: null };
+      list.mockResolvedValueOnce({ status: "ok", data: [{ id: "mine", icon } as AgentProvider_Serialize] });
+      const revision = useEditorTabTitles.getState().revision;
+      await refreshProviders();
+      return useEditorTabTitles.getState().revision - revision;
+    };
+    expect(await provide("data:image/png;base64,AAAA")).toBe(1);
+    expect(await provide("data:image/png;base64,AAAA")).toBe(0);
+    expect(await provide(null)).toBe(1);
+    list.mockRestore();
   });
 
   it("refreshes titles for user and provider renames, but not unchanged task updates", () => {
@@ -261,6 +345,88 @@ describe("agent unread activity", () => {
     emit({ type: "attention", task: "one", eventId: `one:${reason}:2`, reason });
     expect(useAgents.getState().unread.size).toBe(0);
     expect(backend.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it("passes the task's agent icon on attention notifications", () => {
+    useAgents.setState({
+      providers: [
+        {
+          id: "copilot-work",
+          name: "Copilot Work",
+          base: "copilot",
+          command: "copilot",
+          program: "copilot",
+          args: [],
+          defaultProgram: null,
+          defaultArgs: [],
+          loginHint: null,
+          commandOverridden: false,
+          commandEditable: true,
+          commandReadOnlyReason: null,
+          installed: true,
+          env: {},
+          commands: [],
+          config: [],
+          source: { kind: "custom" },
+        },
+      ],
+    });
+    const cases: Array<{
+      id: string;
+      patch: Partial<AgentTask>;
+      reason: "finished" | "input" | "failed";
+      level: "info" | "error";
+      icon: string;
+    }> = [
+      {
+        id: "n-copilot",
+        patch: { provider: "copilot", status: "ready" },
+        reason: "finished",
+        level: "info",
+        icon: "agent-copilot",
+      },
+      {
+        id: "n-claude",
+        patch: { provider: "claude", status: "needsInput" },
+        reason: "input",
+        level: "info",
+        icon: "agent-claude",
+      },
+      {
+        id: "n-codex",
+        patch: { provider: "codex", status: "failed", error: "Rate limit" },
+        reason: "failed",
+        level: "error",
+        icon: "agent-codex",
+      },
+      {
+        id: "n-copy",
+        patch: { provider: "copilot-work", status: "ready" },
+        reason: "finished",
+        level: "info",
+        icon: "agent-copilot",
+      },
+      {
+        id: "n-swarm",
+        patch: { provider: "claude", status: "ready", swarm: { swarmId: "s1", member: "coordinator" } },
+        reason: "finished",
+        level: "info",
+        icon: "swarm",
+      },
+      {
+        id: "n-custom",
+        patch: { provider: "unknown-agent", status: "failed" },
+        reason: "failed",
+        level: "error",
+        icon: "toolwindow-agents",
+      },
+    ];
+    for (const c of cases) {
+      backend.notify.mockClear();
+      emit({ type: "task", task: { ...task(c.id), ...c.patch } });
+      emit({ type: "attention", task: c.id, eventId: `${c.id}:${c.reason}:1`, reason: c.reason });
+      expect(backend.notify).toHaveBeenCalledWith(expect.objectContaining({ level: c.level, icon: c.icon }));
+    }
   });
 
   it("does not notify from status alone once Attention exists", () => {
@@ -791,5 +957,44 @@ describe("Send to Agent menus", () => {
     } finally {
       dispose();
     }
+  });
+});
+
+describe("Agent session notices", () => {
+  it("surfaces live notice events as verbatim notifications without altering entries", async () => {
+    backend.tasks = [task("one", "running")];
+    await connect();
+    backend.notify.mockClear();
+
+    emit({
+      type: "notice",
+      task: "one",
+      severity: "warning",
+      title: "Rate limit near",
+      description: "80% used",
+    });
+    expect(backend.notify).toHaveBeenCalledWith({
+      level: "warning",
+      title: "Rate limit near",
+      body: "80% used",
+      group: "tools",
+      verbatim: true,
+    });
+
+    emit({
+      type: "notice",
+      task: "one",
+      severity: "unknown",
+      title: "Heads up",
+      description: null,
+    });
+    expect(backend.notify).toHaveBeenLastCalledWith({
+      level: "info",
+      title: "Heads up",
+      body: undefined,
+      group: "tools",
+      verbatim: true,
+    });
+    expect(useAgents.getState().entries.get("one")).toBeUndefined();
   });
 });

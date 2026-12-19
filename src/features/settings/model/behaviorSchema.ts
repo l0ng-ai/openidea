@@ -119,6 +119,7 @@ export interface AppearanceExtras {
   /** Project tabs of a window group take the width of their names instead of sharing the row. */
   projectTabsFitNames: boolean;
   projectColorsInToolbar: boolean;
+  projectColorFullWidth: boolean;
   projectColorStrength: number;
   dndWithAltOnly: boolean;
   menuIcons: boolean;
@@ -181,6 +182,9 @@ export interface GeneralExtras {
   defaultProjectDirectory: string;
   saveOnIdle: boolean;
   idleSeconds: number;
+  /** Hibernate background project tabs after `hibernateInactiveTabsMinutes` without focus. */
+  hibernateInactiveTabs: boolean;
+  hibernateInactiveTabsMinutes: number;
   dateFormat: DateFormatValid;
 }
 
@@ -197,6 +201,8 @@ export interface NotificationsValid {
   sound: boolean;
   /** Mirror balloon notifications to the OS when no OpenIDEA window is focused. */
   systemNotifications: boolean;
+  /** Flash the taskbar or Dock icon when an agent waits for an answer and no OpenIDEA window is focused. */
+  flashTaskbarOnAgentRequest: boolean;
   /** Terminal command completions: off, long-running ones only (default), or every one. */
   terminalCompletion: TerminalCompletionMode;
   /** Mode `longRunning`: the run time a command must reach, in seconds. */
@@ -205,6 +211,7 @@ export interface NotificationsValid {
 }
 
 export const IDLE_LIMITS = { min: 1, max: 3600 } as const;
+export const HIBERNATE_TAB_MINUTES_LIMITS = { min: 1, max: 1440 } as const;
 export const PROJECT_COLOR_STRENGTH = { min: 10, max: 70 } as const;
 /**
  * Range of the "Maximum number of folders" setting for sticky folders in trees.
@@ -233,6 +240,7 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   fullPathInTitle: false,
   projectTabsFitNames: false,
   projectColorsInToolbar: true,
+  projectColorFullWidth: false,
   projectColorStrength: 22,
   dndWithAltOnly: false,
   menuIcons: true,
@@ -278,6 +286,8 @@ export const DEFAULT_GENERAL_EXTRAS: GeneralExtras = {
   defaultProjectDirectory: "",
   saveOnIdle: false,
   idleSeconds: 15,
+  hibernateInactiveTabs: false,
+  hibernateInactiveTabsMinutes: 30,
   dateFormat: { overrideSystem: false, pattern: "dd.MM.yyyy", use24Hour: true, pretty: true },
 };
 
@@ -285,6 +295,7 @@ export const DEFAULT_NOTIFICATIONS: NotificationsValid = {
   balloons: true,
   sound: false,
   systemNotifications: true,
+  flashTaskbarOnAgentRequest: true,
   terminalCompletion: "longRunning",
   terminalThresholdSeconds: 10,
   groups: {},
@@ -331,6 +342,7 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
     fullPathInTitle: b("fullPathInTitle"),
     projectTabsFitNames: b("projectTabsFitNames"),
     projectColorsInToolbar: b("projectColorsInToolbar"),
+    projectColorFullWidth: b("projectColorFullWidth"),
     projectColorStrength: int(a.projectColorStrength, d.projectColorStrength, PROJECT_COLOR_STRENGTH),
     dndWithAltOnly: b("dndWithAltOnly"),
     menuIcons: b("menuIcons"),
@@ -432,6 +444,12 @@ export function validateGeneralExtras(raw: unknown): GeneralExtras {
     defaultProjectDirectory: typeof g.defaultProjectDirectory === "string" ? g.defaultProjectDirectory : "",
     saveOnIdle: bool(g.saveOnIdle, d.saveOnIdle),
     idleSeconds: int(g.idleSeconds, d.idleSeconds, IDLE_LIMITS),
+    hibernateInactiveTabs: bool(g.hibernateInactiveTabs, d.hibernateInactiveTabs),
+    hibernateInactiveTabsMinutes: int(
+      g.hibernateInactiveTabsMinutes,
+      d.hibernateInactiveTabsMinutes,
+      HIBERNATE_TAB_MINUTES_LIMITS,
+    ),
     dateFormat: {
       overrideSystem: bool(df.overrideSystem, d.dateFormat.overrideSystem),
       pattern: typeof df.pattern === "string" && df.pattern.trim() ? df.pattern : d.dateFormat.pattern,
@@ -452,6 +470,7 @@ export function validateNotifications(raw: unknown): NotificationsValid {
     balloons: bool(n.balloons, DEFAULT_NOTIFICATIONS.balloons),
     sound: bool(n.sound, DEFAULT_NOTIFICATIONS.sound),
     systemNotifications: bool(n.systemNotifications, DEFAULT_NOTIFICATIONS.systemNotifications),
+    flashTaskbarOnAgentRequest: bool(n.flashTaskbarOnAgentRequest, DEFAULT_NOTIFICATIONS.flashTaskbarOnAgentRequest),
     terminalCompletion: oneOf(n.terminalCompletion, TERMINAL_COMPLETIONS, DEFAULT_NOTIFICATIONS.terminalCompletion),
     terminalThresholdSeconds: int(n.terminalThresholdSeconds, DEFAULT_NOTIFICATIONS.terminalThresholdSeconds, {
       min: 1,

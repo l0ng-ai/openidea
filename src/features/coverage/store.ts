@@ -29,9 +29,19 @@ interface CoverageState {
   activeId: string | null;
   /** Whether the active suite is shown in editors and the project tree. */
   visible: boolean;
+  /** Coverage tool window filter: hide fully covered files. */
+  hideFullyCovered: boolean;
+  /** Coverage tool window filter: only files with local VCS changes. */
+  showOnlyModified: boolean;
 }
 
-export const useCoverage = create<CoverageState>(() => ({ suites: [], activeId: null, visible: false }));
+export const useCoverage = create<CoverageState>(() => ({
+  suites: [],
+  activeId: null,
+  visible: false,
+  hideFullyCovered: false,
+  showOnlyModified: false,
+}));
 
 export function captureCoverageProject() {
   const { project, opening } = useProject.getState();
@@ -90,6 +100,14 @@ export function closeSuite(id: string) {
 
 export function setCoverageVisible(visible: boolean) {
   useCoverage.setState((s) => ({ visible: visible && !!s.activeId }));
+}
+
+export function setHideFullyCovered(hideFullyCovered: boolean) {
+  useCoverage.setState({ hideFullyCovered });
+}
+
+export function setShowOnlyModified(showOnlyModified: boolean) {
+  useCoverage.setState({ showOnlyModified });
 }
 
 export function resetCoverage() {

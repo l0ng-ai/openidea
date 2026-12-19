@@ -297,7 +297,7 @@ const APPEARANCE = editorPage({
   id: "editor.general.appearance",
   title: "Appearance",
   order: 1,
-  keywords: ["caret", "line numbers", "whitespace", "indent guides", "distraction free", "zen"],
+  keywords: ["caret", "line numbers", "whitespace", "indent guides", "distraction free", "zen", "color preview"],
   sections: [
     {
       title: "Caret",
@@ -348,6 +348,7 @@ const APPEARANCE = editorPage({
           },
         },
         { t: "check", key: `${P}.appearance.methodSeparators`, label: "Show method separators" },
+        { t: "check", key: `${P}.appearance.colorPreviewBackground`, label: "Show CSS color preview as background" },
         {
           t: "check",
           key: `${P}.appearance.indentGuides`,
@@ -598,6 +599,7 @@ const TABS = editorPage({
           component: TabRows,
         },
         { t: "check", key: `${P}.tabs.pinnedSeparateRow`, label: "Show pinned tabs in a separate row" },
+        { t: "check", key: `${P}.tabs.smallLabels`, label: "Use small font for labels" },
         { t: "check", key: `${P}.tabs.showFileIcon`, label: "Show file icon" },
         { t: "check", key: `${P}.tabs.showExtension`, label: "Show file extension" },
         {
@@ -758,7 +760,7 @@ const GUTTER_OPTIONS: ReadonlyArray<{ id: string; label: string; icon?: IconName
   {
     id: "springRequests",
     label: "Spring request mappings",
-    icon: "file-http",
+    icon: "gutter-spring-request",
     keywords: ["Spring", "HTTP", "API"],
   },
   { id: "recursion", label: "Recursive call", icon: "gutter-recursive", keywords: ["recursion", "recursive"] },
@@ -854,6 +856,8 @@ const SMART_KEYS = editorPage({
     "paste",
     "whitespace",
     "indent",
+    "brace",
+    "reformat",
     "semicolon",
     "case",
     "snake case",
@@ -885,6 +889,7 @@ const SMART_KEYS = editorPage({
           hint: "In foo(bar|), typing ; gives foo(bar);|. Only when nothing but ) follows the caret; not in for headers, strings or comments.",
         },
         { t: "check", key: `${P}.smartKeys.simultaneousTagEditing`, label: "Simultaneous <tag></tag> editing" },
+        { t: "check", key: `${P}.smartKeys.reformatBlockOnTypingBrace`, label: "Reformat block on typing '}'" },
       ],
     },
     {

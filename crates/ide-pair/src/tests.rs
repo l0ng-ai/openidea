@@ -99,6 +99,18 @@ fn a_ticket_round_trips_through_its_text() {
 }
 
 #[test]
+fn older_pairing_codes_keep_the_iroh_endpoint_but_not_the_desktop_socket() {
+    let addr = EndpointAddr::new(SecretKey::generate().public());
+    let old = serde_json::json!({
+        "v": 1, "desktop": "Workstation", "addr": addr, "code": "abc", "ssh_socket": "/old/mobile.sock",
+    });
+    let code = format!("{TICKET_PREFIX}{}", URL_SAFE_NO_PAD.encode(old.to_string()));
+    let ticket = Ticket::decode(&code).unwrap();
+    assert_eq!(ticket.addr, addr);
+    assert!(serde_json::to_value(ticket).unwrap().get("ssh_socket").is_none());
+}
+
+#[test]
 fn the_endpoint_key_survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("mobile").join("endpoint.key");
@@ -219,6 +231,97 @@ async fn removing_a_device_drops_its_connection_and_its_pairing() {
     tokio::time::timeout(Duration::from_secs(5), conn.closed()).await.expect("connection closed");
     assert!(desktop.listener.devices().is_empty());
     assert!(connect(&phone, ticket.addr, "Pixel", None).await.is_err());
+}
+
+#[tokio::test]
+async fn unpair_is_scoped_to_the_authenticated_phone_and_the_exact_pairing() {
+    let host = desktop().await;
+    let ticket = host.listener.ticket(Duration::from_secs(60)).await.0;
+    let phone = endpoint(vec![]).await;
+    let (_, first, ..) = connect(&phone, ticket.addr.clone(), "Personal", Some(&ticket.code)).await.unwrap();
+    let (_, resumed, ..) = connect(&phone, ticket.addr.clone(), "iPhone", None).await.unwrap();
+    assert_eq!(resumed.pairing_id, first.pairing_id);
+    assert_eq!(host.listener.devices()[0].0.name, "Personal");
+
+    let next = host.listener.ticket(Duration::from_secs(60)).await.0;
+    let (live, paired, mut send, mut recv) =
+        connect(&phone, next.addr.clone(), "Work", Some(&next.code)).await.unwrap();
+    assert_ne!(paired.pairing_id, first.pairing_id);
+    let other = endpoint(vec![]).await;
+    let stranger = other.connect(next.addr.clone(), ALPN).await.unwrap();
+    assert!(unpair(stranger, &paired.pairing_id).await.unwrap());
+    for stale in ["", &first.pairing_id] {
+        let link = phone.connect(next.addr.clone(), ALPN).await.unwrap();
+        assert!(!unpair(link, stale).await.unwrap());
+        assert_eq!(echo(&mut send, &mut recv).await, b"ping");
+    }
+    assert_eq!(host.listener.devices()[0].0.name, "Work");
+    for _ in 0..2 {
+        let link = phone.connect(next.addr.clone(), ALPN).await.unwrap();
+        assert!(unpair(link, &paired.pairing_id).await.unwrap());
+    }
+    tokio::time::timeout(Duration::from_secs(5), live.closed()).await.unwrap();
+    assert!(host.listener.devices().is_empty());
+    assert!(DeviceStore::load(host._dir.path().join("devices.json")).is_empty());
+    assert!(connect(&phone, next.addr, "Work", None).await.is_err());
+}
+
+#[tokio::test]
+async fn a_desktop_peer_cannot_be_unpaired_as_a_legacy_phone() {
+    let host = desktop().await;
+    let ticket = host.listener.ticket(Duration::from_secs(60)).await.0;
+    let laptop = endpoint(vec![]).await;
+    let (live, _) = connect_desktop(&laptop, ticket.addr.clone(), "Laptop", Some(&ticket.code)).await.unwrap();
+    let link = laptop.connect(ticket.addr, ALPN).await.unwrap();
+    assert!(!unpair(link, "").await.unwrap());
+    assert_eq!(host.listener.devices()[0].0.role, PeerRole::Desktop);
+    let (mut send, mut recv) = open_rpc_stream(&live).await.unwrap();
+    assert_eq!(echo(&mut send, &mut recv).await, b"ping");
+}
+
+#[tokio::test]
+async fn an_existing_unversioned_phone_can_unpair_after_a_host_upgrade() {
+    let host = desktop().await;
+    let phone = endpoint(vec![]).await;
+    let legacy = serde_json::json!({"id": phone.id().to_string(), "name": "iPhone", "pairedAt": 1700000000});
+    host.listener.allow(serde_json::from_value(legacy).unwrap()).unwrap();
+    let link = phone.connect(host.listener.endpoint().addr(), ALPN).await.unwrap();
+    assert!(unpair(link, "").await.unwrap());
+    assert!(host.listener.devices().is_empty());
+}
+
+#[tokio::test]
+async fn an_old_listener_cannot_treat_unpair_as_a_reconnect() {
+    let server = bind_local(true).await;
+    let phone = bind_local(false).await;
+    let old = async {
+        let connection = server.accept().await.unwrap().await.unwrap();
+        let (mut send, mut recv) = connection.accept_bi().await.unwrap();
+        let line = read_line(&mut recv).await.unwrap();
+        assert!(serde_json::from_slice::<Hello>(&line).is_err());
+        write_line(&mut send, &serde_json::json!({"ok": false, "desktop": "Old", "error": "unsupported client"}))
+            .await
+            .unwrap();
+        send.finish().unwrap();
+        connection.closed().await;
+    };
+    let request = async {
+        let link = phone.connect(server.addr(), ALPN).await.unwrap();
+        assert!(matches!(unpair(link, "").await, Err(PairError::Refused(_))));
+    };
+    tokio::join!(old, request);
+}
+
+#[tokio::test]
+async fn failed_unpair_write_does_not_acknowledge_or_drop_the_saved_phone() {
+    let host = desktop().await;
+    let ticket = host.listener.ticket(Duration::from_secs(60)).await.0;
+    let phone = endpoint(vec![]).await;
+    let (_, pairing, ..) = connect(&phone, ticket.addr.clone(), "Work", Some(&ticket.code)).await.unwrap();
+    std::fs::create_dir(host._dir.path().join("devices.json.tmp")).unwrap();
+    let link = phone.connect(ticket.addr, ALPN).await.unwrap();
+    assert!(matches!(unpair(link, &pairing.pairing_id).await, Err(PairError::Io(_))));
+    assert_eq!(host.listener.devices().len(), 1);
 }
 
 #[tokio::test]
@@ -367,4 +470,122 @@ async fn re_pairing_a_known_desktop_completes_the_new_request() {
         conn.close(0u32.into(), b"done");
     }
     assert_eq!(host.listener.devices().len(), 1);
+}
+
+#[tokio::test]
+async fn desktop_fs_stream_supports_metadata_streaming_transfers_and_cancellation() {
+    use crate::fs::{FsClient, FsErrorKind};
+    use tokio_util::sync::CancellationToken;
+
+    let host = desktop().await;
+    let ticket = host.listener.ticket(Duration::from_secs(60)).await.0;
+    let laptop = endpoint(vec![]).await;
+    let (conn, _) = connect_desktop(&laptop, ticket.addr, "MacBook", Some(&ticket.code)).await.unwrap();
+    let client = FsClient::connect(conn.clone()).await.unwrap();
+
+    let remote_root = tempfile::tempdir().unwrap();
+    let local_root = tempfile::tempdir().unwrap();
+    let root_str = remote_root.path().to_string_lossy().replace('\\', "/");
+
+    // Home & resolve.
+    assert!(!client.home().await.unwrap().is_empty());
+    assert_eq!(client.resolve(&root_str).await.unwrap(), root_str);
+
+    // Directory creation, write, stat, list sorting (dirs first, case-insensitive).
+    let sub = format!("{root_str}/nested/sub");
+    client.mkdir_all(&sub).await.unwrap();
+    let alpha_dir = format!("{root_str}/Alpha");
+    client.create_dir(&alpha_dir).await.unwrap();
+    let notes = format!("{root_str}/notes.txt");
+    client.write(&notes, b"hello p2p", None).await.unwrap();
+    let entries = client.list(&root_str).await.unwrap();
+    let names: Vec<_> = entries.iter().map(|e| (e.name.as_str(), e.is_dir)).collect();
+    assert_eq!(names, vec![("Alpha", true), ("nested", true), ("notes.txt", false)]);
+
+    let st = client.stat(&notes).await.unwrap().expect("stat notes.txt");
+    assert_eq!(st.size, 9);
+    assert!(!st.is_dir);
+    assert!(client.stat(&format!("{root_str}/missing.txt")).await.unwrap().is_none());
+
+    // Bounded reads enforce max_bytes before transferring oversized files.
+    assert_eq!(client.read_bounded(&notes, 9).await.unwrap(), b"hello p2p");
+    let too_big = client.read_bounded(&notes, 8).await.unwrap_err();
+    assert_eq!(too_big.kind, FsErrorKind::InvalidInput);
+
+    // Streaming multi-chunk upload (> 256 KiB), exclusive upload collision, atomic overwrite, and download.
+    let big_bytes: Vec<u8> = (0..(300 * 1024)).map(|i| (i % 251) as u8).collect();
+    let local_src = local_root.path().join("payload.bin");
+    std::fs::write(&local_src, &big_bytes).unwrap();
+    let remote_bin = format!("{root_str}/payload.bin");
+    let cancel = CancellationToken::new();
+    client.upload_cancellable(&local_src, &remote_bin, true, true, &cancel).await.unwrap();
+    assert_eq!(std::fs::read(remote_root.path().join("payload.bin")).unwrap(), big_bytes);
+
+    // Exclusive upload refuses to overwrite an existing file.
+    let dup = client.upload_cancellable(&local_src, &remote_bin, true, false, &cancel).await.unwrap_err();
+    assert_eq!(dup.kind, FsErrorKind::AlreadyExists);
+
+    // Cancelled upload leaves the existing remote file intact.
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    let local_alt = local_root.path().join("alt.bin");
+    std::fs::write(&local_alt, b"replacement").unwrap();
+    let err = client.upload_cancellable(&local_alt, &remote_bin, false, false, &cancelled).await.unwrap_err();
+    assert_eq!(err.kind, FsErrorKind::Cancelled);
+    assert_eq!(std::fs::read(remote_root.path().join("payload.bin")).unwrap(), big_bytes);
+
+    // Atomic overwrite replaces cleanly.
+    client.upload_cancellable(&local_alt, &remote_bin, false, false, &cancel).await.unwrap();
+    assert_eq!(std::fs::read(remote_root.path().join("payload.bin")).unwrap(), b"replacement");
+
+    // Download multi-chunk file and verify cancelled download leaves existing local file untouched.
+    client.upload_cancellable(&local_src, &remote_bin, false, false, &cancel).await.unwrap();
+    let local_dst = local_root.path().join("downloaded.bin");
+    client.download_cancellable(&remote_bin, &local_dst, &cancel).await.unwrap();
+    assert_eq!(std::fs::read(&local_dst).unwrap(), big_bytes);
+
+    std::fs::write(&local_dst, b"keep-me").unwrap();
+    let dl_err = client.download_cancellable(&remote_bin, &local_dst, &cancelled).await.unwrap_err();
+    assert_eq!(dl_err.kind, FsErrorKind::Cancelled);
+    assert_eq!(std::fs::read(&local_dst).unwrap(), b"keep-me");
+
+    // Rename and recursive remove (and symlink-to-dir remove only removes the symlink, not its target).
+    let renamed = format!("{root_str}/renamed.txt");
+    client.rename(&notes, &renamed).await.unwrap();
+    assert!(client.stat(&notes).await.unwrap().is_none());
+    assert!(client.stat(&renamed).await.unwrap().is_some());
+
+    #[cfg(unix)]
+    {
+        let link = format!("{root_str}/alpha-link");
+        client.symlink(&alpha_dir, &link).await.unwrap();
+        let sentinel = format!("{alpha_dir}/inside.txt");
+        client.write(&sentinel, b"safe", None).await.unwrap();
+        let listed = client.list(&root_str).await.unwrap();
+        let link_entry = listed.iter().find(|e| e.name == "alpha-link").expect("symlink entry");
+        assert!(link_entry.is_symlink && link_entry.is_dir);
+        client.remove(&link).await.unwrap();
+        assert!(client.stat(&sentinel).await.unwrap().is_some(), "removing symlink must not delete target contents");
+    }
+
+    client.remove(&format!("{root_str}/nested")).await.unwrap();
+    assert!(client.stat(&format!("{root_str}/nested")).await.unwrap().is_none());
+
+    client.close().await;
+    conn.close(0u32.into(), b"bye");
+    host.listener.close().await;
+}
+
+#[tokio::test]
+async fn mobile_peer_cannot_open_fs_stream() {
+    use crate::fs::FsClient;
+
+    let host = desktop().await;
+    let ticket = host.listener.ticket(Duration::from_secs(60)).await.0;
+    let phone = endpoint(vec![]).await;
+    let (conn, ..) = connect(&phone, ticket.addr, "iPhone", Some(&ticket.code)).await.unwrap();
+    let res = tokio::time::timeout(Duration::from_millis(400), FsClient::connect(conn.clone())).await;
+    assert!(res.is_err() || res.unwrap().is_err(), "mobile peer must not be allowed to open FS streams");
+    conn.close(0u32.into(), b"bye");
+    host.listener.close().await;
 }

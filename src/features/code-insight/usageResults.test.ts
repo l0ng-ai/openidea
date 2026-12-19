@@ -8,6 +8,7 @@ vi.mock("@/workbench/contributions", async (orig) => ({
 }));
 /** The editor at the caret (`null`: a search from outside an editor). */
 let caretView: import("@codemirror/view").EditorView | null = null;
+let caretPath = "/p/a.rs";
 const referenceResponse = vi.fn();
 const lspReferences = vi.fn(async (..._args: unknown[]) => ({ status: "ok", data: null }));
 vi.mock("@/platform/ipc", async (orig) => {
@@ -16,7 +17,7 @@ vi.mock("@/platform/ipc", async (orig) => {
 });
 vi.mock("./ipc", async (orig) => ({
   ...(await orig<typeof import("./ipc")>()),
-  caretContext: () => ({ doc: 1, path: "/p/a.rs", line: 0, col: 0, word: "used", view: caretView }),
+  caretContext: () => ({ doc: 1, path: caretPath, line: 0, col: 0, word: "used", view: caretView }),
   lspRequest: (request: () => unknown) => {
     request();
     return referenceResponse();
@@ -34,6 +35,7 @@ vi.mock("@tauri-apps/api/core", async (orig) => ({
   },
 }));
 
+const { markLibraryFile } = await import("@/editor/api");
 const { registerDocumentIndexSync } = await import("@/workbench/contributions");
 
 const {
@@ -81,6 +83,52 @@ describe("showUsageResults", () => {
 });
 
 describe("findUsages", () => {
+  it.each(["/lib/List.java", "jdt://contents/java.base/java.util/List.java?=x/%3Cjava.util(List.class"])(
+    "searches a library class in Project and Libraries, showing the project's usages first (%s)",
+    async (path) => {
+      const at = { path: "/p/b.rs", range: { start: { line: 1, col: 4 }, end: { line: 1, col: 8 } } };
+      const library = { path: "/lib/Other.java", range: at.range };
+      markLibraryFile("/lib/List.java");
+      caretPath = path;
+      try {
+        let finish!: (refs: unknown) => void;
+        referenceResponse.mockClear();
+        referenceResponse.mockReturnValueOnce(new Promise((r) => (finish = r)));
+        channels.length = 0;
+        const done = findUsages();
+        await vi.waitFor(() => expect(referenceResponse).toHaveBeenCalled());
+        expect(lspReferences.mock.lastCall![5]).toBe(true);
+        channels[0]!.onmessage({ locations: [at], incomplete: null, librariesSearched: true });
+        await vi.waitFor(() =>
+          expect(activeUsageSearch(useUsages.getState())).toMatchObject({
+            loading: true,
+            scope: "libraries",
+            groups: [{ path: "/p/b.rs" }],
+          }),
+        );
+        finish({ locations: [at, library], incomplete: null, librariesSearched: true });
+        await done;
+        const search = activeUsageSearch(useUsages.getState())!;
+        expect(search).toMatchObject({ loading: false, scope: "libraries" });
+        expect(search.groups.map((g) => g.path)).toEqual(["/lib/Other.java", "/p/b.rs"]);
+      } finally {
+        caretPath = "/p/a.rs";
+      }
+    },
+  );
+
+  it("does not name the libraries when the server could not search them", async () => {
+    markLibraryFile("/lib/List.java");
+    caretPath = "/lib/List.java";
+    try {
+      referenceResponse.mockResolvedValueOnce({ locations: [], incomplete: null });
+      await findUsages();
+      expect(activeUsageSearch(useUsages.getState())).toMatchObject({ loading: false, scope: null });
+    } finally {
+      caretPath = "/p/a.rs";
+    }
+  });
+
   it("searches Project Files, then Project and Libraries on request", async () => {
     const at = { path: "/p/b.rs", range: { start: { line: 1, col: 4 }, end: { line: 1, col: 8 } } };
     lspReferences.mockClear();

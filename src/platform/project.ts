@@ -88,10 +88,26 @@ export function confirmLeaveProject(keepUntitled = true, saveConfirmed = false):
 }
 
 let startupLaunch: Promise<void> | null = null;
+let startupLaunchProject = false;
 
 /** Installs this window's startup launch (the project it was started or created for, features/app/windows.ts). */
 export function provideStartupLaunch(launch: Promise<void>) {
   startupLaunch = launch;
+}
+
+/** Notes that this window's startup launch opened the project itself (an explicit launch). */
+export function markStartupLaunchedProject() {
+  startupLaunchProject = true;
+}
+
+/** True when this window's project came from the startup launch, not from a session restore. */
+export function startupLaunchedProject(): boolean {
+  return startupLaunchProject;
+}
+
+/** Tests only. */
+export function _resetStartupLaunchForTests() {
+  startupLaunchProject = false;
 }
 
 /** Settles once the startup launch has opened its project (if any), so a restore doesn't race it. */
@@ -171,7 +187,9 @@ export function relativeDir(root: string, path: string): string {
 
 export function basename(path: string): string {
   if (isVirtualUri(path)) return virtualName(path);
-  const i = path.lastIndexOf("/");
+  // Windows paths (`C:\p\src`, `\\server\share`) separate with `\` too; on POSIX it is a file-name character.
+  const windows = /^([A-Za-z]:[\\/]|\\\\)/.test(path);
+  const i = windows ? Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) : path.lastIndexOf("/");
   return i < 0 ? path : path.slice(i + 1);
 }
 

@@ -184,9 +184,16 @@ async fn a_working_copy_through_the_shared_commands() {
     assert_eq!(kinds(&vcs::vcs_status(&host, "main").await.unwrap()), [("a.txt".into(), ChangeKind::Untracked)]);
     vcs::vcs_stage(&host, "main", vec![a.clone()]).await.unwrap();
     assert_eq!(kinds(&vcs::vcs_status(&host, "main").await.unwrap()), [("a.txt".into(), ChangeKind::Added)]);
-    let rev = vcs::vcs_commit(&host, "main", None, "add a 中文".into(), commit_options(std::slice::from_ref(&a)))
-        .await
-        .unwrap();
+    let rev = vcs::vcs_commit(
+        &host,
+        "main",
+        None,
+        "add a 中文".into(),
+        commit_options(std::slice::from_ref(&a)),
+        ide_core::RequestId::next(),
+    )
+    .await
+    .unwrap();
     assert_eq!(rev, "2");
     let log = vcs::vcs_log(&host, "main", None, LogQuery { limit: 10, ..Default::default() }).await.unwrap();
     assert_eq!(log.iter().map(|c| c.summary.as_str()).collect::<Vec<_>>(), ["add a 中文", "layout"]);
@@ -235,7 +242,16 @@ async fn a_working_copy_through_the_shared_commands() {
     std::fs::write(&a, "merged\n").unwrap();
     vcs::vcs_stage(&host, "main", vec![a.clone()]).await.unwrap();
     assert_eq!(kinds(&vcs::vcs_status(&host, "main").await.unwrap()), [("a.txt".into(), ChangeKind::Modified)]);
-    vcs::vcs_commit(&host, "main", None, "merged".into(), commit_options(std::slice::from_ref(&a))).await.unwrap();
+    vcs::vcs_commit(
+        &host,
+        "main",
+        None,
+        "merged".into(),
+        commit_options(std::slice::from_ref(&a)),
+        ide_core::RequestId::next(),
+    )
+    .await
+    .unwrap();
 
     // VCS › Subversion: properties, locks, repository info, cleanup.
     svn::svn_set_property_options(&host, "main", a.clone(), "review".into(), Some("yes".into()), false).await.unwrap();
@@ -268,8 +284,16 @@ async fn an_image_at_a_revision() {
     let png = root.join("pic.png");
     std::fs::write(&png, b"\x89PNG first").unwrap();
     vcs::vcs_stage(&host, "main", vec![png.clone()]).await.unwrap();
-    let rev =
-        vcs::vcs_commit(&host, "main", None, "pic".into(), commit_options(std::slice::from_ref(&png))).await.unwrap();
+    let rev = vcs::vcs_commit(
+        &host,
+        "main",
+        None,
+        "pic".into(),
+        commit_options(std::slice::from_ref(&png)),
+        ide_core::RequestId::next(),
+    )
+    .await
+    .unwrap();
     std::fs::write(&png, b"\x89PNG second").unwrap();
     let image = vcs::vcs_image_at(&host, "main", png.clone(), rev).await.unwrap().unwrap();
     assert_eq!(image, format!("data:image/png;base64,{}", ide_vfs::base64(b"\x89PNG first")));
@@ -457,9 +481,16 @@ async fn svn_changelists_through_the_backend_changelist_commands() {
 
     // A commit drops the committed file's list.
     fx.svn(&root, &["changelist", "-q", "ui", "a.txt"]);
-    vcs::vcs_commit(&host, "main", Some(root.clone()), "a".into(), commit_options(std::slice::from_ref(&a)))
-        .await
-        .unwrap();
+    vcs::vcs_commit(
+        &host,
+        "main",
+        Some(root.clone()),
+        "a".into(),
+        commit_options(std::slice::from_ref(&a)),
+        ide_core::RequestId::next(),
+    )
+    .await
+    .unwrap();
     assert!(lists().await.is_empty());
 }
 
@@ -741,6 +772,34 @@ async fn a_working_copy_inside_a_git_project() {
     let project = host.open_project("main", &root).unwrap();
     until("the working copy", || !project.backends().is_empty()).await;
     assert_eq!(project.backends()[0].root(), root.join("parts"));
+}
+
+/// Importing a module checked out elsewhere: its working copy is known at once, without a build
+/// sync or reopening the project, and forgotten when the module is removed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_imported_module_is_a_root_of_its_own_at_once() {
+    use ide_workspace::settings::SettingsScope;
+    let Some(fx) = fixture() else { return };
+    let (wc, module) = (fx.checkout("wc"), fx.checkout("module"));
+    let (host, project) = open(&fx.base, &wc).await;
+    for p in [&wc, &module] {
+        std::fs::write(p.join("pom.xml"), "<project><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>a</artifactId><version>1</version></project>").unwrap();
+    }
+    let known = || project.backends().iter().any(|b| b.root() == module);
+    assert!(!known());
+    for (key, value) in [
+        ("projectStructure.contentRoots", module.clone()),
+        ("languages.java.maven.linkedProjects", module.join("pom.xml")),
+    ] {
+        let set = |list: &[PathBuf]| {
+            let value = serde_json::to_string(list).unwrap();
+            ide_host::ops::project::set_settings(&host, "main", SettingsScope::Project, key, &value).unwrap();
+        };
+        set(&[value]);
+        until(&format!("{key}: the module's working copy"), known).await;
+        set(&[]);
+        until(&format!("{key}: no working copy of the removed module"), || !known()).await;
+    }
 }
 
 /// Review #3 Medium-10: a Git project in an unversioned folder of a checkout is the Git
@@ -1054,7 +1113,9 @@ async fn a_working_copy_through_the_server_protocol() {
     assert_eq!(status[0]["unstaged"], "untracked");
     let options = json!({ "amend": false, "signOff": false, "author": null, "runHooks": true, "stage": [notes] });
     let revision =
-        invoke("vcs_commit", json!({ "repo": null, "message": "Add notes", "options": options })).await.unwrap();
+        invoke("vcs_commit", json!({ "repo": null, "message": "Add notes", "options": options, "request": 1 }))
+            .await
+            .unwrap();
     assert_eq!(revision, "2");
     assert_eq!(invoke("vcs_status", json!({})).await.unwrap(), json!([]));
     let query = json!({ "branch": null, "path": null, "author": null, "text": null, "skip": 0, "limit": 10 });

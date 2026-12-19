@@ -6,8 +6,8 @@ import type { BuildModel, RunConfig } from "@/platform/ipc";
 import { useContributions } from "@/workbench/contributions";
 import { GradleView, MavenView } from "./BuildToolView";
 import { activate } from "./index";
-import { gradleProjectKey } from "./model";
-import { useBuild } from "./store";
+import { ALL_PHASES, gradleProjectKey } from "./model";
+import { DEFAULT_SETTINGS, readSettings, useBuild } from "./store";
 import styles from "./BuildTools.module.css";
 
 const mavenModel: BuildModel = {
@@ -85,8 +85,10 @@ describe("build tools feature", () => {
       "maven.executeGoal",
       "maven.generateSources",
       "maven.importExternal",
+      "maven.openSettingsXml",
       "maven.reload",
       "maven.settings",
+      "maven.toggleBasicPhasesOnly",
       "maven.toggleOffline",
       "maven.toggleSkipTests",
     ]);
@@ -150,6 +152,63 @@ describe("build tools feature", () => {
       args: ["test", "-DskipTests", "-Pci,!dev"],
       kind: "maven",
     });
+  });
+
+  it("Show Basic Phases Only in the ⋮ menu switches Lifecycle between the basic and all phases", async () => {
+    const started: unknown[] = [];
+    const off = registerAction({
+      id: "run.runConfig",
+      title: "Run",
+      hidden: true,
+      run: ({ arg }) => void started.push(arg),
+    });
+    act(() =>
+      useBuild.setState({
+        root: "/p",
+        model: mavenModel,
+        settings: DEFAULT_SETTINGS,
+        expanded: { maven: new Set(["mvn:pom.xml", "mvn:pom.xml:lifecycle"]), gradle: new Set() },
+      }),
+    );
+    expect(useContributions.getState().toolWindows.get("maven")?.headerMenu).toEqual([
+      { kind: "action", action: "maven.toggleBasicPhasesOnly" },
+    ]);
+    const toggle = allActions().find((a) => a.id === "maven.toggleBasicPhasesOnly")!;
+    expect(toggle.toggled?.()).toBe(true);
+    render(<MavenView />);
+    // The rows between Lifecycle and Plugins.
+    const phases = () => {
+      const rows = screen.queryAllByRole("treeitem").map((row) => row.textContent);
+      return rows.slice(rows.indexOf("Lifecycle") + 1, rows.indexOf("Plugins"));
+    };
+    const basic = ["clean", "validate", "compile", "test", "package", "verify", "install", "site", "deploy"];
+    expect(phases()).toEqual(basic);
+    expect(screen.queryByText("integration-test")).toBeNull();
+
+    await act(() => executeAction("maven.toggleBasicPhasesOnly"));
+    expect(toggle.toggled?.()).toBe(false);
+    expect(JSON.parse(localStorage.getItem("openidea.buildTools:/p")!).basicPhasesOnly).toBe(false);
+    expect(phases()).toEqual(ALL_PHASES);
+    await act(async () => {
+      screen.getByText("integration-test").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    });
+    off();
+    expect((started[0] as { config: RunConfig }).config).toMatchObject({
+      name: "spring-demo [integration-test]",
+      args: ["integration-test"],
+    });
+
+    await act(() => executeAction("maven.toggleBasicPhasesOnly"));
+    expect(phases()).toEqual(basic);
+    expect(screen.queryByText("integration-test")).toBeNull();
+  });
+
+  it("remembers Show Basic Phases Only per project and keeps it on for older settings", () => {
+    localStorage.setItem("openidea.buildTools:/off", JSON.stringify({ basicPhasesOnly: false }));
+    localStorage.setItem("openidea.buildTools:/old", JSON.stringify({ maven: { offline: true } }));
+    expect(readSettings("/off").basicPhasesOnly).toBe(false);
+    expect(readSettings("/old")).toMatchObject({ basicPhasesOnly: true, maven: { offline: true } });
+    expect(readSettings("/missing").basicPhasesOnly).toBe(true);
   });
 
   it("does not mark Gradle test tasks as skipped when Maven Skip Tests is on", async () => {

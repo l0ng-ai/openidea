@@ -10,6 +10,7 @@ describe("agent chat settings", () => {
       showCost: false,
       smoothText: true,
       fitWindowWidth: false,
+      optimizePromptButton: true,
       dictationButton: true,
       readAloudVoice: "",
       readAloudSpeed: "normal",
@@ -19,10 +20,12 @@ describe("agent chat settings", () => {
       expandToolOutput: false,
       sendWith: "enter",
       whileRunning: "queue",
+      attachOpenFile: true,
       newTaskApprovals: "bypass",
       networkRetryWindow: "1h",
       resumeInterrupted: "ask",
       confirmTerminateOnClose: true,
+      idleReleaseMinutes: 5,
       chatUseUiFont: true,
       chatFontFamily: "Inter",
       chatFontFallback: "",
@@ -32,6 +35,7 @@ describe("agent chat settings", () => {
       codeFontFallback: "",
       codeFontSize: 13,
       defaults: {},
+      customModels: {},
       mcpServers: {},
       mcpRegistryUrl: "",
       skills: {},
@@ -99,26 +103,38 @@ describe("agent chat settings", () => {
         thinking: "collapsed",
         toolCalls: "nope",
         sendWith: "modEnter",
+        attachOpenFile: false,
         newTaskApprovals: "ask",
         networkRetryWindow: "4h",
         resumeInterrupted: "window",
         confirmTerminateOnClose: false,
+        idleReleaseMinutes: 30,
         defaults: { claude: { model: "opus", effort: 3 }, codex: "x" },
+        customModels: { codex: ["relay/glm-6", 3], claude: "x" },
       },
     }).agents;
     expect(stored).toMatchObject({
       thinking: "collapsed",
       toolCalls: "grouped",
       sendWith: "modEnter",
+      attachOpenFile: false,
       newTaskApprovals: "ask",
       networkRetryWindow: "4h",
       resumeInterrupted: "window",
       confirmTerminateOnClose: false,
+      idleReleaseMinutes: 30,
       defaults: { claude: { model: "opus" }, codex: {} },
+      customModels: { codex: ["relay/glm-6"], claude: [] },
     });
     expect(validateSettings({ agents: { newTaskApprovals: "never" } }).agents.newTaskApprovals).toBe("bypass");
     expect(validateSettings({ agents: { networkRetryWindow: "99h" } }).agents.networkRetryWindow).toBe("1h");
     expect(validateSettings({ agents: { resumeInterrupted: "always" } }).agents.resumeInterrupted).toBe("ask");
+    expect(validateSettings({ agents: { idleReleaseMinutes: 0 } }).agents.idleReleaseMinutes).toBe(0);
+    expect(validateSettings({ agents: { idleReleaseMinutes: -1 } }).agents.idleReleaseMinutes).toBe(0);
+    expect(validateSettings({ agents: { idleReleaseMinutes: 1440 } }).agents.idleReleaseMinutes).toBe(1440);
+    expect(validateSettings({ agents: { idleReleaseMinutes: 5000 } }).agents.idleReleaseMinutes).toBe(1440);
+    expect(validateSettings({ agents: { idleReleaseMinutes: 12.6 } }).agents.idleReleaseMinutes).toBe(13);
+    expect(validateSettings({ agents: { idleReleaseMinutes: "off" } }).agents.idleReleaseMinutes).toBe(5);
     expect(
       validateSettings({
         agents: {

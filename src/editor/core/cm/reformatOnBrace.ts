@@ -1,0 +1,439 @@
+/**
+ * Smart Keys › Reformat block on typing '}': when a typed `}` closes a
+ * multi-line `{ … }` block, reformat the block with the language server's
+ * range formatting when available, and fall back to syntax-tree re-indentation
+ * otherwise. Edits merge into the typing undo step via {@link joinBraceReformat}.
+ */
+import { Transaction, type EditorState, type Extension } from "@codemirror/state";
+import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
+import {
+  IndentContext,
+  StreamLanguage,
+  StringStream,
+  forceParsing,
+  getIndentation,
+  indentString,
+  language as languageFacet,
+  matchBrackets,
+  syntaxTree,
+} from "@codemirror/language";
+import { Tree, type NodeProp, type SyntaxNode } from "@lezer/common";
+import { highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
+import {
+  blockRangeFormatter,
+  reformatOnBraceAnnotation,
+  type BlockFormatContext,
+  type BlockRangeFormatter,
+} from "@/editor/api";
+import { formatExcluded, guardFormatChanges, protectedRegions, type FormatGuardOptions } from "@/platform/formatGuard";
+import { useProject } from "@/platform/project";
+import { literalAt, literalRanges } from "./literals";
+
+/** Text-like languages where `{ … }` in prose is not an indented code block. */
+const PROSE_LANGS = new Set([
+  "plaintext",
+  "markdown",
+  "mdx",
+  "asciidoc",
+  "restructuredtext",
+  "log",
+  "diff",
+  "ignore",
+  "gitattributes",
+]);
+
+const PARSE_BUDGET_MS = 50;
+/** Matches `@codemirror/language`'s `MaxIndentScanDist` when scanning StreamLanguage state. */
+const MAX_STREAM_SCAN = 10_000;
+
+/**
+ * Lezer node names representing string literals (including PHP heredocs/nowdocs,
+ * Java text blocks, JS/TS template strings, Rust/C++ raw strings, C++ strings).
+ * Deliberately excludes bare `Template` (PHP root node) and C++ `Template*` nodes.
+ */
+const STRING_NODE =
+  /(?:^|[^A-Za-z])(String|TextBlock|Heredoc|Nowdoc|RawString|TemplateString|VerbatimString|StringLiteral)/;
+const INTERPOLATION_NODE = /Interpolation|TemplateExpression/;
+
+const literalHighlighter = tagHighlighter([
+  { tag: t.comment, class: "comment" },
+  { tag: t.string, class: "string" },
+  { tag: t.regexp, class: "regexp" },
+  { tag: t.special(t.brace), class: "templateDelimiter" },
+]);
+const stringHighlighter = tagHighlighter([{ tag: t.string, class: "string" }]);
+
+export interface BraceBlock {
+  /** Start of the opening `{` line. */
+  from: number;
+  /** End of the typed `}` (`head`). */
+  to: number;
+  openLine: number;
+  closeLine: number;
+}
+
+export interface ReformatOnBraceOptions {
+  path: string;
+  language?: string;
+  guard: FormatGuardOptions;
+}
+
+/**
+ * CodeMirror `history({ joinToEvent })` predicate: merges the block reformat
+ * transaction into the immediately preceding `}` typing undo step.
+ */
+export function joinBraceReformat(tr: Transaction, isAdjacent: boolean): boolean {
+  return isAdjacent || !!tr.annotation(reformatOnBraceAnnotation);
+}
+
+/**
+ * Returns the committed syntax tree when it covers `pos` (or the empty tree for
+ * fallback-indented languages without a parser), and `null` when an active
+ * parser's committed tree stops before `pos`.
+ */
+function parseTreeThrough(state: EditorState, pos: number): Tree | null {
+  const tree = syntaxTree(state);
+  if (!state.facet(languageFacet)) return tree;
+  return tree.length >= pos ? tree : null;
+}
+
+function enclosingStringNodeRange(node: SyntaxNode | null, pos: number): { from: number; to: number } | null {
+  for (let cur = node; cur; cur = cur.parent) {
+    if (INTERPOLATION_NODE.test(cur.name)) return null;
+    if (STRING_NODE.test(cur.name) && cur.from <= pos && pos < cur.to) return { from: cur.from, to: cur.to };
+  }
+  return null;
+}
+
+/**
+ * Structural string literal enclosing `pos`: checks the outer tree first (catching
+ * `parseMixed` injected strings like Java `@Query("""…""")` and JS ``css`…` ``),
+ * then the inner tree (catching strings inside embedded code like Markdown fences).
+ */
+function structuralStringAt(tree: Tree, pos: number): { from: number; to: number } | null {
+  if (tree.length === 0) return null;
+  return (
+    enclosingStringNodeRange(tree.resolve(pos, 1), pos) ?? enclosingStringNodeRange(tree.resolveInner(pos, 1), pos)
+  );
+}
+
+function isHighlightedLiteralAt(tree: Tree, pos: number): boolean {
+  if (tree.length === 0) return false;
+  let hit = false;
+  highlightTree(
+    tree,
+    literalHighlighter,
+    (from, to) => {
+      if (from <= pos && pos < to) hit = true;
+    },
+    pos,
+    Math.min(tree.length, pos + 1),
+  );
+  return hit;
+}
+
+function isInsideLiteral(state: EditorState, tree: Tree, pos: number): boolean {
+  if (tree.length === 0) return literalAt(state, pos) !== null;
+  return structuralStringAt(tree, pos) !== null || isHighlightedLiteralAt(tree, pos);
+}
+
+/**
+ * The multi-line `{ … }` block closed by a `}` right before `head`, or `null`
+ * when `head` is not after a `}`, the brace is inside a string/comment/regex,
+ * no matching `{` exists, the syntax tree is incomplete on a large file, or
+ * both braces sit on the same line.
+ */
+export function findClosingBlock(state: EditorState, head: number, language?: string): BraceBlock | null {
+  if (head < 1 || head > state.doc.length) return null;
+  const bracePos = head - 1;
+  if (state.sliceDoc(bracePos, head) !== "}") return null;
+  // Prose documents don't indent `{ … }`, unless the caret is inside an embedded code block
+  // (e.g. a fenced block in Markdown) that contributes its own `indentOnInput`.
+  if (language && PROSE_LANGS.has(language) && state.languageDataAt("indentOnInput", head).length === 0) return null;
+
+  const tree = parseTreeThrough(state, head);
+  if (!tree) return null;
+  if (isInsideLiteral(state, tree, bracePos)) return null;
+
+  const match = matchBrackets(state, head, -1, { brackets: "{}" });
+  if (!match?.matched || !match.end) return null;
+  if (match.end.from >= bracePos || state.sliceDoc(match.end.from, match.end.to) !== "{") return null;
+  if (isInsideLiteral(state, tree, match.end.from)) return null;
+
+  const openLine = state.doc.lineAt(match.end.from);
+  const closeLine = state.doc.lineAt(bracePos);
+  if (openLine.number >= closeLine.number) return null;
+  return { from: openLine.from, to: head, openLine: openLine.number, closeLine: closeLine.number };
+}
+
+function stringLiteralRanges(
+  state: EditorState,
+  tree: Tree,
+  from: number,
+  to: number,
+): Array<{ from: number; to: number }> {
+  if (tree.length === 0) {
+    return literalRanges(state)
+      .filter((r) => r.kind === "string" && r.to > from && r.from < to)
+      .map((r) => ({ from: r.from, to: r.to }));
+  }
+  const out: Array<{ from: number; to: number }> = [];
+  highlightTree(
+    tree,
+    stringHighlighter,
+    (start, end) => {
+      const last = out[out.length - 1];
+      if (last && last.to >= start) last.to = Math.max(last.to, end);
+      else if (end > start) out.push({ from: start, to: end });
+    },
+    Math.max(0, from - 1),
+    Math.min(tree.length, to + 1),
+  );
+  return out;
+}
+
+function isStringContinuation(tree: Tree, ranges: readonly { from: number; to: number }[], lineStart: number): boolean {
+  const structural = structuralStringAt(tree, lineStart);
+  if (structural && structural.from < lineStart && structural.to > lineStart) return true;
+  for (const r of ranges) {
+    if (r.from >= lineStart) break;
+    if (r.to > lineStart) return true;
+  }
+  return false;
+}
+
+function isStringToken(tok: string | null): boolean {
+  if (!tok) return false;
+  return tok.split(" ").some((name) => name === "string" || name === "stringRaw" || name.startsWith("string."));
+}
+
+function hasActiveLiteralFrame(st: unknown): boolean {
+  if (!st || typeof st !== "object" || !("frames" in st)) return false;
+  const frames = (st as { frames?: unknown }).frames;
+  if (!Array.isArray(frames)) return false;
+  return frames.some((f) => !!f && typeof f === "object" && !!(f as { literal?: unknown }).literal);
+}
+
+interface InternalStreamParser {
+  startState: (unit: number) => unknown;
+  copyState?: (s: unknown) => unknown;
+  blankLine?: (s: unknown, unit: number) => void;
+  token: (stream: StringStream, s: unknown) => string | null;
+}
+
+interface InternalStreamLanguage {
+  streamParser: InternalStreamParser;
+  stateAfter: NodeProp<unknown>;
+}
+
+/** Walks `StreamLanguage`'s cached `stateAfter` checkpoints to resume just before `before`. */
+function findStreamCheckpoint(
+  stateAfter: NodeProp<unknown>,
+  copy: (s: unknown) => unknown,
+  tree: Tree,
+  off: number,
+  before: number,
+): { state: unknown; pos: number } | null {
+  const saved = off + tree.length <= before ? tree.prop(stateAfter) : undefined;
+  if (saved !== undefined) return { state: copy(saved), pos: off + tree.length };
+  for (let i = tree.children.length - 1; i >= 0; i--) {
+    const child = tree.children[i];
+    const pos = off + tree.positions[i]!;
+    if (child instanceof Tree && pos < before) {
+      const found = findStreamCheckpoint(stateAfter, copy, child, pos, before);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+/**
+ * For `StreamLanguage` modes (whose line-by-line tokens never span `\n`), returns the
+ * 1-based line numbers in `[from, to]` that begin inside an unclosed string literal
+ * (resuming from the nearest cached `stateAfter` checkpoint on `tree` in O(block)).
+ */
+function streamStringContinuationLines(state: EditorState, tree: Tree, from: number, to: number): Set<number> | null {
+  const out = new Set<number>();
+  const lang = state.facet(languageFacet);
+  if (!(lang instanceof StreamLanguage)) return out;
+  const internal = lang as unknown as InternalStreamLanguage;
+  const parser = internal.streamParser;
+  const unit = state.tabSize;
+  const copy = (s: unknown) =>
+    parser.copyState ? parser.copyState(s) : s && typeof s === "object" ? { ...(s as object) } : s;
+  const checkpoint =
+    internal.stateAfter && tree.length > 0 ? findStreamCheckpoint(internal.stateAfter, copy, tree, 0, from) : null;
+  const resumePos = checkpoint ? Math.min(checkpoint.pos + 1, state.doc.length) : 0;
+  if (from - resumePos > MAX_STREAM_SCAN) return null;
+  const st = checkpoint ? checkpoint.state : parser.startState(unit);
+  const startLine = state.doc.lineAt(from).number;
+  const endLine = state.doc.lineAt(to).number;
+  const scanStartLine = state.doc.lineAt(resumePos).number;
+  for (let n = scanStartLine; n <= endLine; n++) {
+    if (n >= startLine && n > 1) {
+      if (hasActiveLiteralFrame(st) || isStringToken(parser.token(new StringStream("x", unit, unit), copy(st)))) {
+        out.add(n);
+      }
+    }
+    const text = state.doc.line(n).text;
+    if (!text.length) {
+      parser.blankLine?.(st, unit);
+    } else {
+      const stream = new StringStream(text, unit, unit);
+      while (!stream.eol()) {
+        const before = stream.pos;
+        parser.token(stream, st);
+        if (stream.pos === before) stream.next();
+        stream.start = stream.pos;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Syntax-tree re-indentation of every line in `[from, to]`, leaving continuation
+ * lines of multi-line string literals (Java text blocks, PHP heredocs/nowdocs,
+ * raw strings, C++ backslash-continued strings, template literals, injected
+ * strings, and `StreamLanguage` multi-line strings) and `@formatter:off` protected
+ * regions untouched.
+ */
+export function reindentBlockRange(
+  state: EditorState,
+  from: number,
+  to: number,
+  guard?: FormatGuardOptions,
+): Array<{ from: number; to: number; insert: string }> {
+  const tree = parseTreeThrough(state, to);
+  if (!tree) return [];
+  const strings = stringLiteralRanges(state, tree, from, to);
+  const streamContinuations = streamStringContinuationLines(state, tree, from, to);
+  if (!streamContinuations) return [];
+  const text = guard?.formatterTagsEnabled ? state.doc.toString() : null;
+  const skipped = text && guard ? protectedRegions(text, guard) : [];
+  const updated: Record<number, number> = Object.create(null);
+  const context = new IndentContext(state, {
+    overrideIndentation: (start) => updated[start] ?? -1,
+  });
+  const changes: Array<{ from: number; to: number; insert: string }> = [];
+  for (let pos = from; pos <= to;) {
+    const line = state.doc.lineAt(pos);
+    pos = line.to + 1;
+    if (streamContinuations.has(line.number) || isStringContinuation(tree, strings, line.from)) continue;
+    if (skipped.some((r) => line.from >= r.from && line.from <= r.to)) continue;
+    let indent = getIndentation(context, line.from);
+    if (indent == null) continue;
+    if (!/\S/.test(line.text)) indent = 0;
+    const cur = /^[ \t]*/.exec(line.text)![0];
+    const norm = indentString(state, indent);
+    if (cur !== norm) {
+      updated[line.from] = indent;
+      changes.push({ from: line.from, to: line.from + cur.length, insert: norm });
+    }
+  }
+  return guard && text ? guardFormatChanges(text, changes, guard) : changes;
+}
+
+/** Returns caret position and timestamp when `u` was a single-caret typing edit inserting `}`. */
+function typedClosingBrace(u: ViewUpdate): { head: number; time: number | undefined } | null {
+  if (!u.docChanged || u.view.composing || u.state.readOnly) return null;
+  const sel = u.state.selection;
+  if (sel.ranges.length !== 1 || !sel.main.empty) return null;
+  const head = sel.main.head;
+  if (head < 1 || u.state.sliceDoc(head - 1, head) !== "}") return null;
+
+  let typedAt = -1;
+  let typedTime: number | undefined;
+  for (const tr of u.transactions) {
+    if (!tr.docChanged) continue;
+    if (tr.isUserEvent("input.type")) {
+      if (typedAt >= 0) return null;
+      let count = 0;
+      let end = -1;
+      tr.changes.iterChanges((_fromA, _toA, fromB, toB, inserted) => {
+        count++;
+        const text = inserted.toString();
+        if (text === "}" || (/^[ \t]*\}$/.test(text) && fromB === tr.newDoc.lineAt(toB).from)) end = toB;
+      });
+      if (count !== 1 || end < 0) return null;
+      typedAt = end;
+      typedTime = tr.annotation(Transaction.time);
+    } else if (typedAt >= 0) {
+      // Map through sequential follow-ups in the same dispatch (e.g. indentOnInput).
+      typedAt = tr.changes.mapPos(typedAt, 1);
+    } else {
+      return null;
+    }
+  }
+  return typedAt === head ? { head, time: typedTime } : null;
+}
+
+/** Reformat the closed multi-line `{ … }` block when the user types `}`. */
+export function reformatOnBrace(options: ReformatOnBraceOptions): Extension {
+  return ViewPlugin.fromClass(
+    class {
+      destroyed = false;
+      seq = 0;
+
+      update(u: ViewUpdate) {
+        const typed = typedClosingBrace(u);
+        if (!typed) return;
+        const root = useProject.getState().project?.root ?? null;
+        if (options.path && formatExcluded(options.path, root, options.guard.doNotFormat)) return;
+
+        const mySeq = ++this.seq;
+        const expectedDoc = u.state.doc;
+        const expectedSelection = u.state.selection;
+        const formatter = u.state.facet(blockRangeFormatter);
+        const isCurrent = () =>
+          !this.destroyed &&
+          this.seq === mySeq &&
+          !u.view.state.readOnly &&
+          u.view.state.doc === expectedDoc &&
+          u.view.state.selection.eq(expectedSelection);
+        queueMicrotask(() => {
+          void this.reformat(u.view, typed, isCurrent, formatter);
+        });
+      }
+
+      async reformat(
+        view: EditorView,
+        typed: { head: number; time: number | undefined },
+        isCurrent: () => boolean,
+        formatter: BlockRangeFormatter | null,
+      ) {
+        if (!isCurrent()) return;
+        // Commit the syntax tree through `typed.head` before matching brackets or computing indents,
+        // so `syntaxTree(view.state)` is never truncated past the initial parse window.
+        if (view.state.facet(languageFacet) && syntaxTree(view.state).length < typed.head) {
+          forceParsing(view, typed.head, PARSE_BUDGET_MS);
+          if (!isCurrent()) return;
+        }
+        const block = findClosingBlock(view.state, typed.head, options.language);
+        if (!block) return;
+        const ctx: BlockFormatContext = { from: block.from, to: block.to, typedTime: typed.time, isCurrent };
+        if (formatter) {
+          const handled = await formatter(view, ctx).catch(() => false);
+          if (handled || !isCurrent()) return;
+        }
+        const state = view.state;
+        const changes = reindentBlockRange(state, ctx.from, ctx.to, options.guard);
+        if (!changes.length) return;
+        const changeSet = state.changes(changes);
+        view.dispatch({
+          changes: changeSet,
+          selection: state.selection.map(changeSet, -1),
+          annotations: [
+            reformatOnBraceAnnotation.of(true),
+            ...(ctx.typedTime !== undefined ? [Transaction.time.of(ctx.typedTime)] : []),
+          ],
+          scrollIntoView: false,
+        });
+      }
+
+      destroy() {
+        this.destroyed = true;
+      }
+    },
+  );
+}

@@ -68,6 +68,8 @@ Codex keeps its own project trust decision. If it disables the current project's
 
     Available models depend on the installed agent and account. If a selected model is removed, choose another before starting. Refreshing does not change running tasks.
 
+    Claude Code and Codex also run models they don't list, such as those of a relay service: type the model ID in the model picker, or under **New Tasks** in **Settings › Agents › Coding Agents**, and choose **Use "…"**. Enter takes the first listed match; when none matches, it uses the typed ID. The ID is sent as typed and stays in the list. If the agent or service refuses it, the task shows their error.
+
     The version below the prompt is reported by a fresh agent initialization when this page is shown or the window regains focus. After updating a CLI, return to this page to refresh it. This does not restart running tasks; an already running agent process keeps its original version until it exits.
 
   </Step>
@@ -92,7 +94,7 @@ In an existing chat, open **Model › Refresh models** to discover newly availab
 
 The model picker of an existing chat offers the agent's current model list, the same one New Task uses, plus the model the chat runs. It doesn't depend on what that chat's session reported when it started, so a model found by a refresh in any chat or in New Task can be chosen in every chat of that agent.
 
-**Optimize Prompt** (left of Send, also in Find Action) sends the draft text to the displayed agent and model for a rewrite. This uses the agent's quota and may send text to its cloud provider. Attachments stay in the composer. The action is available for a single agent with a read-only mode in a local project. You can **Cancel** while it runs. Review the replacement before sending or choose **Undo** to restore your draft. If you edit the draft while waiting, your edits take precedence.
+**Optimize Prompt** (left of Send, also in Find Action) sends the draft text to the displayed agent and model for a rewrite. This uses the agent's quota and may send text to its cloud provider. Attachments stay in the composer. The action is available for a single agent with a read-only mode in a local project. To hide the button, turn off **Settings › Agents › General › Show the Optimize Prompt button**. You can **Cancel** while it runs. Review the replacement before sending or choose **Undo** to restore your draft. If you edit the draft while waiting, your edits take precedence.
 
 **Focus Agent Input** defaults to `⌘L` on macOS and `Ctrl+L` on Windows / Linux in every built-in keymap. When focus is inside your writable task conversation, in either an editor tab or the tool window, it returns focus to the message input without changing your draft, caret position or selection—even when pressed repeatedly. It does not send a message or jump through message history.
 
@@ -132,7 +134,7 @@ Tasks open in editor tabs by default. **Chat in Tool Window** and **Chat in Edit
 
 Pinned tasks sit above every group. **Move to Group** puts a task in a group of your own, and so does dropping it on a group header; **New Group…** in the tool window's options menu (⋯) creates an empty one, and a group's own menu renames or removes it. Groups and pins are kept per project.
 
-Tasks are saved per project and survive restarts. When the agent supports resuming sessions, the conversation continues where it left off on the next message; such an agent is also stopped after five idle minutes and started again when you send the next message.
+Tasks are saved per project and survive restarts. When the agent supports resuming sessions, the conversation continues where it left off on the next message; such an agent is also stopped after five idle minutes by default and started again when you send the next message. Adjust **Settings › Agents › General › Stop idle resumable agents after** (`agents.idleReleaseMinutes` in global `settings.toml`, 0 to 1440; `0` disables idle release) to keep idle agents running longer.
 
 ## Manage agents
 
@@ -228,6 +230,7 @@ Any agent that speaks ACP over stdio can be added with an agent file, `agents/<i
 name = "My Agent"
 command = "/usr/local/bin/my-agent"
 args = ["--acp"]
+icon = "~/icons/my-agent.svg"
 
 [env]
 MY_AGENT_LOG = "info"
@@ -246,6 +249,14 @@ MY_AGENT_LOG = "info"
   Extra environment variables for the agent process. OpenIDEA moves their values to the OS credential store the next
   time it reads the file, and keeps only the names in it (with empty values). An agent installed from the ACP Registry
   keeps the environment its registry entry sets in the file.
+</ParamField>
+<ParamField path="icon" type="string">
+  An SVG or PNG file shown as the agent's logo: an absolute path, or one starting with `~/`, on the machine the agent
+  runs on, up to 64 KiB. Put it above `[env]`. You can also set it in **Settings › Agents › Coding Agents**. If the file
+  can't be used, OpenIDEA logs a warning and shows the default icon; the agent still starts.
+</ParamField>
+<ParamField path="iconDark" type="string">
+  The logo in dark themes. Defaults to `icon`.
 </ParamField>
 <ParamField path="driver" type="string" default="acp">
   `acp` for an ACP agent. `claude` and `codex` use the Claude Code and Codex protocols instead.

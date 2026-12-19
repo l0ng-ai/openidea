@@ -35,7 +35,16 @@ import { OverlayHost } from "@/workbench/OverlayHost";
 import { TitleBar } from "@/workbench/TitleBar";
 import { WindowResizeHandles } from "@/workbench/WindowResizeHandles";
 import { useApplyTheme, windowBackgroundHex } from "@/workbench/theme";
-import { DIFF_KIND, diffInput, diffTitle, loadSide, openDiff, type DiffData, type DiffSide } from "./diffInput";
+import {
+  DIFF_KIND,
+  diffInput,
+  diffTitle,
+  diffWindowShows,
+  loadSide,
+  openDiff,
+  type DiffData,
+  type DiffSide,
+} from "./diffInput";
 import { DiffFontZoomProvider } from "./diffFontZoom";
 import { saveStagedDocuments } from "./stagedDocument";
 import { refreshNow, useVcs } from "./store";
@@ -47,6 +56,8 @@ const DiffEditor = lazyComponent(() => import("./DiffEditor").then((m) => m.Diff
 const OPEN_SOURCE = "openidea://diff/open-source";
 /** Opens a diff in an editor tab of the project window (IDEA's "Show Diff in Editor Tab"). */
 const OPEN_DIFF = "openidea://diff/open-diff";
+/** The diff this window now shows, for the project window's changes trees to select its file. */
+const SHOWN_DIFF = "openidea://diff/shown";
 const LAUNCH_EVENT = "openidea://launch";
 
 const useDiff = create<{
@@ -124,6 +135,8 @@ export function activateDiffWindow(parent: string): () => void {
     if (disposed) return;
     useDiff.setState({ data, error: null });
     showCaption(diffCaption(data));
+    const { chain: _chain, ...shown } = data;
+    void emitTo(parent, SHOWN_DIFF, shown).catch(() => {});
   };
   provideEditorService({
     openFile: (path, options) => openSource(parent, path, options),
@@ -217,7 +230,9 @@ export function activateDiffWindow(parent: string): () => void {
       flushSync(() => useDiff.setState({ closing: true }));
       await enqueue(async () => {
         try {
-          if (documents.dirty() && useProject.getState().settings?.files?.autoSave === false) {
+          // Decided before the prompt: the answer is about this save, whatever the settings become meanwhile.
+          const autoSave = useProject.getState().settings?.files?.autoSave !== false;
+          if (documents.dirty() && !autoSave) {
             const answer = await ask({
               title: tx("Save local changes?"),
               body: tx("Save the files edited in this diff before closing."),
@@ -228,7 +243,7 @@ export function activateDiffWindow(parent: string): () => void {
               return;
             }
           }
-          await documents.saveAndHandOff(parent, save);
+          await documents.saveAndHandOff(parent, autoSave, saveStagedDocuments);
           await documents.dispose();
           closed = true;
         } catch (error) {
@@ -342,6 +357,7 @@ export function installDiffEditorHost(): () => void {
       }
     })
     .then(keep);
+  void native.listen<DiffData>(SHOWN_DIFF, ({ payload }) => diffWindowShows(payload)).then(keep);
   void native
     .listen<DiffData>(OPEN_DIFF, ({ payload }) => {
       if (!projectFolder(useProject.getState().project, payload.path)) return;

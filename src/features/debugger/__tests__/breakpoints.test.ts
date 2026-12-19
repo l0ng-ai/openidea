@@ -185,3 +185,21 @@ describe("breakpoint store", () => {
     expect(breakpointsOf("/x").map((b) => b.line)).toEqual([3]);
   });
 });
+
+describe("Evaluate and log (#10818)", () => {
+  it("sends a non-suspending breakpoint's expression as one {expression} of the logpoint", () => {
+    const list = [makeBreakpoint(1, { suspend: false, logHit: true, logExpression: "count = 5" })];
+    expect(toBackend(list, false, "/p/A.java")[0]!.logMessage).toBe("Breakpoint reached at A.java:2\n{count = 5}");
+    expect(isConditional(makeBreakpoint(1, { logExpression: "x" }))).toBe(true);
+  });
+
+  it("keeps the expression across a reload", () => {
+    localStorage.setItem(
+      "openidea.debugger.breakpoints:/expr",
+      JSON.stringify({ files: { "/y": [{ id: "a", line: 3, logExpression: "count = 5" }] } }),
+    );
+    loadBreakpoints("/expr");
+    expect(breakpointsOf("/y")[0]).toMatchObject({ logExpression: "count = 5", logMessage: null });
+    expect(breakpointsOf("/y")[0]!.suspend).toBeUndefined();
+  });
+});

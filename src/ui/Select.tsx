@@ -13,7 +13,7 @@ import clsx from "clsx";
 import { Icon, type IconName } from "./icons";
 import { Popup } from "./Popup";
 import { List, listNavigate } from "./List";
-import { tx, useGivenTx } from "@/platform/i18n";
+import { useGivenTx } from "@/platform/i18n";
 import { SearchField } from "./Input";
 import { useFormFactor } from "@/platform/formFactor";
 import { HighlightedText } from "./HighlightedText";
@@ -61,6 +61,7 @@ export interface SelectProps<V extends string = string> {
   searchable?: boolean;
   /** Align descriptive details in a shared column rather than trailing metadata at the right. */
   alignDetails?: boolean;
+  searchPlaceholder?: string;
   /** Optional choice for an exact value entered into the search field. */
   customOption?: (query: string) => SelectOption<V>;
   /** The option under the pointer or keyboard while the list is open; `null` once it closes. */
@@ -91,6 +92,7 @@ export interface SelectListboxProps<V extends string = string> {
   /** Called with the chosen option; closing, if any, is the caller's. */
   onChoose: (value: V) => void;
   searchable?: boolean;
+  searchPlaceholder?: string;
   /** Align details for rows with the same leading icon/check slots. */
   alignDetails?: boolean;
   customOption?: (query: string) => SelectOption<V>;
@@ -116,6 +118,7 @@ export function SelectListbox<V extends string = string>({
   onChoose,
   searchable = false,
   alignDetails = false,
+  searchPlaceholder = "Search…",
   customOption,
   initialQuery = "",
   searchLabel,
@@ -266,16 +269,15 @@ export function SelectListbox<V extends string = string>({
         })()
       : options;
   const typed = query.trim();
-  const custom =
-    searchable &&
-    typed &&
-    customOption &&
-    !options.some((o) => !o.section && (o.value === typed || labelOf(o) === typed))
-      ? customOption(typed)
-      : undefined;
+  const isTyped = (o: SelectOption<V>) => !o.section && (o.value === typed || labelOf(o) === typed);
+  const custom = searchable && typed && customOption && !options.some(isTyped) ? customOption(typed) : undefined;
   const filtered = custom ? [...matching, custom] : matching;
 
-  const preferred = active ?? filtered.findIndex((o) => o.value === value && !unavailable(o));
+  const current = filtered.findIndex((o) => o.value === value && !unavailable(o));
+  // Where exact values can be typed, Enter takes the entry typed out in full, even when others
+  // that contain it come first, and an empty field keeps the current one.
+  const searched = customOption && (typed ? matching.findIndex(isTyped) : current);
+  const preferred = active === null ? current : active === -1 ? (searched ?? -1) : active;
   const activeIndex =
     filtered[preferred] && !unavailable(filtered[preferred]!) ? preferred : filtered.findIndex((o) => !unavailable(o));
 
@@ -364,7 +366,7 @@ export function SelectListbox<V extends string = string>({
               const end = e.currentTarget.value.length;
               e.currentTarget.setSelectionRange(end, end);
             }}
-            placeholder={tx("Search…")}
+            placeholder={given(searchPlaceholder)}
             aria-label={searchLabel}
             aria-controls={listId}
             aria-activedescendant={activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined}
@@ -486,6 +488,7 @@ export function Select<V extends string = string>({
   renderValue,
   searchable = false,
   alignDetails = false,
+  searchPlaceholder,
   customOption,
   onPreview,
   onOpen,
@@ -569,6 +572,7 @@ export function Select<V extends string = string>({
           options={options}
           searchable={searchable}
           alignDetails={alignDetails}
+          searchPlaceholder={searchPlaceholder}
           customOption={customOption}
           initialQuery={initialQuery}
           onPreview={preview}

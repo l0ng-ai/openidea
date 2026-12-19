@@ -235,3 +235,43 @@ for (const softWrap of [false, true]) {
     expect(selected.split("\n")).toEqual(["first", "", "second"]);
   });
 }
+
+for (const direction of ["down", "up"] as const) {
+  test(`a drag past the ${direction === "down" ? "bottom" : "top"} edge keeps selecting as the console scrolls (#11247)`, async ({
+    page,
+  }) => {
+    const log = await consoleOutput(page);
+    if (direction === "up") {
+      await log.evaluate((el) => {
+        // Leave room above the console to drag into.
+        let host: HTMLElement | null = el as HTMLElement;
+        while (host && getComputedStyle(host).position !== "fixed") host = host.parentElement;
+        host!.style.top = "150px";
+        el.scrollTop = el.scrollHeight;
+      });
+    }
+    const start = log.locator(`[data-index="${direction === "down" ? 1 : 495}"]`);
+    await expect(start).toBeVisible();
+    const box = (await start.boundingBox())!;
+    const logBox = (await log.boundingBox())!;
+    const outside = direction === "down" ? logBox.y + logBox.height + 40 : logBox.y - 40;
+    await page.mouse.move(box.x + 20, box.y + 5);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 40, box.y + (direction === "down" ? 40 : -40), { steps: 5 });
+    await page.mouse.move(box.x + 40, outside, { steps: 5 });
+    await expect
+      .poll(async () => {
+        await page.mouse.move(box.x + 41, outside);
+        await page.mouse.move(box.x + 40, outside);
+        return log.evaluate((el) =>
+          el.scrollTop === 0 || el.scrollTop + el.clientHeight >= el.scrollHeight - 1 ? 1 : 0,
+        );
+      })
+      .toBe(1);
+    await page.mouse.move(box.x + 41, outside);
+    await page.mouse.up();
+    const text = (await page.evaluate(() => window.getSelection()?.toString())) ?? "";
+    expect(text.split("\n").length).toBeGreaterThan(400);
+    expect(text).toContain("output 250\noutput 251");
+  });
+}

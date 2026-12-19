@@ -35,4 +35,11 @@ describe("disambiguateTitles", () => {
   it("ignores duplicates of the same path", () => {
     expect(disambiguateTitles(["/p/a/x.ts", "/p/a/x.ts"]).size).toBe(0);
   });
+
+  it("uses short directory hints for Windows paths", () => {
+    const paths = ["C:\\m2\\com\\acme\\CSV.java", "C:\\m2\\com\\other\\CSV.java"];
+    const labels = disambiguateTitles(paths);
+    expect(labels.get(paths[0]!)).toBe("acme");
+    expect(labels.get(paths[1]!)).toBe("other");
+  });
 });

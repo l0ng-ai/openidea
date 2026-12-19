@@ -330,6 +330,131 @@ describe("refresh on fsChanged", () => {
     expect(childLabels(ROOT)).toEqual(["src", "README.md"]);
     expect(useProjectTree.getState().selected.size).toBe(0);
   });
+
+  it("re-reads a folder that changes again while its readDir is in flight", async () => {
+    await loadDir(ROOT);
+    await loadDir("/p/src");
+    const real = fs.readDir.bind(fs);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let reads = 0;
+    vi.spyOn(fs, "readDir").mockImplementation((path) => {
+      const shot = real(path);
+      if (path !== "/p/src" || reads > 0) return shot;
+      reads += 1;
+      return shot.then(async (entries) => {
+        await gate;
+        return entries;
+      });
+    });
+
+    await fs.createFile("/p/src/a.txt");
+    const first = applyFsChange({ created: ["/p/src/a.txt"], modified: [], removed: [] });
+    expect(reads).toBe(1);
+    await fs.createFile("/p/src/b.txt");
+    const second = applyFsChange({ created: ["/p/src/b.txt"], modified: [], removed: [] });
+    release();
+    await first;
+    await second;
+
+    expect(
+      useProjectTree
+        .getState()
+        .listings.get("/p/src")
+        ?.map((entry) => entry.name),
+    ).toEqual(["main", "a.txt", "b.txt"]);
+  });
+
+  it("re-reads when the folder changes again during the follow-up read", async () => {
+    await loadDir(ROOT);
+    await loadDir("/p/src");
+    const real = fs.readDir.bind(fs);
+    const releases: Array<() => void> = [];
+    let srcReads = 0;
+    vi.spyOn(fs, "readDir").mockImplementation((path) => {
+      const shot = real(path);
+      if (path !== "/p/src") return shot;
+      srcReads += 1;
+      if (releases.length >= 2) return shot;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      releases.push(release);
+      return shot.then(async (entries) => {
+        await gate;
+        return entries;
+      });
+    });
+
+    await fs.createFile("/p/src/a.txt");
+    const first = applyFsChange({ created: ["/p/src/a.txt"], modified: [], removed: [] });
+    expect(srcReads).toBe(1);
+
+    await fs.createFile("/p/src/b.txt");
+    const second = applyFsChange({ created: ["/p/src/b.txt"], modified: [], removed: [] });
+    releases[0]!();
+    await vi.waitFor(() => expect(srcReads).toBe(2));
+
+    await fs.createFile("/p/src/c.txt");
+    const third = applyFsChange({ created: ["/p/src/c.txt"], modified: [], removed: [] });
+    releases[1]!();
+    await Promise.all([first, second, third]);
+
+    expect(srcReads).toBe(3);
+    expect(
+      useProjectTree
+        .getState()
+        .listings.get("/p/src")
+        ?.map((entry) => entry.name),
+    ).toEqual(["main", "a.txt", "b.txt", "c.txt"]);
+  });
+
+  it("does not read twice when a forced reload is still waiting for a slot", async () => {
+    const dirs = Array.from({ length: 9 }, (_, i) => `/p/d${i}`);
+    const files = Object.fromEntries(
+      dirs.flatMap((dir) => [
+        [`${dir}/a.txt`, "a"],
+        [`${dir}/b.txt`, "b"],
+      ]),
+    );
+    fs = new MemoryFs(files, ROOT);
+    setProjectFsForTests(fs, ROOT);
+    initProjectTree(ROOT, "proj");
+    await loadDir(ROOT);
+    await Promise.all(dirs.map((dir) => loadDir(dir)));
+
+    const real = fs.readDir.bind(fs);
+    const calls: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    vi.spyOn(fs, "readDir").mockImplementation((path) => {
+      calls.push(path);
+      return real(path).then(async (entries) => {
+        await gate;
+        return entries;
+      });
+    });
+    try {
+      const first = applyFsChange({ created: [], modified: dirs.map((dir) => `${dir}/a.txt`), removed: [] });
+      expect(calls).toHaveLength(8);
+      expect(calls).not.toContain("/p/d8");
+
+      await fs.createFile("/p/d8/c.txt");
+      const second = applyFsChange({ created: ["/p/d8/c.txt"], modified: [], removed: [] });
+      release();
+      await first;
+      await second;
+
+      expect(calls.filter((path) => path === "/p/d8")).toEqual(["/p/d8"]);
+      expect(
+        useProjectTree
+          .getState()
+          .listings.get("/p/d8")
+          ?.map((entry) => entry.name),
+      ).toEqual(["a.txt", "b.txt", "c.txt"]);
+    } finally {
+      release();
+    }
+  });
 });
 
 describe("reveal and expand", () => {

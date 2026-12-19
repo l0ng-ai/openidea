@@ -106,6 +106,32 @@ pub(crate) struct GitignoreStack {
     nested: Mutex<NestedRepos>,
 }
 
+/// The directories whose trees one invalidation drops: sorted, and none below another. Paths
+/// order by their components, so everything below a directory sorts right after it and before
+/// any other path that follows it. The only member that can be a path or one of its ancestors
+/// is therefore the last member that does not sort after that path.
+struct Subtrees<'a>(Vec<&'a Path>);
+
+impl<'a> Subtrees<'a> {
+    fn new(dirs: impl IntoIterator<Item = &'a Path>) -> Self {
+        let mut sorted: Vec<&Path> = dirs.into_iter().collect();
+        sorted.sort_unstable();
+        let mut roots: Vec<&Path> = Vec::with_capacity(sorted.len());
+        for dir in sorted {
+            if !roots.last().is_some_and(|root| dir.starts_with(root)) {
+                roots.push(dir);
+            }
+        }
+        Self(roots)
+    }
+
+    /// Whether `path` is one of the directories or below one.
+    fn contains(&self, path: &Path) -> bool {
+        let after = self.0.partition_point(|root| *root <= path);
+        after > 0 && path.starts_with(self.0[after - 1])
+    }
+}
+
 /// How long [`GitignoreStack::cached`] reuses the repository lookup of a directory.
 const REPO_LEVEL_TTL: Duration = Duration::from_secs(3);
 
@@ -212,23 +238,41 @@ impl GitignoreStack {
 
     /// Forgets the cached rules of `dir` and every directory below it.
     pub fn invalidate_tree(&self, dir: &Path) {
+        self.invalidate_trees([dir]);
+    }
+
+    /// [`invalidate_tree`](Self::invalidate_tree) for many directories at once: every cache is
+    /// walked once, whatever the number of directories.
+    pub fn invalidate_trees<'a>(&self, dirs: impl IntoIterator<Item = &'a Path>) {
+        let dirs: Vec<&Path> = dirs.into_iter().collect();
+        if dirs.is_empty() {
+            return;
+        }
+        // A `.git` that appears or goes moves the repository boundary of its parent.
+        let boundaries =
+            Subtrees::new(dirs.iter().map(|dir| {
+                if dir.file_name().is_some_and(|n| n == ".git") { dir.parent().unwrap_or(dir) } else { dir }
+            }));
+        self.forget(&boundaries, &Subtrees::new(dirs));
+    }
+
+    fn forget(&self, boundaries: &Subtrees, dirs: &Subtrees) {
         {
             let mut nested = self.nested.lock();
-            let target = if dir.file_name().is_some_and(|n| n == ".git") { dir.parent().unwrap_or(dir) } else { dir };
-            // Always drop descendant keys. Requiring `target` itself to be a key
+            // Always drop descendant keys. Requiring a boundary itself to be a key
             // misses a repository created after the watch started: lookups then
             // stop at the new `.git`, so the filesystem root is never recorded,
             // and `reload_ignore_rules` from that root would leave a stale
             // "no rules" cache behind.
-            nested.by_dir.retain(|k, _| !k.starts_with(target));
-            nested.by_root.retain(|k, _| !k.starts_with(target));
+            nested.by_dir.retain(|k, _| !boundaries.contains(k));
+            nested.by_root.retain(|k, _| !boundaries.contains(k));
             for stack in nested.by_root.values() {
-                stack.invalidate_tree(dir);
+                stack.forget(boundaries, dirs);
             }
         }
         let mut cache = self.cache.lock();
         self.generation.fetch_add(1, Ordering::Relaxed);
-        cache.retain(|k, _| !k.starts_with(dir));
+        cache.retain(|k, _| !dirs.contains(k));
     }
 
     pub fn repo_root(&self) -> Option<&Path> {
@@ -544,6 +588,112 @@ mod tests {
         std::fs::remove_dir(workspace.join("sub/.git")).unwrap();
         stack.invalidate_tree(&workspace.join("sub/.git"));
         assert!(stack.is_ignored(&workspace.join("sub/deep/a.tmp"), false));
+    }
+
+    #[test]
+    fn one_invalidation_forgets_several_trees_and_keeps_the_others() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        let stack = GitignoreStack::new(&root);
+        for dir in ["a/x", "a/y", "a.b", "ab", "b/z", "c"] {
+            stack.is_ignored(&root.join(dir).join("file.rs"), false);
+        }
+        // `a` is named twice, by itself and by a directory below it. `b/z/file.rs` is no cached
+        // directory. `a.b` sorts between `a` and `a/y` by bytes but after both by components,
+        // and `ab` only starts like `a`.
+        let dirs = [root.join("a/x"), root.join("b/z/file.rs"), root.join("a.b"), root.join("a")];
+        stack.invalidate_trees(dirs.iter().map(PathBuf::as_path));
+        let sorted = |keys: Vec<PathBuf>| {
+            let mut left: Vec<PathBuf> =
+                keys.iter().map(|dir| dir.strip_prefix(&root).unwrap().to_path_buf()).collect();
+            left.sort();
+            left
+        };
+        let kept = ["", "ab", "b", "b/z", "c"].map(PathBuf::from);
+        assert_eq!(sorted(stack.cache.lock().keys().cloned().collect()), kept);
+        assert_eq!(sorted(stack.nested.lock().by_dir.keys().cloned().collect()), kept);
+    }
+
+    #[test]
+    fn batched_invalidation_matches_per_path_invalidation_including_nested_repos() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        std::fs::write(root.join(".gitignore"), "*.tmp\n").unwrap();
+        for dir in ["a/x", "a/y", "a.b", "ab", "nested/deep", "keep/sub"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        std::fs::create_dir(root.join("nested/.git")).unwrap();
+        std::fs::write(root.join("nested/.gitignore"), "*.log\n").unwrap();
+
+        let probes = [
+            "a/x/f.tmp",
+            "a/y/f.tmp",
+            "a.b/f.tmp",
+            "ab/f.tmp",
+            "nested/deep/f.tmp",
+            "nested/deep/f.log",
+            "keep/sub/f.tmp",
+        ];
+
+        let batched = GitignoreStack::new(&root);
+        let sequential = GitignoreStack::new(&root);
+        for rel in probes {
+            assert_eq!(batched.is_ignored(&root.join(rel), false), sequential.is_ignored(&root.join(rel), false));
+        }
+
+        // Remove the nested repo boundary and change rules in `a`, then invalidate in one batch vs one by one.
+        std::fs::remove_dir(root.join("nested/.git")).unwrap();
+        std::fs::write(root.join("a/.gitignore"), "!*.tmp\n").unwrap();
+        let dirs = [
+            root.join("a/x"),
+            root.join("nested/.git"),
+            root.join("a.b"),
+            root.join("a"),
+            root.join("keep/sub/missing.rs"),
+        ];
+
+        // Verify Subtrees::contains matches linear `starts_with` for every candidate path.
+        let subtrees = Subtrees::new(dirs.iter().map(PathBuf::as_path));
+        for rel in ["", "a", "a/x", "a/y", "a.b", "ab", "nested", "nested/.git", "nested/deep", "keep", "keep/sub"] {
+            let candidate = root.join(rel);
+            assert_eq!(
+                subtrees.contains(&candidate),
+                dirs.iter().any(|d| candidate.starts_with(d)),
+                "mismatch for {rel}"
+            );
+        }
+
+        batched.invalidate_trees(dirs.iter().map(PathBuf::as_path));
+        for dir in &dirs {
+            sequential.invalidate_tree(dir);
+        }
+
+        let sorted = |keys: Vec<PathBuf>| {
+            let mut v = keys;
+            v.sort();
+            v
+        };
+        assert_eq!(
+            sorted(batched.cache.lock().keys().cloned().collect()),
+            sorted(sequential.cache.lock().keys().cloned().collect()),
+        );
+        assert_eq!(
+            sorted(batched.nested.lock().by_dir.keys().cloned().collect()),
+            sorted(sequential.nested.lock().by_dir.keys().cloned().collect()),
+        );
+        assert_eq!(
+            sorted(batched.nested.lock().by_root.keys().cloned().collect()),
+            sorted(sequential.nested.lock().by_root.keys().cloned().collect()),
+        );
+        for rel in probes {
+            assert_eq!(
+                batched.is_ignored(&root.join(rel), false),
+                sequential.is_ignored(&root.join(rel), false),
+                "is_ignored mismatch for {rel}"
+            );
+        }
     }
 
     #[test]

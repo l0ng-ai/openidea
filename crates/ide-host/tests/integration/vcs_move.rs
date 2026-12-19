@@ -272,7 +272,9 @@ async fn renamed_files_commit_as_renames_and_leave_no_changes_behind() {
     // What the Commit window sends with every file checked: the files with unstaged changes.
     let stage = status.iter().filter(|f| f.unstaged.is_some()).map(|f| f.path.clone()).collect();
     let options = ide_vcs::CommitOptions { stage, ..Default::default() };
-    ide_host::ops::vcs::vcs_commit(&host, "main", None, "rename".into(), options).await.unwrap();
+    ide_host::ops::vcs::vcs_commit(&host, "main", None, "rename".into(), options, ide_core::RequestId::next())
+        .await
+        .unwrap();
     assert_eq!(
         git(&root, &["show", "--format=", "--name-status", "-M", "HEAD"]),
         "A\tadded2.txt\nR054\tedited.txt\tedited2.txt\nR100\tcommitted.txt\trenamed.txt"

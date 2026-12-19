@@ -31,7 +31,7 @@ fn read_manifest(path: &Path) -> Option<serde_json::Value> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-fn uses_vue_two(project: &Path) -> Option<bool> {
+pub fn uses_vue_two(project: &Path) -> Option<bool> {
     let manifest = read_manifest(&project.join("package.json"))?;
     let dependency = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]
         .iter()

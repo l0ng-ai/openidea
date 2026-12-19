@@ -20,6 +20,7 @@ export const intellijClassicMacos: Record<string, string[]> = {
   "code.quickDocumentation": ["Ctrl+J", "Ctrl+Button2"],
   "code.shrinkSelection": ["Shift+Meta+W"],
   "debug.resume": ["F9"],
+  "debug.markObject": ["F11"],
   "editor.closeTab": ["Meta+F4"],
   "editor.codeBlockEnd": ["Meta+]"],
   "editor.codeBlockEndWithSelection": ["Shift+Meta+]"],

@@ -79,3 +79,43 @@ it("keeps a console paused when another session's console is shown and it is sho
   expect(log.textContent).toContain("a2");
   expect(b.paused).not.toBeNull();
 });
+
+function clearItem(log: Element) {
+  fireEvent.contextMenu(log);
+  const items = useContextMenuStore.getState().menu?.items ?? [];
+  return items.find((i) => "label" in i && i.label === "Clear All") as { run?: () => void } | undefined;
+}
+
+it("Clear All empties the console but keeps it paused, resuming only shows post-clear output (#11187)", () => {
+  const model = new ConsoleModel();
+  model.append({ kind: "stdout", text: "before clear\n" });
+  const view = (version: number) => (
+    <ConsoleView
+      model={model}
+      version={version}
+      softWrap={false}
+      follow={false}
+      onFollowChange={() => {}}
+      cwd="/"
+      onClear={() => model.clear()}
+    />
+  );
+  const { container, rerender } = render(view(1));
+  const log = within(container).getByRole("log");
+  act(() => pauseItem(log)!.run!());
+  expect(log.textContent).toContain("before clear");
+
+  // Clear All via the context menu: the screen empties but the pause stays on.
+  act(() => clearItem(log)!.run!());
+  rerender(view(2));
+  expect(log.textContent).toBe("");
+  expect(pauseItem(log)?.checked).toBe(true);
+
+  // The process keeps writing while paused; resuming shows only what arrived after the clear.
+  model.append({ kind: "stdout", text: "after clear\n" });
+  rerender(view(3));
+  expect(log.textContent).toBe("");
+  act(() => pauseItem(log)!.run!());
+  expect(log.textContent).toContain("after clear");
+  expect(log.textContent).not.toContain("before clear");
+});

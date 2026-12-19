@@ -3,7 +3,8 @@
  * opens the `<properties>` entry that defines it — the POM's own, else one inherited
  * along the parent chain (a parent POM outside the project opens from the local
  * repository, read-only as a plain file). A dependency, plugin or `<parent>` opens the
- * artifact's own POM (a project module first, then the local repository). Unversioned
+ * artifact's own POM (a project module first, then the local repository), and a
+ * `<module>` / `<subproject>` entry the module's POM. Unversioned
  * declarations also get IDEA's "Navigate to managing dependency" gutter icon, which
  * opens the exact `<dependencyManagement>` / `<pluginManagement>` entry — including
  * one in a parent POM or imported BOM — that controls the version. The backend does
@@ -61,6 +62,11 @@ function inside(name: string, text: string, at: number): boolean {
  */
 export function inArtifactElement(text: string, at: number): boolean {
   return inside("dependency", text, at) || inside("plugin", text, at) || inside("parent", text, at);
+}
+
+/** Whether `at` may sit in a `<module>` / `<subproject>` entry: an eligibility test only, like {@link inArtifactElement}. */
+export function inModuleEntry(text: string, at: number): boolean {
+  return inside("module", text, at) || inside("subproject", text, at);
 }
 
 export interface ManagedMark {
@@ -252,7 +258,7 @@ export function pomNavigationExtension(ctx: EditorDocContext): Extension {
   if (ctx.virtual || !isMavenPom(ctx.path)) return [];
   const eligible = (state: EditorState, pos: number) => {
     const text = state.doc.toString();
-    return propertyRefAt(text, pos) !== null || inArtifactElement(text, pos);
+    return propertyRefAt(text, pos) !== null || inArtifactElement(text, pos) || inModuleEntry(text, pos);
   };
   const definition: ContributedDefinition = (view, pos) => {
     if (!eligible(view.state, pos)) return false;

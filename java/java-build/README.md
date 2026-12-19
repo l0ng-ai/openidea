@@ -37,8 +37,12 @@ The IDE's own build of Maven and Gradle modules (`ide_build::jbuild`). The jar h
   `ide` workspace reader (`LinkedWorkspace`), so Maven's own resolution (plugins that resolve
   dependencies, imported BOMs) sees the linked projects too.
 
-OpenIDEA runs `mvn process-resources resources:testResources` with the extension when the POMs,
-settings or generator inputs change, then compiles the launch's modules with the server.
+OpenIDEA runs `mvn process-resources org.apache.maven.plugins:maven-resources-plugin:testResources`
+with the extension when the POMs, settings or generator inputs change, then compiles the launch's
+modules with the server. Each module keeps its own resources plugin version. Aggregators without
+a version reuse one from the reactor so the build can run without repository metadata.
+On incremental runs the extension sets the resources plugin's `overwrite` option unless the
+project already sets it. This lets older plugins copy changes that keep or backdate a timestamp.
 
 ### Ignoring Maven goals during IDE compilation
 

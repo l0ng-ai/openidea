@@ -35,6 +35,8 @@ import type {
   SymbolMatch,
   WhileRunning,
 } from "@/bindings";
+import { useComposerEditorPath, useEditorChip } from "./composerContext";
+import { useDocMeta } from "@/editor/core/model/document";
 import { openEditorPaths } from "@/editor/api";
 import { imeSyllableSpaces } from "@/editor/core/cm/imeCommit";
 import { call, commands, isTauri } from "@/platform/ipc";
@@ -131,6 +133,7 @@ import {
   type StashedPrompt,
 } from "./store";
 import { age, branchLabel } from "./model";
+import { withoutBrokenTail } from "./reveal";
 import { ImagePreview } from "./ImagePreview";
 import { imageSrc } from "./imageActions";
 import { useAgentSettings } from "@/platform/agentSettings";
@@ -232,7 +235,7 @@ function summarizeSessionReference(task: AgentTask, entries: readonly AgentEntry
   lines.push(branch ? `Session: ${task.title} (${branch})` : `Session: ${task.title}`);
   const excerpt = (raw: string, max = 320) => {
     const clean = raw.replace(/\s+/g, " ").trim();
-    return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+    return clean.length > max ? `${withoutBrokenTail(clean.slice(0, max - 1))}…` : clean;
   };
   const lastUser = entries.findLast((e): e is Extract<AgentEntry, { type: "user" }> => e.type === "user" && !!e.text);
   const lastAgent = entries.findLast(
@@ -287,6 +290,7 @@ export interface ComposerProps {
   suggestions?: readonly string[];
   disabled?: boolean;
   autoFocus?: boolean;
+  showDraft?: boolean;
   /** A request from this host to focus its input without changing the selection. */
   focusRequest?: number;
   /** Left of the bottom row: agent / model / mode pickers. */
@@ -330,6 +334,38 @@ export function sendKeyAction(
 
 const DICTATION = "edit.startDictation";
 
+function FileChip({
+  path,
+  name,
+  title,
+  removeLabel,
+  disabled,
+  onRemove,
+}: {
+  path: string;
+  name: string;
+  title: string;
+  removeLabel: string;
+  disabled?: boolean;
+  onRemove: () => void;
+}) {
+  return (
+    <span className={styles.attachment} title={title}>
+      <Icon name={fileIconName(name, path)} size={14} />
+      <span className={styles.attachmentName}>{name}</span>
+      <IconButton
+        className={styles.removeChip}
+        title={removeLabel}
+        aria-label={removeLabel}
+        disabled={disabled}
+        onClick={onRemove}
+        icon="close"
+        size="small"
+      />
+    </span>
+  );
+}
+
 export function Composer(props: ComposerProps) {
   const { id, root, projectRoot } = props;
   const tx = useTx();
@@ -338,8 +374,29 @@ export function Composer(props: ComposerProps) {
     (abs: string) => referenceOf({ root, projectRoot, members }, abs),
     [root, projectRoot, members],
   );
+  const settings = useAgentSettings();
   const draft = useAgents((s) => s.composers.get(id));
   const text = draft?.text ?? "";
+  const editorPath = useComposerEditorPath();
+  const removed = draft?.removedEditor;
+  const automation = useAgents((s) => s.tasks.get(id)?.automation);
+  const currentFile =
+    settings.attachOpenFile && editorPath && !id.startsWith("edit:") && !automation ? refOf(editorPath)?.rel : null;
+  const chip =
+    currentFile &&
+    !removed?.untilSend &&
+    removed?.path !== editorPath &&
+    !text.startsWith("!") &&
+    !/^\s*\/[a-zA-Z][\w:.-]*(?:\s|$)/.test(text)
+      ? currentFile
+      : null;
+  const dirty = useDocMeta((s) => !!editorPath && !!s[editorPath]?.dirty);
+  useEditorChip(id, chip ? editorPath : null, dirty);
+  useEffect(() => {
+    if (removed && !removed.untilSend && currentFile && editorPath !== removed.path) {
+      updateComposer(id, { removedEditor: undefined });
+    }
+  }, [id, removed, currentFile, editorPath]);
   const draftImages = draft?.images ?? NO_IMAGES;
   const unplacedImages = useMemo(() => draftImages.filter((image) => image.inlineNumber == null), [draftImages]);
   const draftFiles = draft?.files;
@@ -370,7 +427,6 @@ export function Composer(props: ComposerProps) {
     index: -1,
     stash: "",
   });
-  const settings = useAgentSettings();
   const sendWith = props.sendWithOverride ?? settings.sendWith;
   const whileRunning = settings.whileRunning;
   const tasks = useAgents((s) => s.tasks);
@@ -1317,18 +1373,18 @@ export function Composer(props: ComposerProps) {
   /**
    * Text copied in the IDE: an editor's lines become a reference to them (a ``` block when the
    * file is outside the project), a terminal's output a terminal block. A single line from an
-   * editor is pasted as text.
+   * editor or terminal is pasted as text.
    */
   const pasteCopied = (pasted: string, view: EditorView): boolean => {
     const source = copySourceOf(pasted);
     if (!source) return false;
+    if (!pasted.replace(/\s+$/, "").includes("\n")) return false;
     const { from, to } = view.state.selection.main;
     const block = (info: string) => insertBlock(view, from, to, info, pasted);
     if (source.kind === "terminal") {
       block(`terminal ${source.title}`.trim());
       return true;
     }
-    if (!pasted.replace(/\s+$/, "").includes("\n")) return false;
     const ref = refOf(source.path);
     if (!ref || ref.rel === ".") {
       const ext = /\.([\w+-]+)$/.exec(source.path)?.[1] ?? "";
@@ -1576,6 +1632,12 @@ export function Composer(props: ComposerProps) {
     [],
   );
 
+  const removeEditor = () => {
+    if (!editorPath || props.readOnly) return;
+    updateComposer(id, { removedEditor: { path: editorPath, untilSend: true } });
+    viewRef.current?.focus();
+  };
+
   const onKeyDown = (e: KeyboardEvent, view: EditorView): boolean => {
     // The input method's (the editor leaves them alone too).
     if (view.composing || isImeKey(e)) return false;
@@ -1583,6 +1645,19 @@ export function Composer(props: ComposerProps) {
       e.preventDefault();
       return true;
     };
+    if (
+      chip &&
+      e.key === "Backspace" &&
+      !view.state.readOnly &&
+      !view.state.doc.length &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !e.shiftKey
+    ) {
+      removeEditor();
+      return handled();
+    }
     if (open) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         const next = listNavigate(e.key, {
@@ -1770,7 +1845,7 @@ export function Composer(props: ComposerProps) {
     replace(from, to, before && !/\s/.test(before) ? " @" : "@");
     view.focus();
   };
-  const showContext = unplacedImages.length > 0 || attached.length > 0;
+  const showContext = chip || unplacedImages.length > 0 || attached.length > 0;
   const showExpand = expanded || text.includes("\n") || text.length >= 120;
 
   return (
@@ -2007,26 +2082,37 @@ export function Composer(props: ComposerProps) {
           {tx("Drop to reference")}
         </div>
       )}
-      {showContext && (
+      {(showContext || props.showDraft) && (
         <div className={styles.context} onMouseDown={(e) => e.stopPropagation()}>
+          {props.showDraft && (
+            <small className={styles.draft}>
+              <Icon name="edit" size={13} />
+              {tx("Draft")}
+            </small>
+          )}
+          {chip && editorPath && (
+            <FileChip
+              path={editorPath}
+              title={chip}
+              name={basename(editorPath)}
+              removeLabel={tx("Remove Open File")}
+              disabled={props.readOnly}
+              onRemove={removeEditor}
+            />
+          )}
           {attached.map((file) => (
-            <span key={file.path} className={styles.attachment} title={file.path}>
-              <Icon name={fileIconName(file.rel, file.path)} size={14} />
-              <span className={styles.attachmentName}>{file.rel}</span>
-              <IconButton
-                type="button"
-                className={styles.removeChip}
-                title={tx("Remove File")}
-                aria-label={tx("Remove File")}
-                onClick={() =>
-                  updateComposer(id, {
-                    files: composerDraft(id).files.filter((f) => f.path !== file.path),
-                  })
-                }
-                icon="close"
-                size="small"
-              />
-            </span>
+            <FileChip
+              key={file.path}
+              path={file.path}
+              title={file.path}
+              name={file.rel}
+              removeLabel={tx("Remove File")}
+              onRemove={() =>
+                updateComposer(id, {
+                  files: composerDraft(id).files.filter((f) => f.path !== file.path),
+                })
+              }
+            />
           ))}
           {unplacedImages.map((img, i) => (
             <span
@@ -2173,7 +2259,7 @@ export function Composer(props: ComposerProps) {
         </div>
         <div className={styles.actions}>
           <span className={styles.spacer} />
-          {(target || optimizing) && (
+          {settings.optimizePromptButton && (target || optimizing) && (
             <IconButton
               icon={optimizing ? "stop" : canUndoOptimize ? "undo" : "optimize-prompt"}
               title={

@@ -48,7 +48,7 @@ import { Composer } from "./Composer";
 import { ReferencedText } from "./ReferenceChip";
 import { provideNotificationService, registerAgentContextSource } from "@/workbench/contributions";
 import { useEditorRegistry, type TextEditorHandle } from "@/editor/api";
-import { composerDraft, sendMessage, updateComposer } from "./store";
+import { composerDraft, flushComposerDrafts, loadSavedComposerDrafts, sendMessage, updateComposer } from "./store";
 import { emptyDraft, toPrompt } from "./composerModel";
 
 const ID = "folders-test";
@@ -611,33 +611,104 @@ describe("Composer current file", () => {
     };
   }
 
-  it("keeps the focused file out of the composer and the prompt when switching tabs", async () => {
+  it("follows the open file, sends only its path and flags, and excludes outside files", async () => {
     const file = editor("/p/src/main.ts");
     try {
       const box = renderComposer();
-      expect(screen.queryByText("main.ts")).toBeNull();
+      expect(screen.getByTitle("src/main.ts")).toHaveTextContent("main.ts");
       typeIn(box, "explain");
       file.select("/p/src/lib.ts");
-      expect(screen.queryByText("lib.ts")).toBeNull();
+      expect(screen.queryByTitle("src/main.ts")).toBeNull();
+      expect(screen.getByTitle("src/lib.ts")).toHaveTextContent("lib.ts");
       await act(() => sendMessage(ID, false));
-      expect(agentPrompt.mock.lastCall?.[1]).toEqual({ text: "explain", files: [], images: [] });
+      expect(agentPrompt.mock.lastCall?.[1]).toEqual({
+        text: "explain",
+        files: [],
+        images: [],
+        editor: { path: "/p/src/lib.ts", visible: true, dirty: false },
+      });
+      file.select("/private/other.ts");
+      expect(screen.queryByRole("button", { name: "Remove Open File" })).toBeNull();
+      typeIn(box, "again");
+      await act(() => sendMessage(ID, false));
+      expect(agentPrompt.mock.lastCall?.[1]).toEqual({ text: "again", files: [], images: [] });
     } finally {
       file.dispose();
     }
   });
 
-  it("does not attach the last text tab from an agent editor", async () => {
+  it("uses the last open text tab in an agent editor, excluding slash commands", async () => {
+    const file = editor(null);
     provideEditorService({
       activeInput: () => ({ kind: "agent-session", key: "agent:one" }),
       lastTextEditor: () => ({ path: "/p/lib/test.ts" }),
     } as unknown as EditorService);
     try {
       const box = renderComposer();
+      expect(screen.getByTitle("lib/test.ts")).toHaveTextContent("test.ts");
+      typeIn(box, "/review changes");
+      expect(screen.queryByTitle("lib/test.ts")).toBeNull();
+      typeIn(box, "explain");
+      await act(() => sendMessage(ID, false));
+      expect(agentPrompt.mock.lastCall?.[1]).toEqual({
+        text: "explain",
+        files: [],
+        images: [],
+        editor: { path: "/p/lib/test.ts", visible: false, dirty: false },
+      });
+    } finally {
+      provideEditorService(undefined);
+      file.dispose();
+    }
+  });
+
+  it("keeps a removal through tab switches for that draft and until another file for the next", async () => {
+    const file = editor("/p/src/a.ts");
+    try {
+      const box = renderComposer();
+      const remove = () => screen.queryByRole("button", { name: "Remove Open File" });
+      const button = screen.getByRole("button", { name: "Remove Open File" });
+      expect(button.tabIndex).toBe(0);
+      fireEvent.click(button);
+      expect(box).toHaveFocus();
+      file.select("/p/src/b.ts");
+      expect(remove()).toBeNull();
+      file.select("/p/src/a.ts");
+      typeIn(box, "explain");
+      flushComposerDrafts();
+      expect(loadSavedComposerDrafts().get(ID)?.removedEditor).toEqual({ path: "/p/src/a.ts", untilSend: true });
+      await act(() => sendMessage(ID, false));
+      expect(agentPrompt.mock.lastCall?.[1]).toEqual({ text: "explain", files: [], images: [] });
+      expect(remove()).toBeNull();
+      file.select("/p/src/b.ts");
+      expect(remove()).toBeInTheDocument();
+      file.select("/p/src/a.ts");
+      expect(remove()).toBeInTheDocument();
+      typeIn(box, "x");
+      fireEvent.keyDown(box, { key: "Backspace" });
+      expect(remove()).toBeInTheDocument();
+      typeIn(box, "");
+      fireEvent.keyDown(box, { key: "Backspace" });
+      expect(remove()).toBeNull();
+    } finally {
+      file.dispose();
+    }
+  });
+
+  it("hides the open file chip and omits editor context when attachOpenFile is disabled", async () => {
+    const prevSettings = useProject.getState().settings;
+    useProject.setState({ settings: { agents: { attachOpenFile: false } } as never });
+    const file = editor("/p/src/main.ts");
+    try {
+      const box = renderComposer();
+      expect(screen.queryByRole("button", { name: "Remove Open File" })).toBeNull();
+      expect(screen.queryByTitle("src/main.ts")).toBeNull();
       typeIn(box, "explain");
       await act(() => sendMessage(ID, false));
       expect(agentPrompt.mock.lastCall?.[1]).toEqual({ text: "explain", files: [], images: [] });
     } finally {
-      provideEditorService(undefined);
+      file.dispose();
+      useProject.setState({ settings: prevSettings });
     }
   });
 });
@@ -664,6 +735,19 @@ describe("Composer pasted code and terminal output", () => {
     fireEvent.click(card);
     expect(screen.queryByRole("group")).toBeNull();
     expect(box.querySelectorAll(`.${chipStyles.codeLine}`)).toHaveLength(5);
+  });
+
+  it("pastes a single line copied from a terminal as plain text", () => {
+    const box = renderComposer();
+    typeIn(box, "create repo ");
+    noteCopySource("spacedrive", { kind: "terminal", title: "zsh" });
+    paste(box, "spacedrive");
+    expect(textOf(box)).toBe("create repo spacedrive");
+    expect(screen.queryByRole("group", { name: "Terminal · zsh" })).toBeNull();
+    noteCopySource("spacedrive\n", { kind: "terminal", title: "zsh" });
+    paste(box, "spacedrive\n");
+    expect(textOf(box)).toBe("create repo spacedrivespacedrive\n");
+    expect(screen.queryByRole("group", { name: "Terminal · zsh" })).toBeNull();
   });
 
   it("removes a card with its button", () => {

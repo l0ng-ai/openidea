@@ -26,6 +26,8 @@ import { currentRepoRoot } from "./store";
 import { repositoryPath } from "./repositoryPaths";
 import { firstLineOf, languageFor, viewerBase } from "./cm";
 import styles from "./GitLog.module.css";
+import diffStyles from "./DiffEditor.module.css";
+import { editorIn, usePaneFind } from "@/editor/core/view/paneFind";
 import { choosePaths } from "@/platform/choosePath";
 import { openLogTab } from "./logStore";
 import { openRevisionFile, type RevisionData } from "./revisionInput";
@@ -183,7 +185,10 @@ export function GitRevisionEditor({ input }: { input: EditorInput }) {
 
 function RevisionSource({ repo, revision, path, external }: RevisionData) {
   const host = useRef<HTMLDivElement>(null);
+  const root = useRef<HTMLDivElement>(null);
   const key = `${repo}\0${revision}\0${path}`;
+  const find = usePaneFind(`revision:${key}`, root, () => editorIn(host.current));
+  const findKeys = find.keys;
   const [error, setError] = useState<{ key: string; message: string } | null>(null);
   useEffect(() => {
     let alive = true;
@@ -201,7 +206,11 @@ function RevisionSource({ repo, revision, path, external }: RevisionData) {
           parent: host.current,
           state: EditorState.create({
             doc: text ?? "",
-            extensions: [viewerBase({ readOnly: true, path: absolute }), ...(language ? [language] : [])],
+            extensions: [
+              viewerBase({ readOnly: true, path: absolute, findBar: true }),
+              findKeys(0),
+              ...(language ? [language] : []),
+            ],
           }),
         });
       })
@@ -212,10 +221,11 @@ function RevisionSource({ repo, revision, path, external }: RevisionData) {
       alive = false;
       view?.destroy();
     };
-  }, [repo, revision, path, external, key]);
+  }, [repo, revision, path, external, key, findKeys]);
   return (
-    <div className={styles.revisionSource}>
+    <div className={styles.revisionSource} ref={root} onKeyDown={find.onKeyDown}>
       {error?.key === key && <div role="alert">{error.message}</div>}
+      {find.pane !== null && <div className={diffStyles.findRow}>{find.panel()}</div>}
       <div className={styles.revisionSource} ref={host} />
     </div>
   );
