@@ -1,7 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditorSelection, EditorState, Transaction, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { getIndentation, indentOnInput, indentUnit, StreamLanguage } from "@codemirror/language";
+import {
+  forceParsing,
+  getIndentation,
+  indentOnInput,
+  indentUnit,
+  StreamLanguage,
+  syntaxTree,
+} from "@codemirror/language";
 import { history, undo } from "@codemirror/commands";
 import { java } from "@codemirror/lang-java";
 import { javascript } from "@codemirror/lang-javascript";
@@ -415,12 +422,16 @@ describe("Smart Keys: Reformat block on typing '}'", () => {
 
   it("resumes StreamLanguage string detection from tree checkpoints on large files", async () => {
     const ktSupport = StreamLanguage.define(interpolationParser(kotlin, "Kotlin"));
-    const padding = "fun pad() { val x = 1 }\n".repeat(2000);
+    // >10,000 chars (MAX_STREAM_SCAN) so skipping stateAfter checkpoints returns null and fails.
+    const padding = "fun pad() { val x = 1 }\n".repeat(600);
     const view = make(`${padding}fun tail() {\nval s = """\n  keep\n    and me\n"""\n|`, {
       support: ktSupport,
       language: "kotlin",
       path: "/p/Large.kt",
     });
+    // Populate tree checkpoints as CodeMirror's background parser does before the user types at the tail.
+    expect(forceParsing(view, view.state.doc.length, 5_000)).toBe(true);
+    expect(syntaxTree(view.state).length).toBe(view.state.doc.length);
     type(view, "}");
     await flush();
     expect(view.state.doc.toString().slice(padding.length)).toBe(
