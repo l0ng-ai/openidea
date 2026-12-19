@@ -331,7 +331,7 @@ export function LogcatView() {
                   ref={virtualizer.measureElement}
                   data-index={item.index}
                   className={clsx(styles.row, styles[LEVEL_CLASS[line.level]])}
-                  style={{ transform: `translateY(${item.start}px)` }}
+                  style={{ top: item.start }}
                 >
                   <span className={styles.time}>{shortTime(line.time)}</span>
                   <span className={styles.pid}>{line.pid || ""}</span>
