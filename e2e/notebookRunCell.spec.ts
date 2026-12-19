@@ -63,8 +63,19 @@ async function openNotebook(page: Page, markdownSource = "## Totals") {
         jupyter_servers: () => [],
         notebook_edit: ({ edit }: { edit: Record<string, string> }) => {
           const at = snapshot.cells.findIndex((c) => c.id === (edit.cell ?? edit.after));
-          if (edit.type === "setSource") snapshot.cells[at]!.source = edit.source!;
-          else if (edit.type === "insertCell")
+          if (edit.type === "setSource") {
+            snapshot.cells[at]!.source = edit.source!;
+            snapshot.version++;
+            snapshot.dirty = true;
+            snapshot.canUndo = true;
+            return {
+              version: snapshot.version,
+              dirty: snapshot.dirty,
+              canUndo: snapshot.canUndo,
+              canRedo: snapshot.canRedo,
+            };
+          }
+          if (edit.type === "insertCell")
             snapshot.cells.splice(at + 1, 0, cell(`added-${++added}`, edit.cellType!, ""));
           return answer();
         },

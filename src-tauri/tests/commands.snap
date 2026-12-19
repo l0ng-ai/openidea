@@ -915,13 +915,13 @@ search_start                                 always             project_host bin
 search_validate                              always             project_host bindings sync
 set_recent_project_groups                    always             desktop      bindings sync
 settings_export                              always             desktop      bindings async
-settings_get                                 always             project_host bindings sync
-settings_get_global                          always             project_host bindings sync
+settings_get                                 always             project_host bindings async
+settings_get_global                          always             project_host bindings async
 settings_import                              always             desktop      bindings async
 settings_list_jetbrains_ides                 always             desktop      bindings async
 settings_read_jetbrains                      always             desktop      bindings async
 settings_removed_theme                       always             project_host bindings sync
-settings_set                                 always             project_host bindings sync
+settings_set                                 always             project_host bindings async
 settings_sync_has_local_changes              always             desktop      bindings async
 settings_sync_now                            always             desktop      bindings async
 settings_sync_test_connection                always             desktop      bindings async
@@ -1220,6 +1220,7 @@ window_open_projects                         always             desktop      bin
 window_open_remote                           always             desktop      bindings async
 window_open_settings                         always             desktop      bindings async
 window_ready_to_close                        always             desktop      bindings async
+window_request_attention                     always             desktop      bindings sync
 window_set_smooth_scrolling                  always             desktop      bindings sync
 window_set_titlebar_height                   always             desktop      bindings sync
 window_start_dictation                       always             desktop      bindings sync

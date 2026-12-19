@@ -201,6 +201,8 @@ export interface NotificationsValid {
   sound: boolean;
   /** Mirror balloon notifications to the OS when no OpenIDEA window is focused. */
   systemNotifications: boolean;
+  /** Flash the taskbar or Dock icon when an agent waits for an answer and no OpenIDEA window is focused. */
+  flashTaskbarOnAgentRequest: boolean;
   /** Terminal command completions: off, long-running ones only (default), or every one. */
   terminalCompletion: TerminalCompletionMode;
   /** Mode `longRunning`: the run time a command must reach, in seconds. */
@@ -293,6 +295,7 @@ export const DEFAULT_NOTIFICATIONS: NotificationsValid = {
   balloons: true,
   sound: false,
   systemNotifications: true,
+  flashTaskbarOnAgentRequest: true,
   terminalCompletion: "longRunning",
   terminalThresholdSeconds: 10,
   groups: {},
@@ -467,6 +470,7 @@ export function validateNotifications(raw: unknown): NotificationsValid {
     balloons: bool(n.balloons, DEFAULT_NOTIFICATIONS.balloons),
     sound: bool(n.sound, DEFAULT_NOTIFICATIONS.sound),
     systemNotifications: bool(n.systemNotifications, DEFAULT_NOTIFICATIONS.systemNotifications),
+    flashTaskbarOnAgentRequest: bool(n.flashTaskbarOnAgentRequest, DEFAULT_NOTIFICATIONS.flashTaskbarOnAgentRequest),
     terminalCompletion: oneOf(n.terminalCompletion, TERMINAL_COMPLETIONS, DEFAULT_NOTIFICATIONS.terminalCompletion),
     terminalThresholdSeconds: int(n.terminalThresholdSeconds, DEFAULT_NOTIFICATIONS.terminalThresholdSeconds, {
       min: 1,

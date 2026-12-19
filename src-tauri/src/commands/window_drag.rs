@@ -110,6 +110,7 @@ pub struct RemoteDragItem {
 
 enum ResolvedRemoteDrag {
     SshSession(Arc<ide_ssh::Session>),
+    IrohConnection(ide_pair::Connection),
     Connection { remote: Arc<ide_remote::RemoteService>, connection: ide_ssh::FsConnection },
 }
 
@@ -235,10 +236,13 @@ pub async fn window_drag_remote_files(
             let label = AppState::owner_window(window.label());
             let conn =
                 state.remote_dev.get(label).ok_or_else(|| IdeError::unavailable("Remote project is disconnected"))?;
-            let session = conn
-                .ssh_session()
-                .ok_or_else(|| IdeError::unavailable("Dragging remote files out is only supported over SSH"))?;
-            ResolvedRemoteDrag::SshSession(session)
+            if let Some(session) = conn.ssh_session() {
+                ResolvedRemoteDrag::SshSession(session)
+            } else if let Some(iroh) = conn.iroh_connection() {
+                ResolvedRemoteDrag::IrohConnection(iroh)
+            } else {
+                return Err(IdeError::unavailable("Dragging remote files out is only supported over SSH and P2P"));
+            }
         }
         RemoteDragSource::Connection { connection } => {
             ResolvedRemoteDrag::Connection { remote: state.remote.clone(), connection }
@@ -263,6 +267,19 @@ pub async fn window_drag_remote_files(
             match &*resolved {
                 ResolvedRemoteDrag::SshSession(session) => {
                     let fs = ide_ssh::RemoteFs::new(session.sftp().await?);
+                    let res = ide_remote::service::download_entry_to(
+                        &fs,
+                        &item.path,
+                        &dest,
+                        &transfer.cancel,
+                        &mut on_progress,
+                    )
+                    .await;
+                    fs.close().await;
+                    res
+                }
+                ResolvedRemoteDrag::IrohConnection(iroh) => {
+                    let fs = crate::remote_iroh::open_fs_for_connection(iroh.clone()).await?;
                     let res = ide_remote::service::download_entry_to(
                         &fs,
                         &item.path,
