@@ -152,7 +152,7 @@ class EndpointMarker extends GutterMarker {
     button.dataset.iconSource = "endpoint";
     button.title = tx("Open in HTTP Client");
     button.setAttribute("aria-label", button.title);
-    button.innerHTML = gutterIconMarkup("file-http") ?? "";
+    button.innerHTML = gutterIconMarkup("gutter-endpoint") ?? "";
     return button;
   }
 }
