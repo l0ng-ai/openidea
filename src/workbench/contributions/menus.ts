@@ -32,6 +32,8 @@ export interface ProjectViewRootEntry {
   note?: string;
   /** A virtual row with no file or folder behind it (a package of a project's Dependencies). */
   leaf?: boolean;
+  /** A `leaf` that stands for a file the tree shows elsewhere (a project reference's `.csproj`): opening it selects that row. */
+  target?: string;
   /** File whose Project view context-menu groups the node shows (a solution's `.sln`, or a project folder's `.csproj`). */
   menuPath?: string;
   /** The context menu of a group node with no file behind it (a project's Dependencies). */

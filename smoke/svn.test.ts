@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, expect, test } from "vitest";
 import { commands } from "@/bindings";
+import { nextRequestId } from "@/platform/ipc";
 import { openProject, useProject } from "@/platform/project";
 import { connectDesktop } from "./desktop";
 import { Server } from "./server";
@@ -85,13 +86,18 @@ test.skipIf(!svn)("commits and logs a Subversion working copy through the server
   const status = ok(await commands.vcsStatus());
   expect(status.map((f) => [f.relPath, f.unstaged])).toEqual([["notes.txt", "untracked"]]);
   const revision = ok(
-    await commands.vcsCommit(null, "Add notes", {
-      amend: false,
-      signOff: false,
-      author: null,
-      runHooks: true,
-      stage: [join(root, "notes.txt")],
-    }),
+    await commands.vcsCommit(
+      null,
+      "Add notes",
+      {
+        amend: false,
+        signOff: false,
+        author: null,
+        runHooks: true,
+        stage: [join(root, "notes.txt")],
+      },
+      nextRequestId(),
+    ),
   );
   expect(revision).toBe("2");
   expect(ok(await commands.vcsStatus())).toEqual([]);
