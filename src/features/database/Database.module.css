@@ -535,9 +535,6 @@
 .form > * {
   min-width: 0;
 }
-.formFlush {
-  padding: 0;
-}
 .formLabel {
   color: var(--fg-secondary);
   text-align: right;
@@ -663,6 +660,9 @@
   grid-template-columns: minmax(112px, 19%) minmax(0, 1fr);
   align-content: start;
   padding: var(--space-3) var(--space-4);
+}
+.sourceLayout .form.formFlush {
+  padding: 0;
 }
 .sourceLayout .formLabel {
   text-align: left;
