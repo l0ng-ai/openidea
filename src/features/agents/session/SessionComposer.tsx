@@ -417,6 +417,39 @@ function ActivityBar({
           </div>
           {hasEdits && (
             <div className={styles.activityStripActions}>
+              {changes && changes.length > 0 && (
+                <>
+                  {task.isolation === "worktree" && (
+                    <IconButton
+                      size="small"
+                      icon="check"
+                      title="Accept All Changes…"
+                      onClick={() =>
+                        void acceptTaskFile(
+                          task,
+                          changes.map((c) => c.relPath),
+                        )
+                      }
+                    />
+                  )}
+                  <IconButton
+                    size="small"
+                    icon="revert"
+                    title={
+                      task.expiredCheckpoints?.baseline
+                        ? "File rollback is unavailable because this checkpoint expired."
+                        : "Rollback All Changes…"
+                    }
+                    disabled={task.expiredCheckpoints?.baseline}
+                    onClick={() =>
+                      void rollbackTaskFile(
+                        task,
+                        changes.map((c) => c.relPath),
+                      )
+                    }
+                  />
+                </>
+              )}
               <button type="button" className={styles.activityAction} onClick={onOpenChanges}>
                 <T>Review</T>
               </button>
