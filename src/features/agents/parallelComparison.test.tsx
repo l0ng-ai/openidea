@@ -25,7 +25,15 @@ import { HomeEditor } from "./HomeEditor";
 import { ParallelComparisonEditor } from "./ParallelComparisonEditor";
 import { AgentsView } from "./AgentsView";
 import { COMPARE_KIND, compareKey } from "./model";
-import { HOME, clearCompareTargets, disconnect, updateComposer, updateDraft, useAgents } from "./store";
+import {
+  HOME,
+  clearCompareTargets,
+  disconnect,
+  startCarriedTask,
+  updateComposer,
+  updateDraft,
+  useAgents,
+} from "./store";
 
 const ipcMocks = vi.hoisted(() => ({
   providers: [] as AgentProvider[],
@@ -41,6 +49,7 @@ const ipcMocks = vi.hoisted(() => ({
   deleteTask: vi.fn(),
   openInput: vi.fn(),
   closeInput: vi.fn(),
+  notify: vi.fn(),
 }));
 
 const ok = <T,>(data: T) => Promise.resolve({ status: "ok" as const, data });
@@ -86,6 +95,7 @@ vi.mock("@/workbench/contributions", async (original) => {
   const real = await original<typeof import("@/workbench/contributions")>();
   return {
     ...real,
+    notifications: () => ({ ...real.notifications(), notify: ipcMocks.notify }),
     maybeEditorService: () => ({
       activePath: () => null,
       activeInput: () => ipcMocks.activeInput,
@@ -238,6 +248,7 @@ describe("parallel model comparison", () => {
     ipcMocks.renameBatch.mockReset().mockResolvedValue(ok(null));
     ipcMocks.deleteTask.mockReset().mockResolvedValue(ok(null));
     vi.mocked(promptInput).mockReset().mockResolvedValue(null);
+    ipcMocks.notify.mockReset();
     ipcMocks.providers = [
       makeProvider("claude", "Claude Code", ["opus-4.6", "sonnet-4.6"]),
       makeProvider("codex", "Codex", ["gpt-5.4"]),
@@ -257,6 +268,71 @@ describe("parallel model comparison", () => {
     hideContextMenu();
     cleanup();
     disconnect();
+  });
+
+  it("waits for provider discovery before refusing a carried comparison", async () => {
+    // The destination window consumes the launch before `agentProviders` returns. An empty list
+    // then means discovery is pending, not that the carried models are gone.
+    const batchId = "batch-carried";
+    const t1 = makeBatchTask("t1", batchId, 0, 2, "Claude Code · opus-4.6");
+    const t2 = makeBatchTask("t2", batchId, 1, 2, "Claude Code · sonnet-4.6");
+    ipcMocks.createBatch.mockResolvedValue(ok({ batchId, tasks: [t1, t2], failures: [] } satisfies AgentBatchCreated));
+    useAgents.setState({ providers: [] });
+    await act(async () => {
+      await startCarriedTask({
+        prompt: { text: "Compare the two approaches", images: [] } as never,
+        provider: "claude",
+        config: [],
+        isolation: "local",
+        base: null,
+        worktreePath: null,
+        mcpOverrides: {},
+        skillOverrides: {},
+        memoryOverrides: null,
+        idle: false,
+        swarm: false,
+        compareTargets: [
+          { provider: "claude", config: { model: "opus-4.6" } },
+          { provider: "claude", config: { model: "sonnet-4.6" } },
+        ],
+        compareJudge: null,
+      } as never);
+    });
+    expect(ipcMocks.createBatch).toHaveBeenCalledTimes(1);
+    const sent = ipcMocks.createBatch.mock.calls[0]![0] as NewAgentBatch;
+    // Without the wait, an empty list made every slot resolve to no options at all: the batch
+    // was posted with an empty config per target and the backend's default model ran instead.
+    expect(sent.targets.map((t) => t.config.find((c) => c.id === "model")?.value)).toEqual(["opus-4.6", "sonnet-4.6"]);
+    expect(ipcMocks.notify).not.toHaveBeenCalled();
+  });
+
+  it("refuses a carried comparison whose model this window no longer offers", async () => {
+    // A launch carried from another window names a model this window's provider list does
+    // not hold. The snapshot mapping used to post it anyway; it must refuse, and say why.
+    await act(async () => {
+      await startCarriedTask({
+        prompt: { text: "Compare the two approaches", images: [] } as never,
+        provider: "claude",
+        config: [],
+        isolation: "local",
+        base: null,
+        worktreePath: null,
+        mcpOverrides: {},
+        skillOverrides: {},
+        memoryOverrides: null,
+        idle: false,
+        swarm: false,
+        compareTargets: [
+          { provider: "claude", config: { model: "opus-4.6" } },
+          { provider: "claude", config: { model: "retired-model" } },
+        ],
+        compareJudge: null,
+      } as never);
+    });
+    expect(ipcMocks.createBatch).not.toHaveBeenCalled();
+    expect(ipcMocks.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ level: "error", title: expect.stringContaining("Couldn't start the comparison") }),
+    );
   });
 
   it("parses structured judge scorecards and formats durations and tokens", () => {
@@ -580,7 +656,11 @@ describe("parallel model comparison", () => {
         </>,
       );
 
-      const cmpRow = (await screen.findByText("Add profile display name validation")).closest('[role="treeitem"]')!;
+      // The comparison task is listed in the current project's rows and the cross-project
+      // section; the row menu under test belongs to the task tree, which the section does not wrap.
+      const cmpRow = (await screen.findAllByText("Add profile display name validation"))
+        .map((el) => el.closest('[role="treeitem"]'))
+        .find(Boolean)!;
       fireEvent.mouseDown(cmpRow, { button: 2 });
       fireEvent.contextMenu(cmpRow);
 

@@ -610,7 +610,9 @@ fn run_headless_scheduler(identifier: &str) -> i32 {
                 }
             }
         }
-        host.automations.stop();
+        // The headless worker loop only ends when the process is going away, so its own
+        // managers stop for the same reason a quit does.
+        host.automations.stop(ide_agent::AgentShutdownReason::Quit);
         host.shutdown_notebooks_on_exit();
         host.stop_processes_on_exit();
         host.mcp.stop(&host);

@@ -427,6 +427,20 @@ export function stagedValue(s: Bases & Pick<SettingsDialogState, "staged">, scop
 }
 
 /**
+ * The value staged for `key` in `scope` by this dialog, when an edit actually covers it;
+ * `undefined` when nothing is staged, so callers never see the effective fallback
+ * `stagedValue` would give them.
+ */
+export function stagedOnly(s: Bases & Pick<SettingsDialogState, "staged">, scope: Scope, key: string): unknown {
+  for (const c of mergedChanges(s)) {
+    if (c.scope !== scope) continue;
+    if (c.key === key) return c.value;
+    if (isInside(c.key, key)) return getAt(c.value, key.slice(c.key.length + 1)) ?? undefined;
+  }
+  return undefined;
+}
+
+/**
  * Stages `value` for `key`; `null` removes the key on Apply. An edit inside an
  * entry staged as a whole (a map entry just added) goes into that entry; a new
  * value for `key` drops the edits staged inside it.

@@ -1069,21 +1069,26 @@ function logRepositoryScope(state: LogState) {
   const f = state.filters;
   const tab = state.logTabs.find((t) => t.id === state.shownLog);
   const tabRoots = tab?.repositories?.length ? tab.repositories : tab?.repo ? [tab.repo] : [];
-  const { roots: registeredRoots, unavailableRoots } = useVcs.getState();
-  if (!tabRoots.length && !registeredRoots.length && unavailableRoots.length > 0) {
+  const { roots: registeredRoots, unavailableRoots, externalRoots } = useVcs.getState();
+  // External roots (agent worktrees opened read-only) never join a default scope: shared
+  // history would duplicate rows across repos; a tab naming them keeps them (tabRoots).
+  const projectRegistered = registeredRoots.filter((root) => !externalRoots.has(root));
+  if (!tabRoots.length && !projectRegistered.length && unavailableRoots.length > 0) {
     return { repositories: [], ownerRoots: [] };
   }
   const projectRepo = currentRepoRoot();
-  const projectRoots = registeredRoots.length ? registeredRoots : projectRepo ? [projectRepo] : [];
+  const projectRoots = projectRegistered.length ? projectRegistered : projectRepo ? [projectRepo] : [];
   const ownerRoots = tabRoots.length ? tabRoots : projectRoots;
   // A Paths filter can outlive a removed worktree. Intersect it with the live roots
   // below, so a removed path never becomes an external log request.
   const candidates = tabRoots.length
     ? tabRoots
     : registeredRoots.length
-      ? registeredRoots
+      ? projectRegistered
       : f.repositories?.length
-        ? projectRoots
+        ? unavailableRoots.length
+          ? f.repositories.filter((r) => !unavailableRoots.includes(r))
+          : projectRoots
         : [f.path || f.paths?.length ? projectRepo : currentRepo()];
   const repositories = scopedLogRepositories(candidates, f, ownerRoots);
   const { branchTargets } = f;

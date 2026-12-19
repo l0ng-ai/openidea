@@ -207,6 +207,19 @@ impl LogAccess {
     }
 }
 
+/// The window's external log repositories that are not project repositories: the agent
+/// worktrees whose changes this window also shows, resolved identically everywhere.
+pub(crate) fn window_external_logs(host: &Host, window: &str, project: &Project) -> Vec<std::sync::Arc<Repo>> {
+    host.external_logs
+        .read()
+        .get(host.owner_window(window))
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|repo| project.repos().at_root(repo.root()).is_none())
+        .collect()
+}
+
 /// A repository of the project (IDEA's VCS root).
 #[derive(Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -257,6 +270,10 @@ pub struct VcsRoot {
     #[serde(default)]
     #[specta(optional)]
     pub has_tags: Option<bool>,
+    /// An agent worktree opened read-only through an external log, not a project repository.
+    #[serde(default)]
+    #[specta(optional)]
+    pub external: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize, Type)]
@@ -689,6 +706,7 @@ fn unavailable_vcs_root(root: &Path) -> VcsRoot {
         unavailable: true,
         refs_version: None,
         has_tags: None,
+        external: false,
     }
 }
 
@@ -711,6 +729,7 @@ pub async fn vcs_refresh_roots(host: &Host, window: &str) -> IdeResult<()> {
 #[command(trust = always)]
 pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
     let project = host.project(window)?;
+    let external = window_external_logs(host, window, &project);
     let repos = project.repos();
     let backends = project.backends();
     let trusted = project.is_trusted();
@@ -782,6 +801,7 @@ pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
                     unavailable: false,
                     refs_version,
                     has_tags,
+                    external: false,
                 }
             })
             .collect();
@@ -793,6 +813,53 @@ pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
             head: b.head_label(),
             ..VcsRoot::default()
         }));
+        // The window's external logs: agent worktrees opened read-only, each its own branch root
+        // so their branches stay out of the project's lists. A removed worktree is skipped
+        // silently; its task ended.
+        for r in &external {
+            if roots.iter().any(|root| root.root == r.root()) || r.check_valid().is_err() {
+                continue;
+            }
+            let (head, head_commit) = r.head().unwrap_or_default();
+            let operation = r.operation().ok().flatten();
+            let interactive_rebase = operation.as_deref() == Some("rebase") && r.is_interactive_rebase();
+            let resolved_conflicts = operation
+                .as_deref()
+                .and_then(|_| r.resolved_conflicts().ok())
+                .unwrap_or_default()
+                .into_iter()
+                .map(Into::into)
+                .collect();
+            let has_remotes = trusted.then(|| r.has_remotes().ok()).flatten();
+            let shallow = r.is_shallow().unwrap_or(false);
+            let (refs_version, has_tags) = match r.refs_state() {
+                Ok((version, has_tags)) => (Some(version), Some(has_tags)),
+                Err(_) => (None, None),
+            };
+            roots.push(VcsRoot {
+                root: r.root().into(),
+                branch_root: r.root().into(),
+                kind: VcsKind::Git,
+                operation,
+                interactive_rebase,
+                head,
+                head_commit,
+                shallow,
+                lfs: r.uses_lfs(),
+                uninitialized_submodules: r
+                    .uninitialized_submodules()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|path| ide_core::ipc_path::to_ipc(path))
+                    .collect(),
+                has_remotes,
+                resolved_conflicts,
+                unavailable: false,
+                refs_version,
+                has_tags,
+                external: true,
+            });
+        }
         Ok(roots)
     })
     .await
@@ -1397,12 +1464,12 @@ pub async fn vcs_branches(host: &Host, window: &str, repo: Option<PathBuf>) -> I
 
 #[command(trust = always)]
 pub async fn vcs_stashes(host: &Host, window: &str, repo: Option<PathBuf>) -> IdeResult<Vec<Stash>> {
-    let project = host.project(window)?;
+    let project = LogAccess::new(host, window, repo.as_deref());
     blocking(move || {
-        if project.backend_at(repo.as_deref()).is_some() {
+        if project.backend(repo.as_deref()).is_some() {
             return Ok(Vec::new());
         }
-        project.with_repo_at(repo.as_deref(), |r| r.stashes())
+        project.with_log_repo_at(repo.as_deref(), |r| r.stashes())
     })
     .await
 }

@@ -612,6 +612,7 @@ impl Host {
         self.mcp_agent_runs.forget_window(window);
         self.debugger.forget_breakpoints(self.owner_window(window));
         self.external_logs.write().remove(self.owner_window(window));
+        self.automations.unsubscribe_all(window);
         let owner = self.owner_window(window);
         let (project, requests) = {
             // A request registering after the drain must not resolve the old project.
@@ -691,7 +692,18 @@ impl Host {
         let mut terminals = self.terminals.detach_key(project.views.key());
         terminals.extend(self.terminals.detach_key(self.owner_window(window)));
         let root = (!project.light).then(|| project.root.clone());
-        let shutdown_agents = if !project.light
+        if !project.light {
+            // While the manager's sinks (each cross-project subscription's stream) are still
+            // attached: the `Unsubscribed` event for this root reaches every subscribed window.
+            self.automations.project_closed_for_all(self, &project.root, &project.agents);
+        }
+        let shared_with_other_window = self.automations.is_shared_owner_manager(&project.root, &project.agents);
+        let shutdown_agents = if !project.light && shared_with_other_window {
+            // The manager is shared with windows on agent-owned worktrees (or the owner window
+            // itself): only this window's sink goes, the tasks and other windows keep their events.
+            project.agents.detach_sink(window);
+            Vec::new()
+        } else if !project.light
             && self.automations.retain_on_window_close(self, &project.root, &project.agents, agent_reason)
         {
             // Keep internal automation watchers/peer bridges subscribed while dropping UI sinks.
@@ -878,7 +890,7 @@ impl Host {
     }
 
     pub fn shutdown_notebooks_on_exit_with(&self, agent_reason: ide_agent::AgentShutdownReason) {
-        self.automations.stop();
+        self.automations.stop(agent_reason);
         let projects = self.projects();
         let mut pending: Vec<_> = self.closing.lock().drain(..).map(|entry| entry.handle).collect();
         if !projects.is_empty() {

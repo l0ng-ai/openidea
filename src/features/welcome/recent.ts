@@ -201,7 +201,7 @@ async function openRecentNow(
   useRecent.setState({ opening: project.path });
   let preparedClose = false;
   try {
-    const outcome = await call(commands.windowOpenProject(project.path, false, [], false));
+    const outcome = await call(commands.windowOpenProject(project.path, false, [], false, null, null));
     if (outcome.kind !== "current") return true;
     if (current || useProject.getState().lightEdit) {
       if (!(await confirmLeaveProject())) return false;

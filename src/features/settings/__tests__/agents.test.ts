@@ -38,6 +38,7 @@ describe("agent chat settings", () => {
       customModels: {},
       mcpServers: {},
       mcpRegistryUrl: "",
+      defaultAgent: "",
       skills: {},
       memory: {
         providers: {},
@@ -62,6 +63,10 @@ describe("agent chat settings", () => {
         otlpEndpoint: "",
         otlpHeaders: {},
       },
+      statusBar: { show: true, onlyWhenActive: false, scope: "current" },
+      placement: { topMenu: "current", panel: "current" },
+      navigation: { click: "window", followWorktree: true },
+      panel: { scope: "all" },
     });
     const stored = validateSettings({
       agents: { showUsageLimits: false, showCost: true, showWorkTime: "no", fitWindowWidth: true },
@@ -95,6 +100,45 @@ describe("agent chat settings", () => {
       agents: { readAloudSpeed: "warp", readAloudVoice: 3, readRepliesAloud: "yes" },
     }).agents;
     expect(invalid).toMatchObject({ readAloudSpeed: "normal", readAloudVoice: "", readRepliesAloud: false });
+  });
+
+  it("keeps the default agent pin and validates the web server block", () => {
+    expect(validateSettings({ agents: { defaultAgent: "codex" } }).agents.defaultAgent).toBe("codex");
+    expect(validateSettings({ agents: { defaultAgent: 42 } }).agents.defaultAgent).toBe("");
+    expect(validateSettings({ agents: { defaultAgent: "  opencode  " } }).agents.defaultAgent).toBe("opencode");
+
+    // Unset listener options stay unset: the backend applies its own defaults.
+    expect(validateSettings({}).webServer).toEqual({ username: "", password: "", token: "", port: null, host: null });
+    const stored = validateSettings({ webServer: { port: 9000, host: "0.0.0.0", token: "abc" } }).webServer;
+    expect(stored).toEqual({ username: "", password: "", token: "abc", port: 9000, host: "0.0.0.0" });
+    const invalid = validateSettings({ webServer: { port: "x", username: null } }).webServer;
+    expect(invalid).toEqual({ username: "", password: "", token: "", port: null, host: null });
+  });
+
+  it("defaults the status bar and placement settings, keeping only valid choices", () => {
+    expect(validateSettings({}).agents.statusBar).toEqual({ show: true, onlyWhenActive: false, scope: "current" });
+    expect(validateSettings({}).agents.placement).toEqual({ topMenu: "current", panel: "current" });
+    expect(validateSettings({}).agents.navigation).toEqual({ click: "window", followWorktree: true });
+    expect(validateSettings({}).agents.panel).toEqual({ scope: "all" });
+    // Invalid enum values fall back to the defaults, never crash.
+    const invalid = validateSettings({
+      agents: { navigation: { click: "teleport" }, panel: { scope: "galaxy" } },
+    } as never).agents;
+    expect(invalid.navigation).toEqual({ click: "window", followWorktree: true });
+    expect(invalid.panel).toEqual({ scope: "all" });
+    const stored = validateSettings({
+      agents: {
+        statusBar: { show: false, onlyWhenActive: true, scope: "all" },
+        placement: { topMenu: "current", panel: "current" },
+      },
+    }).agents;
+    expect(stored.statusBar).toEqual({ show: false, onlyWhenActive: true, scope: "all" });
+    expect(stored.placement).toEqual({ topMenu: "current", panel: "current" });
+    const bad = validateSettings({
+      agents: { statusBar: { show: "yes", scope: "world" }, placement: { topMenu: "middle", panel: "bottom" } },
+    }).agents;
+    expect(bad.statusBar).toEqual({ show: true, onlyWhenActive: false, scope: "current" });
+    expect(bad.placement).toEqual({ topMenu: "current", panel: "current" });
   });
 
   it("keeps valid chat choices and per-agent defaults", () => {

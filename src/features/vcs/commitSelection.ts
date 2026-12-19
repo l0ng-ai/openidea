@@ -184,11 +184,17 @@ export function commitTargetsGit(): boolean {
 
 /** The included changes and their target repositories from a single status snapshot. */
 export function currentPlan(): PlannedCommit {
-  const { status, root, roots, unavailableRoots } = useVcs.getState();
+  const { status, root, roots, unavailableRoots, externalRoots } = useVcs.getState();
   const { amend, checks: overrides, groupByRepo, excludedStagedRepos, dialogList } = useCommit.getState();
   const staging = stagingAreaOn();
-  const scope = stagedRepositoryScope(status, roots, staging && groupByRepo);
-  const files = statusForCommit(status, roots, scope, excludedStagedRepos);
+  // An external repository (an agent task's worktree) is read-only: its files are not
+  // committable from here, so they never reach the plan, not even alongside internal
+  // ones (the commit would fail on the external repository after succeeding inside).
+  // The scope also comes from the internal files alone, so a staged external repository
+  // cannot turn the staged scope on and hide unstaged internal repositories from the dialog.
+  const internal = status.filter((f) => rootOf(f.path, [...externalRoots]) === null);
+  const scope = stagedRepositoryScope(internal, roots, staging && groupByRepo);
+  const files = statusForCommit(internal, roots, scope, excludedStagedRepos);
   const lists = useChangelists.getState().state;
   const checks = dialogList
     ? dialogListChecks(files, root ?? "", lists, overrides, dialogList)

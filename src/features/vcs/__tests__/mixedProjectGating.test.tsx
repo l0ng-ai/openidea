@@ -379,4 +379,21 @@ describe("a project with Git and Subversion roots", () => {
     expect(vcsMenuLabel([gitFile])).toBe("Git");
     expect(labels([gitFile])).toEqual(expect.arrayContaining(["Pull…", "Merge…"]));
   });
+
+  it("leaves an external worktree's files out of the commit plan", () => {
+    // An agent task's worktree is read-only here: its files must not reach the plan, or the
+    // host rejects that repository after the internal one is already committed.
+    const worktreeFile = "/p/wt/src/agent-edit.ts";
+    useVcs.setState({
+      root: "/p/app",
+      roots: ["/p/app", "/p/wt"],
+      kinds: { "/p/app": "git", "/p/wt": "git" },
+      externalRoots: new Set(["/p/wt"]),
+      repo: "/p/app",
+      status: [file(gitFile), file(worktreeFile)],
+    });
+    setContext("vcsKind", "git");
+    expect(currentPlan().included.map((f) => f.path)).toEqual([gitFile]);
+    expect(currentPlan().repositories).toEqual(["/p/app"]);
+  });
 });

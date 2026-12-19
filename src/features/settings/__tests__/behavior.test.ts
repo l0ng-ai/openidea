@@ -320,9 +320,10 @@ describe("appearance & behavior settings", () => {
   });
 });
 
-it("loads an old attach setting as ask", () => {
-  expect(validateGeneralExtras({ openProjectIn: "attach" }).openProjectIn).toBe("ask");
+it("keeps every openProjectIn value, attach included", () => {
+  expect(validateGeneralExtras({ openProjectIn: "attach" }).openProjectIn).toBe("attach");
   expect(validateGeneralExtras({ openProjectIn: "tab" }).openProjectIn).toBe("tab");
+  expect(validateGeneralExtras({ openProjectIn: "nonsense" }).openProjectIn).toBe("ask");
 });
 
 it("keeps idle tab hibernation off by default and clamps its idle time to 1–1440 minutes", () => {

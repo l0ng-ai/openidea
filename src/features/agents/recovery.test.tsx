@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { AgentEntry, AgentEvent, AgentRecoveryReport, AgentTask } from "@/bindings";
 import { disableRemote, enableRemote } from "@/platform/remote";
 import { useProject } from "@/platform/project";
@@ -241,7 +241,8 @@ describe("sidebar, tab dot, and status bar indicators for closed chat tabs", () 
       );
 
       expect(screen.getAllByText("Interrupted").length).toBeGreaterThanOrEqual(1);
-      expect(screen.getByText("Migrate OAuth")).toBeInTheDocument();
+      // The "All projects" section lists the same task as the tree; scoping keeps the query unique.
+      expect(within(screen.getByRole("tree", { name: "Agent tasks" })).getByText("Migrate OAuth")).toBeInTheDocument();
       expect(screen.getByTestId("sidebar-badge")).toHaveTextContent("1");
       expect(screen.getByRole("button", { name: /1 interrupted/i })).toBeInTheDocument();
 
@@ -280,8 +281,9 @@ describe("sidebar, tab dot, and status bar indicators for closed chat tabs", () 
         </>,
       );
 
-      expect(screen.getByText("Build watcher")).toBeInTheDocument();
-      expect(screen.getByRole("img", { name: "Running in the background" })).toBeInTheDocument();
+      // The task is listed in both the current project's rows and the cross-project section.
+      expect(screen.getAllByText("Build watcher").length).toBeGreaterThan(0);
+      expect(screen.getAllByRole("img", { name: "Running in the background" }).length).toBeGreaterThan(0);
       expect(screen.getByRole("button", { name: /1 in background/i })).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: /1 running/i })).not.toBeInTheDocument();
     } finally {
