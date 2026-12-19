@@ -81,6 +81,134 @@ it("renders plain annotations, maps them through edits, and withdraws them", () 
   expect(editor.view.dom.textContent).not.toContain("<plain>");
 });
 
+it("draws inline labels over the character they mark without adding text, and maps them through edits", async () => {
+  const at = (col: number) => ({ line: 0, col });
+  const label = (
+    text: string,
+    col: number,
+    colors: { foreground: string | null; background: string | null } | null = null,
+  ) => ({
+    range: { start: at(col), end: at(col) },
+    style: "",
+    hover: null,
+    after: null,
+    markdownHover: null,
+    colors,
+    label: text,
+  });
+  setPluginDecorations("test", [
+    {
+      ...set(),
+      items: [label("a", 2), label("sd", 0, { foreground: "#ffffff", background: "#d32f2f" }), label("e", 6)],
+    },
+  ]);
+  const drawn = () =>
+    [...editor.view.contentDOM.querySelectorAll<HTMLElement>("[data-label]")].map((el) => [
+      el.dataset.label,
+      el.textContent,
+    ]);
+  // The emoji carries "sd", "t" carries "a", and the line end gets an empty span.
+  await vi.waitFor(() =>
+    expect(drawn()).toEqual([
+      ["sd", "😀"],
+      ["a", "t"],
+      ["e", ""],
+    ]),
+  );
+  const colored = editor.view.contentDOM.querySelector<HTMLElement>('[data-label="sd"]')!;
+  expect(colored.style.getPropertyValue("--label-bg")).toBe("#d32f2f");
+  expect(editor.view.contentDOM.textContent).toBe("😀text");
+  // An edit before a label moves it with its character.
+  editor.view.dispatch({ changes: { from: 0, insert: "xy" } });
+  await vi.waitFor(() =>
+    expect(drawn()).toEqual([
+      ["sd", "😀"],
+      ["a", "t"],
+      ["e", ""],
+    ]),
+  );
+  // A label covers the whole grapheme: an emoji sequence, a letter with its accent.
+  editor.view.dispatch({ changes: { from: 0, to: editor.view.state.doc.length, insert: "👩‍💻e\u0301x" } });
+  setPluginDecorations("test", [{ ...set(), items: [label("a", 0), label("b", 5)] }]);
+  await vi.waitFor(() =>
+    expect(drawn()).toEqual([
+      ["a", "👩‍💻"],
+      ["b", "e\u0301"],
+    ]),
+  );
+  // Deleting a labelled character drops its label; Enter at a line end keeps that label on its line.
+  editor.view.dispatch({ changes: { from: 0, to: editor.view.state.doc.length, insert: "ab" } });
+  setPluginDecorations("test", [{ ...set(), items: [label("a", 0), label("e", 2)] }]);
+  await vi.waitFor(() =>
+    expect(drawn()).toEqual([
+      ["a", "a"],
+      ["e", ""],
+    ]),
+  );
+  editor.view.dispatch({ changes: { from: 0, to: 1 } });
+  editor.view.dispatch({ changes: { from: 1, insert: "\n" } });
+  await vi.waitFor(() => expect(drawn()).toEqual([["e", ""]]));
+  expect(
+    editor.view.state.doc.lineAt(editor.view.posAtDOM(editor.view.contentDOM.querySelector("[data-label]")!)).number,
+  ).toBe(1);
+  // A position inside a surrogate pair marks the whole emoji.
+  editor.view.dispatch({ changes: { from: 0, to: editor.view.state.doc.length, insert: "😀x" } });
+  setPluginDecorations("test", [{ ...set(), items: [label("a", 1)] }]);
+  await vi.waitFor(() => expect(drawn()).toEqual([["a", "😀"]]));
+  setPluginDecorations("test", []);
+  await vi.waitFor(() => expect(drawn()).toEqual([]));
+});
+
+it("draws a label that would cross the text's right edge leftwards from its character", async () => {
+  const label = (text: string, col: number) => ({
+    range: { start: { line: 0, col }, end: { line: 0, col } },
+    style: "",
+    hover: null,
+    after: null,
+    markdownHover: null,
+    colors: null,
+    label: text,
+  });
+  // jsdom has no layout: a 100px wide text area with 10px characters, the long label's character at `edge`.
+  let edge = 60;
+  const view = editor.view;
+  Object.defineProperty(view, "defaultCharacterWidth", { configurable: true, get: () => 10 });
+  Object.defineProperty(view, "scaleX", { configurable: true, get: () => 1 });
+  Object.defineProperty(view.contentDOM, "getBoundingClientRect", {
+    configurable: true,
+    value: () => ({ left: 0, right: 100, top: 0, bottom: 20, width: 100, height: 20 }),
+  });
+  const styles = vi
+    .spyOn(window, "getComputedStyle")
+    .mockImplementation(() => ({ width: "auto" }) as CSSStyleDeclaration);
+  const boxes = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    const left = this.dataset.label === "abcdefgh" ? edge : 0;
+    return { left, right: left + 10, top: 0, bottom: 20, width: 10, height: 20, x: left, y: 0 } as DOMRect;
+  });
+  const flipped = () =>
+    [...view.contentDOM.querySelectorAll<HTMLElement>("[data-label]")]
+      .filter((el) => el.className.includes("labelFlip"))
+      .map((el) => el.dataset.label);
+  try {
+    setPluginDecorations("test", [{ ...set(), items: [label("ab", 0), label("abcdefgh", 2)] }]);
+    await vi.waitFor(() => expect(flipped()).toEqual(["abcdefgh"]));
+    // Something else moves the character (an inlay hint before it, say) without editing the text.
+    edge = 20;
+    view.dispatch({ effects: StateEffect.define<null>().of(null) });
+    await vi.waitFor(() => expect(flipped()).toEqual([]));
+    edge = 60;
+    view.dispatch({ changes: { from: 0, insert: "x" } });
+    await vi.waitFor(() => expect(flipped()).toEqual(["abcdefgh"]));
+    setPluginDecorations("test", []);
+    await vi.waitFor(() => expect(view.contentDOM.querySelectorAll("[data-label]").length).toBe(0));
+  } finally {
+    styles.mockRestore();
+    boxes.mockRestore();
+  }
+});
+
 it.each(["initial hover", "warm initial hover", "live refresh"])(
   "blocks automatic plugin Markdown resources on %s",
   async (phase) => {

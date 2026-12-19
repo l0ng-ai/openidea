@@ -143,12 +143,16 @@ const coalescedCommands = new Set([
   "agent_swarm_available",
 ]);
 
+const isAndroid = () => typeof navigator !== "undefined" && navigator.userAgent.includes("Android");
+
 /** Sends this window's commands to the desktop of `session` from now on. */
 export function routeToDesktop(session: PhoneSession) {
   foreground = session;
   closing = new Set();
   served = new Set(session.commands);
-  const userFonts = served.has("user_font_data");
+  // On Android, passing multi-megabyte base64 font payloads across Tauri's JNI bridge
+  // allocates huge Java strings on the UI thread, causing severe frame drops and ART GC pauses.
+  const userFonts = served.has("user_font_data") && !isAndroid();
   setRemoteUserFonts(userFonts, session.id);
   const switched = lastFontSession && (lastFontSession.id !== session.id || lastFontSession.userFonts !== userFonts);
   lastFontSession = { id: session.id, userFonts };
@@ -173,16 +177,25 @@ export function routeToDesktop(session: PhoneSession) {
     if (!served.has(cmd)) {
       return Promise.reject({ kind: "unavailable", message: tx`${cmd} is not available on the phone`, data: null });
     }
-    if (cmd === "user_font_data" && session.transport === "iroh") {
-      // Multi-megabyte font downloads over a relay stall every other request on the connection.
-      // A transient error leaves the family to be loaded again once the path is direct.
-      return invokeRuntime<PhoneLink | null>("phone_link", { connection: session.connection })
-        .catch(() => null)
-        .then((link) => {
-          if (link?.relayed)
-            throw { kind: "unavailable", message: tx("Desktop fonts are not loaded over a relay"), data: null };
-          return desktopInvoke(session, cmd, args, invokeOptions);
+    if (cmd === "user_font_data") {
+      if (isAndroid()) {
+        return Promise.reject({
+          kind: "unavailable",
+          message: tx("Desktop fonts are not loaded on Android"),
+          data: null,
         });
+      }
+      if (session.transport === "iroh") {
+        // Multi-megabyte font downloads over a relay stall every other request on the connection.
+        // A transient error leaves the family to be loaded again once the path is direct.
+        return invokeRuntime<PhoneLink | null>("phone_link", { connection: session.connection })
+          .catch(() => null)
+          .then((link) => {
+            if (link?.relayed)
+              throw { kind: "unavailable", message: tx("Desktop fonts are not loaded over a relay"), data: null };
+            return desktopInvoke(session, cmd, args, invokeOptions);
+          });
+      }
     }
     if (cmd === "open_project" || cmd === "close_project") {
       projectVersion++;

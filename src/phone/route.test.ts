@@ -350,6 +350,30 @@ it("loads desktop fonts only while the P2P path is direct", async () => {
   expect(backend.invoke.mock.calls.filter(([cmd]) => cmd === "remote_invoke")).toHaveLength(1);
 });
 
+it("disables remote user font downloads on Android", async () => {
+  const agent = vi
+    .spyOn(navigator, "userAgent", "get")
+    .mockReturnValue("Mozilla/5.0 (Linux; Android 15; Pixel 3a) AppleWebKit/537.36 Mobile Safari/537.36");
+  try {
+    routeToDesktop({
+      transport: "iroh",
+      connection: 22,
+      id: "desktop-android",
+      desktop: "Mac",
+      host: false,
+      os: "macos",
+      home: "/Users/leo",
+      commands: ["open_project", "user_font_data"],
+    });
+    expect(backend.setRemoteUserFonts).toHaveBeenLastCalledWith(false, "desktop-android");
+    const route = backend.install.mock.lastCall![0];
+    await expect(route("user_font_data", { family: "MesloLGS NF" })).rejects.toMatchObject({ kind: "unavailable" });
+    expect(backend.invoke).not.toHaveBeenCalled();
+  } finally {
+    agent.mockRestore();
+  }
+});
+
 it("coalesces concurrent read-only RPCs without caching them", async () => {
   routeToDesktop({
     transport: "iroh",

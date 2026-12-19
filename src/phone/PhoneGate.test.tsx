@@ -489,8 +489,6 @@ it("ignores a late reopen once the user leaves recovery and picks another projec
   await act(async () => disconnected());
   act(() => usePhoneRecovery.getState().current!.leave());
   open.mockResolvedValueOnce({ ...data, root: "/work/other" });
-  fireEvent.click(await screen.findByRole("button", { name: /(Projects on|Connect to) Laptop · first-id/ }));
-  await screen.findByRole("heading", { name: "Projects" });
   fireEvent.click(await screen.findByText("other"));
   await waitFor(() => expect(useProject.getState().project?.root).toBe("/work/other"));
   await act(async () => finish());

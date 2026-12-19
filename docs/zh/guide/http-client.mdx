@@ -138,6 +138,7 @@ OpenIDEA 会为 Java 和 Kotlin 中的 Spring Web 端点（带 `@RequestMapping`
 - 每个映射方法和控制器旁边都有边栏图标。**在 HTTP 客户端中生成请求** 和 **为控制器生成请求**（也在编辑器右键菜单和意图操作中）会把请求追加到草稿文件 `generated-requests.http` 并打开它。
 - 每个映射路径前的地球图标会打开 **URL 操作**（在该行按 <kbd>Alt</kbd>+<kbd>Enter</kbd> 也可以）：**复制完整 URL**、**在 HTTP 客户端中生成请求**、**显示模块的所有端点**。
 - 生成的请求使用 `http://localhost:<server.port>` 加上 `application.properties` 或 `application.yml` 中的上下文路径（端口默认 8080）。路径变量变成 `{{var}}`，并按 `@RequestBody` 类型填好 JSON 骨架。
+- HTTP 客户端环境定义了 `host`（或 `baseUrl`）时，各框架生成的请求都用 `{{host}}` 代替地址。该变量必须能在 `generated-requests.http` 中解析：在此文件所选的环境里，未选环境时在 `$shared` 里。生效的环境文件是 scratches 文件夹中的，否则是项目根目录中的；子文件夹中的文件不生效。没有这样的变量时，请求保留原地址。请先选择环境再生成。生成的写法在切换环境后仍然有效：只要有一个值带协议，`http` 请求就写成 `{{host}}/…`，客户端会给不带协议的值补上 `http://`。没有一种写法适用于所有值时（有的以 `/` 结尾、有的不是，或只有部分值包含上下文路径，或服务器是 `https` 且只有部分值带协议），请求保留原地址。
 - 随处搜索中有 **端点** 标签页。
 - 在 `.http` 文件中，方法后面的 URL 补全会提示已知端点。
 
