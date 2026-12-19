@@ -4536,7 +4536,9 @@ form?: AgentForm | null;
  */
 urlElicitation?: AgentUrlElicitation | null; 
 /**  Name of the chosen option, or `None` while pending. Cancelled requests read "Cancelled". */
-chosen: string | null } | { type: "error"; message: string };
+chosen: string | null } | { type: "error"; message: string; 
+/**  A notice the agent reported (a config warning) rather than a failure. */
+warning?: boolean };
 
 /**  Streamed to the window that subscribed (`AgentManager::subscribe_as`). */
 export type AgentEvent = AgentEvent_Serialize | AgentEvent_Deserialize;
