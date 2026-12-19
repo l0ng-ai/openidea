@@ -4664,3 +4664,25 @@ fn the_styled_plugin_stays_one_ides_copy_when_the_tsconfig_declares_it() {
     assert_eq!(plugins[0]["location"], tools.to_string_lossy().as_ref());
     assert!(init.pointer("/typescript/tsserver/pluginPaths").is_none());
 }
+
+#[test]
+fn vtsls_uses_the_selected_typescript_instead_of_its_bundled_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = tmp.path().join("node_modules/typescript/lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(lib.join("tsserver.js"), "").unwrap();
+    let options = |version: &str| {
+        let mut s = Settings::default();
+        s.languages.typescript.version = version.into();
+        let mut cfg = server("vtsls");
+        configure_server(&mut cfg, tmp.path(), tmp.path(), &s);
+        serde_json::to_value(cfg.initialization_options).unwrap()
+    };
+    // vtsls only reads `typescript.tsdk` when `vtsls.autoUseWorkspaceTsdk` is on.
+    for version in ["workspace", lib.to_string_lossy().as_ref()] {
+        let opts = options(version);
+        assert_eq!(opts["typescript"]["tsdk"], lib.to_string_lossy().as_ref(), "{version}");
+        assert_eq!(opts["vtsls"]["autoUseWorkspaceTsdk"], true, "{version}");
+    }
+    assert!(options("bundled").pointer("/vtsls/autoUseWorkspaceTsdk").is_none());
+}
