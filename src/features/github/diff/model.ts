@@ -13,6 +13,7 @@
  *
  * Lines are 0-based unless the name says otherwise (GitHub's are 1-based).
  */
+import { patchCoordinates } from "@mattbusel/throng-review/coordinates";
 import type { GHDiffSide, GHPullRequestDraftReviewThread, GHPullRequestReviewThread } from "../api/types";
 
 export type Side = "left" | "right";
@@ -115,31 +116,23 @@ export function mapAcrossPatch(hunks: readonly PatchHunk[], from: Side, line: nu
  * count too); null when the line is not in the patch.
  */
 export function diffPosition(patch: string | null | undefined, side: Side, line: number): number | null {
-  let position = 0;
-  let started = false;
-  let left = 0;
-  let right = 0;
-  for (const row of (patch ?? "").replace(/\r\n?/g, "\n").split("\n")) {
-    const h = HEADER.exec(row);
-    if (h) {
-      if (started) position++;
-      started = true;
-      left = Number(h[1]) - 1;
-      right = Number(h[3]) - 1;
-      continue;
+  const rows = (patch ?? "").replace(/\r\n?/g, "\n").split("\n");
+  const first = rows.findIndex((row) => HEADER.test(row));
+  if (first === -1) return null;
+
+  for (let start = first; start < rows.length;) {
+    let end = start + 1;
+    while (end < rows.length && !HEADER.test(rows[end]!)) end++;
+
+    // GitHub counts physical rows, including later headers and no-newline markers.
+    // Only rows inside the hunk ranges have file coordinates.
+    let index = start + 1;
+    for (const row of patchCoordinates(rows.slice(start, end).join("\n"))) {
+      while (rows[index]?.startsWith("\\")) index++;
+      if ((side === "left" ? row.oldLine : row.newLine) === line + 1) return index - first;
+      index++;
     }
-    if (!started) continue;
-    position++;
-    const c = row[0] ?? " ";
-    if (c === "\\") continue;
-    if (c !== "+") {
-      if (side === "left" && left === line) return position;
-      left++;
-    }
-    if (c !== "-") {
-      if (side === "right" && right === line) return position;
-      right++;
-    }
+    start = end;
   }
   return null;
 }
