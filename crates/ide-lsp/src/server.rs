@@ -1122,6 +1122,10 @@ impl Server {
             closed_at: None,
             diagnostics: None,
         });
+        // A late holder of a retired instance must not replace the current copy.
+        if t.holders > 0 && generation < t.generation {
+            return false;
+        }
         if t.holders == 0 || t.generation != generation {
             *t = Transient { holders: 1, generation, taken: false, closed_at: None, diagnostics: None };
             return true;
@@ -1140,7 +1144,7 @@ impl Server {
     pub fn release_transient(&self, path: &Path, generation: u64) -> bool {
         let mut map = self.transient.lock();
         let Some(t) = map.get_mut(path) else { return false };
-        if t.holders == 0 {
+        if t.generation != generation || t.holders == 0 {
             return false;
         }
         t.holders -= 1;
@@ -1864,5 +1868,31 @@ mod tests {
         assert_eq!(crash_excerpt(&plain, 2), "listening\nbye");
         // "Error" in prose is not a headline.
         assert_eq!(crash_excerpt(&["No Error here: fine", "a", "b"], 2), "a\nb");
+    }
+
+    #[test]
+    fn a_release_from_a_retired_generation_does_not_drop_the_current_hold() {
+        let s = server();
+        let path = PathBuf::from("/p/f.mk");
+        assert!(s.hold_transient(&path, 1));
+        assert!(s.hold_transient(&path, 2));
+        assert!(!s.release_transient(&path, 1), "a retired generation must not close the current copy");
+        assert!(s.suppresses_diagnostics(&path), "the current generation still holds the file");
+        assert!(s.holds_transient(&path));
+        assert!(s.release_transient(&path, 2));
+        assert!(!s.holds_transient(&path));
+    }
+
+    #[test]
+    fn a_hold_from_a_retired_generation_does_not_replace_the_current_hold() {
+        let s = server();
+        let path = PathBuf::from("/p/f.mk");
+        assert!(s.hold_transient(&path, 2));
+        assert!(!s.hold_transient(&path, 1), "an older generation must not take the file over");
+        assert!(s.holds_transient(&path));
+        assert!(s.suppresses_diagnostics(&path));
+        assert!(!s.release_transient(&path, 1));
+        assert!(s.holds_transient(&path), "the current generation still holds the file");
+        assert!(s.release_transient(&path, 2));
     }
 }
