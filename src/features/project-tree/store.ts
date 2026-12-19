@@ -1972,7 +1972,12 @@ function rankLibraryRoot(rawRoot: string, pkg: string): number {
 function resolveRoslynMetadataTarget(requested: string, text: string, from?: string | null): RevealTarget | null {
   const parsed = parseRoslynMetadataAsSource(requested, text);
   if (!parsed) return null;
-  return resolveCSharpRevealTarget(paneViewRoots(get(), useProjectViewRoots.getState().roots), parsed, requested, from);
+  return resolveCSharpRevealTarget(
+    paneViewRoots(get(), projectViewRoots(useProjectViewRoots.getState().roots)),
+    parsed,
+    requested,
+    from,
+  );
 }
 
 /** The start of `path`'s text in the last active editor, which holds the header and namespace of a decompiled type. */
