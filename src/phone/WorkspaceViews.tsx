@@ -30,7 +30,7 @@ import {
 import { ProjectBadge, RemoteKindTag } from "@/workbench/ProjectBadge";
 import mobile from "@/workbench/mobile/MobileShell.module.css";
 import { hostLabels, isPairedDesktop, type PhoneHost, type Workspace } from "@/platform/phoneWorkspace";
-import { PageBar } from "./connections";
+import { PageBar, PhoneBrand } from "./connections";
 import gate from "./PhoneGate.module.css";
 import styles from "./WorkspaceViews.module.css";
 
@@ -270,11 +270,9 @@ interface RowProps {
   workspace: Workspace;
   location?: string;
   hostShort?: string;
-  showPath?: boolean;
-  /** When filtering by a single host, omit redundant host name on local projects. */
-  scopedToHost?: boolean;
+  /** Prefix path with host name when multiple hosts are configured. */
+  multiHost?: boolean;
   selected?: boolean;
-  marker?: string;
   detail?: string;
   disabled?: boolean;
   onOpen: () => void;
@@ -286,11 +284,8 @@ interface RowProps {
 export function ProjectRow({
   workspace: w,
   location = locationOf(w),
-  hostShort = w.hostName,
-  showPath = false,
-  scopedToHost = false,
+  multiHost = false,
   selected = false,
-  marker,
   detail,
   disabled,
   onOpen,
@@ -304,7 +299,8 @@ export function ProjectRow({
   const viaTransport = badgeVia(w);
   const status = w.missing ? t("Unavailable") : detail;
   const branch = w.via ? null : w.branch;
-  const subtitle = scopedToHost ? (w.via ? hostShort : null) : location;
+  const showTag = !!w.via || kind === "ssh";
+  const pathLine = w.via ? location : multiHost ? `${location}:${w.displayPath}` : w.displayPath;
   const action = t`Open ${w.name} on ${location}`;
 
   const items: MenuItem[] = [];
@@ -320,7 +316,7 @@ export function ProjectRow({
         className={styles.open}
         data-workspace-row=""
         aria-current={selected ? true : undefined}
-        aria-label={[action, w.displayPath, transportName(kind), branch, status, marker].filter(Boolean).join(" · ")}
+        aria-label={[action, w.displayPath, transportName(kind), branch, status].filter(Boolean).join(" · ")}
         title={`${location}:${w.displayPath}`}
         disabled={disabled || w.missing}
         onClick={onOpen}
@@ -328,24 +324,23 @@ export function ProjectRow({
         <ProjectBadge name={w.name} path={badgeLocation(w)} viaTransport={viaTransport} className={styles.avatar} />
         <span className={styles.text}>
           <span className={styles.line}>
-            <span className={styles.projectTitle}>
-              <span className={styles.projectName} title={w.name}>
-                {w.name}
+            <span className={styles.projectName} title={w.name}>
+              {w.name}
+            </span>
+            {showTag && <Transport kind={kind} />}
+          </span>
+          <span className={styles.pathLine}>
+            {viaTransport && (
+              <span className={styles.hopIcon} data-remote-hop="" aria-hidden="true">
+                <Icon name="remote-hop" size={12} />
               </span>
+            )}
+            <span className={styles.path}>
+              <bdi dir="ltr">{pathLine}</bdi>
             </span>
           </span>
-          {(subtitle || branch || status || showPath) && (
+          {(branch || status) && (
             <span className={styles.meta}>
-              {subtitle && (
-                <span className={styles.subtitle}>
-                  {viaTransport && (
-                    <span className={styles.hopIcon} data-remote-hop="" aria-hidden="true">
-                      <Icon name="remote-hop" size={12} />
-                    </span>
-                  )}
-                  <span className={styles.ellipsis}>{subtitle}</span>
-                </span>
-              )}
               {branch && (
                 <span className={styles.branch}>
                   <Icon name="branch" size={12} />
@@ -355,20 +350,9 @@ export function ProjectRow({
                 </span>
               )}
               {status && <span className={styles.state}>{status}</span>}
-              {showPath && (
-                <span className={styles.path}>
-                  <bdi dir="ltr">{w.displayPath}</bdi>
-                </span>
-              )}
             </span>
           )}
         </span>
-        {marker && (
-          <span className={styles.marker}>
-            {selected && <Icon name="check" size={14} />}
-            <span>{marker}</span>
-          </span>
-        )}
       </button>
       {items.length > 0 && (
         <div className={styles.rowActions}>
@@ -390,14 +374,10 @@ export interface ProjectsViewProps {
   workspaces: readonly Workspace[];
   current?: Workspace | null;
   previous?: Workspace | null;
-  selectedHostId?: string | null;
-  onSelectHost: (hostId: string | null) => void;
   onOpen: (w: Workspace) => void;
   onClose?: (w: Workspace) => void;
   onRemove: (w: Workspace) => void;
   onAllow: (w: Workspace) => void;
-  onConnect: (host: PhoneHost) => void;
-  onRefreshHost: (host: PhoneHost) => void;
   onFolder: (host: PhoneHost) => void;
   onConnections: () => void;
   onDismiss?: () => void;
@@ -415,29 +395,20 @@ function ProjectsBody({
   workspaces,
   current,
   previous,
-  selectedHostId,
-  onSelectHost,
   onOpen,
   onClose,
   onRemove,
   onAllow,
-  onConnect,
-  onRefreshHost,
   onFolder,
   onConnections,
   onDismiss,
 }: ProjectsViewProps) {
   const t = useTx();
   const [query, setQuery] = useState("");
+  const [choosingHost, setChoosingHost] = useState(false);
   const online = useOnline();
 
   const labels = useMemo(() => hostLabels(hosts), [hosts]);
-  const selectedHost = useMemo(
-    () => (selectedHostId ? (hosts.find((h) => h.id === selectedHostId) ?? null) : null),
-    [hosts, selectedHostId],
-  );
-  const selectedLabel = selectedHost ? (labels.get(selectedHost.id) ?? selectedHost.name) : undefined;
-
   const allProjects = useMemo(() => {
     const byKey = new Map<string, Workspace>();
     if (current) byKey.set(current.key, workspaces.find((w) => w.key === current.key) ?? current);
@@ -449,14 +420,10 @@ function ProjectsBody({
   const hostById = useMemo(() => new Map(hosts.map((h) => [h.id, h])), [hosts]);
   const names = useMemo(() => projectLabels(allProjects, labels), [allProjects, labels]);
 
-  const scoped = useMemo(
-    () => (selectedHost ? allProjects.filter((w) => w.hostId === selectedHost.id) : allProjects),
-    [allProjects, selectedHost],
-  );
   const trimmed = query.trim();
   const visible = useMemo(
-    () => (trimmed ? scoped.filter((w) => names.matches(w, trimmed)) : scoped),
-    [scoped, names, trimmed],
+    () => (trimmed ? allProjects.filter((w) => names.matches(w, trimmed)) : allProjects),
+    [allProjects, names, trimmed],
   );
 
   const openList = useMemo(
@@ -478,8 +445,20 @@ function ProjectsBody({
     [visible, current?.key, previous?.key],
   );
 
-  const showSearch = allProjects.length > 4 || hosts.length > 2 || query.length > 0;
-  const searchPlaceholder = selectedLabel ? t`Search on ${selectedLabel}` : t("Search projects or hosts");
+  const showSearch = allProjects.length > 4 || query.length > 0;
+  const connectedCount = online ? hosts.filter((h) => h.connected).length : 0;
+  const connectionsMeta = !online
+    ? t("Offline")
+    : connectedCount > 0
+      ? t`${connectedCount} online`
+      : hosts.length > 0
+        ? t`${hosts.length} saved`
+        : undefined;
+
+  const handleOpenFolder = () => {
+    if (hosts.length === 1) onFolder(hosts[0]!);
+    else if (hosts.length > 1) setChoosingHost(true);
+  };
 
   return (
     <div className={styles.page} onKeyDown={navigateRows}>
@@ -487,81 +466,40 @@ function ProjectsBody({
         <div className={styles.find}>
           <SearchField
             className={styles.search}
-            placeholder={searchPlaceholder}
-            aria-label={searchPlaceholder}
+            placeholder="Search projects"
+            aria-label={t("Search projects")}
             value={query}
             onChange={setQuery}
           />
         </div>
       )}
 
-      {hosts.length > 0 && (
-        <div className={styles.hostRow}>
-          <div className={styles.hostBar} role="tablist" aria-label={t("Connections")}>
+      <div className={styles.list}>
+        {!trimmed && (
+          <div className={styles.actionsSection}>
             <button
               type="button"
-              role="tab"
-              aria-selected={!selectedHost}
-              className={clsx(styles.hostTab, !selectedHost && styles.hostTabActive)}
-              onClick={() => onSelectHost(null)}
+              className={styles.menuAction}
+              data-workspace-row=""
+              disabled={!online || hosts.length === 0}
+              onClick={handleOpenFolder}
             >
-              <T>All</T>
+              <Icon name="folder-open" size={16} className={styles.menuIcon} />
+              <span className={styles.menuLabel}>
+                <T>Open…</T>
+              </span>
             </button>
-            {hosts.map((h) => {
-              const active = selectedHost?.id === h.id;
-              const label = labels.get(h.id) ?? h.name;
-              const tone = hostTone(h, online);
-              return (
-                <button
-                  key={h.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  className={clsx(styles.hostTab, active && styles.hostTabActive)}
-                  title={label}
-                  onClick={() => onSelectHost(active ? null : h.id)}
-                >
-                  <span className={styles.dot} data-tone={tone} aria-hidden="true" />
-                  <span className={styles.hostTabLabel}>
-                    <bdi>{label}</bdi>
-                  </span>
-                </button>
-              );
-            })}
+            <button type="button" className={styles.menuAction} data-workspace-row="" onClick={onConnections}>
+              <Icon name="remote" size={16} className={styles.menuIcon} />
+              <span className={styles.menuLabel}>
+                <T>Connections…</T>
+              </span>
+              {connectionsMeta && <span className={styles.menuMeta}>{connectionsMeta}</span>}
+              <Icon name="chevron-right" size={14} className={styles.disclosure} />
+            </button>
           </div>
-          <div className={styles.hostManage}>
-            <IconButton icon="sliders" iconSize={16} title="Connections" onClick={onConnections} />
-          </div>
-        </div>
-      )}
+        )}
 
-      {selectedHost && (
-        <div className={styles.hostStrip}>
-          <span className={styles.hostStatus}>
-            <span className={styles.dot} data-tone={hostTone(selectedHost, online)} aria-hidden="true" />
-            <span className={styles.ellipsis}>{connection(selectedHost, online, true)}</span>
-          </span>
-          <div className={styles.hostStripActions}>
-            {online && !selectedHost.connected && (
-              <Button variant="ghost" className={styles.stripButton} onClick={() => onConnect(selectedHost)}>
-                <T>Connect</T>
-              </Button>
-            )}
-            {online && selectedHost.connected && (
-              <IconButton icon="refresh" iconSize={16} title="Refresh" onClick={() => onRefreshHost(selectedHost)} />
-            )}
-            <IconButton
-              icon="folder-open"
-              iconSize={16}
-              title="Open Folder"
-              disabled={!online}
-              onClick={() => onFolder(selectedHost)}
-            />
-          </div>
-        </div>
-      )}
-
-      <div className={styles.list}>
         {[
           { open: true, title: t("Open Projects"), list: openList },
           { open: false, title: t("Recent Projects"), list: recentList },
@@ -571,7 +509,6 @@ function ProjectsBody({
               <h2 className={styles.section}>{title}</h2>
               {list.map((w) => {
                 const isCurrent = w.key === current?.key;
-                const isPrevious = !isCurrent && w.key === previous?.key;
                 const host = hostById.get(w.hostId);
                 const allowDirect = online && !!host && isPairedDesktop(host);
                 const canClose = open && !!onClose && (isCurrent || (online && !!host?.connected));
@@ -579,10 +516,9 @@ function ProjectsBody({
                   <ProjectRow
                     key={w.key}
                     workspace={w}
-                    scopedToHost={!!selectedHost}
+                    multiHost={hosts.length > 1}
                     {...names.row(w)}
                     selected={isCurrent}
-                    marker={isCurrent ? t("Current") : isPrevious ? t("Previous") : undefined}
                     detail={!online ? t("Offline") : undefined}
                     onOpen={isCurrent && onDismiss ? onDismiss : () => onOpen(w)}
                     onClose={canClose ? () => onClose(w) : undefined}
@@ -599,22 +535,53 @@ function ProjectsBody({
           <div className={styles.emptyWrap}>
             {trimmed ? (
               <EmptyState title="No matching projects" />
-            ) : selectedHost ? (
-              <EmptyState title={tx`No recent projects on ${selectedLabel ?? selectedHost.name}`}>
-                {selectedHost.connected ? (
-                  <T>Open a folder above to get started.</T>
-                ) : (
-                  <T>Connect to sync recent projects, or open a folder above.</T>
-                )}
-              </EmptyState>
             ) : (
               <EmptyState title="No recent projects">
-                <T>Select a host above to browse folders or sync projects.</T>
+                <T>Use Open… above to open a project, or manage Connections…</T>
               </EmptyState>
             )}
           </div>
         )}
       </div>
+
+      {choosingHost && (
+        <Sheet title={t("Open Project")} onDismiss={() => setChoosingHost(false)}>
+          <div className={styles.hostChooser}>
+            {hosts.map((host) => {
+              const hostLabel = labels.get(host.id) ?? host.name;
+              const status = connection(host, online);
+              const tone = hostTone(host, online);
+              return (
+                <button
+                  key={host.id}
+                  type="button"
+                  className={styles.connectionRow}
+                  onClick={() => {
+                    setChoosingHost(false);
+                    onFolder(host);
+                  }}
+                >
+                  <Icon
+                    name={host.transport === "iroh" ? "p2p" : "remote"}
+                    size={16}
+                    className={styles.connectionGlyph}
+                  />
+                  <span className={styles.text}>
+                    <span className={styles.connectionName}>
+                      <bdi>{hostLabel}</bdi>
+                    </span>
+                    <span className={styles.meta}>
+                      <span className={styles.dot} data-tone={tone} aria-hidden="true" />
+                      <span className={styles.ellipsis}>{status}</span>
+                    </span>
+                  </span>
+                  <Icon name="chevron-right" size={14} className={styles.disclosure} />
+                </button>
+              );
+            })}
+          </div>
+        </Sheet>
+      )}
     </div>
   );
 }
@@ -622,11 +589,7 @@ function ProjectsBody({
 export function WorkspaceHome(props: ProjectsViewProps) {
   return (
     <div className={styles.home}>
-      <header className={clsx(mobile.appBar, styles.brand)}>
-        <h1 className={gate.wordmark}>
-          <T>Projects</T>
-        </h1>
-      </header>
+      <PhoneBrand />
       <main className={clsx(mobile.pages, styles.island)}>
         <ProjectsBody {...props} />
       </main>
@@ -744,6 +707,7 @@ export function ConnectionDetailView({
   projects,
   onBack,
   onConnect,
+  onRefresh,
   onRename,
   onAllow,
   onForget,
@@ -753,6 +717,7 @@ export function ConnectionDetailView({
   projects: readonly Workspace[];
   onBack: () => void;
   onConnect: (host: PhoneHost) => void;
+  onRefresh?: (host: PhoneHost) => void;
   onRename: (host: PhoneHost, name: string) => void;
   onAllow: (w: Workspace) => void;
   onForget: (host: PhoneHost) => void;
@@ -792,11 +757,16 @@ export function ConnectionDetailView({
                 </span>
                 {host.synced && !connected && <small>{saved(host.synced)}</small>}
               </div>
-              {online && !connected && (
-                <Button variant="secondary" onClick={() => onConnect(host)}>
-                  <T>Connect</T>
-                </Button>
-              )}
+              {online &&
+                (connected ? (
+                  onRefresh && (
+                    <IconButton icon="refresh" iconSize={16} title="Refresh" onClick={() => onRefresh(host)} />
+                  )
+                ) : (
+                  <Button variant="secondary" onClick={() => onConnect(host)}>
+                    <T>Connect</T>
+                  </Button>
+                ))}
             </div>
           </section>
 

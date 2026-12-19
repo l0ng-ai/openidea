@@ -7772,7 +7772,6 @@
   "New Git worktree": "New Git worktree",
   "Next: {title}": "Next: {title}",
   "No pending requests in this project.": "No pending requests in this project.",
-  "No recent projects on {name}": "No recent projects on {name}",
   "Notifications": "Notifications",
   "On your computer, open OpenIDEA and choose Tools › Pair Mobile Device…": "On your computer, open OpenIDEA and choose Tools › Pair Mobile Device…",
   "Only pair a host you trust. This phone will have access to its projects, terminals and agents.": "Only pair a host you trust. This phone will have access to its projects, terminals and agents.",
@@ -8063,15 +8062,14 @@
   "Pair a computer or server": "Pair a computer or server",
   "Pairing code invalid or expired. Request a new code on the computer or server and try again.": "Pairing code invalid or expired. Request a new code on the computer or server and try again.",
   "Scan a QR code from OpenIDEA on your computer or server. No account required.": "Scan a QR code from OpenIDEA on your computer or server. No account required.",
-  "Search projects or hosts": "Search projects or hosts",
   "Where do I find my QR code?": "Where do I find my QR code?",
   "Archive Task?": "Archive Task?",
   "Connect Directly": "Connect Directly",
   "Connect directly to {remoteName}": "Connect directly to {remoteName}",
-  "Connect to sync recent projects, or open a folder above.": "Connect to sync recent projects, or open a folder above.",
   "Currently routed through {label}, which must stay online. Connect directly to access a host independently.": "Currently routed through {label}, which must stay online. Connect directly to access a host independently.",
-  "Open a folder above to get started.": "Open a folder above to get started.",
   "Remote hosts via this computer": "Remote hosts via this computer",
-  "Search on {selectedLabel}": "Search on {selectedLabel}",
-  "Select a host above to browse folders or sync projects.": "Select a host above to browse folders or sync projects."
+  "Open Project": "Open Project",
+  "Connections…": "Connections…",
+  "{connectedCount} online": "{connectedCount} online",
+  "Use Open… above to open a project, or manage Connections…": "Use Open… above to open a project, or manage Connections…"
 }

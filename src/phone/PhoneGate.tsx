@@ -90,7 +90,6 @@ export function PhoneGate({
   const [catalog, setCatalog] = useState<Catalog>(emptyCatalog);
   const history = useRef(catalog);
   const [screen, setScreen] = useState<Screen>({ kind: "loading" });
-  const [selectedHostId, setSelectedHostId] = useState<string | null>(null);
   const [covered, setCovered] = useState(false);
   const [picker, setPicker] = useState(false);
   const [operation, setOperation] = useState<Operation>();
@@ -124,15 +123,13 @@ export function PhoneGate({
     if (id === statusId.current) update(withHosts(history.current, status));
     return status;
   };
-  const home = (hostId?: string | null) => {
-    if (hostId !== undefined) setSelectedHostId(hostId);
+  const home = () => {
     setPicker(false);
     setOperation(undefined);
     setCovered(true);
     setScreen({ kind: "projects" });
   };
-  const showProjects = (hostId?: string | null) => {
-    if (hostId !== undefined) setSelectedHostId(hostId);
+  const showProjects = () => {
     setOperation(undefined);
     if (windows.current) {
       setCovered(false);
@@ -239,7 +236,7 @@ export function PhoneGate({
         setCovered(true);
         setScreen({ kind: "folder", host: { ...target, home: session.home }, session });
       } else if (navigateToProjects) {
-        showProjects(session.id);
+        showProjects();
       }
     } catch (e) {
       if (id === attempt.current) setOperation({ ...request, error: phoneError(e) });
@@ -505,7 +502,6 @@ export function PhoneGate({
       if (id !== attempt.current || windows.current !== current) return;
       await phoneForget(host.id);
       sessions.current.delete(host.id);
-      setSelectedHostId((prev) => (prev === host.id ? null : prev));
       if (active) clearCurrent();
       for (const view of windows.live.values()) if (view.workspace.hostId === host.id) windows.remove(view);
       if (useActiveWorkspace.getState().previous?.hostId === host.id) useActiveWorkspace.setState({ previous: null });
@@ -554,7 +550,7 @@ export function PhoneGate({
         if (w !== active && isWindow(w, connection, view ?? null)) windows.remove(w);
       }
       if (screen.kind === "folder" && screen.session.connection === connection && view === undefined) {
-        showProjects(screen.host.id);
+        showProjects();
       }
       if (!active || !isWindow(active, connection, view ?? null)) return;
     }
@@ -784,7 +780,7 @@ export function PhoneGate({
       return;
     }
     if (screen.kind === "folder") {
-      showProjects(screen.host.id);
+      showProjects();
     } else if (screen.kind === "connections" && screen.hostId) {
       setScreen({ kind: "connections" });
     } else if (screen.kind === "connections") {
@@ -922,14 +918,10 @@ export function PhoneGate({
     workspaces,
     current,
     previous,
-    selectedHostId,
-    onSelectHost: setSelectedHostId,
     onOpen: (w: Workspace) => void open(w),
     onClose: (w: Workspace) => void closeWorkspace(w),
     onRemove: (w: Workspace) => removeEntry(w),
     onAllow: (w: Workspace) => void grant(w),
-    onConnect: (host: PhoneHost) => void selectHost(host, "sync"),
-    onRefreshHost: (host: PhoneHost) => void selectHost(host, "sync"),
     onFolder: (host: PhoneHost) => void selectHost(host, "folder"),
     onConnections: () => showConnections(),
   };
@@ -952,6 +944,7 @@ export function PhoneGate({
                   projects={workspaces.filter((w) => w.hostId === detailHost.id)}
                   onBack={back}
                   onConnect={(host) => void selectHost(host, "sync")}
+                  onRefresh={(host) => void selectHost(host, "sync")}
                   onRename={rename}
                   onAllow={(w) => void grant(w)}
                   onForget={(host) => void forget(host)}

@@ -14591,7 +14591,6 @@
   "New Git worktree": "新建 Git worktree",
   "Next: {title}": "下一个：{title}",
   "No pending requests in this project.": "此项目没有待处理的请求。",
-  "No recent projects on {name}": "{name} 上没有最近的项目",
   "On your computer, open OpenIDEA and choose Tools › Pair Mobile Device…": "在电脑上打开 OpenIDEA，选择“工具 › 配对移动设备…”",
   "Only pair a host you trust. This phone will have access to its projects, terminals and agents.": "请仅配对受信任的主机。此手机将能够访问其项目、终端和智能体。",
   "Open {name} on {location}": "打开 {location} 上的 {name}",
@@ -14875,15 +14874,14 @@
   "Pair a computer or server": "配对电脑或服务器",
   "Pairing code invalid or expired. Request a new code on the computer or server and try again.": "配对码无效或已过期。请在电脑或服务器上重新获取后再试。",
   "Scan a QR code from OpenIDEA on your computer or server. No account required.": "扫描电脑或服务器上 OpenIDEA 提供的二维码。无需注册账号。",
-  "Search projects or hosts": "搜索项目或主机",
   "Where do I find my QR code?": "在哪里获取二维码？",
   "Archive Task?": "归档此任务？",
   "Connect Directly": "设为直连",
   "Connect directly to {remoteName}": "直接连接 {remoteName}",
-  "Connect to sync recent projects, or open a folder above.": "连接以同步最近项目，或点击上方打开文件夹。",
   "Currently routed through {label}, which must stay online. Connect directly to access a host independently.": "当前经由 {label} 中转，需要保持其在线。设为直连后，手机可独立访问该主机。",
-  "Open a folder above to get started.": "点击上方「打开文件夹」即可开始。",
   "Remote hosts via this computer": "通过此电脑访问的远程主机",
-  "Search on {selectedLabel}": "在 {selectedLabel} 中搜索",
-  "Select a host above to browse folders or sync projects.": "在上方选择主机以浏览文件夹或同步项目。"
+  "Open Project": "打开项目",
+  "Connections…": "连接管理…",
+  "{connectedCount} online": "{connectedCount} 台在线",
+  "Use Open… above to open a project, or manage Connections…": "点击上方「打开…」选择项目，或进入「连接管理…」配置主机。"
 }
