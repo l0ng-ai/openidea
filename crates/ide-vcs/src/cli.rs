@@ -603,9 +603,9 @@ fn run_raw_env_once(
     tracing::debug!(?args, "git");
     let refresh = IndexRefresh::before(root, args, env);
     let mut session = CommandSession::start(&mut cmd);
-    // `usize::MAX`: an output cap is still an open question.
+    // Uncapped, as before: a mutating command's output is its result.
     let mut out =
-        capture_with_stdout(cmd, stdin, cancel, StdoutSink::Buffer { max: usize::MAX }, usize::MAX, true, "git", None)?;
+        capture_with_stdout(cmd, stdin, cancel, StdoutSink::Buffer { max: usize::MAX }, usize::MAX, true, "git")?;
     session.finish(out.code == Some(0), &String::from_utf8_lossy(&out.stderr));
     refresh.after();
     if diffs_outside_a_repository(args, &out)
@@ -854,10 +854,9 @@ pub(crate) fn capture_command(
     max: usize,
     program: &str,
 ) -> IdeResult<Output> {
-    capture_with_stdout(cmd, stdin, cancel, StdoutSink::Buffer { max }, max, true, program, None)
+    capture_with_stdout(cmd, stdin, cancel, StdoutSink::Buffer { max }, max, true, program)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn capture_with_stdout(
     mut cmd: Command,
     stdin: Option<&[u8]>,
@@ -866,7 +865,6 @@ fn capture_with_stdout(
     stderr_max: usize,
     fail_on_stderr_overflow: bool,
     program: &str,
-    deadline: Option<Instant>,
 ) -> IdeResult<Output> {
     use std::io::BufRead;
     if cancel.is_cancelled() {
@@ -986,18 +984,6 @@ fn capture_with_stdout(
             if let Some(status) = child.try_wait()? {
                 break status;
             }
-            if deadline.is_some_and(|until| Instant::now() >= until) {
-                terminate_tree(&mut child, KILL_GRACE);
-                let _ = stdout.join();
-                let _ = stderr.join();
-                if let Some(w) = writer {
-                    let _ = w.join();
-                }
-                return Err(IdeError::new(
-                    ide_core::error::ErrorKind::TimedOut,
-                    format!("{program} did not finish in time"),
-                ));
-            }
             if pipes_open {
                 // Cancellation and overflow are only noticed between wake-ups, so wait at most one
                 // `POLL` for them; the pipes closing ends the wait at once.
@@ -1041,7 +1027,7 @@ pub(crate) fn run_cancellable_lines(
     let mut cmd = command(root)?;
     add_args(&mut cmd, args);
     let mut session = CommandSession::start(&mut cmd);
-    let out = capture_with_stdout(cmd, None, cancel, StdoutSink::Lines(on_line), STDERR_MAX, false, "git", None)?;
+    let out = capture_with_stdout(cmd, None, cancel, StdoutSink::Lines(on_line), STDERR_MAX, false, "git")?;
     session.finish(out.code == Some(0), &String::from_utf8_lossy(&out.stderr));
     if out.code == Some(0) { Ok(()) } else { Err(failure(args, &out.stderr, b"", out.code)) }
 }
