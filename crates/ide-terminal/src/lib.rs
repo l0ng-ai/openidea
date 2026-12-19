@@ -896,12 +896,26 @@ fn terminate(session: &Session) {
                 std::thread::sleep(Duration::from_millis(25));
             }
             if !exited.load(Ordering::Acquire) {
-                unsafe {
-                    libc::kill(-pid, libc::SIGKILL);
-                    libc::kill(pid, libc::SIGKILL);
-                }
+                force_kill_group(pid);
             }
         });
+    }
+}
+
+/// SIGKILL the shell's process group. The bare pid is not signaled: after the leader
+/// is reaped that id may already belong to another process.
+#[cfg(unix)]
+fn force_kill_group(pid: i32) {
+    unix_kill(-pid, libc::SIGKILL);
+}
+
+#[cfg(unix)]
+fn unix_kill(pid: libc::pid_t, sig: libc::c_int) {
+    #[cfg(test)]
+    tests::record_kill(pid, sig);
+    // SAFETY: plain syscall; a stale pid yields ESRCH rather than affecting this process.
+    unsafe {
+        libc::kill(pid, sig);
     }
 }
 
@@ -1303,6 +1317,17 @@ fn default_chere_invoking(shell: &str, user: &BTreeMap<String, String>, inherite
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    static KILL_TRACE: Mutex<Vec<(libc::pid_t, libc::c_int)>> = Mutex::new(Vec::new());
+    static KILL_TRACE_LOCK: Mutex<()> = Mutex::new(());
+
+    pub(super) fn record_kill(pid: libc::pid_t, sig: libc::c_int) {
+        KILL_TRACE.lock().push((pid, sig));
+    }
+
+    fn take_kill_trace() -> Vec<(libc::pid_t, libc::c_int)> {
+        std::mem::take(&mut *KILL_TRACE.lock())
+    }
 
     #[test]
     fn output_past_the_byte_budget_blocks_the_producer_until_the_pump_drains() {
@@ -2053,6 +2078,29 @@ mod tests {
         assert_eq!(*log.lock(), ["close"]);
         drop(feed);
         assert_eq!(wait_exit(&h, info.id), None);
+    }
+
+    /// After the shell is reaped its process group is gone. Escalation must not
+    /// SIGKILL the bare pid: that id may already belong to another process.
+    #[test]
+    fn force_kill_does_not_signal_a_pid_after_its_group_is_gone() {
+        use std::os::unix::process::CommandExt;
+        let mut cmd = std::process::Command::new("true");
+        cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        cmd.process_group(0);
+        let mut child = cmd.spawn().expect("true");
+        let pid = child.id() as i32;
+        child.wait().expect("reap group leader");
+        let _trace_guard = KILL_TRACE_LOCK.lock();
+        let _ = take_kill_trace();
+        force_kill_group(pid);
+        let trace = take_kill_trace();
+        let bare: Vec<_> = trace.iter().copied().filter(|(target, _)| *target == pid).collect();
+        assert!(bare.is_empty(), "force_kill_group signaled pid {pid} after its process group was gone: {trace:?}");
+        assert!(
+            trace.iter().any(|(target, sig)| *target == -pid && *sig == libc::SIGKILL),
+            "force_kill_group should still signal the process group: {trace:?}"
+        );
     }
 }
 
