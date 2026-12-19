@@ -3513,6 +3513,32 @@ pub async fn agent_swarm_move_member(
     host.project(window)?.agents.swarm_move_member(&swarm, &member, machine.as_deref()).await
 }
 
+/// Renames a swarm.
+#[command(trust = always)]
+pub fn agent_swarm_rename(host: &Host, window: &str, swarm: String, title: String) -> IdeResult<()> {
+    host.project(window)?.agents.swarm_rename(&swarm, &title)
+}
+
+/// Switches a swarm member's model, effort, or agent in place while keeping its conversation.
+#[command(trust = trusted)]
+#[allow(clippy::too_many_arguments)]
+pub async fn agent_swarm_switch_model(
+    host: &Host,
+    window: &str,
+    swarm: String,
+    member: String,
+    agent: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    reason: Option<String>,
+) -> IdeResult<String> {
+    host.require_trust(window)?;
+    host.project(window)?
+        .agents
+        .swarm_switch_model(&swarm, &member, agent.as_deref(), model.as_deref(), effort.as_deref(), reason.as_deref())
+        .await
+}
+
 /// This computer and the SSH configurations swarm members may run on.
 #[command(trust = always)]
 pub fn agent_swarm_machines(host: &Host, window: &str) -> IdeResult<Vec<ide_agent::swarm::SwarmMachineInfo>> {
@@ -4005,8 +4031,10 @@ ide_command::domain!(
     agent_swarm_machines,
     agent_swarm_move_member,
     agent_swarm_remove_member,
+    agent_swarm_rename,
     agent_swarm_resume,
     agent_swarm_stop,
+    agent_swarm_switch_model,
     agent_unarchive,
     agent_session_id,
     agent_unqueue,

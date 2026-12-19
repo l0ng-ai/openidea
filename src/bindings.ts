@@ -394,9 +394,13 @@ export const commands = {
 	agentSwarmMoveMember: (swarm: string, member: string, machine: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_swarm_move_member", { swarm, member, machine })),
 	/**  Takes a member off the swarm. Its task and branch stay. */
 	agentSwarmRemoveMember: (swarm: string, member: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_swarm_remove_member", { swarm, member })),
+	/**  Renames a swarm. */
+	agentSwarmRename: (swarm: string, title: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_swarm_rename", { swarm, title })),
 	agentSwarmResume: (swarm: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_swarm_resume", { swarm })),
 	/**  Stops every member's turn; nobody is woken until the swarm is resumed. */
 	agentSwarmStop: (swarm: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_swarm_stop", { swarm })),
+	/**  Switches a swarm member's model, effort, or agent in place while keeping its conversation. */
+	agentSwarmSwitchModel: (swarm: string, member: string, agent: string | null, model: string | null, effort: string | null, reason: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("agent_swarm_switch_model", { swarm, member, agent, model, effort, reason })),
 	/**  Explicit, potentially billable test of one model. */
 	agentTestModel: (service: AiService, model: AiModel) => typedError<null, IdeError>(__TAURI_INVOKE("agent_test_model", { service, model })),
 	/**  Lists models without sending a prompt or saving edits. */
@@ -21545,6 +21549,8 @@ export type SwarmMember_Deserialize = {
 	postSeq?: number,
 	/**  Taken off the swarm; its task and branch stay. */
 	removed?: boolean,
+	/**  The post that recorded its removal, if removed. */
+	removedSeq?: number | null,
 	/**  The member that added it as a helper; `None` for the coordinator's members. */
 	parent?: string | null,
 	/**  Where it was asked to run: [`LOCAL_HANDLE`], a machine's id, or anywhere (`None`). */
@@ -21576,6 +21582,8 @@ export type SwarmMember_Serialize = {
 	postSeq: number,
 	/**  Taken off the swarm; its task and branch stay. */
 	removed: boolean,
+	/**  The post that recorded its removal, if removed. */
+	removedSeq?: number | null,
 	/**  The member that added it as a helper; `None` for the coordinator's members. */
 	parent?: string | null,
 	/**  Where it was asked to run: [`LOCAL_HANDLE`], a machine's id, or anywhere (`None`). */
