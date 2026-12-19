@@ -540,6 +540,34 @@ describe("queued message actions", () => {
     expect(queue.getByRole("button", { name: "Edit" })).toBeEnabled();
   });
 
+  it("shows a queued row's provider prefix only when it hands off to a different agent", () => {
+    useAgents.setState({
+      providers: [provider, { ...provider, id: "claude", name: "Claude Code" }],
+      tasks: new Map([
+        [
+          "A",
+          {
+            ...task("A"),
+            provider: "codex",
+            status: "running",
+            queue: [
+              { id: "q1", prompt: { text: "same agent", files: [], images: [], targetProvider: "codex" } },
+              { id: "q2", prompt: { text: "switch to claude", files: [], images: [], targetProvider: "claude" } },
+              { id: "q3", prompt: { text: "stay on claude", files: [], images: [], targetProvider: "claude" } },
+              { id: "q4", prompt: { text: "back to codex", files: [], images: [], targetProvider: "codex" } },
+            ],
+          },
+        ],
+      ]),
+    });
+    render(<SessionEditor input={{ kind: SESSION_KIND, key: sessionKey("A"), data: { task: "A" } }} />);
+    const queue = within(screen.getByLabelText("Queued messages"));
+    expect(queue.getByText("same agent").textContent).toBe("same agent");
+    expect(queue.getByText(/switch to claude/).textContent).toBe("Claude Code · switch to claude");
+    expect(queue.getByText("stay on claude").textContent).toBe("stay on claude");
+    expect(queue.getByText(/back to codex/).textContent).toBe("Codex · back to codex");
+  });
+
   it("locks only the pending row and leaves the draft alone when another turn takes it", async () => {
     const response = deferred();
     backend.unqueue.mockReturnValue(response.promise);

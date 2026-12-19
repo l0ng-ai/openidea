@@ -165,10 +165,9 @@ async function syncSettings({ auto }: { auto: boolean }) {
   if (running) return;
   running = true;
   try {
-    let mode: SettingsSyncMode | null = null;
     let sent = await syncRequest();
     // Only Sync Now may ask for credentials; automatic syncs use saved ones.
-    let outcome = await call(commands.settingsSyncNow(sent, mode, !auto));
+    let outcome = await call(commands.settingsSyncNow(sent, null, !auto));
     if (outcome.result.needsChoice) {
       if (auto) {
         notifications().notify({
@@ -181,10 +180,11 @@ async function syncSettings({ auto }: { auto: boolean }) {
         });
         return;
       }
-      mode = await chooseMode();
+      const mode = await chooseMode();
       if (!mode) return;
       sent = await syncRequest();
-      outcome = await call(commands.settingsSyncNow(sent, mode, true));
+      const answer = { mode, target: outcome.result.target ?? "" };
+      outcome = await call(commands.settingsSyncNow(sent, answer, true));
     }
     const { result, settings } = outcome;
     if (settings) useProject.setState({ settings });

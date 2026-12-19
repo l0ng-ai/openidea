@@ -4,10 +4,15 @@ use ide_core::{IdeError, IdeResult};
 use serde_json::{Value, json};
 use std::time::Duration;
 
+/// Retry budget for transient failures (reference: 429/5xx, exponential backoff).
+const MAX_ATTEMPTS: u32 = 3;
+const RETRY_BASE_MS: u64 = 1_000;
+
 impl AiService {
-    async fn request(&self, protocol: AiProtocol, mut request: reqwest::RequestBuilder) -> IdeResult<Value> {
-        self.validate()?;
-        request = request.timeout(Duration::from_secs(self.timeout_seconds.into()));
+    /// Applies protocol headers and, when configured, the API key. Kept separate so
+    /// every request (chat probes, model listing, and its retries) authenticates identically.
+    fn auth(&self, protocol: AiProtocol, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        let mut request = request;
         if matches!(protocol, Anthropic | AnthropicBearer) {
             request = request.header("anthropic-version", "2023-06-01");
         }
@@ -18,41 +23,115 @@ impl AiService {
                 _ => request.bearer_auth(key),
             };
         }
+        request
+    }
+
+    /// Sends one request and decodes a JSON body, retrying transient server failures
+    /// (HTTP 429 or 5xx) with exponential backoff (1s, 2s, 4s). Other 4xx errors are
+    /// configuration errors and are returned immediately.
+    async fn request(&self, protocol: AiProtocol, request: reqwest::RequestBuilder) -> IdeResult<Value> {
+        self.validate()?;
+        let request = self.auth(protocol, request).timeout(Duration::from_secs(self.timeout_seconds.into()));
         let failed = || IdeError::unavailable("Provider request failed");
-        let mut response = request.send().await.map_err(|_| failed())?;
-        if !response.status().is_success() {
-            return Err(IdeError::unavailable(format!("HTTP {}", response.status().as_u16())));
-        }
-        let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| failed())? {
-            if body.len() + chunk.len() > 4 * 1024 * 1024 {
-                return Err(failed());
+        for attempt in 0..MAX_ATTEMPTS {
+            let mut response = request.try_clone().ok_or_else(failed)?.send().await.map_err(|_| failed())?;
+            let status = response.status();
+            if status.is_success() {
+                let mut body = Vec::new();
+                while let Some(chunk) = response.chunk().await.map_err(|_| failed())? {
+                    if body.len() + chunk.len() > 4 * 1024 * 1024 {
+                        return Err(failed());
+                    }
+                    body.extend_from_slice(&chunk);
+                }
+                return serde_json::from_slice(&body).map_err(|_| failed());
             }
-            body.extend_from_slice(&chunk);
+            let code = status.as_u16();
+            let retryable = code == 429 || code >= 500;
+            if !retryable || attempt + 1 >= MAX_ATTEMPTS {
+                return Err(IdeError::unavailable(format!("HTTP {code}")));
+            }
+            tokio::time::sleep(Duration::from_millis(RETRY_BASE_MS << attempt)).await;
         }
-        serde_json::from_slice(&body).map_err(|_| failed())
+        unreachable!("the loop returns on its last attempt")
     }
 
     pub async fn list_models(&self) -> IdeResult<Vec<String>> {
-        let (path, list, field) = match self.protocol {
-            Anthropic | AnthropicBearer => ("/v1/models", "data", "id"),
-            Gemini => ("/v1beta/models", "models", "name"),
-            _ => ("/models", "data", "id"),
-        };
         let client = ide_http::client::shared_without_redirects()?;
-        let result = self.request(self.protocol, client.get(format!("{}{path}", self.endpoint(self.protocol)))).await?;
-        let mut models: Vec<_> = result[list]
-            .as_array()
-            .ok_or_else(|| IdeError::unavailable("Invalid model list"))?
-            .iter()
-            .filter_map(|m| m[field].as_str())
-            .map(|id| if self.protocol == Gemini { id.strip_prefix("models/").unwrap_or(id) } else { id })
-            .filter(|id| valid_id(id))
-            .map(str::to_owned)
-            .collect();
+        let models = match self.protocol {
+            Gemini => self.list_gemini_models(&client).await?,
+            Anthropic | AnthropicBearer => self.list_anthropic_models(&client).await?,
+            _ => self.list_openai_models(&client).await?,
+        };
+        let mut models = models;
         models.sort();
         models.dedup();
         Ok(models)
+    }
+
+    /// OpenAI and OpenAI-compatible relays (`GET {base}/models` → `data[].id`).
+    async fn list_openai_models(&self, client: &reqwest::Client) -> IdeResult<Vec<String>> {
+        let value = self.request(self.protocol, client.get(format!("{}/models", self.endpoint(self.protocol)))).await?;
+        Ok(model_list(&value, "data")?
+            .iter()
+            .filter_map(|m| m["id"].as_str().filter(|id| valid_id(id)).map(str::to_owned))
+            .collect())
+    }
+
+    /// Anthropic lists up to 100 models per page and pages with `has_more` / `last_id`.
+    async fn list_anthropic_models(&self, client: &reqwest::Client) -> IdeResult<Vec<String>> {
+        let mut out = Vec::new();
+        let mut after: Option<String> = None;
+        loop {
+            let mut url = format!("{}/v1/models", self.endpoint(self.protocol));
+            if let Some(id) = &after {
+                url.push_str("?after_id=");
+                url.extend(id.bytes().map(|b| match b {
+                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+                    _ => format!("%{b:02X}"),
+                }));
+            }
+            let value = self.request(self.protocol, client.get(&url)).await?;
+            let mut page: Vec<String> = model_list(&value, "data")?
+                .iter()
+                .filter_map(|m| m["id"].as_str().filter(|id| valid_id(id)).map(str::to_owned))
+                .collect();
+            let has_more = value["has_more"].as_bool().unwrap_or(false);
+            let last = value["last_id"].as_str().map(str::to_owned);
+            if page.is_empty() {
+                break;
+            }
+            out.append(&mut page);
+            if !has_more {
+                break;
+            }
+            // Only follow the cursor when it advanced, so a misbehaving relay cannot loop.
+            match last {
+                Some(id) if after.as_deref() != Some(id.as_str()) => after = Some(id),
+                _ => break,
+            }
+        }
+        Ok(out)
+    }
+
+    /// Gemini returns every model, including embedding-only ones. Keep the ones that can
+    /// chat (`generateContent`) and strip the `models/` prefix from their names.
+    async fn list_gemini_models(&self, client: &reqwest::Client) -> IdeResult<Vec<String>> {
+        let url = format!("{}/v1beta/models", self.endpoint(self.protocol));
+        let value = self.request(self.protocol, client.get(&url)).await?;
+        Ok(model_list(&value, "models")?
+            .iter()
+            .filter(|m| {
+                m["supportedGenerationMethods"]
+                    .as_array()
+                    .is_some_and(|methods| methods.iter().any(|v| v.as_str() == Some("generateContent")))
+            })
+            .filter_map(|m| {
+                let name = m["name"].as_str().unwrap_or("");
+                let id = name.strip_prefix("models/").unwrap_or(name);
+                valid_id(id).then(|| id.to_owned())
+            })
+            .collect())
     }
 
     pub async fn test_model(&self, model: &AiModel) -> IdeResult<()> {
@@ -99,4 +178,9 @@ impl AiService {
             Err(IdeError::unavailable("Invalid model response"))
         }
     }
+}
+
+/// The array of models in a list response; anything else is not a model list.
+fn model_list<'a>(value: &'a Value, field: &str) -> IdeResult<&'a Vec<Value>> {
+    value[field].as_array().ok_or_else(|| IdeError::unavailable("Invalid model list"))
 }

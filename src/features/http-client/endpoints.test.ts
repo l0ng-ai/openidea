@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { CompletionContext } from "@codemirror/autocomplete";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { iconAreaSource } from "@/editor/api";
 import { useProject } from "@/platform/project";
 import { registerEndpointProvider, searchEndpoints, type EndpointEntry } from "@/workbench/contributions";
 import { completionTarget, endpointCompletion, endpointEditorExtension, renderEndpoint } from "./endpoints";
@@ -86,6 +87,16 @@ describe("shared HTTP endpoints", () => {
     });
     try {
       await vi.runAllTimersAsync();
+      const icons: string[] = [];
+      view.state
+        .facet(iconAreaSource)[0]!
+        .markers(view)
+        .between(0, view.state.doc.length, (_from, _to, m) => {
+          const dom = m.toDOM?.(view);
+          const icon = dom instanceof HTMLElement ? dom.querySelector("[data-icon]")?.getAttribute("data-icon") : null;
+          if (icon) icons.push(icon);
+        });
+      expect(icons).toEqual(["gutter-endpoint"]);
       plugin.mockClear();
       for (const ch of "abc") view.dispatch({ changes: { from: 0, insert: ch } });
       expect(plugin).not.toHaveBeenCalled();

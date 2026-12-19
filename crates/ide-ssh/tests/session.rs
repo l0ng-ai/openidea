@@ -28,6 +28,7 @@ struct Sshd {
     locked_key: PublicKey,
     key_accepted: bool,
     forwards: std::collections::HashMap<u32, tokio::task::AbortHandle>,
+    exec_log: Arc<Mutex<Vec<String>>>,
 }
 
 impl server::Server for Sshd {
@@ -85,6 +86,7 @@ impl server::Handler for Sshd {
         data: &[u8],
         session: &mut ServerSession,
     ) -> Result<(), Self::Error> {
+        self.exec_log.lock().push(String::from_utf8_lossy(data).into_owned());
         session.channel_success(channel)?;
         session.data(channel, format!("ran: {}", String::from_utf8_lossy(data)).into_bytes())?;
         session.extended_data(channel, 1, b"oops".to_vec())?;
@@ -170,7 +172,7 @@ async fn echo() -> u16 {
     port
 }
 
-async fn sshd() -> u16 {
+async fn sshd(exec_log: Arc<Mutex<Vec<String>>>) -> u16 {
     let config = Arc::new(server::Config {
         keys: vec![key("host", None)],
         auth_rejection_time: std::time::Duration::from_millis(10),
@@ -184,6 +186,7 @@ async fn sshd() -> u16 {
         locked_key: key("locked", Some("pw")).public_key().clone(),
         key_accepted: false,
         forwards: Default::default(),
+        exec_log,
     };
     tokio::spawn(async move {
         let _ = server.run_on_socket(config, &listener).await;
@@ -196,12 +199,14 @@ struct Env {
     files: SshFiles,
     ssh_port: u16,
     echo_port: u16,
+    exec_log: Arc<Mutex<Vec<String>>>,
 }
 
 async fn env() -> Env {
     let tmp = tempfile::tempdir().unwrap();
     let files = SshFiles { known_hosts: tmp.path().join("known_hosts"), config: None };
-    Env { files, _tmp: tmp, ssh_port: sshd().await, echo_port: echo().await }
+    let exec_log = Arc::new(Mutex::new(Vec::new()));
+    Env { files, _tmp: tmp, ssh_port: sshd(exec_log.clone()).await, echo_port: echo().await, exec_log }
 }
 
 impl Env {
@@ -789,6 +794,22 @@ async fn upload_reports_a_command_that_stops_reading() {
     assert!(err.message.contains("oops"), "{}", err.message);
 }
 
+/// A failed upload must delete its own `.part` on the host so retries do not accumulate junk.
+#[tokio::test]
+async fn a_failed_upload_removes_its_own_partial_file() {
+    let env = env().await;
+    let session = env.connect_trusted(&env.target(SshAuth::Password), Some("secret")).await.ok().unwrap();
+    let part = "/home/dev/.openidea/server/0.1.60/build/openidea-server.4242-99.part";
+    let data = b"server binary bytes";
+    let err = session.put(part, data).await.unwrap_err();
+    assert!(err.message.contains("oops"), "{}", err.message);
+    let commands = env.exec_log.lock();
+    assert!(
+        commands.iter().any(|c| c.contains("rm -f") && c.contains("openidea-server.4242-99.part")),
+        "expected rm of the failed upload's .part, got: {commands:?}"
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn openssh_proxy_command_and_none_authentication() {
@@ -927,8 +948,8 @@ async fn forwarded_reply(port: u16, expect: &[u8]) {
 #[tokio::test]
 async fn changing_ssh_config_stops_stale_local_forwards() {
     let tmp = tempfile::tempdir().unwrap();
-    let old_ssh = sshd().await;
-    let new_ssh = sshd().await;
+    let old_ssh = sshd(Arc::new(Mutex::new(Vec::new()))).await;
+    let new_ssh = sshd(Arc::new(Mutex::new(Vec::new()))).await;
     let old_echo = echo_reply(b"OLD!").await;
     let new_echo = echo_reply(b"NEW!").await;
     let local = free_port();
@@ -1002,6 +1023,7 @@ async fn legacy_sshd() -> u16 {
         locked_key: key("locked", Some("pw")).public_key().clone(),
         key_accepted: false,
         forwards: Default::default(),
+        exec_log: Arc::new(Mutex::new(Vec::new())),
     };
     tokio::spawn(async move {
         let _ = server.run_on_socket(config, &listener).await;

@@ -81,6 +81,21 @@ fn saved_keys_are_scoped_to_the_original_endpoint() {
     assert!(saved.prepare(&mut service).is_err());
 }
 
+#[test]
+fn resolved_models_carry_same_protocol_siblings_for_model_lists() {
+    let mut catalog = AiCatalog::read(&legacy()).unwrap();
+    let service = &mut catalog.services[0];
+    service.models = vec![
+        ide_ai::AiModel { id: "alpha".into(), protocol: Anthropic, enabled: true },
+        ide_ai::AiModel { id: "beta".into(), protocol: Anthropic, enabled: true },
+        ide_ai::AiModel { id: "off".into(), protocol: Anthropic, enabled: false },
+        ide_ai::AiModel { id: "other-wire".into(), protocol: Responses, enabled: true },
+    ];
+    let resolved = catalog.resolve(&catalog.bindings["agent/claude"]).unwrap();
+    assert_eq!(resolved.model, "alpha");
+    assert_eq!(resolved.siblings, ["beta"]);
+}
+
 #[tokio::test]
 async fn list_models_only_sends_a_catalog_request() {
     use std::io::{BufRead, BufReader, Write};
@@ -97,6 +112,82 @@ async fn list_models_only_sends_a_catalog_request() {
         write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
     });
     assert_eq!(item.list_models().await.unwrap(), ["a", "b"]);
+    mock.join().unwrap();
+}
+
+#[tokio::test]
+async fn gemini_model_list_keeps_only_chat_models() {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut item = AiCatalog::read(&legacy()).unwrap().services.remove(0);
+    item.protocol = Gemini;
+    item.base_url = format!("http://{}", listener.local_addr().unwrap());
+    let mock = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let headers: Vec<_> =
+            BufReader::new(&socket).lines().map(Result::unwrap).take_while(|line| !line.is_empty()).collect();
+        assert!(headers[0].starts_with("GET /v1beta/models "));
+        let body = r#"{"models":[
+            {"name":"models/chat","supportedGenerationMethods":["generateContent"]},
+            {"name":"models/embed","supportedGenerationMethods":["embedContent"]},
+            {"name":"models/both","supportedGenerationMethods":["generateContent","embedContent"]},
+            {"name":"models/no-methods"}
+        ]}"#;
+        write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    });
+    assert_eq!(item.list_models().await.unwrap(), ["both", "chat"]);
+    mock.join().unwrap();
+}
+
+#[tokio::test]
+async fn anthropic_model_list_follows_pagination() {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut item = AiCatalog::read(&legacy()).unwrap().services.remove(0);
+    item.base_url = format!("http://{}", listener.local_addr().unwrap());
+    let mock = std::thread::spawn(move || {
+        for (index, expected) in [(0usize, "/v1/models"), (1, "/v1/models?after_id=a")] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let headers: Vec<_> =
+                BufReader::new(&socket).lines().map(Result::unwrap).take_while(|line| !line.is_empty()).collect();
+            assert!(headers[0].starts_with(&format!("GET {expected} ")), "{}", headers[0]);
+            let body = if index == 0 {
+                r#"{"data":[{"id":"a"}],"has_more":true,"last_id":"a"}"#
+            } else {
+                r#"{"data":[{"id":"b"}],"has_more":false}"#
+            };
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    assert_eq!(item.list_models().await.unwrap(), ["a", "b"]);
+    mock.join().unwrap();
+}
+
+#[tokio::test]
+async fn transient_server_errors_are_retried_with_backoff() {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut item = AiCatalog::read(&legacy()).unwrap().services.remove(0);
+    item.protocol = ChatCompletions;
+    item.base_url = format!("http://{}", listener.local_addr().unwrap());
+    item.openai_path = "/v1".into();
+    let mock = std::thread::spawn(move || {
+        for attempt in 0..2 {
+            let (mut socket, _) = listener.accept().unwrap();
+            let headers: Vec<_> =
+                BufReader::new(&socket).lines().map(Result::unwrap).take_while(|line| !line.is_empty()).collect();
+            assert!(headers[0].starts_with("GET /v1/models "));
+            if attempt == 0 {
+                let body = r#"{"error":"overloaded"}"#;
+                write!(socket, "HTTP/1.1 429 Too Many Requests\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+                    .unwrap();
+            } else {
+                let body = r#"{"data":[{"id":"m1"}]}"#;
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            }
+        }
+    });
+    assert_eq!(item.list_models().await.unwrap(), ["m1"]);
     mock.join().unwrap();
 }
 
@@ -135,4 +226,21 @@ async fn model_probes_use_the_selected_protocol_not_the_discovery_protocol() {
         item.test_model(&item.models[0]).await.unwrap();
         mock.join().unwrap();
     }
+}
+
+#[tokio::test]
+async fn a_response_without_a_model_list_is_an_error() {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut item = AiCatalog::read(&legacy()).unwrap().services.remove(0);
+    item.base_url = format!("http://{}", listener.local_addr().unwrap());
+    let mock = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let _: Vec<_> =
+            BufReader::new(&socket).lines().map(Result::unwrap).take_while(|line| !line.is_empty()).collect();
+        let body = r#"{"error":"not a model list"}"#;
+        write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    });
+    assert!(item.list_models().await.is_err());
+    mock.join().unwrap();
 }

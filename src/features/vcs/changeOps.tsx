@@ -3,7 +3,7 @@ import { Fragment, useEffect, useId, useState } from "react";
 import type { CommitApplyKind, CommitSelection, FileStatus, Stash } from "@/bindings";
 import { attachDocument } from "@/editor/api";
 import { executeAction } from "@/platform/actions";
-import { call, commands, IpcError, isTauri, nextRequestId } from "@/platform/ipc";
+import { call, commands, IpcError, isCancelled, isTauri, nextRequestId } from "@/platform/ipc";
 import { commandSession } from "@/platform/hostCommands";
 import { Button, Checkbox, Dialog, Input, Radio, T } from "@/ui";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
@@ -168,6 +168,14 @@ export async function checkCommitChanges(): Promise<void> {
 }
 
 let commitTaskSeq = 0;
+/** The in-flight Commit, so its progress Cancel can stop `vcs_commit` through `cancel_request`. */
+let activeCommit: { cancelled: boolean; request: number | null } | null = null;
+
+function cancelActiveCommit() {
+  if (!activeCommit) return;
+  activeCommit.cancelled = true;
+  if (activeCommit.request != null) void commands.cancelRequest(activeCommit.request).catch(() => {});
+}
 
 async function runCommitOperation(
   operation: "commit" | "check",
@@ -179,17 +187,22 @@ async function runCommitOperation(
   useCommit.setState({ operation });
   // The checks, hooks and commit show as one background task in the status bar, as in IDEA.
   const task = operation === "commit" ? { id: `vcs.commit:${++commitTaskSeq}`, title: tx("Committing…") } : null;
-  if (task) upsertTaskSoon({ ...task, message: null, fraction: null, done: false });
+  if (task) {
+    activeCommit = { cancelled: false, request: null };
+    upsertTaskSoon({ ...task, message: null, fraction: null, done: false, cancel: cancelActiveCommit });
+  }
   try {
     return await prepareAndCommit(operation === "check", onEmpty, requireSyncChecks);
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") return;
+    if (isCancelled(error)) return;
     const message = errorMessage(error);
     logConsole("err", message);
     notifications().notify({ group: "vcs", level: "error", title: message });
     return undefined;
   } finally {
     if (task) upsertTaskSoon({ ...task, message: null, fraction: 1, done: true });
+    activeCommit = null;
     useCommit.setState({ operation: null });
   }
 }
@@ -415,17 +428,24 @@ async function prepareAndCommit(
   const gitRoots = selection.repositories.map((r) => r.root || null).filter((root) => vcsKindOf(root) === "git");
   if (gitRoots.length && !(await ensureCommitIdentity(gitRoots, amend))) return undefined;
   if (!current()) return;
+  if (activeCommit?.cancelled) return undefined;
   const testTargets: { repo: string; id: string; replaced: string | null }[] = [];
   const committed = await runOp(
     amend ? "Amend commit" : "Commit",
     async () => {
       const commits: CommittedRepository[] = [];
       for (const repo of selection.repositories) {
+        if (activeCommit?.cancelled) throw new IpcError({ kind: "cancelled", message: "Cancelled" });
         const root = repo.root || null;
         const checkRoot = root ?? useVcs.getState().root;
         const replaced = amend && checkRoot ? (useVcs.getState().heads[checkRoot]?.headCommit ?? null) : null;
+        const request = nextRequestId();
+        if (activeCommit) activeCommit.request = request;
+        if (activeCommit?.cancelled) void commands.cancelRequest(request).catch(() => {});
         // oxlint-disable-next-line no-await-in-loop -- commits are ordered per repository: each reads its head just before committing, and results are collected in order
-        const id = await call(commands.vcsCommit(root, message.trim(), repo.options));
+        const id = await call(commands.vcsCommit(root, message.trim(), repo.options, request)).finally(() => {
+          if (activeCommit?.request === request) activeCommit.request = null;
+        });
         commits.push({ repo: root, id });
         if (postpone && checkRoot && projectIsOpen()) {
           if (staticChecks)
@@ -457,6 +477,7 @@ async function prepareAndCommit(
     },
     {
       onError: (_message, error) => {
+        if (isCancelled(error)) return true;
         const data = error instanceof IpcError ? error.data : null;
         if (draft.amendTarget && data?.type === "amendConflict" && projectIsOpen()) {
           offerAmendRecovery(data.commit, draft.amendTarget, projectIsOpen, () => {

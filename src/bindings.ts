@@ -2167,6 +2167,8 @@ export const commands = {
 	pluginReleasePackagePreview: (path: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_release_package_preview", { path })),
 	/**  Re-reads a plugin from disk (after rebuilding a dev plugin). */
 	pluginReload: (id: string) => typedError<PluginInfo, IdeError>(__TAURI_INVOKE("plugin_reload", { id })),
+	/**  Alternate rendered HTML for one doc comment, from plugin `rendered-doc` providers (API 1.25). */
+	pluginRenderedDoc: (path: string, language: string, style: string, start: number, end: number, text: string, html: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("plugin_rendered_doc", { path, language, style, start, end, text, html })),
 	pluginReview: (pluginId: string, view: string, mount: string, request: ReviewRequest) => typedError<ReviewReply, IdeError>(__TAURI_INVOKE("plugin_review", { pluginId, view, mount, request })),
 	/**  Revokes one host remembered through net:ask. */
 	pluginRevokeNetHost: (id: string, host: string) => typedError<PluginInfo, IdeError>(__TAURI_INVOKE("plugin_revoke_net_host", { id, host })),
@@ -2990,11 +2992,11 @@ export const commands = {
 	 *  Settings › Settings Sync › Sync Now, or an automatic sync. `storage`: the frontend's syncable
 	 *  entries by category. `interactive`: whether git may ask for credentials.
 	 */
-	settingsSyncNow: (storage: { [key in string]: { [key in string]: string } }, mode: "merge" | 
-/**  The repository's settings replace this machine's. */
-"replaceLocal" | 
-/**  This machine's settings replace the repository's. */
-"replaceRemote" | null, interactive: boolean) => typedError<SettingsSyncOutcome_Serialize, IdeError>(__TAURI_INVOKE("settings_sync_now", { storage, mode, interactive })),
+	settingsSyncNow: (storage: { [key in string]: { [key in string]: string } }, answer: {
+	mode: SettingsSyncMode,
+	/**  [`SettingsSyncResult::target`] of the question. */
+	target: string,
+} | null, interactive: boolean) => typedError<SettingsSyncOutcome_Serialize, IdeError>(__TAURI_INVOKE("settings_sync_now", { storage, answer, interactive })),
 	/**
 	 *  Settings › Settings Sync › Test Connection: reads the configured repository with the
 	 *  saved credentials, without writing anything.
@@ -3361,7 +3363,8 @@ export const commands = {
 	vcsClone: (request: RequestId, url: string, dest: string, depth: number | null, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_clone", { request, url, dest, depth, onOutput })),
 	/**  Moves a running clone/checkout task to the background so closing its dialog does not cancel it. */
 	vcsCloneBackground: (request: RequestId) => __TAURI_INVOKE<void>("vcs_clone_background", { request }),
-	vcsCommit: (repo: string | null, message: string, options: CommitOptions_Deserialize) => typedError<string, IdeError>(__TAURI_INVOKE("vcs_commit", { repo, message, options })),
+	/**  Commit hooks may run for a long time. Cancel with `cancel_request(request)`. */
+	vcsCommit: (repo: string | null, message: string, options: CommitOptions_Deserialize, request: RequestId) => typedError<string, IdeError>(__TAURI_INVOKE("vcs_commit", { repo, message, options, request })),
 	vcsCommitCrlfPaths: (repo: string, paths: string[], options: CommitOptions_Deserialize, request: RequestId) => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("vcs_commit_crlf_paths", { repo, paths, options, request })),
 	/**
 	 *  What `commit` did to one file (`path`, relative to the repository), without listing the
@@ -17426,6 +17429,11 @@ at?: DiffPosition | null }) & { actions?: never; arg?: never; args?: never; asTe
 /**  The plugin's line markers may have changed in one file or throughout the project. */
 ({ type: "lineMarkersChanged"; pluginId: string; root: IpcPath; path: IpcPath | null; languages: string[] }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**
+ *  The plugin's rendered documentation may have changed in one file or
+ *  throughout the project (API 1.25): ask its `rendered-doc` provider again.
+ */
+({ type: "renderedDocsChanged"; pluginId: string; root: IpcPath; path: IpcPath | null; languages: string[] }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
+/**
  *  The routes `plugin_id` reports for the project `root` may have changed:
  *  ask `plugin_endpoints` again.
  */
@@ -17576,6 +17584,11 @@ at?: DiffPosition | null }) & { actions?: never; arg?: never; args?: never; asTe
 ({ type: "documentIndexesChanged" }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; pluginId?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  The plugin's line markers may have changed in one file or throughout the project. */
 ({ type: "lineMarkersChanged"; pluginId: string; root: IpcPath; path: IpcPath | null; languages: string[] }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
+/**
+ *  The plugin's rendered documentation may have changed in one file or
+ *  throughout the project (API 1.25): ask its `rendered-doc` provider again.
+ */
+({ type: "renderedDocsChanged"; pluginId: string; root: IpcPath; path: IpcPath | null; languages: string[] }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**
  *  The routes `plugin_id` reports for the project `root` may have changed:
  *  ask `plugin_endpoints` again.
@@ -20386,6 +20399,13 @@ export type SettingsImport_Serialize = {
 
 export type SettingsScope = "global" | "project";
 
+/**  The user's answer to [`SettingsSyncResult::needs_choice`], and the repository it is about. */
+export type SettingsSyncAnswer = {
+	mode: SettingsSyncMode,
+	/**  [`SettingsSyncResult::target`] of the question. */
+	target: string,
+};
+
 /**  The store Settings Sync keeps the settings repository in. */
 export type SettingsSyncBackend = "git" | "webdav";
 
@@ -20413,6 +20433,8 @@ export type SettingsSyncOutcome_Serialize = {
 export type SettingsSyncResult = {
 	/**  The repository holds settings this machine never synced with: sync again with a mode. */
 	needsChoice: boolean,
+	/**  With [`Self::needs_choice`]: which repository was asked about, for the answer to name. */
+	target: string | null,
 	/**  Settings both sides changed, where this machine's value replaced the repository's. */
 	overwritten: string[],
 	/**  This machine's global settings changed. */
@@ -20432,6 +20454,8 @@ export type SettingsSyncSettings = {
 	 *  empty = sync off.
 	 */
 	repository?: string,
+	/**  Folder of the Git repository the settings files live in; empty = its root. */
+	repositoryFolder?: string,
 	/**  WebDAV collection URL (Jianguoyun, Nextcloud, Alist…); empty = sync off. */
 	webdavUrl?: string,
 	/**  WebDAV user; the password lives in the OS credential store, never here. */

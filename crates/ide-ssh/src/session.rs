@@ -547,10 +547,16 @@ impl Session {
         data: &[u8],
         progress: &(dyn Fn(f64) + Send + Sync),
     ) -> IdeResult<()> {
-        use std::io::Write as _;
-        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-        gz.write_all(data)?;
-        self.put_gzip_with_progress(remote, &gz.finish()?, progress).await
+        let data = data.to_vec();
+        let packed = tokio::task::spawn_blocking(move || {
+            use std::io::Write as _;
+            let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            gz.write_all(&data)?;
+            gz.finish()
+        })
+        .await
+        .map_err(|e| io(e.to_string()))??;
+        self.put_gzip_with_progress(remote, &packed, progress).await
     }
 
     /// Sends an already compressed gzip stream; the remote file contains the decoded bytes.
@@ -582,24 +588,37 @@ impl Session {
         };
         // A command that exits early (no gzip, a folder it cannot write) stops reading: a
         // write would wait for channel window forever, so each one races the exit.
-        let mut exit = std::pin::pin!(process.wait());
-        let mut sent = 0;
-        for chunk in packed.chunks(256 * 1024) {
+        let uploaded = async {
+            let mut exit = std::pin::pin!(process.wait());
+            let mut sent = 0;
+            for chunk in packed.chunks(256 * 1024) {
+                tokio::select! {
+                    written = process.write(chunk) => written?,
+                    code = &mut exit => return Err(failed(code)),
+                }
+                sent += chunk.len();
+                progress(sent as f64 / packed.len().max(1) as f64);
+            }
             tokio::select! {
-                written = process.write(chunk) => written?,
+                closed = process.eof() => closed?,
                 code = &mut exit => return Err(failed(code)),
             }
-            sent += chunk.len();
-            progress(sent as f64 / packed.len().max(1) as f64);
+            match exit.await {
+                Some(0) => Ok(()),
+                code => Err(failed(code)),
+            }
         }
-        tokio::select! {
-            closed = process.eof() => closed?,
-            code = &mut exit => return Err(failed(code)),
+        .await;
+        if uploaded.is_err() {
+            self.remove_remote_file(remote).await;
         }
-        match exit.await {
-            Some(0) => Ok(()),
-            code => Err(failed(code)),
-        }
+        uploaded
+    }
+
+    /// Best effort: an SSH drop does not guarantee the host removes a `.part` immediately.
+    async fn remove_remote_file(&self, remote: &str) {
+        let q = crate::shell::quote;
+        let _ = self.exec(&format!("rm -f {}", q(remote)), None).await;
     }
 
     /// An SFTP session on its own channel.
@@ -632,13 +651,27 @@ pub struct RemoteProcess {
     hangup: Arc<tokio::sync::Notify>,
 }
 
+/// Forces the next upload `write` / `eof` to fail while the SSH session stays up.
+#[cfg(test)]
+static FAIL_UPLOAD_WRITE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+static FAIL_UPLOAD_EOF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl RemoteProcess {
     pub async fn write(&self, data: &[u8]) -> IdeResult<()> {
+        #[cfg(test)]
+        if FAIL_UPLOAD_WRITE.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return Err(io("test write failure"));
+        }
         self.write.data(data).await.map_err(|e| io(e.to_string()))
     }
 
     /// Closes stdin.
     pub async fn eof(&self) -> IdeResult<()> {
+        #[cfg(test)]
+        if FAIL_UPLOAD_EOF.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return Err(io("test eof failure"));
+        }
         self.write.eof().await.map_err(|e| io(e.to_string()))
     }
 
@@ -1233,6 +1266,7 @@ fn load_key(path: &Path, passphrase: Option<&str>) -> IdeResult<keys::PrivateKey
 #[cfg(test)]
 mod tests {
     use super::*;
+    use russh::server::Server as _;
 
     fn fixture(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ssh").join(name)
@@ -1285,5 +1319,149 @@ mod tests {
         assert!(deadline <= Instant::now() + Duration::from_secs(25));
         tokio::time::sleep(Duration::from_secs(26)).await;
         assert!(deadline <= Instant::now());
+    }
+
+    /// SSH server that keeps a gzip upload channel open so `wait` cannot hide a write/eof error.
+    #[derive(Clone)]
+    struct UploadSshd {
+        exec_log: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl russh::server::Server for UploadSshd {
+        type Handler = UploadSshd;
+        fn new_client(&mut self, _: Option<std::net::SocketAddr>) -> UploadSshd {
+            self.clone()
+        }
+    }
+
+    impl russh::server::Handler for UploadSshd {
+        type Error = russh::Error;
+
+        async fn auth_password(&mut self, user: &str, password: &str) -> Result<russh::server::Auth, Self::Error> {
+            Ok(if user == "dev" && password == "secret" {
+                russh::server::Auth::Accept
+            } else {
+                russh::server::Auth::reject()
+            })
+        }
+
+        async fn channel_open_session(
+            &mut self,
+            _channel: russh::Channel<russh::server::Msg>,
+            reply: russh::server::ChannelOpenHandle,
+            _session: &mut russh::server::Session,
+        ) -> Result<(), Self::Error> {
+            reply.accept().await;
+            Ok(())
+        }
+
+        async fn exec_request(
+            &mut self,
+            channel: russh::ChannelId,
+            data: &[u8],
+            session: &mut russh::server::Session,
+        ) -> Result<(), Self::Error> {
+            let command = String::from_utf8_lossy(data).into_owned();
+            self.exec_log.lock().push(command.clone());
+            session.channel_success(channel)?;
+            if command.contains("gzip -dc") {
+                return Ok(());
+            }
+            session.exit_status_request(channel, 0)?;
+            session.eof(channel)?;
+            session.close(channel)?;
+            Ok(())
+        }
+    }
+
+    async fn upload_sshd(exec_log: Arc<Mutex<Vec<String>>>) -> u16 {
+        let config = Arc::new(russh::server::Config {
+            keys: vec![keys::decode_secret_key(include_str!("../tests/fixtures/ssh/host"), None).unwrap()],
+            auth_rejection_time: Duration::from_millis(10),
+            auth_rejection_time_initial: Some(Duration::ZERO),
+            ..Default::default()
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut server = UploadSshd { exec_log };
+        tokio::spawn(async move {
+            let _ = server.run_on_socket(config, &listener).await;
+        });
+        port
+    }
+
+    async fn connect_upload_sshd(port: u16, known_hosts: PathBuf) -> Session {
+        let files = SshFiles { known_hosts: known_hosts.clone(), config: None };
+        let target = SshTarget {
+            host: "127.0.0.1".into(),
+            port: Some(port),
+            user: "dev".into(),
+            auth: SshAuth::Password,
+            ..Default::default()
+        };
+        match Session::connect(&target, Some("secret"), &files).await {
+            Err(ConnectError::UnknownHostKey(k)) => {
+                k.trust(&known_hosts).unwrap();
+                Session::connect(&target, Some("secret"), &files).await.unwrap()
+            }
+            other => other.unwrap(),
+        }
+    }
+
+    async fn wait_for_command(log: &Mutex<Vec<String>>, needle: &str) -> Vec<String> {
+        let start = Instant::now();
+        loop {
+            let commands = log.lock().clone();
+            if commands.iter().any(|c| c.contains(needle)) {
+                return commands;
+            }
+            assert!(start.elapsed() < Duration::from_secs(2), "timed out waiting for {needle}, got: {commands:?}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    fn assert_removed_own_part(commands: &[String], own: &str, other: &str) {
+        assert!(
+            commands.iter().any(|c| c.contains("rm -f") && c.contains(own)),
+            "expected rm of the failed upload's .part {own}, got: {commands:?}"
+        );
+        assert!(
+            !commands.iter().any(|c| c.contains("rm -f") && c.contains(other)),
+            "must not rm another upload's .part {other}, got: {commands:?}"
+        );
+    }
+
+    /// A write or eof error must still drop this upload's `.part`, and leave any other `.part` alone.
+    #[tokio::test]
+    async fn a_write_or_eof_failure_removes_its_own_partial_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exec_log = Arc::new(Mutex::new(Vec::new()));
+        let port = upload_sshd(exec_log.clone()).await;
+        let session = connect_upload_sshd(port, tmp.path().join("known_hosts")).await;
+        let other = "openidea-server.other-1-2.part";
+        let data = b"server binary bytes";
+
+        let write_part = "/home/dev/.openidea/server/0.1.60/build/openidea-server.writefail-4242-99.part";
+        FAIL_UPLOAD_WRITE.store(true, std::sync::atomic::Ordering::SeqCst);
+        let err = tokio::time::timeout(Duration::from_secs(10), session.put(write_part, data))
+            .await
+            .expect("the upload must end when the write fails")
+            .unwrap_err();
+        assert!(err.message.contains("test write failure"), "{}", err.message);
+        wait_for_command(&exec_log, "openidea-server.writefail-4242-99.part").await;
+        let commands = wait_for_command(&exec_log, "rm -f").await;
+        assert_removed_own_part(&commands, "openidea-server.writefail-4242-99.part", other);
+
+        exec_log.lock().clear();
+        let eof_part = "/home/dev/.openidea/server/0.1.60/build/openidea-server.eoffail-4242-99.part";
+        FAIL_UPLOAD_EOF.store(true, std::sync::atomic::Ordering::SeqCst);
+        let err = tokio::time::timeout(Duration::from_secs(10), session.put(eof_part, data))
+            .await
+            .expect("the upload must end when eof fails")
+            .unwrap_err();
+        assert!(err.message.contains("test eof failure"), "{}", err.message);
+        wait_for_command(&exec_log, "openidea-server.eoffail-4242-99.part").await;
+        let commands = wait_for_command(&exec_log, "rm -f").await;
+        assert_removed_own_part(&commands, "openidea-server.eoffail-4242-99.part", other);
     }
 }

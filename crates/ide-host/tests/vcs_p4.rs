@@ -104,7 +104,8 @@ async fn a_perforce_project_edits_groups_and_submits() {
     let status = vcs::vcs_status(&host, "main").await.unwrap();
     assert_eq!(status.iter().map(|f| f.unstaged).collect::<Vec<_>>(), [Some(ChangeKind::Added); 2]);
     let options = CommitOptions { stage: vec![file.clone().into(), other.clone().into()], ..Default::default() };
-    let first = vcs::vcs_commit(&host, "main", None, "add files".into(), options).await.unwrap();
+    let first =
+        vcs::vcs_commit(&host, "main", None, "add files".into(), options, ide_core::RequestId::next()).await.unwrap();
 
     // Synced files are read-only; making one writable opens it for edit.
     assert!(std::fs::metadata(&file).unwrap().permissions().readonly());
@@ -126,7 +127,8 @@ async fn a_perforce_project_edits_groups_and_submits() {
     let reverted = vcs::p4::p4_revert_unchanged(&host, "main", None, Some(change.parse().unwrap())).await.unwrap();
     assert_eq!(reverted.files.len(), 1, "other.txt was opened but not changed");
     let options = CommitOptions { stage: vec![file.clone().into()], ..Default::default() };
-    let second = vcs::vcs_commit(&host, "main", None, "edit main".into(), options).await.unwrap();
+    let second =
+        vcs::vcs_commit(&host, "main", None, "edit main".into(), options, ide_core::RequestId::next()).await.unwrap();
     assert!(vcs::vcs_status(&host, "main").await.unwrap().is_empty());
 
     let log = vcs::vcs_log(&host, "main", None, LogQuery { limit: 10, ..Default::default() }).await.unwrap();

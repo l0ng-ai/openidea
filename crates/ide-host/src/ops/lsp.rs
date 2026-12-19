@@ -1297,6 +1297,36 @@ pub async fn plugin_line_markers(host: &Host, window: &str, doc: DocId) -> IdeRe
     Ok(crate::plugins::LineMarkers { markers, late })
 }
 
+/// Alternate rendered HTML for one doc comment, from plugin `rendered-doc` providers (API 1.25).
+#[allow(clippy::too_many_arguments)]
+#[command(trust = trusted)]
+pub async fn plugin_rendered_doc(
+    host: &Host,
+    window: &str,
+    path: std::path::PathBuf,
+    language: String,
+    style: String,
+    start: u32,
+    end: u32,
+    text: String,
+    html: String,
+) -> IdeResult<Option<String>> {
+    const MAX_INPUT: usize = 256 << 10;
+    if text.len() > MAX_INPUT || html.len() > MAX_INPUT || !matches!(style.as_str(), "block" | "line") || start > end {
+        return Ok(None);
+    }
+    let Some(plugins) = editor_providers(ProviderKind::RenderedDoc) else { return Ok(None) };
+    let project = host.project(window)?;
+    let invocation = ide_plugin::Invocation {
+        workspace_root: Some(project.root.clone()),
+        client: Some(window.to_owned()),
+        ..Default::default()
+    };
+    let doc = ide_plugin::RenderedDoc { path: path.clone(), language, style, start, end, text, html };
+    let cancel = ide_core::CancellationToken::new();
+    Ok(plugin_call(move || plugins.provide_rendered_doc(&path, &doc, invocation, &cancel)).await.flatten())
+}
+
 /// The languages whose plugin line markers a save of `path` can change: those a plugin declares for
 /// `line-markers` along with the file's language (`"*"` for every language). Does not load plugin
 /// code. By path, not document: closing a tab saves it and then closes its document.
@@ -4875,6 +4905,7 @@ ide_command::domain!(
     plugin_gutter_actions,
     plugin_line_marker_languages,
     plugin_line_markers,
+    plugin_rendered_doc,
     prepare_workspace_edit,
     redo_workspace_edit,
     undo_workspace_edit,
