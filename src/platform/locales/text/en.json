@@ -7,6 +7,7 @@
   "Cannot copy the session ID": "Cannot copy the session ID",
   "Choose JDK Home": "Choose JDK Home",
   "Configure Python Interpreter": "Configure Python Interpreter",
+  "Console input": "Console input",
   "Copies the agent's own id for the session, for resuming it in the agent's CLI.": "Copies the agent's own id for the session, for resuming it in the agent's CLI.",
   "Copy Agent Session ID": "Copy Agent Session ID",
   "Copy Session ID": "Copy Session ID",
