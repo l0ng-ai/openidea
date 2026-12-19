@@ -124,6 +124,7 @@ export function save(key: string, value: unknown) {
 }
 
 interface SavedComposerDraft {
+  removedEditor?: ComposerDraft["removedEditor"];
   targetProvider?: string;
   targetConfig?: AgentConfigChoice[];
   swarm?: boolean;
@@ -145,6 +146,7 @@ export function loadSavedComposerDrafts(): Map<string, ComposerDraft> {
       : [];
     const draft: ComposerDraft = {
       text: entry.text,
+      ...(typeof entry.removedEditor?.path === "string" && { removedEditor: entry.removedEditor }),
       files,
       images: [],
       ...(typeof entry.targetProvider === "string" && { targetProvider: entry.targetProvider }),
@@ -181,6 +183,7 @@ function writeComposerDrafts(composers: Map<string, ComposerDraft>) {
         targetProvider: draft.targetProvider,
         targetConfig: draft.targetConfig,
         ...(draft.swarm && { swarm: true }),
+        removedEditor: draft.removedEditor,
       },
     ]);
   }
