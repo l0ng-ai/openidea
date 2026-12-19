@@ -40,9 +40,18 @@ describe("console log colours", () => {
   it("keeps ANSI colours printed by the program", () => {
     setup([{ kind: "stdout", text: "[ERROR] \x1b[34mblue part\x1b[0m rest\n" }]);
     const row = rowOf("ERROR");
-    expect(row.style.color).toBe("var(--ansi-red)");
+    expect(row.style.color).toBe("");
     const ansi = Array.from(row.querySelectorAll("span")).find((s) => s.textContent === "blue part")!;
     expect(ansi.style.color).toBe("var(--ansi-blue)");
+  });
+
+  it("does not apply level colour to a fully ANSI-coloured loguru-style line", () => {
+    const text = "2026-11-05 10:42:39.123 | INFO | app:main:10 - done";
+    setup([{ kind: "stdout", text: `\x1b[32m${text}\x1b[0m\n` }]);
+    const row = rowOf("INFO");
+    expect(row.style.color).toBe("");
+    const ansi = Array.from(row.querySelectorAll("span")).find((s) => s.textContent === text)!;
+    expect(ansi.style.color).toBe("var(--ansi-green)");
   });
 
   it("leaves plain and system lines uncoloured", () => {
