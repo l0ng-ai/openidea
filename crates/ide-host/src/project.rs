@@ -4209,68 +4209,15 @@ impl DocumentObserver for SyntaxObserver {
     }
 }
 
-enum HistoryJob {
-    Original(ide_workspace::history::OriginalSnapshot),
-    Saved { path: PathBuf, text: String, bytes: Vec<u8> },
-    Flush(std::sync::mpsc::Sender<()>),
-}
-
 struct HistoryObserver {
     history: Arc<LocalHistory>,
     /// Documents edited since they were opened: only the first edit looks for a missing original.
     edited: Mutex<HashSet<ide_core::DocId>>,
-    jobs: Mutex<Option<std::sync::mpsc::Sender<HistoryJob>>>,
-    worker: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl HistoryObserver {
     fn new(history: Arc<LocalHistory>) -> Self {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let writer = history.clone();
-        let worker = std::thread::Builder::new()
-            .name("local-history".into())
-            .spawn(move || {
-                while let Ok(job) = rx.recv() {
-                    match job {
-                        HistoryJob::Original(captured) => {
-                            if let Err(e) = writer.record_original_captured(&captured) {
-                                tracing::warn!("local history: {e}");
-                            }
-                        }
-                        HistoryJob::Saved { path, text, bytes } => {
-                            if let Err(e) = writer.record_saved(&path, &text, "Saved", &bytes) {
-                                tracing::warn!("local history: {e}");
-                            }
-                        }
-                        HistoryJob::Flush(done) => {
-                            let _ = done.send(());
-                        }
-                    }
-                }
-            })
-            .expect("local history thread");
-        Self { history, edited: Mutex::default(), jobs: Mutex::new(Some(tx)), worker: Mutex::new(Some(worker)) }
-    }
-
-    fn enqueue(&self, job: HistoryJob) {
-        if let Some(tx) = self.jobs.lock().as_ref() {
-            let _ = tx.send(job);
-        }
-    }
-
-    fn flush(&self) {
-        let (done_tx, done_rx) = std::sync::mpsc::channel();
-        self.enqueue(HistoryJob::Flush(done_tx));
-        let _ = done_rx.recv();
-    }
-}
-
-impl Drop for HistoryObserver {
-    fn drop(&mut self) {
-        self.jobs.lock().take();
-        if let Some(worker) = self.worker.lock().take() {
-            let _ = worker.join();
-        }
+        Self { history, edited: Mutex::default() }
     }
 }
 
@@ -4283,21 +4230,17 @@ impl DocumentObserver for HistoryObserver {
         _changes: &[AppliedChange],
         _full_text: &dyn Fn() -> String,
     ) {
-        // Capture now: a save after this callback can overwrite the file before the blob is written.
+        // The file on disk still has its content from before the edit.
         if self.edited.lock().insert(doc)
-            && let Some(captured) = self.history.capture_original(path)
+            && let Err(e) = self.history.record_original(path)
         {
-            self.enqueue(HistoryJob::Original(captured));
+            tracing::warn!("local history: {e}");
         }
     }
     fn saved(&self, _doc: ide_core::DocId, path: &Path, text: &str, bytes: &[u8]) {
-        self.enqueue(HistoryJob::Saved { path: path.to_path_buf(), text: text.to_owned(), bytes: bytes.to_vec() });
-    }
-    fn after_changed(&self, _path: &Path) {
-        self.flush();
-    }
-    fn after_saved(&self, _path: &Path) {
-        self.flush();
+        if let Err(e) = self.history.record_saved(path, text, "Saved", bytes) {
+            tracing::warn!("local history: {e}");
+        }
     }
     fn closed(&self, doc: ide_core::DocId, _path: &Path) {
         self.edited.lock().remove(&doc);

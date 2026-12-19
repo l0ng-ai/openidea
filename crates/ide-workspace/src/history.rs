@@ -179,15 +179,6 @@ pub const DEFAULT_MAX_BYTES: u64 = 512 * 1024 * 1024;
 pub const DELETED: &str = "Deleted";
 /// The label of a file's content from before its first edit ([`LocalHistory::record_original`]).
 pub const ORIGINAL: &str = "Original";
-
-/// Disk bytes of a file, captured before a save can overwrite them.
-#[derive(Clone, Debug)]
-pub struct OriginalSnapshot {
-    pub path: PathBuf,
-    raw: String,
-    modified: Option<f64>,
-}
-
 /// Files larger than this are not snapshotted automatically (watcher, deletes, VCS).
 const AUTO_SNAPSHOT_LIMIT: u64 = 2 * 1024 * 1024;
 const DAY_MS: f64 = 86_400_000.0;
@@ -469,42 +460,28 @@ impl LocalHistory {
     /// has had that content from then on, but not before the oldest entry kept, so it neither
     /// adds a working day of its own nor falls to retention first. Returns whether one was recorded.
     pub fn record_original(&self, path: &Path) -> IdeResult<bool> {
-        let Some(captured) = self.capture_original(path) else { return Ok(false) };
-        self.record_original_captured(&captured)
-    }
-
-    /// Reads the file now, so a later save cannot replace the bytes [`record_original`] stores.
-    pub fn capture_original(&self, path: &Path) -> Option<OriginalSnapshot> {
         if self.is_internal_path(path) {
-            return None;
+            return Ok(false);
         }
-        let raw = read_snapshot_disk_text(path)?;
+        let Some(raw) = read_snapshot_disk_text(path) else { return Ok(false) };
+        let text = document_text(&raw);
         let modified = fs::metadata(path)
             .and_then(|m| m.modified())
             .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_secs_f64() * 1000.0);
-        Some(OriginalSnapshot { path: path.to_path_buf(), raw, modified })
-    }
-
-    /// [`record_original`](Self::record_original) from bytes captured before the file was overwritten.
-    pub fn record_original_captured(&self, captured: &OriginalSnapshot) -> IdeResult<bool> {
-        if self.is_internal_path(&captured.path) {
-            return Ok(false);
-        }
-        let text = document_text(&captured.raw);
         let mut state = self.state.lock();
-        if state.entries.iter().any(|e| e.kind == HistoryKind::Snapshot && e.path == captured.path) {
+        if state.entries.iter().any(|e| e.kind == HistoryKind::Snapshot && e.path == path) {
             return Ok(false);
         }
         let now = now_ms();
         let oldest = state.entries.iter().map(|e| e.timestamp_ms).reduce(f64::min);
-        let timestamp = match (captured.modified, oldest) {
+        let timestamp = match (modified, oldest) {
             (Some(modified), Some(oldest)) => modified.max(oldest - 1.0).min(now),
             _ => now,
         };
-        let entry = HistoryEntry::snapshot(&captured.path, &text, ORIGINAL, timestamp);
-        self.store_locked(&mut state, entry, &text, Some(captured.raw.as_bytes()), true).map(|_| true)
+        let entry = HistoryEntry::snapshot(path, &text, ORIGINAL, timestamp);
+        self.store_locked(&mut state, entry, &text, Some(raw.as_bytes()), true).map(|_| true)
     }
 
     /// Snapshots `path`, or every file below it when it is a folder (at most `limit`
@@ -1341,21 +1318,6 @@ mod tests {
         assert!(original.timestamp_ms >= oldest - 1.0);
         let fresh = h.list(&new).unwrap().into_iter().find(|e| e.label == ORIGINAL).unwrap();
         assert!(fresh.timestamp_ms > label.timestamp_ms);
-    }
-
-    #[test]
-    fn captured_original_survives_an_overwrite_before_it_is_stored() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("project");
-        std::fs::create_dir_all(&root).unwrap();
-        let h = LocalHistory::open(&tmp.path().join("history"), &root).unwrap();
-        let path = root.join("a.txt");
-        std::fs::write(&path, "as it was").unwrap();
-        let captured = h.capture_original(&path).unwrap();
-        std::fs::write(&path, "already saved").unwrap();
-        assert!(h.record_original_captured(&captured).unwrap());
-        let original = h.list(&path).unwrap().into_iter().find(|e| e.label == ORIGINAL).unwrap();
-        assert_eq!(h.content(&original.id).unwrap(), "as it was");
     }
 
     /// One `sync_all` on this filesystem, timed; a test asserting fsync timing is only

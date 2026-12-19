@@ -30,9 +30,7 @@ pub use documents::{
 pub use editorconfig::{EditorConfig, EditorConfigProps};
 pub use file_defaults::FileDefaults;
 pub use file_moves::{FileMove, FileMoves, UndoOutcome};
-pub use history::{
-    DeletionUndo, DirectoryHistory, HistoryEntry, HistoryKind, LocalHistory, OriginalSnapshot, Retention,
-};
+pub use history::{DeletionUndo, DirectoryHistory, HistoryEntry, HistoryKind, LocalHistory, Retention};
 pub use recent::{RecentProject, RecentProjectGroup, RecentProjects};
 pub use roots::{ProjectRoots, RootKind, SourceFolder};
 pub use settings::{ProjectSettingsReader, SettingsScope, SettingsStore};

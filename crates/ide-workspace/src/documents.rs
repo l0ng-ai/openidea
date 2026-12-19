@@ -3,10 +3,10 @@ use crate::file_defaults::{EncodingSource, FileDefaults};
 use ide_core::error::ErrorKind;
 use ide_core::{ChangeSet, DocId, IdeError, IdeEvent, IdeResult, LanguageId, ServerId, SharedSink, TextEdit};
 use ide_text::{AppliedChange, ByteEdit, Document, LineEnding};
-use parking_lot::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use parking_lot::{Mutex, ReentrantMutex, RwLock};
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::cell::{OnceCell, RefCell};
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -98,10 +98,9 @@ struct DocumentPatch<'a> {
 /// Every document has its own lock; operations on one document are serialized
 /// and observers see them in version order.
 pub struct Documents {
-    /// Exclusive for workspace transactions, rollback, close, save_as, copy_as and
-    /// release_client_refs. Shared for ordinary document operations, so a save of
-    /// one document does not stall edits of another. Re-entered on the same thread.
-    operations: RwLock<()>,
+    /// Workspace transactions hold this across preflight/commit/rollback; ordinary
+    /// operations re-enter it while accessing the individual document locks.
+    operations: ReentrantMutex<()>,
     workspace_edits: Arc<Mutex<workspace_edit::History>>,
     workspace_edit_active: std::sync::atomic::AtomicBool,
     registry: Mutex<Registry>,
@@ -123,14 +122,53 @@ pub struct SaveIoBlock {
     pub release: std::sync::mpsc::Receiver<()>,
 }
 
+/// Buffer identity and bytes captured under the documents lock before a save writes.
+struct PendingSave {
+    path: PathBuf,
+    version: u32,
+    observed: bool,
+    text: String,
+    native_to_ascii: bool,
+    bytes: Option<Vec<u8>>,
+    properties_text: Option<String>,
+}
+
+impl PendingSave {
+    fn capture(st: &DocState) -> IdeResult<Self> {
+        let (bytes, properties_text) = if st.native_to_ascii {
+            (None, Some(st.doc.text_for_save()))
+        } else {
+            (Some(st.bytes_for_save(&st.doc)?), None)
+        };
+        Ok(Self {
+            path: st.path.clone(),
+            version: st.doc.version(),
+            observed: st.observed,
+            text: st.doc.text(),
+            native_to_ascii: st.native_to_ascii,
+            bytes,
+            properties_text,
+        })
+    }
+
+    fn write(&self) -> IdeResult<(f64, Vec<u8>)> {
+        if self.native_to_ascii {
+            let text = self.properties_text.as_deref().expect("properties save text");
+            ide_vfs::save_properties_text(&self.path, text)
+        } else {
+            let bytes = self.bytes.as_deref().expect("encoded save bytes");
+            Ok((ide_vfs::save_file(&self.path, bytes)?, bytes.to_vec()))
+        }
+    }
+}
+
 /// Hook so other subsystems (LSP sync, local history) observe document life-cycle
 /// without `ide-workspace` depending on them.
 ///
 /// Callbacks run synchronously while the document is locked (which keeps them
 /// in version order); they must be quick and must not call back into
-/// [`Documents`] for the same document. Slow IO belongs in [`after_changed`]
-/// and [`after_saved`], which run after the document lock is released. Binary
-/// and too-large documents are not reported to observers.
+/// [`Documents`] for the same document. Binary and too-large documents are
+/// not reported to observers.
 pub trait DocumentObserver: Send + Sync {
     fn opened(&self, _info: &DocumentInfo) {}
     fn virtual_opened(&self, info: &DocumentInfo, _provider: ServerId) {
@@ -165,42 +203,6 @@ pub trait DocumentObserver: Send + Sync {
     /// `bytes`: the file as the save left it.
     fn saved(&self, _doc: DocId, _path: &Path, _text: &str, _bytes: &[u8]) {}
     fn closed(&self, _doc: DocId, _path: &Path) {}
-    /// Disk or history work captured by [`changed`](Self::changed); the document lock is free.
-    fn after_changed(&self, _path: &Path) {}
-    /// Disk or history work captured by [`saved`](Self::saved); the document lock is free.
-    fn after_saved(&self, _path: &Path) {}
-}
-
-struct OperationsHold {
-    docs: usize,
-    exclusive: u32,
-    shared: u32,
-}
-
-thread_local! {
-    static OPERATIONS_HOLDS: RefCell<Vec<OperationsHold>> = const { RefCell::new(Vec::new()) };
-}
-
-struct ExclusiveOperations<'a> {
-    docs: &'a Documents,
-    _guard: Option<RwLockWriteGuard<'a, ()>>,
-}
-
-struct SharedOperations<'a> {
-    docs: &'a Documents,
-    _guard: Option<RwLockReadGuard<'a, ()>>,
-}
-
-impl Drop for ExclusiveOperations<'_> {
-    fn drop(&mut self) {
-        self.docs.release_operations(true);
-    }
-}
-
-impl Drop for SharedOperations<'_> {
-    fn drop(&mut self) {
-        self.docs.release_operations(false);
-    }
 }
 
 mod workspace_edit;
@@ -413,7 +415,7 @@ fn is_untitled(path: &Path) -> bool {
 impl Documents {
     pub fn new(sink: SharedSink, detect_language: Box<DetectLanguage>) -> Self {
         Self {
-            operations: RwLock::new(()),
+            operations: ReentrantMutex::new(()),
             workspace_edits: Arc::default(),
             workspace_edit_active: std::sync::atomic::AtomicBool::new(false),
             registry: Mutex::default(),
@@ -696,107 +698,9 @@ impl Documents {
             .ok_or_else(|| IdeError::not_found(format!("document {doc} is not open")))
     }
 
-    fn operations_id(&self) -> usize {
-        self as *const Self as usize
-    }
-
-    fn nested_exclusive(&self) -> bool {
-        let id = self.operations_id();
-        OPERATIONS_HOLDS.with(|holds| {
-            let mut holds = holds.borrow_mut();
-            if let Some(hold) = holds.iter_mut().find(|hold| hold.docs == id)
-                && hold.exclusive > 0
-            {
-                hold.exclusive += 1;
-                true
-            } else {
-                debug_assert!(
-                    holds.iter().all(|hold| hold.docs != id || hold.shared == 0),
-                    "exclusive operations lock requested while this thread holds it shared"
-                );
-                false
-            }
-        })
-    }
-
-    fn mark_exclusive(&self) {
-        let id = self.operations_id();
-        OPERATIONS_HOLDS.with(|holds| {
-            holds.borrow_mut().push(OperationsHold { docs: id, exclusive: 1, shared: 0 });
-        });
-    }
-
-    fn nested_shared(&self) -> bool {
-        let id = self.operations_id();
-        OPERATIONS_HOLDS.with(|holds| {
-            let mut holds = holds.borrow_mut();
-            if let Some(hold) = holds.iter_mut().find(|hold| hold.docs == id) {
-                hold.shared += 1;
-                true
-            } else {
-                false
-            }
-        })
-    }
-
-    fn mark_shared(&self) {
-        let id = self.operations_id();
-        OPERATIONS_HOLDS.with(|holds| {
-            holds.borrow_mut().push(OperationsHold { docs: id, exclusive: 0, shared: 1 });
-        });
-    }
-
-    fn release_operations(&self, exclusive: bool) {
-        let id = self.operations_id();
-        OPERATIONS_HOLDS.with(|holds| {
-            let mut holds = holds.borrow_mut();
-            let Some(index) = holds.iter().position(|hold| hold.docs == id) else { return };
-            if exclusive {
-                holds[index].exclusive = holds[index].exclusive.saturating_sub(1);
-            } else {
-                holds[index].shared = holds[index].shared.saturating_sub(1);
-            }
-            if holds[index].exclusive == 0 && holds[index].shared == 0 {
-                holds.swap_remove(index);
-            }
-        });
-    }
-
-    /// Workspace transactions and registry-wide mutations.
-    fn exclusive_operations(&self) -> ExclusiveOperations<'_> {
-        if self.nested_exclusive() {
-            return ExclusiveOperations { docs: self, _guard: None };
-        }
-        let guard = self.operations.write();
-        self.mark_exclusive();
-        ExclusiveOperations { docs: self, _guard: Some(guard) }
-    }
-
-    /// Ordinary document operations. Waits out an exclusive transaction, then shares with other documents.
-    fn shared_operations(&self) -> SharedOperations<'_> {
-        if self.nested_shared() {
-            return SharedOperations { docs: self, _guard: None };
-        }
-        let guard = self.operations.read();
-        self.mark_shared();
-        SharedOperations { docs: self, _guard: Some(guard) }
-    }
-
-    fn after_changed(&self, path: &Path) {
-        for observer in self.observers() {
-            observer.after_changed(path);
-        }
-    }
-
-    fn after_saved(&self, path: &Path) {
-        for observer in self.observers() {
-            observer.after_saved(path);
-        }
-    }
-
     /// Locks a document, failing if it was closed concurrently.
     fn with_doc<T>(&self, doc: DocId, f: impl FnOnce(&mut DocState) -> IdeResult<T>) -> IdeResult<T> {
-        let _operation = self.shared_operations();
+        let _operation = self.operations.lock();
         let slot = self.slot(doc)?;
         let mut st = slot.lock();
         if st.closed {
@@ -847,26 +751,13 @@ impl Documents {
 
     /// Opens (or re-references) the document at `path`.
     pub fn open(&self, path: &Path) -> IdeResult<DocumentInfo> {
-        {
-            let _operation = self.shared_operations();
-            if let Some(info) = self.reopen(path) {
-                return Ok(info);
-            }
-        }
-        let defaults = self.file_defaults();
-        let editorconfig = self.editorconfig_for(path, &defaults);
-        let (mut loaded, mut encoding_chosen) = Self::load_with_defaults(path, &defaults, editorconfig.as_ref())?;
-        let _operation = self.shared_operations();
+        let _operation = self.operations.lock();
         if let Some(info) = self.reopen(path) {
             return Ok(info);
         }
-        // Recheck identity (path still closed) and the disk stamp after reading without the lock.
-        if !ide_vfs::is_archive_path(path)
-            && let Ok(meta) = std::fs::metadata(path)
-            && (ide_vfs::mtime_ms(&meta) != loaded.mtime_ms || meta.len() != loaded.source_bytes)
-        {
-            (loaded, encoding_chosen) = Self::load_with_defaults(path, &defaults, editorconfig.as_ref())?;
-        }
+        let defaults = self.file_defaults();
+        let editorconfig = self.editorconfig_for(path, &defaults);
+        let (loaded, encoding_chosen) = Self::load_with_defaults(path, &defaults, editorconfig.as_ref())?;
         let editorconfig = editorconfig.filter(|_| !loaded.binary);
         let language = (self.detect_language)(path, loaded.text.lines().next());
         let ui_mode = (self.detect_ui_mode)(path, &language);
@@ -993,7 +884,7 @@ impl Documents {
         can_reload_encoding: bool,
         provider: Option<ServerId>,
     ) -> IdeResult<DocumentInfo> {
-        let _operation = self.exclusive_operations();
+        let _operation = self.operations.lock();
         let key = PathBuf::from(uri);
         if let Some(info) = self.reopen(&key) {
             return Ok(info);
@@ -1058,7 +949,7 @@ impl Documents {
     /// existing buffer (`Some("untitled:Untitled-1")`); `None` mints the
     /// first free one.
     pub fn open_untitled(&self, name: Option<&str>) -> IdeResult<DocumentInfo> {
-        let _operation = self.exclusive_operations();
+        let _operation = self.operations.lock();
         let key = name.map(PathBuf::from).unwrap_or_else(|| self.next_untitled_key());
         if let Some(info) = self.reopen(&key) {
             return Ok(info);
@@ -1138,7 +1029,7 @@ impl Documents {
     }
 
     pub fn close(&self, doc: DocId) {
-        let _operation = self.exclusive_operations();
+        let _operation = self.operations.lock();
         let slot = {
             let mut reg = self.registry.lock();
             let Some(entry) = reg.docs.get_mut(&doc) else { return };
@@ -1170,7 +1061,7 @@ impl Documents {
     /// reopen, while dirty buffers remain registered (`refs = 0`) so reconnecting
     /// after a dropped connection keeps unsaved edits without leaking refcounts.
     pub fn release_client_refs(&self) {
-        let _operation = self.exclusive_operations();
+        let _operation = self.operations.lock();
         let mut to_close = Vec::new();
         {
             let mut reg = self.registry.lock();
@@ -1239,7 +1130,7 @@ impl Documents {
 
     /// Applies an edit from the UI. Returns the new version.
     pub fn edit(&self, doc: DocId, base_version: u32, changes: ChangeSet) -> IdeResult<u32> {
-        let (version, path) = self.with_doc(doc, |st| {
+        self.with_doc(doc, |st| {
             if st.read_only {
                 tracing::warn!("edit rejected: {} is read-only", st.path.display());
                 return Err(read_only_error(&st.path));
@@ -1253,20 +1144,18 @@ impl Documents {
             let dirty = !st.clean_text.as_ref().is_some_and(|clean| clean.same_text(&st.doc));
             self.set_dirty(doc, st, dirty);
             self.notify_changed(doc, st, &applied, &edits, None);
-            Ok((st.doc.version(), st.path.clone()))
-        })?;
-        self.after_changed(&path);
-        Ok(version)
+            Ok(st.doc.version())
+        })
     }
 
     /// Applies a backend-originated edit and emits `IdeEvent::DocPatched`.
     pub fn apply_edits(&self, doc: DocId, edits: &[TextEdit]) -> IdeResult<u32> {
-        let (version, path) = self.with_doc(doc, |st| {
+        self.with_doc(doc, |st| {
             if st.read_only {
                 return Err(read_only_error(&st.path));
             }
             if edits.is_empty() {
-                return Ok((st.doc.version(), st.path.clone()));
+                return Ok(st.doc.version());
             }
             let base_version = st.doc.version();
             let (set, applied, bytes) = st.doc.apply_edits_detailed(edits)?;
@@ -1277,10 +1166,8 @@ impl Documents {
                 None,
             );
             self.set_dirty(doc, st, true);
-            Ok((st.doc.version(), st.path.clone()))
-        })?;
-        self.after_changed(&path);
-        Ok(version)
+            Ok(st.doc.version())
+        })
     }
 
     /// [`apply_edits`](Self::apply_edits) only if the document is still at
@@ -1304,7 +1191,7 @@ impl Documents {
         edits: &[TextEdit],
         background: bool,
     ) -> IdeResult<Option<u32>> {
-        let applied = self.with_doc(doc, |st| {
+        self.with_doc(doc, |st| {
             if st.doc.version() != version {
                 return Ok(None);
             }
@@ -1312,7 +1199,7 @@ impl Documents {
                 return Err(read_only_error(&st.path));
             }
             if edits.is_empty() {
-                return Ok(Some((version, st.path.clone())));
+                return Ok(Some(version));
             }
             let (set, applied, bytes) = st.doc.apply_edits_detailed(edits)?;
             self.patched(
@@ -1328,12 +1215,8 @@ impl Documents {
                 None,
             );
             self.set_dirty(doc, st, true);
-            Ok(Some((st.doc.version(), st.path.clone())))
-        })?;
-        if let Some((_, path)) = &applied {
-            self.after_changed(path);
-        }
-        Ok(applied.map(|(version, _)| version))
+            Ok(Some(st.doc.version()))
+        })
     }
 
     fn patched(&self, doc: DocId, st: &DocState, patch: DocumentPatch<'_>, provider: Option<ServerId>) {
@@ -1380,45 +1263,83 @@ impl Documents {
 
     /// Replaces the whole text (minimal diff) and emits `IdeEvent::DocPatched`.
     pub fn replace_all(&self, doc: DocId, text: &str) -> IdeResult<u32> {
-        let (version, path) = self.with_doc(doc, |st| {
+        self.with_doc(doc, |st| {
             if st.read_only {
                 return Err(read_only_error(&st.path));
             }
             if self.replace_locked(doc, st, text)? {
                 self.set_dirty(doc, st, true);
             }
-            Ok((st.doc.version(), st.path.clone()))
-        })?;
-        self.after_changed(&path);
-        Ok(version)
+            Ok(st.doc.version())
+        })
     }
 
     /// Writes the document with its original encoding, BOM and line ending.
     /// A clean document is not rewritten.
     pub fn save(&self, doc: DocId) -> IdeResult<()> {
-        let path = self.with_doc(doc, |st| {
-            self.write(doc, st)?;
-            Ok(st.path.clone())
-        })?;
-        self.after_saved(&path);
-        Ok(())
+        self.save_document(doc, false).map(|_| ())
     }
 
     /// An automatic save (switching tabs, the window losing focus): `false` when the file changed
     /// on disk after this buffer was edited, which only an explicit save may overwrite.
     pub fn autosave(&self, doc: DocId) -> IdeResult<bool> {
-        let (saved, path) = self.with_doc(doc, |st| {
-            self.check_disk_conflict(doc, st);
-            if st.dirty && st.disk_conflict {
-                return Ok((false, st.path.clone()));
+        self.save_document(doc, true)
+    }
+
+    /// Snapshots under `operations`, writes with only the document lock held, then records the save.
+    fn save_document(&self, doc: DocId, autosave: bool) -> IdeResult<bool> {
+        let slot;
+        let pending;
+        let st;
+        {
+            let _operation = self.operations.lock();
+            slot = self.slot(doc)?;
+            let mut locked = slot.lock();
+            if locked.closed {
+                return Err(IdeError::not_found(format!("document {doc} is not open")));
             }
-            self.write(doc, st)?;
-            Ok((true, st.path.clone()))
-        })?;
-        if saved {
-            self.after_saved(&path);
+            if autosave {
+                self.check_disk_conflict(doc, &mut locked);
+                if locked.dirty && locked.disk_conflict {
+                    return Ok(false);
+                }
+            }
+            if !locked.dirty || locked.uri.is_some() {
+                return Ok(true);
+            }
+            pending = PendingSave::capture(&locked)?;
+            st = locked;
         }
-        Ok(saved)
+        self.wait_save_io_block();
+        let written = pending.write();
+        drop(st);
+        let (mtime, bytes) = written?;
+        self.record_save(doc, &slot, &pending, mtime, &bytes)?;
+        Ok(true)
+    }
+
+    /// Records stamp, dirty flag and observers after the disk write. Re-takes `operations` first
+    /// so the document lock is acquired in the same order as every other operation.
+    fn record_save(&self, doc: DocId, slot: &Slot, pending: &PendingSave, mtime: f64, bytes: &[u8]) -> IdeResult<()> {
+        let _operation = self.operations.lock();
+        let mut st = slot.lock();
+        if st.closed || st.path != pending.path {
+            return Ok(());
+        }
+        let len = disk_len(&st.path);
+        if st.doc.version() == pending.version {
+            st.synced(mtime, len);
+            self.set_dirty(doc, &mut st, false);
+        } else {
+            st.disk_mtime = mtime;
+            st.disk_len = len;
+        }
+        if pending.observed {
+            for o in self.observers() {
+                o.saved(doc, &pending.path, &pending.text, bytes);
+            }
+        }
+        Ok(())
     }
 
     /// An unsaved buffer whose file another program wrote or deleted: the watcher event may not
@@ -1457,7 +1378,6 @@ impl Documents {
             if !st.dirty || st.uri.is_some() {
                 return Ok(None);
             }
-            self.wait_save_io_block();
             let (mtime, bytes) = Self::save_buffer(st, &st.path)?;
             st.synced(mtime, disk_len(&st.path));
             self.set_dirty(doc, st, false);
@@ -1496,7 +1416,7 @@ impl Documents {
     /// the language is re-detected from the new path. The target path must not
     /// be open as another document.
     pub fn save_as(&self, doc: DocId, target: &Path) -> IdeResult<DocumentInfo> {
-        let _operation = self.exclusive_operations();
+        let _operation = self.operations.lock();
         // The caller picks a real file path; an `untitled:` key is never one
         // (and must not be resolved against the working directory either).
         if is_untitled(target) {
@@ -1511,7 +1431,7 @@ impl Documents {
                 return Err(IdeError::invalid(format!("{} is already open", target.display())));
             }
         }
-        let info = self.with_doc(doc, |st| {
+        self.with_doc(doc, |st| {
             if st.uri.is_none() || !is_untitled(&st.path) {
                 return Err(IdeError::invalid("only an untitled document can be saved to a new path"));
             }
@@ -1563,16 +1483,14 @@ impl Documents {
                 self.sink.emit(IdeEvent::DocLanguage { doc, language, ui_mode: st.ui_mode.clone() });
             }
             Ok(info)
-        })?;
-        self.after_saved(&target);
-        Ok(info)
+        })
     }
 
     /// Copies the document without changing the source: an unmodified one as its file's bytes, as a
     /// closed file is copied, one with unsaved changes as its buffer. An existing target is never overwritten.
     pub fn copy_as(&self, doc: DocId, target: &Path) -> IdeResult<bool> {
         // Keep the operation lock across the target check and write so opening cannot race the copy.
-        let _operation = self.exclusive_operations();
+        let _operation = self.operations.lock();
         if is_untitled(target) {
             return Err(IdeError::invalid("cannot copy over an untitled buffer"));
         }
@@ -1752,7 +1670,7 @@ impl Documents {
     /// for the observers, so it moves to the matching language servers and
     /// syntax tree. Returns the changed documents.
     pub fn redetect_languages(&self) -> Vec<DocId> {
-        let _operation = self.exclusive_operations();
+        let _operation = self.operations.lock();
         let slots: Vec<(DocId, Slot)> = self.registry.lock().docs.iter().map(|(id, e)| (*id, e.slot.clone())).collect();
         let mut changed = Vec::new();
         for (id, slot) in slots {
@@ -1967,7 +1885,7 @@ impl Documents {
     /// Recreates an untitled buffer carried over from the window's previous
     /// project. Returns the key to reopen, allocating a fresh name on collision.
     pub fn restore_untitled_buffer(&self, key: &str, text: &str, dirty: bool) -> IdeResult<String> {
-        let _operation = self.exclusive_operations();
+        let _operation = self.operations.lock();
         let preferred = PathBuf::from(key);
         let actual =
             if self.registry.lock().by_key.contains_key(&preferred) { self.next_untitled_key() } else { preferred };
@@ -2230,11 +2148,11 @@ impl Documents {
         for path in paths {
             let Some(id) = self.by_path(path) else { continue };
             let checked = (!dedup && !force_clean).then(|| self.check_disk_bytes(id)).flatten();
-            let plan = self.with_doc(id, |st| {
+            let result = self.with_doc(id, |st| {
                 if st.uri.is_some() || st.binary || ide_vfs::is_archive_path(&st.path) {
-                    return Ok(None);
+                    return Ok(());
                 }
-                let Ok(meta) = std::fs::metadata(&st.path) else { return Ok(None) };
+                let Ok(meta) = std::fs::metadata(&st.path) else { return Ok(()) };
                 // Before the stamp checks below: a permission change alone does not move it.
                 self.follow_read_only(id, st, &meta);
                 let mtime = ide_vfs::mtime_ms(&meta);
@@ -2261,68 +2179,28 @@ impl Documents {
                                     _ => disk_holds(&st.doc, &st.encoding, st.has_bom, &st.path),
                                 })))
                 {
-                    return Ok(None);
+                    return Ok(());
                 }
                 if st.dirty {
-                    if st.changed_on_disk(&meta) {
-                        self.disk_conflict(id, st, Some(&meta));
+                    if !st.changed_on_disk(&meta) {
+                        return Ok(());
                     }
-                    return Ok(None);
+                    self.disk_conflict(id, st, Some(&meta));
+                    return Ok(());
                 }
-                Ok(Some(ReloadPlan {
-                    path: st.path.clone(),
-                    version: st.doc.version(),
-                    encoding: st.encoding.clone(),
-                    encoding_chosen: st.encoding_chosen,
-                    native_to_ascii: st.native_to_ascii,
-                    editorconfig: st.editorconfig.clone(),
-                }))
-            });
-            let plan = match plan {
-                Ok(Some(plan)) => plan,
-                Ok(None) => continue,
-                Err(e) => {
-                    tracing::warn!("reload {}: {e}", path.display());
-                    continue;
-                }
-            };
-            let defaults = self.file_defaults();
-            let loaded = if force_clean {
-                Self::load_as(&plan.path, &plan.encoding, plan.native_to_ascii)
-            } else {
-                let native_to_ascii = defaults.native_to_ascii_for(&plan.path);
-                if plan.encoding_chosen {
-                    Self::load_as(&plan.path, &plan.encoding, native_to_ascii)
+                let defaults = self.file_defaults();
+                let loaded = if force_clean {
+                    Self::load_as(&st.path, &st.encoding, st.native_to_ascii)?
                 } else {
-                    Self::load_with_defaults(&plan.path, &defaults, plan.editorconfig.as_ref())
-                        .map(|(loaded, _)| loaded)
-                }
-            };
-            let loaded = match loaded {
-                Ok(loaded) => loaded,
-                Err(e) => {
-                    tracing::warn!("reload {}: {e}", path.display());
-                    continue;
-                }
-            };
-            let result = self.with_doc(id, |st| {
-                // The read ran without the lock: keep the buffer if identity or version moved.
-                if st.path != plan.path || st.doc.version() != plan.version || st.closed {
-                    return Ok(());
-                }
-                let Ok(meta) = std::fs::metadata(&st.path) else { return Ok(()) };
-                if ide_vfs::mtime_ms(&meta) != loaded.mtime_ms || meta.len() != loaded.source_bytes {
-                    return Ok(());
-                }
-                if st.dirty {
-                    if st.changed_on_disk(&meta) {
-                        self.disk_conflict(id, st, Some(&meta));
-                    }
-                    return Ok(());
-                }
-                if !force_clean {
-                    st.native_to_ascii = defaults.native_to_ascii_for(&st.path);
-                }
+                    let native_to_ascii = defaults.native_to_ascii_for(&st.path);
+                    let loaded = if st.encoding_chosen {
+                        Self::load_as(&st.path, &st.encoding, native_to_ascii)?
+                    } else {
+                        Self::load_with_defaults(&st.path, &defaults, st.editorconfig.as_ref())?.0
+                    };
+                    st.native_to_ascii = native_to_ascii;
+                    loaded
+                };
                 if st.binary {
                     st.disk_mtime = loaded.mtime_ms;
                     st.disk_len = disk_len(&st.path);
@@ -2341,20 +2219,9 @@ impl Documents {
             });
             if let Err(e) = result {
                 tracing::warn!("reload {}: {e}", path.display());
-            } else {
-                self.after_changed(&plan.path);
             }
         }
     }
-}
-
-struct ReloadPlan {
-    path: PathBuf,
-    version: u32,
-    encoding: String,
-    encoding_chosen: bool,
-    native_to_ascii: bool,
-    editorconfig: Option<EditorConfigProps>,
 }
 
 /// The first line of a file, read no further than a hashbang needs; `None` when it can't be read.
