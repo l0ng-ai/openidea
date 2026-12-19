@@ -33,6 +33,7 @@ import { openCodeLocation } from "@/editor/api";
 import {
   maybeEditorService,
   notifications,
+  type ProcessRow,
   runOutput,
   SERVICES_WINDOW,
   toolWindowService,
@@ -145,6 +146,9 @@ export interface ConsoleLine {
   spans: Span[];
   /** A carriage return ended the output so far: the next text replaces the line. */
   cr?: boolean;
+  /** Run already split the rows. Keep its text and ANSI spans, with the newline as metadata. */
+  runBreak?: boolean;
+  openRunId?: number;
 }
 
 interface DebugState {
@@ -645,8 +649,54 @@ const processOutput = new Map<DebugSessionId, () => void>();
 /** Shows the output of the Run process `process` in the Console of `session`, as a launched program's. */
 function followProcessOutput(session: DebugSessionId, process: RunId) {
   processOutput.get(session)?.();
-  const unsubscribe = runOutput()?.subscribe(process, (kind, text) => appendConsoleQueued(session, kind, text));
+  const output = runOutput();
+  const config = useDebug.getState().sessions[session]?.runConfig;
+  const delegated = config?.kind === "gradle" && config.args.some((a) => a.startsWith("-Dopenidea.run.main="));
+  let previousOpen: number | undefined;
+  const shared = delegated
+    ? output?.subscribeRows?.(process, (rows, open) => {
+        appendRunRows(session, rows, open, previousOpen);
+        previousOpen = open;
+      })
+    : undefined;
+  const unsubscribe = shared ?? output?.subscribe(process, (kind, text) => appendConsoleQueued(session, kind, text));
   if (unsubscribe) processOutput.set(session, unsubscribe);
+}
+
+function appendRunRows(
+  session: DebugSessionId,
+  rows: readonly ProcessRow[],
+  openId: number | undefined,
+  previousOpen: number | undefined,
+) {
+  flushConsoleOutput();
+  useDebug.setState((s) => {
+    if (!s.sessions[session]) return s;
+    const next = [...(s.console[session] ?? [])];
+    for (const row of rows) {
+      const open = row.id === openId;
+      // DAP messages can land between two chunks of one process line.
+      const replace = previousOpen === row.id ? next.findLastIndex((l) => l.openRunId === row.id) : -1;
+      const line: ConsoleLine = {
+        id: replace >= 0 ? next[replace]!.id : ++lineSeq,
+        category: row.kind,
+        text: row.text,
+        spans: open ? row.spans.map((span) => ({ ...span })) : row.spans,
+        runBreak: !open && !row.continues,
+        openRunId: open ? row.id : undefined,
+      };
+      if (replace >= 0) next[replace] = line;
+      else next.push(line);
+    }
+    const dropped = trimConsole(next);
+    return {
+      console: { ...s.console, [session]: next },
+      ...(dropped
+        ? { consoleDropped: { ...s.consoleDropped, [session]: (s.consoleDropped[session] ?? 0) + dropped } }
+        : {}),
+    };
+  });
+  republishForPorts();
 }
 
 function unfollowProcessOutput(session: DebugSessionId) {
@@ -884,7 +934,9 @@ async function openServerPage(server: DebugSession, known: ServerPage, url: stri
 function appendConsoleLines(lines: ConsoleLine[], category: string, spans: Span[]) {
   const last = lines.at(-1);
   let line =
-    last && last.category === category && !last.text.endsWith("\n") ? { ...last, spans: [...last.spans] } : undefined;
+    last && last.runBreak === undefined && last.category === category && !last.text.endsWith("\n")
+      ? { ...last, spans: [...last.spans] }
+      : undefined;
   if (line) lines[lines.length - 1] = line;
   for (const span of spans) {
     for (const piece of span.text.split(/(\r|\n)/)) {

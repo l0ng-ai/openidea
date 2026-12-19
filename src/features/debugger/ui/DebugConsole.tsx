@@ -62,7 +62,7 @@ const EMPTY_LINE: ConsoleLine = { id: -1, category: "", text: "", spans: [] };
 const EMPTY_FIND: FindResult = { matches: [], overflow: false, invalid: false };
 const NO_LINES: readonly ConsoleLine[] = [];
 /** A full row without a line break was cut at MAX_LINE_LENGTH: the next row continues its line. */
-const cut = (line: ConsoleLine) => line.text.length >= MAX_LINE_LENGTH && !line.text.endsWith("\n");
+const cut = (line: ConsoleLine) => !line.runBreak && line.text.length >= MAX_LINE_LENGTH && !line.text.endsWith("\n");
 
 const MARK_COLOR = "var(--bg-search-match)";
 const CURRENT_MARK_COLOR = "var(--bg-search-match-current)";
@@ -199,7 +199,7 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
   const prompt = useRef<HTMLInputElement>(null);
   const program = interactive && readsProgramInput(session);
   const last = lines?.at(-1);
-  const rowCount = (lines?.length ?? 0) + (program && (!last || last.text.endsWith("\n")) ? 1 : 0);
+  const rowCount = (lines?.length ?? 0) + (program && (!last || last.runBreak || last.text.endsWith("\n")) ? 1 : 0);
   const history = useRef<string[]>(readHistory("console"));
   const historyPos = useRef(-1);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -446,7 +446,7 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
       s.focusOffset === el.childNodes.length
     );
   };
-  const bufferText = () => (lines ?? []).map((l) => l.text).join("");
+  const bufferText = () => (lines ?? []).map((l) => (l.runBreak ? l.text + "\n" : l.text)).join("");
   /** The selected text; after Select All the whole buffer, including rows that are not mounted. */
   const selectedOutput = () => {
     if (allSelected()) return bufferText();

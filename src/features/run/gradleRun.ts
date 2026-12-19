@@ -210,17 +210,29 @@ export async function gradleDelegation(config: RunConfig): Promise<RunConfig | n
     configurationCache: false,
   };
   if (!delegatedGradleConfig(config, module, ctx)) return null;
-  const [script, configurationCache] = await Promise.all([
+  const [script, version] = await Promise.all([
     writeScript("openidea-gradle-run", RUN_SCRIPT),
-    supportsConfigurationCache(ctx),
+    readWrapperVersion(ctx),
   ]);
-  return delegatedGradleConfig(config, module, { ...ctx, script, configurationCache });
+  const launch = delegatedGradleConfig(config, module, { ...ctx, script, configurationCache: atLeast(version, 8, 1) });
+  // Only the verified wrapper family. Older hosts ignore this property and still run JavaExec.
+  if (
+    launch &&
+    version?.[0] === 7 &&
+    version[1] === 2 &&
+    !config.target &&
+    !config.emulateTerminal &&
+    config.env?.OPENIDEA_GRADLE_JAVAEXEC !== "1"
+  ) {
+    launch.args.push("-Dopenidea.run.releaseGradle=true");
+  }
+  return launch;
 }
 
-/** The wrapper's Gradle is 8.1+ (a local or PATH Gradle's version is not known here). */
-async function supportsConfigurationCache(ctx: Pick<DelegationContext, "root" | "gradle">): Promise<boolean> {
-  if (!/(^|[/\\])gradlew(\.bat)?$/.test(ctx.gradle.command)) return false;
+/** A local or PATH Gradle's version is not known here. */
+async function readWrapperVersion(ctx: Pick<DelegationContext, "root" | "gradle">) {
+  if (!/(^|[/\\])gradlew(\.bat)?$/.test(ctx.gradle.command)) return null;
   const props = `${absolute(ctx.root, ctx.gradle.dir)}/gradle/wrapper/gradle-wrapper.properties`;
   const text = await call(commands.fsReadText(props)).catch(() => "");
-  return atLeast(wrapperGradleVersion(text), 8, 1);
+  return wrapperGradleVersion(text);
 }

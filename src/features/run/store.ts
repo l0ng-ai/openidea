@@ -111,7 +111,7 @@ import {
 import { gradleBootLaunch, gradleDelegation, gradleTestLaunch } from "./gradleRun";
 import { openUrl } from "./navigate";
 import { tx, txPart } from "@/platform/i18n";
-import { followLaunchBuild } from "@/workbench/contributions";
+import { followLaunchBuild, type ProcessRowsListener } from "@/workbench/contributions";
 import { UnityTestRunEvents } from "./testing/unity";
 import { unityConsoleLines } from "./unityConsole";
 import {
@@ -193,6 +193,7 @@ interface SessionRuntime {
   systemListeners: Array<(text: string) => void>;
   /** Called with output as shown (the Debug console of a debugger attached to this process). */
   outputListeners: Set<OutputListener>;
+  rowListeners: Set<() => void>;
   /** Called once the process exited (run executors: collect a coverage report…). */
   onExit?: (exitCode: number | null, stopped: boolean) => void;
   /** Run executors: acts before the stop signal (see `ExecutorLaunch.beforeStop`). */
@@ -866,6 +867,7 @@ function flush(sessionId: string) {
       if (shown.kind === "stderr" && c.kind === "stdout") rt.onDecodedStderr?.();
     }
   }
+  for (const notify of rt.rowListeners) notify();
   bump(sessionId);
 }
 
@@ -1017,6 +1019,7 @@ function newRuntime(config: RunConfig): SessionRuntime {
     lineListeners: [],
     systemListeners: [],
     outputListeners: new Set(),
+    rowListeners: new Set(),
     input: "",
     terminal: null,
     terminalSize: null,
@@ -1764,6 +1767,7 @@ function finishSession(sessionId: string, code: number | null) {
       flush(sessionId);
       if (rt.stdout) for (const shown of rt.stdout.end()) rt.console.append(shown);
       rt.console.flush();
+      for (const notify of rt.rowListeners) notify();
       rt.terminal?.flush();
       await rt.pluginTests?.end();
       if (runtimes.get(sessionId) !== rt) return;
@@ -1978,6 +1982,26 @@ export function subscribeOutput(process: RunId, listener: OutputListener): () =>
   if (!rt.terminal) for (const c of rt.console.textChunks()) listener(c.kind, c.text);
   rt.outputListeners.add(listener);
   return () => void rt.outputListeners.delete(listener);
+}
+
+/** Reuse Run's parsed rows. Ids increase across trims and Clear, including for empty lines. */
+export function subscribeRows(process: RunId, listener: ProcessRowsListener) {
+  const session = useRun.getState().sessions.find((s) => s.runId === process);
+  const rt = session && runtimes.get(session.id);
+  if (!rt || rt.terminal) return undefined;
+  flush(session.id);
+  let nextId = 0;
+  const notify = () => {
+    const { lines, openLine } = rt.console;
+    if (!lines.length) return;
+    const start = Math.max(0, nextId - lines[0]!.id);
+    if (start >= lines.length) return;
+    nextId = openLine?.id ?? lines[lines.length - 1]!.id + 1;
+    listener(lines.slice(start), openLine?.id);
+  };
+  notify();
+  rt.rowListeners.add(notify);
+  return () => void rt.rowListeners.delete(notify);
 }
 
 /** Handles the `runExited` backend event. */
