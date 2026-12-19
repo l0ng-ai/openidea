@@ -247,14 +247,15 @@ export type MarkdownMarkup = string | readonly MarkdownBlock[];
 function lexBlocks(body: string, parser: Marked): TokensList {
   // Marked repeatedly scans the remaining input for block boundaries. Keep the bytes of
   // standalone embedded images out of those scans and restore their URLs before rendering.
+  // Match destinations only so Marked parses the alt text, then validate the resulting tokens.
   const prefix = "openidea-embedded-image-";
   if (!body.includes(";base64,") || body.includes(prefix)) return parser.lexer(body);
   const urls: string[] = [];
   const compact = body.replace(
-    /^!\[\]\((data:image\/[\w.+-]+;base64,[A-Za-z0-9+/]{256,}={0,2})\)(?=[ \t]*\r?$)/gm,
+    /\]\((data:image\/[\w.+-]+;base64,[A-Za-z0-9+/]{256,}={0,2})\)(?=[ \t]*\r?$)/gm,
     (_, url: string) => {
       urls.push(url);
-      return `![](${prefix}${urls.length - 1})`;
+      return `](${prefix}${urls.length - 1})`;
     },
   );
   const tokens = parser.lexer(compact);
