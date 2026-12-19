@@ -8062,6 +8062,7 @@
   ".idea/dataSources.xml lists data sources this project doesn't have: {names}": ".idea/dataSources.xml lists data sources this project doesn't have: {names}",
   "Cannot import data sources": "Cannot import data sources",
   "Requesting file information from {host}…": "Requesting file information from {host}…",
+  "Desktop fonts are not loaded on Android": "Desktop fonts are not loaded on Android",
   "Desktop fonts are not loaded over a relay": "Desktop fonts are not loaded over a relay",
   "Collapse projects on {label}": "Collapse projects on {label}",
   "Connect directly to openidea-server over SSH.": "Connect directly to openidea-server over SSH.",

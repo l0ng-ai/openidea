@@ -14874,6 +14874,7 @@
   ".idea/dataSources.xml lists data sources this project doesn't have: {names}": ".idea/dataSources.xml 中有本项目尚未添加的数据源：{names}",
   "Cannot import data sources": "无法导入数据源",
   "Requesting file information from {host}…": "正在向 {host} 获取文件信息…",
+  "Desktop fonts are not loaded on Android": "Android 上不加载桌面端字体",
   "Desktop fonts are not loaded over a relay": "通过中继连接时不加载桌面端字体",
   "Collapse projects on {label}": "折叠 {label} 上的项目",
   "Connect directly to openidea-server over SSH.": "通过 SSH 直连 openidea-server。",
