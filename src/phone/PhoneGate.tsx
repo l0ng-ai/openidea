@@ -243,7 +243,14 @@ export function PhoneGate({
   /** The old workbench remains mounted and routed until a distinct backend window has opened successfully. */
   async function open(w: Workspace, target?: TaskTarget): Promise<boolean> {
     const old = windows.current;
-    if (old && sameRoute(w, old.workspace) && !usePhoneRecovery.getState().current) {
+    const screenConnection =
+      screen.kind === "projects" && !screen.offline && screen.session.id === w.hostId
+        ? screen.session.connection
+        : undefined;
+    const staleConnection =
+      (screenConnection !== undefined && screenConnection !== old?.session.connection) ||
+      hostFor(w.hostId)?.connected === false;
+    if (old && sameRoute(w, old.workspace) && !staleConnection && !usePhoneRecovery.getState().current) {
       focus(target);
       return true;
     }
@@ -299,7 +306,7 @@ export function PhoneGate({
       const prev = before.current?.key === workspace.key ? before.previous : before.current;
       useActiveWorkspace.setState({ current: workspace, previous: prev, viewingTask: null, target: null });
       rememberPhoneProject(workspace.path);
-      routeToDesktop(next);
+      routeToDesktop(next, { relayed: hostFor(next.id)?.relayed });
       const navigation = windows.live.get(workspace.key)?.navigation ?? candidate.navigation;
       const page = target ? "agents" : navigation.page;
       useMobileShell.setState(target ? { ...navigation, page, returnTo: null, pushed: null } : navigation, true);
@@ -333,7 +340,7 @@ export function PhoneGate({
         if (old) {
           useActiveWorkspace.setState(before, true);
           rememberPhoneProject(old.workspace.path);
-          routeToDesktop(old.session);
+          routeToDesktop(old.session, { relayed: hostFor(old.session.id)?.relayed });
           useMobileShell.setState(old.navigation, true);
           useProject.setState({ project: old.project, settings: old.project.settings });
         } else setScreen({ kind: "home" });
@@ -790,6 +797,7 @@ export function PhoneGate({
   const widget = useMemo(() => {
     if (!current) return null;
     const kind = transportOf(current);
+    const isRelayed = kind === "iroh" && !current.via && relayed === true;
     const transport =
       kind === "iroh" && !current.via && relayed !== undefined
         ? relayed
@@ -813,7 +821,14 @@ export function PhoneGate({
             <span>{current.name}</span>
             <Icon name="chevron-down" size={14} />
           </strong>
-          <small>{workspaceLabel(current)}</small>
+          {isRelayed ? (
+            <small className={styles.relayed}>
+              <span className={styles.relayDot} aria-hidden="true" />
+              <span>{`${t("Relay")} · ${current.hostName}`}</span>
+            </small>
+          ) : (
+            <small>{workspaceLabel(current)}</small>
+          )}
         </span>
       </button>
     );

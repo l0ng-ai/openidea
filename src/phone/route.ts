@@ -132,13 +132,25 @@ async function desktopInvoke(session: PhoneSession, cmd: string, args?: InvokeAr
 
 // Discovery can return megabytes on the same connection as the visible task list.
 const discoveryCommands = new Set(["find_files", "find_files_named", "run_configs", "vcs_branches", "vcs_remotes"]);
+// Read-only commands frequently requested concurrently by multiple views on project open.
+const coalescedCommands = new Set([
+  "languages",
+  "agent_skills_list",
+  "vcs_remotes",
+  "vcs_branch_info",
+  "agent_commands",
+  "agent_automation_snapshot",
+  "agent_swarm_available",
+]);
 
 /** Sends this window's commands to the desktop of `session` from now on. */
-export function routeToDesktop(session: PhoneSession) {
+export function routeToDesktop(session: PhoneSession, options?: { relayed?: boolean }) {
   foreground = session;
   closing = new Set();
   served = new Set(session.commands);
-  const userFonts = served.has("user_font_data");
+  const relayed = options?.relayed === true;
+  // Downloading multi-megabyte desktop fonts over a relayed single QUIC stream stalls every RPC.
+  const userFonts = served.has("user_font_data") && !relayed;
   setRemoteUserFonts(userFonts, session.id);
   const switched = lastFontSession && (lastFontSession.id !== session.id || lastFontSession.userFonts !== userFonts);
   lastFontSession = { id: session.id, userFonts };
@@ -146,30 +158,71 @@ export function routeToDesktop(session: PhoneSession) {
   // A fast A -> B -> A switch may overtake the first registration or its unsubscribe.
   const subscriber = session.view && served.has("agent_unsubscribe") ? `phone-view:${crypto.randomUUID()}` : null;
   let projectVersion = 0;
-  const route: InvokeRoute = (cmd, args, options) => {
+  const inFlight = new Map<string, Promise<unknown>>();
+  let languagesCache: Promise<unknown> | undefined;
+  const route: InvokeRoute = (cmd, args, invokeOptions) => {
     if (runsOnPhone(cmd)) return null;
     if (!served.has(cmd)) {
       return Promise.reject({ kind: "unavailable", message: tx`${cmd} is not available on the phone`, data: null });
     }
+    if (cmd === "user_font_data") {
+      if (relayed) {
+        return Promise.reject({ kind: "unavailable", message: "Remote fonts disabled over relay", data: null });
+      }
+      if (options?.relayed === undefined && session.transport === "iroh") {
+        return invokeRuntime<PhoneLink | null>("phone_link", { connection: session.connection })
+          .catch(() => null)
+          .then((link) => {
+            if (link?.relayed) {
+              throw { kind: "unavailable", message: "Remote fonts disabled over relay", data: null };
+            }
+            return desktopInvoke(session, cmd, args, invokeOptions);
+          });
+      }
+    }
     if (cmd === "open_project" || cmd === "close_project") {
       projectVersion++;
+      inFlight.clear();
       resetPairedProject(session);
       subscription = undefined;
     }
+    if (cmd === "languages" && !args) {
+      if (!languagesCache) {
+        const request = desktopInvoke(session, cmd, args, invokeOptions).catch((error) => {
+          if (languagesCache === request) languagesCache = undefined;
+          throw error;
+        });
+        languagesCache = request;
+      }
+      return languagesCache;
+    }
     if (discoveryCommands.has(cmd)) {
       const version = projectVersion;
-      // Project listeners all run synchronously. Let the subscription start even if its listener runs last.
-      return Promise.resolve().then(async () => {
-        await subscription;
-        if (version !== projectVersion || usePairedHost.getState() !== session)
-          throw { kind: "cancelled", message: "Project changed", data: null };
-        return desktopInvoke(session, cmd, args, options);
-      });
+      const run = () => {
+        // Project listeners all run synchronously. Let the subscription start even if its listener runs last.
+        return Promise.resolve().then(async () => {
+          await subscription;
+          if (version !== projectVersion || usePairedHost.getState() !== session)
+            throw { kind: "cancelled", message: "Project changed", data: null };
+          return desktopInvoke(session, cmd, args, invokeOptions);
+        });
+      };
+      if (coalescedCommands.has(cmd)) {
+        const key = `${version}:${cmd}:${JSON.stringify(args ?? null)}`;
+        const existing = inFlight.get(key);
+        if (existing) return existing;
+        const request = run().finally(() => {
+          if (inFlight.get(key) === request) inFlight.delete(key);
+        });
+        inFlight.set(key, request);
+        return request;
+      }
+      return run();
     }
     if (cmd === "open_project") {
       // A tap in the picker can race a phone detach or an explicit desktop close.
       const input = served.has("mobile_close_project") ? { ...args, keepOpen: true } : args;
-      const open = () => desktopInvoke(session, cmd, input, options);
+      const open = () => desktopInvoke(session, cmd, input, invokeOptions);
       if (!closing.size) return open();
       const version = projectVersion;
       return Promise.allSettled(closing).then(() => {
@@ -179,7 +232,7 @@ export function routeToDesktop(session: PhoneSession) {
       });
     }
     if (cmd === "agent_subscribe" || cmd === "agent_subscribe_mobile") {
-      const request = desktopInvoke(session, cmd, subscriber ? { ...args, subscriber } : args, options);
+      const request = desktopInvoke(session, cmd, subscriber ? { ...args, subscriber } : args, invokeOptions);
       subscription = request.then(
         () => {},
         () => {},
@@ -187,7 +240,17 @@ export function routeToDesktop(session: PhoneSession) {
       if (subscriber) workbenchFeeds.set(session, { subscriber, ready: subscription });
       return request;
     }
-    const request = desktopInvoke(session, cmd, args, options);
+    if (coalescedCommands.has(cmd)) {
+      const key = `${projectVersion}:${cmd}:${JSON.stringify(args ?? null)}`;
+      const existing = inFlight.get(key);
+      if (existing) return existing;
+      const request = desktopInvoke(session, cmd, args, invokeOptions).finally(() => {
+        if (inFlight.get(key) === request) inFlight.delete(key);
+      });
+      inFlight.set(key, request);
+      return request;
+    }
+    const request = desktopInvoke(session, cmd, args, invokeOptions);
     return cmd === "close_project" ? trackClose(request) : request;
   };
   // The phone's own backend only pairs and forwards: "this machine" is the desktop too.

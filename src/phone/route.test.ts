@@ -324,3 +324,55 @@ it("loads the next desktop's catalog without restarting the phone workbench", ()
     load.mockRestore();
   }
 });
+
+it("disables remote user font downloads over relayed connections", async () => {
+  routeToDesktop(
+    {
+      transport: "iroh",
+      connection: 20,
+      id: "desktop-relay",
+      desktop: "Mac",
+      host: false,
+      os: "macos",
+      home: "/Users/leo",
+      commands: ["open_project", "user_font_data"],
+    },
+    { relayed: true },
+  );
+  expect(backend.setRemoteUserFonts).toHaveBeenLastCalledWith(false, "desktop-relay");
+  const route = backend.install.mock.lastCall![0];
+  await expect(route("user_font_data", { family: "MesloLGS NF" })).rejects.toMatchObject({ kind: "unavailable" });
+  expect(backend.invoke).not.toHaveBeenCalled();
+});
+
+it("coalesces concurrent read-only RPCs and caches languages per session", async () => {
+  routeToDesktop({
+    transport: "iroh",
+    connection: 21,
+    id: "desktop-coalesce",
+    desktop: "Mac",
+    host: false,
+    os: "macos",
+    home: "/Users/leo",
+    commands: ["languages", "agent_skills_list", "vcs_branch_info"],
+  });
+  const route = backend.install.mock.lastCall![0];
+  let finishSkills!: (value: string) => void;
+  backend.invoke.mockImplementation((cmd: string, args: { cmd?: string }) => {
+    if (cmd === "remote_invoke" && args.cmd === "agent_skills_list") {
+      return new Promise<string>((resolve) => {
+        finishSkills = resolve;
+      });
+    }
+    return Promise.resolve('[{"id":"rust"}]');
+  });
+
+  const [a, b, c] = [route("agent_skills_list"), route("agent_skills_list"), route("agent_skills_list")];
+  finishSkills('["skill-1"]');
+  expect(await Promise.all([a, b, c])).toEqual([["skill-1"], ["skill-1"], ["skill-1"]]);
+  expect(backend.invoke.mock.calls.filter(([, arg]) => arg?.cmd === "agent_skills_list")).toHaveLength(1);
+
+  expect(await route("languages")).toEqual([{ id: "rust" }]);
+  expect(await route("languages")).toEqual([{ id: "rust" }]);
+  expect(backend.invoke.mock.calls.filter(([, arg]) => arg?.cmd === "languages")).toHaveLength(1);
+});
