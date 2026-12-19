@@ -17,7 +17,7 @@ import { pluginLanguageVisuals } from "./languageVisuals";
  * Editor contribution `plugins.syntaxDecorations`: theme-token foreground marks
  * from `syntax-decorations` providers (`syntaxDecorations.ts`).
  */
-import { registerEditorContribution } from "@/editor/api";
+import { notifyRenderedDocsChanged, registerEditorContribution } from "@/editor/api";
 import { executeAction, registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { editorService, registerOverlay } from "@/workbench/contributions";
@@ -34,6 +34,7 @@ import { startPluginSyntaxDecorations } from "./syntaxDecorations";
 import { startPluginConsoleRules } from "./consoleRules";
 import { startOneDarkNotice } from "./oneDarkNotice";
 import { startIndexedMarkers } from "./indexedMarkers";
+import { pluginsBackend } from "./backend";
 import { startPluginNavigation } from "./navigation";
 import { IntellijThemesDialogHost, registerPluginsPage } from "./settingsPages";
 import {
@@ -151,6 +152,10 @@ export function activate(): () => void {
     // Gutter icons from plugins' `line-markers` providers (next to the LSP ones).
     registerEditorContribution({ id: "plugins.languageFeatures", order: 58, extensions: pluginLanguageVisuals }),
     registerEditorContribution({ id: "plugins.lineMarkers", order: 57, extensions: pluginLineMarkerGutter }),
+    // A plugin's `refresh-rendered-docs`: rendered doc comments ask its `rendered-doc` provider again.
+    pluginsBackend().onEvent((event) => {
+      if (event.type === "renderedDocsChanged") notifyRenderedDocsChanged(event.path, event.languages);
+    }),
     // Dev plugins (`<project>/.openidea/plugins`) depend on the open project.
     useProject.subscribe((s, prev) => {
       if (s.project?.root !== prev.project?.root || s.project?.trusted !== prev.project?.trusted) void refreshPlugins();
