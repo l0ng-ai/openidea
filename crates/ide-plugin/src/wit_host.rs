@@ -3141,7 +3141,31 @@ impl views::Host for StoreData {
         Ok(self
             .host
             .require_api("views.open-review-diff", 24)
-            .and_then(|()| self.open_diff_review(diff.into(), key, path, review.into()))
+            .and_then(|()| self.open_diff_review(diff.into(), key, path, review.into(), None))
+            .map_err(to_wit))
+    }
+
+    fn open_review_diff_at(
+        &mut self,
+        diff: views::FileDiff,
+        key: String,
+        path: String,
+        review: views::DiffReview,
+        line: u32,
+        side: views::ReviewSide,
+    ) -> Fallible<()> {
+        if let Err(e) = self.require_presentation_window() {
+            return Ok(Err(e));
+        }
+        let side = match side {
+            views::ReviewSide::Left => crate::ReviewSide::Left,
+            views::ReviewSide::Right => crate::ReviewSide::Right,
+        };
+        let at = crate::DiffPosition { line, side };
+        Ok(self
+            .host
+            .require_api("views.open-review-diff-at", 25)
+            .and_then(|()| self.open_diff_review(diff.into(), key, path, review.into(), Some(at)))
             .map_err(to_wit))
     }
 

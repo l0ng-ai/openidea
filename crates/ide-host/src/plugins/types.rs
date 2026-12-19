@@ -293,6 +293,9 @@ pub enum PluginEvent {
         diff: ide_plugin::FileDiff,
         path: String,
         review: ide_plugin::DiffReview,
+        /// The line the viewer scrolls to (`open-review-diff-at`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<ide_plugin::DiffPosition>,
     },
 
     /// Plugins, their status or their contributions changed: re-fetch `plugin_list`.
