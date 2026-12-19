@@ -37,6 +37,10 @@ const POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// Directories watched synchronously in [`Watcher::start`] before handing the
 /// remainder of a large tree to the watcher thread.
 const SYNC_WATCH_BUDGET: usize = 256;
+/// How many times within [`REWATCH_WINDOW`] the root watch is registered again after
+/// the OS watcher reported an error, before the failure is surfaced instead.
+const MAX_REWATCHES: usize = 3;
+const REWATCH_WINDOW: Duration = Duration::from_secs(60);
 
 /// How directories are registered with the OS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,9 +134,10 @@ impl Watcher {
         self.polling.as_deref()
     }
 
-    /// A watch failure past startup (the OS watch limit ran out mid-tree): the
+    /// A watch failure past startup: the OS watch limit ran out mid-tree, and the
     /// whole tree is polled from then on, as directories past the limit would
-    /// never sync (issue #1915). `None` while every directory has a live watch.
+    /// never sync (issue #1915); or the root watch kept failing and could not be
+    /// registered again. `None` while every directory has a live watch.
     pub fn unwatched_reason(&self) -> Option<String> {
         self.inner.state.exhausted.lock().clone()
     }
@@ -267,6 +272,8 @@ impl Watcher {
             wake: Condvar::new(),
             stop: AtomicBool::new(false),
             exhausted: Mutex::new(None),
+            failed: AtomicBool::new(false),
+            rewatches: Mutex::default(),
         });
         let watcher = W::new(event_handler(Arc::downgrade(&state), polled), config)
             .map_err(|e| watcher_error("cannot start file watcher", e))?;
@@ -353,7 +360,8 @@ fn event_handler(state: Weak<DirState>, polled: bool) -> impl FnMut(notify::Resu
             Ok(event) if !is_change_event(&event) => {}
             Ok(event) if polled && is_dir_touch(&event) => {}
             Ok(event) => state.enqueue(event),
-            Err(e) => tracing::warn!("file watcher: {e}"),
+            Err(e) if polled => tracing::warn!("file watcher: {e}"),
+            Err(e) => state.watch_failed(&e),
         }
     }
 }
@@ -580,8 +588,14 @@ struct DirState {
     stop: AtomicBool,
     /// Set when a `watch()` call reports the OS watch limit (inotify
     /// `ENOSPC`/`EMFILE`): later directories are never seen, so the tree is
-    /// polled instead — surfaced via [`Watcher::unwatched_reason`].
+    /// polled instead — surfaced via [`Watcher::unwatched_reason`]. Also set
+    /// when the root watch cannot be registered again after an error.
     exhausted: Mutex<Option<String>>,
+    /// The OS watcher reported an error. ReadDirectoryChangesW ends a watch on a fatal
+    /// read error or a failed rearm, which would leave a one-watch tree silent.
+    failed: AtomicBool,
+    /// When the root watch was last registered again, within [`REWATCH_WINDOW`].
+    rewatches: Mutex<Vec<Instant>>,
 }
 
 impl DirState {
@@ -600,6 +614,54 @@ impl DirState {
         }
         self.queue.lock().add(changes, Instant::now());
         self.wake.notify_one();
+    }
+
+    /// The OS watcher reported an error: events may have been lost, and with one watch for
+    /// the whole tree (recursive, flat) the watch itself may be gone. The next batch is a
+    /// rescan, and the debounce thread registers the root again before emitting it.
+    fn watch_failed(&self, error: &notify::Error) {
+        tracing::warn!("file watcher: {error}");
+        if self.mode == WatchMode::PerDirectory {
+            return;
+        }
+        self.failed.store(true, Ordering::SeqCst);
+        let changes = QueuedChanges { rescan: true, ..QueuedChanges::default() };
+        self.queue.lock().add(changes, Instant::now());
+        self.wake.notify_one();
+    }
+
+    /// Registers the root again after [`Self::watch_failed`]. A watch that keeps failing is
+    /// reported through [`Watcher::unwatched_reason`] instead of being retried forever.
+    fn rewatch_root(&self) {
+        if !self.failed.swap(false, Ordering::SeqCst) || self.stopped() {
+            return;
+        }
+        let root = &self.filter.root;
+        let now = Instant::now();
+        let retry = {
+            let mut rewatches = self.rewatches.lock();
+            rewatches.retain(|at| now.duration_since(*at) < REWATCH_WINDOW);
+            let retry = rewatches.len() < MAX_REWATCHES;
+            if retry {
+                rewatches.push(now);
+            }
+            retry
+        };
+        if retry {
+            // notify may still hold the watch (a recoverable error): replace it.
+            self.remove_watch(root);
+            if self.add_watch(root) {
+                tracing::info!("watching {} again after a file watcher error", root.display());
+                return;
+            }
+        }
+        let mut exhausted = self.exhausted.lock();
+        if exhausted.is_none() {
+            *exhausted = Some(format!(
+                "the file watcher stopped reporting changes in {}; reopen the project to watch it again",
+                root.display()
+            ));
+        }
     }
 
     /// Debounce loop: finishes any deferred startup watches, then waits for a
@@ -642,6 +704,8 @@ impl DirState {
             let queued = events.changes.values().map(Vec::len).sum::<usize>();
             let coalesced = received.saturating_sub(queued);
             let events = events.into_events();
+            // Before the batch reaches consumers, so a change made while they rescan is reported.
+            self.rewatch_root();
             let (mut batch, rule_dirs) = self.filter.batch_detailed(&events);
             if let Some(scope) = &mut batch.rescan {
                 scope.flat = self.mode == WatchMode::Flat;
@@ -2516,6 +2580,8 @@ mod tests {
             wake: Condvar::new(),
             stop: AtomicBool::new(false),
             exhausted: Mutex::new(None),
+            failed: AtomicBool::new(false),
+            rewatches: Mutex::default(),
         }
     }
 
@@ -2746,6 +2812,110 @@ mod tests {
         // inotify's Q_OVERFLOW: no path, only the flag.
         inner.state.enqueue(Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan));
         assert!(wait_for(&batches, |b| b.iter().any(|b| b.rescan.is_some())), "{:?}", batches.lock());
+    }
+
+    /// Calls made to a [`RecordingWatcher`], by watched path.
+    static WATCH_CALLS: Mutex<Vec<(PathBuf, &'static str)>> = parking_lot::const_mutex(Vec::new());
+
+    /// A native watcher that records `watch` / `unwatch` and reports no events. A root
+    /// named `refuses` cannot be watched again, like a directory that became unreadable.
+    struct RecordingWatcher;
+
+    impl notify::Watcher for RecordingWatcher {
+        fn new<F: notify::EventHandler>(_: F, _: notify::Config) -> notify::Result<Self> {
+            Ok(Self)
+        }
+
+        fn watch(&mut self, path: &Path, _: RecursiveMode) -> notify::Result<()> {
+            let mut calls = WATCH_CALLS.lock();
+            let refused = path.ends_with("refuses") && calls.iter().any(|(p, call)| p == path && *call == "watch");
+            calls.push((path.to_path_buf(), "watch"));
+            if refused {
+                return Err(notify::Error::io(std::io::ErrorKind::PermissionDenied.into()).add_path(path.into()));
+            }
+            Ok(())
+        }
+
+        fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
+            WATCH_CALLS.lock().push((path.to_path_buf(), "unwatch"));
+            Ok(())
+        }
+
+        fn kind() -> WatcherKind {
+            WatcherKind::ReadDirectoryChangesWatcher
+        }
+    }
+
+    fn watch_calls(root: &Path) -> Vec<&'static str> {
+        WATCH_CALLS.lock().iter().filter(|(p, _)| p == root).map(|(_, call)| *call).collect()
+    }
+
+    fn start_recording(root: &Path, mode: WatchMode, batches: Arc<Mutex<Vec<FsBatch>>>) -> Inner {
+        let emit: Emit = Arc::new(move |b: &FsBatch| batches.lock().push(b.clone()));
+        let filter = EventFilter::new(root.to_path_buf(), &[]);
+        Watcher::start_queued::<RecordingWatcher>(root, filter, emit, mode, Default::default()).unwrap()
+    }
+
+    /// What ReadDirectoryChangesW reports before it ends a watch (a fatal read error, a failed rearm).
+    fn fail_watch(inner: &Inner) {
+        let mut handler = event_handler(Arc::downgrade(&inner.state), false);
+        handler(Err(notify::Error::io(std::io::Error::other("read failed"))));
+    }
+
+    #[test]
+    fn a_watcher_error_watches_the_root_again_and_rescans() {
+        for mode in [WatchMode::Recursive, WatchMode::Flat] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let batches: Arc<Mutex<Vec<FsBatch>>> = Arc::default();
+            let inner = start_recording(&root, mode, batches.clone());
+            fail_watch(&inner);
+            assert!(wait_for(&batches, |b| b.iter().any(|b| b.rescan.is_some())), "{mode:?}: {:?}", batches.lock());
+            assert_eq!(watch_calls(&root), ["watch", "unwatch", "watch"], "{mode:?}");
+            assert!(inner.state.watched.lock().contains(&root), "{mode:?}");
+            assert!(inner.state.exhausted.lock().is_none(), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn per_directory_watcher_errors_keep_the_watches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let batches: Arc<Mutex<Vec<FsBatch>>> = Arc::default();
+        let inner = start_recording(&root, WatchMode::PerDirectory, batches.clone());
+        fail_watch(&inner);
+        std::thread::sleep(DEBOUNCE * 3);
+        assert!(batches.lock().is_empty(), "{:?}", batches.lock());
+        assert_eq!(watch_calls(&root), ["watch"]);
+    }
+
+    #[test]
+    fn a_root_that_cannot_be_watched_again_is_reported() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap().join("refuses");
+        std::fs::create_dir(&root).unwrap();
+        let batches: Arc<Mutex<Vec<FsBatch>>> = Arc::default();
+        let inner = start_recording(&root, WatchMode::Recursive, batches.clone());
+        fail_watch(&inner);
+        assert!(wait_for(&batches, |b| b.iter().any(|b| b.rescan.is_some())), "{:?}", batches.lock());
+        let reason = inner.state.exhausted.lock().clone().expect("a silent tree must be reported");
+        assert!(reason.contains("stopped reporting changes"), "{reason}");
+        assert!(inner.state.watched.lock().is_empty());
+    }
+
+    #[test]
+    fn a_watch_that_keeps_failing_is_reported_instead_of_retried() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let batches: Arc<Mutex<Vec<FsBatch>>> = Arc::default();
+        let inner = start_recording(&root, WatchMode::Recursive, batches.clone());
+        for failures in 1..=MAX_REWATCHES + 1 {
+            fail_watch(&inner);
+            assert!(wait_for(&batches, |b| b.len() == failures), "{:?}", batches.lock());
+        }
+        let watches = watch_calls(&root).into_iter().filter(|call| *call == "watch").count();
+        assert_eq!(watches, 1 + MAX_REWATCHES);
+        assert!(inner.state.exhausted.lock().is_some());
     }
 
     /// The fallback used when the OS watcher cannot start.
