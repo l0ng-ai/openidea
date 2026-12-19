@@ -8061,5 +8061,6 @@
   "Jetpack Compose preview": "Jetpack Compose preview",
   "Project data sources found": "Project data sources found",
   ".idea/dataSources.xml lists data sources this project doesn't have: {names}": ".idea/dataSources.xml lists data sources this project doesn't have: {names}",
-  "Cannot import data sources": "Cannot import data sources"
+  "Cannot import data sources": "Cannot import data sources",
+  "Requesting file information from {host}…": "Requesting file information from {host}…"
 }
