@@ -234,6 +234,13 @@ function onScreen(el: Element) {
   const r = el.getBoundingClientRect();
   const [x, y] = [r.left + r.width / 2, r.top + r.height / 2];
   if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return false;
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const oy = getComputedStyle(p).overflowY;
+    if (oy === "auto" || oy === "scroll") {
+      const pr = p.getBoundingClientRect();
+      if (r.top < pr.top || r.bottom > pr.bottom) return false;
+    }
+  }
   const at = document.elementFromPoint(x, y);
   return (
     !!at && (el.contains(at) || (el instanceof HTMLInputElement && [...(el.labels ?? [])].some((l) => l.contains(at))))
@@ -245,25 +252,30 @@ async function connect(page: Page, name: RegExp) {
 }
 
 for (const scheme of ["light", "dark"] as const) {
-  test(`first launch, rejected and expired code, review, and the first server folder (${scheme})`, async ({
+  test(`first launch, help sheet, rejected and expired code, review, and the first server folder (${scheme})`, async ({
     page,
   }, info) => {
     await page.emulateMedia({ colorScheme: scheme });
     await boot(page, "new");
     await expect(page.locator("html")).toHaveAttribute("data-theme", scheme);
-    await expect(page.getByText("Where is your work?")).toBeVisible();
-    await photo(page, info, `01-add-${scheme}`);
-    await button(page, /Join a Desktop/).tap();
-    await expect(page.getByRole("tab", { name: "SSH" })).toHaveCount(0);
+    await expect(page.getByText("Pair a computer or server")).toBeVisible();
     await expect(button(page, "Scan QR Code")).toBeVisible();
-    await photo(page, info, `01-desktop-${scheme}`);
-    await button(page, "Back").tap();
-    await button(page, /Remote Server/).tap();
-    await expect(page.getByText("openidea-server --serve")).toBeVisible();
-    await photo(page, info, `02-server-${scheme}`);
-    const input = page.getByLabel("Pairing code", { exact: true });
+    await expect(button(page, "Enter pairing code manually")).toBeVisible();
+    await expect(button(page, /Connect via SSH/)).toBeVisible();
+    await expect(page.getByText("Join a Desktop")).toHaveCount(0);
+    await expect(page.getByText("Through a Desktop")).toHaveCount(0);
+    await photo(page, info, `01-add-${scheme}`);
+    await button(page, "Where do I find my QR code?").tap();
+    const help = page.getByRole("dialog", { name: "Where do I find my QR code?" });
+    await expect(help.getByText(/Tools › Pair Mobile Device/)).toBeVisible();
+    await expect(help.getByText("openidea-server --serve")).toBeVisible();
+    await expect(help.getByText("openidea-server pair")).toBeVisible();
+    await photo(page, info, `02-help-${scheme}`);
+    await help.getByRole("button", { name: "Close" }).tap();
     await button(page, "Scan QR Code").tap();
     await expect(page.getByRole("alert")).toContainText("camera");
+    const input = page.getByLabel("Pairing code", { exact: true });
+    await expect(input).toBeVisible();
     await input.fill("bad");
     await button(page, "Continue").tap();
     await expect(page.getByRole("alert")).toContainText("isn’t an OpenIDEA");
@@ -299,11 +311,10 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
-test("a changed SSH host key blocks the server; a desktop pairs only over P2P", async ({ page }, info) => {
+test("a changed SSH host key blocks the server; a desktop pairs directly over P2P", async ({ page }, info) => {
   await page.setViewportSize({ width: 360, height: 780 });
   await boot(page, "new");
-  await button(page, /Remote Server/).tap();
-  await page.getByRole("tab", { name: "SSH" }).tap();
+  await button(page, /Connect via SSH/).tap();
   await page.getByLabel("Host", { exact: true }).fill("changed.example.com");
   await page.getByLabel("User", { exact: true }).fill("dev");
   await button(page, "Verify Host Key").tap();
@@ -312,8 +323,7 @@ test("a changed SSH host key blocks the server; a desktop pairs only over P2P", 
   expect(await ipcCalls(page, "phone_ssh_pair")).toEqual([]);
   await photo(page, info, "04-changed-key");
   await button(page, "Close").tap();
-  await button(page, /Join a Desktop/).tap();
-  await expect(page.getByRole("tab", { name: "SSH" })).toHaveCount(0);
+  await button(page, "Enter pairing code manually").tap();
   await page.getByLabel("Pairing code", { exact: true }).fill("desktop");
   await button(page, "Continue").tap();
   await expect(page.getByText("Home PC", { exact: true })).toBeVisible();
@@ -326,9 +336,9 @@ test("a changed SSH host key blocks the server; a desktop pairs only over P2P", 
 
 test("direct SSH opens a server folder without pairing with a desktop", async ({ page }, info) => {
   await boot(page, "new");
-  await button(page, /Remote Server/).tap();
-  await page.getByRole("tab", { name: "SSH" }).tap();
+  await button(page, /Connect via SSH/).tap();
   await expect(page.getByLabel("Pairing code", { exact: true })).toHaveCount(0);
+  await expect(button(page, "Scan QR Code")).toHaveCount(0);
   await page.getByLabel("Host", { exact: true }).fill("lab.example.com");
   await page.getByLabel("User", { exact: true }).fill("dev");
   await button(page, "Verify Host Key").tap();
@@ -363,16 +373,17 @@ test.describe("narrow Android phone", () => {
     userAgent: "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36",
   });
 
-  test("keeps hosts and the SSH form touch sized", async ({ page }, info) => {
+  test("keeps hosts, inline projects, add connection and the SSH form touch sized", async ({ page }, info) => {
     await page.emulateMedia({ colorScheme: "dark" });
     await boot(page);
     await connect(page, /Studio Mac/);
     await button(page, "Back").tap();
     await expect(button(page, /Host details for Studio Mac/)).toBeVisible();
+    await expect(button(page, /Open checkout-api on Studio Mac/)).toBeVisible();
     await photo(page, info, "android-hosts", 48);
     await button(page, "Add Connection").tap();
-    await button(page, /Remote Server/).tap();
-    await page.getByRole("tab", { name: "SSH" }).tap();
+    await photo(page, info, "android-add", 48);
+    await button(page, /Connect via SSH/).tap();
     await expect(button(page, "Share Public Key")).toBeVisible();
     await photo(page, info, "android-ssh", 48);
   });
@@ -419,22 +430,26 @@ test("a long host label leaves room for the project and Git branch", async ({ pa
   }
 });
 
-test("choose a desktop as the intermediary and keep the second hop explicit", async ({ page }, info) => {
+test("shows local, bridged remote and direct projects under hosts on Connections without a separate via flow", async ({
+  page,
+}, info) => {
   await boot(page);
-  await button(page, "Add Connection").tap();
-  await button(page, /Through a Desktop/).tap();
-  await expect(button(page, /Orbit VM|Lab VM/)).toHaveCount(0);
-  await button(page, /Studio Mac/).tap();
-  await expect(button(page, /Orbit VM.*P2P/)).toBeVisible();
-  await expect(button(page, /Ubuntu.*WSL/)).toBeVisible();
-  await expect(button(page, /devbox.*Dev Container/)).toBeVisible();
-  await button(page, /Lab VM/).tap();
-  await expect(page.getByText("Connection path")).toBeVisible();
-  await expect(page.getByText(/Studio Mac must stay online/)).toBeVisible();
-  await photo(page, info, "06-via-desktop");
-  await button(page, "Show Projects").tap();
-  await expect(page.getByText("render-worker", { exact: true })).toBeVisible();
-  await expect(page.getByText("release-kit", { exact: true })).toHaveCount(0);
+  await connect(page, /Studio Mac/);
+  await button(page, "Back").tap();
+  await connect(page, /Orbit VM/);
+  await button(page, "Back").tap();
+  await expect(button(page, /Open checkout-api on Studio Mac/)).toContainText("Local");
+  await expect(button(page, /Open render-worker on Lab VM via Studio Mac/)).toContainText("SSH · Lab VM");
+  await expect(button(page, /Open release-kit on Orbit VM via Studio Mac/)).toContainText("P2P · Orbit VM");
+  await expect(button(page, /Open release-kit on Orbit VM via Studio Mac/)).not.toContainText("via Studio Mac");
+  await expect(button(page, /Open site on Ubuntu via Studio Mac/)).toContainText("WSL · Ubuntu");
+  await expect(button(page, /Open checkout-api on Orbit VM/)).toContainText("Direct");
+  await photo(page, info, "06-connections-tree");
+
+  await button(page, "Collapse projects on Studio Mac").tap();
+  await expect(button(page, /Open render-worker on Lab VM via Studio Mac/)).toHaveCount(0);
+  await button(page, "Expand projects on Studio Mac").tap();
+
   await button(page, /Open render-worker on Lab VM via Studio Mac/).tap();
   await expect(widget(page, /render-worker.*Lab VM.*SSH/)).toBeVisible();
   expect((await ipcCalls(page, "remote_invoke")).filter((a) => a.cmd === "open_project")).toMatchObject([
@@ -445,11 +460,8 @@ test("choose a desktop as the intermediary and keep the second hop explicit", as
 
 test("desktop-local targets stay on the paired desktop without a direct grant", async ({ page }) => {
   await boot(page);
-  await button(page, "Add Connection").tap();
-  await button(page, /Through a Desktop/).tap();
-  await button(page, /Studio Mac/).tap();
-  await button(page, /Ubuntu.*WSL/).tap();
-  await button(page, "Show Projects").tap();
+  await connect(page, /Studio Mac/);
+  await button(page, "Back").tap();
   await button(page, /Actions for site on Ubuntu via Studio Mac/).tap();
   await expect(page.getByRole("menuitem", { name: "Pin", exact: true })).toBeVisible();
   await expect(page.getByRole("menuitem", { name: /Connect without/ })).toHaveCount(0);
@@ -661,7 +673,7 @@ test("deleting an offline server is a cancellable local operation", async ({ pag
   expect(await ipcCalls(page, "phone_forget")).toHaveLength(0);
   await button(page, "Delete Connection…").tap();
   await button(page, "Delete").tap();
-  await expect(page.getByText("Where is your work?")).toBeVisible();
+  await expect(page.getByText("Pair a computer or server")).toBeVisible();
   await expect(page.getByRole("status")).toContainText("Unpairing will finish");
   await photo(page, info, "11-unpair-pending");
   expect(await ipcCalls(page, "phone_forget")).toEqual([{ desktop: "peer-3" }]);

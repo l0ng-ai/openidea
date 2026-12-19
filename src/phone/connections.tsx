@@ -1,15 +1,14 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
-import { Button, Icon, IconButton, Input, Spinner, Tabs, T, type IconName } from "@/ui";
+import { Button, Icon, IconButton, Input, Spinner, T, type IconName } from "@/ui";
 import { tx, useTx } from "@/platform/i18n";
 import { basename, dirname } from "@/platform/project";
-import { parseRemoteLocation } from "@/platform/remote";
 import type { RemoteEntry } from "@/platform/ipc";
 import { CameraDenied, cancelScan, scanPairingCode } from "./scan";
 import { SshSetup } from "./SshSetup";
 import { cancelPhoneConnect, invokeOn, phoneError, phonePair, previewPairing, type PhoneSession } from "./route";
-import { hostLabels, projectLabels, Transport, transportName, transportOf } from "./WorkspaceViews";
-import { isPairedDesktop, type PhoneHost, type Workspace } from "@/platform/phoneWorkspace";
+import { Sheet, Transport } from "./WorkspaceViews";
+import type { PhoneHost } from "@/platform/phoneWorkspace";
 import styles from "./PhoneGate.module.css";
 
 export function PhoneBrand({ loading = false }: { loading?: boolean }) {
@@ -54,7 +53,7 @@ function Choice({
 }: {
   icon: IconName;
   title: string;
-  detail: string;
+  detail?: string;
   onClick: () => void;
   selected?: boolean;
 }) {
@@ -68,7 +67,7 @@ function Choice({
       <Icon name={icon} size={20} />
       <span>
         <strong>{title}</strong>
-        <span>{detail}</span>
+        {detail && <span>{detail}</span>}
       </span>
       <Icon name={selected ? "check" : "chevron-right"} size={16} />
     </button>
@@ -83,13 +82,6 @@ function Tip({ children }: { children: ReactNode }) {
     </div>
   );
 }
-
-type Destination = "desktop" | "server" | "via";
-const destinations: Record<Destination, string> = {
-  desktop: "Join a Desktop",
-  server: "Remote Server",
-  via: "Through a Desktop",
-};
 
 function SetupCommand({ command }: { command: string }) {
   const [error, setError] = useState("");
@@ -118,70 +110,65 @@ function SetupCommand({ command }: { command: string }) {
   );
 }
 
-function PairHelp({ server }: { server: boolean }) {
-  return server ? (
-    <>
-      <div className={styles.step}>
-        <h2>
-          <T>Connect without a desktop</T>
-        </h2>
-        <p>
-          <T>Use a code from the remote host menu in OpenIDEA, or run these commands on the server.</T>
-        </p>
+function PairingHelp({ onDismiss }: { onDismiss: () => void }) {
+  const t = useTx();
+  return (
+    <Sheet title={t("Where do I find my QR code?")} onDismiss={onDismiss}>
+      <div className={styles.helpBody}>
+        <section className={styles.helpSection}>
+          <h3>
+            <T>Desktop</T>
+          </h3>
+          <p>
+            <T>On your computer, open OpenIDEA and choose Tools › Pair Mobile Device…</T>
+          </p>
+          <Tip>
+            <T>Keep OpenIDEA running. P2P shares the desktop’s open projects and unsaved edits.</T>
+          </Tip>
+        </section>
+        <section className={styles.helpSection}>
+          <h3>
+            <T>Remote Server</T>
+          </h3>
+          <p>
+            <T>Use a code from the remote host menu in OpenIDEA, or run these commands on the server.</T>
+          </p>
+          <div className={styles.step}>
+            <strong>
+              <T>1. Start the server</T>
+            </strong>
+            <SetupCommand command="openidea-server --serve" />
+            <p>
+              <T>Leave it running. Start it again after a reboot.</T>
+            </p>
+          </div>
+          <div className={styles.step}>
+            <strong>
+              <T>2. Get a pairing code</T>
+            </strong>
+            <SetupCommand command="openidea-server pair" />
+            <p>
+              <T>Use a second terminal on the same machine.</T>
+            </p>
+          </div>
+        </section>
+        <Tip>
+          <T>P2P uses iroh. The connection is encrypted, even when it uses a relay.</T>
+        </Tip>
       </div>
-      <div className={styles.step}>
-        <strong>
-          <T>1. Start the server</T>
-        </strong>
-        <SetupCommand command="openidea-server --serve" />
-        <p>
-          <T>Leave it running. Start it again after a reboot.</T>
-        </p>
-      </div>
-      <div className={styles.step}>
-        <strong>
-          <T>2. Get a pairing code</T>
-        </strong>
-        <SetupCommand command="openidea-server pair" />
-        <p>
-          <T>Use a second terminal on the same machine.</T>
-        </p>
-      </div>
-      <Tip>
-        <T>P2P uses iroh. The connection is encrypted, even when it uses a relay.</T>
-      </Tip>
-    </>
-  ) : (
-    <>
-      <div className={styles.step}>
-        <h2>
-          <T>Pair Mobile Device with This Computer</T>
-        </h2>
-        <p>
-          <T>On your computer, open OpenIDEA and choose Tools › Pair Mobile Device…</T>
-        </p>
-        <p>
-          <T>Scan the QR code or paste its pairing code. Check the name before you pair.</T>
-        </p>
-      </div>
-      <Tip>
-        <T>Keep OpenIDEA running. P2P shares the desktop’s open projects and unsaved edits.</T>
-      </Tip>
-    </>
+    </Sheet>
   );
 }
 
 interface ConnectProps {
-  hosts: PhoneHost[];
   onCancel?: () => void;
   onConnected: (session: PhoneSession) => void;
-  onThrough: (desktop: PhoneHost) => void;
-  initial?: Destination;
 }
-export function AddConnection({ hosts, onCancel, onConnected, onThrough, initial }: ConnectProps) {
+export function AddConnection({ onCancel, onConnected }: ConnectProps) {
   const t = useTx();
-  const [destination, setDestination] = useState<Destination | undefined>(initial);
   const [ssh, setSsh] = useState(false);
+  const [manual, setManual] = useState(false);
+  const [help, setHelp] = useState(false);
   const [code, setCode] = useState("");
   const [preview, setPreview] = useState<Awaited<ReturnType<typeof previewPairing>>>();
   const [error, setError] = useState("");
@@ -189,21 +176,13 @@ export function AddConnection({ hosts, onCancel, onConnected, onThrough, initial
   const [busy, setBusy] = useState(false);
   const attempt = useRef(0);
   const feedback = useRef<HTMLParagraphElement>(null);
+  const codeInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (error) feedback.current?.focus();
   }, [error]);
-  const server = destination === "server";
-  const paired = hosts.filter(isPairedDesktop);
-  const labels = hostLabels(paired);
-  const choose = (next?: Destination) => {
-    attempt.current++;
-    setDestination(next);
-    setSsh(false);
-    setPreview(undefined);
-    setCode("");
-    setError("");
-    setBusy(false);
-  };
+  useEffect(() => {
+    if (manual && !preview && !error) codeInput.current?.focus();
+  }, [manual, preview, error]);
   const back = () => {
     if (scanning) {
       cancelScan();
@@ -213,9 +192,13 @@ export function AddConnection({ hosts, onCancel, onConnected, onThrough, initial
       attempt.current++;
       setBusy(false);
       void cancelPhoneConnect().catch((e: unknown) => setError(phoneError(e)));
-    } else if (preview) setPreview(undefined);
-    else if (destination && destination !== initial) choose();
-    else onCancel?.();
+    } else if (preview) {
+      setPreview(undefined);
+      setManual(true);
+    } else if (ssh) {
+      setSsh(false);
+      setError("");
+    } else onCancel?.();
   };
   useEffect(
     () => () => {
@@ -233,12 +216,14 @@ export function AddConnection({ hosts, onCancel, onConnected, onThrough, initial
       const peer = await previewPairing(value.trim());
       if (id === attempt.current) setPreview(peer);
     } catch (e) {
-      if (id === attempt.current)
+      if (id === attempt.current) {
+        setManual(true);
         setError(
           e && typeof e === "object" && "kind" in e && e.kind === "invalidInput"
             ? t("This isn’t an OpenIDEA pairing code. Scan or paste a new code.")
             : phoneError(e),
         );
+      }
     } finally {
       if (id === attempt.current) setBusy(false);
     }
@@ -255,12 +240,14 @@ export function AddConnection({ hosts, onCancel, onConnected, onThrough, initial
       setScanning(false);
       await review(value);
     } catch (e) {
-      if (id === attempt.current)
+      if (id === attempt.current) {
+        setManual(true);
         setError(
           e instanceof CameraDenied
             ? t("OpenIDEA can't use the camera. Allow it in Settings, or paste the pairing code.")
             : phoneError(e),
         );
+      }
     } finally {
       if (id === attempt.current) setScanning(false);
     }
@@ -281,11 +268,8 @@ export function AddConnection({ hosts, onCancel, onConnected, onThrough, initial
       if (e && typeof e === "object" && "kind" in e && e.kind === "permissionDenied") {
         setPreview(undefined);
         setCode("");
-        setError(
-          server
-            ? t("Pairing code invalid or expired. Run openidea-server pair again and use the new code.")
-            : t("Pairing code invalid or expired. Request a new code on the computer and try again."),
-        );
+        setManual(true);
+        setError(t("Pairing code invalid or expired. Request a new code on the computer or server and try again."));
       } else if (e && typeof e === "object" && "kind" in e && e.kind === "invalidDeviceName") {
         setError(t("Use a device name of up to 64 characters without control characters."));
       } else setError(phoneError(e));
@@ -308,50 +292,21 @@ export function AddConnection({ hosts, onCancel, onConnected, onThrough, initial
     );
   return (
     <>
-      {destination || preview || onCancel ? (
-        <PageBar title={destination ? t(destinations[destination]) : t("Add Connection")} back={back} />
+      {ssh || preview || onCancel ? (
+        <PageBar title={ssh ? t("Connect via SSH") : t("Add Connection")} back={back} />
       ) : (
         <PhoneBrand />
       )}
       <div className={styles.panel}>
-        {server && !busy && !preview && (
-          <Tabs
-            className={styles.tabs}
-            aria-label={t("Connection method")}
-            items={[
-              { id: "iroh", label: "P2P (iroh)", icon: "p2p" },
-              { id: "ssh", label: "SSH", icon: "remote" },
-            ]}
-            activeId={ssh ? "ssh" : "iroh"}
-            onSelect={(id) => {
-              setSsh(id === "ssh");
+        {ssh ? (
+          <SshSetup
+            onConnected={onConnected}
+            onCancel={back}
+            onPair={() => {
+              setSsh(false);
               setError("");
-              setCode("");
             }}
           />
-        )}
-        {server && ssh ? (
-          <SshSetup onConnected={onConnected} onCancel={back} onPair={() => setSsh(false)} />
-        ) : destination === "via" ? (
-          <div className={styles.form}>
-            <h2>
-              <T>Paired computer</T>
-            </h2>
-            <p>
-              <T>Choose a computer paired over P2P. Keep OpenIDEA running on it.</T>
-            </p>
-            {paired.map((h) => (
-              <Choice key={h.id} icon="p2p" title={labels.get(h.id)!} detail="P2P" onClick={() => onThrough(h)} />
-            ))}
-            {!paired.length && (
-              <Tip>
-                <T>Pair a desktop over P2P to open its remote projects.</T>
-              </Tip>
-            )}
-            <Button onClick={() => choose("desktop")} icon="plus">
-              <T>Join a Desktop</T>
-            </Button>
-          </div>
         ) : (
           <form
             className={styles.form}
@@ -395,90 +350,130 @@ export function AddConnection({ hosts, onCancel, onConnected, onThrough, initial
                     <T>This name appears in the host’s paired devices list.</T>
                   </p>
                 </div>
+                <div className={styles.codeEntry}>
+                  {error && (
+                    <p ref={feedback} role="alert" tabIndex={-1} className={styles.error}>
+                      {error}
+                    </p>
+                  )}
+                  <div className={styles.actions}>
+                    {busy ? (
+                      <Button onClick={back}>
+                        <T>Cancel</T>
+                      </Button>
+                    ) : (
+                      <Button
+                        onClick={() => {
+                          setPreview(undefined);
+                          setManual(true);
+                        }}
+                      >
+                        <T>Use Another Code</T>
+                      </Button>
+                    )}
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      disabled={busy || !code.trim() || !preview.deviceName.trim()}
+                    >
+                      {busy ? <Spinner /> : <T>Pair</T>}
+                    </Button>
+                  </div>
+                </div>
               </>
-            ) : destination ? (
-              <PairHelp server={server} />
             ) : (
               <>
                 <div className={styles.step}>
                   <h2>
-                    <T>Where is your work?</T>
+                    <T>Pair a computer or server</T>
                   </h2>
                   <p>
-                    <T>Connect to OpenIDEA on your own computer or server. No account required.</T>
+                    <T>Scan a QR code from OpenIDEA on your computer or server. No account required.</T>
                   </p>
                 </div>
-                <div>
-                  <Choice
-                    icon="toolwindow-project"
-                    title={t("Join a Desktop")}
-                    detail={t("Share the desktop session over P2P.")}
-                    onClick={() => choose("desktop")}
-                  />
+                <div className={styles.pairPrimary}>
+                  <Button
+                    className={styles.scanButton}
+                    variant={manual && code.trim() ? "secondary" : "primary"}
+                    icon="mobile"
+                    disabled={busy}
+                    onClick={() => void scan()}
+                  >
+                    <T>Scan QR Code</T>
+                  </Button>
+                  {!manual ? (
+                    <>
+                      <Button
+                        className={styles.manualToggle}
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => {
+                          setManual(true);
+                          setError("");
+                        }}
+                      >
+                        <T>Enter pairing code manually</T>
+                      </Button>
+                      {error && (
+                        <p ref={feedback} role="alert" tabIndex={-1} className={styles.error}>
+                          {error}
+                        </p>
+                      )}
+                    </>
+                  ) : (
+                    <div className={styles.manualEntry}>
+                      {error && (
+                        <p ref={feedback} role="alert" tabIndex={-1} className={styles.error}>
+                          {error}
+                        </p>
+                      )}
+                      <label>
+                        <T>Pairing code</T>
+                        <Input
+                          ref={codeInput}
+                          type="password"
+                          value={code}
+                          onChange={(e) => setCode(e.currentTarget.value)}
+                          placeholder="Paste a one-time code"
+                          autoCapitalize="off"
+                          autoCorrect="off"
+                          spellCheck={false}
+                          readOnly={busy}
+                          enterKeyHint="go"
+                          aria-label={t("Pairing code")}
+                        />
+                      </label>
+                      <div className={styles.actions}>
+                        {busy && (
+                          <Button onClick={back}>
+                            <T>Cancel</T>
+                          </Button>
+                        )}
+                        <Button type="submit" variant="primary" disabled={busy || !code.trim()}>
+                          {busy ? <Spinner /> : <T>Continue</T>}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+                <div className={styles.secondaryChoices}>
                   <Choice
                     icon="remote"
-                    title={t("Remote Server")}
-                    detail={t("Use P2P or SSH without a desktop.")}
-                    onClick={() => choose("server")}
+                    title={t("Connect via SSH")}
+                    detail={t("Connect directly to openidea-server over SSH.")}
+                    onClick={() => {
+                      setSsh(true);
+                      setError("");
+                    }}
                   />
-                  <Choice
-                    icon="p2p"
-                    title={t("Through a Desktop")}
-                    detail={t("Open remote projects via a computer paired over P2P.")}
-                    onClick={() => choose("via")}
-                  />
+                  <Choice icon="help" title={t("Where do I find my QR code?")} onClick={() => setHelp(true)} />
                 </div>
               </>
             )}
-            <div className={styles.codeEntry}>
-              {error && (
-                <p ref={feedback} role="alert" tabIndex={-1} className={styles.error}>
-                  {error}
-                </p>
-              )}
-              {!preview && (
-                <label>
-                  <T>Pairing code</T>
-                  <Input
-                    type="password"
-                    value={code}
-                    onChange={(e) => setCode(e.currentTarget.value)}
-                    placeholder="Paste a one-time code"
-                    autoCapitalize="off"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    readOnly={busy}
-                    enterKeyHint="go"
-                    aria-label={t("Pairing code")}
-                  />
-                </label>
-              )}
-              <div className={styles.actions}>
-                {busy ? (
-                  <Button onClick={back}>
-                    <T>Cancel</T>
-                  </Button>
-                ) : preview ? (
-                  <Button onClick={() => setPreview(undefined)}>
-                    <T>Use Another Code</T>
-                  </Button>
-                ) : (
-                  <Button variant={code.trim() ? undefined : "primary"} icon="mobile" onClick={() => void scan()}>
-                    <T>Scan QR Code</T>
-                  </Button>
-                )}
-                <Button
-                  type="submit"
-                  variant={preview || code.trim() ? "primary" : undefined}
-                  disabled={busy || !code.trim() || (!!preview && !preview.deviceName.trim())}
-                >
-                  {busy ? <Spinner /> : preview ? <T>Pair</T> : <T>Continue</T>}
-                </Button>
-              </div>
-            </div>
           </form>
         )}
       </div>
+      {help && <PairingHelp onDismiss={() => setHelp(false)} />}
     </>
   );
 }
@@ -584,95 +579,6 @@ export function FolderBrowser({
             </Button>
             <Button disabled={!entries || input !== path} variant="primary" onClick={() => onSelect(path)}>
               <T>Open Folder</T>
-            </Button>
-          </div>
-        </div>
-      </div>
-    </>
-  );
-}
-
-export function ThroughDesktop({
-  host,
-  projects,
-  onSelect,
-  onBack,
-}: {
-  host: PhoneHost;
-  projects: Workspace[];
-  onSelect: (paths: string[]) => void;
-  onBack: () => void;
-}) {
-  const t = useTx();
-  const names = projectLabels(projects);
-  const remotes = new Map<string, { workspace: Workspace; paths: string[] }>();
-  for (const w of projects) {
-    const target = parseRemoteLocation(w.path)?.target;
-    if (!target) continue;
-    const id = JSON.stringify(target);
-    const group = remotes.get(id);
-    if (group) group.paths.push(w.path);
-    else remotes.set(id, { workspace: w, paths: [w.path] });
-  }
-  const [id, setId] = useState<string>();
-  const chosen = id ? remotes.get(id) : undefined;
-  const selected = chosen?.workspace;
-  return (
-    <>
-      <PageBar title={t("Through a Desktop")} detail={host.name} back={onBack} />
-      <div className={styles.panel}>
-        <div className={styles.form}>
-          <h2>{t`Remotes on ${host.name}`}</h2>
-          {!remotes.size && (
-            <p>
-              <T>Open an SSH, P2P, WSL or Dev Container project on this computer first.</T>
-            </p>
-          )}
-          <div>
-            {[...remotes].map(([key, { workspace, paths }]) => (
-              <Choice
-                key={key}
-                title={names.route(workspace).name}
-                selected={key === id}
-                onClick={() => setId(key)}
-                icon={transportOf(workspace) === "iroh" ? "p2p" : "remote"}
-                detail={[
-                  transportName(transportOf(workspace)),
-                  paths.length === 1 ? workspace.displayPath : t`${paths.length} projects`,
-                ].join(" · ")}
-              />
-            ))}
-          </div>
-          {selected && (
-            <div className={styles.step}>
-              <strong>
-                <T>Connection path</T>
-              </strong>
-              <div className={styles.route}>
-                <span>
-                  <Icon name="mobile" />
-                  <T>This phone</T>
-                </span>
-                <span>
-                  <Icon name="chevron-right" />
-                  {host.name}
-                  <Transport kind={host.transport} />
-                </span>
-                <span>
-                  <Icon name="chevron-right" />
-                  {names.route(selected).name}
-                  <Transport kind={transportOf(selected)} />
-                </span>
-              </div>
-            </div>
-          )}
-          <Tip>{t`${host.name} must stay online. Its keys stay on that computer.`}</Tip>
-          <div className={styles.actions}>
-            <Button onClick={onBack}>
-              <T>Back</T>
-            </Button>
-            <Button variant="primary" disabled={!chosen} onClick={() => chosen && onSelect(chosen.paths)}>
-              <T>Show Projects</T>
             </Button>
           </div>
         </div>

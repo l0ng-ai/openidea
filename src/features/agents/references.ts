@@ -1,8 +1,8 @@
-/** "Send to Agent": the editor selection or Project view files as `@` references. */
+/** "Send to Agent": the editor selection or Project view files as `@` references (a library file's code or the file itself when it has none). */
 import { activeEditor, useEditorRegistry } from "@/editor/api";
 import { noteCopySource } from "@/platform/clipboardSource";
 import { isVirtualUri } from "@/platform/virtualDocs";
-import { addReferences } from "./store";
+import { addReferences, addSnippet, attachOutsideFile, canReference } from "./store";
 
 /** The active editor's file, with the selected lines when there is a selection. */
 export function sendSelection(): boolean {
@@ -13,6 +13,13 @@ export function sendSelection(): boolean {
   // A selection ending at a line start does not include that line.
   const end = sel.to > sel.from && state.doc.lineAt(sel.to).from === sel.to ? sel.to - 1 : sel.to;
   const lines = sel.empty ? undefined : { from: state.doc.lineAt(sel.from).number, to: state.doc.lineAt(end).number };
+  // A library's source (the standard library, a jar's sources) has no `@` reference: its
+  // selected code goes into the message, and the whole file is attached.
+  if (!canReference(handle.ctx.path)) {
+    if (!lines) return attachOutsideFile(handle.ctx.path);
+    addSnippet(handle.ctx.path, lines, state.sliceDoc(sel.from, sel.to));
+    return true;
+  }
   return addReferences([{ path: handle.ctx.path, lines }]) > 0;
 }
 

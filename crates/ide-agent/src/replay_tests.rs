@@ -107,7 +107,7 @@ fn errors(mgr: &AgentManager, id: &str) -> Vec<String> {
         .unwrap()
         .into_iter()
         .filter_map(|e| match e {
-            AgentEntry::Error { message } => Some(message),
+            AgentEntry::Error { message, .. } => Some(message),
             _ => None,
         })
         .collect()

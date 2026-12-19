@@ -106,3 +106,31 @@
   color: var(--accent);
   font-weight: 600;
 }
+
+/* An inline label (API 1.25): drawn over the character it marks (or at the line end), centred on
+   the text, out of the flow, so wrapping, line heights and the caret stay as they were. */
+.label {
+  position: relative;
+}
+
+.label::before {
+  content: attr(data-label);
+  position: absolute;
+  top: 50%;
+  left: 0;
+  z-index: 1;
+  transform: translateY(-50%);
+  white-space: pre;
+  border-radius: var(--radius-small);
+  background-color: var(--label-bg, var(--accent));
+  color: var(--label-fg, var(--fg-on-accent));
+  font-style: normal;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+/* Drawn leftwards from its character where it would cross the text's right edge (see labelEdges). */
+.labelFlip::before {
+  right: 0;
+  left: auto;
+}
