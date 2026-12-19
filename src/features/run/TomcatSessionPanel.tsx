@@ -650,7 +650,7 @@ function useBackingTomcatSession(config: RunConfig, processId: RunId | null): Ru
   }, [sessions, config, processId]);
 }
 
-function TomcatDebugServerTab({
+export function TomcatDebugServerTab({
   config,
   processId,
   fallback,
@@ -665,12 +665,12 @@ function TomcatDebugServerTab({
   return <TomcatServerTab session={session} occurrencesScope={SERVICES_WINDOW} />;
 }
 
-function TomcatDebugDeploymentTab({ config, processId }: { config: RunConfig; processId: RunId | null }) {
+export function TomcatDebugDeploymentTab({ config, processId }: { config: RunConfig; processId: RunId | null }) {
   const session = useBackingTomcatSession(config, processId);
   return <TomcatDeploymentTab session={session} />;
 }
 
-function TomcatDebugLogTab({
+export function TomcatDebugLogTab({
   config,
   processId,
   logKind,

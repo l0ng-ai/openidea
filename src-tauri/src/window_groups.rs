@@ -1676,6 +1676,7 @@ pub fn hibernate(app: &AppHandle, label: &str) -> IdeResult<()> {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let _ = persist(&app).await;
+        ide_core::memory::release_free_pages_soon();
     });
     Ok(())
 }

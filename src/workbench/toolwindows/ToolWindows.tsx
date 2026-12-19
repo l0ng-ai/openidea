@@ -414,6 +414,20 @@ function startStripeDrag(e: PointerEvent<HTMLButtonElement>, id: string) {
   window.addEventListener("keydown", onKey, true);
 }
 
+const hookKeys = new WeakMap<object, number>();
+let nextHookKey = 1;
+
+/** Stable identity key for hook-typed contribution props so swapping stub → real hooks remounts cleanly. */
+function hookKey(fn: unknown): number {
+  if (typeof fn !== "function") return 0;
+  let id = hookKeys.get(fn);
+  if (id === undefined) {
+    id = nextHookKey++;
+    hookKeys.set(fn, id);
+  }
+  return id;
+}
+
 function StripeBadge({ useBadge }: { useBadge: () => number | string | null }) {
   // Settings › Appearance › Tool Windows › "Show tool window badges".
   const showBadges = useProject((s) => s.settings?.appearance?.showToolWindowBadges) !== false;
@@ -490,7 +504,7 @@ function StripeButton({
     >
       <span className={styles.stripeIcon}>
         <Icon name={tw.icon} size={iconSize} />
-        {tw.useBadge && <StripeBadge useBadge={tw.useBadge} />}
+        {tw.useBadge && <StripeBadge key={hookKey(tw.useBadge)} useBadge={tw.useBadge} />}
       </span>
       {showName && (
         <span className={clsx(styles.stripeLabel, !/\s/.test(tw.title) && styles.stripeLabelWord)} aria-hidden="true">
@@ -697,7 +711,7 @@ export function ToolWindowHeader({
   const registry = useMemo(() => (tw && closeTarget ? contentTabRegistry(tw.id) : null), [tw, closeTarget]);
   if (!tw) return null;
   return (
-    <HeaderRow tw={tw} title={title} actions={actions}>
+    <HeaderRow key={`${hookKey(tw.headerMenu)}:${hookKey(tw.titleMenu)}`} tw={tw} title={title} actions={actions}>
       <TabStripRegistry.Provider value={registry}>{children}</TabStripRegistry.Provider>
     </HeaderRow>
   );
@@ -752,7 +766,7 @@ export function useToolWindowPageNav(nav: ToolWindowPageNav | null) {
 export function ToolWindowCornerActions({ className }: { className?: string }) {
   const tw = useContext(ToolWindowFrame)?.tw;
   if (!tw) return null;
-  return <ToolWindowActionsBar tw={tw} className={className} />;
+  return <ToolWindowActionsBar key={hookKey(tw.headerMenu)} tw={tw} className={className} />;
 }
 
 /**
@@ -907,7 +921,7 @@ function HeaderRow({
         </span>
       )}
       {children && <div className={clsx(styles.headerContent, !showTitle && styles.headerContentOnly)}>{children}</div>}
-      {actions && <ToolWindowActionsBar tw={tw} />}
+      {actions && <ToolWindowActionsBar key={hookKey(tw.headerMenu)} tw={tw} />}
     </header>
   );
 }
@@ -1008,7 +1022,7 @@ export function ToolWindowView({ tw, hidden }: { tw: ToolWindowContribution; hid
       }}
     >
       {!ownHeader && (
-        <HeaderRow tw={tw} title actions>
+        <HeaderRow key={`${hookKey(tw.headerMenu)}:${hookKey(tw.titleMenu)}`} tw={tw} title actions>
           {Tabs && (
             <TabStripRegistry.Provider value={tabRegistry}>
               <Tabs id={tw.id} />

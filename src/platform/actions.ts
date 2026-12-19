@@ -153,7 +153,7 @@ export function retitleAction(id: string, title: string | undefined) {
   if (title) titleOverrides.set(id, title);
   else titleOverrides.delete(id);
   const source = sources.get(id);
-  if (source) useActions.setState((s) => ({ actions: new Map(s.actions).set(id, localize(source)) }));
+  if (source) publishActions((next) => next.set(id, localize(source)));
 }
 
 /** Adds `action` to the written sources; returns a disposer that removes it. */
@@ -162,18 +162,55 @@ function addSource(action: Action): () => void {
   return () => {
     if (sources.get(action.id) !== action) return;
     sources.delete(action.id);
-    useActions.setState((s) => {
-      const actions = new Map(s.actions);
-      actions.delete(action.id);
-      return { actions };
-    });
+    publishActions((next) => next.delete(action.id));
   };
+}
+
+/** Depth of nested `batchActionRegistrations` calls; >0 defers `useActions.setState` until the outermost batch ends. */
+let batchDepth = 0;
+let batchDirty = false;
+let batchPending: Map<string, Action> | null = null;
+
+function flushActionsBatch() {
+  if (!batchDirty) return;
+  batchDirty = false;
+  const pending = batchPending;
+  batchPending = null;
+  if (pending) useActions.setState({ actions: pending });
+}
+
+/**
+ * Coalesces multiple `registerAction` / `registerActions` calls (e.g. feature activation at
+ * start-up) into a single `useActions` Map allocation and store notification.
+ */
+export function batchActionRegistrations<T>(fn: () => T): T {
+  batchDepth++;
+  try {
+    return fn();
+  } finally {
+    batchDepth--;
+    if (batchDepth === 0) flushActionsBatch();
+  }
+}
+
+function publishActions(mutate: (next: Map<string, Action>) => void) {
+  if (batchDepth > 0) {
+    const next = (batchPending ??= new Map(useActions.getState().actions));
+    mutate(next);
+    batchDirty = true;
+    return;
+  }
+  useActions.setState((s) => {
+    const next = new Map(s.actions);
+    mutate(next);
+    return { actions: next };
+  });
 }
 
 /** Registers an action; returns a disposer. Re-registering an id replaces it. */
 export function registerAction(action: Action): () => void {
   const dispose = addSource(action);
-  useActions.setState((s) => ({ actions: new Map(s.actions).set(action.id, localize(action)) }));
+  publishActions((next) => next.set(action.id, localize(action)));
   return dispose;
 }
 
@@ -186,10 +223,8 @@ export function registerActions(actions: Action[]): () => void {
   // One state update for the batch: features register dozens of actions at start-up,
   // and cloning the whole map per action made that O(n²).
   if (owned.size) {
-    useActions.setState((s) => {
-      const next = new Map(s.actions);
+    publishActions((next) => {
       for (const [id, action] of owned) next.set(id, localize(action));
-      return { actions: next };
     });
   }
   return () => {
@@ -200,10 +235,8 @@ export function registerActions(actions: Action[]): () => void {
       removed.push(id);
     }
     if (!removed.length) return;
-    useActions.setState((s) => {
-      const next = new Map(s.actions);
+    publishActions((next) => {
       for (const id of removed) next.delete(id);
-      return { actions: next };
     });
   };
 }
@@ -231,11 +264,11 @@ export function overrideActions(actions: Action[]): () => void {
 }
 
 export function getAction(id: string): Action | undefined {
-  return useActions.getState().actions.get(id);
+  return (batchPending ?? useActions.getState().actions).get(id);
 }
 
 export function allActions(): Action[] {
-  return [...useActions.getState().actions.values()];
+  return [...(batchPending ?? useActions.getState().actions).values()];
 }
 
 /** Context keys an action's argument implies (the paths or commits it acts on). */
@@ -302,6 +335,17 @@ export type ActionSource = "keyboard" | "menu" | "toolbar" | "contextMenu" | "se
 
 type ActionListener = (id: string, arg: unknown, source: ActionSource) => void;
 const listeners = new Set<ActionListener>();
+const lazyActionLoaders = new Set<{ prefix: string; load: () => Promise<void> }>();
+
+/**
+ * Registers an on-demand loader for actions whose id equals or starts with `prefix`.
+ * When `executeAction` is invoked for an unregistered matching id, the loader runs first.
+ */
+export function registerLazyActionPrefix(prefix: string, load: () => Promise<void>): () => void {
+  const entry = { prefix, load };
+  lazyActionLoaders.add(entry);
+  return () => void lazyActionLoaders.delete(entry);
+}
 /** Set by `executeActionFrom` for the duration of the synchronous dispatch. */
 let currentSource: ActionSource = "other";
 /** Actions running synchronously inside another action's `run`. */
@@ -327,7 +371,14 @@ export async function executeActionOrThrow(id: string, arg?: unknown): Promise<v
 }
 
 async function runAction(id: string, arg: unknown, propagateError: boolean): Promise<boolean> {
-  const action = getAction(id);
+  let action = getAction(id);
+  if (!action && lazyActionLoaders.size) {
+    const loaders = [...lazyActionLoaders].filter((e) => id === e.prefix || id.startsWith(e.prefix));
+    if (loaders.length) {
+      await Promise.all(loaders.map((e) => e.load()));
+      action = getAction(id);
+    }
+  }
   if (!action) {
     console.warn(`unknown action: ${id}`);
     return false;

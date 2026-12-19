@@ -272,9 +272,7 @@ export function activate(): () => void {
       keepAlive: true,
       matches: isMarkdownPath,
       matchesVirtual: isMarkdownRevision,
-      component: lazyComponent(() => import("./markdown/MarkdownEditor").then((m) => m.MarkdownEditor), {
-        prefetch: true,
-      }),
+      component: lazyComponent(() => import("./markdown/MarkdownEditor").then((m) => m.MarkdownEditor)),
       tabActions: MarkdownLayoutActions,
       useSourceHidden: useMarkdownSourceHidden,
       findBarInSource: true,

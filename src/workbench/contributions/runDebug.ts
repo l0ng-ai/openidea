@@ -305,6 +305,20 @@ export function runConfigTypes(map = useRunConfigTypes.getState().types): RunCon
   return [...map.values()].sort((a, b) => a.label.localeCompare(b.label));
 }
 
+const runConfigTypeLoaders = new Set<() => Promise<void>>();
+
+/** Registers a lazy feature loader that contributes run configuration types when Edit Configurations opens. */
+export function registerLazyRunConfigTypeLoader(load: () => Promise<void>): () => void {
+  runConfigTypeLoaders.add(load);
+  return () => void runConfigTypeLoaders.delete(load);
+}
+
+/** Ensures all lazily contributed run configuration types (Remote Debug, Docker…) are registered. */
+export async function loadLazyRunConfigTypes(): Promise<void> {
+  if (!runConfigTypeLoaders.size) return;
+  await Promise.allSettled([...runConfigTypeLoaders].map((load) => load()));
+}
+
 // ---------------------------------------------------------------------------
 // Run Anything (⌃⌃) providers: features offer entries for the typed text
 // (run configurations, `mvn …` / `gradle …` command lines) and may take over

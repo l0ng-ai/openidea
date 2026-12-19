@@ -10,10 +10,12 @@ import { executeAction, getAction, registerActions } from "@/platform/actions";
 import { call, commands, emitLocalIdeEvent, IpcError, isTauri } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { scratchesDir } from "@/platform/scratchesDir";
+import { lazyComponent } from "@/ui";
 import {
   editorService,
   notifications,
   provideHttpClientEnvironmentService,
+  registerEndpointProvider,
   registerMenuGroup,
   registerServiceView,
   registerToolWindow,
@@ -30,7 +32,6 @@ import {
   httpEditorExtension,
   runAtCaret as runHttpAtCaret,
 } from "./editor";
-import { HttpClientHeaderActions, HttpClientView } from "./HttpClientView";
 import { httpLanguageDescription } from "./language";
 import { SERVICE_VIEW, openEnvironmentFile, resetHttpClient, runAll, setEnvironment, useHttpClient } from "./store";
 import {
@@ -47,21 +48,18 @@ import {
   springEditorExtension,
 } from "./spring/editor";
 import { endpointEditorExtension, OPEN_ENDPOINT, openEndpoint } from "./endpoints";
-import {
-  ENDPOINTS_WINDOW,
-  EndpointsHeaderActions,
-  EndpointsView,
-  resetEndpointsView,
-  showModuleEndpoints,
-  useEndpointsHeaderMenu,
-} from "./endpointsWindow/EndpointsView";
 import { moduleDir } from "./endpointsWindow/model";
 import { installEndpointsStore, refreshEndpoints } from "./endpointsWindow/store";
+
+const ENDPOINTS_WINDOW = "endpoints";
+const EndpointsView = lazyComponent<{ id: string }>(() =>
+  import("./endpointsWindow/EndpointsView").then((m) => m.EndpointsView),
+);
+const EndpointsHeaderActions = lazyComponent<{ id: string }>(() =>
+  import("./endpointsWindow/EndpointsView").then((m) => m.EndpointsHeaderActions),
+);
 import type { EndpointEntry } from "@/workbench/contributions";
-import { registerAspnetEndpointProvider } from "./aspnet/routeIndex";
 import { registerJaxrsEndpointProvider } from "./jaxrs/routeIndex";
-import { registerPhpEndpointProvider } from "./php/routeIndex";
-import { registerPythonEndpointProvider } from "./python/routeIndex";
 import { registerSpringEndpointProvider } from "./spring/routeIndex";
 import {
   feignEditorExtension,
@@ -159,9 +157,43 @@ async function newRequest(directory?: string) {
   }
 }
 
+const HttpClientView = lazyComponent(() => import("./HttpClientView").then((m) => m.HttpClientView));
+const HttpClientHeaderActions = lazyComponent(() => import("./HttpClientView").then((m) => m.HttpClientHeaderActions));
+
+function lazyEndpointProvider(
+  id: string,
+  load: () => Promise<{
+    register: () => () => void;
+    endpoints: (root: string) => Promise<EndpointEntry[]>;
+  }>,
+): () => void {
+  let alive = true;
+  let disposeReal: (() => void) | null = null;
+  let loading: Promise<(root: string) => Promise<EndpointEntry[]>> | null = null;
+  const unregisterStub = registerEndpointProvider({
+    id,
+    endpoints: async (root) => {
+      if (!root) return [];
+      const fn = await (loading ??= load().then(({ register, endpoints }) => {
+        if (alive) {
+          unregisterStub();
+          disposeReal = register();
+        }
+        return endpoints;
+      }));
+      return fn(root);
+    },
+  });
+  return () => {
+    alive = false;
+    unregisterStub();
+    disposeReal?.();
+  };
+}
+
 export function activate(): () => void {
   const disposers = [
-    installEndpointsStore(resetEndpointsView),
+    installEndpointsStore(() => void import("./endpointsWindow/EndpointsView").then((m) => m.resetEndpointsView())),
     registerToolWindow({
       id: ENDPOINTS_WINDOW,
       title: "Endpoints",
@@ -171,13 +203,27 @@ export function activate(): () => void {
       stripe: "shown",
       component: EndpointsView,
       headerActions: EndpointsHeaderActions,
-      headerMenu: useEndpointsHeaderMenu,
     }),
     registerSpringEndpointProvider(),
     registerJaxrsEndpointProvider(),
-    registerPythonEndpointProvider(),
-    registerPhpEndpointProvider(),
-    registerAspnetEndpointProvider(),
+    lazyEndpointProvider("http.python", () =>
+      import("./python/routeIndex").then((m) => ({
+        register: m.registerPythonEndpointProvider,
+        endpoints: m.pythonRouteIndex,
+      })),
+    ),
+    lazyEndpointProvider("http.php", () =>
+      import("./php/routeIndex").then((m) => ({
+        register: m.registerPhpEndpointProvider,
+        endpoints: m.phpRouteIndex,
+      })),
+    ),
+    lazyEndpointProvider("http.aspnet", () =>
+      import("./aspnet/routeIndex").then((m) => ({
+        register: m.registerAspnetEndpointProvider,
+        endpoints: m.aspnetRouteIndex,
+      })),
+    ),
     registerFeignNavigation(),
     registerVariableNavigation(),
     registerUrlNavigation(),
@@ -370,7 +416,9 @@ export function activate(): () => void {
         run: ({ arg }) => {
           const target = springTarget(arg);
           if (!target) return;
-          showModuleEndpoints(moduleDir(target.sourcePath, useProject.getState().project));
+          void import("./endpointsWindow/EndpointsView").then((m) =>
+            m.showModuleEndpoints(moduleDir(target.sourcePath, useProject.getState().project)),
+          );
           toolWindowService().show(ENDPOINTS_WINDOW, true);
         },
       },

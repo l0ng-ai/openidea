@@ -227,6 +227,10 @@ export function registerFileEditorProvider(p: FileEditorProvider): () => void {
   };
 }
 
+export function getFileEditorProvider(id: string): FileEditorProvider | undefined {
+  return fileEditorProviders.get(id);
+}
+
 /**
  * Opens locations under a URI scheme a feature owns (a notebook cell's
  * `vscode-notebook-cell:` URI): the editor hands them over instead of opening
@@ -615,6 +619,8 @@ export interface EditorService {
   maximizeActiveSplit?(): boolean;
   /** Restores saved editor split layouts, falling back to equal sizes when a split changed. */
   restoreSplitLayouts?(saved?: Record<string, Record<string, number>> | null): boolean;
+  /** Releases cached detached views of hidden editor tabs while preserving their state. */
+  releaseCaches?(): void;
 }
 
 /** A target of {@link EditorService.chooseDeclaration}: an index symbol's place, name and container. */

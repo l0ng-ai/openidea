@@ -1,10 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ProcessMemory } from "@/platform/ipc";
+import { provideEditorService, type EditorService } from "@/workbench/contributions";
 import { formatBytes, formatCount, formatMs, formatSize, formatUptime } from "../format";
 import { indicatorLabel, indicatorTooltip, memorySections, summarizeMemory } from "../memory";
 import { RollingWindow, percentile } from "../stats";
 import { isEditorTypingEntry, keystrokeLatencies, supportsEntryType } from "../events";
 import { startPolling } from "../poll";
+import { installBackgroundMemoryTrim } from "../index";
+import { clearCaches } from "../store";
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
@@ -196,5 +199,49 @@ describe("memory breakdown", () => {
     expect(sections[0]!.cpu).toBe("–");
     expect(sections[0]!.rows.every((r) => !r.endable)).toBe(true);
     expect(memorySections([])).toEqual([]);
+  });
+});
+
+describe("clearCaches", () => {
+  it("releases frontend editor caches even outside Tauri", async () => {
+    const releaseCaches = vi.fn();
+    provideEditorService({ releaseCaches } as unknown as EditorService);
+    try {
+      await clearCaches();
+      expect(releaseCaches).toHaveBeenCalledOnce();
+    } finally {
+      provideEditorService(undefined);
+    }
+  });
+
+  it("trims caches once after the window stays blurred for the idle delay and cancels on focus", () => {
+    vi.useFakeTimers();
+    const releaseCaches = vi.fn();
+    provideEditorService({ releaseCaches } as unknown as EditorService);
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    const dispose = installBackgroundMemoryTrim(1000);
+    try {
+      // Blur then focus before delay expires: no trim.
+      window.dispatchEvent(new Event("blur"));
+      vi.advanceTimersByTime(500);
+      window.dispatchEvent(new Event("focus"));
+      vi.advanceTimersByTime(2000);
+      expect(releaseCaches).not.toHaveBeenCalled();
+
+      // Blur and stay away past delay: trims once.
+      window.dispatchEvent(new Event("blur"));
+      vi.advanceTimersByTime(1000);
+      expect(releaseCaches).toHaveBeenCalledTimes(1);
+
+      // Additional blur while still away does not repeat until focus returns.
+      window.dispatchEvent(new Event("blur"));
+      vi.advanceTimersByTime(5000);
+      expect(releaseCaches).toHaveBeenCalledTimes(1);
+    } finally {
+      dispose();
+      provideEditorService(undefined);
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
   });
 });

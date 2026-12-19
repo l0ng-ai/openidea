@@ -258,7 +258,7 @@ export function List<T>({
           {virtualizer.getVirtualItems().map((v) => {
             const item = items[v.index]!;
             const section = isSection?.(item) ?? false;
-            const style = { transform: `translateY(${v.start}px)`, height: v.size };
+            const style = { top: v.start, height: v.size };
             if (section) {
               return (
                 <div key={v.key} role="presentation" className={styles.section} style={style}>

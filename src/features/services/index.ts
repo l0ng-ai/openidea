@@ -24,7 +24,7 @@ import {
   useServicesRunningCount,
 } from "@/workbench/contributions";
 import { useProject } from "@/platform/project";
-import { addFileIconProvider } from "@/ui";
+import { addFileIconProvider, lazyComponent } from "@/ui";
 import {
   activateComposeFiles,
   composeAutoDetectBanner,
@@ -38,7 +38,7 @@ import { dockerGutter } from "./dockerGutter";
 import { gutterActions, registerDockerRunTypes } from "./runTypes";
 import { ServicesDialogHost } from "./dialogs";
 import { dockerProvider, selectedTarget } from "./docker";
-import { DOCKER_LOG_EDITOR_KIND, DockerLogEditor, dockerLogEditorTitle, openContainerLogInEditor } from "./logEditor";
+import { DOCKER_LOG_EDITOR_KIND, dockerLogEditorTitle, openContainerLogInEditor } from "./logEditor";
 import { hasComposeSource, jumpToComposeProjectSource, jumpToContainerComposeSource } from "./composeSource";
 import {
   canRemove,
@@ -53,8 +53,7 @@ import {
   start,
   stop,
 } from "./ops";
-import { SERVICES_VIEW_FOCUS, ServicesTreeView, showAddServiceMenu } from "./ServicesTree";
-import { ServicesHeaderActions, ServicesHost, ServicesTabs } from "./ServicesHost";
+import { SERVICES_VIEW_FOCUS, showAddServiceMenu } from "./ServicesTree";
 import {
   connectConnection,
   connectionState,
@@ -70,6 +69,14 @@ import { isRunning } from "./model";
 import type { PruneTarget } from "@/platform/ipc";
 
 const PROJECT = "projectOpen";
+
+const ServicesHost = lazyComponent<{ id: string }>(() => import("./ServicesHost").then((m) => m.ServicesHost));
+const ServicesTabs = lazyComponent<{ id: string }>(() => import("./ServicesHost").then((m) => m.ServicesTabs));
+const ServicesHeaderActions = lazyComponent<{ id: string }>(() =>
+  import("./ServicesHost").then((m) => m.ServicesHeaderActions),
+);
+const ServicesTreeView = lazyComponent(() => import("./ServicesTree").then((m) => m.ServicesTreeView));
+const DockerLogEditor = lazyComponent(() => import("./logEditor").then((m) => m.DockerLogEditor));
 
 /** The window badge: how many of the listed services are running (the run provider tracks them). */
 const useServicesBadge = () => useServicesRunningCount((s) => s.count);

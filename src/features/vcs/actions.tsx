@@ -65,7 +65,6 @@ import { focusedDiffNavigator } from "./diffNavigator";
 import { diffBlamePane, toggleDiffBlame } from "./diffBlame";
 import { showDiffWindow } from "./DiffWindow";
 import type { DiffWindowMove } from "./diffPlacement";
-import { closeOpenDiffDialog } from "./diffDialog";
 import {
   taggedDiff,
   changeNodeDiffData,
@@ -96,27 +95,8 @@ import { showSelectionHistory } from "./selectionHistoryKind";
 import { openLogTab, revealCommit, selectGitTab, useGitLog } from "./logStore";
 import { commitFromContext, isModalCommit, openCommit, pushAfterCommit, showLocalChanges } from "./commitUi";
 import { errorMessage, gitRepos, runRemote, saveAll } from "./ops";
-import { showWorktreeComparison } from "./compareTool";
-import {
-  fetchAndReviewPush,
-  showPushDialog,
-  showUpdateDialog,
-  type PushReviewTarget,
-  type PushTarget,
-  type UpdateTarget,
-} from "./remoteUi";
-import { comparePathsWithRevision, showDirectoryWorkingDiff } from "./comparePaths";
-import { showCloneDialog } from "./clone";
-import { createRepository } from "./createRepository";
-import {
-  showDefineRemote,
-  showManageRemotes,
-  showMergeDialog,
-  showPullDialog,
-  showRebaseDialog,
-  type DefineRemoteTarget,
-} from "./gitMenuDialogs";
-import { showNewWorktree } from "./NewWorktreeDialog";
+import type { PushReviewTarget, PushTarget, UpdateTarget } from "./remoteUi";
+import type { DefineRemoteTarget } from "./gitMenuDialogs";
 import { OPEN_WORKTREE_REVIEW } from "./worktreeReviews";
 import {
   currentRepo,
@@ -143,22 +123,16 @@ import {
   stagingAreaOn,
 } from "./staging";
 import { stagingRange } from "./stagingRange";
-import { showStashDiff, type StashDiffRequest } from "./stashDiff";
+import type { StashDiffRequest } from "./stashDiff";
 import { focusedDiffSource, type DiffSource } from "./diffSource";
 import { displayPath } from "./compareData";
-import { showStashChanges, type StashEntry } from "./StashChanges";
+import type { StashEntry } from "./StashChanges";
 import { showSyncCommitsForCurrent } from "./SyncCommitsPopup";
 import { tx } from "@/platform/i18n";
 
 import { addToIgnore } from "./ignore";
 import { ANY_SUBVERSION, gateByVcsKind, SUBVERSION } from "./vcsKind";
 import { commitArg } from "./historyActions";
-import { svnRevertRevision } from "./svnMerge";
-import { startSvnMergeFrom } from "./svnMergeFrom";
-import { showSvnProperties, svnCleanup, svnLock, svnRelocate, svnUnlock, svnUpdateFiles } from "./svn";
-import { openSvnCompareWithBranchDialog, openSvnConfigureBranchesDialog, openSvnSwitchUrlDialog } from "./svnPanels";
-import { openSvnExportDialog, openSvnRepositoryBrowser } from "./svnBrowser";
-import { openSvnUpdateOptionsDialog, svnCopyUrl, svnIgnoreNames, svnIgnoreSharedExtension } from "./svnWcOps";
 import { hasFileHistory, showCurrentRevision, trackFileHistory } from "./fileRevisions";
 
 const VCS = "vcsAvailable";
@@ -364,8 +338,14 @@ function windowDiff(arg: unknown) {
 }
 
 /** Dismiss the original dialog or tab only once its replacement window opens. */
-async function movedToDiffWindow(data: DiffData, onWindowOpened = closeOpenDiffDialog) {
-  if (await showDiffWindow(data, () => void openDiff(data, { preview: true }))) onWindowOpened();
+async function movedToDiffWindow(
+  data: DiffData,
+  onWindowOpened: () => void | Promise<void> = async () => {
+    const { closeOpenDiffDialog } = await import("./diffDialog");
+    closeOpenDiffDialog();
+  },
+) {
+  if (await showDiffWindow(data, () => void openDiff(data, { preview: true }))) await onWindowOpened();
 }
 /**
  * Like {@link selectedPaths}, but the Project view's selection counts only while the tree has
@@ -576,7 +556,7 @@ export function registerVcsActions(): () => void {
       icon: "branch",
       when: "projectOpen && projectLocal",
       keywords: ["init", "git", "enable version control"],
-      run: () => createRepository(),
+      run: () => import("./createRepository").then((m) => m.createRepository()),
     },
     {
       id: "vcs.clone",
@@ -584,7 +564,7 @@ export function registerVcsActions(): () => void {
       category: "Git",
       icon: "git-pull",
       keywords: ["clone", "checkout", "git"],
-      run: (c) => showCloneDialog(typeof c.arg === "string" ? c.arg : ""),
+      run: (c) => import("./clone").then((m) => m.showCloneDialog(typeof c.arg === "string" ? c.arg : "")),
     },
     {
       // File › New › Project from Version Control: the same dialog, under the name the File menu uses.
@@ -593,7 +573,7 @@ export function registerVcsActions(): () => void {
       category: "File",
       icon: "git-pull",
       keywords: ["clone", "checkout", "git", "new project"],
-      run: () => showCloneDialog(""),
+      run: () => import("./clone").then((m) => m.showCloneDialog("")),
     },
     {
       id: "vcs.push",
@@ -601,7 +581,8 @@ export function registerVcsActions(): () => void {
       category: "Git",
       icon: "git-push",
       when: VCS,
-      run: ({ arg }) => void showPushDialog(arg && typeof arg === "object" ? (arg as PushTarget) : {}),
+      run: ({ arg }) =>
+        import("./remoteUi").then((m) => m.showPushDialog(arg && typeof arg === "object" ? (arg as PushTarget) : {})),
     },
     {
       id: "vcs.push.fetchAndReview",
@@ -609,7 +590,7 @@ export function registerVcsActions(): () => void {
       category: "Git",
       when: VCS,
       enabled: ({ arg }) => Array.isArray(arg) && arg.length > 0,
-      run: ({ arg }) => fetchAndReviewPush(arg as PushReviewTarget[]),
+      run: ({ arg }) => import("./remoteUi").then((m) => m.fetchAndReviewPush(arg as PushReviewTarget[])),
     },
     {
       id: "vcs.update",
@@ -618,7 +599,10 @@ export function registerVcsActions(): () => void {
       icon: "git-pull",
       when: VCS,
       keywords: ["pull"],
-      run: ({ arg }) => showUpdateDialog(arg && typeof arg === "object" ? (arg as UpdateTarget) : {}),
+      run: ({ arg }) =>
+        import("./remoteUi").then((m) =>
+          m.showUpdateDialog(arg && typeof arg === "object" ? (arg as UpdateTarget) : {}),
+        ),
     },
     {
       id: "vcs.pull",
@@ -626,7 +610,7 @@ export function registerVcsActions(): () => void {
       category: "Git",
       icon: "git-pull",
       when: VCS,
-      run: ({ arg }) => showPullDialog(rootOfKind(operationRepo(arg))),
+      run: ({ arg }) => import("./gitMenuDialogs").then((m) => m.showPullDialog(rootOfKind(operationRepo(arg)))),
     },
     {
       id: "vcs.pullRemoteBranch",
@@ -647,7 +631,7 @@ export function registerVcsActions(): () => void {
       icon: "git-merge",
       when: VCS,
       keywords: ["merge branch"],
-      run: ({ arg }) => showMergeDialog(rootOfKind(operationRepo(arg))),
+      run: ({ arg }) => import("./gitMenuDialogs").then((m) => m.showMergeDialog(rootOfKind(operationRepo(arg)))),
     },
     {
       id: "vcs.rebase",
@@ -655,7 +639,7 @@ export function registerVcsActions(): () => void {
       category: "Git",
       when: VCS,
       keywords: ["rebase branch"],
-      run: ({ arg }) => showRebaseDialog(rootOfKind(operationRepo(arg))),
+      run: ({ arg }) => import("./gitMenuDialogs").then((m) => m.showRebaseDialog(rootOfKind(operationRepo(arg)))),
     },
     {
       id: "vcs.manageRemotes",
@@ -663,14 +647,15 @@ export function registerVcsActions(): () => void {
       category: "Git",
       when: VCS,
       keywords: ["remote", "origin", "url"],
-      run: showManageRemotes,
+      run: () => import("./gitMenuDialogs").then((m) => m.showManageRemotes()),
     },
     {
       id: "vcs.defineRemote",
       title: "Define Remote",
       category: "Git",
       when: VCS,
-      run: ({ arg }) => showDefineRemote(arg as DefineRemoteTarget | undefined),
+      run: ({ arg }) =>
+        import("./gitMenuDialogs").then((m) => m.showDefineRemote(arg as DefineRemoteTarget | undefined)),
     },
     {
       id: "vcs.newWorktree",
@@ -679,13 +664,15 @@ export function registerVcsActions(): () => void {
       when: VCS,
       keywords: ["worktree"],
       run: ({ arg }) =>
-        showNewWorktree({
-          repo: rootOfKind(operationRepo(arg)),
-          source:
-            arg && typeof arg === "object" && "source" in arg && typeof arg.source === "string"
-              ? arg.source
-              : undefined,
-        }),
+        import("./NewWorktreeDialog").then((m) =>
+          m.showNewWorktree({
+            repo: rootOfKind(operationRepo(arg)),
+            source:
+              arg && typeof arg === "object" && "source" in arg && typeof arg.source === "string"
+                ? arg.source
+                : undefined,
+          }),
+        ),
     },
     {
       id: OPEN_WORKTREE_REVIEW,
@@ -963,7 +950,7 @@ export function registerVcsActions(): () => void {
           notifications().notify({ group: "vcs", level: "info", title: "Select a changed file to show its diff" });
           return;
         }
-        if (await showDirectoryWorkingDiff(paths)) return;
+        if (await (await import("./comparePaths")).showDirectoryWorkingDiff(paths)) return;
         if (arg === undefined && !paths.some((path) => statusOf(path))) return notifyNoLocalChanges(paths[0]!);
         const tree = currentChangeTree();
         // The selected rows while the tree has focus: a file under Staged or Unstaged diffs that side.
@@ -1045,7 +1032,7 @@ export function registerVcsActions(): () => void {
           notifications().notify({ group: "vcs", level: "info", title: "Open or select a file or folder to compare" });
           return;
         }
-        await comparePathsWithRevision(paths);
+        await (await import("./comparePaths")).comparePathsWithRevision(paths);
       },
     },
     {
@@ -1062,7 +1049,7 @@ export function registerVcsActions(): () => void {
         const repositories = target.repositories ?? (repo ? [repo] : undefined);
         await saveAll();
         if (useProject.getState().project !== project) return;
-        showWorktreeComparison(target.rev, target.label ?? target.rev, repositories);
+        (await import("./compareTool")).showWorktreeComparison(target.rev, target.label ?? target.rev, repositories);
       },
     },
     {
@@ -1072,9 +1059,10 @@ export function registerVcsActions(): () => void {
       icon: "diff",
       when: VCS,
       enabled: ({ arg }) => hasFileHistory(argPath(arg) ?? maybeEditorService()?.activePath()),
-      run: ({ arg }) => {
+      run: async ({ arg }) => {
         const path = argPath(arg) ?? maybeEditorService()?.activePath();
-        void import("./FileRevisionChooser").then((m) => m.compareWithFileRevision(path));
+        const { compareWithFileRevision } = await import("./FileRevisionChooser");
+        await compareWithFileRevision(path);
       },
     },
     {
@@ -1393,9 +1381,9 @@ export function registerVcsActions(): () => void {
       when: `${VCS} && ${SUBVERSION}`,
       visibleWhen: SUBVERSION,
       keywords: ["svn", "reintegrate", "eligible"],
-      run: ({ arg }) => {
+      run: async ({ arg }) => {
         const root = rootOfKind(operationRepo(arg), "subversion");
-        if (root) void startSvnMergeFrom(root);
+        if (root) await (await import("./svnMergeFrom")).startSvnMergeFrom(root);
       },
     },
     {
@@ -1405,7 +1393,7 @@ export function registerVcsActions(): () => void {
       when: `${VCS} && ${SUBVERSION}`,
       visibleWhen: SUBVERSION,
       keywords: ["svn", "undo commit", "revert revision"],
-      run: ({ arg }) => {
+      run: async ({ arg }) => {
         const raw =
           arg && typeof arg === "object" && "kind" in arg && arg.kind === "file-history-commit" && "commit" in arg
             ? (arg as { commit: unknown }).commit
@@ -1413,7 +1401,7 @@ export function registerVcsActions(): () => void {
         const c = commitArg(raw);
         if (!c) return;
         const repo = rootOfKind(commitRepo(c) ?? operationRepo(arg), "subversion");
-        void svnRevertRevision(repo, c.id);
+        await (await import("./svnMerge")).svnRevertRevision(repo, c.id);
       },
     },
     {
@@ -1423,22 +1411,26 @@ export function registerVcsActions(): () => void {
       when: `${VCS} && ${SUBVERSION}`,
       visibleWhen: SUBVERSION,
       keywords: ["svn update", "file", "directory", "folder"],
-      run: ({ arg, ctx }) => svnUpdateFiles(focusedPaths(arg, ctx)),
+      run: ({ arg, ctx }) => import("./svn").then((m) => m.svnUpdateFiles(focusedPaths(arg, ctx))),
     },
     {
       id: "svn.browseRepository",
       title: "Browse Subversion Repository…",
       category: "Subversion",
       keywords: ["svn", "repository", "browser", "remote"],
-      run: ({ arg }) => {
+      run: async ({ arg }) => {
         const root = rootOfKind(operationRepo(arg), "subversion");
+        const { openSvnRepositoryBrowser } = await import("./svnBrowser");
         if (!root) {
           openSvnRepositoryBrowser();
           return;
         }
-        void call(commands.svnRepositoryInfo(root))
-          .then((info) => openSvnRepositoryBrowser(info.rootUrl || info.url))
-          .catch(() => openSvnRepositoryBrowser());
+        try {
+          const info = await call(commands.svnRepositoryInfo(root));
+          openSvnRepositoryBrowser(info.rootUrl || info.url);
+        } catch {
+          openSvnRepositoryBrowser();
+        }
       },
     },
     {
@@ -1446,9 +1438,9 @@ export function registerVcsActions(): () => void {
       title: "Export from Subversion…",
       category: "Subversion",
       keywords: ["svn", "export", "unversioned"],
-      run: ({ arg }) => {
+      run: async ({ arg }) => {
         const root = rootOfKind(operationRepo(arg), "subversion");
-        openSvnExportDialog(root ?? undefined);
+        (await import("./svnBrowser")).openSvnExportDialog(root ?? undefined);
       },
     },
     {
@@ -1458,7 +1450,8 @@ export function registerVcsActions(): () => void {
       when: `${VCS} && ${SUBVERSION}`,
       visibleWhen: SUBVERSION,
       keywords: ["svn", "switch", "branch", "url"],
-      run: ({ arg }) => openSvnSwitchUrlDialog(rootOfKind(operationRepo(arg), "subversion")),
+      run: ({ arg }) =>
+        import("./svnPanels").then((m) => m.openSvnSwitchUrlDialog(rootOfKind(operationRepo(arg), "subversion"))),
     },
     {
       id: "svn.compareWithBranch",
@@ -1467,9 +1460,12 @@ export function registerVcsActions(): () => void {
       when: `${VCS} && ${SUBVERSION}`,
       visibleWhen: SUBVERSION,
       keywords: ["svn", "compare", "diff", "branch"],
-      run: ({ arg, ctx }) => {
+      run: async ({ arg, ctx }) => {
         const targetPath = focusedPaths(arg, ctx)[0] ?? null;
-        openSvnCompareWithBranchDialog(rootOfKind(operationRepo(arg), "subversion"), targetPath);
+        (await import("./svnPanels")).openSvnCompareWithBranchDialog(
+          rootOfKind(operationRepo(arg), "subversion"),
+          targetPath,
+        );
       },
     },
     {
@@ -1479,7 +1475,10 @@ export function registerVcsActions(): () => void {
       when: `${VCS} && ${SUBVERSION}`,
       visibleWhen: SUBVERSION,
       keywords: ["svn", "branches", "trunk", "tags"],
-      run: ({ arg }) => openSvnConfigureBranchesDialog(rootOfKind(operationRepo(arg), "subversion")),
+      run: ({ arg }) =>
+        import("./svnPanels").then((m) =>
+          m.openSvnConfigureBranchesDialog(rootOfKind(operationRepo(arg), "subversion")),
+        ),
     },
     {
       // Version Control › Show Tool Window Tab › Show Working Copies (`Svn.Show.Working.Copies`).
@@ -1501,7 +1500,7 @@ export function registerVcsActions(): () => void {
       when: `${VCS} && ${SUBVERSION}`,
       visibleWhen: SUBVERSION,
       keywords: ["svn", "working copy locked"],
-      run: ({ arg }) => void svnCleanup(rootOfKind(operationRepo(arg), "subversion")),
+      run: ({ arg }) => import("./svn").then((m) => m.svnCleanup(rootOfKind(operationRepo(arg), "subversion"))),
     },
     {
       id: "svn.lock",
@@ -1510,7 +1509,7 @@ export function registerVcsActions(): () => void {
       when: `${VCS} && ${SUBVERSION}`,
       visibleWhen: SUBVERSION,
       keywords: ["svn", "needs-lock"],
-      run: ({ arg, ctx }) => void svnLock(focusedPaths(arg, ctx)),
+      run: ({ arg, ctx }) => import("./svn").then((m) => m.svnLock(focusedPaths(arg, ctx))),
     },
     {
       id: "svn.unlock",
@@ -1519,7 +1518,7 @@ export function registerVcsActions(): () => void {
       when: `${VCS} && ${SUBVERSION}`,
       visibleWhen: SUBVERSION,
       keywords: ["svn"],
-      run: ({ arg, ctx }) => void svnUnlock(focusedPaths(arg, ctx)),
+      run: ({ arg, ctx }) => import("./svn").then((m) => m.svnUnlock(focusedPaths(arg, ctx))),
     },
     {
       id: "svn.relocate",
@@ -1528,7 +1527,7 @@ export function registerVcsActions(): () => void {
       when: `${VCS} && ${SUBVERSION}`,
       visibleWhen: SUBVERSION,
       keywords: ["svn", "repository url"],
-      run: ({ arg }) => void svnRelocate(rootOfKind(operationRepo(arg), "subversion")),
+      run: ({ arg }) => import("./svn").then((m) => m.svnRelocate(rootOfKind(operationRepo(arg), "subversion"))),
     },
     {
       id: "svn.properties",
@@ -1537,9 +1536,9 @@ export function registerVcsActions(): () => void {
       when: `${VCS} && ${SUBVERSION}`,
       visibleWhen: SUBVERSION,
       keywords: ["svn", "svn:ignore", "svn:needs-lock", "propset"],
-      run: ({ arg, ctx }) => {
+      run: async ({ arg, ctx }) => {
         const [path] = focusedPaths(arg, ctx);
-        if (path) showSvnProperties(path);
+        if (path) (await import("./svn")).showSvnProperties(path);
       },
     },
     {
@@ -1549,9 +1548,9 @@ export function registerVcsActions(): () => void {
       when: `${VCS} && ${SUBVERSION}`,
       visibleWhen: SUBVERSION,
       keywords: ["svn", "update", "depth", "revision"],
-      run: ({ arg, ctx }) => {
+      run: async ({ arg, ctx }) => {
         const paths = focusedPaths(arg, ctx);
-        openSvnUpdateOptionsDialog(rootOfKind(operationRepo(arg), "subversion"), paths);
+        (await import("./svnWcOps")).openSvnUpdateOptionsDialog(rootOfKind(operationRepo(arg), "subversion"), paths);
       },
     },
     {
@@ -1561,9 +1560,9 @@ export function registerVcsActions(): () => void {
       when: `${VCS} && ${SUBVERSION}`,
       visibleWhen: SUBVERSION,
       keywords: ["svn", "url", "clipboard"],
-      run: ({ arg, ctx }) => {
+      run: async ({ arg, ctx }) => {
         const [path] = focusedPaths(arg, ctx);
-        if (path) void svnCopyUrl(path);
+        if (path) await (await import("./svnWcOps")).svnCopyUrl(path);
       },
     },
     {
@@ -1573,8 +1572,8 @@ export function registerVcsActions(): () => void {
       when: `${VCS} && ${SUBVERSION}`,
       visibleWhen: SUBVERSION,
       keywords: ["svn", "svn:ignore", "ignore"],
-      run: ({ arg, ctx }) => {
-        void svnIgnoreNames(focusedPaths(arg, ctx));
+      run: async ({ arg, ctx }) => {
+        await (await import("./svnWcOps")).svnIgnoreNames(focusedPaths(arg, ctx));
       },
     },
     {
@@ -1584,8 +1583,8 @@ export function registerVcsActions(): () => void {
       when: `${VCS} && ${SUBVERSION}`,
       visibleWhen: SUBVERSION,
       keywords: ["svn", "svn:ignore", "extension"],
-      run: ({ arg, ctx }) => {
-        void svnIgnoreSharedExtension(focusedPaths(arg, ctx));
+      run: async ({ arg, ctx }) => {
+        await (await import("./svnWcOps")).svnIgnoreSharedExtension(focusedPaths(arg, ctx));
       },
     },
     {
@@ -1647,8 +1646,8 @@ export function registerVcsActions(): () => void {
       category: "Git",
       when: VCS,
       hidden: true,
-      run: ({ arg }) => {
-        if (arg) showStashChanges(arg as StashEntry);
+      run: async ({ arg }) => {
+        if (arg) (await import("./StashChanges")).showStashChanges(arg as StashEntry);
       },
     },
     {
@@ -1659,7 +1658,10 @@ export function registerVcsActions(): () => void {
       when: VCS,
       hidden: true,
       run: ({ arg }) => {
-        if (arg) return showStashDiff(arg as StashDiffRequest, workflowSettings().vcs.git.stashDiffTarget);
+        if (arg)
+          return import("./stashDiff").then((m) =>
+            m.showStashDiff(arg as StashDiffRequest, workflowSettings().vcs.git.stashDiffTarget),
+          );
       },
     },
     {
@@ -1669,7 +1671,7 @@ export function registerVcsActions(): () => void {
       when: VCS,
       hidden: true,
       run: ({ arg }) => {
-        if (arg) return showStashDiff(arg as StashDiffRequest, "local");
+        if (arg) return import("./stashDiff").then((m) => m.showStashDiff(arg as StashDiffRequest, "local"));
       },
     },
     {

@@ -1010,7 +1010,8 @@ export function packageLibraryRoots(): string[] {
 export function isLibraryPath(path: string): boolean {
   if (navigatedLibraryFiles.has(path)) return true;
   for (const { roots } of libraryRoots.values())
-    for (const r of roots) if (path === r || path.startsWith(r.endsWith("/") ? r : `${r}/`)) return true;
+    for (const r of roots)
+      if (path === r || (path.startsWith(r) && (r.endsWith("/") || path.charCodeAt(r.length) === 47))) return true;
   return false;
 }
 
