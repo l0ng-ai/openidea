@@ -47,15 +47,56 @@ const DEFAULT_PTY: (u16, u16) = (120, 30);
 
 type OutputFn = Arc<dyn Fn(OutputChunk) + Send + Sync>;
 
+/// Replaceable client endpoints for a run. The processing chain calls these;
+/// [`ProcessManager::reattach`] and [`ProcessManager::detach_output`] swap only this client.
+#[derive(Clone)]
+pub struct RunClient {
+    output: Arc<Mutex<OutputFn>>,
+    sink: Arc<Mutex<SharedSink>>,
+}
+
+impl RunClient {
+    pub fn new(sink: SharedSink, on_output: impl Fn(OutputChunk) + Send + Sync + 'static) -> Self {
+        Self { output: Arc::new(Mutex::new(Arc::new(on_output))), sink: Arc::new(Mutex::new(sink)) }
+    }
+
+    pub fn emit_output(&self, chunk: OutputChunk) {
+        let on_output = self.output.lock().clone();
+        on_output(chunk);
+    }
+
+    pub fn emit_event(&self, event: IdeEvent) {
+        let sink = self.sink.lock().clone();
+        sink.emit(event);
+    }
+
+    pub fn shared_sink(&self) -> SharedSink {
+        let client = self.clone();
+        Arc::new(move |event| client.emit_event(event))
+    }
+
+    fn replace_output(&self, on_output: OutputFn) {
+        *self.output.lock() = on_output;
+    }
+
+    fn replace_sink(&self, sink: SharedSink) {
+        *self.sink.lock() = sink;
+    }
+
+    fn detach_output(&self) {
+        self.replace_output(Arc::new(|_| {}));
+    }
+}
+
 struct RunOutputState {
     buffered: VecDeque<OutputChunk>,
     buffered_bytes: usize,
-    on_output: OutputFn,
+    handler: OutputFn,
 }
 
 impl RunOutputState {
-    fn new(on_output: OutputFn) -> Self {
-        Self { buffered: VecDeque::new(), buffered_bytes: 0, on_output }
+    fn new(handler: OutputFn) -> Self {
+        Self { buffered: VecDeque::new(), buffered_bytes: 0, handler }
     }
 
     fn emit(&mut self, chunk: OutputChunk) {
@@ -67,7 +108,7 @@ impl RunOutputState {
                 self.buffered_bytes = self.buffered_bytes.saturating_sub(chunk_len(&removed));
             }
         }
-        (self.on_output)(chunk);
+        (self.handler)(chunk);
     }
 }
 
@@ -137,6 +178,7 @@ struct Entry {
     stop: Option<StopCommand>,
     output: Mutex<RunOutputState>,
     sink: Mutex<SharedSink>,
+    client: RunClient,
     exited: AtomicBool,
     code: Mutex<Option<i32>>,
     stopping: AtomicBool,
@@ -516,6 +558,26 @@ impl ProcessManager {
         sink: SharedSink,
         on_output: Box<dyn Fn(OutputChunk) + Send + Sync>,
     ) -> IdeResult<RunInfo> {
+        let client = RunClient::new(sink, on_output);
+        let sink = client.shared_sink();
+        let on_output = {
+            let client = client.clone();
+            Box::new(move |chunk| client.emit_output(chunk))
+        };
+        self.start_tapped(root, config, options, client, sink, on_output)
+    }
+
+    /// Starts a run whose processing chain (`sink`, `on_output`) stays for the life of the
+    /// run. [`Self::reattach`] and [`Self::detach_output`] replace only `client`.
+    pub fn start_tapped(
+        &self,
+        root: &Path,
+        config: &RunConfig,
+        options: &StartOptions,
+        client: RunClient,
+        sink: SharedSink,
+        on_output: Box<dyn Fn(OutputChunk) + Send + Sync>,
+    ) -> IdeResult<RunInfo> {
         if config.command.trim().is_empty() {
             return Err(IdeError::invalid("run configuration has no command"));
         }
@@ -620,7 +682,7 @@ impl ProcessManager {
             return Err(IdeError::invalid("Go build and run requires the output console"));
         }
         if extras.emulate_terminal {
-            return self.start_pty(root, config, &inv, &cwd, &env, stop, options, sink, on_output, temp);
+            return self.start_pty(root, config, &inv, &cwd, &env, stop, options, sink, on_output, client, temp);
         }
 
         let mut cmd = Command::new(&inv.program);
@@ -705,6 +767,7 @@ impl ProcessManager {
             stop,
             output: Mutex::new(RunOutputState::new(on_output)),
             sink: Mutex::new(sink),
+            client,
             exited: AtomicBool::new(false),
             code: Mutex::new(None),
             stopping: AtomicBool::new(false),
@@ -782,6 +845,7 @@ impl ProcessManager {
         options: &StartOptions,
         sink: SharedSink,
         on_output: OutputFn,
+        client: RunClient,
         temp: TempFile,
     ) -> IdeResult<RunInfo> {
         let pair = native_pty_system()
@@ -864,6 +928,7 @@ impl ProcessManager {
             stop,
             output: Mutex::new(RunOutputState::new(on_output)),
             sink: Mutex::new(sink),
+            client,
             exited: AtomicBool::new(false),
             code: Mutex::new(None),
             stopping: AtomicBool::new(false),
@@ -1086,22 +1151,22 @@ impl ProcessManager {
         on_output: Box<dyn Fn(OutputChunk) + Send + Sync>,
     ) -> IdeResult<RunAttach> {
         let entry = self.entry(id)?;
-        *entry.sink.lock() = sink;
+        entry.client.replace_sink(sink);
         let buffered = {
-            let mut out = entry.output.lock();
+            let out = entry.output.lock();
             let chunks: Vec<OutputChunk> = out.buffered.iter().cloned().collect();
-            out.on_output = Arc::from(on_output);
+            entry.client.replace_output(Arc::from(on_output));
             chunks
         };
         Ok(RunAttach { info: entry.info(), config: entry.config.clone(), buffered })
     }
 
     /// Drops live client output callbacks when a remote window disconnects, keeping
-    /// running processes and their console ring buffers alive.
+    /// running processes, their processing chain and console ring buffers alive.
     pub fn detach_output(&self) {
         let entries: Vec<Arc<Entry>> = self.runs.lock().values().cloned().collect();
         for entry in entries {
-            entry.output.lock().on_output = Arc::new(|_| {});
+            entry.client.detach_output();
         }
     }
 
@@ -1884,6 +1949,7 @@ mod tests {
             stop: None,
             output: Mutex::new(RunOutputState::new(Arc::new(|_| {}))),
             sink: Mutex::new(Arc::new(|_| {})),
+            client: RunClient::new(Arc::new(|_| {}), |_| {}),
             exited: AtomicBool::new(false),
             code: Mutex::new(None),
             stopping: AtomicBool::new(false),
@@ -2273,7 +2339,8 @@ mod tests {
             job: None,
             stop: None,
             output: Mutex::new(RunOutputState::new(Arc::new(|_| {}))),
-            sink: Mutex::new(sink),
+            sink: Mutex::new(sink.clone()),
+            client: RunClient::new(sink, |_| {}),
             exited: AtomicBool::new(false),
             code: Mutex::new(None),
             stopping: AtomicBool::new(false),
