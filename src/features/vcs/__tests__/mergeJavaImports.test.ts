@@ -1,7 +1,7 @@
 import { history } from "@codemirror/commands";
 import { EditorState, Transaction, type TransactionSpec } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
-import { resolveJavaImportConflicts } from "../mergeJavaImports";
+import { deduplicateJavaImports, resolveJavaImportConflicts } from "../mergeJavaImports";
 import { mergeField, mergeHistory, revertResolved, startMerge, summarize, unresolved } from "../mergeModel";
 
 function createMergeState(left: string, base: string, right: string) {
@@ -268,5 +268,114 @@ describe("resolveJavaImportConflicts (#8326)", () => {
     expect(m.text).toBe(base);
     expect(summarize(m.state).conflicts).toBe(1);
     expect(unresolved(m.state)).toHaveLength(1);
+  });
+});
+
+describe("deduplicateJavaImports (#10879)", () => {
+  const dedup = (doc: string) => {
+    const state = EditorState.create({ doc });
+    const spec = deduplicateJavaImports(state);
+    return spec ? state.update(spec).state.doc.toString() : null;
+  };
+
+  it("removes duplicate imports while keeping the first occurrence", () => {
+    const doc = [
+      "package com.example;",
+      "",
+      "import java.util.List;",
+      "import java.util.Map;",
+      "import java.util.List;",
+      "import java.util.Set;",
+      "import java.util.Map;",
+      "",
+      "class App {}",
+      "",
+    ].join("\n");
+    expect(dedup(doc)).toBe(
+      [
+        "package com.example;",
+        "",
+        "import java.util.List;",
+        "import java.util.Map;",
+        "import java.util.Set;",
+        "",
+        "class App {}",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("deduplicates imports with different whitespace, static imports, and wildcards", () => {
+    const doc = [
+      "package app;",
+      "import java.util.List;",
+      "import java . util . List ;",
+      "import static java.util.Collections.emptyList;",
+      "import java.util.Collections;",
+      "import static java.util.Collections.emptyList;",
+      "import java.io.*;",
+      "import java.io.*;",
+      "class App {}",
+      "",
+    ].join("\n");
+    expect(dedup(doc)).toBe(
+      [
+        "package app;",
+        "import java.util.List;",
+        "import static java.util.Collections.emptyList;",
+        "import java.util.Collections;",
+        "import java.io.*;",
+        "class App {}",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("deduplicates imports even when the class body has syntax errors", () => {
+    const doc = [
+      "package app;",
+      "import java.util.List;",
+      "import java.util.List;",
+      "public class App {",
+      "  void broken( {",
+      "}",
+      "",
+    ].join("\n");
+    expect(dedup(doc)).toBe(
+      ["package app;", "import java.util.List;", "public class App {", "  void broken( {", "}", ""].join("\n"),
+    );
+  });
+
+  it("preserves comments and other statements sharing a line", () => {
+    const doc = [
+      "package app;",
+      "// keep comment",
+      "import java.util.List;",
+      "import java.util.List; // inline note",
+      "import java.util.Map; import java.util.Map;",
+      "class App {}",
+      "",
+    ].join("\n");
+    expect(dedup(doc)).toBe(
+      [
+        "package app;",
+        "// keep comment",
+        "import java.util.List;",
+        "// inline note",
+        "import java.util.Map;",
+        "class App {}",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("handles consecutive duplicate imports at EOF without a trailing newline", () => {
+    const doc = ["import a.A;", "import a.A;", "import a.A;"].join("\n");
+    expect(dedup(doc)).toBe("import a.A;\n");
+  });
+
+  it("returns null when there are no duplicate imports", () => {
+    const doc = ["package app;", "import a.A;", "import b.B;", "class App {}", ""].join("\n");
+    expect(dedup(doc)).toBeNull();
   });
 });
