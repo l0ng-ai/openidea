@@ -2682,6 +2682,13 @@ fn parallel_compilation_matches_sequential_outputs_byte_for_byte() {
 
 #[test]
 fn maven_build_without_declared_encoding_falls_back_to_project_encoding() {
+    // Maven 3.10 declares UTF-8 in its super POM, so the build has an encoding of its own there.
+    if let Some((_, mvn)) = tools()
+        && crate::maven::maven_version(&mvn.to_string_lossy()).is_some_and(|version| version >= (3, 10, 0))
+    {
+        eprintln!("skipped: needs a Maven before 3.10");
+        return;
+    }
     let stripped_pom = ROOT_POM.replace("<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>", "");
     assert_ne!(ROOT_POM, stripped_pom);
     let Some(f) = Fixture::new(&[("pom.xml", &stripped_pom)]) else {
