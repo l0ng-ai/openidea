@@ -7,6 +7,7 @@ import type { AgentChange, AgentCommit, AgentTask } from "@/bindings";
 import { CombinedDiffView, type CombinedDiffHandle, type CombinedDiffItem } from "@/features/vcs/CombinedDiff";
 import { commitFileDiffData, diffInput, openDiff, withChain, type DiffData } from "@/features/vcs/diffInput";
 import { repositoryPath } from "@/features/vcs/repositoryPaths";
+import { useFormFactor } from "@/platform/formFactor";
 import { tx } from "@/platform/i18n";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
 import { isSameOrInside } from "@/platform/paths";
@@ -17,6 +18,7 @@ import {
   fileIconName,
   Icon,
   IconButton,
+  type MenuItem,
   Select,
   showContextMenu,
   Spinner,
@@ -226,6 +228,7 @@ export function ChangesTab({ input }: { input: EditorInput }) {
 }
 
 function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
+  const phone = useFormFactor((s) => s.formFactor === "phone");
   useChangesRefresh(task.id);
   const { grouped: groupedView, changes: taskChanges, commits: taskCommits } = useTaskChanges(task.id);
   const scope = useChangesOptions((s) => s.scope);
@@ -483,6 +486,92 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
       ),
     [loading, view, rows, grouped, selected, diffTask],
   );
+  const changeScope = (id: string) => {
+    if (id === scope) return;
+    setChangesOptions({ scope: id === "turn" ? "turn" : "task" });
+    void refreshChanges(task.id);
+  };
+  const scopes = [
+    { id: "task", label: "Whole Task" },
+    { id: "turn", label: "Last Turn" },
+  ];
+  const comparisonBase = grouped ? "HEAD" : (head ?? task.base);
+  type ReviewAction = {
+    icon: string;
+    label: string;
+    disabled?: boolean;
+    run: () => void;
+  };
+  const actions: ReviewAction[] = [];
+  if (task.isolation === "worktree") {
+    actions.push({
+      icon: "check",
+      label: picked.length ? "Accept Selected Changes…" : "Accept All Changes…",
+      disabled: (!changes?.length && !commits.length) || busy,
+      run: () => void accept(),
+    });
+    if (task.applied)
+      actions.push({
+        icon: "diff-revert",
+        label: "Undo Accept",
+        disabled: busy,
+        run: () => {
+          void unacceptChanges(task.id)
+            .then((out) => {
+              if (out.skipped.length) {
+                const skippedNames = out.skipped.map((s) => s.path).join(", ");
+                notifications().notify({
+                  level: "warning",
+                  title: tx("Reverted accepted changes, some files kept"),
+                  body: tx`You changed them yourself, revert them by hand: ${skippedNames}.`,
+                });
+              } else {
+                notifications().notify({
+                  level: "info",
+                  title: tx("Reverted accepted changes"),
+                });
+              }
+            })
+            .catch((e: unknown) =>
+              notifications().notify({
+                level: "error",
+                title: tx("Cannot revert accepted changes"),
+                body: e instanceof Error ? e.message : String(e),
+              }),
+            );
+        },
+      });
+  }
+  const rollbackAction = {
+    icon: "revert",
+    label: rollbackExpired
+      ? "File rollback is unavailable because this checkpoint expired."
+      : picked.length
+        ? "Rollback Selected Changes…"
+        : "Rollback All Changes…",
+    disabled: rollbackExpired || !changes?.length || busy,
+    run: () => void rollback(),
+  };
+  const refreshAction: ReviewAction = {
+    icon: "refresh",
+    label: "Refresh",
+    run: () => void refreshChanges(task.id),
+  };
+  const grouping: MenuItem[] =
+    task.isolation === "worktree" && scope === "task"
+      ? [
+          { kind: "header", label: "Group By" },
+          {
+            id: "groupByCommit",
+            label: "Commit",
+            checked: grouped,
+            run: () => {
+              setChangesOptions({ groupByCommit: !grouped });
+              void refreshChanges(task.id);
+            },
+          },
+        ]
+      : [];
   return (
     <section className={styles.changes} aria-label={tx("Changes")}>
       <CombinedDiffView
@@ -501,119 +590,66 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
         }
         toolbarStart={
           <>
-            <Tabs
-              variant="compact"
-              aria-label="Changes to show"
-              activeId={scope}
-              onSelect={(id) => {
-                if (id === scope) return;
-                setChangesOptions({ scope: id === "turn" ? "turn" : "task" });
-                void refreshChanges(task.id);
-              }}
-              items={[
-                { id: "task", label: "Whole Task" },
-                { id: "turn", label: "Last Turn" },
-              ]}
-            />
-            {(scope === "turn" || grouped || head || task.base) && (
+            {phone ? (
+              <Select
+                variant="ghost"
+                aria-label="Changes to show"
+                className={styles.phoneScope}
+                value={scope}
+                onChange={changeScope}
+                options={scopes.map(({ id, label }) => ({ value: id, label }))}
+              />
+            ) : (
+              <Tabs
+                variant="compact"
+                aria-label="Changes to show"
+                activeId={scope}
+                onSelect={changeScope}
+                items={scopes}
+              />
+            )}
+            {(phone || scope === "turn" || comparisonBase) && (
               <span className={styles.changesSummary}>
-                {scope === "turn" ? (
-                  <T>Since the last turn started</T>
-                ) : (
-                  <>
-                    <T>vs</T> {grouped ? "HEAD" : (head ?? task.base)}
-                  </>
-                )}
+                {scope === "turn"
+                  ? !phone && <T>Since the last turn started</T>
+                  : comparisonBase && (
+                      <span className={styles.changesBase} title={comparisonBase}>
+                        <T>vs</T> {comparisonBase}
+                      </span>
+                    )}
                 {changes && changes.length > 0 && (
-                  <>
-                    {"  "}
+                  <span className={styles.changeStat}>
                     <span className={styles.added}>+{added}</span> <span className={styles.removed}>−{removed}</span>
-                  </>
+                  </span>
                 )}
               </span>
             )}
           </>
         }
+        phoneActions={
+          phone
+            ? [refreshAction, ...actions, ...grouping, { kind: "separator" }, { ...rollbackAction, danger: true }]
+            : undefined
+        }
         toolbarEnd={
           <>
-            {task.isolation === "worktree" && (
-              <>
-                <IconButton
-                  size="small"
-                  icon="check"
-                  title={picked.length ? "Accept Selected Changes…" : "Accept All Changes…"}
-                  disabled={(!changes?.length && !commits.length) || busy}
-                  onClick={() => void accept()}
-                />
-                {task.applied && (
-                  <IconButton
-                    size="small"
-                    icon="diff-revert"
-                    title="Undo Accept"
-                    disabled={busy}
-                    onClick={() => {
-                      void unacceptChanges(task.id)
-                        .then((out) => {
-                          if (out.skipped.length) {
-                            const skippedNames = out.skipped.map((s) => s.path).join(", ");
-                            notifications().notify({
-                              level: "warning",
-                              title: tx("Reverted accepted changes, some files kept"),
-                              body: tx`You changed them yourself, revert them by hand: ${skippedNames}.`,
-                            });
-                          } else {
-                            notifications().notify({
-                              level: "info",
-                              title: tx("Reverted accepted changes"),
-                            });
-                          }
-                        })
-                        .catch((e: unknown) =>
-                          notifications().notify({
-                            level: "error",
-                            title: tx("Cannot revert accepted changes"),
-                            body: e instanceof Error ? e.message : String(e),
-                          }),
-                        );
-                    }}
-                  />
-                )}
-              </>
-            )}
-            <IconButton
-              size="small"
-              icon="revert"
-              title={
-                rollbackExpired
-                  ? "File rollback is unavailable because this checkpoint expired."
-                  : picked.length
-                    ? "Rollback Selected Changes…"
-                    : "Rollback All Changes…"
-              }
-              disabled={rollbackExpired || !changes?.length || busy}
-              onClick={() => void rollback()}
-            />
-            <IconButton icon="refresh" title="Refresh" size="small" onClick={() => void refreshChanges(task.id)} />
-            {task.isolation === "worktree" && scope === "task" && (
+            {[...actions, rollbackAction, refreshAction].map((action) => (
+              <IconButton
+                key={action.icon}
+                size="small"
+                icon={action.icon}
+                title={action.label}
+                disabled={action.disabled}
+                onClick={action.run}
+              />
+            ))}
+            {grouping.length > 0 && (
               <IconButton
                 size="small"
                 icon="eye"
                 title="View Options"
                 aria-haspopup="menu"
-                onClick={(e) =>
-                  showContextMenu(e, [
-                    { kind: "header", label: "Group By" },
-                    {
-                      id: "groupByCommit",
-                      label: "Commit",
-                      checked: grouped,
-                      run: () => {
-                        setChangesOptions({ groupByCommit: !grouped });
-                        void refreshChanges(task.id);
-                      },
-                    },
-                  ])
-                }
+                onClick={(e) => showContextMenu(e, grouping)}
               />
             )}
           </>

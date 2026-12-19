@@ -75,7 +75,7 @@ import {
 import { badgeKind } from "@/ui/symbolKind";
 import { projectScopeForPath } from "@/ui/folderPresentation";
 import { isConfiguredLibraryDirectory, prepareLibraryTargets } from "./addLibrary";
-import { contextMenuItems, newMenuItems, projectViewMenuGroupContext } from "./contextMenu";
+import { contextMenuItems, newMenuItems, prepareNewMenu, projectViewMenuGroupContext } from "./contextMenu";
 import { openNewPopup } from "./newPopupModel";
 import {
   applyOutline,
@@ -1201,6 +1201,7 @@ export function ProjectView() {
     void Promise.all([
       prepareMenuGroups("projectView", contributionContext),
       prepareLibraryTargets(target.filter((n) => !n.virtualFolder)),
+      prepareNewMenu(target),
     ]).then(() => {
       if (useProjectTree.getState().mode !== state.mode) return;
       const items = contextMenuItems(target, at, { contributionContext });
@@ -1661,7 +1662,7 @@ export function ProjectView() {
         selected={selected}
         onSelectionChange={onSelectionChange}
         onActivate={onActivate}
-        showPhoneMenu={(n) => !n.placeholder && !n.member && (!n.group || !!n.virtualFolder)}
+        showPhoneMenu={(n) => n.key === lead && !n.placeholder && !n.member && (!n.group || !!n.virtualFolder)}
         onContextMenu={onContextMenu}
       />
       {drag &&

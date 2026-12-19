@@ -209,7 +209,11 @@ describe("color schemes", () => {
     const customs = {
       "custom-j": { name: "J", parent: "dark" as const, attributes: { "java.className": { foreground: "#123456" } } },
     };
-    for (const id of ids) expect(resolvedAttribute("custom-j", id, customs)?.foreground).toBe("#123456");
+    for (const id of ids.slice(0, 3)) expect(resolvedAttribute("custom-j", id, customs)?.foreground).toBe("#123456");
+    // Type parameters have their own colour in the built-in themes (#11378), Kotlin's falling back to Java's.
+    expect(resolvedAttribute("custom-j", "java.typeParameter", customs)?.foreground).toBe("#16baac");
+    expect(resolvedAttribute("light", "java.typeParameter")?.foreground).toBe("#007e8a");
+    expect(resolvedAttribute("dark", "kotlin.typeParameter")?.foreground).toBe("#16baac");
     const css = schemeCss("dark", { dark: { "java.enum": { foreground: "#4ec9b0" } } });
     expect(css).toContain("--syn-java-enum: #4ec9b0 !important");
     expect(css).not.toMatch(/:root \{[^}]*--syn-java-enum/);

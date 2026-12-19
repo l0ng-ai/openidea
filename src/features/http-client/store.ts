@@ -14,7 +14,13 @@ import {
 } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { writeClipboardText } from "@/platform/clipboard";
-import { editorService, notifications, showServiceView, showStatusInfo } from "@/workbench/contributions";
+import {
+  editorService,
+  notifications,
+  notifyHttpEnvironmentChanged,
+  showServiceView,
+  showStatusInfo,
+} from "@/workbench/contributions";
 
 export const SERVICE_VIEW = "httpClient";
 // Same bound as ide_http::history::MAX_ENTRIES. Only recent rows keep their bodies in the UI.
@@ -81,7 +87,11 @@ export const useHttpClient = create<HttpClientState>(() => ({
 }));
 
 export function setEnvironment(path: string, env: string | null) {
+  let changed = false;
   useHttpClient.setState((s) => {
+    const prev = s.envByFile[path] ?? null;
+    if (prev === (env ?? null)) return s;
+    changed = true;
     const envByFile = { ...s.envByFile };
     if (env) envByFile[path] = env;
     else delete envByFile[path];
@@ -92,6 +102,7 @@ export function setEnvironment(path: string, env: string | null) {
     }
     return { envByFile };
   });
+  if (changed) notifyHttpEnvironmentChanged(path, env ?? null);
 }
 
 let projectGeneration = 0;

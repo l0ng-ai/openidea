@@ -543,7 +543,8 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
     ...syn(`javascript.${id}`, name, [JS], token, { inherit: "type" }),
     language: JS,
   })),
-  // IntelliJ's Java kinds of type: unset, they keep the class name's colour.
+  // IntelliJ's Java kinds of type: unset, they keep the class name's colour (type parameters have
+  // their own in the built-in themes).
   ...(
     [
       ["interface", "Classes › Interface name", "java-interface"],
@@ -631,6 +632,7 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
       ["extensionCall", "Identifiers › Extension function call", "kotlin-extension-call", "function-call"],
       ["packageCall", "Identifiers › Package-level function call", "kotlin-package-call", "function-call"],
       ["enumEntry", "Classes › Enum entry", "kotlin-enum-entry", "constant"],
+      ["typeParameter", "Classes › Type parameter", "kotlin-type-parameter", "java-type-parameter"],
     ] as const
   ).map(([id, name, token, inherit]) => ({
     ...syn(`kotlin.${id}`, name, ["Kotlin"], token, { inherit, defaultItalic: id === "enumEntry" }),
@@ -653,6 +655,7 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
       ["promotedProperty", "Identifiers › Promoted property", "php-promoted-property", "param"],
       ["enumCase", "Classes › Enum case", "php-enum-case", "constant"],
       ["classConstant", "Identifiers › Class constant", "php-class-constant", "constant"],
+      ["classReference", "Classes › Class reference", "php-class-reference", "type"],
       ["cast", "Braces and Operators › Cast", "php-cast", "builtin-type"],
       ["attributeBracket", "Attributes › Attribute brackets", "php-attribute-bracket", "decorator"],
     ] as const

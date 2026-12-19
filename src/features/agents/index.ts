@@ -89,6 +89,7 @@ import {
   closeAndNewTask,
   connect,
   disconnect,
+  hasUnsentImages,
   openHome,
   openTaskWithPrompt,
   refreshModels,
@@ -98,6 +99,7 @@ import {
   setAutoResumeOnce,
   trackNetworkOnline,
   trackPromptHistory,
+  trackRemovedElsewhere,
   useAgents,
   sessionLocation,
 } from "./store";
@@ -145,6 +147,18 @@ function trackAutomationPromptDirty(): () => void {
   };
 }
 
+function trackUnsentImages(): () => void {
+  const sync = () => setContext("unsentAgentImages", hasUnsentImages());
+  sync();
+  const off = useAgents.subscribe((s, prev) => {
+    if (s.composers !== prev.composers || s.stashes !== prev.stashes || s.queuedEdits !== prev.queuedEdits) sync();
+  });
+  return () => {
+    off();
+    clearContext("unsentAgentImages");
+  };
+}
+
 /** A lightweight editor window has agents only once it shows a conversation. */
 const agentsHere = () => !auxiliaryWindow() || useAgents.getState().loaded;
 
@@ -162,7 +176,9 @@ export function activate(): () => void {
   const disposers = [
     activateTaskWindows(),
     trackAutomationPromptDirty(),
+    trackUnsentImages(),
     trackPromptHistory(),
+    trackRemovedElsewhere(),
     trackNetworkOnline(),
     onPhoneReconnect({
       async resume(signal) {

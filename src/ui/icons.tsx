@@ -33,6 +33,7 @@ const RAW = import.meta.glob<string>(["./expui/**/*.svg", "./openidea/**/*.svg",
 });
 
 const ICONS = {
+  "openidea-mark": "openidea/general/openideaMark",
   "project-android": "brands/android",
   "project-flutter": "brands/flutter",
   "project-vite": "brands/vite",
@@ -537,6 +538,7 @@ const ICONS = {
   remote: "openidea/general/remote",
   p2p: "openidea/general/p2p",
   mobile: "openidea/general/mobile",
+  "rotate-device": "openidea/general/rotateDevice",
   "file-new": "openidea/general/newFile",
   "browser-chrome": "openidea/browsers/chrome",
   "browser-chromium": "openidea/browsers/chromium",

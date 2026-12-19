@@ -706,10 +706,25 @@ describe("session events", () => {
     handleDebugEvent(77, { kind: "continued", threadId: 1, allThreadsContinued: true });
     expect(useDebug.getState().sessions[77]!.status).toBe("running");
     expect(getContext().debugSessionPaused).toBe(false);
-    handleDebugEvent(77, { kind: "exited", code: 0 });
+    handleDebugEvent(77, { kind: "exited", code: 0, signal: null });
     handleDebugEvent(77, { kind: "terminated" });
     expect(useDebug.getState().sessions[77]!.status).toBe("terminated");
     expect(getContext().debugSessionActive).toBe(false);
+  });
+
+  it("prints the signal that stopped a program when the adapter sent no exit code", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    adoptSession(78);
+    handleDebugEvent(78, { kind: "exited", code: 143, signal: 15 });
+    handleDebugEvent(78, { kind: "terminated" });
+    expect(useDebug.getState().sessions[78]!.exitCode).toBe(143);
+    expect(
+      useDebug
+        .getState()
+        .console[78]!.map((l) => l.text)
+        .join(""),
+    ).toContain("Process finished with exit code 143 (interrupted by signal 15:SIGTERM)");
+    expect(useDebug.getState().sessions[78]!.status).toBe("terminated");
   });
 
   it("enables Stop for the selected session tab only (#4738)", () => {

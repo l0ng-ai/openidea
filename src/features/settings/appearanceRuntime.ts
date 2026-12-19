@@ -9,6 +9,7 @@ import { executeAction, type Action } from "@/platform/actions";
 import { editorPrefs } from "@/platform/editorSettings";
 import { uiFontFamily, uiIconFaces } from "@/platform/fonts";
 import { call, commands, isTauri } from "@/platform/ipc";
+import { hasMachineRoute } from "@/platform/tauriCore";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { loadSystemFonts, useSystemFontStore } from "@/platform/systemFonts";
@@ -189,6 +190,7 @@ export function applyLigatures(raw: unknown, root: HTMLElement = document.docume
 let lastZoom = 100;
 
 function applyZoom(percent: number, root: HTMLElement) {
+  if (hasMachineRoute()) return;
   if (percent === lastZoom && (isTauri() || !root.style.zoom)) return;
   lastZoom = percent;
   if (isTauri()) {
@@ -367,8 +369,9 @@ export function installIdleSave(config: () => { enabled: boolean; seconds: numbe
     clearTimeout(timer);
     const { enabled, seconds } = config();
     if (!enabled || !useProject.getState().project) return;
-    // Only after input: an idle IDE with nothing typed has nothing to save.
-    timer = setTimeout(() => void executeAction("file.save"), seconds * 1000);
+    // Only after input: an idle IDE with nothing typed has nothing to save. Untitled buffers have
+    // no file yet: saving one asks where, which an idle save must not.
+    timer = setTimeout(() => void executeAction("file.save", { skipUntitled: true }), seconds * 1000);
   };
   for (const ev of INPUT_EVENTS) window.addEventListener(ev, arm, { capture: true, passive: true });
   return () => {

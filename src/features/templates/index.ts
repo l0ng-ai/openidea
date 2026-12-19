@@ -143,7 +143,8 @@ function registerNewMenuGroups(): () => void {
             if (t.id === "file") return false;
             if (t.id === "tomcat-context") return tomcat;
             const types = templateProjectTypes[t.id];
-            return !types || !ctx.projectType || types.includes(ctx.projectType);
+            const known = ctx.projectTypes;
+            return !types || !known?.length || types.some((type) => known.includes(type));
           })
           .map((t) => ({
             kind: "action",

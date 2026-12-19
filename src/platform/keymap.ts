@@ -39,6 +39,7 @@ import { resharperWindows } from "./keymaps/resharper-windows";
 import { usePlatform } from "./platformInfo";
 import { tx } from "./i18n";
 import { isImeKey } from "./ime";
+import { insertPastCmdGuard } from "./webkitCmdInput";
 import { isPageSwipe, PAGE_SWIPE_EVENT } from "./pageSwipe";
 
 export type Keymap = Record<string, string[]>;
@@ -734,6 +735,40 @@ function moveFieldCaret(field: HTMLInputElement | HTMLTextAreaElement, key: stri
   return true;
 }
 
+/**
+ * Runs an editor action's `fieldEdit` on a writable text field: on its selection, or on the
+ * word at its caret. The new text is typed in, so the field's undo and change events see it.
+ * False when there is nothing to change.
+ */
+function editField(target: EventTarget | null, { edit, word }: NonNullable<Action["fieldEdit"]>): boolean {
+  if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) return false;
+  if (target.readOnly || target.disabled) return false;
+  if (target instanceof HTMLInputElement && !TEXT_INPUT_TYPES.has(target.type)) return false;
+  const value = target.value;
+  let from = target.selectionStart ?? 0;
+  let to = target.selectionEnd ?? from;
+  const isWord = (at: number) => at >= 0 && at < value.length && word.test(value[at]!);
+  if (from === to) {
+    while (isWord(from - 1)) from--;
+    while (isWord(to)) to++;
+  }
+  if (from === to) return false;
+  const text = edit(value.slice(from, to));
+  if (text === null || text === value.slice(from, to)) return false;
+  target.setSelectionRange(from, to);
+  const typed =
+    typeof document.execCommand === "function" &&
+    insertPastCmdGuard(() => document.execCommand("insertText", false, text));
+  if (!typed) {
+    target.setRangeText(text, from, to);
+    target.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  target.setSelectionRange(from, from + text.length);
+  return true;
+}
+
+const TEXT_INPUT_TYPES: ReadonlySet<string> = new Set(["text", "search", "url", "tel", ""]);
+
 function isPlainTextField(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
   if (!el || !el.tagName) return false;
@@ -1159,6 +1194,19 @@ export function installKeyboardDispatcher(
           reset();
           return;
         }
+      }
+      // An editor edit pressed in a text field changes the field's selected text the same way.
+      if (
+        action?.fieldEdit &&
+        !restricted &&
+        (!limit || limit(id)) &&
+        !actionEnabledForKey(action, e) &&
+        editField(e.composedPath()[0] ?? e.target, action.fieldEdit)
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        reset();
+        return;
       }
       if (
         action &&

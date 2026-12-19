@@ -205,6 +205,7 @@ pub fn sanitize_forwarded(mut event: PluginEvent) -> Option<PluginEvent> {
             | PluginEvent::OutputChanged { .. }
             | PluginEvent::RevealOutput { .. }
             | PluginEvent::ContextChanged { .. }
+            | PluginEvent::HttpEnvironmentChanged { .. }
             | PluginEvent::TaskStarted { .. }
             | PluginEvent::TaskProgress { .. }
             | PluginEvent::TaskEnded { .. }

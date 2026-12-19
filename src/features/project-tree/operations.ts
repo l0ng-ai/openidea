@@ -493,7 +493,10 @@ export function findFileUsages(path: string) {
   return showFileUsages(path);
 }
 
-/** Reload from Disk: re-reads the selected folders (and the folders of selected files) and their open documents. */
+/**
+ * Reload from Disk: re-reads the selected folders (and the folders of selected files) and their open documents,
+ * and reports what changed below them without the file watcher seeing it, as IDEA's Synchronize does.
+ */
 export async function reloadFromDisk(nodes: ProjectNode[] = selectedNodes()) {
   const targets = nodes.filter((n) => !n.placeholder);
   if (!targets.length) return;
@@ -505,7 +508,8 @@ export async function reloadFromDisk(nodes: ProjectNode[] = selectedNodes()) {
       ? [...unavailableRoots].filter((r) => [...dirs].some((d) => isSameOrInside(d, r)) && !listings.has(r))
       : [];
   if (missingRoots.length) await Promise.all(missingRoots.map((r) => loadDir(r, true)));
-  await reloadLoadedDirs([...loaded, ...dirs]);
+  const available = targets.filter((n) => !isUnavailablePath(n.path)).map((n) => n.path);
+  await Promise.all([reloadLoadedDirs([...loaded, ...dirs]), projectFs(get().root ?? "/").refresh(available)]);
   const files = targets.filter((n) => !n.dir && !isUnavailablePath(n.path)).map((n) => n.path);
   if (files.length) delegate("file.reloadFromDisk", files);
 }
@@ -526,6 +530,8 @@ export async function deleteSelection(nodes: ProjectNode[] = selectedNodes()) {
   const answer = await confirmChecked({
     title: "Delete",
     ok: "Delete",
+    // On macOS Cancel has the focus and Delete stays the default; elsewhere Delete has it.
+    focusCancel: usePlatform.getState().os === "macos",
     presentation: searchable ? "form" : undefined,
     checkbox: searchable ? "Safe delete (with usage search)" : undefined,
     checked: searchable && safeDeleteEnabled(),

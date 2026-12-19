@@ -3743,7 +3743,6 @@
   "suspended": "wstrzymany",
   "e.g. order.total > 100": "np. order.total > 100",
   "e.g. 5 or >= 3": "np. 5 lub >= 3",
-  "Value: {expression}": "Wartość: {expression}",
   "Cannot attach to {name} ({pid})": "Nie można podłączyć do {name} ({pid})",
   "“{name}” can't be watched": "Nie można dodawać obserwacji dla “{name}”",
   "(deleted)": "(usunięto)",

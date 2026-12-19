@@ -1,0 +1,538 @@
+package ai.openidea.android.preview;
+
+import com.android.ide.common.rendering.api.HardwareConfig;
+import com.android.ide.common.rendering.api.ILayoutPullParser;
+import com.android.ide.common.rendering.api.RecyclableImage;
+import com.android.ide.common.rendering.api.RenderSession;
+import com.android.ide.common.rendering.api.ResourceNamespace;
+import com.android.ide.common.rendering.api.Result;
+import com.android.ide.common.rendering.api.SessionParams;
+import com.android.ide.common.resources.ResourceResolver;
+import com.android.ide.common.resources.configuration.FolderConfiguration;
+import com.android.layoutlib.bridge.Bridge;
+import com.android.layoutlib.bridge.android.RenderParamsFlags;
+import com.android.resources.Density;
+import com.android.resources.ScreenOrientation;
+import com.android.resources.ScreenRound;
+import com.android.resources.ScreenSize;
+import java.awt.image.BufferedImage;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Enumeration;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+import javax.imageio.ImageIO;
+
+/**
+ * Owns layoutlib Bridge lifecycle, platform runtime unpacking, ResourceSystem,
+ * ProjectClassLoader, and XML / Compose rendering to PNG.
+ */
+public final class BridgeHost {
+    public static final class RenderOutcome {
+        public final Path pngPath;
+        public final int width;
+        public final int height;
+        public final List<Diagnostic> diagnostics;
+        public final int filteredStubCount;
+
+        public RenderOutcome(Path pngPath, int width, int height, List<Diagnostic> diagnostics, int filteredStubCount) {
+            this.pngPath = pngPath;
+            this.width = width;
+            this.height = height;
+            this.diagnostics = diagnostics;
+            this.filteredStubCount = filteredStubCount;
+        }
+    }
+
+    private final Bridge bridge = new Bridge();
+    private final PreviewLayoutLog bootLog = new PreviewLayoutLog();
+    private ResourceSystem resourceSystem;
+    private boolean initialized;
+
+    private List<Path> resDirs = new ArrayList<>();
+    private List<Path> aarResDirs = new ArrayList<>();
+    private List<Path> assetDirs = new ArrayList<>();
+    private List<Path> classpath = new ArrayList<>();
+    private String applicationId = "com.example.preview";
+    private RClassRegistry rClassRegistry;
+    private ProjectClassLoader projectClassLoader;
+
+    public synchronized void configure(
+            Path engineDir,
+            List<Path> resDirs,
+            List<Path> aarResDirs,
+            List<Path> assetDirs,
+            List<Path> classpath,
+            String applicationId) throws IOException {
+        if (!initialized) {
+            initBridge(engineDir);
+        }
+        this.resDirs = resDirs != null ? new ArrayList<>(resDirs) : new ArrayList<>();
+        this.aarResDirs = aarResDirs != null ? new ArrayList<>(aarResDirs) : new ArrayList<>();
+        this.assetDirs = assetDirs != null ? new ArrayList<>(assetDirs) : new ArrayList<>();
+        this.classpath = classpath != null ? new ArrayList<>(classpath) : new ArrayList<>();
+        if (applicationId != null && !applicationId.isBlank()) {
+            this.applicationId = applicationId;
+        }
+        if (this.projectClassLoader != null) {
+            try {
+                this.projectClassLoader.close();
+            } catch (IOException ignored) {
+            }
+        }
+        this.rClassRegistry = new RClassRegistry();
+        this.rClassRegistry.indexExplodedAars(this.aarResDirs);
+        this.projectClassLoader = ProjectClassLoader.create(
+                this.classpath, this.rClassRegistry, Bridge.class.getClassLoader());
+    }
+
+    private void initBridge(Path engineDir) throws IOException {
+        Path jarsDir = Files.isDirectory(engineDir.resolve("jars")) ? engineDir.resolve("jars") : engineDir;
+        Path runtimeDir = ensureRuntimeUnpacked(engineDir, jarsDir);
+        Path frameworkResJar = findSingleJar(jarsDir, "layoutlib-resources-");
+        if (frameworkResJar == null) {
+            throw new IOException("layoutlib-resources-*.jar not found in " + jarsDir);
+        }
+        this.resourceSystem = new ResourceSystem(frameworkResJar, engineDir.resolve("framework-res"));
+
+        Map<String, String> platformProperties = loadBuildProp(runtimeDir.resolve("build.prop"));
+        Path fontsDir = runtimeDir.resolve("data").resolve("fonts");
+        Path nativeLibDir = runtimeDir.resolve("data").resolve(nativePlatformDir()).resolve("lib64");
+        Path icuFile = findIcuData(runtimeDir.resolve("data").resolve("icu"));
+        Path hyphenDir = runtimeDir.resolve("data").resolve("hyphen-data");
+        Path genericKcm = runtimeDir.resolve("data").resolve("keyboards").resolve("Generic.kcm");
+        String[] keyboardPaths = Files.isRegularFile(genericKcm)
+                ? new String[] { genericKcm.toAbsolutePath().toString() }
+                : new String[0];
+
+        Map<String, Map<String, Integer>> enumValueMap = resourceSystem.getFrameworkEnumValueMap();
+        boolean ok = bridge.init(
+                platformProperties,
+                fontsDir.toFile(),
+                nativeLibDir.toAbsolutePath().toString(),
+                icuFile.toAbsolutePath().toString(),
+                hyphenDir.toAbsolutePath().toString(),
+                keyboardPaths,
+                enumValueMap,
+                bootLog);
+        if (!ok) {
+            throw new IOException("Bridge.init() returned false; check stderr logs and --add-opens flags");
+        }
+        this.initialized = true;
+        System.err.println("[preview] Bridge initialized successfully (nativeLibDir=" + nativeLibDir + ")");
+    }
+
+    private static Path ensureRuntimeUnpacked(Path engineDir, Path jarsDir) throws IOException {
+        Path runtimeDir = engineDir.resolve("runtime");
+        if (Files.isRegularFile(runtimeDir.resolve("build.prop"))
+                && Files.isDirectory(runtimeDir.resolve("data").resolve("fonts"))) {
+            return runtimeDir;
+        }
+        Path runtimeJar = findRuntimeJar(jarsDir);
+        if (runtimeJar == null) {
+            throw new IOException("layoutlib-runtime-*.jar not found in " + jarsDir);
+        }
+        Path marker = runtimeDir.resolve(".runtime.fingerprint");
+        String fingerprint = runtimeJar.getFileName().toString() + ":" + Files.size(runtimeJar) + ":"
+                + Files.getLastModifiedTime(runtimeJar).toMillis();
+        if (Files.isRegularFile(marker) && Files.readString(marker, StandardCharsets.UTF_8).trim().equals(fingerprint)) {
+            return runtimeDir;
+        }
+        Files.createDirectories(runtimeDir);
+        System.err.println("[preview] Unpacking " + runtimeJar.getFileName() + " -> " + runtimeDir);
+        try (ZipFile zip = new ZipFile(runtimeJar.toFile())) {
+            Enumeration<? extends ZipEntry> entries = zip.entries();
+            while (entries.hasMoreElements()) {
+                ZipEntry entry = entries.nextElement();
+                Path target = runtimeDir.resolve(entry.getName()).normalize();
+                if (!target.startsWith(runtimeDir.normalize())) {
+                    continue;
+                }
+                if (entry.isDirectory()) {
+                    Files.createDirectories(target);
+                } else {
+                    Files.createDirectories(target.getParent());
+                    try (InputStream in = zip.getInputStream(entry)) {
+                        Files.copy(in, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    }
+                }
+            }
+        }
+        Files.writeString(marker, fingerprint, StandardCharsets.UTF_8);
+        return runtimeDir;
+    }
+
+    private static Path findRuntimeJar(Path jarsDir) throws IOException {
+        String osSuffix;
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        String arch = System.getProperty("os.arch", "").toLowerCase(Locale.ROOT);
+        boolean isArm = arch.contains("aarch64") || arch.contains("arm64");
+        if (os.contains("win")) {
+            osSuffix = "-win.jar";
+        } else if (os.contains("mac")) {
+            osSuffix = isArm ? "-mac-arm.jar" : "-mac.jar";
+        } else {
+            osSuffix = isArm ? "-linux-arm.jar" : "-linux.jar";
+        }
+        try (var stream = Files.list(jarsDir)) {
+            List<Path> candidates = stream
+                    .filter(p -> p.getFileName().toString().startsWith("layoutlib-runtime-")
+                            && p.getFileName().toString().endsWith(".jar"))
+                    .toList();
+            for (Path p : candidates) {
+                if (p.getFileName().toString().endsWith(osSuffix)) {
+                    return p;
+                }
+            }
+            return candidates.isEmpty() ? null : candidates.get(0);
+        }
+    }
+
+    private static Path findSingleJar(Path dir, String prefix) throws IOException {
+        try (var stream = Files.list(dir)) {
+            return stream
+                    .filter(p -> p.getFileName().toString().startsWith(prefix)
+                            && p.getFileName().toString().endsWith(".jar"))
+                    .findFirst()
+                    .orElse(null);
+        }
+    }
+
+    private static Path findIcuData(Path icuDir) throws IOException {
+        try (var stream = Files.list(icuDir)) {
+            return stream
+                    .filter(p -> p.getFileName().toString().endsWith(".dat"))
+                    .findFirst()
+                    .orElseThrow(() -> new IOException("No ICU .dat file found in " + icuDir));
+        }
+    }
+
+    private static String nativePlatformDir() {
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        if (os.contains("win")) {
+            return "win";
+        }
+        // The arm64 runtimes unpack next to the x64 ones, as `<os>-arm`.
+        String arch = System.getProperty("os.arch", "").toLowerCase(Locale.ROOT);
+        String suffix = arch.equals("aarch64") || arch.equals("arm64") ? "-arm" : "";
+        return (os.contains("mac") ? "mac" : "linux") + suffix;
+    }
+
+    private static Map<String, String> loadBuildProp(Path buildProp) throws IOException {
+        Map<String, String> props = new HashMap<>();
+        if (Files.isRegularFile(buildProp)) {
+            for (String line : Files.readAllLines(buildProp, StandardCharsets.UTF_8)) {
+                String trimmed = line.trim();
+                if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                    continue;
+                }
+                int eq = trimmed.indexOf('=');
+                if (eq > 0) {
+                    props.put(trimmed.substring(0, eq).trim(), trimmed.substring(eq + 1).trim());
+                }
+            }
+        }
+        props.putIfAbsent("ro.build.version.sdk", "35");
+        return props;
+    }
+
+    public synchronized List<PreviewClassScanner.DiscoveredPreview> listComposePreviews(
+            List<Path> classDirs,
+            List<Path> extraClasspath,
+            Path sourceFile,
+            String expectedPackage) throws IOException {
+        List<Path> combinedCp = new ArrayList<>();
+        if (this.classpath != null) {
+            combinedCp.addAll(this.classpath);
+        }
+        if (extraClasspath != null) {
+            combinedCp.addAll(extraClasspath);
+        }
+        return PreviewClassScanner.scan(classDirs, combinedCp, sourceFile, expectedPackage);
+    }
+
+    public synchronized RenderOutcome renderXml(
+            Path layoutFile,
+            Path outPng,
+            int widthPx,
+            int heightPx,
+            int densityDpi,
+            boolean night,
+            String locale,
+            String theme,
+            int apiLevel) throws Exception {
+        ensureConfigured();
+        PreviewLayoutLog log = new PreviewLayoutLog();
+        String language = extractLanguage(locale);
+        FolderConfiguration folderConfig = ResourceSystem.createFolderConfiguration(
+                widthPx, heightPx, densityDpi, night, locale, apiLevel);
+        ResourceResolver resolver = resourceSystem.buildResolver(
+                aarResDirs, resDirs, folderConfig, theme, language);
+        resolver.setLogger(log);
+
+        ILayoutPullParser parser = LayoutPullParser.fromFile(layoutFile, ResourceNamespace.RES_AUTO);
+        return executeRender(
+                parser,
+                SessionParams.RenderingMode.NORMAL,
+                resolver,
+                log,
+                outPng,
+                widthPx,
+                heightPx,
+                densityDpi,
+                locale,
+                1.0f,
+                false,
+                false,
+                apiLevel,
+                false);
+    }
+
+    public synchronized RenderOutcome renderCompose(
+            String fqcn,
+            String method,
+            Path outPng,
+            Integer widthDp,
+            Integer heightDp,
+            int densityDpi,
+            boolean night,
+            String locale,
+            float fontScale,
+            boolean showBackground,
+            String backgroundColor,
+            boolean showSystemUi,
+            int wallpaper,
+            String device,
+            String theme,
+            int apiLevel,
+            String previewWrapperProvider,
+            String parameterProvider,
+            int parameterProviderIndex) throws Exception {
+        ensureConfigured();
+        PreviewLayoutLog log = new PreviewLayoutLog();
+
+        if (!ComposeSession.isComposeViewAdapterAvailable(projectClassLoader)) {
+            log.add("error", "MISSING_UI_TOOLING",
+                    "androidx.compose.ui.tooling.ComposeViewAdapter was not found on the variant classpath. "
+                            + "Add debugImplementation(\"androidx.compose.ui:ui-tooling\") to the module.");
+            throw new IllegalStateException(
+                    "MISSING_UI_TOOLING: androidx.compose.ui:ui-tooling is required to render Compose previews.");
+        }
+
+        ComposeSession.DeviceSpecOverride specOverride = ComposeSession.parseDeviceSpec(device);
+        int effectiveDensity = densityDpi > 0
+                ? densityDpi
+                : (specOverride.densityDpi != null ? specOverride.densityDpi : 420);
+        Integer effectiveWidthDp = widthDp != null ? widthDp : specOverride.widthDp;
+        Integer effectiveHeightDp = heightDp != null ? heightDp : specOverride.heightDp;
+
+        int viewportWidthDp = effectiveWidthDp != null ? effectiveWidthDp : 411;
+        int viewportHeightDp = effectiveHeightDp != null ? effectiveHeightDp : 891;
+        int effectiveWidthPx = Math.max(1, Math.round(viewportWidthDp * effectiveDensity / 160f));
+        int effectiveHeightPx = Math.max(1, Math.round(viewportHeightDp * effectiveDensity / 160f));
+
+        int effectiveParamIndex = ComposeSession.validateParameterProvider(
+                projectClassLoader, parameterProvider, parameterProviderIndex, log);
+
+        if (wallpaper >= 0) {
+            log.add("info", "WALLPAPER_PREVIEW",
+                    "Wallpaper preset #" + wallpaper + " requested; dynamic wallpaper tinting uses theme defaults.");
+        }
+
+        String language = extractLanguage(locale);
+        FolderConfiguration folderConfig = ResourceSystem.createFolderConfiguration(
+                effectiveWidthPx, effectiveHeightPx, effectiveDensity, night, locale, apiLevel);
+        String effectiveTheme = (theme != null && !theme.isBlank())
+                ? theme
+                : (night ? "@android:style/Theme.Material.NoActionBar" : "@android:style/Theme.Material.Light.NoActionBar");
+        ResourceResolver resolver = resourceSystem.buildResolver(
+                aarResDirs, resDirs, folderConfig, effectiveTheme, language);
+        resolver.setLogger(log);
+
+        String syntheticXml = ComposeSession.buildSyntheticXml(
+                fqcn,
+                method,
+                effectiveWidthDp,
+                effectiveHeightDp,
+                showBackground,
+                backgroundColor,
+                showSystemUi,
+                device,
+                previewWrapperProvider,
+                parameterProvider,
+                effectiveParamIndex);
+        ILayoutPullParser parser = LayoutPullParser.fromXml(
+                syntheticXml, ResourceNamespace.RES_AUTO, "compose-preview.xml");
+        SessionParams.RenderingMode mode =
+                ComposeSession.renderingMode(effectiveWidthDp, effectiveHeightDp, showSystemUi);
+
+        return executeRender(
+                parser,
+                mode,
+                resolver,
+                log,
+                outPng,
+                effectiveWidthPx,
+                effectiveHeightPx,
+                effectiveDensity,
+                locale,
+                fontScale > 0 ? fontScale : 1.0f,
+                !showBackground && !showSystemUi,
+                showSystemUi,
+                apiLevel,
+                true);
+    }
+
+    private RenderOutcome executeRender(
+            ILayoutPullParser parser,
+            SessionParams.RenderingMode renderingMode,
+            ResourceResolver resolver,
+            PreviewLayoutLog log,
+            Path outPng,
+            int widthPx,
+            int heightPx,
+            int densityDpi,
+            String locale,
+            float fontScale,
+            boolean transparentBg,
+            boolean showSystemUi,
+            int apiLevel,
+            boolean isCompose) throws Exception {
+        Density density = ResourceSystem.closestDensity(densityDpi);
+        HardwareConfig hw = new HardwareConfig(
+                widthPx,
+                heightPx,
+                density,
+                densityDpi,
+                densityDpi,
+                ScreenSize.NORMAL,
+                widthPx > heightPx ? ScreenOrientation.LANDSCAPE : ScreenOrientation.PORTRAIT,
+                ScreenRound.NOTROUND,
+                false);
+
+        PreviewLayoutlibCallback callback = new PreviewLayoutlibCallback(
+                bridge, projectClassLoader, rClassRegistry, log, applicationId);
+        int sdk = apiLevel > 0 ? apiLevel : 35;
+        SessionParams params = new SessionParams(
+                parser,
+                renderingMode,
+                this,
+                hw,
+                resolver,
+                callback,
+                24,
+                sdk,
+                log);
+        params.setAssetRepository(new AssetRepositoryImpl(assetDirs));
+        if (!showSystemUi) {
+            params.setForceNoDecor();
+        }
+        params.setFontScale(fontScale);
+        if (locale != null && !locale.isBlank()) {
+            params.setLocale(locale);
+        }
+        if (transparentBg) {
+            params.setTransparentBackground();
+        }
+        params.setFlag(RenderParamsFlags.FLAG_KEY_DISABLE_BITMAP_CACHING, Boolean.TRUE);
+
+        ClassLoader previousTccl = Thread.currentThread().getContextClassLoader();
+        RenderSession session = null;
+        try {
+            Thread.currentThread().setContextClassLoader(projectClassLoader);
+            session = bridge.createSession(params);
+            if (session == null) {
+                throw new IllegalStateException("Bridge.createSession returned null");
+            }
+            Result createResult = session.getResult();
+            if (createResult != null && !createResult.isSuccess()) {
+                System.err.println("[preview] createSession status=" + createResult.getStatus()
+                        + " msg=" + createResult.getErrorMessage());
+                if (createResult.getException() != null) {
+                    createResult.getException().printStackTrace(System.err);
+                }
+            }
+            Result result = isCompose ? ComposeSession.advanceAndRender(session, log) : session.render();
+            if (result == null || !result.isSuccess()) {
+                String status = result != null ? String.valueOf(result.getStatus()) : "null";
+                String msg = result != null ? result.getErrorMessage() : "null result";
+                Throwable ex = result != null ? result.getException() : null;
+                if (ex != null) {
+                    ex.printStackTrace(System.err);
+                }
+                throw new IllegalStateException("Render failed (status=" + status + "): " + msg, ex);
+            }
+            BufferedImage image = null;
+            try (RecyclableImage recyclable = session.getRecyclableImage()) {
+                if (recyclable != null && recyclable.isValid()) {
+                    image = recyclable.getCopy();
+                }
+            }
+            if (image == null) {
+                image = session.getImage();
+            }
+            if (image == null) {
+                throw new IllegalStateException("RenderSession returned no image (getRecyclableImage and getImage both null)");
+            }
+            Path absOut = outPng.toAbsolutePath();
+            if (absOut.getParent() != null) {
+                Files.createDirectories(absOut.getParent());
+            }
+            ImageIO.write(image, "PNG", absOut.toFile());
+            return new RenderOutcome(
+                    absOut,
+                    image.getWidth(),
+                    image.getHeight(),
+                    log.snapshot(),
+                    projectClassLoader.getFilteredStubEntries().size());
+        } finally {
+            if (session != null) {
+                try {
+                    session.dispose();
+                } catch (Throwable ignored) {
+                }
+            }
+            Thread.currentThread().setContextClassLoader(previousTccl);
+        }
+    }
+
+    private void ensureConfigured() {
+        if (!initialized) {
+            throw new IllegalStateException("BridgeHost has not been configured");
+        }
+    }
+
+    private static String extractLanguage(String locale) {
+        if (locale == null || locale.isBlank()) {
+            return "en";
+        }
+        String normalized = locale.trim().replace('_', '-');
+        int dash = normalized.indexOf('-');
+        return (dash > 0 ? normalized.substring(0, dash) : normalized).toLowerCase(Locale.ROOT);
+    }
+
+    public synchronized void dispose() {
+        if (projectClassLoader != null) {
+            try {
+                projectClassLoader.close();
+            } catch (IOException ignored) {
+            }
+            projectClassLoader = null;
+        }
+        if (initialized) {
+            try {
+                bridge.dispose();
+            } catch (Throwable ignored) {
+            }
+            initialized = false;
+        }
+    }
+}

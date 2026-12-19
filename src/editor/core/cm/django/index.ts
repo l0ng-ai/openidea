@@ -16,7 +16,7 @@ import {
   type TreeIndentContext,
 } from "@codemirror/language";
 import { html } from "@codemirror/lang-html";
-import { HTML_SCRIPT_TYPES } from "../htmlScripts";
+import { HTML_SCRIPT_TYPES, HTML_STYLE_ATTRIBUTE } from "../htmlScripts";
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { EditorSelection, Prec, type EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
@@ -27,7 +27,11 @@ import { BLOCK_TAGS } from "./tokens";
 
 export { BLOCK_TAGS };
 
-const baseHTML = html({ selfClosingTags: true, nestedLanguages: HTML_SCRIPT_TYPES });
+const baseHTML = html({
+  selfClosingTags: true,
+  nestedLanguages: HTML_SCRIPT_TYPES,
+  nestedAttributes: HTML_STYLE_ATTRIBUTE,
+});
 
 /** `{# #}` can't span lines: a multi-line block comment is a `comment` tag. */
 const DJANGO_COMMENT = { block: { open: "{#", close: "#}" } };

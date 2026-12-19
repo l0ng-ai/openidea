@@ -100,6 +100,38 @@ const TEXT_FIELD =
   "input:not([type=checkbox]):not([type=radio]):not([type=button]), textarea, [contenteditable]:not([contenteditable='false'])";
 const isTouchScreen = () => document.documentElement.hasAttribute("data-touch");
 
+// A touch can synthesize a click after dismissal has unmounted the popup. Keep native
+// scrolling and let a new gesture (or keyboard activation) through immediately.
+function consumeOutsideTap(event: PointerEvent, doc: Document) {
+  event.stopPropagation();
+  event.preventDefault();
+  const controller = new AbortController();
+  const options = { capture: true, signal: controller.signal };
+  const clear = () => controller.abort();
+  doc.addEventListener("pointerdown", clear, options);
+  doc.addEventListener("pointercancel", clear, options);
+  // WebKit also sends compatibility mouse events unless the touch itself is cancelled.
+  doc.addEventListener(
+    "touchend",
+    (end) => {
+      end.preventDefault();
+      end.stopPropagation();
+      clear();
+    },
+    { ...options, passive: false },
+  );
+  doc.addEventListener(
+    "click",
+    (click) => {
+      clear();
+      if (!click.detail) return;
+      click.preventDefault();
+      click.stopImmediatePropagation();
+    },
+    options,
+  );
+}
+
 /** Space kept from the window's edges: 6px past the status bar, notch and keyboard of a phone. */
 const edgePadding = () => {
   const i = screenInsets();
@@ -313,6 +345,9 @@ function PopupInner({
       if (layer.containsFromHere(target)) return;
       const ref = toReference(anchor);
       if (ref instanceof Element && ref.contains(target)) return;
+      if (e.pointerType === "touch" && document.documentElement.dataset.formFactor === "phone") {
+        consumeOutsideTap(e, document);
+      }
       onCloseRef.current("outside");
     };
     document.addEventListener("keydown", onKey);

@@ -99,6 +99,18 @@ fn a_ticket_round_trips_through_its_text() {
 }
 
 #[test]
+fn older_pairing_codes_keep_the_iroh_endpoint_but_not_the_desktop_socket() {
+    let addr = EndpointAddr::new(SecretKey::generate().public());
+    let old = serde_json::json!({
+        "v": 1, "desktop": "Workstation", "addr": addr, "code": "abc", "ssh_socket": "/old/mobile.sock",
+    });
+    let code = format!("{TICKET_PREFIX}{}", URL_SAFE_NO_PAD.encode(old.to_string()));
+    let ticket = Ticket::decode(&code).unwrap();
+    assert_eq!(ticket.addr, addr);
+    assert!(serde_json::to_value(ticket).unwrap().get("ssh_socket").is_none());
+}
+
+#[test]
 fn the_endpoint_key_survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("mobile").join("endpoint.key");
@@ -219,6 +231,97 @@ async fn removing_a_device_drops_its_connection_and_its_pairing() {
     tokio::time::timeout(Duration::from_secs(5), conn.closed()).await.expect("connection closed");
     assert!(desktop.listener.devices().is_empty());
     assert!(connect(&phone, ticket.addr, "Pixel", None).await.is_err());
+}
+
+#[tokio::test]
+async fn unpair_is_scoped_to_the_authenticated_phone_and_the_exact_pairing() {
+    let host = desktop().await;
+    let ticket = host.listener.ticket(Duration::from_secs(60)).await.0;
+    let phone = endpoint(vec![]).await;
+    let (_, first, ..) = connect(&phone, ticket.addr.clone(), "Personal", Some(&ticket.code)).await.unwrap();
+    let (_, resumed, ..) = connect(&phone, ticket.addr.clone(), "iPhone", None).await.unwrap();
+    assert_eq!(resumed.pairing_id, first.pairing_id);
+    assert_eq!(host.listener.devices()[0].0.name, "Personal");
+
+    let next = host.listener.ticket(Duration::from_secs(60)).await.0;
+    let (live, paired, mut send, mut recv) =
+        connect(&phone, next.addr.clone(), "Work", Some(&next.code)).await.unwrap();
+    assert_ne!(paired.pairing_id, first.pairing_id);
+    let other = endpoint(vec![]).await;
+    let stranger = other.connect(next.addr.clone(), ALPN).await.unwrap();
+    assert!(unpair(stranger, &paired.pairing_id).await.unwrap());
+    for stale in ["", &first.pairing_id] {
+        let link = phone.connect(next.addr.clone(), ALPN).await.unwrap();
+        assert!(!unpair(link, stale).await.unwrap());
+        assert_eq!(echo(&mut send, &mut recv).await, b"ping");
+    }
+    assert_eq!(host.listener.devices()[0].0.name, "Work");
+    for _ in 0..2 {
+        let link = phone.connect(next.addr.clone(), ALPN).await.unwrap();
+        assert!(unpair(link, &paired.pairing_id).await.unwrap());
+    }
+    tokio::time::timeout(Duration::from_secs(5), live.closed()).await.unwrap();
+    assert!(host.listener.devices().is_empty());
+    assert!(DeviceStore::load(host._dir.path().join("devices.json")).is_empty());
+    assert!(connect(&phone, next.addr, "Work", None).await.is_err());
+}
+
+#[tokio::test]
+async fn a_desktop_peer_cannot_be_unpaired_as_a_legacy_phone() {
+    let host = desktop().await;
+    let ticket = host.listener.ticket(Duration::from_secs(60)).await.0;
+    let laptop = endpoint(vec![]).await;
+    let (live, _) = connect_desktop(&laptop, ticket.addr.clone(), "Laptop", Some(&ticket.code)).await.unwrap();
+    let link = laptop.connect(ticket.addr, ALPN).await.unwrap();
+    assert!(!unpair(link, "").await.unwrap());
+    assert_eq!(host.listener.devices()[0].0.role, PeerRole::Desktop);
+    let (mut send, mut recv) = open_rpc_stream(&live).await.unwrap();
+    assert_eq!(echo(&mut send, &mut recv).await, b"ping");
+}
+
+#[tokio::test]
+async fn an_existing_unversioned_phone_can_unpair_after_a_host_upgrade() {
+    let host = desktop().await;
+    let phone = endpoint(vec![]).await;
+    let legacy = serde_json::json!({"id": phone.id().to_string(), "name": "iPhone", "pairedAt": 1700000000});
+    host.listener.allow(serde_json::from_value(legacy).unwrap()).unwrap();
+    let link = phone.connect(host.listener.endpoint().addr(), ALPN).await.unwrap();
+    assert!(unpair(link, "").await.unwrap());
+    assert!(host.listener.devices().is_empty());
+}
+
+#[tokio::test]
+async fn an_old_listener_cannot_treat_unpair_as_a_reconnect() {
+    let server = bind_local(true).await;
+    let phone = bind_local(false).await;
+    let old = async {
+        let connection = server.accept().await.unwrap().await.unwrap();
+        let (mut send, mut recv) = connection.accept_bi().await.unwrap();
+        let line = read_line(&mut recv).await.unwrap();
+        assert!(serde_json::from_slice::<Hello>(&line).is_err());
+        write_line(&mut send, &serde_json::json!({"ok": false, "desktop": "Old", "error": "unsupported client"}))
+            .await
+            .unwrap();
+        send.finish().unwrap();
+        connection.closed().await;
+    };
+    let request = async {
+        let link = phone.connect(server.addr(), ALPN).await.unwrap();
+        assert!(matches!(unpair(link, "").await, Err(PairError::Refused(_))));
+    };
+    tokio::join!(old, request);
+}
+
+#[tokio::test]
+async fn failed_unpair_write_does_not_acknowledge_or_drop_the_saved_phone() {
+    let host = desktop().await;
+    let ticket = host.listener.ticket(Duration::from_secs(60)).await.0;
+    let phone = endpoint(vec![]).await;
+    let (_, pairing, ..) = connect(&phone, ticket.addr.clone(), "Work", Some(&ticket.code)).await.unwrap();
+    std::fs::create_dir(host._dir.path().join("devices.json.tmp")).unwrap();
+    let link = phone.connect(ticket.addr, ALPN).await.unwrap();
+    assert!(matches!(unpair(link, &pairing.pairing_id).await, Err(PairError::Io(_))));
+    assert_eq!(host.listener.devices().len(), 1);
 }
 
 #[tokio::test]

@@ -56,10 +56,10 @@ html[data-os="windows"] {
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
+  /* Conversation layout (agents): the column width, the gaps between messages and inside
+     them, and the line height of message text. Themes may override them (plugins/themes.md);
+     these are the built-in values. */
   --agent-conversation-width: 900px;
-  /* Conversation layout (agents): the gaps between messages and inside them, and the line
-     height of message text. Themes may override them (plugins/themes.md); these are the
-     built-in values. */
   --agent-chat-line-height: 1.4;
   --agent-chat-line-height-phone: 1.55;
   --agent-chat-stream-padding: var(--space-3);
@@ -203,6 +203,7 @@ html[data-os="windows"] {
   --syn-python-constant: var(--syn-constant);
   --syn-python-property: var(--syn-property);
   --syn-python-type-parameter: var(--syn-type);
+  --syn-java-type-parameter: #16baac;
   --syn-python-parentheses: var(--syn-punct);
   --syn-python-brackets: var(--syn-punct);
   --syn-python-braces: var(--syn-punct);
@@ -765,6 +766,7 @@ html[data-os="windows"] {
   --syn-python-constant: var(--syn-constant);
   --syn-python-property: var(--syn-property);
   --syn-python-type-parameter: var(--syn-type);
+  --syn-java-type-parameter: #007e8a;
   --syn-python-parentheses: var(--syn-punct);
   --syn-python-brackets: var(--syn-punct);
   --syn-python-braces: var(--syn-punct);
@@ -1097,6 +1099,7 @@ html[data-os="windows"] {
   --syn-python-constant: var(--syn-constant);
   --syn-python-property: var(--syn-property);
   --syn-python-type-parameter: var(--syn-type);
+  --syn-java-type-parameter: #37cccc;
   --syn-python-parentheses: var(--syn-punct);
   --syn-python-brackets: var(--syn-punct);
   --syn-python-braces: var(--syn-punct);
@@ -1509,6 +1512,7 @@ html[data-os="windows"] {
   --syn-python-constant: var(--syn-constant);
   --syn-python-property: var(--syn-property);
   --syn-python-type-parameter: var(--syn-type);
+  --syn-java-type-parameter: var(--syn-type);
   --syn-python-parentheses: var(--syn-punct);
   --syn-python-brackets: var(--syn-punct);
   --syn-python-braces: var(--syn-punct);
@@ -1753,14 +1757,14 @@ html[data-os="windows"] {
   --h-row: 36px;
   --h-list-row: 36px;
   --h-statusbar: 36px;
-  --h-field: 40px;
-  --h-button: 40px;
+  --h-field: 34px;
+  --h-button: 34px;
   --h-floating-toolbar-button: 36px;
   --fs-chrome: var(--fs-ui);
   --island-gap: 6px;
   --island-radius: 10px;
   --tree-inset: 6px;
-  --radius-control: 4px;
+  --radius-control: 6px;
   --radius-toolbar-button: 6px;
   -webkit-touch-callout: none;
   -webkit-tap-highlight-color: transparent;

@@ -5190,7 +5190,6 @@
   "suspended": "приостановлен",
   "e.g. order.total > 100": "например, order.total > 100",
   "e.g. 5 or >= 3": "например, 5 или >= 3",
-  "Value: {expression}": "Значение: {expression}",
   "Cannot attach to {name} ({pid})": "Не удалось подключиться к {name} ({pid})",
   "“{name}” can't be watched": "Невозможно отслеживать «{name}»",
   "(deleted)": "(удалено)",

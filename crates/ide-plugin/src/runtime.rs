@@ -4,6 +4,7 @@
 //! themselves are in `wit_host`.
 
 use crate::limiter::PluginLimiter;
+use crate::plugin_stderr::{DrainedStderr, LOG_CAP, PluginStderr};
 use crate::types::{
     CodeAction, CommitDraft, CommitProblem, CompletionItem, ConsoleLinkRule, FileOperation, InlineSuggestion,
     LineMarker, Location, PluginCompletionItemRef, PluginHover, PluginInlayHint, PluginResolvableCompletionList,
@@ -44,7 +45,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use wasmtime::component::{Component, HasSelf, Linker, Resource, ResourceTable};
 use wasmtime::{Config, Engine, Store, UpdateDeadline};
-use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
 use crate::wit_host::execution_configurations_bindings::exports::openidea::plugin::execution_configurations as wit_exec;
@@ -79,7 +79,7 @@ pub(crate) const MAX_TEXT: usize = 1 << 20;
 /// The most text, and the most PNG bytes, `ui.read-clipboard` returns.
 pub const MAX_CLIPBOARD_BYTES: usize = 16 << 20;
 pub(crate) const MAX_TITLE: usize = 256;
-const STDERR_CAPACITY: usize = 256 << 10;
+const STDERR_CAPACITY: usize = LOG_CAP;
 /// Message of a call interrupted through [`Runtime::cancel_handle`].
 pub const CANCELLED: &str = "was cancelled";
 
@@ -882,6 +882,19 @@ pub trait HostApi: Send + Sync {
     -> Result<(), HostError>;
     /// The IDE's UI language as a BCP 47 tag.
     fn locale(&self) -> String;
+    /// HTTP Client environment selected in `client`'s window for `path`, or selected there last.
+    fn http_environment(&self, _client: Option<&str>, _path: Option<&str>) -> Option<String> {
+        None
+    }
+    /// Sets the active HTTP Client environment in `client`'s window for `path` (or active `.http` editor).
+    fn set_http_environment(
+        &self,
+        _client: Option<&str>,
+        _path: Option<&str>,
+        _environment: Option<&str>,
+    ) -> Result<(), HostError> {
+        Ok(())
+    }
     /// A setting of the plugin as JSON (project over global over the schema default).
     fn setting(&self, root: Option<&Path>, key: &str) -> Option<String>;
     /// Reads and decodes a text file outside the project, whose real path an
@@ -1137,8 +1150,7 @@ pub struct StoreData {
     wasi: WasiCtx,
     pub(crate) table: ResourceTable,
     limiter: PluginLimiter,
-    stderr: MemoryOutputPipe,
-    stderr_seen: usize,
+    stderr: PluginStderr,
     pub(crate) plugin_id: String,
     pub(crate) granted: Vec<Capability>,
     pub(crate) subject: ide_extension::ledger::Subject,
@@ -1175,11 +1187,8 @@ impl WasiView for StoreData {
 
 impl StoreData {
     /// New guest stderr output since the last call (panic messages, eprintln!).
-    fn drain_stderr(&mut self) -> String {
-        let all = self.stderr.contents();
-        let new = String::from_utf8_lossy(&all[self.stderr_seen.min(all.len())..]).into_owned();
-        self.stderr_seen = all.len();
-        new
+    fn drain_stderr(&mut self) -> DrainedStderr {
+        self.stderr.drain()
     }
 }
 
@@ -1413,6 +1422,10 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
             kind: "agent-limits-changed".into(),
             data: serde_json::to_string(&value).expect("agent limits event serializes"),
         }),
+        WorkbenchEvent::HttpEnvironmentChanged(value) => wit_events::Event::Other(wit_types::Extension {
+            kind: "http-environment-changed".into(),
+            data: serde_json::to_string(&value).expect("http environment event serializes"),
+        }),
         WorkbenchEvent::EditorFocused(p) => wit_events::Event::EditorFocused(p),
         WorkbenchEvent::VcsChanged(p) => wit_events::Event::VcsChanged(p),
         WorkbenchEvent::ProblemsChanged => {
@@ -1446,7 +1459,7 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
 
 impl Runtime {
     pub fn instantiate(engine: &PluginEngine, component: &Component, setup: RuntimeSetup) -> Result<Self, String> {
-        let stderr = MemoryOutputPipe::new(STDERR_CAPACITY);
+        let stderr = PluginStderr::new();
         // No preopened dirs, env, args or network: host imports are the only way out.
         let wasi = WasiCtx::builder().stderr(stderr.clone()).build();
         let now = Instant::now();
@@ -1460,7 +1473,6 @@ impl Runtime {
             table: ResourceTable::new(),
             limiter: PluginLimiter::new(&setup.limits),
             stderr,
-            stderr_seen: 0,
             plugin_id: setup.plugin_id,
             granted: setup.granted,
             subject: setup.subject,
@@ -2840,8 +2852,8 @@ impl Runtime {
             data.host.task_end(id);
         }
         let stderr = data.drain_stderr();
-        if !stderr.trim().is_empty() {
-            tracing::info!(plugin = %data.plugin_id, "stderr: {}", stderr.trim_end());
+        if !stderr.log.trim().is_empty() {
+            tracing::info!(plugin = %data.plugin_id, "stderr: {}", clip(stderr.log, STDERR_CAPACITY).trim_end());
         }
         let active_fuel = data.active_fuel;
         match result {
@@ -2849,10 +2861,8 @@ impl Runtime {
             Err(e) => {
                 let mut msg = describe_trap(&e, &self.limits, active_fuel);
                 // Typically the panic message: "panicked at src/lib.rs:1:2:\nboom".
-                let detail: Vec<&str> =
-                    stderr.lines().filter(|l| !l.trim().is_empty() && !l.starts_with("note:")).collect();
-                if !detail.is_empty() {
-                    let tail = detail[detail.len().saturating_sub(4)..].join("\n");
+                if !stderr.tail.is_empty() {
+                    let tail = stderr.tail.join("\n");
                     msg = format!("{msg}\n{}", clip(tail, 1024));
                 }
                 Err(CallError::Trap(msg))

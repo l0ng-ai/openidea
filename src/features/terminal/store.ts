@@ -913,7 +913,7 @@ export function syncTerminalProject(root: string | null, scope: string | null = 
   if (scope === boundScope) return;
   if (boundScope) writeStored(boundScope, capture());
   const wasRemote = boundRemote;
-  const nextRemote = !!scope && (isRemoteWindow() || parseRemoteLocation(scope) !== null);
+  const nextRemote = !!scope && (scope.startsWith("phone:") || isRemoteWindow() || parseRemoteLocation(scope) !== null);
   restoring = true;
   boundProject = root;
   boundScope = scope;

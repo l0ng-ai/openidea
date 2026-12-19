@@ -4,7 +4,7 @@ import { tx } from "@/platform/i18n";
 import { Dialog, Icon, IconButton, selectableText, type MenuItem } from "@/ui";
 import { notifications } from "@/workbench/contributions";
 import clsx from "clsx";
-import { useMemo, useState } from "react";
+import { useMemo, useState, useContext } from "react";
 import { CommitMessageContent } from "../CommitMessageContent";
 import { copyWithHint } from "../copyRepositoryPath";
 import styles from "../GitLog.module.css";
@@ -13,7 +13,8 @@ import { useCommitDetails } from "../logDetails";
 import { refLabels, type RefLabel } from "../logOptions";
 import { goToRef } from "../logStore";
 import { commitKey, commitRepo } from "../multiRoot";
-import { currentRepo, useVcsKind } from "../store";
+import { CommitHoverCardContext } from "../logContext";
+import { currentRepo, repoName, useVcs, useVcsKind } from "../store";
 import { openDialog } from "../dialogs";
 import { useBranchLastCommits } from "./containingBranchTimes";
 import { useDropdownMenu } from "./logHooks";
@@ -49,11 +50,17 @@ export function RefLabels({
 }
 
 function RefGroup({ labels, className }: { labels: RefLabel[]; className: string | undefined }) {
+  const cardOpen = useContext(CommitHoverCardContext);
   if (!labels.length) return null;
   return (
     <span className={className}>
       {labels.map((l) => (
-        <span key={`${l.kind}:${l.title}`} className={clsx(styles.ref, REF_KIND_CLASS[l.kind])} title={l.title}>
+        <span
+          key={`${l.kind}:${l.title}`}
+          className={clsx(styles.ref, REF_KIND_CLASS[l.kind])}
+          // The hover card already lists the references in full; its native tooltip would cover it.
+          title={cardOpen ? undefined : l.title}
+        >
           {l.text && <span className={styles.refText}>{l.text}</span>}
         </span>
       ))}
@@ -159,9 +166,17 @@ export function CommitMessage({
   const { details, error } = useCommitDetails(commit, !compact);
   const repo = commitRepo(commit) ?? currentRepo();
   const git = useVcsKind(repo) === "git";
+  const manyRoots = useVcs((s) => s.roots.length > 1);
+  const cardOpen = useContext(CommitHoverCardContext);
   const goTo = (rev: string) => goToLink(rev, repo);
   return (
     <div className={clsx(compact && styles.commitEntry)}>
+      {/* Which repository the commit belongs to, only when the log spans several (submodules). */}
+      {manyRoots && repo && (
+        <div className={styles.meta}>
+          {tx("Repository")}: {repoName(repo)}
+        </div>
+      )}
       <CommitMessageContent
         commit={commit}
         message={details?.message || commit.message}
@@ -206,7 +221,7 @@ export function CommitMessage({
       {details && git && (
         <>
           <ContainingBranches key={commitKey(commit)} branches={details.containingBranches} goTo={goTo} repo={repo} />
-          <div className={styles.meta} title={signatureDescription(details)}>
+          <div className={styles.meta} title={cardOpen ? undefined : signatureDescription(details)}>
             {tx("Signature")}: {signatureLabel(details.signature)}
             {details.signer ? ` · ${details.signer}` : ""}
           </div>

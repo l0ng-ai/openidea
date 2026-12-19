@@ -2743,6 +2743,49 @@ async fn navigation_waits_for_a_server_that_is_still_loading() {
     }
 }
 
+/// vtsls answers from a single-file syntax server until its semantic server has loaded the
+/// project: Go to Definition on an imported name leads to the import itself. While vtsls
+/// reports `Initializing '…'`, such an answer is asked again once loading ends; afterwards a
+/// same-file answer (a local declaration) is final at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn vtsls_definition_into_its_own_import_waits_for_the_project_to_load() {
+    let h = harness_configured("typescript", "ts", &[("vtsls", incremental_caps())], |cfg| cfg.tsserver_project = true);
+    std::fs::write(h.root.join("tsconfig.json"), "{}").unwrap();
+    let leaf = h.root.join("lib/leaf.ts");
+    std::fs::create_dir_all(leaf.parent().unwrap()).unwrap();
+    std::fs::write(&leaf, "export const getValue = () => 1;\n").unwrap();
+    let (doc, path) = h.open("consumer.ts", "import { getValue } from './lib';\ngetValue();\n");
+    h.wait_status("vtsls", ServerStatus::Ready).await;
+    let s = h.launcher.state("vtsls");
+    let peer = s.peer();
+    let begin = json!({ "kind": "begin", "title": "Initializing 'tsconfig.json'" });
+    peer.notify("$/progress", json!({ "token": "init", "value": begin })).unwrap();
+    h.wait_status("vtsls", ServerStatus::Busy).await;
+    let import = json!({"start":{"line":0,"character":9},"end":{"line":0,"character":17}});
+    s.respond("textDocument/definition", json!({ "uri": uri_of(&path), "range": import }));
+    let mgr = h.mgr.clone();
+    let goto = tokio::spawn(async move { mgr.goto(doc, Pos::new(1, 1), GotoKind::Definition).await });
+    eventually(|| !s.requested("textDocument/definition").is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!goto.is_finished(), "the import is not the declaration while the project loads");
+
+    let declaration = json!({"start":{"line":0,"character":13},"end":{"line":0,"character":21}});
+    s.respond("textDocument/definition", json!({ "uri": uri_of(&leaf), "range": declaration }));
+    peer.notify("$/progress", json!({ "token": "init", "value": { "kind": "end" } })).unwrap();
+    let defs = tokio::time::timeout(Duration::from_secs(10), goto).await.unwrap().unwrap().unwrap();
+    assert_eq!(defs, vec![ide_core::Location::file(leaf.clone(), rng(0, 13, 0, 21))]);
+
+    // Loaded: a declaration in the same file is the answer at once.
+    let asked = s.requested("textDocument/definition").len();
+    s.respond("textDocument/definition", json!({ "uri": uri_of(&path), "range": import }));
+    let defs = tokio::time::timeout(Duration::from_secs(2), h.mgr.goto(doc, Pos::new(0, 10), GotoKind::Definition))
+        .await
+        .expect("no wait once the project is loaded")
+        .unwrap();
+    assert_eq!(defs, vec![ide_core::Location::file(path.clone(), rng(0, 9, 0, 17))]);
+    assert_eq!(s.requested("textDocument/definition").len(), asked + 1);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn progress_titled_with_an_executable_path_shows_the_program_name() {
     let h = harness(&[("mock", incremental_caps())]);
@@ -11623,6 +11666,41 @@ async fn switch_source_header_asks_clangd_and_only_clangd() {
     h.mgr.shutdown_all().await;
 }
 
+/// A Svelte component's file references come from svelte-language-server's
+/// `$/getComponentReferences` (by-position params: the bare URI); another server is never asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn svelte_component_references_ask_the_svelte_server() {
+    const METHOD: &str = "$/getComponentReferences";
+    let h = harness_for("svelte", "svelte", &[("svelte-language-server", incremental_caps())], &[]);
+    let (doc, path) = h.open("Button.svelte", "<button>a</button>\n");
+    h.wait_status("svelte-language-server", ServerStatus::Ready).await;
+    let s = h.launcher.state("svelte-language-server");
+    let app = h.root.join("App.svelte");
+    std::fs::write(&app, "<script>\n  import Button from './Button.svelte';\n</script>\n<Button />\n").unwrap();
+    let r = |l: u32, c0: u32, c1: u32| json!({"start":{"line":l,"character":c0},"end":{"line":l,"character":c1}});
+    s.respond(
+        METHOD,
+        json!([{ "uri": uri_of(&app), "range": r(1, 9, 15) }, { "uri": uri_of(&app), "range": r(3, 1, 7) }]),
+    );
+    let found = h.mgr.file_references(doc, CancellationToken::new()).await.unwrap();
+    assert_eq!(
+        found.iter().map(|l| (l.path.to_path_buf(), l.range.start)).collect::<Vec<_>>(),
+        [(app.clone(), Pos::new(1, 9)), (app, Pos::new(3, 1))]
+    );
+    assert_eq!(s.requested(METHOD), vec![json!([uri_of(&path)])]);
+    s.respond(METHOD, Value::Null);
+    assert!(h.mgr.file_references(doc, CancellationToken::new()).await.unwrap().is_empty());
+    h.mgr.shutdown_all().await;
+
+    let h = harness_for("svelte", "svelte", &[("mock", incremental_caps())], &[]);
+    let (doc, _) = h.open("Button.svelte", "");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let e = h.mgr.file_references(doc, CancellationToken::new()).await.unwrap_err();
+    assert_eq!(e.kind, ide_core::error::ErrorKind::Unavailable);
+    assert!(h.launcher.state("mock").requested(METHOD).is_empty());
+    h.mgr.shutdown_all().await;
+}
+
 /// C-family files go to sourcekit-lsp in an Xcode project with a BSP config (`buildServer.json`),
 /// which hands them to clangd with the build's flags; elsewhere, and when sourcekit-lsp is missing,
 /// to plain clangd. Uses the shipped language definitions.
@@ -14470,5 +14548,145 @@ async fn unity_guid_navigation_uses_the_index_and_follows_watcher_events() {
     let found = h.mgr.goto(doc, Pos::new(0, offset as u32), GotoKind::Definition).await.unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].path.to_path_buf(), third);
+    h.mgr.shutdown_all().await;
+}
+
+/// svelte-language-server is told the editor's text of the project's TS/JS files
+/// (`$/onDidChangeTsOrJsFile`), and to read one again once its last document closes.
+#[tokio::test(flavor = "multi_thread")]
+async fn svelte_server_follows_typescript_documents() {
+    const METHOD: &str = "$/onDidChangeTsOrJsFile";
+    let svelte_servers = [("svelte-language-server", incremental_caps())];
+    let ts_servers = [("ts", incremental_caps())];
+    let h = harness_languages(&[("svelte", "svelte", &svelte_servers), ("typescript", "ts", &ts_servers)], |_| {});
+    let svelte = h.launcher.state("svelte-language-server");
+    let (app_doc, _) = h.open("App.svelte", "<script lang=\"ts\">import { value } from './util';</script>\n");
+    eventually(|| !svelte.notified("textDocument/didOpen").is_empty()).await;
+
+    let util = h.root.join("util.ts");
+    std::fs::write(&util, "export const value = 1;\n").unwrap();
+    let util_doc = DocId::next();
+    h.mgr.did_open(util_doc, &util, &LanguageId::new("typescript"), 1, "export const value = 1;\n");
+    let ts = h.launcher.state("ts");
+    eventually(|| !ts.notified("textDocument/didOpen").is_empty()).await;
+    h.mgr.did_change(util_doc, 2, &[AppliedChange { range: rng(0, 21, 0, 22), text: "'a'".into() }], &|| {
+        "export const value = 'a';\n".into()
+    });
+    eventually(|| !svelte.notified(METHOD).is_empty()).await;
+    assert_eq!(
+        svelte.notified(METHOD),
+        [json!({ "uri": uri_of(&util), "changes": [{ "text": "export const value = 'a';\n" }] })]
+    );
+    // The TypeScript server keeps its own sync; Svelte files go through `didChange`.
+    eventually(|| ts.notified("textDocument/didChange").len() == 1).await;
+    h.mgr.did_change(app_doc, 2, &[AppliedChange { range: rng(0, 0, 0, 0), text: " ".into() }], &|| unreachable!());
+    eventually(|| svelte.notified("textDocument/didChange").len() == 1).await;
+
+    h.mgr.did_close(util_doc);
+    eventually(|| svelte.notified(METHOD).len() == 2).await;
+    assert_eq!(svelte.notified(METHOD)[1], json!({ "uri": uri_of(&util) }));
+    assert!(svelte.notified("textDocument/didOpen").iter().all(|p| p["textDocument"]["uri"] != uri_of(&util)));
+    h.mgr.shutdown_all().await;
+}
+
+/// A TS file opened under another letter case is still the Svelte server's, which knows it
+/// by its real path (the one TypeScript resolved from the component's import).
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn svelte_server_follows_typescript_documents_opened_under_another_case() {
+    const METHOD: &str = "$/onDidChangeTsOrJsFile";
+    let svelte_servers = [("svelte-language-server", incremental_caps())];
+    let h = harness_languages(&[("svelte", "svelte", &svelte_servers), ("typescript", "ts", &[])], |_| {});
+    let svelte = h.launcher.state("svelte-language-server");
+    h.open("App.svelte", "<script lang=\"ts\">import { value } from './util';</script>\n");
+    eventually(|| !svelte.notified("textDocument/didOpen").is_empty()).await;
+
+    let util = h.root.join("util.ts");
+    std::fs::write(&util, "export const value = 1;\n").unwrap();
+    let folder = h.root.file_name().unwrap().to_string_lossy().to_uppercase();
+    let respelled = h.root.with_file_name(folder).join("util.ts");
+    assert_ne!(respelled, util);
+    let util_doc = DocId::next();
+    h.mgr.did_open(util_doc, &respelled, &LanguageId::new("typescript"), 1, "export const value = 1;\n");
+    h.mgr.did_change(util_doc, 2, &[AppliedChange { range: rng(0, 21, 0, 22), text: "2".into() }], &|| {
+        "export const value = 2;\n".into()
+    });
+    eventually(|| !svelte.notified(METHOD).is_empty()).await;
+    assert_eq!(
+        svelte.notified(METHOD),
+        [json!({ "uri": uri_of(&util), "changes": [{ "text": "export const value = 2;\n" }] })]
+    );
+    h.mgr.did_close(util_doc);
+    eventually(|| svelte.notified(METHOD).len() == 2).await;
+    assert_eq!(svelte.notified(METHOD)[1], json!({ "uri": uri_of(&util) }));
+    h.mgr.shutdown_all().await;
+}
+
+/// svelte-language-server has no `workspace/willRenameFiles`: its `$/getEditsForFileRename` is
+/// asked for each move, then for the way back; what the other servers already update is left out.
+#[tokio::test(flavor = "multi_thread")]
+async fn svelte_server_edits_join_a_file_move() {
+    const METHOD: &str = "$/getEditsForFileRename";
+    let mut ts_caps = incremental_caps();
+    ts_caps["workspace"] = json!({ "fileOperations": {
+        "willRename": { "filters": [{ "scheme": "file", "pattern": { "glob": "**/*.ts", "matches": "file" } }] }
+    }});
+    let svelte_servers = [("svelte-language-server", incremental_caps())];
+    let ts_servers = [("ts", ts_caps)];
+    let h = harness_languages(&[("svelte", "svelte", &svelte_servers), ("typescript", "ts", &ts_servers)], |_| {});
+    let (_, app) = h.open("App.svelte", "<script lang=\"ts\">\n  import { value } from './util';\n</script>\n");
+    let main = h.root.join("main.ts");
+    std::fs::write(&main, "import { value } from './util';\n").unwrap();
+    let util = h.root.join("util.ts");
+    std::fs::write(&util, "export const value = 1;\n").unwrap();
+    let to = h.root.join("lib/util.ts");
+    let r = |l: u32, c0: u32, c1: u32| json!({"start":{"line":l,"character":c0},"end":{"line":l,"character":c1}});
+    h.launcher.state("ts").respond(
+        "workspace/willRenameFiles",
+        json!({ "changes": { uri_of(&main): [{ "range": r(0, 23, 29), "newText": "./lib/util" }] } }),
+    );
+    let svelte = h.launcher.state("svelte-language-server");
+    eventually(|| !svelte.notified("textDocument/didOpen").is_empty()).await;
+    svelte.respond(
+        METHOD,
+        json!({ "documentChanges": [
+            { "textDocument": { "uri": uri_of(&main), "version": null },
+              "edits": [{ "range": r(0, 23, 29), "newText": "./lib/util" }] },
+            { "textDocument": { "uri": uri_of(&app), "version": null },
+              "edits": [{ "range": r(1, 25, 31), "newText": "./lib/util" }] },
+            // The moved file's own imports, named by where it goes.
+            { "textDocument": { "uri": uri_of(&to), "version": null },
+              "edits": [{ "range": r(0, 0, 0), "newText": "// moved\n" }] }
+        ] }),
+    );
+
+    let result = h.mgr.will_rename_files(&[(util.clone(), to.clone())], CancellationToken::new()).await.unwrap();
+    assert!(result.servers.contains(&"svelte-language-server".to_owned()), "{:?}", result.servers);
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    // Then the way back, which restores its project (the answer is not used).
+    assert_eq!(
+        svelte.requested(METHOD),
+        [
+            json!({ "oldUri": uri_of(&util), "newUri": uri_of(&to) }),
+            json!({ "oldUri": uri_of(&to), "newUri": uri_of(&util) })
+        ]
+    );
+    let edits = |path: &Path| -> Vec<(Range, String)> {
+        result
+            .edit
+            .files
+            .iter()
+            .filter_map(|f| match f {
+                FileEdit::Edit { path: p, edits, .. } if p.to_path_buf() == path => Some(edits.clone()),
+                _ => None,
+            })
+            .flatten()
+            .map(|e| (e.range, e.new_text))
+            .collect()
+    };
+    assert_eq!(edits(&main), [(rng(0, 23, 0, 29), "./lib/util".to_owned())]);
+    assert_eq!(edits(&app), [(rng(1, 25, 1, 31), "./lib/util".to_owned())]);
+    assert_eq!(edits(&util), [(rng(0, 0, 0, 0), "// moved\n".to_owned())]);
+    assert!(edits(&to).is_empty());
     h.mgr.shutdown_all().await;
 }

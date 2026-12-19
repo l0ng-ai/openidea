@@ -8,7 +8,7 @@ import { canOpenWithSystemApp, canRevealInFileManager, fileManagerName } from "@
 import { formatBinding, hostBinding, isMacHost, shortcutLabel } from "@/platform/keymap";
 import { effectiveContentRoots, validateProjectStructure } from "@/platform/languageSettings";
 import { isAbsolutePath } from "@/platform/paths";
-import { projectFolder, relativePath, useProject } from "@/platform/project";
+import { relativePath, useProject } from "@/platform/project";
 import { useBuildPresentation } from "@/platform/projectPresentation";
 import { currentDetectedRoots, currentRoots } from "@/platform/projectRoots";
 import { isVirtualUri } from "@/platform/virtualDocs";
@@ -52,6 +52,7 @@ import {
 } from "./operations";
 import { canDownload } from "./download";
 import { isSameOrInside } from "./paths";
+import { ensureMenuProjectType, menuProjectTypes } from "./projectTypes";
 import { isUnavailablePath, useProjectTree } from "./store";
 import { gitEnabled } from "@/platform/gitEnabled";
 
@@ -141,13 +142,21 @@ function showProjectView() {
 
 /** File kinds contributed to the `new` menu group (templates, HTTP Request, Scratch File…). */
 function contributedNewItems(parent: string | null): MenuItem[] {
-  const owner = parent ? projectFolder(useProject.getState().project, parent) : null;
-  const projectType =
-    parent && owner && isSameOrInside(parent, owner.root)
-      ? useProjectTree.getState().projectTypes.get(owner.root)
-      : undefined;
-  const items = menuGroupItems("new", parent ? { paths: [parent], dirs: [true], projectType } : { paths: [] });
+  const items = menuGroupItems(
+    "new",
+    parent ? { paths: [parent], dirs: [true], projectTypes: menuProjectTypes(parent) } : { paths: [] },
+  );
   return items.length ? [{ kind: "separator" }, ...items] : [];
+}
+
+/**
+ * The project view menu's prepare: detects the nearest project-marker ancestor of the New
+ * menu's folder within the menu's bounded wait. A slower detection still warms the next menu.
+ */
+export function prepareNewMenu(nodes: ProjectNode[]): Promise<unknown> {
+  const folder = folderOf(nodes[0] ?? null);
+  if (!folder) return Promise.resolve();
+  return Promise.race([ensureMenuProjectType(folder), new Promise((resolve) => setTimeout(resolve, 200))]);
 }
 
 /** An item bound to another feature's action (resolved by the menu: hidden when missing, disabled when off). */

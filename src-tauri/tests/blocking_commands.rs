@@ -12,6 +12,9 @@ const OFF_MAIN_THREAD: &[&str] = &[
     "project_workspace_members",
     "project_workspace_member_set",
     "fs_create_file",
+    "http_history",
+    "http_history_clear",
+    "http_history_get",
     "history_list",
     "history_content",
     "find_files",
@@ -65,6 +68,9 @@ const OFF_MAIN_THREAD: &[&str] = &[
     "python_route_sources",
     "php_route_sources",
     "aspnet_route_sources",
+    "ssh_set_secret",
+    "ssh_password_saved",
+    "ssh_needs_secret",
 ];
 
 #[test]

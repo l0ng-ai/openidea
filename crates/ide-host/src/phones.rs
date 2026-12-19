@@ -28,6 +28,7 @@ pub struct PhoneHost {
     pub name: String,
     /// The host's `iroh::EndpointAddr`.
     pub addr: serde_json::Value,
+    pub pairing_id: String,
 }
 
 /// Active one-time pairing ticket issued by this host daemon (`openidea-server pair`).
@@ -200,11 +201,12 @@ impl HostPhones {
             return Err(IdeError::invalid("invalid device id"));
         }
         let listener = self.listener().await?;
-        let paired_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        listener.allow(Device { id: id.to_owned(), name: name.to_owned(), paired_at, role: PeerRole::Mobile })?;
+        let device = Device::new(id.to_owned(), name.to_owned(), PeerRole::Mobile);
+        let pairing_id = device.pairing_id.clone();
+        listener.allow(device)?;
         let addr = serde_json::to_value(listener.addr().await).map_err(|e| IdeError::internal(e.to_string()))?;
         tracing::info!(device = name, "a paired phone may connect directly");
-        Ok(PhoneHost { name: host_name(), addr })
+        Ok(PhoneHost { name: host_name(), addr, pairing_id })
     }
 
     /// Stops accepting device `id`, dropping its connection.

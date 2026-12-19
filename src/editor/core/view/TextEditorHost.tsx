@@ -6,6 +6,8 @@ import { observeEditorFontZoom } from "../cm/prefs";
 import { editorController, useTabErrors } from "../controller";
 import type { EditorSlot } from "../model/slot";
 import styles from "./EditorArea.module.css";
+import { DelayedLoading } from "./FileLoading";
+import { useTx } from "@/platform/i18n";
 
 interface FontZoom {
   view: EditorView;
@@ -21,6 +23,7 @@ export function TextEditorHost({ tabId }: { tabId: string }) {
   const [zoom, setZoom] = useState<FontZoom | null>(null);
   const dismiss = useCallback(() => setZoom(null), []);
   const error = useTabErrors((s) => s[tabId]);
+  const tx = useTx();
 
   useEffect(() => {
     if (slot && !slot.disposed) return;
@@ -59,6 +62,7 @@ export function TextEditorHost({ tabId }: { tabId: string }) {
   return (
     <div className={styles.host}>
       <div ref={ref} className={styles.editorMount} data-editor-host="" aria-busy={!slot || undefined} />
+      {!slot && !error && <DelayedLoading text={tx("Loading…")} />}
       {zoom && zoom.view === slot?.view && (
         <FontZoomIndicator
           label="Editor font size"

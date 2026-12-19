@@ -156,6 +156,8 @@ pub struct Project {
     pub(crate) devtools: ide_flutter::ToolServer,
     /// Flutter Widget Preview; its server starts when its tool window first opens.
     pub(crate) widget_preview: ide_flutter::ToolServer,
+    /// Resident JVM worker for Android XML / Compose layout preview; lazily started on first render.
+    pub(crate) android_preview: Arc<ide_android_preview::worker::PreviewWorker>,
     pub(crate) kotlin_bridge: Option<Arc<crate::kotlin_bridge::KotlinBridge>>,
     pub(crate) phpstan: Option<Arc<crate::phpstan::Phpstan>>,
     pub(crate) swiftlint: Option<Arc<crate::swiftlint::SwiftLint>>,
@@ -1277,6 +1279,7 @@ impl Host {
                 root.clone(),
                 flutter_tool(&root, &settings, "flutter"),
             ),
+            android_preview: Arc::new(ide_android_preview::worker::PreviewWorker::new()),
             root,
             sink,
             views,
@@ -1798,6 +1801,7 @@ impl Host {
                 dir.clone(),
                 flutter_tool(&dir, &settings, "flutter"),
             ),
+            android_preview: Arc::new(ide_android_preview::worker::PreviewWorker::new()),
             sink,
             views,
             languages,
@@ -1890,6 +1894,23 @@ impl Project {
         self.watcher.covers_file(path)
             || self.content_watchers.lock().iter().any(|(_, w)| w.covers_file(path))
             || self._scratch_watcher.as_ref().is_some_and(|w| w.covers_file(path))
+    }
+
+    /// Reports `changes` through the watcher covering each path, as if it had seen them: the
+    /// index, the language servers and open editors catch up with changes whose events the OS
+    /// dropped. Paths no watcher covers are left out.
+    pub(crate) fn report_disk_changes(&self, changes: &ide_index::DiskChanges) {
+        let content = self.content_watchers.lock();
+        let watchers: Vec<&Watcher> = std::iter::once(&*self.watcher).chain(content.iter().map(|(_, w)| w)).collect();
+        let owner = |path: &PathBuf| watchers.iter().position(|w| w.covers_file(path));
+        for (i, watcher) in watchers.iter().enumerate() {
+            let own =
+                |paths: &[PathBuf]| -> Vec<PathBuf> { paths.iter().filter(|p| owner(p) == Some(i)).cloned().collect() };
+            let (created, modified, removed) = (own(&changes.created), own(&changes.modified), own(&changes.removed));
+            if !(created.is_empty() && modified.is_empty() && removed.is_empty()) {
+                watcher.report(&created, &modified, &removed);
+            }
+        }
     }
 
     fn is_covered_by_watchers_nonblocking(&self, path: &Path) -> bool {

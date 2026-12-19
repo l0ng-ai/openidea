@@ -211,8 +211,8 @@ export interface LanguagesValid {
   flutter: { sdk: string };
   /** `Xcode.app` (or its `Contents/Developer`) the project's Apple tools use; empty = `xcode-select`'s. */
   swift: { xcode: string };
-  /** Android SDK folder (empty = `local.properties` / `ANDROID_HOME` / default) and build variants by Gradle path. */
-  android: { sdk: string; buildVariants: Record<string, string> };
+  /** Android SDK folder (empty = `local.properties` / `ANDROID_HOME` / default), build variants, and preview defaults. */
+  android: { sdk: string; buildVariants: Record<string, string>; previewDevice: string; previewTheme: string };
   /** The running Unity Editor imports saved files. */
   unity: { refreshOnSave: boolean };
   /** sbt: `linkedProjects` null = automatic discovery; `home` empty = the build's `sbt` script, else `sbt` on PATH. */
@@ -377,7 +377,7 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
   zig: { zig: "" },
   flutter: { sdk: "" },
   swift: { xcode: "" },
-  android: { sdk: "", buildVariants: {} },
+  android: { sdk: "", buildVariants: {}, previewDevice: "", previewTheme: "" },
   unity: { refreshOnSave: true },
   sbt: { linkedProjects: null, home: "" },
   node: { runTarget: "", interpreter: "", packageManager: "", runtime: "" },
@@ -608,6 +608,8 @@ export function validateLanguages(raw: unknown): LanguagesValid {
           (entry): entry is [string, string] => typeof entry[1] === "string",
         ),
       ),
+      previewDevice: text(android.previewDevice, d.android.previewDevice),
+      previewTheme: text(android.previewTheme, d.android.previewTheme),
     },
     unity: { refreshOnSave: bool(unity.refreshOnSave, d.unity.refreshOnSave) },
     sbt: {

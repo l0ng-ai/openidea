@@ -71,3 +71,25 @@
   color: var(--fg-secondary);
   padding: var(--space-3);
 }
+/* The find bar over the pane it searches. */
+.findRow {
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  background: var(--bg-editor-inline, var(--bg-elev));
+  border-bottom: 1px solid var(--border-editor-tabs, var(--border));
+}
+.findRow > * {
+  min-width: 0;
+  border-bottom: none;
+}
+.findRow[data-pane="0"] > * {
+  grid-column: 1;
+}
+.findRow[data-pane="1"] > * {
+  grid-column: 2;
+  border-inline: 1px solid var(--border);
+}
+.findRow[data-pane="2"] > * {
+  grid-column: 3;
+}

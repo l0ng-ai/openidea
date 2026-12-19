@@ -69,7 +69,7 @@ export interface AgentsState {
   /** What the task's last turn changed, when the Changes pane shows that. */
   turnChanges: Map<string, AgentChange[]>;
   /** Scroll position and follow-output preference by conversation, shared by both hosts. */
-  scrollPositions: Map<string, { top: number; stick: boolean }>;
+  scrollPositions: Map<string, { top: number; stick: boolean; from?: number }>;
   providers: AgentProvider[];
   modelCatalogs: Map<string, AgentModelCatalog>;
   modelRequests: Set<string>;

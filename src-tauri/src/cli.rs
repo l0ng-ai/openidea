@@ -22,6 +22,10 @@ pub fn run(identifier: &str) -> Option<i32> {
         return None;
     }
     let args: Vec<String> = args.collect();
+    #[cfg(target_os = "linux")]
+    if desktop_entry_launch(&args, std::io::IsTerminal::is_terminal(&std::io::stdout())) {
+        return Some(exec_app(&args));
+    }
     #[cfg(windows)]
     ide_cli::attach_console();
     Some(match client(identifier, &args) {
@@ -31,6 +35,30 @@ pub fn run(identifier: &str) -> Option<i32> {
             1
         }
     })
+}
+
+/// The desktop entry starts `openidea` and `openidea --new-window` by name, so the command
+/// installed in `~/.local/bin` receives them when it shadows the packaged `/usr/bin/openidea`.
+/// Those launches, the bare one only when no terminal is attached, go to the app itself.
+#[cfg(any(target_os = "linux", test))]
+fn desktop_entry_launch(args: &[String], terminal: bool) -> bool {
+    match args {
+        [] => !terminal,
+        [flag] => flag == "--new-window",
+        _ => false,
+    }
+}
+
+/// Replaces this process with the app, started with `args` as the desktop entry gives them.
+#[cfg(target_os = "linux")]
+fn exec_app(args: &[String]) -> i32 {
+    use std::os::unix::process::CommandExt;
+    let error = match std::env::current_exe() {
+        Ok(exe) => std::process::Command::new(exe).args(args).exec(),
+        Err(e) => e,
+    };
+    eprintln!("openidea: cannot start OpenIDEA: {error}");
+    1
 }
 
 fn client(identifier: &str, args: &[String]) -> Result<(), String> {
@@ -167,5 +195,16 @@ mod tests {
         let expected = cfg!(target_os = "macos").then(|| PathBuf::from("/Applications/OpenIDEA.app"));
         assert_eq!(app_bundle(exe), expected);
         assert_eq!(app_bundle(Path::new("/repo/target/debug/openidea")), None);
+    }
+
+    #[test]
+    fn desktop_entry_launches_go_to_the_app() {
+        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(desktop_entry_launch(&args(&[]), false));
+        assert!(!desktop_entry_launch(&args(&[]), true));
+        assert!(desktop_entry_launch(&args(&["--new-window"]), true));
+        assert!(desktop_entry_launch(&args(&["--new-window"]), false));
+        assert!(!desktop_entry_launch(&args(&["--new-window", "project"]), true));
+        assert!(!desktop_entry_launch(&args(&["project"]), false));
     }
 }

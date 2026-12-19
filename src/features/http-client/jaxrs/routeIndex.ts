@@ -114,7 +114,13 @@ export function registerJaxrsEndpointProvider(): () => void {
   clearJaxrsRouteIndex();
   let clearedBySpring: object | null = null;
   const unregister = registerEndpointProvider({ id: JAXRS_ENDPOINTS, endpoints: jaxrsRouteIndex });
-  const unsubscribeInvalidated = onJavaRouteInvalidated((event) => {
+  const unsubscribeInvalidated = onJavaRouteInvalidated((change, event) => {
+    if (change === "dependencies") {
+      // Keep parsed sources, but discard the snapshot and its old constant pool.
+      if (cached) cached = { ...cached, settled: null, snapshot: null };
+      invalidateJaxrsEditorMemo();
+      return;
+    }
     dropLocalCache();
     if (event) clearedBySpring = event;
   });

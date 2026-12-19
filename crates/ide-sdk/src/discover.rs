@@ -533,6 +533,32 @@ fn uv_python_dirs(host: Host, home: &Path, env: impl Fn(&str) -> Option<OsString
     var("UV_PYTHON_INSTALL_DIR").into_iter().chain(data.into_iter().map(|d| d.join("python"))).collect()
 }
 
+/// Where the python.org installer puts Python on Windows when it isn't added to `PATH` (the
+/// installer's default): `%LOCALAPPDATA%\Programs\Python` (per user), `%ProgramFiles%` and
+/// `%ProgramFiles(x86)%` (all users), and `C:\` (older installers). Each holds `Python3xx` folders.
+fn windows_python_install_dirs(home: &Path, env: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
+    let var = |key: &str| env(key).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let local = var("LOCALAPPDATA").unwrap_or_else(|| home.join("AppData").join("Local"));
+    let drive =
+        PathBuf::from(format!("{}\\", var("SystemDrive").map_or_else(|| "C:".into(), |d| d.display().to_string())));
+    [Some(local.join("Programs").join("Python")), var("ProgramFiles"), var("ProgramFiles(x86)"), Some(drive)]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// The `python.exe` of each python.org install in `dirs` (`Python312`, `Python313-arm64`, …).
+fn windows_python_installs(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    dirs.iter()
+        .flat_map(|dir| subdirs(dir))
+        .filter(|d| {
+            d.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().starts_with("python"))
+        })
+        .map(|d| d.join("python.exe"))
+        .filter(|p| p.is_file())
+        .collect()
+}
+
 /// The interpreter of a uv-managed install: `python.exe` at its root on Windows, `bin/python3` elsewhere.
 fn uv_python(install: &Path) -> Option<PathBuf> {
     [install.join(exe("python")), install.join("bin").join(exe("python3"))].into_iter().find(|p| p.is_file())
@@ -602,6 +628,10 @@ fn python(root: Option<&Path>, which_hatch: impl Fn(&str) -> Option<PathBuf>) ->
         }
         for (v, manager) in version_managers::installs(Tool::Python) {
             found.extend(pinned::python_in_install(&v).map(|p| (p, manager)));
+        }
+        if matches!(Host::current(), Host::Windows) {
+            let dirs = windows_python_install_dirs(&home, var);
+            found.extend(windows_python_installs(&dirs).into_iter().map(|p| (p, "system")));
         }
         let mut conda_roots = conda_install_guesses(&home, |key| host_var_os(key));
         if let Some(prefix) = std::env::var_os("CONDA_PREFIX") {
@@ -2164,6 +2194,38 @@ mod env_manager_dir_tests {
         assert_eq!(
             poetry_venv_dirs(Host::Unix, home, env(&[("POETRY_VIRTUALENVS_PATH", ""), ("POETRY_CACHE_DIR", "")])),
             vec![home.join(".cache").join("pypoetry").join("virtualenvs")]
+        );
+    }
+
+    #[test]
+    fn windows_python_org_installs_off_path_are_found() {
+        let home = Path::new("C:/Users/me");
+        let dirs = windows_python_install_dirs(
+            home,
+            env(&[("LOCALAPPDATA", "C:/Users/me/AppData/Local"), ("ProgramFiles", "C:/Program Files")]),
+        );
+        assert_eq!(
+            dirs,
+            vec![
+                Path::new("C:/Users/me/AppData/Local").join("Programs").join("Python"),
+                PathBuf::from("C:/Program Files"),
+                PathBuf::from("C:\\"),
+            ]
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        for d in ["Python312", "Python313-arm64", "Python311", "PowerShell"] {
+            std::fs::create_dir_all(tmp.path().join(d)).unwrap();
+        }
+        for d in ["Python312", "Python313-arm64", "PowerShell"] {
+            std::fs::write(tmp.path().join(d).join("python.exe"), b"").unwrap();
+        }
+        // Python311 has no python.exe (an uninstalled leftover); PowerShell is no Python.
+        assert_eq!(
+            windows_python_installs(&[tmp.path().to_path_buf()]),
+            vec![
+                tmp.path().join("Python312").join("python.exe"),
+                tmp.path().join("Python313-arm64").join("python.exe")
+            ]
         );
     }
 

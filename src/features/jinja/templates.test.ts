@@ -9,6 +9,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => ({
   commands: { findFiles },
 }));
 
+import { navigationEpoch } from "@/editor/navigationProviders";
 import { forgetTemplates, resolveTemplate, templateCompletion, templateNameAt, templateNavigation } from "./templates";
 
 /** `|` marks the caret inside the string. */
@@ -106,6 +107,23 @@ describe("template names", () => {
       )(new CompletionContext(EditorState.create({ doc }), doc.length, true));
       expect(result!.from).toBe(doc.length - 2);
       expect(result!.options.map((o) => o.label)).toEqual(["base.html", "shop/item.html"]);
+    });
+
+    it("leaves navigation alone when no template name was read", () => {
+      const epoch = navigationEpoch();
+      forgetTemplates();
+      expect(navigationEpoch()).toBe(epoch);
+    });
+
+    it("invalidates navigation once the names were read, and reads them again", async () => {
+      await templateNavigation("jinja-html", "/p/a.html", '{% extends "base.html" %}', 14);
+      const epoch = navigationEpoch();
+      forgetTemplates();
+      expect(navigationEpoch()).toBe(epoch + 1);
+      forgetTemplates();
+      expect(navigationEpoch()).toBe(epoch + 1);
+      await templateNavigation("jinja-html", "/p/a.html", '{% extends "base.html" %}', 14);
+      expect(findFiles).toHaveBeenCalledTimes(2);
     });
   });
 });

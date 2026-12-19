@@ -13,6 +13,7 @@ import { scratchesDir } from "@/platform/scratchesDir";
 import {
   editorService,
   notifications,
+  provideHttpClientEnvironmentService,
   registerMenuGroup,
   registerServiceView,
   registerToolWindow,
@@ -31,7 +32,7 @@ import {
 } from "./editor";
 import { HttpClientHeaderActions, HttpClientView } from "./HttpClientView";
 import { httpLanguageDescription } from "./language";
-import { SERVICE_VIEW, openEnvironmentFile, resetHttpClient, runAll } from "./store";
+import { SERVICE_VIEW, openEnvironmentFile, resetHttpClient, runAll, setEnvironment, useHttpClient } from "./store";
 import {
   GENERATE_CONTROLLER_REQUESTS,
   GENERATE_REQUEST,
@@ -384,5 +385,10 @@ export function activate(): () => void {
       },
     ]),
   ];
+  provideHttpClientEnvironmentService({
+    environmentsByFile: () => useHttpClient.getState().envByFile,
+    setEnvironment,
+  });
+  disposers.push(() => provideHttpClientEnvironmentService(undefined));
   return () => disposers.reverse().forEach((d) => d());
 }

@@ -100,6 +100,7 @@
                 "pages": [
                   "en/guide/remote/ssh",
                   "en/guide/remote/p2p",
+                  "en/guide/remote/mobile",
                   "en/guide/remote/server",
                   "en/guide/remote/containers",
                   "en/guide/web-server"
@@ -335,6 +336,7 @@
                 "pages": [
                   "zh/guide/remote/ssh",
                   "zh/guide/remote/p2p",
+                  "zh/guide/remote/mobile",
                   "zh/guide/remote/server",
                   "zh/guide/remote/containers",
                   "zh/guide/web-server"
