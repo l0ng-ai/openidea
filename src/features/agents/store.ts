@@ -55,6 +55,7 @@ import {
   referenceOf,
   TASK_ONLY_APPROVAL,
   toPrompt,
+  withCustomModels,
   type ComposerDraft,
   type FileRef,
 } from "./composerModel";
@@ -82,7 +83,7 @@ import {
   isBusy,
   isInterrupted,
   isWaitingForNetwork,
-  providerIcon,
+  providerLogo,
   sessionKey,
   updateEntryInPlace,
   upsertEntry,
@@ -208,9 +209,26 @@ export function updateDraft(patch: Partial<Draft>) {
 export const providerDefaults = (provider: string | undefined): Record<string, string> =>
   (provider && useProject.getState().settings?.agents?.defaults?.[provider]) || {};
 
-/** The logo of agent `id`: a copy of a built-in agent shows the logo of the agent it copies. */
+const NO_MODELS: readonly string[] = [];
+
+/** The model IDs typed in for `provider`; `null` when it only takes the models it lists. */
+export const customModels = (
+  provider: AgentProvider | undefined,
+  settings = useProject.getState().settings,
+): readonly string[] | null =>
+  provider?.acceptsAnyModel ? (settings?.agents?.customModels?.[provider.id] ?? NO_MODELS) : null;
+
+export async function setCustomModels(provider: string, models: readonly string[]) {
+  const { [provider]: _, ...others } = useProject.getState().settings?.agents?.customModels ?? {};
+  const next = models.length ? { ...others, [provider]: models } : others;
+  useProject.setState({
+    settings: await call(commands.settingsSet("global", "agents.customModels", JSON.stringify(next))),
+  });
+}
+
+/** The logo of agent `id`, also one no longer in the list. */
 export const agentIcon = (id: string, providers: readonly AgentProvider[] = useAgents.getState().providers) =>
-  providerIcon(id, providers.find((p) => p.id === id)?.base);
+  providerLogo(providers.find((p) => p.id === id) ?? { id });
 
 /**
  * New Task settings use the authoritative catalog, retaining an explicitly selected
@@ -230,7 +248,7 @@ export function draftConfig(
     priorModel && choices[priorModel.id] !== undefined && !offered.some((o) => o.category === "model")
       ? [...offered, { ...priorModel, values: [] }]
       : offered;
-  const base = source.filter((o) => !isPerModelOption(o));
+  const base = withCustomModels(source, customModels(provider)).filter((o) => !isPerModelOption(o));
   const approvals = approvalDefaults(base, newTaskApprovals);
   const config = base.map((o) => {
     const explicit = choices[o.id];
@@ -1636,6 +1654,7 @@ export async function refreshProviders() {
   const root = useProject.getState().project?.root;
   const providers = await call(commands.agentProviders()).catch(() => null);
   if (!providers || gen !== generation || root !== useProject.getState().project?.root) return;
+  const before = useAgents.getState().providers;
   useAgents.setState((s) => {
     const modelCatalogs = new Map(s.modelCatalogs);
     const modelRequestTargets = new Map(s.modelRequestTargets);
@@ -1649,6 +1668,9 @@ export async function refreshProviders() {
     }
     return { providers, modelCatalogs, modelRequestTargets };
   });
+  // Session tabs show their agent's logo.
+  if ([...before, ...providers].some(({ id }) => agentIcon(id, before) !== agentIcon(id, providers)))
+    notifyTabTitlesChanged();
 }
 
 export const NO_COMMANDS: readonly AgentCommand[] = [];

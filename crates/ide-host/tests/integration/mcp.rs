@@ -3360,7 +3360,7 @@ async fn agent_plugins_ipc_installs_for_a_harness_and_projects_native_children()
         skills.iter().any(|s| s.skill.name == "cloud-diag" && s.skill.plugin_id.as_deref() == Some(plug_id.as_str()))
     );
 
-    let mcps = ide_host::ops::agent::agent_mcp_list(&h.host, "main").unwrap();
+    let mcps = ide_host::ops::agent::agent_mcp_list(&h.host, "main").await.unwrap();
     let cloud_mcp = mcps.iter().find(|m| m.name == "cloud-mcp").expect("projected MCP server");
     assert_eq!(cloud_mcp.plugin_id.as_deref(), Some(plug_id.as_str()));
     assert!(cloud_mcp.args.iter().any(|a| a == "--region=us-west-2"));
@@ -3387,7 +3387,9 @@ async fn agent_plugins_ipc_installs_for_a_harness_and_projects_native_children()
             .iter()
             .any(|s| s.skill.name == "cloud-diag")
     );
-    assert!(!ide_host::ops::agent::agent_mcp_list(&h.host, "main").unwrap().iter().any(|m| m.name == "cloud-mcp"));
+    assert!(
+        !ide_host::ops::agent::agent_mcp_list(&h.host, "main").await.unwrap().iter().any(|m| m.name == "cloud-mcp")
+    );
     assert!(
         !ide_host::ops::agent::agent_memory_list(&h.host, "main")
             .await

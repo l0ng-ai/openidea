@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { iconMarkup } from "@/ui/icons";
 import type { AgentConfigOption, AgentEntry, AgentProvider, AgentStatus, AgentTask } from "@/bindings";
 import {
   applyCompletion,
@@ -51,11 +52,13 @@ import {
   findSubagent,
   groupTasks,
   providerIcon,
+  providerLogo,
   subagentTitle,
   turnNumbers,
   upsertEntry,
   type SubagentEntry,
 } from "./model";
+import { agentIcon } from "./store";
 import { markdownHtml } from "./Markdown";
 
 function task(id: string, status: AgentStatus, createdMs: number, updatedMs = createdMs): AgentTask {
@@ -88,6 +91,67 @@ const option = (category: string, values: string[], current: string | null): Age
   current,
   values: values.map((value) => ({ value, name: value, description: null })),
   via: "option",
+});
+
+describe("providerLogo", () => {
+  const svg = (name: string) => `data:image/svg+xml;base64,${btoa(name)}`;
+
+  it("is the bundled or generic icon without an image", () => {
+    expect(providerLogo({ id: "claude" })).toBe("agent-claude");
+    expect(providerLogo({ id: "work", base: "claude", icon: null })).toBe("agent-claude");
+    // The file is named but cannot be used.
+    expect(providerLogo({ id: "mine", icon: { url: null, urlDark: null } })).toBe("toolwindow-agents");
+  });
+
+  it("is one name per image, whichever agent shows it", () => {
+    const name = providerLogo({ id: "mine", icon: { url: svg("a") } });
+    expect(name).toBe(providerLogo({ id: "other", icon: { url: svg("a") } }));
+    expect(name).not.toBe(providerLogo({ id: "mine", icon: { url: svg("b") } }));
+    expect(name).not.toBe(providerLogo({ id: "mine", icon: { url: svg("a"), urlDark: svg("b") } }));
+  });
+
+  it("reads an entry's images once, and names the same image alike in a refreshed entry", () => {
+    const entry = () => ({ id: "mine", icon: { url: svg("once"), urlDark: svg("once dark") } });
+    const agent = entry();
+    const name = providerLogo(agent);
+    const stringify = vi.spyOn(JSON, "stringify");
+    try {
+      expect(providerLogo(agent)).toBe(name);
+      expect(providerLogo({ ...agent })).toBe(name);
+      expect(stringify).not.toHaveBeenCalled();
+    } finally {
+      stringify.mockRestore();
+    }
+    expect(providerLogo(entry())).toBe(name);
+  });
+
+  it("keeps each agent's own fallback when agents share an icon object", () => {
+    const icon = { url: svg("shared") };
+    const mine = providerLogo({ id: "mine", icon });
+    const copy = providerLogo({ id: "work", base: "claude", icon });
+    expect(iconMarkup(mine)?.replace(/data-icon="[^"]*"/, "")).toBe(
+      iconMarkup("toolwindow-agents")?.replace(/data-icon="[^"]*"/, ""),
+    );
+    expect(copy).not.toBe(mine);
+    expect(providerLogo({ id: "mine", icon })).toBe(mine);
+    expect(providerLogo({ id: "claude", icon })).toBe(copy);
+  });
+
+  it("uses the registry's icon only for agents without a bundled logo", () => {
+    const icon = { registryUrl: "https://cdn.example.com/x.svg" };
+    expect(providerLogo({ id: "cline", icon })).toBe("agent-cline");
+    expect(providerLogo({ id: "unbundled", icon })).not.toBe("toolwindow-agents");
+  });
+
+  it("follows the agent list for tasks, also for a copy or a removed agent", () => {
+    const providers = [
+      { id: "mine", icon: { url: svg("a") } },
+      { id: "work", base: "claude" },
+    ] as AgentProvider[];
+    expect(agentIcon("mine", providers)).toBe(providerLogo({ id: "mine", icon: { url: svg("a") } }));
+    expect(agentIcon("work", providers)).toBe("agent-claude");
+    expect(agentIcon("gone", providers)).toBe("toolwindow-agents");
+  });
 });
 
 describe("providerIcon", () => {

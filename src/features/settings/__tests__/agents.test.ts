@@ -35,6 +35,7 @@ describe("agent chat settings", () => {
       codeFontFallback: "",
       codeFontSize: 13,
       defaults: {},
+      customModels: {},
       mcpServers: {},
       mcpRegistryUrl: "",
       skills: {},
@@ -109,6 +110,7 @@ describe("agent chat settings", () => {
         confirmTerminateOnClose: false,
         idleReleaseMinutes: 30,
         defaults: { claude: { model: "opus", effort: 3 }, codex: "x" },
+        customModels: { codex: ["relay/glm-6", 3], claude: "x" },
       },
     }).agents;
     expect(stored).toMatchObject({
@@ -122,6 +124,7 @@ describe("agent chat settings", () => {
       confirmTerminateOnClose: false,
       idleReleaseMinutes: 30,
       defaults: { claude: { model: "opus" }, codex: {} },
+      customModels: { codex: ["relay/glm-6"], claude: [] },
     });
     expect(validateSettings({ agents: { newTaskApprovals: "never" } }).agents.newTaskApprovals).toBe("bypass");
     expect(validateSettings({ agents: { networkRetryWindow: "99h" } }).agents.networkRetryWindow).toBe("1h");

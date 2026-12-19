@@ -1,6 +1,6 @@
 //! Astro (Volar) requires a TypeScript language-service library at initialize.
 
-use crate::apply::{merge_init_options, setting_path, tsdk};
+use crate::apply::{merge_init_options, setting_path, tsdk_in};
 use crate::npm::{has_ts_api, own_typescript, package_dir, project_bin};
 use ide_core::settings::Settings;
 use ide_core::tool_path::{find_command, search_path};
@@ -11,7 +11,14 @@ use std::path::Path;
 
 pub(crate) const SERVER: &str = "astro-ls";
 
-pub(crate) fn configure(cfg: &mut LanguageServerConfig, root: &Path, server_root: &Path, s: &Settings) {
+pub(crate) fn configure(
+    cfg: &mut LanguageServerConfig,
+    root: &Path,
+    ts_root: &Path,
+    server_root: &Path,
+    s: &Settings,
+    trusted: bool,
+) {
     let overrides = s.language_servers.get(SERVER);
     let search = overrides
         .and_then(|server| server.env.get("PATH"))
@@ -19,8 +26,9 @@ pub(crate) fn configure(cfg: &mut LanguageServerConfig, root: &Path, server_root
         .map_or_else(search_path, OsString::from);
     // A project's installation wins over managed / global tools. Explicit
     // executable settings still win, as they do for other language servers.
-    if cfg.command == SERVER
-        && let Some(bin) = project_bin(SERVER, root, server_root)
+    if trusted
+        && cfg.command == SERVER
+        && let Some(bin) = project_bin(SERVER, ts_root, server_root)
     {
         cfg.command = bin.to_string_lossy().into_owned();
     }
@@ -38,40 +46,48 @@ pub(crate) fn configure(cfg: &mut LanguageServerConfig, root: &Path, server_root
         return;
     }
 
-    // Respect an explicit initialization option before the shared SDK setting.
-    let explicit = overrides
-        .and_then(|ls| ls.initialization_options.as_ref())
-        .and_then(|v| v.pointer("/typescript/tsdk"))
-        .and_then(|v| v.as_str())
-        .and_then(|p| setting_path(server_root, p));
-    let explicit = explicit.or_else(|| {
-        cfg.initialization_options
-            .as_ref()?
-            .get("typescript")?
-            .get("tsdk")?
-            .as_str()
-            .and_then(|p| setting_path(server_root, p))
-    });
-    let selected = explicit.or_else(|| {
-        if s.languages.typescript.version.trim() == "workspace" { tsdk(server_root, s) } else { tsdk(root, s) }
-    });
-    let lib = if let Some(lib) = selected {
-        // An invalid explicit SDK is a settings error; silently using another
-        // version would hide it. TypeScript 7 has no language-service API.
-        has_ts_api(&lib).then_some(lib)
+    let bundled_ts = || {
+        let package = package_dir(&bin, "@astrojs/language-server")
+            .or_else(|| crate::npm::shim_package(&bin, "@astrojs/language-server", &search, server_root, &cfg.env))?;
+        let real = dunce::canonicalize(&package).unwrap_or_else(|_| package.clone());
+        own_typescript(&real).or_else(|| own_typescript(&package))
+    };
+    let lib = if !trusted {
+        // Untrusted projects never load repository-supplied or project-configured TypeScript.
+        bundled_ts()
     } else {
-        server_root
-            .ancestors()
-            .take_while(|dir| dir.starts_with(root))
-            .map(|dir| dir.join("node_modules/typescript/lib"))
-            .find(|lib| has_ts_api(lib))
-            .or_else(|| {
-                let package = package_dir(&bin, "@astrojs/language-server").or_else(|| {
-                    crate::npm::shim_package(&bin, "@astrojs/language-server", &search, server_root, &cfg.env)
-                })?;
-                let real = dunce::canonicalize(&package).unwrap_or_else(|_| package.clone());
-                own_typescript(&real).or_else(|| own_typescript(&package))
+        // Respect an explicit initialization option before the shared SDK setting.
+        let explicit = overrides
+            .and_then(|ls| ls.initialization_options.as_ref())
+            .and_then(|v| v.pointer("/typescript/tsdk"))
+            .and_then(|v| v.as_str())
+            .and_then(|p| setting_path(server_root, p));
+        let explicit = explicit.or_else(|| {
+            cfg.initialization_options
+                .as_ref()?
+                .get("typescript")?
+                .get("tsdk")?
+                .as_str()
+                .and_then(|p| setting_path(server_root, p))
+        });
+        let version = s.languages.typescript.version.trim();
+        let selected = explicit.or_else(|| match version {
+            "" | "auto" | "bundled" => None,
+            _ => tsdk_in(root, ts_root, server_root, s, true),
+        });
+        if let Some(lib) = selected {
+            // An invalid explicit SDK is a settings error; silently using another
+            // version would hide it. TypeScript 7 has no language-service API.
+            has_ts_api(&lib).then_some(lib)
+        } else if version == "bundled" {
+            bundled_ts()
+        } else {
+            crate::apply::walk_up_to(ts_root, server_root, |dir| {
+                let lib = dir.join("node_modules/typescript/lib");
+                has_ts_api(&lib).then_some(lib)
             })
+            .or_else(bundled_ts)
+        }
     };
     match lib {
         Some(lib) => merge_init_options(cfg, json!({ "typescript": { "tsdk": lib.to_string_lossy() } })),
@@ -143,12 +159,33 @@ mod tests {
         assert_eq!(sdk(&configured(t, &bin, &Settings::default())), Some(member));
         let mut s = Settings::default();
         s.languages.typescript.version = managed.to_string_lossy().into_owned();
-        assert_eq!(sdk(&configured(t, &bin, &s)), Some(managed));
+        assert_eq!(sdk(&configured(t, &bin, &s)), Some(managed.clone()));
         let custom = t.join("custom lib");
         touch(&custom.join("typescript.js"));
         s.language_servers.entry(SERVER.into()).or_default().initialization_options =
             Some(json!({ "typescript": { "tsdk": custom }, "customOption": true }));
         assert_eq!(sdk(&configured(t, &bin, &s)), Some(custom));
+
+        // Explicit `bundled` or an untrusted project keeps astro-ls's managed TypeScript.
+        let mut bundled = Settings::default();
+        bundled.languages.typescript.version = "bundled".into();
+        assert_eq!(sdk(&configured(t, &bin, &bundled)), Some(managed.clone()));
+
+        let mut untrusted = config();
+        untrusted.command = bin.to_string_lossy().into_owned();
+        let mut node_settings = Settings::default();
+        node_settings.languages.node.interpreter = binary(&t.join("runtime"), "node").to_string_lossy().into_owned();
+        node_settings.language_servers.entry(SERVER.into()).or_default().initialization_options =
+            Some(json!({ "typescript": { "tsdk": "node_modules/typescript/lib" } }));
+        configure(
+            &mut untrusted,
+            &t.join("project"),
+            &t.join("project"),
+            &t.join("project/apps/web"),
+            &node_settings,
+            false,
+        );
+        assert_eq!(sdk(&untrusted), Some(managed));
     }
 
     #[test]
@@ -176,7 +213,7 @@ mod tests {
         let mut cfg = config();
         cfg.command = bin.to_string_lossy().into_owned();
         cfg.env.insert("PATH".into(), String::new());
-        configure(&mut cfg, t, t, &Settings::default());
+        configure(&mut cfg, t, t, t, &Settings::default(), true);
         assert!(cfg.launch_error.unwrap().contains("Node.js"));
         let cfg = configured(t, &bin, &Settings::default());
         assert!(cfg.launch_error.unwrap().contains("TypeScript language-service library"));
@@ -190,7 +227,7 @@ mod tests {
         assert!(configured(t, &bin, &s).launch_error.is_some());
         let mut cfg = config();
         cfg.command = t.join("missing/astro-ls").to_string_lossy().into_owned();
-        configure(&mut cfg, t, t, &Settings::default());
+        configure(&mut cfg, t, t, t, &Settings::default(), true);
         assert!(cfg.launch_error.is_none());
         assert!(cfg.install_hint.unwrap().contains("@astrojs/language-server"));
     }
