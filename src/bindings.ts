@@ -374,6 +374,8 @@ export const commands = {
 	 *  updated list. `SKILL.md` files are never touched; the default `auto` removes the entry.
 	 */
 	agentSkillsSetMode: (name: string, scope: McpScope, mode: AgentSkillMode) => typedError<AgentSkillState_Serialize[], IdeError>(__TAURI_INVOKE("agent_skills_set_mode", { name, scope, mode })),
+	/**  Stages client-uploaded attachment bytes into a read-only folder on the project host. */
+	agentStageAttachment: (task: string | null, name: string, dataBase64: string) => typedError<AgentStagedAttachment, IdeError>(__TAURI_INVOKE("agent_stage_attachment", { task, name, dataBase64 })),
 	/**  Stops one of the task's background tasks. */
 	agentStopBackground: (task: string, background: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_stop_background", { task, background })),
 	/**
@@ -6195,6 +6197,14 @@ export type AgentSource = { kind: "builtin" } |
 { kind: "registry"; version: string; 
 /**  A newer version the registry offers. */
 update: string | null };
+
+/**  A file staged as a read-only copy in the task's host attachment directory. */
+export type AgentStagedAttachment = {
+	path: IpcPath,
+	name: string,
+	size: number,
+	mimeType: string | null,
+};
 
 export type AgentStatus = 
 /**  Creating the worktree / starting the agent. */

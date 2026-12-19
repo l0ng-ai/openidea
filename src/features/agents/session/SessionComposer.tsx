@@ -959,6 +959,7 @@ export function SessionComposer({
         }
         root={task.cwd}
         projectRoot={task.projectRoot ?? project?.root ?? task.cwd}
+        capabilities={task.capabilities}
         commands={agentCommands}
         history={history}
         config={changingAgent ? config : task.config}

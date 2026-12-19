@@ -554,6 +554,16 @@ pub struct AgentSegment {
     pub end_entry: u32,
 }
 
+/// A file staged as a read-only copy in the task's host attachment directory.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentStagedAttachment {
+    pub path: IpcPath,
+    pub name: String,
+    pub size: u64,
+    pub mime_type: Option<String>,
+}
+
 /// A message to the agent: text, plus files to look at and images.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

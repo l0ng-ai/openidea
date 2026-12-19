@@ -10,9 +10,9 @@ use ide_agent::{
     AgentEntry, AgentEvent, AgentLoginEvent, AgentMarketplaceBrowseResult, AgentMemoryCatalog, AgentMemoryOverrides,
     AgentMemorySettings, AgentModelCatalog, AgentPluginCatalog, AgentPluginPreview, AgentPluginSettings, AgentProbe,
     AgentPrompt, AgentProvider, AgentProviderMemoryPolicy, AgentQueued, AgentRecoveryReport, AgentSkillMode,
-    AgentSkillPolicy, AgentSkillState, AgentTask, AutoMemoryMode, AutomationRun, AutomationRunsPage,
-    AutomationSnapshot, AutomationTrigger, AutomationWorkspace, CopilotAuthStatus, CreateAgentMemoryInput,
-    CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
+    AgentSkillPolicy, AgentSkillState, AgentStagedAttachment, AgentTask, AutoMemoryMode, AutomationRun,
+    AutomationRunsPage, AutomationSnapshot, AutomationTrigger, AutomationWorkspace, CopilotAuthStatus,
+    CreateAgentMemoryInput, CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
     InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult,
     McpRegistryPage, McpScope, McpServer, McpServerInput, McpTransport, NewAgentBatch, NewAgentBatchTarget,
     NewAgentTask, ObservabilityCatalog, ObservabilityScope, OtelExportResult, PromoteAgentMemoryInput,
@@ -895,6 +895,19 @@ pub async fn agent_checkout_branch(
 pub async fn agent_prompt(host: &Host, window: &str, task: String, prompt: AgentPrompt, now: bool) -> IdeResult<()> {
     host.require_trust_if_project(window)?;
     host.automations.route_prompt(host, window, task, prompt, now).await
+}
+
+/// Stages client-uploaded attachment bytes into a read-only folder on the project host.
+#[command(trust = trusted)]
+pub async fn agent_stage_attachment(
+    host: &Host,
+    window: &str,
+    task: Option<String>,
+    name: String,
+    data_base64: String,
+) -> IdeResult<AgentStagedAttachment> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.stage_attachment(task.as_deref(), name, data_base64).await
 }
 
 /// Runs a `!` line of the composer in the task's folder with the user's shell, without
@@ -4066,6 +4079,7 @@ ide_command::domain!(
     agent_preview_copilot_models,
     agent_probe,
     agent_prompt,
+    agent_stage_attachment,
     agent_providers,
     agent_model_services,
     agent_set_model_services,

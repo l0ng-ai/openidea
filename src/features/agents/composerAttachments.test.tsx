@@ -8,9 +8,9 @@ const mocks = vi.hoisted(() => ({
   remote: false,
   web: false,
   openDialog: vi.fn(),
-  choosePaths: vi.fn(),
   invokeLocal: vi.fn(),
-  fsReadImage: vi.fn(),
+  agentStageAttachment: vi.fn(),
+  notify: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/webview", () => ({
@@ -27,7 +27,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     commands: {
       ...real.commands,
       fsProbe: async () => ({ status: "ok", data: null }),
-      fsReadImage: (...args: unknown[]) => mocks.fsReadImage(...args),
+      agentStageAttachment: (...args: unknown[]) => mocks.agentStageAttachment(...args),
     },
   };
 });
@@ -52,10 +52,6 @@ vi.mock("@/platform/dialog", () => ({
   open: (...args: unknown[]) => mocks.openDialog(...args),
 }));
 
-vi.mock("@/platform/choosePath", () => ({
-  choosePaths: (...args: unknown[]) => mocks.choosePaths(...args),
-}));
-
 vi.mock("@/platform/tauriCore", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/tauriCore")>();
   return {
@@ -64,8 +60,17 @@ vi.mock("@/platform/tauriCore", async (importOriginal) => {
   };
 });
 
+vi.mock("@/workbench/contributions", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/workbench/contributions")>();
+  return {
+    ...real,
+    notifications: () => ({ notify: mocks.notify }),
+  };
+});
+
 import { Composer } from "./Composer";
-import { composerDraft, useAgents } from "./store";
+import { attachmentCapabilityNotice, formatAttachmentSize } from "./composerModel";
+import { composerDraft, updateComposer, useAgents } from "./store";
 
 const ID = "composer-attachments-test";
 const TINY_PNG_DATA_URL =
@@ -76,9 +81,9 @@ beforeEach(() => {
   mocks.remote = false;
   mocks.web = false;
   mocks.openDialog.mockReset().mockResolvedValue(null);
-  mocks.choosePaths.mockReset().mockResolvedValue([]);
   mocks.invokeLocal.mockReset().mockResolvedValue(null);
-  mocks.fsReadImage.mockReset().mockResolvedValue({ status: "ok", data: TINY_PNG_DATA_URL });
+  mocks.agentStageAttachment.mockReset();
+  mocks.notify.mockReset();
   useProject.setState({ project: { root: "/workspace", trusted: true } as ProjectInfo, settings: null });
   useAgents.setState({
     tasks: new Map(),
@@ -141,45 +146,18 @@ describe("Composer Attach File…", () => {
     expect(screen.getByTitle("/tmp/report.pdf")).toBeInTheDocument();
   });
 
-  it("uses choosePaths and remote fsReadImage in remote desktop windows", async () => {
+  it("stages uploaded non-image files onto the project host in remote/web windows", async () => {
     mocks.remote = true;
-    mocks.choosePaths.mockResolvedValue(["/workspace/data.csv", "/workspace/diagram.png"]);
-
-    render(
-      <Composer
-        id={ID}
-        placeholder="Ask"
-        root="/workspace"
-        projectRoot="/workspace"
-        commands={[]}
-        history={[]}
-        config={[]}
-        onSubmit={vi.fn()}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Add Context" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Attach File…" }));
-
-    await waitFor(() => {
-      expect(mocks.choosePaths).toHaveBeenCalledWith({
-        directory: false,
-        title: "Attach File",
-        defaultPath: "/workspace",
-      });
+    mocks.agentStageAttachment.mockResolvedValue({
+      status: "ok",
+      data: {
+        path: "/remote/store/_drafts.attachments/abc123-spec.pdf",
+        name: "spec.pdf",
+        size: 12,
+        mimeType: "application/pdf",
+      },
     });
 
-    await waitFor(() => {
-      expect(mocks.fsReadImage).toHaveBeenCalledWith("/workspace/diagram.png");
-      const draft = composerDraft(ID);
-      expect(draft.images).toHaveLength(1);
-      expect(draft.files).toEqual([{ path: "/workspace/data.csv", rel: "data.csv" }]);
-    });
-    expect(mocks.invokeLocal).not.toHaveBeenCalled();
-  });
-
-  it("falls back to the file input when outside Tauri", () => {
-    mocks.tauri = false;
     const { container } = render(
       <Composer
         id={ID}
@@ -189,16 +167,99 @@ describe("Composer Attach File…", () => {
         commands={[]}
         history={[]}
         config={[]}
+        capabilities={{
+          images: true,
+          fork: true,
+          rollback: true,
+          steer: true,
+          backgroundTasks: false,
+          contextUsage: false,
+          audio: false,
+          documents: false,
+        }}
         onSubmit={vi.fn()}
       />,
     );
+
     const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(input.accept).toBe("");
     const clickSpy = vi.spyOn(input, "click");
 
     fireEvent.click(screen.getByRole("button", { name: "Add Context" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Attach File…" }));
-
     expect(clickSpy).toHaveBeenCalledTimes(1);
     expect(mocks.openDialog).not.toHaveBeenCalled();
+
+    const pdf = new File(["%PDF-1.4\n%%"], "spec.pdf", { type: "application/pdf" });
+    fireEvent.change(input, { target: { files: [pdf] } });
+
+    await waitFor(() => {
+      expect(mocks.agentStageAttachment).toHaveBeenCalledWith(null, "spec.pdf", expect.any(String));
+      expect(composerDraft(ID).files).toEqual([
+        {
+          path: "/remote/store/_drafts.attachments/abc123-spec.pdf",
+          rel: "spec.pdf",
+          attached: true,
+          size: 12,
+          mimeType: "application/pdf",
+          staged: true,
+        },
+      ]);
+    });
+
+    const chip = screen.getByText("spec.pdf").closest("span[title]");
+    expect(chip?.getAttribute("title")).toContain("12 B");
+    expect(chip?.getAttribute("title")).toContain("Staged read-only copy");
+    expect(chip?.getAttribute("title")).toContain("PDF is sent as a file reference");
+  });
+
+  it("shows capability notices for unsupported media types and warns on oversized uploads", () => {
+    const caps = {
+      images: true,
+      fork: true,
+      rollback: true,
+      steer: true,
+      backgroundTasks: false,
+      contextUsage: false,
+      audio: false,
+      documents: true,
+    };
+    expect(formatAttachmentSize(512)).toBe("512 B");
+    expect(formatAttachmentSize(2048)).toBe("2.0 KB");
+    expect(formatAttachmentSize(3 * 1024 * 1024)).toBe("3.0 MB");
+    expect(attachmentCapabilityNotice({ path: "/tmp/demo.mp4" }, caps)?.level).toBe("warning");
+    expect(attachmentCapabilityNotice({ path: "/tmp/clip.wav" }, caps)?.level).toBe("warning");
+    expect(attachmentCapabilityNotice({ path: "/tmp/clip.wav" }, { ...caps, audio: true })).toBeNull();
+    expect(attachmentCapabilityNotice({ path: "/tmp/spec.pdf" }, caps)).toBeNull();
+    expect(attachmentCapabilityNotice({ path: "/tmp/spec.pdf" }, { ...caps, documents: false })?.level).toBe("info");
+    expect(attachmentCapabilityNotice({ path: "/tmp/notes.md" }, caps)).toBeNull();
+
+    mocks.tauri = false;
+    updateComposer(ID, {
+      files: [{ path: "/tmp/demo.mp4", rel: "demo.mp4", attached: true }],
+    });
+    const { container } = render(
+      <Composer
+        id={ID}
+        placeholder="Ask"
+        root="/workspace"
+        projectRoot="/workspace"
+        commands={[]}
+        history={[]}
+        config={[]}
+        capabilities={caps}
+        onSubmit={vi.fn()}
+      />,
+    );
+
+    const videoChip = screen.getByText("demo.mp4").closest("span[title]");
+    expect(videoChip?.getAttribute("title")).toContain("Video is sent as a file reference");
+
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const huge = new File(["x"], "huge.bin", { type: "application/octet-stream" });
+    Object.defineProperty(huge, "size", { value: 26 * 1024 * 1024 });
+    fireEvent.change(input, { target: { files: [huge] } });
+    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ level: "warning", title: "File too large" }));
+    expect(mocks.agentStageAttachment).not.toHaveBeenCalled();
   });
 });
