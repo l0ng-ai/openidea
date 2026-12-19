@@ -30,8 +30,14 @@ async function webkitFallbackCss(page: Page) {
       }
       for (const rule of Array.from(rules)) {
         if (!("cssRules" in rule) || !(rule as CSSGroupingRule).cssText.includes("-webkit-filter(")) continue;
+        // Under `:root`, so the copy outranks the layered rule wherever the dev server inserts
+        // that stylesheet, before or after this one.
         return Array.from((rule as CSSGroupingRule).cssRules)
-          .map((inner) => inner.cssText)
+          .map((inner) => {
+            const style = inner as CSSStyleRule;
+            const selectors = style.selectorText.split(",").map((selector) => `:root ${selector.trim()}`);
+            return `${selectors.join(", ")} { ${style.style.cssText} }`;
+          })
           .join("\n");
       }
     }
