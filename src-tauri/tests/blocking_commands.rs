@@ -68,6 +68,9 @@ const OFF_MAIN_THREAD: &[&str] = &[
     "python_route_sources",
     "php_route_sources",
     "aspnet_route_sources",
+    "ssh_set_secret",
+    "ssh_password_saved",
+    "ssh_needs_secret",
 ];
 
 #[test]
