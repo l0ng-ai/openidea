@@ -65,6 +65,18 @@ impl Timeline {
         self.entries.len() - 1
     }
 
+    /// Replaces the card of a subagent, or adds it when this timeline has none yet.
+    pub fn upsert_subagent_card(&mut self, entry: AgentEntry) {
+        let AgentEntry::Subagent { id, .. } = &entry else { return };
+        if let Some(&index) = self.cards.get(id) {
+            self.entries[index] = entry;
+            return;
+        }
+        let id = id.clone();
+        let index = self.push(entry);
+        self.cards.insert(id, index);
+    }
+
     /// Applies one `session/update` `update` object.
     pub fn apply(&mut self, update: &Value) -> Applied {
         let mut out = Applied::default();
