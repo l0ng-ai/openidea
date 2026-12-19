@@ -3521,6 +3521,7 @@ pub fn agent_swarm_rename(host: &Host, window: &str, swarm: String, title: Strin
 
 /// Switches a swarm member's model, effort, or agent in place while keeping its conversation.
 #[command(trust = trusted)]
+#[allow(clippy::too_many_arguments)]
 pub async fn agent_swarm_switch_model(
     host: &Host,
     window: &str,
