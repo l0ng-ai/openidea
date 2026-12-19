@@ -386,12 +386,12 @@ pub async fn settings_sync_now(
     window: Window,
     state: State<'_, AppState>,
     storage: SyncStorage,
-    mode: Option<ide_host::ops::settings_sync::SettingsSyncMode>,
+    answer: Option<ide_host::ops::settings_sync::SettingsSyncAnswer>,
     interactive: bool,
 ) -> IdeResult<SettingsSyncOutcome> {
     let host = state.host.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        ide_host::ops::settings_sync::sync_now(&host, &storage, mode, interactive)
+        ide_host::ops::settings_sync::sync_now(&host, &storage, answer, interactive)
     })
     .await
     .map_err(|e| IdeError::internal(e.to_string()))??;

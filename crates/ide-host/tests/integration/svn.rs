@@ -184,9 +184,16 @@ async fn a_working_copy_through_the_shared_commands() {
     assert_eq!(kinds(&vcs::vcs_status(&host, "main").await.unwrap()), [("a.txt".into(), ChangeKind::Untracked)]);
     vcs::vcs_stage(&host, "main", vec![a.clone()]).await.unwrap();
     assert_eq!(kinds(&vcs::vcs_status(&host, "main").await.unwrap()), [("a.txt".into(), ChangeKind::Added)]);
-    let rev = vcs::vcs_commit(&host, "main", None, "add a 中文".into(), commit_options(std::slice::from_ref(&a)))
-        .await
-        .unwrap();
+    let rev = vcs::vcs_commit(
+        &host,
+        "main",
+        None,
+        "add a 中文".into(),
+        commit_options(std::slice::from_ref(&a)),
+        ide_core::RequestId::next(),
+    )
+    .await
+    .unwrap();
     assert_eq!(rev, "2");
     let log = vcs::vcs_log(&host, "main", None, LogQuery { limit: 10, ..Default::default() }).await.unwrap();
     assert_eq!(log.iter().map(|c| c.summary.as_str()).collect::<Vec<_>>(), ["add a 中文", "layout"]);
@@ -235,7 +242,16 @@ async fn a_working_copy_through_the_shared_commands() {
     std::fs::write(&a, "merged\n").unwrap();
     vcs::vcs_stage(&host, "main", vec![a.clone()]).await.unwrap();
     assert_eq!(kinds(&vcs::vcs_status(&host, "main").await.unwrap()), [("a.txt".into(), ChangeKind::Modified)]);
-    vcs::vcs_commit(&host, "main", None, "merged".into(), commit_options(std::slice::from_ref(&a))).await.unwrap();
+    vcs::vcs_commit(
+        &host,
+        "main",
+        None,
+        "merged".into(),
+        commit_options(std::slice::from_ref(&a)),
+        ide_core::RequestId::next(),
+    )
+    .await
+    .unwrap();
 
     // VCS › Subversion: properties, locks, repository info, cleanup.
     svn::svn_set_property_options(&host, "main", a.clone(), "review".into(), Some("yes".into()), false).await.unwrap();
@@ -268,8 +284,16 @@ async fn an_image_at_a_revision() {
     let png = root.join("pic.png");
     std::fs::write(&png, b"\x89PNG first").unwrap();
     vcs::vcs_stage(&host, "main", vec![png.clone()]).await.unwrap();
-    let rev =
-        vcs::vcs_commit(&host, "main", None, "pic".into(), commit_options(std::slice::from_ref(&png))).await.unwrap();
+    let rev = vcs::vcs_commit(
+        &host,
+        "main",
+        None,
+        "pic".into(),
+        commit_options(std::slice::from_ref(&png)),
+        ide_core::RequestId::next(),
+    )
+    .await
+    .unwrap();
     std::fs::write(&png, b"\x89PNG second").unwrap();
     let image = vcs::vcs_image_at(&host, "main", png.clone(), rev).await.unwrap().unwrap();
     assert_eq!(image, format!("data:image/png;base64,{}", ide_vfs::base64(b"\x89PNG first")));
@@ -457,9 +481,16 @@ async fn svn_changelists_through_the_backend_changelist_commands() {
 
     // A commit drops the committed file's list.
     fx.svn(&root, &["changelist", "-q", "ui", "a.txt"]);
-    vcs::vcs_commit(&host, "main", Some(root.clone()), "a".into(), commit_options(std::slice::from_ref(&a)))
-        .await
-        .unwrap();
+    vcs::vcs_commit(
+        &host,
+        "main",
+        Some(root.clone()),
+        "a".into(),
+        commit_options(std::slice::from_ref(&a)),
+        ide_core::RequestId::next(),
+    )
+    .await
+    .unwrap();
     assert!(lists().await.is_empty());
 }
 
@@ -1082,7 +1113,9 @@ async fn a_working_copy_through_the_server_protocol() {
     assert_eq!(status[0]["unstaged"], "untracked");
     let options = json!({ "amend": false, "signOff": false, "author": null, "runHooks": true, "stage": [notes] });
     let revision =
-        invoke("vcs_commit", json!({ "repo": null, "message": "Add notes", "options": options })).await.unwrap();
+        invoke("vcs_commit", json!({ "repo": null, "message": "Add notes", "options": options, "request": 1 }))
+            .await
+            .unwrap();
     assert_eq!(revision, "2");
     assert_eq!(invoke("vcs_status", json!({})).await.unwrap(), json!([]));
     let query = json!({ "branch": null, "path": null, "author": null, "text": null, "skip": 0, "limit": 10 });

@@ -46,6 +46,9 @@ const BUSY: u8 = b'B';
 // Build IDs are 16 ASCII hex digits. An older daemon waits for the remaining bytes and
 // times out without ever seeing a mismatched build that could make it retire.
 const PHONE_ATTACH: u8 = b'M';
+const DAEMON_LOG_ENV: &str = "OPENIDEA_DAEMON_LOG";
+const DAEMON_LOG_MAX_ENV: &str = "OPENIDEA_DAEMON_LOG_MAX_BYTES";
+const DEFAULT_DAEMON_LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
 
 pub struct DaemonPaths {
     pub key: String,
@@ -305,6 +308,8 @@ fn spawn_daemon(
     build: &str,
     connect: impl Fn() -> Result<Option<UnixStream>, String>,
 ) -> Result<UnixStream, String> {
+    rotate_daemon_log(&paths.log, daemon_log_max_bytes())
+        .map_err(|e| format!("cannot rotate {}: {e}", paths.log.display()))?;
     let mut log_file = OpenOptions::new()
         .create(true)
         .append(true)
@@ -316,12 +321,8 @@ fn spawn_daemon(
     let stderr_file = log_file.try_clone().map_err(|e| format!("cannot clone log handle: {e}"))?;
 
     let mut cmd = Command::new(exe);
-    cmd.arg("--daemon")
-        .arg(&paths.socket)
-        .arg(build)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::from(stderr_file));
+    cmd.arg("--daemon").arg(&paths.socket).arg(build).env(DAEMON_LOG_ENV, &paths.log);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::from(stderr_file));
     // SAFETY: `setsid` is an async-signal-safe POSIX call that detaches the daemon into
     // a new session without a controlling terminal, outliving the SSH / WSL / docker exec call.
     unsafe {
@@ -450,6 +451,46 @@ fn daemon_pids_in(ps: &str, socket: &str) -> Vec<i32> {
             (words.next() == Some(socket)).then(|| pid.parse().ok()).flatten()
         })
         .collect()
+}
+
+fn daemon_log_max_bytes() -> u64 {
+    std::env::var(DAEMON_LOG_MAX_ENV)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .filter(|&bytes| bytes > 0)
+        .unwrap_or(DEFAULT_DAEMON_LOG_MAX_BYTES)
+}
+
+fn daemon_log_backup(path: &Path) -> PathBuf {
+    let mut backup = path.as_os_str().to_os_string();
+    backup.push(".1");
+    PathBuf::from(backup)
+}
+
+/// Rotates the daemon log when it exceeds the size limit, keeping one `.1` backup.
+fn maybe_rotate_daemon_log() {
+    let Ok(path) = std::env::var(DAEMON_LOG_ENV) else {
+        return;
+    };
+    if let Err(e) = rotate_daemon_log(Path::new(&path), daemon_log_max_bytes()) {
+        tracing::warn!("cannot rotate daemon log {}: {e}", path);
+    }
+}
+
+/// Copies the log to `.1` once it reaches `max` bytes, then truncates it in place. The daemon's
+/// stderr (and what its children inherited) was opened for appending, so it keeps writing at the
+/// new end of the file.
+fn rotate_daemon_log(path: &Path, max: u64) -> io::Result<()> {
+    let size = match path.metadata() {
+        Ok(meta) => meta.len(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if size < max {
+        return Ok(());
+    }
+    std::fs::copy(path, daemon_log_backup(path))?;
+    OpenOptions::new().write(true).open(path)?.set_len(0)
 }
 
 fn read_log_tail(file: &mut File, offset: u64) -> String {
@@ -627,6 +668,7 @@ pub async fn serve(
                 idle = None;
             }
             _ = check.tick() => {
+                maybe_rotate_daemon_log();
                 if !clients.is_empty() || has_live_work(&host) || clients.keep_alive() {
                     idle = None;
                 } else {
@@ -713,9 +755,25 @@ fn has_live_work(host: &Host) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{daemon_pids_in, wait_until_retired};
+    use super::{daemon_log_backup, daemon_pids_in, rotate_daemon_log, wait_until_retired};
     use std::io::Write;
     use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn rotate_daemon_log_keeps_one_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("server-test.log");
+        std::fs::write(&log, vec![b'x'; 3000]).unwrap();
+        rotate_daemon_log(&log, 4096).unwrap();
+        assert!(!daemon_log_backup(&log).exists(), "a log under the limit stays");
+        // The daemon's stderr: opened for appending before the rotation.
+        let mut stderr = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+        rotate_daemon_log(&log, 2048).unwrap();
+        assert_eq!(std::fs::metadata(daemon_log_backup(&log)).unwrap().len(), 3000);
+        assert_eq!(std::fs::metadata(&log).unwrap().len(), 0);
+        stderr.write_all(b"after").unwrap();
+        assert_eq!(std::fs::read(&log).unwrap(), b"after", "writes continue at the new end, without a hole");
+    }
 
     #[test]
     fn a_daemon_that_closed_before_the_wait_has_retired() {

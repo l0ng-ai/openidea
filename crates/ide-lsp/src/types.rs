@@ -301,6 +301,10 @@ pub struct FormatOptions {
     #[serde(default)]
     #[specta(optional)]
     pub tool: Option<ExternalFormatter>,
+    /// Run only the language server (skip external and plugin formatters), without waiting for startup.
+    #[serde(default)]
+    #[specta(optional)]
+    pub lsp_only: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

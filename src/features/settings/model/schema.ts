@@ -98,8 +98,10 @@ export interface ValidSettings extends WorkflowSettings {
   /** Languages & Frameworks › JSON Schema Mappings. */
   jsonSchemas: JsonSchemaMappingValid[];
   fileColors: FileColorSettings;
-  /** Database › Query Execution. */
+  /** Database › Data Editor and Viewer and Query Execution. */
   database: ReturnType<typeof validateSqlDialectSettings> & {
+    /** Data grids shade every second row (IDEA's Data Editor and Viewer › Alternate row colors). */
+    alternateRowColors: boolean;
     inEditorResults: boolean;
     outputDestination: "databaseOutput" | "services";
     resolutionScopes: Array<{ path: string; dataSource: string; schema: string }>;
@@ -245,6 +247,7 @@ type SettingsSyncValid = NonNullable<Settings["settingsSync"]>;
 const DEFAULT_SETTINGS_SYNC: SettingsSyncValid = {
   backend: "git",
   repository: "",
+  repositoryFolder: "",
   webdavUrl: "",
   webdavUsername: "",
   webdavPassword: "",
@@ -265,6 +268,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
   jsonSchemas: [],
   fileColors: DEFAULT_FILE_COLORS,
   database: {
+    alternateRowColors: false,
     inEditorResults: false,
     outputDestination: "databaseOutput",
     resolutionScopes: [],
@@ -558,6 +562,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
     fileColors: validateFileColors(root.fileColors),
     database: {
       ...validateSqlDialectSettings(root.database),
+      alternateRowColors: bool(obj(root.database).alternateRowColors, d.database.alternateRowColors),
       inEditorResults: bool(obj(root.database).inEditorResults, d.database.inEditorResults),
       outputDestination:
         obj(root.database).outputDestination === "services" ? "services" : d.database.outputDestination,

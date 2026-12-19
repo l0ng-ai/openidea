@@ -2992,11 +2992,11 @@ export const commands = {
 	 *  Settings › Settings Sync › Sync Now, or an automatic sync. `storage`: the frontend's syncable
 	 *  entries by category. `interactive`: whether git may ask for credentials.
 	 */
-	settingsSyncNow: (storage: { [key in string]: { [key in string]: string } }, mode: "merge" | 
-/**  The repository's settings replace this machine's. */
-"replaceLocal" | 
-/**  This machine's settings replace the repository's. */
-"replaceRemote" | null, interactive: boolean) => typedError<SettingsSyncOutcome_Serialize, IdeError>(__TAURI_INVOKE("settings_sync_now", { storage, mode, interactive })),
+	settingsSyncNow: (storage: { [key in string]: { [key in string]: string } }, answer: {
+	mode: SettingsSyncMode,
+	/**  [`SettingsSyncResult::target`] of the question. */
+	target: string,
+} | null, interactive: boolean) => typedError<SettingsSyncOutcome_Serialize, IdeError>(__TAURI_INVOKE("settings_sync_now", { storage, answer, interactive })),
 	/**
 	 *  Settings › Settings Sync › Test Connection: reads the configured repository with the
 	 *  saved credentials, without writing anything.
@@ -3363,7 +3363,8 @@ export const commands = {
 	vcsClone: (request: RequestId, url: string, dest: string, depth: number | null, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_clone", { request, url, dest, depth, onOutput })),
 	/**  Moves a running clone/checkout task to the background so closing its dialog does not cancel it. */
 	vcsCloneBackground: (request: RequestId) => __TAURI_INVOKE<void>("vcs_clone_background", { request }),
-	vcsCommit: (repo: string | null, message: string, options: CommitOptions_Deserialize) => typedError<string, IdeError>(__TAURI_INVOKE("vcs_commit", { repo, message, options })),
+	/**  Commit hooks may run for a long time. Cancel with `cancel_request(request)`. */
+	vcsCommit: (repo: string | null, message: string, options: CommitOptions_Deserialize, request: RequestId) => typedError<string, IdeError>(__TAURI_INVOKE("vcs_commit", { repo, message, options, request })),
 	vcsCommitCrlfPaths: (repo: string, paths: string[], options: CommitOptions_Deserialize, request: RequestId) => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("vcs_commit_crlf_paths", { repo, paths, options, request })),
 	/**
 	 *  What `commit` did to one file (`path`, relative to the repository), without listing the
@@ -9299,8 +9300,10 @@ export type DataSource_Serialize = {
 /**  Database › Query Output: where SQL results open. */
 export type DatabaseOutputDestination = "databaseOutput" | "services";
 
-/**  Database settings: Query Execution and SQL Resolution Scopes. */
+/**  Database settings: Data Editor and Viewer, Query Execution and SQL Resolution Scopes. */
 export type DatabaseSettings = {
+	/**  Data grids shade every second row (IDEA's Data Editor and Viewer › Alternate row colors). */
+	alternateRowColors?: boolean,
 	/**
 	 *  A console's result sets show under the statements that produced them, in the editor,
 	 *  instead of in the output window's result tabs.
@@ -12317,6 +12320,8 @@ export type FormatOptions = {
 	onSave?: boolean,
 	/**  External formatter to run whatever the settings select. */
 	tool?: ExternalFormatter | null,
+	/**  Run only the language server (skip external and plugin formatters), without waiting for startup. */
+	lspOnly?: boolean,
 };
 
 export type FormatterChoice = {
@@ -20398,6 +20403,13 @@ export type SettingsImport_Serialize = {
 
 export type SettingsScope = "global" | "project";
 
+/**  The user's answer to [`SettingsSyncResult::needs_choice`], and the repository it is about. */
+export type SettingsSyncAnswer = {
+	mode: SettingsSyncMode,
+	/**  [`SettingsSyncResult::target`] of the question. */
+	target: string,
+};
+
 /**  The store Settings Sync keeps the settings repository in. */
 export type SettingsSyncBackend = "git" | "webdav";
 
@@ -20425,6 +20437,8 @@ export type SettingsSyncOutcome_Serialize = {
 export type SettingsSyncResult = {
 	/**  The repository holds settings this machine never synced with: sync again with a mode. */
 	needsChoice: boolean,
+	/**  With [`Self::needs_choice`]: which repository was asked about, for the answer to name. */
+	target: string | null,
 	/**  Settings both sides changed, where this machine's value replaced the repository's. */
 	overwritten: string[],
 	/**  This machine's global settings changed. */
@@ -20444,6 +20458,8 @@ export type SettingsSyncSettings = {
 	 *  empty = sync off.
 	 */
 	repository?: string,
+	/**  Folder of the Git repository the settings files live in; empty = its root. */
+	repositoryFolder?: string,
 	/**  WebDAV collection URL (Jianguoyun, Nextcloud, Alist…); empty = sync off. */
 	webdavUrl?: string,
 	/**  WebDAV user; the password lives in the OS credential store, never here. */
@@ -20839,6 +20855,8 @@ export type SmartKeysSettings = {
 	semicolonAtStatementEnd?: boolean,
 	/**  Simultaneous `<tag></tag>` editing: renaming a tag renames its matching tag. */
 	simultaneousTagEditing?: boolean,
+	/**  Reformat a multi-line block when typing its closing `}`. */
+	reformatBlockOnTypingBrace?: boolean,
 	/**  Reformat on paste: `none` | `indentBlock` | `indentEachLine`. */
 	reformatOnPaste?: string,
 	/**  Advanced Settings: Copy/Cut without a selection copies the whole caret lines. */

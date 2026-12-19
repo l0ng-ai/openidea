@@ -24,11 +24,22 @@ pub enum SettingsSyncMode {
     ReplaceRemote,
 }
 
+/// The user's answer to [`SettingsSyncResult::needs_choice`], and the repository it is about.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsSyncAnswer {
+    pub mode: SettingsSyncMode,
+    /// [`SettingsSyncResult::target`] of the question.
+    pub target: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsSyncResult {
     /// The repository holds settings this machine never synced with: sync again with a mode.
     pub needs_choice: bool,
+    /// With [`Self::needs_choice`]: which repository was asked about, for the answer to name.
+    pub target: Option<String>,
     /// Settings both sides changed, where this machine's value replaced the repository's.
     pub overwritten: Vec<String>,
     /// This machine's global settings changed.
@@ -120,31 +131,36 @@ impl Backend {
     }
 }
 
-/// The repository of the settings, and the categories that sync.
-fn repository(host: &Host, prompts: bool) -> IdeResult<Option<(Backend, Vec<&'static str>)>> {
+/// The repository of the settings, the categories that sync, and which repository it is (see
+/// [`SettingsSyncResult::target`]).
+fn repository(host: &Host, prompts: bool) -> IdeResult<Option<(Backend, Vec<&'static str>, String)>> {
     let config = host.global_settings.effective().settings_sync;
-    let backend = match config.backend {
+    let (backend, target) = match config.backend {
         SettingsSyncBackend::Git => {
             let url = config.repository.trim();
             if url.is_empty() {
                 return Ok(None);
             }
-            Backend::Git(SettingsRepo::open(&host.data_dir.join("settings-sync"), url, prompts)?)
+            let folder = ide_vcs::settings_repo::settings_folder(&config.repository_folder)?;
+            let repo = SettingsRepo::open(&host.data_dir.join("settings-sync"), url, &folder, prompts)?;
+            (Backend::Git(repo), format!("git {url}\n{folder}"))
         }
         SettingsSyncBackend::Webdav => {
             let url = config.webdav_url.trim();
             if url.is_empty() {
                 return Ok(None);
             }
-            Backend::Webdav(WebdavStore::open(
+            let store = WebdavStore::open(
                 &host.data_dir.join("settings-sync-webdav"),
                 url,
                 &config.webdav_username,
                 host.settings_sync_webdav_password(),
-            )?)
+            )?;
+            let target = format!("webdav {}", store.identity());
+            (Backend::Webdav(store), target)
         }
     };
-    Ok(Some((backend, CATEGORIES.into_iter().filter(|c| sync::enabled(&config, c)).collect())))
+    Ok(Some((backend, CATEGORIES.into_iter().filter(|c| sync::enabled(&config, c)).collect(), target)))
 }
 
 /// What `category` syncs of this computer's settings `layer` and frontend `storage`.
@@ -162,7 +178,7 @@ fn local_value(category: &str, layer: &Json, storage: &Storage) -> Json {
 /// the network.
 pub fn has_local_changes(host: &Host, storage: &Storage) -> IdeResult<bool> {
     let _running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
-    let Some((backend, enabled)) = repository(host, false)? else { return Ok(false) };
+    let Some((backend, enabled, _)) = repository(host, false)? else { return Ok(false) };
     let mut names: Vec<String> = enabled.iter().map(|c| sync::file_name(c)).collect();
     names.push(sync::PLUGINS_FILE.into());
     let Some(files) = backend.base_files(&names)? else { return Ok(true) };
@@ -181,7 +197,7 @@ pub fn has_local_changes(host: &Host, storage: &Storage) -> IdeResult<bool> {
 /// credentials this machine has. Git reads it; WebDAV also creates its sync folder, so a
 /// read-only path is reported here rather than only on Sync Now.
 pub fn test_connection(host: &Host) -> IdeResult<()> {
-    let Some((backend, _)) = repository(host, false)? else {
+    let Some((backend, _, _)) = repository(host, false)? else {
         return Err(IdeError::invalid("choose a settings repository first"));
     };
     let names: Vec<String> = CATEGORIES.iter().map(|c| sync::file_name(c)).collect();
@@ -190,20 +206,27 @@ pub fn test_connection(host: &Host) -> IdeResult<()> {
 
 /// `storage`: the frontend's syncable entries by category (`templates`, `macros`, `ui`), and
 /// the installed plugins (`plugins`: id → name).
-/// `mode`: `None` unless the user answered [`SettingsSyncResult::needs_choice`].
+/// `answer`: `None` unless the user answered [`SettingsSyncResult::needs_choice`].
 /// `interactive`: whether git may ask for credentials (Sync Now) or must use saved ones.
 pub fn sync_now(
     host: &Host,
     storage: &Storage,
-    mode: Option<SettingsSyncMode>,
+    answer: Option<SettingsSyncAnswer>,
     interactive: bool,
 ) -> IdeResult<SettingsSyncResult> {
     let _running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
-    let Some((backend, enabled)) = repository(host, interactive)? else {
+    let Some((backend, enabled, target)) = repository(host, interactive)? else {
         return Err(IdeError::invalid("choose a settings repository first"));
     };
+    // The answer was about the repository the question named; another one gets its own question.
+    if answer.as_ref().is_some_and(|a| a.target != target) {
+        return Err(IdeError::invalid(
+            "The settings repository changed since you were asked. Sync again to answer for this one.",
+        ));
+    }
+    let mode = answer.map(|a| a.mode);
     let machine = host.global_settings.effective().settings_sync.plugins.then(|| machine_id(host)).transpose()?;
-    let sync = |mode| sync_once(host, &backend, &enabled, storage, machine.as_deref(), mode);
+    let sync = |mode| sync_once(host, &backend, &enabled, &target, storage, machine.as_deref(), mode);
     match sync(mode) {
         // Another machine pushed in between: merge with its settings too.
         Err(e) if e.kind == ErrorKind::OutOfSync => sync(mode),
@@ -238,6 +261,7 @@ fn sync_once(
     host: &Host,
     backend: &Backend,
     enabled: &[&str],
+    target: &str,
     storage: &Storage,
     machine: Option<&str>,
     mode: Option<SettingsSyncMode>,
@@ -249,7 +273,7 @@ fn sync_once(
     let base_files = backend.base_files(&names)?;
     if base_files.is_none() && mode.is_none() && enabled.iter().any(|c| remote_files.contains_key(&sync::file_name(c)))
     {
-        return Ok(SettingsSyncResult { needs_choice: true, ..Default::default() });
+        return Ok(SettingsSyncResult { needs_choice: true, target: Some(target.to_owned()), ..Default::default() });
     }
     let layer = host.global_settings.global_layer()?;
     let mut result = SettingsSyncResult::default();
@@ -367,6 +391,7 @@ mod tests {
     use super::*;
     use ide_core::settings::Settings;
     use ide_ssh::secrets::testing::use_memory_store;
+    use ide_workspace::settings::SettingsScope;
 
     #[tokio::test]
     async fn the_webdav_password_is_saved_outside_the_settings_file() {
@@ -463,9 +488,28 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(asked.needs_choice);
+        // The same directory written another way is still the one asked about; another user is not.
+        let url = server.url.trim_end_matches('/').to_owned();
+        b.global_settings.set(SettingsScope::Global, "settingsSync.webdavUrl", url.clone().into()).unwrap();
+        b.global_settings.set(SettingsScope::Global, "settingsSync.webdavUsername", "other".into()).unwrap();
+        let refused = tokio::task::spawn_blocking({
+            let b = b.clone();
+            let target = asked.target.clone().unwrap();
+            move || {
+                sync_now(&b, &Storage::new(), Some(SettingsSyncAnswer { mode: SettingsSyncMode::Merge, target }), false)
+            }
+        })
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert!(refused.message.contains("changed since you were asked"), "{}", refused.message);
+        b.global_settings.set(SettingsScope::Global, "settingsSync.webdavUsername", "".into()).unwrap();
         let merged = tokio::task::spawn_blocking({
             let b = b.clone();
-            move || sync_now(&b, &Storage::new(), Some(SettingsSyncMode::Merge), false)
+            let target = asked.target.clone().unwrap();
+            move || {
+                sync_now(&b, &Storage::new(), Some(SettingsSyncAnswer { mode: SettingsSyncMode::Merge, target }), false)
+            }
         })
         .await
         .unwrap()
