@@ -26,6 +26,8 @@ struct Recovery {
     announced_browsers: Mutex<HashSet<u32>>,
     /// A browser process exited: the pages can't answer close requests any more.
     failed: AtomicBool,
+    /// A restart prompt is already up, so a second failure doesn't stack prompts.
+    prompting: AtomicBool,
 }
 
 impl Recovery {
@@ -38,6 +40,45 @@ impl Recovery {
 /// Whether the web engine has failed, so a window must close without asking its page.
 pub fn browser_failed(app: &AppHandle) -> bool {
     app.try_state::<Recovery>().is_some_and(|r| r.failed.load(Ordering::SeqCst))
+}
+
+/// A new window could not be created because the shared WebView2 browser disconnected
+/// (`RPC_E_DISCONNECTED`, HRESULT `0x80010108`), usually after the WebView2 Runtime was
+/// updated in the background. Existing windows may keep working, but no new webview can
+/// attach until OpenIDEA restarts. Returns whether `error` is that disconnection, and
+/// offers the recovery restart (once) when it is.
+pub fn browser_disconnected(app: &AppHandle, error: &impl std::fmt::Display) -> bool {
+    if !format!("{error:#}").contains("0x80010108") {
+        return false;
+    }
+    tracing::error!(%error, "WebView2 browser disconnected; new webviews cannot be created");
+    // One prompt even if several window creations fail while the browser is gone.
+    if let Some(recovery) = app.try_state::<Recovery>()
+        && !recovery.prompting.swap(true, Ordering::SeqCst)
+    {
+        spawn_restart_prompt(app);
+    }
+    true
+}
+
+/// Not through the main thread: it may be stuck in a call to the dead browser, and the
+/// prompt must not run inline inside WebView2's STA callback either.
+fn spawn_restart_prompt(app: &AppHandle) {
+    let app = app.clone();
+    let handle = app.clone();
+    let spawned = std::thread::Builder::new().name("webview-recovery".into()).spawn(move || {
+        if ask_restart() {
+            restart(&handle);
+        } else if let Some(recovery) = handle.try_state::<Recovery>() {
+            recovery.prompting.store(false, Ordering::SeqCst);
+        }
+    });
+    if let Err(error) = spawned {
+        tracing::error!(%error, "cannot show WebView2 recovery prompt");
+        if let Some(recovery) = app.try_state::<Recovery>() {
+            recovery.prompting.store(false, Ordering::SeqCst);
+        }
+    }
 }
 
 pub fn init() -> plugin::TauriPlugin<Wry> {
@@ -102,14 +143,7 @@ fn listen(core: &ICoreWebView2, app: AppHandle, label: String) -> windows::core:
         );
         // Not through the main thread: it may be stuck in a call to the dead browser, and the
         // prompt must not run inline inside WebView2's STA callback either.
-        let app = app.clone();
-        if let Err(error) = std::thread::Builder::new().name("webview-recovery".into()).spawn(move || {
-            if ask_restart() {
-                restart(&app);
-            }
-        }) {
-            tracing::error!(%error, "cannot show WebView2 recovery prompt");
-        }
+        spawn_restart_prompt(&app);
         Ok(())
     }));
     let mut token = 0;
