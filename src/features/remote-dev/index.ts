@@ -394,7 +394,7 @@ export function activate(): () => void {
       {
         id: "remote.browseP2pHost",
         title: "Browse P2P Host…",
-        description: "Opens the Remote Host file browser for a paired P2P host.",
+        description: "Opens the Remote Host file browser for a paired P2P host (`arg`: its id; otherwise a chooser).",
         category: "Tools",
         icon: "folder",
         when: "!projectRemote",

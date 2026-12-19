@@ -4213,7 +4213,7 @@
   "Opens a shell tab and types `{ lines, name?, cwd? }` into it.": "Opens a shell tab and types `{ lines, name?, cwd? }` into it.",
   "Opens http-client.env.json for this request file, creating it if missing": "Opens http-client.env.json for this request file, creating it if missing",
   "Opens http-client.private.env.json for this request file, creating it if missing": "Opens http-client.private.env.json for this request file, creating it if missing",
-  "Opens the Remote Host file browser for a paired P2P host.": "Opens the Remote Host file browser for a paired P2P host.",
+  "Opens the Remote Host file browser for a paired P2P host (`arg`: its id; otherwise a chooser).": "Opens the Remote Host file browser for a paired P2P host (`arg`: its id; otherwise a chooser).",
   "Opens the Remote Host file browser for an SSH configuration (`arg`: its id; otherwise a chooser).": "Opens the Remote Host file browser for an SSH configuration (`arg`: its id; otherwise a chooser).",
   "Opens the V8 .cpuprofile files of a directory as a snapshot (arg: { name, dir, root, profiler? }).": "Opens the V8 .cpuprofile files of a directory as a snapshot (arg: { name, dir, root, profiler? }).",
   "Opens the Workspace Agent Observability tab (Dead-Weight Report, Hotspots, Plugin Impact, OTel Export).": "Opens the Workspace Agent Observability tab (Dead-Weight Report, Hotspots, Plugin Impact, OTel Export).",

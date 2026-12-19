@@ -7898,7 +7898,7 @@
   "Opens http-client.private.env.json for this request file, creating it if missing": "打开此请求文件对应的 http-client.private.env.json，不存在时创建",
   "Opens the GraphQL config file for the current file's schema": "打开当前文件所属架构的 GraphQL 配置文件",
   "Opens the New Task page; a string `arg` pre-fills the task description.": "打开“新建任务”页面；字符串 `arg` 会预先填入任务描述。",
-  "Opens the Remote Host file browser for a paired P2P host.": "在“远程主机”文件浏览器中打开已配对的 P2P 主机。",
+  "Opens the Remote Host file browser for a paired P2P host (`arg`: its id; otherwise a chooser).": "在“远程主机”文件浏览器中打开已配对的 P2P 主机（`arg`：其 ID；否则显示选择器）。",
   "Opens the Remote Host file browser for an SSH configuration (`arg`: its id; otherwise a chooser).": "在“远程主机”文件浏览器中打开 SSH 配置（`arg`：其 ID；否则显示选择器）。",
   "Opens the V8 .cpuprofile files of a directory as a snapshot (arg: { name, dir, root, profiler? }).": "将目录中的 V8 .cpuprofile 文件作为快照打开（参数：{ name, dir, root, profiler? }）。",
   "Opens the Workspace Agent Observability tab (Dead-Weight Report, Hotspots, Plugin Impact, OTel Export).": "打开工作区智能体可观测性标签页（冗余上下文报告、热点、插件影响与 OTel 导出）。",
