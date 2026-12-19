@@ -392,6 +392,19 @@ it("uses the original agent for auto approvals after a handoff", async () => {
   expect(screen.getByRole("alert")).toHaveTextContent(current);
 });
 
+it("shows an agent's warning as a notice, not an error", async () => {
+  const warning = "clamping SessionEnd hook timeout to 3s in hooks.json";
+  backend.entries.set("A", [
+    { type: "user", text: "hello", attachments: [], images: [], steered: false, sentMs: null, doneMs: null },
+    { type: "error", message: warning, warning: true },
+    { type: "agent", text: "Hi" },
+  ]);
+  useAgents.setState({ tasks: new Map([["A", task("A")]]), entries: new Map(backend.entries) });
+  render(<SessionEditor input={input("A")} />);
+  expect((await screen.findByText(warning)).closest('[role="status"]')).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 it("offers recovery for a Codex writer conflict and keeps the failed message in a fork", async () => {
   const message = "thread s1 already has an active writer";
   const failed: AgentTask = { ...task("A"), status: "failed", error: message };

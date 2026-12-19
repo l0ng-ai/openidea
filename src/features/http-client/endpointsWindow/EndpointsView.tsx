@@ -28,7 +28,7 @@ import {
   type TreeRowState,
 } from "@/ui";
 import { endpointRequest, renderEndpoint } from "../endpoints";
-import { appendGeneratedRequests } from "../generatedRequests";
+import { appendGeneratedRequests, generatedRequestsPath } from "../generatedRequests";
 import { runRequest } from "../store";
 import {
   distinct,
@@ -365,7 +365,11 @@ function HttpClientTab({ endpoint: e }: { endpoint: EndpointRow }) {
       });
   }, [block]);
   const submit = () => {
-    if (block) void runRequest(null, block, 0);
+    // As the scratch file, so the same environment resolves the host variable.
+    if (block)
+      void generatedRequestsPath()
+        .catch(() => null)
+        .then((path) => runRequest(path, block, 0));
   };
   const openInEditor = () => {
     if (!block) return;

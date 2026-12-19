@@ -580,6 +580,20 @@ mod imp {
             .collect::<Vec<_>>();
         wit::decorations::set_actionable(path, set, &items).map_err(error)
     }
+    pub fn set_inline_labels(path: &str, set: &str, items: &[InlineLabel]) -> Result<(), Error> {
+        let items = items
+            .iter()
+            .map(|d| wit::decorations::InlineLabel {
+                position: wit::types::Position { line: d.position.line, character: d.position.character },
+                text: d.text.clone(),
+                colors: d.colors.as_ref().map(|c| wit::decorations::DecorationColors {
+                    foreground: c.foreground.clone(),
+                    background: c.background.clone(),
+                }),
+            })
+            .collect::<Vec<_>>();
+        wit::decorations::set_labels(path, set, &items).map_err(error)
+    }
     pub fn clear_decorations(set: &str) -> Result<(), Error> {
         wit::decorations::clear(set).map_err(error)
     }
@@ -3171,6 +3185,13 @@ pub fn set_styled_decorations(path: &str, set: &str, items: &[StyledDecoration])
 /// Requires project.read; the same limits and set ids as [`set_decorations`].
 pub fn set_actionable_decorations(path: &str, set: &str, items: &[ActionableDecoration]) -> Result<(), Error> {
     imp::set_actionable_decorations(path, set, items)
+}
+/// Replace a file's editor decorations with short labels drawn over the text at a position
+/// (API 1.25), such as jump labels: they cover the characters under them instead of moving
+/// them. Each text is one line of 1-8 characters. Requires project.read; the same limits and
+/// set ids as [`set_decorations`].
+pub fn set_inline_labels(path: &str, set: &str, items: &[InlineLabel]) -> Result<(), Error> {
+    imp::set_inline_labels(path, set, items)
 }
 /// Clear this plugin's editor decoration set in all projects. Requires project.read.
 pub fn clear_decorations(set: &str) -> Result<(), Error> {

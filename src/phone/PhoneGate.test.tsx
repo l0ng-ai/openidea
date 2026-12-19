@@ -171,7 +171,7 @@ it("does not switch to a host after leaving the picker during SSH setup", async 
   fireEvent.click(screen.getByRole("button", { name: "Back" }));
   fireEvent.click(screen.getByRole("button", { name: "Add Connection" }));
   await act(async () => finish("box"));
-  expect(screen.getByText("Where is your work?")).toBeVisible();
+  expect(screen.getByText("Pair a computer or server")).toBeVisible();
   expect(phoneConnect).not.toHaveBeenCalledWith("box");
 });
 
@@ -213,7 +213,7 @@ it("forgets a revoked host from the failed connection screen", async () => {
   await screen.findByText("this device is not paired");
   fireEvent.click(screen.getByRole("button", { name: "Delete Connection…" }));
   fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
-  await screen.findByLabelText("Pairing code");
+  await screen.findByRole("button", { name: "Scan QR Code" });
   expect(phoneForget).toHaveBeenCalledExactlyOnceWith(box.id);
 });
 
@@ -235,36 +235,37 @@ it("shows the remaining computers after deleting the last filtered direct connec
   expect(phoneConnect).not.toHaveBeenCalled();
 });
 
-it("starts with pairing when there are no saved connections", async () => {
+it("starts with unified P2P pairing and contextual help when there are no saved connections", async () => {
   vi.mocked(phoneStatus).mockResolvedValue({ desktops: [], hosts: [], connected: false });
   mount();
-  await screen.findByText("Where is your work?");
+  await screen.findByText("Pair a computer or server");
   expect(screen.getByRole("button", { name: "Scan QR Code" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Enter pairing code manually" })).toBeVisible();
+  expect(screen.getByRole("button", { name: /Connect via SSH/ })).toBeVisible();
+  expect(screen.queryByText("Join a Desktop")).toBeNull();
+  expect(screen.queryByText("Through a Desktop")).toBeNull();
+  expect(screen.queryByLabelText("Pairing code")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Where do I find my QR code?" }));
+  const help = within(await screen.findByRole("dialog", { name: "Where do I find my QR code?" }));
+  expect(help.getByText(/Tools › Pair Mobile Device/)).toBeVisible();
+  expect(help.getByText("openidea-server --serve")).toBeVisible();
+  expect(help.getByText("openidea-server pair")).toBeVisible();
+  fireEvent.click(help.getByRole("button", { name: "Close" }));
   expect(phoneConnect).not.toHaveBeenCalled();
 });
 
-it("offers only P2P for a live desktop and only paired desktops for a relay", async () => {
-  const legacy = { ...saved, id: "ssh:old", name: "Old SSH desktop", transport: "ssh" as const };
-  const direct = { ...legacy, id: "ssh:server", name: "Direct SSH" };
-  vi.mocked(phoneStatus).mockResolvedValue({
-    desktops: [desktops[0]!, legacy],
-    hosts: [box, direct],
-    connected: false,
-  });
+it("navigates directly to SSH setup from Add Connection without redundant P2P sub-pages", async () => {
+  vi.mocked(phoneStatus).mockResolvedValue({ desktops: [desktops[0]!], hosts: [box], connected: false });
   mount();
   fireEvent.click(await screen.findByRole("button", { name: "Add Connection" }));
-  fireEvent.click(screen.getByRole("button", { name: /Join a Desktop/ }));
-  expect(screen.queryByRole("tab", { name: "SSH" })).toBeNull();
-  expect(screen.getByRole("button", { name: "Scan QR Code" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Through a Desktop/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Join a Desktop/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /Connect via SSH/ }));
+  expect(await screen.findByRole("heading", { name: "Connect via SSH" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Scan QR Code" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Back" }));
-  fireEvent.click(screen.getByRole("button", { name: /Through a Desktop/ }));
-  expect(screen.queryByText(legacy.name)).toBeNull();
-  expect(screen.queryByText(direct.name)).toBeNull();
-  expect(screen.queryByText(box.name)).toBeNull();
+  expect(screen.getByRole("button", { name: "Scan QR Code" })).toBeVisible();
   expect(phoneConnect).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: /Laptop.*P2P/ }));
-  await screen.findByText("offline");
-  expect(phoneConnect).toHaveBeenCalledExactlyOnceWith(desktop.id);
 });
 
 it("lists a newly scanned host under Direct Connections without pairing a desktop", async () => {
@@ -274,6 +275,7 @@ it("lists a newly scanned host under Direct Connections without pairing a deskto
   vi.mocked(previewPairing).mockResolvedValueOnce({ id: box.id, name: box.name, deviceName: "iPhone" });
   vi.mocked(phonePair).mockResolvedValueOnce(server);
   mount();
+  fireEvent.click(await screen.findByRole("button", { name: "Enter pairing code manually" }));
   fireEvent.change(await screen.findByLabelText("Pairing code"), { target: { value: "openidea-pair:example" } });
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
   const name = await screen.findByRole("textbox", { name: "Device name" });
@@ -487,7 +489,6 @@ it("ignores a late reopen once the user leaves recovery and picks another projec
   await act(async () => disconnected());
   act(() => usePhoneRecovery.getState().current!.leave());
   open.mockResolvedValueOnce({ ...data, root: "/work/other" });
-  fireEvent.click(await screen.findByRole("button", { name: /(Projects on|Connect to) Laptop · first-id/ }));
   fireEvent.click(await screen.findByText("other"));
   await waitFor(() => expect(useProject.getState().project?.root).toBe("/work/other"));
   await act(async () => finish());
