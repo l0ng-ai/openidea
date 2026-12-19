@@ -2,7 +2,7 @@ use ide_core::error::ErrorKind;
 use ide_core::{ChangeSet, DocId, IdeEvent, LanguageId, Pos, Range, SharedSink, TextChange, TextEdit};
 use ide_text::{AppliedChange, LineEnding};
 use ide_workspace::documents::DocumentObserver;
-use ide_workspace::{DocumentInfo, Documents};
+use ide_workspace::{DocumentInfo, Documents, SaveIoBlock};
 use parking_lot::Mutex;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -2723,4 +2723,39 @@ fn local_history_keeps_the_bytes_a_save_wrote_when_the_file_changes_right_after(
     let saved = history.list(&path).unwrap().into_iter().find(|e| e.label == "Saved").unwrap();
     assert!(history.restore_deleted(&path, &saved.id).unwrap());
     assert_eq!(String::from_utf8_lossy(&fs::read(&path).unwrap()), "echo one\r\necho two\r\n");
+}
+
+#[test]
+fn edit_completes_while_another_document_save_is_blocked_on_io() {
+    let f = fixture();
+    let docs = Arc::new(f.docs);
+    let path_a = f.root.join("a.txt");
+    let path_b = f.root.join("b.txt");
+    fs::write(&path_a, "alpha\n").unwrap();
+    fs::write(&path_b, "bravo\n").unwrap();
+    let a = docs.open(&path_a).unwrap();
+    let b = docs.open(&path_b).unwrap();
+    docs.edit(b.id, b.version, change(5, 5, "!")).unwrap();
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    docs.test_block_save_io(SaveIoBlock { entered: entered_tx, release: release_rx });
+
+    let docs_save = Arc::clone(&docs);
+    let save = std::thread::spawn(move || docs_save.save(b.id));
+    entered_rx.recv_timeout(std::time::Duration::from_secs(2)).expect("save did not reach disk IO");
+
+    let docs_edit = Arc::clone(&docs);
+    let (edited_tx, edited_rx) = std::sync::mpsc::channel();
+    let edit = std::thread::spawn(move || {
+        let result = docs_edit.edit(a.id, a.version, change(5, 5, "?"));
+        let _ = edited_tx.send(result);
+    });
+    let edited = edited_rx.recv_timeout(std::time::Duration::from_secs(2));
+    let _ = release_tx.send(());
+    save.join().unwrap().unwrap();
+    edit.join().unwrap();
+    let version = edited.expect("edit of another document waited for a save blocked on IO").unwrap();
+    assert_eq!(docs.snapshot(a.id).unwrap().text, "alpha?\n");
+    assert_eq!(version, a.version + 1);
 }

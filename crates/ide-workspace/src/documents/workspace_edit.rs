@@ -354,7 +354,7 @@ impl Documents {
     /// Capture disk and unsaved-buffer contents before returning an edit for preview.
     /// Existing preconditions must survive preview filtering and code-action resolution.
     pub fn prepare_workspace_edit(&self, edit: &mut WorkspaceEdit) -> IdeResult<()> {
-        let _operation = self.operations.lock();
+        let _operation = self.exclusive_operations();
         if edit.preconditions.is_empty() {
             edit.preconditions = self.fingerprints(&paths(&normalize_edit(edit)?)?)?;
         }
@@ -472,7 +472,7 @@ impl Documents {
         by_agent: bool,
         before_operation: &mut dyn FnMut(usize) -> IdeResult<()>,
     ) -> IdeResult<()> {
-        let _operation = self.operations.lock();
+        let _operation = self.exclusive_operations();
         if edit.files.is_empty() {
             return Ok(());
         }
@@ -752,6 +752,7 @@ impl Documents {
                         // Do not save unrelated unsaved work as a side effect of a refactoring.
                         if !unsaved {
                             let bytes = self.with_doc(info.id, |state| self.write(info.id, state))?;
+                            self.after_saved(path);
                             if let (Some(bytes), Some(file)) = (bytes, file_identity(path)) {
                                 written.insert(file, blake3::hash(&bytes));
                             }
@@ -1013,7 +1014,7 @@ impl Documents {
     /// Explicitly release disposable snapshots before an exit that bypasses Drop.
     /// Failed-rollback recovery directories are detached and remain untouched.
     pub fn clear_workspace_edit_history(&self) {
-        let _operation = self.operations.lock();
+        let _operation = self.exclusive_operations();
         self.workspace_edits.lock().records.clear();
     }
 
@@ -1025,7 +1026,7 @@ impl Documents {
         ready: &std::sync::mpsc::Sender<()>,
         release: std::sync::mpsc::Receiver<()>,
     ) {
-        let _operation = self.operations.lock();
+        let _operation = self.exclusive_operations();
         let _ = ready.send(());
         let _ = release.recv();
     }
@@ -1040,7 +1041,7 @@ impl Documents {
     }
 
     fn workspace_edit_history(&self, id: u32, redo: bool) -> IdeResult<()> {
-        let _operation = self.operations.lock();
+        let _operation = self.exclusive_operations();
         let mut history = self.workspace_edits.lock();
         history.prune(SystemTime::now(), MAX_HISTORY_BYTES, MAX_HISTORY_AGE);
         let index = history
