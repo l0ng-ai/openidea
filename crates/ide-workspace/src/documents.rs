@@ -144,7 +144,8 @@ impl PendingSave {
             path: st.path.clone(),
             version: st.doc.version(),
             observed: st.observed,
-            text: st.doc.text(),
+            // Only observers read it.
+            text: if st.observed { st.doc.text() } else { String::new() },
             native_to_ascii: st.native_to_ascii,
             bytes,
             properties_text,
