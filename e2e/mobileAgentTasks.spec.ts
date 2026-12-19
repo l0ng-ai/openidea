@@ -187,6 +187,10 @@ async function openAgents(page: Page, theme: "light" | "dark" = "light", initial
         organization ?? { groups: [], groupOf: {}, pinned: [], order: {} },
       ];
       handlers.agent_cancel = () => null;
+      handlers.agent_delete = ({ task }) => {
+        window.__ipc.send(channel, { type: "removed", id: String(task) });
+        return null;
+      };
       handlers.agent_create = () => ({
         ...tasks[0],
         id: "refunds",
@@ -514,4 +518,41 @@ test("phone review keeps counts and file navigation visible at narrow widths", a
   }
   await bar.getByRole("button", { name: "More Actions" }).tap();
   await expect(page.getByRole("menuitem", { name: "Rollback All Changes…" })).toBeVisible();
+});
+
+test("non-archived tasks can be deleted from the mobile action sheet and from an open session", async ({ page }) => {
+  await openAgents(page);
+  const guideRow = page.getByRole("listitem").filter({ hasText: "Refresh API guide" });
+  await guideRow.getByRole("button", { name: "Task Actions" }).tap();
+  const deleteItem = page.getByRole("menuitem", { name: "Delete…", exact: true });
+  await expect(deleteItem).toBeVisible();
+  await waitForPhoneSheetLayout(page);
+  expect((await hitSize(deleteItem)).height).toBeGreaterThanOrEqual(44);
+  await deleteItem.tap();
+  const dialog = page.getByRole("dialog", { name: "Delete Agent Task" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Delete", exact: true }).tap();
+  await expect
+    .poll(() => ipcCalls(page, "agent_delete"))
+    .toEqual([{ task: "guide", removeWorktree: false, deleteSession: false }]);
+  await expect(page.getByRole("button", { name: /Refresh API guide/ })).toHaveCount(0);
+
+  // Also verify deleting the currently open session from its header menu returns to the task list.
+  await page.getByRole("button", { name: /Audit cart totals/ }).tap();
+  const detail = page.locator("[data-phone-detail]");
+  await expect(detail).toBeVisible();
+  await page.getByRole("button", { name: "Task Actions" }).tap();
+  await page.getByRole("menuitem", { name: "Delete…", exact: true }).tap();
+  await page
+    .getByRole("dialog", { name: "Delete Agent Task" })
+    .getByRole("button", { name: "Delete", exact: true })
+    .tap();
+  await expect
+    .poll(() => ipcCalls(page, "agent_delete"))
+    .toEqual([
+      { task: "guide", removeWorktree: false, deleteSession: false },
+      { task: "totals", removeWorktree: true, deleteSession: false },
+    ]);
+  await expect(detail).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Audit cart totals/ })).toHaveCount(0);
 });
