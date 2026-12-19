@@ -1,6 +1,8 @@
 import {
+  useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -8,6 +10,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import clsx from "clsx";
 import { formatTimestamp } from "@/platform/dateFormat";
@@ -578,7 +581,11 @@ function HostGroup({
   labels,
   projects,
   allProjects,
-  searching,
+  query,
+  stuck,
+  listRef,
+  onAnchorScroll,
+  onSyncStuck,
   lastUsed,
   online,
   revealed,
@@ -589,7 +596,11 @@ function HostGroup({
   labels: ReadonlyMap<string, string>;
   projects: readonly Workspace[];
   allProjects: readonly Workspace[];
-  searching: boolean;
+  query: string;
+  stuck: boolean;
+  listRef: RefObject<HTMLDivElement | null>;
+  onAnchorScroll: (top: number) => void;
+  onSyncStuck: () => void;
   lastUsed: boolean;
   online: boolean;
   revealed: boolean;
@@ -599,15 +610,20 @@ function HostGroup({
   const t = useTx();
   const [details, setDetails] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+  const [searchFold, setSearchFold] = useState<{ query: string; collapsed: boolean }>();
   const [showAll, setShowAll] = useState(false);
+  const itemRef = useRef<HTMLDivElement>(null);
+  const pendingScrollTop = useRef<number | null>(null);
   const slider = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const searching = query.length > 0;
   const label = labels.get(host.id)!;
   const names = useMemo(() => projectLabels(allProjects, labels), [allProjects, labels]);
   const status = connection(host, online);
   const tone = !online || !host.connected ? "neutral" : host.relayed ? "warning" : "success";
   const hasProjects = projects.length > 0;
-  const expanded = hasProjects && (searching || !collapsed);
+  const isCollapsed = searching ? (searchFold?.query === query ? searchFold.collapsed : false) : collapsed;
+  const expanded = hasProjects && !isCollapsed;
   const ordered = useMemo(
     () => [...projects].sort((a, b) => Number(b.pinned) - Number(a.pinned) || Number(b.open) - Number(a.open)),
     [projects],
@@ -617,6 +633,28 @@ function HostGroup({
   const shown = searching || showAll || ordered.length <= limit ? ordered : ordered.slice(0, limit);
   const remaining = ordered.length - shown.length;
   const allowDirect = online && isPairedDesktop(host);
+
+  useLayoutEffect(() => {
+    if (!expanded && pendingScrollTop.current !== null) {
+      onAnchorScroll(pendingScrollTop.current);
+      pendingScrollTop.current = null;
+    }
+    onSyncStuck();
+  }, [expanded, shown.length, onAnchorScroll, onSyncStuck]);
+
+  const toggle = () => {
+    const nextCollapsed = !isCollapsed;
+    const list = listRef.current;
+    if (nextCollapsed && list && itemRef.current) {
+      const delta = itemRef.current.getBoundingClientRect().top - list.getBoundingClientRect().top;
+      if (delta < 0) {
+        pendingScrollTop.current = Math.max(0, list.scrollTop + delta);
+      }
+    }
+    if (searching) setSearchFold({ query, collapsed: nextCollapsed });
+    else setCollapsed(nextCollapsed);
+  };
+
   useEffect(() => {
     const row = slider.current;
     if (!revealed || !row) return;
@@ -634,11 +672,20 @@ function HostGroup({
       row.scrollLeft = 0;
     };
   }, [revealed, onReveal]);
+  const hostAction = hasProjects
+    ? expanded
+      ? t`Collapse projects on ${label}`
+      : t`Expand projects on ${label}`
+    : host.connected && online
+      ? t`Projects on ${label}`
+      : t`Connect to ${label}`;
   return (
-    <div className={styles.hostItem}>
+    <div ref={itemRef} className={styles.hostItem} data-host-sticky={expanded ? host.id : undefined}>
+      <div className={styles.stickySentinel} aria-hidden="true" />
       <div
         ref={slider}
-        className={styles.group}
+        className={clsx(styles.group, expanded && styles.stickyHost)}
+        data-stuck={expanded && stuck ? "" : undefined}
         data-revealed={revealed || undefined}
         onScroll={(e) => {
           const open = e.currentTarget.scrollLeft > 0;
@@ -652,24 +699,16 @@ function HostGroup({
             className={styles.host}
             data-workspace-row=""
             aria-expanded={hasProjects ? expanded : undefined}
-            aria-label={
-              hasProjects
-                ? expanded
-                  ? t`Collapse projects on ${label}`
-                  : t`Expand projects on ${label}`
-                : host.connected && online
-                  ? t`Projects on ${label}`
-                  : t`Connect to ${label}`
-            }
-            onClick={() => {
-              if (revealed) onReveal();
-              else if (hasProjects) setCollapsed((c) => !c);
-              else actions.onConnect(host);
-            }}
+            aria-label={hostAction}
+            onClick={() => (revealed ? onReveal() : hasProjects ? toggle() : actions.onConnect(host))}
           >
             {hasProjects && (
               <span className={styles.toggle} aria-hidden="true">
-                <Icon name={expanded ? "chevron-down" : "chevron-right"} size={16} />
+                <Icon
+                  name="chevron-right"
+                  size={16}
+                  className={clsx(styles.chevron, expanded && styles.chevronExpanded)}
+                />
               </span>
             )}
             <span className={styles.text}>
@@ -689,7 +728,13 @@ function HostGroup({
                 </span>
               </span>
             </span>
-            {!hasProjects && <Icon name="chevron-right" size={16} className={styles.disclosure} />}
+            {hasProjects ? (
+              <span className={styles.count} aria-hidden="true">
+                {projects.length}
+              </span>
+            ) : (
+              <Icon name="chevron-right" size={16} className={styles.disclosure} />
+            )}
           </button>
           <IconButton
             className={styles.moreButton}
@@ -757,6 +802,27 @@ function Hosts(actions: HomeProps) {
   const [query, setQuery] = useState("");
   const [servers, setServers] = useState<boolean>();
   const [revealed, setRevealed] = useState<string>();
+  const [stuckId, setStuckId] = useState<string | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const syncStuck = useCallback(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const listTop = list.getBoundingClientRect().top;
+    let next: string | null = null;
+    for (const item of list.querySelectorAll<HTMLElement>("[data-host-sticky]")) {
+      const sentinel = item.firstElementChild as HTMLElement | null;
+      const top = sentinel ? sentinel.getBoundingClientRect().top : item.getBoundingClientRect().top;
+      const bottom = item.getBoundingClientRect().bottom;
+      if (top < listTop - 0.5 && bottom > listTop + 0.5) {
+        next = item.dataset.hostSticky ?? null;
+        break;
+      }
+    }
+    setStuckId((prev) => (prev === next ? prev : next));
+  }, []);
+  const anchorScroll = useCallback((top: number) => {
+    if (listRef.current) listRef.current.scrollTop = top;
+  }, []);
   const online = useOnline();
   const labels = hostLabels(hosts);
   const projectNames = useMemo(() => projectLabels(workspaces, labels), [workspaces, labels]);
@@ -796,7 +862,14 @@ function Hosts(actions: HomeProps) {
           )}
         </Search>
       )}
-      <div className={styles.list} onScroll={() => setRevealed(undefined)}>
+      <div
+        ref={listRef}
+        className={styles.list}
+        onScroll={() => {
+          setRevealed(undefined);
+          syncStuck();
+        }}
+      >
         {groups.map(({ server, label }) => {
           const group = visible.filter((item) => item.host.host === server);
           return (
@@ -810,7 +883,11 @@ function Hosts(actions: HomeProps) {
                     host={host}
                     projects={projects}
                     allProjects={allProjects}
-                    searching={searching}
+                    query={trimmed}
+                    stuck={stuckId === host.id}
+                    listRef={listRef}
+                    onAnchorScroll={anchorScroll}
+                    onSyncStuck={syncStuck}
                     lastUsed={!workspaces.length && host === hosts.find((h) => !h.host)}
                     online={online}
                     revealed={revealed === host.id}

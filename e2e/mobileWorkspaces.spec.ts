@@ -238,7 +238,9 @@ function onScreen(el: Element) {
     const oy = getComputedStyle(p).overflowY;
     if (oy === "auto" || oy === "scroll") {
       const pr = p.getBoundingClientRect();
-      if (r.top < pr.top || r.bottom > pr.bottom) return false;
+      const stuck = p.querySelector("[data-stuck]");
+      const top = stuck && !stuck.contains(el) ? Math.max(pr.top, stuck.getBoundingClientRect().bottom) : pr.top;
+      if (r.top < top || r.bottom > pr.bottom) return false;
     }
   }
   const at = document.elementFromPoint(x, y);
@@ -517,7 +519,11 @@ test("returns to Connections without closing the project and filters a long list
   await button(page, "Connections").tap();
   await expect(page.getByRole("heading", { name: "Paired Computers" })).toBeVisible();
   await photo(page, info, "switch-to-hosts");
-  await connect(page, /Studio Mac/);
+  await button(page, "Host details for Studio Mac").tap();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: /Projects/ })
+    .tap();
   await expect(button(page, /Open site on lab-dell/)).toContainText("P2P · lab-dell");
   await button(page, /Open site on Studio Mac/).tap();
   await expect(project).toBeVisible();
@@ -530,7 +536,6 @@ test("a desktop grant and a direct route to the same verified checkout share a p
   await button(page, /Open release-kit on Orbit VM via Studio Mac/).tap();
   await widget(page, /release-kit.*via Studio Mac/).tap();
   await button(page, "Connections").tap();
-  await connect(page, /Studio Mac/);
   await button(page, /Actions for release-kit on Orbit VM via Studio Mac/).tap();
   await page.getByRole("menuitem", { name: "Connect without Studio Mac" }).tap();
   await button(page, /Open release-kit on Orbit VM/).tap();
@@ -564,7 +569,6 @@ test("switch same-named projects on two hosts without disconnecting on failure",
   await button(page, "Back").tap();
   await connect(page, /Orbit VM/);
   await button(page, "Back").tap();
-  await connect(page, /Studio Mac/);
   await button(page, /Actions for checkout-api on Studio Mac/).tap();
   await page.getByRole("menuitem", { name: "Pin", exact: true }).tap();
   await button(page, /Open checkout-api on Studio Mac/).tap();
@@ -572,7 +576,6 @@ test("switch same-named projects on two hosts without disconnecting on failure",
   await boot(page);
   expect(await ipcCalls(page, "phone_connect")).toHaveLength(0);
   await photo(page, info, "07-home");
-  await connect(page, /Studio Mac/);
   await button(page, /Open checkout-api on Studio Mac/).tap();
   const project = widget(page, /checkout-api.*Studio Mac/);
   await project.tap();
@@ -656,6 +659,107 @@ for (const scheme of ["light", "dark"] as const) {
     await photo(page, info, `13-removed-${scheme}`);
     expect(await ipcCalls(page, "phone_forget")).toEqual([{ desktop: "peer-2" }]);
     expect(await ipcCalls(page, "phone_connect")).toHaveLength(0);
+  });
+}
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`pins the active connection header while scrolling long project lists and anchors scroll on fold (${scheme})`, async ({
+    page,
+  }, info) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await boot(page);
+    await page.evaluate(() => {
+      const { handlers } = window.__ipc;
+      const invoke = handlers.remote_invoke!;
+      handlers.remote_invoke = (args) => {
+        if (args.cmd === "recent_projects") {
+          const id = Number(args.connection);
+          const list =
+            id === 1
+              ? Array.from({ length: 18 }, (_, i) =>
+                  i % 2 === 0 ? `/work/studio-app-${i + 1}` : `ssh://lab/work/lab-service-${i + 1}`,
+                )
+              : id === 3
+                ? Array.from({ length: 14 }, (_, i) => `/work/orbit-worker-${i + 1}`)
+                : ["/work/docs-site"];
+          return JSON.stringify(
+            list.map((path, index) => ({
+              path,
+              name: path.split("/").pop(),
+              branch: "main",
+              openedAtMs: 100 - index,
+            })),
+          );
+        }
+        return invoke(args);
+      };
+    });
+    await connect(page, /Studio Mac/);
+    await button(page, "Back").tap();
+    await connect(page, /Orbit VM/);
+    await button(page, "Back").tap();
+
+    const studioHeader = button(page, /^(Collapse|Expand) projects on Studio Mac$/);
+    const orbitHeader = button(page, /^(Collapse|Expand) projects on Orbit VM$/);
+    await expect(studioHeader).toContainText("18");
+    await expect(orbitHeader).toContainText("14");
+    await button(page, "Show 13 more").tap();
+    await button(page, "Show 9 more").tap();
+
+    const list = page.locator("main [class*='list']").first();
+    const listBox = (await list.boundingBox())!;
+    const studioGroup = studioHeader.locator("xpath=ancestor::div[contains(@class, 'group')][1]");
+    const orbitGroup = orbitHeader.locator("xpath=ancestor::div[contains(@class, 'group')][1]");
+
+    // Return to the top after tapping Show 9 more (which scrolled the second host into view).
+    await list.evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    await expect(studioGroup).not.toHaveAttribute("data-stuck", "");
+    await expect(orbitGroup).not.toHaveAttribute("data-stuck", "");
+
+    // Scroll deep into Studio Mac's projects: Studio Mac pins at the top of the list above scrolling rows.
+    await list.evaluate((el) => {
+      el.scrollTop = 520;
+    });
+    await expect(studioGroup).toHaveAttribute("data-stuck", "");
+    await expect(orbitGroup).not.toHaveAttribute("data-stuck", "");
+    const pinnedBox = (await studioHeader.boundingBox())!;
+    expect(Math.abs(pinnedBox.y - listBox.y)).toBeLessThanOrEqual(4);
+    const topHit = await page.evaluate(
+      ({ x, y }) => document.elementFromPoint(x, y)?.closest("button")?.getAttribute("aria-label"),
+      { x: pinnedBox.x + pinnedBox.width / 2, y: pinnedBox.y + pinnedBox.height / 2 },
+    );
+    expect(topHit).toBe("Collapse projects on Studio Mac");
+    await photo(page, info, `14-sticky-pinned-${scheme}`);
+
+    // Tap the center of the pinned header to fold: projects collapse and Studio Mac anchors right under the thumb.
+    await studioHeader.tap();
+    await expect(button(page, /Open studio-app-1 on Studio Mac/)).toHaveCount(0);
+    const foldedStudio = button(page, "Expand projects on Studio Mac");
+    await expect(foldedStudio).toHaveAttribute("aria-expanded", "false");
+    await expect(studioGroup).not.toHaveAttribute("data-stuck", "");
+    const anchoredBox = (await foldedStudio.boundingBox())!;
+    expect(anchoredBox.y).toBeGreaterThanOrEqual(listBox.y - 2);
+    expect(anchoredBox.y).toBeLessThanOrEqual(listBox.y + 60);
+    await expect(orbitHeader).toBeInViewport();
+    await photo(page, info, `15-sticky-folded-${scheme}`);
+
+    // Unfold Studio Mac, then scroll down into Orbit VM: Studio Mac unsticks and Orbit VM takes over pinned at top.
+    await foldedStudio.tap();
+    await expect(button(page, /Open studio-app-1 on Studio Mac/)).toBeVisible();
+    const orbitScroll = await orbitHeader.evaluate((el) => {
+      const container = el.closest("[class*='list']") as HTMLElement;
+      const delta = el.getBoundingClientRect().top - container.getBoundingClientRect().top;
+      return container.scrollTop + delta + 260;
+    });
+    await list.evaluate((el, y) => {
+      el.scrollTop = y;
+    }, orbitScroll);
+    await expect(studioGroup).not.toHaveAttribute("data-stuck", "");
+    await expect(orbitGroup).toHaveAttribute("data-stuck", "");
+    const orbitPinnedBox = (await orbitHeader.boundingBox())!;
+    expect(Math.abs(orbitPinnedBox.y - listBox.y)).toBeLessThanOrEqual(4);
   });
 }
 

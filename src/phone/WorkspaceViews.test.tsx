@@ -110,17 +110,26 @@ it("shows saved local, bridged remote and direct projects inline under collapsib
   fireEvent.click(screen.getByRole("menuitem", { name: "Connect without Studio" }));
   expect(onAllow).toHaveBeenCalledExactlyOnceWith(via);
 
-  fireEvent.click(screen.getByRole("button", { name: "Collapse projects on Studio" }));
+  const studioHeader = screen.getByRole("button", { name: "Collapse projects on Studio" });
+  expect(studioHeader).toHaveAttribute("aria-expanded", "true");
+  expect(studioHeader).toHaveTextContent("2");
+  fireEvent.click(studioHeader);
   expect(screen.queryByRole("button", { name: /Open app on Lab via Studio/ })).toBeNull();
   expect(screen.getByRole("button", { name: /Open app on Orbit/ })).toBeVisible();
   expect(onConnect).not.toHaveBeenCalled();
 
-  fireEvent.click(screen.getByRole("button", { name: "Expand projects on Studio" }));
+  const collapsedHeader = screen.getByRole("button", { name: "Expand projects on Studio" });
+  expect(collapsedHeader).toHaveAttribute("aria-expanded", "false");
+  fireEvent.click(collapsedHeader);
   expect(screen.getByRole("button", { name: /Open app on Lab via Studio/ })).toBeVisible();
   expect(onConnect).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Host details for Studio" }));
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /Projects/ }));
+  expect(onConnect).toHaveBeenCalledExactlyOnceWith(desktop);
 });
 
-it("searches inline projects across hosts and caps long per-host lists until expanded", () => {
+it("searches inline projects across hosts, lets users fold search results, and caps long lists", () => {
   const many = Array.from({ length: 7 }, (_, i) => ({
     ...studio,
     key: `studio-p${i}`,
@@ -137,9 +146,32 @@ it("searches inline projects across hosts and caps long per-host lists until exp
   expect(screen.getByRole("button", { name: /Open app on Lab via Studio/ })).toBeVisible();
 
   fireEvent.click(screen.getByRole("button", { name: "Collapse projects on Studio" }));
-  fireEvent.change(screen.getByRole("textbox", { name: "Search projects or hosts" }), { target: { value: "Lab" } });
+  const search = screen.getByRole("textbox", { name: "Search projects or hosts" });
+  fireEvent.change(search, { target: { value: "Lab" } });
   expect(screen.getByRole("button", { name: /Open app on Lab via Studio/ })).toBeVisible();
   expect(screen.queryByRole("button", { name: /Open app on Orbit/ })).toBeNull();
+
+  // Tapping the host header during search folds its matches without clearing the search;
+  // updating the query re-expands matching hosts automatically.
+  fireEvent.click(screen.getByRole("button", { name: "Collapse projects on Studio" }));
+  expect(screen.queryByRole("button", { name: /Open app on Lab via Studio/ })).toBeNull();
+  fireEvent.change(search, { target: { value: "service" } });
+  expect(screen.getByRole("button", { name: /Open service-0 on Studio/ })).toBeVisible();
+});
+
+it("anchors scroll position back to the host top when collapsing a scrolled-past connection", () => {
+  home();
+  const header = screen.getByRole("button", { name: "Collapse projects on Studio" });
+  const item = header.closest("[data-workspace-row]")!.parentElement!.parentElement!.parentElement!;
+  const list = item.parentElement!.parentElement!;
+  list.scrollTop = 640;
+  vi.spyOn(list, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 100, 393, 700));
+  vi.spyOn(item, "getBoundingClientRect").mockReturnValue(new DOMRect(0, -420, 393, 900));
+
+  fireEvent.click(header);
+
+  expect(screen.queryByRole("button", { name: /Open app on Lab via Studio/ })).toBeNull();
+  expect(list.scrollTop).toBe(120);
 });
 
 it("shows both hops, offers direct access to the right remote, and can rename or forget the first hop offline", () => {
