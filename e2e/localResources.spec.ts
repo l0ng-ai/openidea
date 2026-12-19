@@ -1,6 +1,6 @@
 import { expect, openFromTree, stubDesktop, stubSettingsWrites, test } from "./fixtures";
 
-test("opt-in local Memory Indicator shows micro-meter, low-disk badge, and CPU/Memory/Disk dashboard", async ({
+test("opt-in local System Resources widget shows micro-meter, low-disk badge, and CPU/Memory/Disk dashboard", async ({
   workbench: page,
 }) => {
   await openFromTree(page, "README.md");
@@ -9,7 +9,7 @@ test("opt-in local Memory Indicator shows micro-meter, low-disk badge, and CPU/M
 
   const statusBar = page.getByRole("contentinfo", { name: "Status bar" });
   // Hidden by default on local laptops so there is zero status bar clutter or background polling until opted in.
-  await expect(statusBar.getByRole("button", { name: /^Memory:/ })).toHaveCount(0);
+  await expect(statusBar.getByRole("button", { name: /^System resources:/ })).toHaveCount(0);
 
   await page.evaluate(async () => {
     const MB = 1024 * 1024;
@@ -84,13 +84,13 @@ test("opt-in local Memory Indicator shows micro-meter, low-disk badge, and CPU/M
     await executeAction("perf.toggleMemoryIndicator");
   });
 
-  const pill = statusBar.getByRole("button", { name: /^Memory:/ });
+  const pill = statusBar.getByRole("button", { name: /^System resources:/ });
   await expect(pill).toBeVisible();
   await expect(pill).toContainText("OpenIDEA 380M");
   await expect(pill).not.toContainText("Disk");
 
   await pill.click();
-  const dialog = page.getByRole("dialog", { name: "Memory and diagnostics" });
+  const dialog = page.getByRole("dialog", { name: "Resources & Diagnostics" });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("group", { name: "CPU" })).toContainText("12 cores · load 2.10 · 1.85 · 1.40");
   await expect(dialog.getByRole("group", { name: "Memory" })).toContainText("9G / 16G");

@@ -34,7 +34,7 @@ export const usePerf = create<PerfState>(() => ({
 
 /** Background poll interval of the memory indicator while its popover is closed (paused when hidden). */
 export const METRICS_INTERVAL_MS = 5000;
-/** Faster poll interval while the Memory & Diagnostics popover is open for live sparklines. */
+/** Faster poll interval while the Resources & Diagnostics popover is open for live sparklines. */
 export const METRICS_POPUP_INTERVAL_MS = 2000;
 
 let inFlight: Promise<number | null> | null = null;

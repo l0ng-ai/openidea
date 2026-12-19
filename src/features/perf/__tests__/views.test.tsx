@@ -366,7 +366,7 @@ describe("perf views", () => {
     });
 
     render(<MemoryStatus />);
-    const pill = await screen.findByRole("button", { name: /Memory: OpenIDEA 360 MB/ });
+    const pill = await screen.findByRole("button", { name: /System resources: OpenIDEA 360 MB/ });
     expect(pill.textContent).toContain("OpenIDEA 360M");
     expect(pill.textContent).not.toContain("Disk");
     expect(pill.getAttribute("aria-label")).toContain("CPU 28%");
@@ -378,7 +378,7 @@ describe("perf views", () => {
     expect(pill.textContent).toContain("Disk");
 
     fireEvent.click(pill);
-    const dialog = screen.getByRole("dialog", { name: "Memory and diagnostics" });
+    const dialog = screen.getByRole("dialog", { name: "Resources & Diagnostics" });
     expect(within(dialog).getByRole("group", { name: "CPU" })).toBeTruthy();
     expect(within(dialog).getByRole("group", { name: "Memory" })).toBeTruthy();
     expect(within(dialog).getByRole("group", { name: "Disk" })).toBeTruthy();

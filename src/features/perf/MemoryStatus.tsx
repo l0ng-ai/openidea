@@ -43,7 +43,7 @@ const DEFAULT_MEMORY_SORT: ProcessSort = { key: "memory", direction: "desc" };
 const MEMORY_SORT_KEYS: readonly ProcessSortKey[] = ["cpu", "memory"];
 
 /** Status bar widget id (hidden by default, toggled from the status bar context menu). */
-export const MEMORY_WIDGET = { id: "perf.memory", title: "Memory Indicator", defaultVisible: false } as const;
+export const MEMORY_WIDGET = { id: "perf.memory", title: "System Resources", defaultVisible: false } as const;
 
 const SPARK_W = 166;
 const SPARK_H = 26;
@@ -115,7 +115,7 @@ export function MemoryStatus() {
           pressure.level === "danger" && styles.levelDanger,
         )}
         aria-expanded={open}
-        aria-label={tx`Memory: ${tooltip}`}
+        aria-label={tx`System resources: ${tooltip}`}
         tooltip={tooltip}
         onClick={() => usePerf.setState({ popupOpen: !open })}
       >
@@ -148,7 +148,7 @@ export function MemoryStatus() {
         placement="top-end"
         offset={6}
         onClose={() => usePerf.setState({ popupOpen: false })}
-        aria-label="Memory and diagnostics"
+        aria-label="Resources & Diagnostics"
       >
         <MemoryDetails metrics={metrics} host={host} history={history} />
       </Popup>
@@ -349,8 +349,7 @@ export function MemoryDetails({
     host?.memoryTotalBytes != null && host.memoryUsedBytes != null
       ? Math.max(0, host.memoryTotalBytes - host.memoryUsedBytes)
       : null;
-  const memSub =
-    memPct != null && memAvail != null ? tx`${formatPercent(memPct)} · ${formatSize(memAvail)} free` : "–";
+  const memSub = memPct != null && memAvail != null ? tx`${formatPercent(memPct)} · ${formatSize(memAvail)} free` : "–";
 
   const diskValue =
     diskUsed != null && host?.diskTotalBytes != null
@@ -382,9 +381,7 @@ export function MemoryDetails({
           title={tx("Sort by Memory")}
           onClick={() => onSort("memory")}
         >
-          {sort.key === "memory" && (
-            <Icon name={sort.direction === "desc" ? "chevron-down" : "chevron-up"} size={12} />
-          )}
+          {sort.key === "memory" && <Icon name={sort.direction === "desc" ? "chevron-down" : "chevron-up"} size={12} />}
           <span className={styles.sortLabel}>
             <T>Memory</T>
           </span>
@@ -398,7 +395,7 @@ export function MemoryDetails({
       {showHost ? (
         <>
           <div className={styles.topHeader}>
-            <span className={styles.panelTitle}>{tx("Memory & Diagnostics")}</span>
+            <span className={styles.panelTitle}>{tx("Resources & Diagnostics")}</span>
             <span className={styles.uptime}>{tx`up ${formatUptime(m.uptimeMs)}`}</span>
           </div>
           <div className={styles.grid}>
@@ -468,7 +465,7 @@ export function MemoryDetails({
         </>
       ) : (
         <div className={clsx(styles.header, styles.columns)} role="row">
-          <span className={styles.groupTitle}>{tx("Memory & Diagnostics")}</span>
+          <span className={styles.groupTitle}>{tx("Resources & Diagnostics")}</span>
           {sortColumns}
         </div>
       )}

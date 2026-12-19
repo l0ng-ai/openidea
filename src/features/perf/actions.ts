@@ -54,10 +54,10 @@ export function perfActions(): Action[] {
     },
     {
       id: "perf.showMemory",
-      title: "Show Memory Indicator Details",
+      title: "Show Resources & Diagnostics",
       category: "Help",
       icon: "info",
-      keywords: ["memory", "diagnostics", "metrics"],
+      keywords: ["memory", "memory indicator", "cpu", "disk", "resources", "diagnostics", "metrics"],
       run: async () => {
         if (!memoryIndicatorShown()) await setStatusWidgetVisible(MEMORY_WIDGET.id, true);
         await refreshMetrics();
@@ -66,10 +66,10 @@ export function perfActions(): Action[] {
     },
     {
       id: "perf.toggleMemoryIndicator",
-      title: "Memory Indicator",
+      title: "System Resources",
       category: "View",
-      description: "Show or hide the memory indicator in the status bar",
-      keywords: ["memory", "status bar", "widget", "heap"],
+      description: "Show or hide the system resources indicator in the status bar",
+      keywords: ["memory", "memory indicator", "cpu", "disk", "resources", "status bar", "widget", "heap"],
       toggled: () => memoryIndicatorShown(),
       run: () => setStatusWidgetVisible(MEMORY_WIDGET.id, !memoryIndicatorShown()),
     },
