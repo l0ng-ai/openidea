@@ -255,6 +255,16 @@ pub fn window_flash_taskbar(window: WebviewWindow, flash: bool) -> IdeResult<()>
         .map_err(|e| IdeError::internal(e.to_string()))
 }
 
+/// Asks for attention on this window's taskbar button (macOS: one bounce of the Dock icon) unless
+/// an OpenIDEA window is focused. `window_flash_taskbar(false)` stops it.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn window_request_attention(app: AppHandle, window: WebviewWindow) -> IdeResult<()> {
+    crate::events::flash_taskbar_unless_focused(&app, Some(window.label()));
+    Ok(())
+}
+
 /// Appearance › Smooth scrolling for this window's web view (Linux only)
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -1201,6 +1211,7 @@ ide_command::desktop_domain!(
     window_open_remote,
     window_open_settings,
     window_ready_to_close,
+    window_request_attention,
     window_set_smooth_scrolling,
     window_set_titlebar_height,
     window_start_dictation,

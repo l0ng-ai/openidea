@@ -2240,7 +2240,8 @@ mod go_cache_tests {
                     tx.send(g).unwrap();
                 })
             });
-            let deadline = Instant::now() + Duration::from_secs(5);
+            // Generous: a loaded machine can take seconds to start the processes.
+            let deadline = Instant::now() + Duration::from_secs(30);
             let mut kinds = Vec::new();
             while Instant::now() < deadline
                 && !(kinds.contains(&"nodeModules".to_owned())
@@ -2251,12 +2252,14 @@ mod go_cache_tests {
                     kinds.extend(groups.into_iter().map(|g| g.kind));
                 }
             }
+            let cancelled = Instant::now();
             cancel.cancel();
             task.join().unwrap();
             assert!(started.is_file(), "cargo query should have started");
             assert!(kinds.contains(&"nodeModules".to_owned()));
             assert!(kinds.contains(&"maven".to_owned()));
-            assert!(Instant::now() < deadline, "cancellation should stop the graph query promptly");
+            // The fake cargo sleeps for 60 s: only cancellation ends the query this soon.
+            assert!(cancelled.elapsed() < Duration::from_secs(10), "cancellation should stop the graph query promptly");
         });
     }
 

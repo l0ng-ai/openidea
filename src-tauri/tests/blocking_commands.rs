@@ -71,6 +71,9 @@ const OFF_MAIN_THREAD: &[&str] = &[
     "ssh_set_secret",
     "ssh_password_saved",
     "ssh_needs_secret",
+    "settings_get",
+    "settings_get_global",
+    "settings_set",
 ];
 
 #[test]

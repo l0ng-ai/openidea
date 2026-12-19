@@ -22,6 +22,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 /// Generous: a relayed VPN path (e.g. Tailscale via DERP) can take ~1 s per round trip.
@@ -164,8 +165,10 @@ pub struct Session {
     label: String,
     /// The config's `LocalForward` / `RemoteForward`s, started by [`Session::start_forwards`].
     forwards: Vec<PortForward>,
-    /// `LocalForward` listeners, stopped with the session.
-    listeners: Mutex<Vec<tokio::task::AbortHandle>>,
+    /// `LocalForward` listeners, stopped with the session or when the configuration changes.
+    listeners: Mutex<Vec<JoinHandle<()>>>,
+    /// Serialises [`Session::stop_config_forwards`] so a reconnect can wait for the ports.
+    stopping_forwards: tokio::sync::Mutex<bool>,
     /// The `RemoteForward`s the client accepts connections for, the config's and those added
     /// by [`Session::forward_remote`].
     remote_forwards: Arc<Mutex<Vec<PortForward>>>,
@@ -294,6 +297,7 @@ impl Session {
             label: last.label(),
             forwards: last.forwards.clone(),
             listeners: Mutex::default(),
+            stopping_forwards: tokio::sync::Mutex::new(false),
             remote_forwards,
         })
     }
@@ -311,11 +315,7 @@ impl Session {
                     Err(e) => tracing::warn!("{}: RemoteForward {what} failed: {e}", self.label),
                 },
                 ForwardDirection::Local => {
-                    let bind = match f.bind.as_str() {
-                        "localhost" => "127.0.0.1",
-                        "" => "0.0.0.0",
-                        b => b,
-                    };
+                    let bind = local_bind(&f.bind);
                     match tokio::net::TcpListener::bind((bind, f.port)).await {
                         Ok(listener) => {
                             let task = tokio::spawn(local_forward(
@@ -324,7 +324,7 @@ impl Session {
                                 f.host.clone(),
                                 f.host_port,
                             ));
-                            self.listeners.lock().push(task.abort_handle());
+                            self.listeners.lock().push(task);
                             tracing::info!("{}: LocalForward {what}", self.label);
                         }
                         Err(e) => tracing::warn!("{}: LocalForward {what} failed: {e}", self.label),
@@ -347,6 +347,38 @@ impl Session {
             host_port: port,
         });
         Ok(RemoteForward { port: bound, session: Arc::downgrade(self), runtime: tokio::runtime::Handle::current() })
+    }
+
+    /// Aborts configuration `LocalForward` listeners without waiting for the ports to close.
+    pub(crate) fn abort_config_listeners(&self) {
+        for listener in self.listeners.lock().iter() {
+            listener.abort();
+        }
+    }
+
+    /// Stops this session's configuration `LocalForward` / `RemoteForward`s and waits until each
+    /// local port can be bound again. Dynamic [`Session::forward_remote`] leases stay, and the
+    /// SSH connection itself stays open.
+    pub(crate) async fn stop_config_forwards(&self) {
+        let mut stopped = self.stopping_forwards.lock().await;
+        if *stopped {
+            return;
+        }
+        let handles: Vec<_> = self.listeners.lock().drain(..).collect();
+        for handle in &handles {
+            handle.abort();
+        }
+        for handle in handles {
+            let _ = handle.await;
+        }
+        for f in self.forwards.iter().filter(|f| f.direction == ForwardDirection::Remote) {
+            let _ = self.handle.cancel_tcpip_forward(f.bind.clone(), u32::from(f.port)).await;
+            self.remote_forwards.lock().retain(|r| r.port != f.port || r.bind != f.bind);
+        }
+        for f in self.forwards.iter().filter(|f| f.direction == ForwardDirection::Local) {
+            wait_until_port_free(local_bind(&f.bind), f.port).await;
+        }
+        *stopped = true;
     }
 
     pub fn label(&self) -> &str {
@@ -645,6 +677,28 @@ impl RemoteProcess {
 
 fn io(message: impl Into<String>) -> IdeError {
     IdeError::new(ErrorKind::Io, message)
+}
+
+fn local_bind(bind: &str) -> &str {
+    match bind {
+        "localhost" => "127.0.0.1",
+        "" => "0.0.0.0",
+        b => b,
+    }
+}
+
+/// Waits until `bind:port` can be bound, so a replacement session can take the same `LocalForward`.
+async fn wait_until_port_free(bind: &str, port: u16) {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(2) {
+        match tokio::net::TcpListener::bind((bind, port)).await {
+            Ok(listener) => {
+                drop(listener);
+                return;
+            }
+            Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+        }
+    }
 }
 
 /// A `LocalForward` listener: each connection goes through a `direct-tcpip` channel to

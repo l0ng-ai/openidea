@@ -436,6 +436,7 @@ async fn android_gradle_sync() {
         "languages.android.buildVariants".into(),
         r#"{":app":"paidRelease"}"#.into(),
     )
+    .await
     .unwrap();
     let roots = ops::project::project_roots(&p.host, WINDOW).unwrap().roots;
     assert_eq!(kind(&roots, "app/src/paid/kotlin"), Some(RootKind::Source));

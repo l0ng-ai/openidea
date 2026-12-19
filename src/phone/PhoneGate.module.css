@@ -427,6 +427,12 @@
   min-height: var(--phone-hit, 44px);
   padding: 0 var(--space-1);
   border-radius: var(--radius-toolbar-button);
+  --remote-badge-ring: var(--bg-frame);
+}
+.widgetBadge {
+  width: 30px;
+  height: 30px;
+  font-size: 12px;
 }
 .widget > span:last-child {
   flex: 1 1 auto;
