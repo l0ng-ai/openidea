@@ -3798,6 +3798,7 @@ export const commands = {
 	 *  `background` (`#rrggbb`) paints a new window until its page has loaded.
 	 */
 	windowOpenSettings: (page: string | null, newProjects: boolean, background: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("window_open_settings", { page, newProjects, background })),
+	windowPointerOverOther: () => typedError<boolean, IdeError>(__TAURI_INVOKE("window_pointer_over_other")),
 	/**
 	 *  Signals that this window passed its close checks and waits for peers closing in the same
 	 *  batch/tab group so they hide together in one frame. Returns `false` if the batch was cancelled.
@@ -5607,6 +5608,8 @@ export type AgentProvider_Deserialize = {
 	icon?: AgentIcon | null,
 	/**  A built-in agent, of which another instance can be added. */
 	canDuplicate?: boolean,
+	/**  It takes model IDs it doesn't list, so one can be typed in. */
+	acceptsAnyModel?: boolean,
 	/**  Environment variables it starts with (from its agent file). */
 	env: { [key in string]: string },
 	/**  Settings (models, modes…) the agent offered last time it ran; empty before its first session. */
@@ -5648,6 +5651,8 @@ export type AgentProvider_Serialize = {
 	icon?: AgentIcon | null,
 	/**  A built-in agent, of which another instance can be added. */
 	canDuplicate: boolean,
+	/**  It takes model IDs it doesn't list, so one can be typed in. */
+	acceptsAnyModel: boolean,
 	/**  Environment variables it starts with (from its agent file). */
 	env: { [key in string]: string },
 	/**  Settings (models, modes…) the agent offered last time it ran; empty before its first session. */
@@ -5831,6 +5836,11 @@ export type AgentSettings_Deserialize = {
 	/**  Settings new tasks of an agent start with: agent id → option id → value. */
 	defaults?: { [key in string]: { [key in string]: string } },
 	/**
+	 *  Model IDs typed in for an agent that doesn't list them (relay services): agent id → IDs.
+	 *  User settings only.
+	 */
+	customModels?: { [key in string]: string[] },
+	/**
 	 *  MCP servers passed to coding agents in `session/new`, `session/load` and `session/fork`,
 	 *  keyed by server name (`[agents.mcpServers.<name>]`).
 	 */
@@ -5937,6 +5947,11 @@ export type AgentSettings_Serialize = {
 	idleReleaseMinutes: number,
 	/**  Settings new tasks of an agent start with: agent id → option id → value. */
 	defaults: { [key in string]: { [key in string]: string } },
+	/**
+	 *  Model IDs typed in for an agent that doesn't list them (relay services): agent id → IDs.
+	 *  User settings only.
+	 */
+	customModels: { [key in string]: string[] },
 	/**
 	 *  MCP servers passed to coding agents in `session/new`, `session/load` and `session/fork`,
 	 *  keyed by server name (`[agents.mcpServers.<name>]`).

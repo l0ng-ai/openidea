@@ -47,7 +47,14 @@ import { useSettingsForm } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
 import { CliSignInDialog, type SignInTarget } from "@/workbench/CliSignInDialog";
 import { AgentCliInstall, AgentCliUpdate } from "./AgentCli";
-import { approvalDefaults, cursorModelDefaults, isPerModelOption, TASK_ONLY_APPROVAL } from "./composerModel";
+import {
+  approvalDefaults,
+  cursorModelDefaults,
+  isPerModelOption,
+  TASK_ONLY_APPROVAL,
+  withCustomModels,
+} from "./composerModel";
+import { findableById, typedModelSearch } from "./ConfigPickers";
 import { providerLogo, slugifyId } from "./model";
 import { useAgents } from "./store";
 import {
@@ -1747,7 +1754,10 @@ export function defaultOptions(
   newTaskApprovals: "bypass" | "ask" = "bypass",
 ): AgentConfigOption[] {
   const baseRaw = agent.config.filter(
-    (o) => o.id !== TASK_ONLY_APPROVAL && !isPerModelOption(o) && o.values.length > 1,
+    (o) =>
+      o.id !== TASK_ONLY_APPROVAL &&
+      !isPerModelOption(o) &&
+      (o.values.length > 1 || (o.category === "model" && !!agent.acceptsAnyModel)),
   );
   const approvals = approvalDefaults(baseRaw, newTaskApprovals);
   const base = baseRaw.map((o) => {
@@ -1798,6 +1808,8 @@ function AgentDefaults({
   const all = (form.useValue("agents.defaults") ?? {}) as Record<string, Record<string, string>>;
   const newTaskApprovals = (form.useValue("agents.newTaskApprovals") as "bypass" | "ask" | undefined) ?? "bypass";
   const chosen = all[agent.id] ?? {};
+  const allTyped = (form.useValue("agents.customModels") ?? {}) as Record<string, string[]>;
+  const typedModels = agent.acceptsAnyModel ? (allTyped[agent.id] ?? []) : null;
   const refreshModels = backend.refreshModels;
   const previewCopilotModels = backend.previewCopilotModels;
   const needsAccountCatalog = agent.id === "copilot" && agent.installed && !!(refreshModels || previewCopilotModels);
@@ -1883,7 +1895,11 @@ function AgentDefaults({
       thoughtLevels: { ...agent.thoughtLevels, ...catalog.thoughtLevels },
     };
   }, [agent, catalog, needsAccountCatalog]);
-  const options = defaultOptions(effectiveAgent, chosen, newTaskApprovals);
+  const options = defaultOptions(
+    { ...effectiveAgent, config: [...withCustomModels(effectiveAgent.config, typedModels)] },
+    chosen,
+    newTaskApprovals,
+  );
   const modelOption = options.find((o) => o.category === "model");
   const selectedModel = (modelOption && chosen[modelOption.id]) || modelOption?.current || null;
   const canLoadModelSettings =
@@ -1891,6 +1907,7 @@ function AgentDefaults({
   const unknownModelSettings =
     !!selectedModel &&
     !!modelOption?.values.some((v) => v.value === selectedModel) &&
+    !typedModels?.includes(selectedModel) &&
     !Object.hasOwn(effectiveAgent.thoughtLevels ?? {}, selectedModel);
   const fetchKey =
     authGate === "ready" && agent.installed && canLoadModelSettings && selectedModel && unknownModelSettings
@@ -1980,6 +1997,8 @@ function AgentDefaults({
         }
       }
     }
+    if (typedModels && value && id === modelOption?.id && !modelOption.values.some((v) => v.value === value))
+      form.set("agents.customModels", { ...allTyped, [agent.id]: [...typedModels, value] });
     const { [agent.id]: __, ...others } = all;
     form.set("agents.defaults", Object.keys(next).length ? { ...others, [agent.id]: next } : others);
   };
@@ -1994,27 +2013,30 @@ function AgentDefaults({
             : tx`Agent's default (${fallback})`
           : tx("Agent's default");
         const currentChoice = chosen[o.id] ?? "";
+        const typed = o === modelOption && !!typedModels;
         const unavailableChoice =
           currentChoice && !o.values.some((v) => v.value === currentChoice)
-            ? [{ value: currentChoice, label: tx`${currentChoice} (unavailable)`, verbatim: true, disabled: true }]
+            ? [{ value: currentChoice, label: tx`${currentChoice} (unavailable)`, verbatim: true, disabled: !typed }]
             : [];
+        const values: SelectOption[] = o.values.map((v) => ({
+          value: v.value,
+          label: v.name,
+          verbatim: true,
+          detail: v.description ?? undefined,
+          verbatimDetail: true,
+        }));
         return (
           <Row key={o.id} label={o.name} htmlFor={`agent-default-${agent.id}-${o.id}`}>
             <div className={styles.select}>
               <Select
                 id={`agent-default-${agent.id}-${o.id}`}
                 alignDetails
+                {...(typed && typedModelSearch)}
                 value={currentChoice}
                 options={[
                   { value: "", label: defaultLabel },
                   ...unavailableChoice,
-                  ...o.values.map((v) => ({
-                    value: v.value,
-                    label: v.name,
-                    verbatim: true,
-                    detail: v.description ?? undefined,
-                    verbatimDetail: true,
-                  })),
+                  ...(typed ? findableById(values) : values),
                 ]}
                 onChange={(value) => choose(o.id, value)}
               />

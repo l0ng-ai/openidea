@@ -608,6 +608,22 @@ describe("Gradle tree and runs", () => {
     expect(isTest("testFastUnitTest", gradle as typeof android)).toBe(false);
   });
 
+  it("runs a Test task of any name as a test run, as the sync reports it", () => {
+    const testTasks = [{ name: "unitTests", sourceFolders: ["app/src/test/java"] }];
+    const synced = { ...gradle, projects: gradle.projects.map((p, i) => (i === 1 ? { ...p, testTasks } : p)) };
+    const isTest = (project: number, ...tasks: string[]) =>
+      gradleTaskConfig(synced, synced.projects[project]!, tasks, { offline: false, skipTests: false }).isTest;
+    expect(isTest(1, "unitTests")).toBe(true);
+    expect(isTest(0, "checkstyleMain", "checkstyleTest", ":app:unitTests")).toBe(true);
+    // A plain name in the root project runs in every project that has the task.
+    expect(isTest(0, "unitTests")).toBe(true);
+    expect(isTest(0, ":libs:core:unitTests")).toBe(false);
+    expect(isTest(1, "checkstyleMain")).toBe(false);
+    // Left out of the run.
+    expect(isTest(1, "checkstyleMain", "-x", "unitTests")).toBe(false);
+    expect(isTest(1, "checkstyleMain", "--exclude-task", ":app:unitTests")).toBe(false);
+  });
+
   it("appends -x test to task runs when Skip Tests is on", () => {
     const app = gradle.projects[1]!;
     const skipped = gradleTaskConfig(gradle, app, ["build"], { offline: false, skipTests: true });

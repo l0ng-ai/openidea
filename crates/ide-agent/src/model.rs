@@ -1046,6 +1046,9 @@ pub struct AgentProvider {
     /// A built-in agent, of which another instance can be added.
     #[serde(default)]
     pub can_duplicate: bool,
+    /// It takes model IDs it doesn't list, so one can be typed in.
+    #[serde(default)]
+    pub accepts_any_model: bool,
     /// Environment variables it starts with (from its agent file).
     pub env: BTreeMap<String, String>,
     /// Settings (models, modes…) the agent offered last time it ran; empty before its first session.

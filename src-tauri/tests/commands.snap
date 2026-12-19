@@ -1221,6 +1221,7 @@ window_open_project                          always             desktop      bin
 window_open_projects                         always             desktop      bindings sync
 window_open_remote                           always             desktop      bindings async
 window_open_settings                         always             desktop      bindings async
+window_pointer_over_other                    always             desktop      bindings sync
 window_ready_to_close                        always             desktop      bindings async
 window_request_attention                     always             desktop      bindings sync
 window_set_smooth_scrolling                  always             desktop      bindings sync
