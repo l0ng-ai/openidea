@@ -1377,6 +1377,27 @@ html[data-os="linux"] .formSettings {
 .userInput {
   color: var(--ansi-green);
 }
+/* What an input method is composing, before it commits. */
+.inputComposition {
+  text-decoration: underline;
+}
+/* Receives typed input (input methods compose only in an editable element); drawn by the console. */
+.inputSink {
+  position: absolute;
+  width: 1px;
+  height: 1em;
+  padding: 0;
+  border: 0;
+  margin: 0;
+  overflow: hidden;
+  resize: none;
+  opacity: 0;
+  color: transparent;
+  background: transparent;
+  caret-color: transparent;
+  pointer-events: none;
+  font: inherit;
+}
 .inputCaret {
   display: inline-block;
   width: 1px;
@@ -1386,7 +1407,7 @@ html[data-os="linux"] .formSettings {
   background: transparent;
 }
 
-.console:focus .inputCaret {
+.console:focus-within .inputCaret {
   background: var(--fg);
   animation: caretBlink 1s steps(1) infinite;
 }
