@@ -232,6 +232,8 @@ pub struct Server {
     pub(crate) import_state: watch::Sender<Option<crate::kotlin_lsp::ImportState>>,
     /// Test-only: delay this generation's notifications until the gate opens.
     notify_hold: Mutex<Option<(u64, Arc<NotificationHold>)>>,
+    /// Cancels the previous Java diagnostics refresh when a newer one starts.
+    java_diagnostics_refresh: Mutex<CancellationToken>,
 }
 
 /// Holds [`ClientHandler`] notification handling for one generation until the test opens it.
@@ -335,7 +337,17 @@ impl Server {
             java_ready: std::sync::atomic::AtomicBool::new(false),
             import_state: watch::channel(None).0,
             notify_hold: Mutex::new(None),
+            java_diagnostics_refresh: Mutex::new(CancellationToken::new()),
         }
+    }
+
+    /// Starts a new Java diagnostics refresh and cancels the one still running.
+    pub(crate) fn replace_java_diagnostics_refresh(&self) -> CancellationToken {
+        let next = CancellationToken::new();
+        let mut current = self.java_diagnostics_refresh.lock();
+        current.cancel();
+        *current = next.clone();
+        next
     }
 
     /// Generation of the current (or last) instance.
