@@ -89,6 +89,7 @@ const USER_ONLY: &[&[&str]] = &[
     &["agents", "idleReleaseMinutes"],
     // OS notification centre: machine-local; projects must not enable/disable.
     &["notifications", "systemNotifications"],
+    &["notifications", "flashTaskbarOnAgentRequest"],
     &["database", "globalSqlDialect"],
     // Web server auth and listener: a downloaded project must not set a known
     // password/token or widen the bind host of the machine's server.
@@ -2657,6 +2658,32 @@ mod tests {
         std::fs::write(project.join(".openidea/settings.toml"), "[notifications]\nsystemNotifications = true\n")
             .unwrap();
         assert!(!settings.reload().notifications.system_notifications);
+    }
+
+    #[test]
+    fn flashing_the_taskbar_for_agent_requests_is_a_user_setting() {
+        const KEY: &str = "notifications.flashTaskbarOnAgentRequest";
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        // As written by the previous version: no key.
+        std::fs::write(config.join("settings.toml"), "[notifications]\nsystemNotifications = false\nsound = true\n")
+            .unwrap();
+        std::fs::write(
+            project.join(".openidea/settings.toml"),
+            "[notifications]\nflashTaskbarOnAgentRequest = false\n",
+        )
+        .unwrap();
+        let settings = SettingsStore::load(&config, Some(&project));
+        let notifications = settings.effective().notifications;
+        assert!(notifications.flash_taskbar_on_agent_request);
+        assert!(!notifications.system_notifications && notifications.sound);
+        assert!(settings.set(SettingsScope::Project, KEY, json!(false)).is_err());
+        settings.set(SettingsScope::Global, KEY, json!(false)).unwrap();
+        let restarted = SettingsStore::load(&config, Some(&project));
+        assert!(!restarted.effective().notifications.flash_taskbar_on_agent_request);
     }
 
     #[test]
