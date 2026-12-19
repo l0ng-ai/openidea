@@ -874,9 +874,7 @@ impl ProcessManager {
             }
         }
         #[cfg(windows)]
-        if let Some(path) =
-            cmd.get_env("PATH").and_then(|path| ide_core::process::windows_child_path(inv.program.as_os_str(), path))
-        {
+        if let Some(path) = cmd.get_env("PATH").and_then(ide_core::process::windows_run_path) {
             cmd.env("PATH", path);
         }
         #[cfg(unix)]
@@ -1422,7 +1420,7 @@ fn apply_env(cmd: &mut Command, env: &LaunchEnv) {
     }
     cmd.envs(&env.vars);
     #[cfg(windows)]
-    ide_core::process::prepare_windows_path(cmd, !env.clear);
+    ide_core::process::prepare_windows_run_path(cmd, !env.clear);
 }
 
 /// Runs `stop` and waits for it (bounded), echoing it and any error output to the console.
