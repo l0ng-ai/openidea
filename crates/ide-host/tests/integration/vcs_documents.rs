@@ -377,6 +377,7 @@ async fn commit_hook_reloads_clean_open_documents() {
         None,
         "commit with hook".into(),
         ide_vcs::CommitOptions { run_hooks: true, ..Default::default() },
+        ide_core::RequestId::next(),
     )
     .await
     .unwrap();

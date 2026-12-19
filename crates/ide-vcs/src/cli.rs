@@ -15,29 +15,6 @@ use std::time::{Duration, Instant};
 const KILL_GRACE: Duration = Duration::from_millis(20);
 /// Longest the wait for a captured child sleeps before it looks at cancellation again.
 const POLL: Duration = Duration::from_millis(20);
-/// Safety timeout for git invocations that go through [`run`] (commit, reset, and similar).
-/// Per-command cancellation tokens are a later change; until then a hung hook or helper
-/// is stopped here and its process tree is terminated.
-const GIT_RUN_TIMEOUT: Duration = Duration::from_secs(600);
-
-#[cfg(test)]
-thread_local! {
-    static GIT_RUN_TIMEOUT_OVERRIDE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
-}
-
-fn git_run_timeout() -> Duration {
-    #[cfg(test)]
-    if let Some(timeout) = GIT_RUN_TIMEOUT_OVERRIDE.with(std::cell::Cell::get) {
-        return timeout;
-    }
-    GIT_RUN_TIMEOUT
-}
-
-#[cfg(test)]
-fn set_git_run_timeout_for_test(timeout: Duration) {
-    GIT_RUN_TIMEOUT_OVERRIDE.with(|slot| slot.set(Some(timeout)));
-}
-
 /// A throwaway index file in the repository's Git directory.
 pub(crate) struct TempIndex(PathBuf);
 
@@ -533,12 +510,26 @@ pub(crate) fn run_raw_env(
     stdin: Option<&[u8]>,
     env: &[(&str, &std::ffi::OsStr)],
 ) -> IdeResult<Output> {
-    let first = run_raw_env_once(root, args, stdin, env)?;
+    run_raw_env_cancellable(root, args, stdin, env, &CancellationToken::new())
+}
+
+/// [`run_raw_env`] that stops git and its process tree when `cancel` is cancelled.
+pub(crate) fn run_raw_env_cancellable(
+    root: &Path,
+    args: &[&str],
+    stdin: Option<&[u8]>,
+    env: &[(&str, &std::ffi::OsStr)],
+    cancel: &CancellationToken,
+) -> IdeResult<Output> {
+    let first = run_raw_env_once(root, args, stdin, env, cancel)?;
     if !retryable_index_conflict(args, &first) {
         return Ok(first);
     }
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Ok(first);
@@ -547,7 +538,7 @@ pub(crate) fn run_raw_env(
         if Instant::now() >= deadline {
             return Ok(first);
         }
-        let out = run_raw_env_once(root, args, stdin, env)?;
+        let out = run_raw_env_once(root, args, stdin, env, cancel)?;
         if !retryable_index_conflict(args, &out) {
             return Ok(out);
         }
@@ -602,6 +593,7 @@ fn run_raw_env_once(
     args: &[&str],
     stdin: Option<&[u8]>,
     env: &[(&str, &std::ffi::OsStr)],
+    cancel: &CancellationToken,
 ) -> IdeResult<Output> {
     let mut cmd = command(root)?;
     for (k, v) in env {
@@ -611,19 +603,9 @@ fn run_raw_env_once(
     tracing::debug!(?args, "git");
     let refresh = IndexRefresh::before(root, args, env);
     let mut session = CommandSession::start(&mut cmd);
-    // Stage 1 has no caller token yet: a default token plus a deadline stops a hung tree.
     // `usize::MAX`: an output cap is still an open question.
-    let deadline = Instant::now() + git_run_timeout();
-    let mut out = capture_with_stdout(
-        cmd,
-        stdin,
-        &CancellationToken::new(),
-        StdoutSink::Buffer { max: usize::MAX },
-        usize::MAX,
-        true,
-        "git",
-        Some(deadline),
-    )?;
+    let mut out =
+        capture_with_stdout(cmd, stdin, cancel, StdoutSink::Buffer { max: usize::MAX }, usize::MAX, true, "git", None)?;
     session.finish(out.code == Some(0), &String::from_utf8_lossy(&out.stderr));
     refresh.after();
     if diffs_outside_a_repository(args, &out)
@@ -1077,7 +1059,18 @@ pub(crate) fn run_env(
     stdin: Option<&[u8]>,
     env: &[(&str, &std::ffi::OsStr)],
 ) -> IdeResult<Output> {
-    let out = run_raw_env(root, args, stdin, env)?;
+    run_env_cancellable(root, args, stdin, env, &CancellationToken::new())
+}
+
+/// [`run_env`] that stops git and its process tree when `cancel` is cancelled.
+pub(crate) fn run_env_cancellable(
+    root: &Path,
+    args: &[&str],
+    stdin: Option<&[u8]>,
+    env: &[(&str, &std::ffi::OsStr)],
+    cancel: &CancellationToken,
+) -> IdeResult<Output> {
+    let out = run_raw_env_cancellable(root, args, stdin, env, cancel)?;
     if out.code == Some(0) { Ok(out) } else { Err(failure(args, &out.stderr, &out.stdout, out.code)) }
 }
 
@@ -1601,7 +1594,7 @@ mod index_lock_tests {
         let lock = dir.path().join(".git/index.lock");
         std::fs::write(&lock, "held by someone else").unwrap();
         let args = ["switch", "other"];
-        let original = run_raw_env_once(dir.path(), &args, None, &[]).unwrap();
+        let original = run_raw_env_once(dir.path(), &args, None, &[], &CancellationToken::new()).unwrap();
         let start = Instant::now();
         let error = run(dir.path(), &args, None).err().unwrap();
         assert!(start.elapsed() >= Duration::from_secs(2));
@@ -1779,7 +1772,7 @@ mod capture_tests {
 }
 
 #[cfg(all(test, unix))]
-mod mutation_timeout_tests {
+mod mutation_cancel_tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
@@ -1825,12 +1818,13 @@ mod mutation_timeout_tests {
         .unwrap();
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
 
+        let cancel = CancellationToken::new();
         let (tx, rx) = mpsc::channel();
         let commit_root = root.to_path_buf();
+        let commit_cancel = cancel.clone();
         std::thread::spawn(move || {
             let _scope = crate::ExecutionScope::enter(true);
-            set_git_run_timeout_for_test(Duration::from_secs(2));
-            let result = run(
+            let result = run_env_cancellable(
                 &commit_root,
                 &[
                     "-c",
@@ -1844,6 +1838,8 @@ mod mutation_timeout_tests {
                     "hang",
                 ],
                 None,
+                &[],
+                &commit_cancel,
             );
             let _ = tx.send(result);
         });
@@ -1855,6 +1851,9 @@ mod mutation_timeout_tests {
         }
         let hook = read_pid(&hook_pid).expect("hook pid");
         let sleeper = read_pid(&sleep_pid).expect("sleep pid");
+
+        std::thread::sleep(Duration::from_secs(2));
+        cancel.cancel();
 
         let outcome = rx.recv_timeout(Duration::from_secs(8));
         let elapsed = started.elapsed();

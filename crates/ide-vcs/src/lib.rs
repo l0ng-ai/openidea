@@ -1899,7 +1899,7 @@ impl Repo {
     pub fn commit(&self, message: &str, amend: bool, sign_off: bool) -> IdeResult<String> {
         let _scope = self.execution_scope();
         let options = CommitOptions { amend, sign_off, author: None, run_hooks: true, ..Default::default() };
-        write::commit(self, message, &options, &|_| Ok(encoding_rs::UTF_8.into()))
+        write::commit(self, message, &options, &|_| Ok(encoding_rs::UTF_8.into()), &CancellationToken::new())
     }
     /// Commits with the Commit Options popup's choices.
     pub fn commit_with<E: Into<TextEncoding>>(
@@ -1908,8 +1908,18 @@ impl Repo {
         options: &CommitOptions,
         encoding: &dyn Fn(&Path) -> IdeResult<E>,
     ) -> IdeResult<String> {
+        self.commit_with_cancel(message, options, encoding, &CancellationToken::new())
+    }
+    /// [`commit_with`](Self::commit_with) that stops `git commit` and its hooks when `cancel` fires.
+    pub fn commit_with_cancel<E: Into<TextEncoding>>(
+        &self,
+        message: &str,
+        options: &CommitOptions,
+        encoding: &dyn Fn(&Path) -> IdeResult<E>,
+        cancel: &CancellationToken,
+    ) -> IdeResult<String> {
         let _scope = self.execution_scope();
-        write::commit(self, message, options, &|path| encoding(path).map(Into::into))
+        write::commit(self, message, options, &|path| encoding(path).map(Into::into), cancel)
     }
     /// Appends the commit prepared during a failed earlier Amend.
     pub fn keep_amend_commit(&self, commit: &str) -> IdeResult<String> {
