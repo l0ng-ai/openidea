@@ -1,5 +1,5 @@
 /**
- * Alternate rendered documentation from plugins (`rendered-doc` providers, API 1.26).
+ * Alternate rendered documentation from plugins (`rendered-doc` providers, API 1.25).
  *
  * A rendered doc comment asks the backend for the plugin's HTML after drawing the
  * original. The answer is cached by comment and original HTML; a plugin that changes
