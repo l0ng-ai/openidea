@@ -124,6 +124,7 @@ import {
   LARGE_IMAGE_BASE64_LENGTH,
   withImageNumber,
 } from "./composerImages";
+import { normalizeImage, normalizeImageFile } from "./imageNormalize";
 import { referenceHover } from "./ReferenceChip";
 import {
   composerDraft,
@@ -1192,8 +1193,9 @@ export function Composer(props: ComposerProps) {
               ? await call(commands.fsReadImage(path)).catch(() => null)
               : await invokeLocal<string>("fs_read_image", { path }).catch(() => null)
             : null;
-          const image = url ? imageFromDataUrl(url, basename(path)) : null;
-          return [path, image && (image.data.length * 3) / 4 <= MAX_IMAGE_BYTES ? image : null] as const;
+          const raw = url ? imageFromDataUrl(url, basename(path)) : null;
+          const image = raw ? await normalizeImage(raw) : null;
+          return [path, image] as const;
         }),
       );
       if (!view || viewRef.current !== view || view.state.readOnly) return insert([]);
@@ -1227,33 +1229,27 @@ export function Composer(props: ComposerProps) {
     fileInput.current?.click();
   }, [addLocalFiles, rememberImageCaret, root, tx]);
 
-  const fitsLimit = (name: string, size: number) => {
-    if (size <= MAX_IMAGE_BYTES) return true;
+  const notifyImageTooLarge = (name: string) => {
     notifications().notify({
       level: "warning",
       title: "Image too large",
       body: tx`${name} is over 5 MB.`,
     });
-    return false;
   };
 
   const readImageFiles = (picked: Iterable<File>, insert = rememberImageCaret()) => {
-    const files = [...picked].filter((file) => file.type.startsWith("image/") && fitsLimit(file.name, file.size));
+    const files = [...picked].filter((file) => file.type.startsWith("image/") || IMAGE_EXTENSIONS.test(file.name));
     if (!files.length) return insert([]);
     return Promise.all(
-      files.map(
-        (file) =>
-          new Promise<AgentImage | null>((resolve) => {
-            const reader = new FileReader();
-            reader.onloadend = () => {
-              const image =
-                typeof reader.result === "string" ? imageFromDataUrl(reader.result, file.name || "image") : null;
-              if (image && image.data.length >= LARGE_IMAGE_BASE64_LENGTH) composerImageFiles.set(image, file);
-              resolve(image);
-            };
-            reader.readAsDataURL(file);
-          }),
-      ),
+      files.map(async (file) => {
+        const image = await normalizeImageFile(file);
+        if (!image) {
+          if (file.size > MAX_IMAGE_BYTES) notifyImageTooLarge(file.name || "image");
+          return null;
+        }
+        if (image.data.length >= LARGE_IMAGE_BASE64_LENGTH) composerImageFiles.set(image, file);
+        return image;
+      }),
     ).then(
       (images) => insert(images.filter((image) => image !== null)),
       () => insert([]),
@@ -1447,8 +1443,10 @@ export function Composer(props: ComposerProps) {
       if (plain) return insertPastedText(plain, view);
 
       const url = await call(commands.clipboardImage());
-      const image = url ? imageFromDataUrl(url, "image") : null;
-      insert(image && fitsLimit("image", (image.data.length * 3) / 4) ? [image] : []);
+      const raw = url ? imageFromDataUrl(url, "image") : null;
+      const image = raw ? await normalizeImage(raw) : null;
+      if (raw && !image && (raw.data.length * 3) / 4 > MAX_IMAGE_BYTES) notifyImageTooLarge("image");
+      insert(image ? [image] : []);
     } finally {
       insert([]);
     }
@@ -2271,7 +2269,7 @@ export function Composer(props: ComposerProps) {
           <input
             ref={fileInput}
             type="file"
-            accept="image/png,image/jpeg,image/gif,image/webp"
+            accept="image/*"
             multiple
             hidden
             onChange={(e) => {

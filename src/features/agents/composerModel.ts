@@ -1071,7 +1071,7 @@ export function imageFromDataUrl(url: string, name?: string): AgentImage | null 
   return { mimeType: m[1]!, data: m[2]!, name: name ?? null };
 }
 
-export const IMAGE_EXTENSIONS = /\.(png|jpe?g|gif|webp)$/i;
+export const IMAGE_EXTENSIONS = /\.(png|jpe?g|gif|webp|bmp|avif|heic|heif|tiff?)$/i;
 /** Larger images are refused (agents reject them anyway). */
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
