@@ -190,7 +190,7 @@ async fn light_windows_stay_restricted_when_folder_trust_changes() {
         "main",
         doc.id,
         None,
-        ide_lsp::types::FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None },
+        ide_lsp::types::FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None, lsp_only: false },
     )
     .await
     .unwrap_err();

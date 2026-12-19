@@ -9300,8 +9300,10 @@ export type DataSource_Serialize = {
 /**  Database › Query Output: where SQL results open. */
 export type DatabaseOutputDestination = "databaseOutput" | "services";
 
-/**  Database settings: Query Execution and SQL Resolution Scopes. */
+/**  Database settings: Data Editor and Viewer, Query Execution and SQL Resolution Scopes. */
 export type DatabaseSettings = {
+	/**  Data grids shade every second row (IDEA's Data Editor and Viewer › Alternate row colors). */
+	alternateRowColors?: boolean,
 	/**
 	 *  A console's result sets show under the statements that produced them, in the editor,
 	 *  instead of in the output window's result tabs.
@@ -12318,6 +12320,8 @@ export type FormatOptions = {
 	onSave?: boolean,
 	/**  External formatter to run whatever the settings select. */
 	tool?: ExternalFormatter | null,
+	/**  Run only the language server (skip external and plugin formatters), without waiting for startup. */
+	lspOnly?: boolean,
 };
 
 export type FormatterChoice = {
@@ -20856,6 +20860,8 @@ export type SmartKeysSettings = {
 	semicolonAtStatementEnd?: boolean,
 	/**  Simultaneous `<tag></tag>` editing: renaming a tag renames its matching tag. */
 	simultaneousTagEditing?: boolean,
+	/**  Reformat a multi-line block when typing its closing `}`. */
+	reformatBlockOnTypingBrace?: boolean,
 	/**  Reformat on paste: `none` | `indentBlock` | `indentEachLine`. */
 	reformatOnPaste?: string,
 	/**  Advanced Settings: Copy/Cut without a selection copies the whole caret lines. */

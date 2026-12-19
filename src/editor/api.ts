@@ -417,6 +417,40 @@ export const documentSynced = Facet.define<() => Promise<void>, (() => Promise<v
 });
 
 /**
+ * Marks the follow-up transaction that reformats a multi-line block when typing
+ * its closing `}`, so CodeMirror's undo history merges it into the `}` keystroke.
+ */
+export const reformatOnBraceAnnotation = Annotation.define<boolean>();
+
+/**
+ * Context passed to {@link BlockRangeFormatter} when a typed `}` closes a
+ * multi-line block. Callers must check {@link isCurrent} after every `await`
+ * before dispatching edits.
+ */
+export interface BlockFormatContext {
+  /** Start of the opening `{` line. */
+  from: number;
+  /** End of the typed `}` (`head`). */
+  to: number;
+  /** Timestamp of the `}` typing transaction, for merging into its undo step. */
+  typedTime?: number;
+  /** False once the view is destroyed, a newer brace edit started, or doc/selection/readOnly changed. */
+  isCurrent(): boolean;
+}
+
+/**
+ * Optional range formatter (contributed by LSP) tried before syntax-tree
+ * re-indentation when a typed `}` closes a multi-line block. Resolves `true`
+ * when handled (even with zero edits, or when {@link BlockFormatContext.isCurrent}
+ * became false while waiting), and `false` to fall back to syntax-tree re-indentation.
+ */
+export type BlockRangeFormatter = (view: EditorView, ctx: BlockFormatContext) => Promise<boolean>;
+
+export const blockRangeFormatter = Facet.define<BlockRangeFormatter, BlockRangeFormatter | null>({
+  combine: (values) => values[0] ?? null,
+});
+
+/**
  * Undo / Redo of an editor whose history is kept outside CodeMirror (notebook cells share
  * the notebook's backend history). Commands that would call CodeMirror's history (Vim's
  * `u` / `Ctrl-R`) go through it instead.

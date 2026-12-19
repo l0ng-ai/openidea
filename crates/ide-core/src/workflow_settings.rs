@@ -459,10 +459,12 @@ impl Default for LogLevelColors {
     }
 }
 
-/// Database settings: Query Execution and SQL Resolution Scopes.
+/// Database settings: Data Editor and Viewer, Query Execution and SQL Resolution Scopes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DatabaseSettings {
+    /// Data grids shade every second row (IDEA's Data Editor and Viewer › Alternate row colors).
+    pub alternate_row_colors: bool,
     /// A console's result sets show under the statements that produced them, in the editor,
     /// instead of in the output window's result tabs.
     pub in_editor_results: bool,
