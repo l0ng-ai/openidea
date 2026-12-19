@@ -1201,6 +1201,8 @@ export const commands = {
 	fsReadImage: (path: string) => typedError<string, IdeError>(__TAURI_INVOKE("fs_read_image", { path })),
 	/**  Up to `len` bytes from `offset` (capped per call), base64-encoded. */
 	fsReadRange: (path: string, offset: number, len: number) => typedError<ByteRange, IdeError>(__TAURI_INVOKE("fs_read_range", { path, offset, len })),
+	/**  An SVG file as icon markup, size-checked and sanitised like a plugin's icons. */
+	fsReadSvgIcon: (path: string) => typedError<string, IdeError>(__TAURI_INVOKE("fs_read_svg_icon", { path })),
 	/**
 	 *  Reads a text file without opening it as a document (previews, quick
 	 *  definition). Prefers the unsaved buffer when the file is open.
@@ -15389,6 +15391,8 @@ export type MainToolbarSettings = {
 	right?: string[],
 	/**  Widgets the user removed. */
 	hidden?: string[],
+	/**  Icons the user chose, by entry: a built-in icon name or the path of an SVG or PNG file. */
+	icons?: { [key in string]: string },
 };
 
 export type ManifestDependency = {
