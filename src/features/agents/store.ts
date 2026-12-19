@@ -118,6 +118,7 @@ import {
   type StashedPrompt,
 } from "./storePersistence";
 import { limitKey, sessionLocation, useAgents, type AgentsState } from "./storeState";
+import { moveTasksToGroup } from "./storeOrganize";
 
 export {
   HOME,
@@ -1132,6 +1133,7 @@ function leaveWorkspace() {
     lastComposer: HOME,
     lastTask: null,
     homeOpen: false,
+    homeGroup: null,
     docked: null,
     focus: null,
   });
@@ -1174,6 +1176,7 @@ export function disconnect() {
     docked: null,
     lastTask: null,
     homeOpen: false,
+    homeGroup: null,
     external: [],
     externalError: null,
     importOpen: false,
@@ -1774,7 +1777,7 @@ export function setSessionLocation(location: SessionLocation) {
   // The docked task itself reopens in the new location unless the New Task page takes its place.
   if (previousDocked && (home || previousDocked !== task)) releaseClosedTaskCache(previousDocked);
   if (home) {
-    openHome();
+    openHome(undefined, s.homeGroup?.id);
   } else if (task) {
     openTask(task);
   } else if (location === "toolWindow") {
@@ -1824,11 +1827,11 @@ export async function closeAndNewTask() {
   openHome();
 }
 
-/** Opens the New Task page; `prompt` pre-fills it. */
-export function openHome(prompt?: string) {
-  if (routeToWindow(null, prompt)) return;
+/** Opens the New Task page; `prompt` pre-fills it, and its task starts in the user's `group`. */
+export function openHome(prompt?: string, group?: string) {
+  if (routeToWindow(null, prompt, group)) return;
   const project = useProject.getState().project;
-  useAgents.setState({ lastComposer: HOME });
+  useAgents.setState({ lastComposer: HOME, homeGroup: group ? { id: group } : null });
   if (project?.workspace) {
     const previous = useAgents.getState().draft.projectRoot;
     const projectRoot = defaultTaskProject(project, editorService().activePath(), previous);
@@ -1844,6 +1847,24 @@ export function openHome(prompt?: string) {
     return;
   }
   void editorService().openInput({ kind: HOME_KIND, key: HOME_KEY, data: {} }, { focus: true });
+}
+
+/** Shows the New Task page to add to its message: unlike a new task, an open one keeps its group. */
+function showHome() {
+  const { homeGroup, homeOpen } = useAgents.getState();
+  const open =
+    homeOpen ||
+    editorService()
+      .openTabs?.()
+      .some((tab) => tab.input.kind === HOME_KIND);
+  openHome(undefined, open ? homeGroup?.id : undefined);
+}
+
+/** Puts what the New Task page just started in the group it was opened from. */
+function joinHomeGroup(group: { id: string } | null, tasks: string[]) {
+  if (!group) return;
+  moveTasksToGroup(tasks, group.id);
+  useAgents.setState((s) => (s.homeGroup === group ? { homeGroup: null } : {}));
 }
 
 function sessionChoices(options: AgentConfigOption[], serviceTier?: string): AgentConfigChoice[] {
@@ -1864,6 +1885,7 @@ export async function startTask(
   const composer = composerDraft(HOME);
   if (!canSend(composer)) return;
   const started = generation;
+  const group = useAgents.getState().homeGroup;
   const command = shellCommand(composer);
   // The agent the composer shows: a draft naming a removed agent falls back to the first one.
   const provider = selectedProvider();
@@ -1913,6 +1935,7 @@ export async function startTask(
     useAgents.setState((s) => ({
       tasks: s.tasks.has(task.id) ? s.tasks : new Map(s.tasks).set(task.id, task),
     }));
+    joinHomeGroup(group, [task.id]);
     // Each swarm is chosen on purpose: it costs several agents' usage.
     updateDraft({ projectRoot, worktreePath: null, swarm: false });
     remember(composer.text.trim());
@@ -2006,6 +2029,7 @@ export async function startCompareTasks(
   const composer = composerDraft(HOME);
   if (!canSend(composer)) return;
   const started = generation;
+  const group = useAgents.getState().homeGroup;
   const command = shellCommand(composer);
 
   const builtTargets: NewAgentBatchTarget[] = [];
@@ -2038,6 +2062,10 @@ export async function startCompareTasks(
       }
       return { tasks: next };
     });
+    joinHomeGroup(
+      group,
+      created.tasks.map((t) => t.id),
+    );
     updateDraft({ projectRoot, worktreePath: null });
     remember(composer.text.trim());
     clearSubmittedComposer(
@@ -2936,7 +2964,7 @@ export function attachOutsideFile(path: string): boolean {
   if (!current.files.some((f) => f.path === path))
     updateComposer(key, { files: [...current.files, { path, rel: basename(path), attached: true }] });
   if (task) openTask(task.id);
-  else openHome();
+  else showHome();
   focusComposer(key);
   return true;
 }
@@ -2969,7 +2997,7 @@ export function appendToComposer(
     // Every reference is already in the message: show it rather than doing nothing.
     if (!files.length) return 0;
     if (task) openTask(task.id);
-    else openHome();
+    else showHome();
     focusComposer(key);
     return files.length;
   }
@@ -2986,7 +3014,7 @@ export function appendToComposer(
   );
   updateComposer(key, { text, files: [...current.files, ...added] });
   if (task) openTask(task.id);
-  else openHome();
+  else showHome();
   // The caret goes to the end of the message, ready to type, as after Add to Chat in other agents.
   focusComposer(key);
   return files.length;

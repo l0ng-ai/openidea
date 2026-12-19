@@ -132,6 +132,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const providers = useAgents((s) => s.providers);
   const history = useAgents((s) => s.history);
   const composer = useAgents((s) => s.composers.get(HOME)) ?? emptyDraft();
+  const group = useAgents((s) => s.organize.groups.find((g) => g.id === s.homeGroup?.id));
   const remote = useRemote((s) => s.session !== null);
   const project = useProject((s) => s.project);
   const phone = useActiveWorkspace((s) => docked && s.current);
@@ -643,6 +644,20 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
         />
         {/* Under the box: where the agent works. Project and checkout on the left, the branch on the right. */}
         <div className={styles.where}>
+          {group && (
+            <span className={styles.project} title={`${tx("Group")}: ${group.name}`}>
+              <Icon name="folder" size={14} />
+              <span className={styles.label}>
+                {tx("Group")}: {group.name}
+              </span>
+              <IconButton
+                size="small"
+                icon="close"
+                title="No Group"
+                onClick={() => useAgents.setState({ homeGroup: null })}
+              />
+            </span>
+          )}
           {members.length > 1 ? (
             <Select
               variant="ghost"
