@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import type { RunConfig } from "@/platform/ipc";
 import { TestResults } from "./results";
+import { useBuildModel } from "@/platform/buildModel";
 import { phpunitParser } from "./phpunit";
 import {
   failedTestPaths,
@@ -295,6 +296,36 @@ describe("rerunFailedConfig", () => {
       "-DskipTests=false",
       "-Dmaven.test.skip=false",
     ]);
+  });
+
+  it("gradle: puts the filters after the run's last test task, or adds test to a build or check run", async () => {
+    useBuildModel.setState({
+      model: {
+        gradle: [{ projects: [{ path: ":api", testTasks: [{ name: "unitTests", sourceFolders: [] }] }] }],
+      } as never,
+    });
+    const rerun = async (...args: string[]) =>
+      (await rerunFailedConfig(cfg("gradle", "./gradlew", args), [["com.a.FooTest", "bar()"]]))!.args;
+    try {
+      expect(await rerun("checkstyleMain", ":api:unitTests", "jar", "--tests", "Old")).toEqual([
+        "checkstyleMain",
+        ":api:unitTests",
+        "--tests",
+        "com.a.FooTest.bar",
+        "jar",
+      ]);
+      expect(await rerun("clean", "build")).toEqual(["clean", "build", "test", "--tests", "com.a.FooTest.bar"]);
+      expect(await rerun("build", "-x", "unitTests")).toEqual([
+        "build",
+        "-x",
+        "unitTests",
+        "test",
+        "--tests",
+        "com.a.FooTest.bar",
+      ]);
+    } finally {
+      useBuildModel.setState({ model: null });
+    }
   });
 
   it("jvm: a failed invocation of a parameterized test reruns its method", async () => {
