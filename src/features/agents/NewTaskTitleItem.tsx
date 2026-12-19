@@ -5,7 +5,7 @@ import { useTx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
 import { useChromeIconSize } from "@/ui/density";
 import { providerIcon } from "./model";
-import { openHome, updateDraft, useAgents } from "./store";
+import { draftAgentIcon, openHome, updateDraft, useAgents } from "./store";
 import styles from "./NewTaskTitleItem.module.css";
 
 /** Main toolbar: New Agent Task with the selected agent, and ▾ to start one with another agent. */
@@ -44,7 +44,7 @@ export function NewTaskTitleItem() {
         shortcut={shortcutLabel("agents.newTask")}
         onClick={() => void executeAction("agents.newTask")}
       >
-        <Icon name={selected ? providerIcon(selected.id, selected.base) : "toolwindow-agents"} size={iconSize} />
+        <Icon name={draftAgentIcon(providers, selectedId)} size={iconSize} />
         <span className={styles.label} data-toolbar-label="">
           {tx("New Task")}
         </span>
