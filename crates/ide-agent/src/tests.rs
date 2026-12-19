@@ -2683,7 +2683,7 @@ async fn a_session_that_fails_to_load_is_reported_and_replaced_only_when_sent_ag
     let handle = mgr.task(&task.id).unwrap();
     assert_eq!(handle.state.lock().session_id.as_deref(), Some(saved.as_str()));
     assert!(mgr.entries(&task.id, None).unwrap().iter().any(|e| matches!(e,
-        AgentEntry::Error { message } if message.contains("Could not restore model x") && message.contains("Send the message again"))));
+        AgentEntry::Error { message, .. } if message.contains("Could not restore model x") && message.contains("Send the message again"))));
 
     // Sending again is the user's choice to continue without the earlier conversation.
     mgr.prompt(&task.id, text("again"), false).await.unwrap();
@@ -2811,7 +2811,7 @@ async fn retry_after_warmup_expires_loads_the_saved_session_again() {
     tokio::time::resume();
     wait_for(&mgr, &task.id, AgentStatus::Failed).await;
     assert!(mgr.entries(&task.id, None).unwrap().iter().any(|entry| matches!(
-        entry, AgentEntry::Error { message } if message.contains("Try again") && !message.contains("new session")
+        entry, AgentEntry::Error { message, .. } if message.contains("Try again") && !message.contains("new session")
     )));
 
     agent.open_errors.lock().clear();
@@ -2842,7 +2842,7 @@ async fn a_stalled_warmup_retry_times_out_and_closes_the_connection() {
     tokio::time::resume();
     wait_for(&mgr, &task.id, AgentStatus::Failed).await;
     assert!(mgr.entries(&task.id, None).unwrap().iter().any(|entry| matches!(
-        entry, AgentEntry::Error { message } if message.contains("timed out")
+        entry, AgentEntry::Error { message, .. } if message.contains("timed out")
     )));
     tokio::time::timeout(Duration::from_secs(5), agent.latest().closed())
         .await
@@ -3660,7 +3660,11 @@ async fn a_turn_stopped_by_a_limit_says_so() {
             .unwrap();
         wait_for(&mgr, &task.id, AgentStatus::Ready).await;
         let entries = mgr.entries(&task.id, None).unwrap();
-        assert_eq!(entries.last(), Some(&AgentEntry::Error { message: message.into() }), "{reason}: {entries:?}");
+        assert_eq!(
+            entries.last(),
+            Some(&AgentEntry::Error { message: message.into(), warning: false }),
+            "{reason}: {entries:?}"
+        );
         mgr.shutdown();
     }
 }
@@ -4448,8 +4452,18 @@ async fn startup_warnings_survive_replay_and_restart_without_failing_the_task() 
     mgr.shutdown();
     let restored = manager(tmp.path(), agent);
     let handle = restored.task(&task.id).unwrap();
-    assert_eq!(handle.state.lock().history.conversation.main.entries.iter().filter(|entry| matches!(entry, AgentEntry::Error {message} if message == "Project MCP config is disabled until trusted.")).count(), 1);
+    assert_eq!(handle.state.lock().history.conversation.main.entries.iter().filter(|entry| matches!(entry, AgentEntry::Error { message, warning: true } if message == "Project MCP config is disabled until trusted.")).count(), 1);
     restored.shutdown();
+}
+
+/// A warning keeps the error entry's shape, so a build without the flag still reads it (as an
+/// error), and an error saved before the flag existed reads as an error.
+#[test]
+fn warning_entries_keep_the_error_shape() {
+    let warning = AgentEntry::Error { message: "w".into(), warning: true };
+    assert_eq!(serde_json::to_value(&warning).unwrap(), json!({"type": "error", "message": "w", "warning": true}));
+    let error = AgentEntry::Error { message: "e".into(), warning: false };
+    assert_eq!(serde_json::from_value::<AgentEntry>(json!({"type": "error", "message": "e"})).unwrap(), error);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -4906,7 +4920,7 @@ async fn a_failed_history_load_leaves_the_new_session_to_the_user() {
     wait_for(&mgr, &id, AgentStatus::Failed).await;
     assert_eq!(session_calls(&agent), ["session/load", "session/load"], "no new session behind the user's back");
     assert!(mgr.entries(&id, None).unwrap().iter().any(|e| matches!(e,
-        AgentEntry::Error { message } if message.contains("Send the message again"))));
+        AgentEntry::Error { message, .. } if message.contains("Send the message again"))));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -7171,7 +7185,7 @@ fn streamed_text_is_sent_as_appends() {
     let thought = AgentEntry::Thought { text: "hmm…".into(), started_ms: None };
     let thought = entry_event("t", &mut streamed, None, 4, &thought).unwrap();
     assert!(matches!(thought, AgentEvent::Entry { index: 4, .. }), "a new message starts whole");
-    let tool = AgentEntry::Error { message: "x".into() };
+    let tool = AgentEntry::Error { message: "x".into(), warning: false };
     entry_event("t", &mut streamed, None, 4, &tool).unwrap();
     let again = AgentEntry::Thought { text: "hmm… ok".into(), started_ms: None };
     let again = entry_event("t", &mut streamed, None, 4, &again).unwrap();

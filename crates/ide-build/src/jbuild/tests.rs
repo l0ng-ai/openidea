@@ -518,6 +518,37 @@ fn maven_resource_goals_work_without_plugin_metadata_at_the_reactor_root() {
 }
 
 #[test]
+fn refreshes_maven_resources_without_a_newer_timestamp() {
+    // #7340: before 3.4.0 the plugin compares timestamps. Maven uses the plugin's
+    // configuration in lib and the default-cli execution's configuration in app.
+    let root = ROOT_POM.replace("3.4.0", "3.3.1");
+    let app = APP_POM.replace(
+        "</build>",
+        "<plugins><plugin><artifactId>maven-resources-plugin</artifactId><executions>\
+         <execution><id>default-cli</id><configuration><encoding>UTF-8</encoding></configuration></execution>\
+         </executions></plugin></plugins></build>",
+    );
+    let main = "lib/src/main/resources/mapper.xml";
+    let test = "app/src/test/resources/test.txt";
+    let Some(f) = Fixture::new(&[("pom.xml", &root), ("app/pom.xml", &app), (main, "old"), (test, "old")]) else {
+        return;
+    };
+    assert_eq!(f.launch(true).failure, None);
+    let copies = [f.out("t.lib/classes/mapper.xml"), f.out("t.app/test-classes/test.txt")];
+    for (source, copy) in [main, test].into_iter().zip(&copies) {
+        assert_eq!(fs::read_to_string(copy).unwrap(), "old");
+        let path = f.root.join(source);
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        f.write(source, "updated");
+        fs::File::options().write(true).open(path).unwrap().set_modified(modified).unwrap();
+    }
+    assert_eq!(f.launch(true).failure, None);
+    for copy in copies {
+        assert_eq!(fs::read_to_string(copy).unwrap(), "updated");
+    }
+}
+
+#[test]
 fn builds_maven_modules_with_javac_and_only_what_changed() {
     let Some(f) = Fixture::new(&[
         (
@@ -2682,6 +2713,13 @@ fn parallel_compilation_matches_sequential_outputs_byte_for_byte() {
 
 #[test]
 fn maven_build_without_declared_encoding_falls_back_to_project_encoding() {
+    // Maven 3.10 declares UTF-8 in its super POM, so the build has an encoding of its own there.
+    if let Some((_, mvn)) = tools()
+        && crate::maven::maven_version(&mvn.to_string_lossy()).is_some_and(|version| version >= (3, 10, 0))
+    {
+        eprintln!("skipped: needs a Maven before 3.10");
+        return;
+    }
     let stripped_pom = ROOT_POM.replace("<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>", "");
     assert_ne!(ROOT_POM, stripped_pom);
     let Some(f) = Fixture::new(&[("pom.xml", &stripped_pom)]) else {
