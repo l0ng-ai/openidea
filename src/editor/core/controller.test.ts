@@ -13,7 +13,7 @@ import {
 } from "./controller";
 import { createMemoryBackend } from "./backend";
 import * as light from "./openLightweightEditor";
-import { findTab, initialTabsState } from "./model/tabs";
+import { closeTab, findTab, initialTabsState } from "./model/tabs";
 import { registerSplit } from "./splitSizes";
 import { useDocMeta } from "./model/document";
 import { storeSession } from "./model/session";
@@ -2247,5 +2247,67 @@ describe("closing a focused tab hands focus to its successor", () => {
     expect(await ctrl!.closeTab(pane.id, target.id)).toBe(true);
     expect(document.activeElement).toBe(successor);
     expect(useTabs.getState().panes[useTabs.getState().activePane]!.tabs.map((t) => t.input.key)).toEqual(["one"]);
+  });
+});
+
+describe("a file whose editor takes a moment to choose", () => {
+  /** A file editor provider that answers (with no editor: the file opens as text) when released. */
+  function slowProvider() {
+    let release: () => void = () => {};
+    const answered = new Promise<void>((resolve) => (release = resolve));
+    const stop = registerFileEditorProvider({
+      id: "slow-probe-test",
+      resolve: async () => {
+        await answered;
+        return null;
+      },
+    });
+    onTestFinished(stop);
+    return { release: () => release() };
+  }
+  const tabKeys = () => Object.values(useTabs.getState().panes).flatMap((p) => p.tabs.map((t) => t.input.key));
+
+  it("shows a loading tab at once, then the file in its place", async () => {
+    const probe = slowProvider();
+    ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "one\n", "/p/slow.ts": "two\n" }));
+    ctrl.start();
+    probe.release();
+    await ctrl.openFile("/p/a.ts", { focus: false });
+    const again = slowProvider();
+    const opening = ctrl.openFile("/p/slow.ts", { focus: false });
+    await vi.waitFor(() => expect(tabKeys()).toEqual([fileKey("/p/a.ts"), "file-loading:/p/slow.ts"]));
+    // A second click finds the loading tab instead of starting another open beside it.
+    void ctrl.openFile("/p/slow.ts", { focus: false });
+    again.release();
+    await opening;
+    await vi.waitFor(() => expect(tabKeys()).toEqual([fileKey("/p/a.ts"), fileKey("/p/slow.ts")]));
+    expect(ctrl.activePath()).toBe("/p/slow.ts");
+  });
+
+  it("opens a quickly answered file without a loading tab", async () => {
+    const seen = new Set<string>();
+    const stopWatching = useTabs.subscribe((s) => {
+      for (const pane of Object.values(s.panes)) for (const tab of pane.tabs) seen.add(tab.input.kind);
+    });
+    onTestFinished(stopWatching);
+    ctrl = new EditorController(createMemoryBackend({ "/p/quick.ts": "one\n" }));
+    ctrl.start();
+    await ctrl.openFile("/p/quick.ts", { focus: false });
+    expect(tabKeys()).toEqual([fileKey("/p/quick.ts")]);
+    expect(seen.has("file-loading")).toBe(false);
+  });
+
+  it("stops the open when the loading tab is closed first", async () => {
+    const probe = slowProvider();
+    ctrl = new EditorController(createMemoryBackend({ "/p/slow.ts": "two\n" }));
+    ctrl.start();
+    const opening = ctrl.openFile("/p/slow.ts", { focus: false });
+    await vi.waitFor(() => expect(tabKeys()).toEqual(["file-loading:/p/slow.ts"]));
+    const s = useTabs.getState();
+    const pane = s.panes[s.activePane]!;
+    useTabs.setState(closeTab(s, s.activePane, pane.tabs[0]!.id), true);
+    probe.release();
+    await opening;
+    expect(tabKeys()).toEqual([]);
   });
 });

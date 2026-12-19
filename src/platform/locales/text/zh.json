@@ -14873,5 +14873,6 @@
   "Jetpack Compose preview": "Jetpack Compose 预览",
   "Project data sources found": "发现项目数据源",
   ".idea/dataSources.xml lists data sources this project doesn't have: {names}": ".idea/dataSources.xml 中有本项目尚未添加的数据源：{names}",
-  "Cannot import data sources": "无法导入数据源"
+  "Cannot import data sources": "无法导入数据源",
+  "Requesting file information from {host}…": "正在向 {host} 获取文件信息…"
 }
