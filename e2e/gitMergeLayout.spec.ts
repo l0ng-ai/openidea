@@ -14,6 +14,7 @@ test("the Git Merge form shows the command and selected options", async ({ workb
       behind: 0,
       operation: null,
     });
+    localStorage.setItem(`openidea.vcs.recentBranches:${root}`, JSON.stringify(["feature/api"]));
     const handlers = window.__ipc.handlers;
     handlers.vcs_branch_info = ({ repo }) => branchInfo(repo);
     handlers.vcs_branches = ({ repo }) => [

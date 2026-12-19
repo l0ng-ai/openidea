@@ -21,8 +21,8 @@ import {
   type SelectProps,
   type MenuItem,
 } from "@/ui";
-import { sortLocal, sortRemote } from "./branches";
-import { branchRef, conflictActions, openConflictsInstead, openMergeConflicts } from "./branchOps";
+import { recentLocal, sortLocal, sortRemote } from "./branches";
+import { branchRef, conflictActions, openConflictsInstead, openMergeConflicts, recentBranches } from "./branchOps";
 import { confirmDialog, openDialog } from "./dialogs";
 import { rebaseFeedback } from "./operations";
 import { errorMessage, notifyUpdated, runOp, runRemote, saveAll } from "./ops";
@@ -403,16 +403,28 @@ const MERGE_EXCLUSIVE: Record<MergeFlag, readonly MergeFlag[]> = {
   allowUnrelatedHistories: [],
 };
 
-function savedMerge(key: string) {
+function savedMergeFlags(key: string): Set<MergeFlag> {
   try {
-    const saved = JSON.parse(localStorage.getItem(key) ?? "null") as { ref?: unknown; flags?: unknown } | null;
-    return {
-      ref: typeof saved?.ref === "string" ? saved.ref : null,
-      flags: restoreFlags(saved?.flags, MERGE_FLAGS, MERGE_EXCLUSIVE),
-    };
+    const saved = JSON.parse(localStorage.getItem(key) ?? "null") as { flags?: unknown } | null;
+    return restoreFlags(saved?.flags, MERGE_FLAGS, MERGE_EXCLUSIVE);
   } catch {
-    return { ref: null, flags: new Set<MergeFlag>() };
+    return new Set();
   }
+}
+
+/**
+ * The Merge choices: Recent as the Branches popup has it, then the other local and the remote
+ * branches, latest commit first. The current branch is left out and no branch is listed twice.
+ */
+function mergeSections(branches: readonly Branch[], recent: readonly string[]) {
+  const local = sortLocal(branches);
+  const top = recentLocal(local, recent).filter((b) => !b.current);
+  const byCommit = (list: Branch[]) => list.sort((a, b) => (b.lastCommitMs ?? 0) - (a.lastCommitMs ?? 0));
+  return [
+    { label: "Recent", list: top },
+    { label: "Local", list: byCommit(local.filter((b) => !b.current && !top.includes(b))) },
+    { label: "Remote", list: byCommit(sortRemote(branches)) },
+  ];
 }
 
 function MergeDialog({ initialRepo, onClose }: { initialRepo?: string | null; onClose: () => void }) {
@@ -424,28 +436,36 @@ function MergeDialog({ initialRepo, onClose }: { initialRepo?: string | null; on
   const version = useVcs((state) => state.version);
   const branches = useBranches(repo, true, version);
   const [settingsKey] = useState(() => `openidea.vcs.mergeOptions:${useVcs.getState().root ?? ""}`);
-  const [saved] = useState(() => savedMerge(settingsKey));
-  const [chosenRef, setRef] = useState(saved.ref);
-  const [flags, setFlags] = useState(saved.flags);
+  const [chosenRef, setRef] = useState<string | null>(null);
+  const [flags, setFlags] = useState(() => savedMergeFlags(settingsKey));
   const [message, setMessage] = useState("");
   const supportsNoVerify = useGitSupportsNoVerify();
-  const options = useMemo(() => {
-    const choices = [...sortLocal(branches).filter((b) => !b.current), ...sortRemote(branches)];
-    const local = new Set(choices.filter((b) => !b.remote).map((b) => b.name));
-    const remote = new Set(choices.filter((b) => b.remote).map((b) => b.name));
-    return choices.map((branch) => ({
-      branch,
-      value: branchRef(branch.name, branch.remote),
-      label: branch.name,
-      verbatim: true,
-      icon: "branch",
-      detail: local.has(branch.name) && remote.has(branch.name) ? (branch.remote ? "Remote" : "Local") : undefined,
-    }));
-  }, [branches]);
+  const recent = useMemo(() => recentBranches(repo), [repo]);
+  const { options, choices, fallbackRef } = useMemo(() => {
+    const sections = mergeSections(branches, recent);
+    const local = new Set(branches.filter((b) => !b.remote && !b.current).map((b) => b.name));
+    const remote = new Set(branches.filter((b) => b.remote).map((b) => b.name));
+    const choices = sections.map(({ list }) =>
+      list.map((branch) => ({
+        branch,
+        value: branchRef(branch.name, branch.remote),
+        label: branch.name,
+        verbatim: true,
+        icon: "branch",
+        detail: local.has(branch.name) && remote.has(branch.name) ? (branch.remote ? "Remote" : "Local") : undefined,
+      })),
+    );
+    return {
+      options: sections.flatMap(({ label }, i): SelectOption[] =>
+        choices[i]!.length ? [{ value: label, label, section: true }, ...choices[i]!] : [],
+      ),
+      choices: choices.flat(),
+      // Only a branch you were last on is a safe guess; otherwise the choice is left to you.
+      fallbackRef: choices[0]![0]?.value,
+    };
+  }, [branches, recent]);
   const selected =
-    options.find(({ value }) => value === chosenRef) ??
-    options.find(({ branch }) => branch.remote && branch.name === info?.upstream) ??
-    (info ? options[0] : undefined);
+    choices.find(({ value }) => value === chosenRef) ?? choices.find(({ value }) => value === fallbackRef);
   const tip = selected?.branch.commit || null;
   const [validation, setValidation] = useState<{
     repo: string | null;
@@ -497,7 +517,7 @@ function MergeDialog({ initialRepo, onClose }: { initialRepo?: string | null; on
     const project = useProject.getState().project;
     const { value: ref, label: branch } = selected;
     try {
-      localStorage.setItem(settingsKey, JSON.stringify({ ref, flags: [...flags] }));
+      localStorage.setItem(settingsKey, JSON.stringify({ flags: [...flags] }));
     } catch {
       // Workspace preferences may be unavailable.
     }

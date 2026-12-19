@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { MergeOptions, MergeOutcome } from "@/bindings";
 
@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   outcome: { kind: "done" } as MergeOutcome,
   reportIncoming: false,
   openLogTab: vi.fn(),
+  branches: null as null | Array<{ name: string; current?: boolean; remote?: boolean; lastCommitMs?: number }>,
 }));
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
@@ -25,7 +26,14 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       vcsBranchInfo: (repo: string | null) =>
         ok({ head: head(repo), headCommit: "c1", upstream: null, ahead: 0, behind: 0, operation: null }),
       vcsBranches: (repo: string | null) =>
-        ok(local(repo).map((name) => ({ name, remote: false, current: name === head(repo), commit: `tip-${name}` }))),
+        ok(
+          (mocks.branches ?? local(repo).map((name) => ({ name, current: name === head(repo) }))).map((branch) => ({
+            remote: false,
+            current: false,
+            commit: `tip-${branch.name}`,
+            ...branch,
+          })),
+        ),
       vcsMergeBase: (repo: string | null, _head: string, tip: string) =>
         ok(
           mocks.reportIncoming && tip === "refs/heads/feature-a" && mocks.merges.length
@@ -61,6 +69,7 @@ beforeEach(() => {
   mocks.merges = [];
   mocks.outcome = { kind: "done" };
   mocks.reportIncoming = false;
+  mocks.branches = null;
   mocks.openLogTab.mockClear();
   notify.mockClear();
   provideNotificationService({ notify });
@@ -220,7 +229,7 @@ it("filters the branch list as the user types and picks the top match with Enter
   expect(mocks.merges[0]).toMatchObject({ branches: ["refs/heads/feature/REQ-126-明细汇总多选"] });
 });
 
-it("sends compatible options and restores them and the branch only after confirming", async () => {
+it("sends compatible options and restores the options only after confirming", async () => {
   render(<VcsDialogHost />);
   await act(() => showMergeDialog());
   await pick("Branch to merge", "feature-a");
@@ -251,7 +260,8 @@ it("sends compatible options and restores them and the branch only after confirm
   );
 
   await act(() => showMergeDialog());
-  await waitFor(() => expect(screen.getByRole("button", { name: "Branch to merge" })).toHaveTextContent("feature-a"));
+  // The merged branch is not remembered.
+  expect(screen.getByRole("button", { name: "Branch to merge" })).toHaveTextContent("Select branch");
   expect(screen.getByRole("group", { name: "Merge options" })).toHaveTextContent("--allow-unrelated-histories");
   expect(screen.getByRole("textbox", { name: "Commit message" })).toHaveValue("");
   open();
@@ -260,4 +270,71 @@ it("sends compatible options and restores them and the branch only after confirm
 
   await act(() => showMergeDialog());
   expect(screen.getByRole("group", { name: "Merge options" })).toHaveTextContent("--allow-unrelated-histories");
+});
+
+describe("the branch picker", () => {
+  const trigger = () => screen.getByRole("button", { name: "Branch to merge" });
+  const merge = () => screen.getByRole("button", { name: "Merge" });
+  /** The list as shown: section headings and option labels, top to bottom. */
+  const listed = async () => {
+    fireEvent.click(trigger());
+    const list = await screen.findByRole("listbox", { name: "Branch to merge" });
+    const rows = Array.from(list.firstElementChild!.children, (row) => row.textContent);
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Escape" });
+    return rows;
+  };
+  const open = async (root: string) => {
+    render(<VcsDialogHost />);
+    await act(() => showMergeDialog(root));
+    await screen.findByText(root === "/p/b" ? "Merge into dev" : "Merge into main");
+  };
+  const remember = (root: string, names: string[]) =>
+    localStorage.setItem(`openidea.vcs.recentBranches:${root}`, JSON.stringify(names));
+
+  beforeEach(() => localStorage.clear());
+
+  it("lists recent, then local, then remote, each branch once, latest commit first", async () => {
+    mocks.branches = [
+      { name: "main", current: true },
+      { name: "old", lastCommitMs: 1 },
+      { name: "new", lastCommitMs: 9 },
+      { name: "topic", lastCommitMs: 2 },
+      { name: "origin/old", remote: true, lastCommitMs: 1 },
+      { name: "origin/fresh", remote: true, lastCommitMs: 8 },
+      { name: "origin/HEAD", remote: true },
+    ];
+    // The current branch, a deleted one and the real history.
+    remember("/p/a", ["main", "gone", "topic", "old"]);
+    await open("/p/a");
+
+    await waitFor(() => expect(trigger()).toHaveTextContent("topic"));
+    expect(await listed()).toEqual(["Recent", "topic", "old", "Local", "new", "Remote", "origin/fresh", "origin/old"]);
+    await waitFor(() => expect(merge()).toBeEnabled());
+  });
+
+  it.each([
+    ["no branch was checked out before", [], ["main", "feature-a"]],
+    ["the recent branches are gone", ["gone"], ["main", "feature-a"]],
+    ["only the current branch exists", ["main"], ["main"]],
+  ])("preselects nothing when %s", async (_, recent, names) => {
+    mocks.branches = names.map((name) => ({ name, current: name === "main" }));
+    remember("/p/a", recent);
+    await open("/p/a");
+
+    expect(trigger()).toHaveTextContent("Select branch");
+    expect(merge()).toBeDisabled();
+    expect(await listed()).not.toContain("Recent");
+  });
+
+  it("follows the picked repository's recent branches when the earlier choice is not there", async () => {
+    remember("/p/a", ["feature-a"]);
+    remember("/p/b", ["feature-b"]);
+    await open("/p/a");
+    await waitFor(() => expect(trigger()).toHaveTextContent("feature-a"));
+    await pick("Branch to merge", "develop");
+
+    await pick("Repository", "b");
+
+    await waitFor(() => expect(trigger()).toHaveTextContent("feature-b"));
+  });
 });
