@@ -135,7 +135,7 @@ pub(crate) async fn discover(spec: ProviderSpec, cwd: PathBuf) -> Result<Discove
                 &mut line_buf,
                 "commands",
                 json!({ "subtype": "initialize", "perTaskStopAffordance": true }),
-                Some((&output, &on_stderr)),
+                Some(&on_stderr),
             )
             .await;
             match init {
@@ -178,15 +178,15 @@ async fn control<R: AsyncRead + Unpin>(
     line_buf: &mut Vec<u8>,
     id: &str,
     request: Value,
-    log: Option<(&Mutex<VecDeque<String>>, &OnStderr)>,
+    log: Option<&OnStderr>,
 ) -> Result<Option<Value>, String> {
     let line = json!({ "type": "control_request", "request_id": id, "request": request });
     stdin.write_all(format!("{line}\n").as_bytes()).await.map_err(|e| e.to_string())?;
     stdin.flush().await.map_err(|e| e.to_string())?;
     while read_stdout_line(reader, line_buf).await {
         let Ok(msg) = serde_json::from_slice::<Value>(line_buf) else {
-            if let Some((output, on_stderr)) = log {
-                emit_stdout_diagnostic(line_buf, output, on_stderr);
+            if let Some(on_stderr) = log {
+                emit_stdout_diagnostic(line_buf, on_stderr);
             }
             continue;
         };
@@ -367,13 +367,15 @@ async fn read_stdout_line<R: AsyncRead + Unpin>(reader: &mut BufReader<R>, buf: 
     }
 }
 
-fn emit_stdout_diagnostic(line: &[u8], output: &Mutex<VecDeque<String>>, on_stderr: &OnStderr) {
+fn stdout_diagnostic(line: &[u8]) -> Option<String> {
     let text = ide_jsonrpc::output::decode(ide_jsonrpc::output::trim_line_end(line));
-    if text.trim().is_empty() {
-        return;
+    if text.trim().is_empty() { None } else { Some(text) }
+}
+
+fn emit_stdout_diagnostic(line: &[u8], on_stderr: &OnStderr) {
+    if let Some(text) = stdout_diagnostic(line) {
+        on_stderr(text);
     }
-    keep_output(output, &text);
-    on_stderr(text);
 }
 
 /// Whether the exited process said it refuses bypass mode as root. Its stderr is read apart from
@@ -1100,8 +1102,7 @@ impl Session {
                     break;
                 }
                 let Ok(msg) = serde_json::from_slice::<Value>(&line_buf) else {
-                    let text = ide_jsonrpc::output::decode(ide_jsonrpc::output::trim_line_end(&line_buf));
-                    if !text.trim().is_empty() {
+                    if let Some(text) = stdout_diagnostic(&line_buf) {
                         keep_output(&reader_proc.output, &text);
                         if let Some(s) = weak.upgrade().and_then(|s| s.shim()) {
                             (s.on_stderr)(text);

@@ -2258,9 +2258,92 @@ async fn non_utf8_stdout_does_not_end_session() {
     .await;
     let result = h.request("session/new", json!({ "cwd": h.cwd, "mcpServers": [] })).await;
     assert!(result.is_ok(), "session should survive non-UTF-8 stdout: {result:?}");
+    let session = result.unwrap()["sessionId"].as_str().unwrap().to_owned();
+    let later = h
+        .request("session/set_config_option", json!({ "sessionId": session, "configId": "mode", "value": "plan" }))
+        .await;
+    assert!(later.is_ok(), "stdout reader should still deliver control responses: {later:?}");
     let kills = cli.kills.lock().clone();
     assert_eq!(kills.len(), 1);
     assert!(!kills[0].is_cancelled(), "the CLI process should stay running");
+}
+
+#[tokio::test]
+async fn stdout_reader_parses_json_after_a_non_utf8_line() {
+    let mut input = b"\xff\xfe junk\n".to_vec();
+    input.extend_from_slice(br#"{"type":"control_response","pad":""#);
+    input.extend(std::iter::repeat_n(b'x', ide_jsonrpc::output::MAX_LINE + 64));
+    input.extend_from_slice(b"\"}\n");
+    let mut reader = BufReader::new(&input[..]);
+    let mut buf = Vec::new();
+    assert!(read_stdout_line(&mut reader, &mut buf).await);
+    assert!(serde_json::from_slice::<Value>(&buf).is_err());
+    let text = stdout_diagnostic(&buf).expect("non-empty diagnostic");
+    assert!(text.contains("junk"), "{text}");
+    assert!(read_stdout_line(&mut reader, &mut buf).await);
+    let msg: Value = serde_json::from_slice(&buf).expect("JSON longer than the stderr line cap");
+    assert_eq!(msg["type"], "control_response");
+    assert_eq!(msg["pad"].as_str().unwrap().len(), ide_jsonrpc::output::MAX_LINE + 64);
+    assert!(!read_stdout_line(&mut reader, &mut buf).await);
+}
+
+#[test]
+fn discover_records_a_stdout_diagnostic_once() {
+    let output = Arc::new(Mutex::new(VecDeque::new()));
+    let on_stderr: OnStderr = {
+        let output = output.clone();
+        Arc::new(move |line: String| keep_output(&output, &line))
+    };
+    emit_stdout_diagnostic(b"\xff\xfe junk\n", &on_stderr);
+    let kept = output.lock();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(kept[0].contains("junk"), "{kept:?}");
+}
+
+/// Discovery uses the same stdout reader as a session, and talks to a real process.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn discovery_survives_non_utf8_stdout() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let script = tmp.path().join("fake-claude");
+    std::fs::write(
+        &script,
+        r#"#!/usr/bin/env python3
+import json, sys
+sys.stdout.buffer.write(b"\xff\xfe junk\n")
+sys.stdout.buffer.flush()
+for line in sys.stdin:
+    request = json.loads(line)
+    subtype = request['request']['subtype']
+    if subtype == 'initialize':
+        response = {'commands': [{'name': 'review', 'description': 'Review', 'argumentHint': ''}],
+            'models': [{'value': 'default', 'displayName': 'Default', 'resolvedModel': 'opus'}]}
+    else:
+        response = {}
+    print(json.dumps({'type': 'control_response', 'response': {'subtype': 'success',
+        'request_id': request['request_id'], 'response': response}}), flush=True)
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let spec = crate::provider::ProviderSpec {
+        id: "claude".into(),
+        name: "Claude Code".into(),
+        driver: crate::provider::Driver::Claude,
+        command: script.to_string_lossy().into_owned(),
+        managed_cli: None,
+        args: Vec::new(),
+        additional_args_len: 0,
+        service: None,
+        env: Vec::new(),
+        login_hint: String::new(),
+        source: crate::AgentSource::Builtin,
+        base: None,
+        icon: Default::default(),
+    };
+    let found = discover(spec, tmp.path().to_path_buf()).await.unwrap();
+    assert_eq!(found.commands.len(), 1, "{:?}", found.commands);
 }
 
 #[tokio::test(flavor = "multi_thread")]
