@@ -2109,6 +2109,10 @@ fn saves(path: &Path) -> u32 {
     FILE_WRITES.lock().get(path).copied().unwrap_or(0)
 }
 
+fn task_file_copies(id: &str) -> u32 {
+    TASK_FILE_COPIES.lock().get(id).copied().unwrap_or(0)
+}
+
 /// What a task's file holds: its status and how many entries it has.
 fn saved_task(path: &Path) -> Option<(Value, usize)> {
     let file: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
@@ -2455,6 +2459,58 @@ async fn shutdown_skips_rewriting_untouched_restored_tasks() {
         "pending persist_soon task must still be flushed on shutdown"
     );
     assert_eq!(saved_title(&dirty_path).as_deref(), Some("updated"));
+}
+
+/// Subagent progress must not clone or rewrite the whole task on every tick; a later
+/// explicit save still writes the latest subagent state.
+#[tokio::test(flavor = "multi_thread")]
+async fn subagent_updates_do_not_clone_or_rewrite_the_full_task() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let task = idle_task(&mgr, "subagent persist").await;
+    let handle = mgr.task(&task.id).unwrap();
+    let path = task_file(tmp.path(), &task.id);
+    handle.state.lock().history.conversation.main.push(AgentEntry::Agent { text: "transcript ".repeat(20_000) });
+    handle.persist();
+    let writes = saves(&path);
+    let copies = task_file_copies(&task.id);
+    handle.on_update(
+        None,
+        &json!({"sessionUpdate": "subagent_update", "sessionId": "c1", "title": "Explore",
+            "state": {"state": "running"}}),
+    );
+    handle.on_update(
+        Some("c1"),
+        &json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "working"}}),
+    );
+    for i in 0..40 {
+        handle.on_update(
+            None,
+            &json!({"sessionUpdate": "subagent_update", "sessionId": "c1",
+                "description": format!("tick {i}"), "state": {"state": "running"}}),
+        );
+    }
+    tokio::time::sleep(SAVE_DELAY * 2).await;
+    assert_eq!(saves(&path), writes, "subagent ticks rewrote the whole task file");
+    assert_eq!(task_file_copies(&task.id), copies, "subagent ticks cloned the whole task");
+    let restored = History::read(&path);
+    let card = restored.conversation.main.entries.iter().find_map(|e| match e {
+        AgentEntry::Subagent { id, description, .. } if id == "c1" => description.clone(),
+        _ => None,
+    });
+    assert_eq!(card.as_deref(), Some("tick 39"));
+    assert_eq!(
+        restored.conversation.saved_subagents().into_iter().find(|s| s.id == "c1").unwrap().entries[0],
+        AgentEntry::Agent { text: "working".into() }
+    );
+    handle.persist();
+    let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let card =
+        saved["entries"].as_array().unwrap().iter().find(|e| e["type"] == "subagent" && e["id"] == "c1").unwrap();
+    assert_eq!(card["description"], "tick 39");
+    let sub = saved["subagents"].as_array().unwrap().iter().find(|s| s["id"] == "c1").unwrap();
+    assert_eq!(sub["entries"][0]["text"], "working");
+    mgr.shutdown();
 }
 
 /// Closing a project while a turn is in flight must not let the killed turn wake up and
