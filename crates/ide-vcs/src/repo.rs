@@ -206,6 +206,7 @@ pub(crate) fn discover(path: &Path) -> IdeResult<Option<Repo>> {
         blames: Default::default(),
         mailmaps: Default::default(),
         mailmap_dirty: std::sync::atomic::AtomicBool::new(true),
+        line_endings: Default::default(),
     }))
 }
 
