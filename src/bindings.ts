@@ -2990,11 +2990,11 @@ export const commands = {
 	 *  Settings › Settings Sync › Sync Now, or an automatic sync. `storage`: the frontend's syncable
 	 *  entries by category. `interactive`: whether git may ask for credentials.
 	 */
-	settingsSyncNow: (storage: { [key in string]: { [key in string]: string } }, mode: "merge" | 
-/**  The repository's settings replace this machine's. */
-"replaceLocal" | 
-/**  This machine's settings replace the repository's. */
-"replaceRemote" | null, interactive: boolean) => typedError<SettingsSyncOutcome_Serialize, IdeError>(__TAURI_INVOKE("settings_sync_now", { storage, mode, interactive })),
+	settingsSyncNow: (storage: { [key in string]: { [key in string]: string } }, answer: {
+	mode: SettingsSyncMode,
+	/**  [`SettingsSyncResult::target`] of the question. */
+	target: string,
+} | null, interactive: boolean) => typedError<SettingsSyncOutcome_Serialize, IdeError>(__TAURI_INVOKE("settings_sync_now", { storage, answer, interactive })),
 	/**
 	 *  Settings › Settings Sync › Test Connection: reads the configured repository with the
 	 *  saved credentials, without writing anything.
@@ -20386,6 +20386,13 @@ export type SettingsImport_Serialize = {
 
 export type SettingsScope = "global" | "project";
 
+/**  The user's answer to [`SettingsSyncResult::needs_choice`], and the repository it is about. */
+export type SettingsSyncAnswer = {
+	mode: SettingsSyncMode,
+	/**  [`SettingsSyncResult::target`] of the question. */
+	target: string,
+};
+
 /**  The store Settings Sync keeps the settings repository in. */
 export type SettingsSyncBackend = "git" | "webdav";
 
@@ -20413,6 +20420,8 @@ export type SettingsSyncOutcome_Serialize = {
 export type SettingsSyncResult = {
 	/**  The repository holds settings this machine never synced with: sync again with a mode. */
 	needsChoice: boolean,
+	/**  With [`Self::needs_choice`]: which repository was asked about, for the answer to name. */
+	target: string | null,
 	/**  Settings both sides changed, where this machine's value replaced the repository's. */
 	overwritten: string[],
 	/**  This machine's global settings changed. */

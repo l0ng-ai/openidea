@@ -3,7 +3,9 @@
 use crate::common;
 
 use ide_host::Host;
-use ide_host::ops::settings_sync::{SettingsSyncMode, SettingsSyncResult, has_local_changes, sync_now};
+use ide_host::ops::settings_sync::{
+    SettingsSyncAnswer, SettingsSyncMode, SettingsSyncResult, has_local_changes, sync_now,
+};
 use ide_ssh::secrets::testing::use_memory_store;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -48,8 +50,9 @@ async fn two_machines_sync_through_a_bare_repository() {
 
     // A pushes first; B finds settings it never synced with and is asked.
     assert_eq!(sync_now(&a, &a_storage, None, false).unwrap(), SettingsSyncResult::default());
-    assert!(sync_now(&b, &Storage::new(), None, false).unwrap().needs_choice);
-    let merged = sync_now(&b, &Storage::new(), Some(SettingsSyncMode::Merge), false).unwrap();
+    let asked = sync_now(&b, &Storage::new(), None, false).unwrap();
+    assert!(asked.needs_choice);
+    let merged = sync_now(&b, &Storage::new(), answer(&asked, SettingsSyncMode::Merge), false).unwrap();
     assert!(merged.settings_changed);
     assert_eq!(merged.storage, macros);
     let minimap = BTreeMap::from([("acme.minimap".to_owned(), "Minimap".to_owned())]);
@@ -91,6 +94,51 @@ async fn two_machines_sync_through_a_bare_repository() {
     assert_eq!(late.overwritten, ["editor.fontSize"]);
     sync_now(&a, &macros, None, false).unwrap();
     assert_eq!(a.global_settings.effective().editor.font_size, 17.0);
+}
+
+fn answer(asked: &SettingsSyncResult, mode: SettingsSyncMode) -> Option<SettingsSyncAnswer> {
+    Some(SettingsSyncAnswer { mode, target: asked.target.clone().expect("the question names its repository") })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_applies_only_to_the_repository_it_was_asked_about() {
+    use_memory_store();
+    let tmp = tempfile::tempdir().unwrap();
+    let init = |name: &str| {
+        let remote = tmp.path().join(name);
+        assert!(
+            std::process::Command::new("git").args(["init", "--bare", "-q"]).arg(&remote).status().unwrap().success()
+        );
+        remote
+    };
+    let (first, second) = (init("first.git"), init("second.git"));
+    sync_now(&machine(&tmp.path().join("o1"), &first, "[editor]\nfontSize = 11\n"), &Storage::new(), None, false)
+        .unwrap();
+    sync_now(&machine(&tmp.path().join("o2"), &second, "[editor]\nfontSize = 22\n"), &Storage::new(), None, false)
+        .unwrap();
+    let editor = || {
+        let out =
+            std::process::Command::new("git").current_dir(&second).args(["show", "main:editor.json"]).output().unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let before = editor();
+
+    // Asked about the first repository; another window points to the second before the answer.
+    let me = machine(&tmp.path().join("me"), &first, "[editor]\nfontSize = 15\n");
+    let asked = sync_now(&me, &Storage::new(), None, false).unwrap();
+    assert!(asked.needs_choice);
+    me.global_settings
+        .set(ide_workspace::settings::SettingsScope::Global, "settingsSync.repository", second.to_str().unwrap().into())
+        .unwrap();
+    let error = sync_now(&me, &Storage::new(), answer(&asked, SettingsSyncMode::ReplaceRemote), false).unwrap_err();
+    assert!(error.message.contains("changed since you were asked"), "{}", error.message);
+    assert_eq!(editor(), before, "the second repository keeps its settings");
+
+    // The second repository gets its own question, and that answer applies.
+    let asked = sync_now(&me, &Storage::new(), None, false).unwrap();
+    assert!(asked.needs_choice);
+    sync_now(&me, &Storage::new(), answer(&asked, SettingsSyncMode::ReplaceRemote), false).unwrap();
+    assert!(editor().contains("\"fontSize\": 15"), "{}", editor());
 }
 
 /// Commits `contents` over `name` in the repository (`None` deletes it), as another tool would.

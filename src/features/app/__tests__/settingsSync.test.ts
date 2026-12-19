@@ -26,6 +26,8 @@ vi.mock("@/platform/ipc", async (orig) => {
 });
 
 vi.mock("@/workbench/inputDialogs", () => ({ pickItems }));
+const ask = vi.fn();
+vi.mock("@/workbench/messages", () => ({ ask }));
 
 const {
   claimAutoSync,
@@ -33,6 +35,7 @@ const {
   markPluginsHandled,
   offerPlugins,
   pendingPlugins,
+  settingsSyncActions,
   syncedStorage,
   writeSyncedStorage,
 } = await import("../settingsSync");
@@ -169,6 +172,17 @@ describe("automatic Settings Sync", () => {
     listeners.get("settingsChanged")!();
     await vi.advanceTimersByTimeAsync(30_000);
     expect(settingsSyncNow).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers the first-sync question about the repository it named", async () => {
+    vi.useRealTimers();
+    const asked = { ...synced, result: { ...synced.result, needsChoice: true, target: "git first.git" } };
+    settingsSyncNow.mockImplementationOnce(() => ok(asked));
+    ask.mockResolvedValueOnce({ button: "replaceRemote" });
+    await settingsSyncActions()[0]!.run({ ctx: {} } as never);
+    expect(settingsSyncNow).toHaveBeenCalledTimes(2);
+    expect(settingsSyncNow.mock.calls[0]?.[1]).toBeNull();
+    expect(settingsSyncNow.mock.calls[1]?.[1]).toEqual({ mode: "replaceRemote", target: "git first.git" });
   });
 
   it("syncs again after a sync that was running when the settings changed", async () => {

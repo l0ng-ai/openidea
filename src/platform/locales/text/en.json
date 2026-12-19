@@ -5714,6 +5714,7 @@
   "Settings": "Settings",
   "Settings Sync": "Settings Sync",
   "Settings Sync is waiting for you": "Settings Sync is waiting for you",
+  "The settings repository changed since you were asked. Sync again to answer for this one.": "The settings repository changed since you were asked. Sync again to answer for this one.",
   "Settings synced": "Settings synced",
   "Setup script:": "Setup script:",
   "Shallow Size": "Shallow Size",
