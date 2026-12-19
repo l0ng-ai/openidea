@@ -27,6 +27,7 @@ import {
   knownGitBranches,
   repoName,
   repoOf,
+  tagLines,
   useVcs,
   vcsKindOf,
 } from "./store";
@@ -1213,6 +1214,96 @@ export function loadNewer(id = useGitLog.getState().shownLog): Promise<void> {
   return loadPage(false, id, true);
 }
 
+/** A filter name that is a commit hash: git resolves (or rejects) it; the ref lists cannot tell. */
+const isRevisionLike = (ref: string) => /^[0-9a-f]{7,40}$/i.test(ref);
+
+/**
+ * Drops the Branch filter entries a failed load named as `unknown revision`: no repository of the
+ * project resolves them, so git rejected the query and the Log stayed blank. Runs only after a
+ * failed load — a successful load never waits for the ref lists (#10959) — and deletes an entry
+ * only when every branch and tag list of the project was read and none holds it: an unreadable
+ * list, an empty scope or a filter edited meanwhile keeps the entry. The deletion goes through
+ * `setLogBranches`, so it lands in the filter history and reloads the Log.
+ */
+async function pruneStaleBranches(
+  id: string,
+  f: LogFilters,
+  failures: readonly string[],
+  scopeRoots: readonly string[],
+  projectRoots: readonly string[],
+  gen: number,
+): Promise<void> {
+  // Only an entry the failure itself named can be stale: ide-vcs reports `unknown revision {rev}:`
+  // for a plain name it could not resolve (repo.rs `resolve`), and `tips` returns that error only
+  // when the name carries no pattern metacharacter — a pattern is matched against the branches
+  // instead. Exclusions and ranges are split before resolving, and hashes, expressions (`main~3`)
+  // and invalid refs git resolves or rejects itself: the ref lists cannot confirm those, so they
+  // are left alone.
+  const named = f.branches.filter(
+    (ref) =>
+      ref !== "HEAD" &&
+      !ref.startsWith("-") &&
+      !ref.includes("..") &&
+      !isRevisionLike(ref) &&
+      !/[\s~^:?*+.[\]()|@$\\{}]/.test(ref) &&
+      failures.some((m) => m.includes(`unknown revision ${ref.trim()}:`)),
+  );
+  if (!named.length) return;
+  const roots = [...new Set([...scopeRoots, ...projectRoots])];
+  const branchNames = new Set<string>();
+  const tagNames = new Set<string>();
+  let reads = 0;
+  let complete = true;
+  await Promise.all(
+    roots.map(async (root) => {
+      try {
+        const list = await branchLines(root);
+        for (const b of list) branchNames.add(b.name);
+        reads += 1;
+      } catch {
+        complete = false;
+      }
+    }),
+  );
+  if (!complete) return;
+  // `heads/x`, `refs/heads/x` and `x` are one branch; `tags/x` is a tag. The failure only names a
+  // plain name git could not resolve, so a spelling any list holds means the ref still exists.
+  const held = (ref: string): boolean => {
+    if (branchNames.has(ref) || tagNames.has(ref)) return true;
+    const form = /^(?:refs\/)?(heads|tags|remotes)\/(.+)$/.exec(ref);
+    return form ? (form[1] === "tags" ? tagNames : branchNames).has(form[2]) : false;
+  };
+  const missing = () => named.filter((ref) => !held(ref));
+  if (missing().length) {
+    await Promise.all(
+      roots.map(async (root) => {
+        try {
+          const list = await tagLines(root);
+          for (const t of list) tagNames.add(t);
+          reads += 1;
+        } catch {
+          complete = false;
+        }
+      }),
+    );
+  }
+  // Nothing could be read, or a list failed: the entries are unconfirmed, so the filter stays.
+  if (!reads || !complete) return;
+  const stale = missing();
+  if (!stale.length) return;
+  // The filter or the view moved on while the lists were read: this result belongs to the old load.
+  const cur = logState(id);
+  if (
+    cur.generation !== gen ||
+    cur.filters.branches !== f.branches ||
+    cur.filters.range ||
+    cur.filters.branchTargets?.length ||
+    id !== useGitLog.getState().shownLog
+  )
+    return;
+  setLogBranches(f.branches.filter((ref) => !stale.includes(ref)));
+}
+
 function loadPage(replace: boolean, id: string, before = false): Promise<void> {
   const s = logState(id);
   if (!replace && !before && s.done) return Promise.resolve();
@@ -1489,6 +1580,16 @@ function loadPage(replace: boolean, id: string, before = false): Promise<void> {
       }
       const cur = logState(id);
       if (cur.generation !== gen) return;
+      // A failed query that names a Branch filter entry as `unknown revision` means the entry is
+      // gone: verify it against every ref list and drop it, so the next load can succeed.
+      if (
+        failures.length &&
+        f.branches.length &&
+        !f.branchTargets?.length &&
+        !f.range &&
+        id === useGitLog.getState().shownLog
+      )
+        void pruneStaleBranches(id, f, failures, nonNullRoots, projectRoots, gen);
       if (replace && results.length > 0 && failures.length === results.length && cur.commits.length) {
         setViewState(id, { error: failures.join("\n") });
         return;

@@ -12,6 +12,8 @@ const repoData = vi.hoisted(() => ({
   tags: {} as Record<string, string[]>,
   /** Roots whose tags cannot be read (a working copy: Git's tags are not its). */
   noTags: new Set<string>(),
+  /** Roots whose branch list cannot be read. */
+  noBranches: new Set<string>(),
   branchReads: [] as string[],
   tagReads: [] as string[],
   /** Holds back every branch list until it resolves. */
@@ -25,6 +27,8 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       ...real.commands,
       vcsBranches: (root: string) => {
         repoData.branchReads.push(root);
+        if (repoData.noBranches.has(root))
+          return Promise.resolve({ status: "error", error: { message: "not a git repository" } });
         const data = repoData.branches[root] ?? [];
         return (repoData.branchGate ?? Promise.resolve()).then(() => ({ status: "ok", data }));
       },
@@ -56,7 +60,7 @@ import { BranchesPanel } from "../log/BranchesPanel";
 import { FilterBar } from "../log/FilterBar";
 import { setLogOptions } from "../logOptions";
 import { useBranchesPane } from "../logPaneActions";
-import { emptyFilters, setLogBranches, setLogFilters, useGitLog } from "../logStore";
+import { emptyFilters, reloadLog, setLogBranches, setLogFilters, useGitLog } from "../logStore";
 import { useVcs } from "../store";
 
 const b = (name: string, opts: Partial<Branch> = {}): Branch => ({
@@ -1433,6 +1437,116 @@ describe("Git Log branches pane with several repositories", () => {
         { ref: "dev", repo: "/p/b", branch: bBranches[1] },
       ]),
     );
+  });
+});
+
+describe("a Branch filter entry the Log fails to resolve", () => {
+  /** The message ide-vcs reports for a revision no repository resolves (repo.rs `resolve`). */
+  const unknownRevision = (ref: string) => `unknown revision ${ref}: not found`;
+  /** Fails the query while it asks for any of `refs`; every other query succeeds. */
+  const failOn = (...refs: string[]) =>
+    vcsLog.mockImplementation((_repo, query) =>
+      refs.some((ref) => query.branches?.includes(ref))
+        ? Promise.reject(new Error(refs.map(unknownRevision).join("; ")))
+        : Promise.resolve({ status: "ok", data: [] }),
+    );
+  /** Lets the fire-and-forget prune settle: it awaits only immediately settled ref lists. */
+  const flush = () => new Promise<void>((resolve) => setTimeout(resolve));
+
+  beforeEach(() => {
+    repoData.branches = { "/p": [b("main")] };
+    repoData.tags = { "/p": [] };
+    repoData.noBranches = new Set();
+    repoData.noTags = new Set();
+    repoData.branchReads = [];
+    repoData.tagReads = [];
+    vcsLog.mockReset().mockResolvedValue({ status: "ok", data: [] });
+    useVcs.setState({
+      root: "/p",
+      repo: "/p",
+      roots: ["/p"],
+      unavailableRoots: [],
+      kinds: {},
+      branches,
+      branchesLoaded: true,
+      branch: head,
+    });
+    useGitLog.setState({
+      filters: emptyFilters(),
+      commits: [],
+      done: false,
+      error: null,
+      shownLog: "log",
+      logTabs: [],
+      cherryHighlight: null,
+      generation: useGitLog.getState().generation + 1,
+    });
+  });
+
+  afterEach(() => {
+    repoData.noBranches = new Set();
+    repoData.noTags = new Set();
+    repoData.branchReads = [];
+    repoData.tagReads = [];
+    vcsLog.mockReset().mockResolvedValue({ status: "ok", data: [] });
+    useVcs.setState({ roots: [], unavailableRoots: [] });
+  });
+
+  it("drops the entry a failed load named when no repository holds it", async () => {
+    useGitLog.setState({ filters: { ...emptyFilters(), branches: ["ghost", "main"] } });
+    failOn("ghost");
+    await reloadLog();
+    await waitFor(() => expect(useGitLog.getState().filters.branches).toEqual(["main"]));
+    // Both ref lists were read, and only the entry they failed to confirm went.
+    expect(repoData.branchReads).toEqual(["/p"]);
+    expect(repoData.tagReads).toEqual(["/p"]);
+    await waitFor(() => expect(useGitLog.getState().loading).toBe(false));
+    expect(vcsLog.mock.calls.some(([, query]) => (query.branches ?? []).length === 0)).toBe(true);
+  });
+
+  it("keeps the entry when a repository's branch list cannot be read", async () => {
+    useGitLog.setState({ filters: { ...emptyFilters(), branches: ["ghost"] } });
+    repoData.noBranches = new Set(["/p"]);
+    failOn("ghost");
+    await reloadLog();
+    await flush();
+    expect(repoData.branchReads).toEqual(["/p"]);
+    expect(repoData.tagReads).toEqual([]);
+    expect(useGitLog.getState().filters.branches).toEqual(["ghost"]);
+  });
+
+  it("keeps the entry when no repository could be read at all", async () => {
+    // Nothing to confirm the entry against, so it stays rather than being dropped blind.
+    useVcs.setState({ root: null, repo: null, roots: [] });
+    useGitLog.setState({ filters: { ...emptyFilters(), branches: ["ghost"] } });
+    failOn("ghost");
+    await reloadLog();
+    await flush();
+    expect(repoData.branchReads).toEqual([]);
+    expect(repoData.tagReads).toEqual([]);
+    expect(useGitLog.getState().filters.branches).toEqual(["ghost"]);
+  });
+
+  it("leaves HEAD, a hash, a pattern and an exclusion alone", async () => {
+    const entries = ["HEAD", "abc1234", "feature/*", "-old"];
+    useGitLog.setState({ filters: { ...emptyFilters(), branches: entries } });
+    failOn(...entries);
+    await reloadLog();
+    await flush();
+    // None of them can be confirmed against the ref lists, so no list is read and none is dropped.
+    expect(repoData.branchReads).toEqual([]);
+    expect(repoData.tagReads).toEqual([]);
+    expect(useGitLog.getState().filters.branches).toEqual(entries);
+  });
+
+  it("never consults the ref lists after a load that succeeded", async () => {
+    useGitLog.setState({ filters: { ...emptyFilters(), branches: ["main"] } });
+    await reloadLog();
+    await flush();
+    expect(repoData.branchReads).toEqual([]);
+    expect(repoData.tagReads).toEqual([]);
+    expect(useGitLog.getState().filters.branches).toEqual(["main"]);
+    expect(useGitLog.getState().error).toBeNull();
   });
 });
 
