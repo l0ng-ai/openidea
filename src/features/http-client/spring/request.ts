@@ -158,10 +158,15 @@ export function renderRequest(e: Endpoint, opts: RenderOptions): string {
     `### ${e.className}.${e.methodName}`,
     `${e.httpMethod} ${requestAddress(opts.host, opts.path ?? e.paths[0] ?? "/")}${query ? `?${query}` : ""}`,
   ];
-  const headers = [...e.headers];
-  const contentType = e.consumes ?? (e.bodyType ? "application/json" : null);
+  // Mapping media types take precedence over bound header placeholders.
+  const headers = e.headers.filter(
+    ({ name }) =>
+      !(e.produces && name.toLowerCase() === "accept") && !(e.consumes && name.toLowerCase() === "content-type"),
+  );
+  const suppliedType = headers.find((h) => h.name.toLowerCase() === "content-type");
+  const contentType = e.consumes ?? suppliedType?.value ?? (e.bodyType ? "application/json" : null);
   if (e.produces) headers.unshift({ name: "Accept", value: e.produces });
-  if (contentType && (e.bodyType || e.consumes)) headers.push({ name: "Content-Type", value: contentType });
+  if (contentType && !suppliedType) headers.push({ name: "Content-Type", value: contentType });
   for (const h of headers) lines.push(`${h.name}: ${h.value}`);
   if (e.bodyType) {
     lines.push("");
