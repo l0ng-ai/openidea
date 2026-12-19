@@ -436,6 +436,7 @@ function installBundle(
       "Type=Application",
       `Name=${appName}`,
       `Exec=${installPath} %F`,
+      "MimeType=text/plain;application/x-zerosize;",
       `Icon=${appName}`,
       "Categories=Development;IDE;",
       "StartupWMClass=openidea",
