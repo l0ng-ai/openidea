@@ -21,7 +21,7 @@ import {
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import type { FileEntry } from "@/bindings";
-import { isLibraryPath, markLibraryFile, revealRange, useEditorRegistry } from "@/editor/api";
+import { isLibraryPath, libraryNavigationOrigin, markLibraryFile, revealRange, useEditorRegistry } from "@/editor/api";
 import { useDocMeta } from "@/editor/core/model/document";
 import { closeFilePreview, openPopup } from "@/editor/lsp/popupStore";
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
@@ -1060,13 +1060,13 @@ export function ProjectView() {
     ) {
       let cancelled = false;
       void reloadLoadedDirs([parent]).then(() => {
-        if (!cancelled) revealPath(activePath, false);
+        if (!cancelled) revealPath(activePath, false, { from: libraryNavigationOrigin(activePath) });
       });
       return () => {
         cancelled = true;
       };
     }
-    revealPath(activePath, false);
+    revealPath(activePath, false, { from: libraryNavigationOrigin(activePath) });
   }, [activePath, options.autoscrollFromSource]);
 
   const isExpandable = useCallback(
