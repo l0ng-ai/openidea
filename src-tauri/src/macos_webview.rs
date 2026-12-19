@@ -31,13 +31,14 @@ const DYLD_FRAMEWORK_PATH: &str = "DYLD_FRAMEWORK_PATH";
 const REEXEC_MARKER: &str = "OPENIDEA_WEBKIT_REEXEC";
 const DISABLE: &str = "OPENIDEA_DISABLE_STAGED_WEBKIT";
 
-/// WebKit's CFBundleVersion starts with `166NN.M`, where NN is the engine
-/// generation and M its minor: 16611 = Safari 14.1 / WebKit 611, 16613 = Safari
-/// 15.4 / WebKit 613, 16614.3 = Safari 16.2 / WebKit 614.3. Anything below 16613
-/// cannot parse the Safari 15.4 bundle (`vite.config.ts`).
-const MIN_SYSTEM_WEBKIT_BUNDLE: u32 = 16613;
-/// The first engine with CSS `color-mix()` (Safari 16.2).
-const COLOR_MIX_WEBKIT_BUNDLE: (u32, u32) = (16614, 3);
+/// WebKit's CFBundleVersion is `<OS><engine>.<minor>…`: the leading digits name
+/// the macOS release (16 = Big Sur, 17 = Monterey, 20 = Sequoia) and the last
+/// three the engine generation, so `17613.3.9.1.16` is WebKit 613.3 (Safari 15.6)
+/// on Monterey. Engines below 613 (Safari 15.4) cannot parse the bundle
+/// (`vite.config.ts`).
+const MIN_SYSTEM_WEBKIT: u32 = 613;
+/// The first engine with CSS `color-mix()` (Safari 16.2, WebKit 614.3).
+const COLOR_MIX_WEBKIT: (u32, u32) = (614, 3);
 
 /// Call at the very start of `main`, before Tauri creates a webview.
 pub fn ensure_modern_webkit() {
@@ -76,10 +77,10 @@ fn needs_staged_webkit(
     // If we cannot read the system version, keep the system engine: an
     // unverifiable switch is worse than showing the startup failure page.
     let Some(system) = system_bundle.filter(|_| staged_present) else { return false };
-    if system.0 < MIN_SYSTEM_WEBKIT_BUNDLE {
+    if system.0 < MIN_SYSTEM_WEBKIT {
         return true;
     }
-    system < COLOR_MIX_WEBKIT_BUNDLE && staged().is_some_and(|staged| staged >= COLOR_MIX_WEBKIT_BUNDLE)
+    system < COLOR_MIX_WEBKIT && staged().is_some_and(|staged| staged >= COLOR_MIX_WEBKIT)
 }
 
 fn relaunch() {
@@ -102,10 +103,10 @@ fn bundle_version(plist: &str) -> Option<(u32, u32)> {
     bundle_prefix(&String::from_utf8_lossy(&out.stdout))
 }
 
-/// The engine generation and its minor version (`16614.3.7.1.5` → `(16614, 3)`).
+/// The engine generation and its minor version (`17614.3.7.1.5` → `(614, 3)`).
 fn bundle_prefix(version: &str) -> Option<(u32, u32)> {
     let mut parts = version.trim().split('.');
-    let generation = parts.next()?.parse().ok()?;
+    let generation = parts.next()?.parse::<u32>().ok()? % 1000;
     let minor = parts.next().and_then(|m| m.parse().ok()).unwrap_or(0);
     Some((generation, minor))
 }
@@ -123,9 +124,11 @@ mod tests {
 
     #[test]
     fn parses_webkit_bundle_versions() {
-        assert_eq!(bundle_prefix("16611.3.10.1.19\n"), Some((16611, 3)));
-        assert_eq!(bundle_prefix("16613.4.9.1.12"), Some((16613, 4)));
-        assert_eq!(bundle_prefix("16615"), Some((16615, 0)));
+        assert_eq!(bundle_prefix("16611.3.10.1.19\n"), Some((611, 3)));
+        assert_eq!(bundle_prefix("17613.3.9.1.16"), Some((613, 3)));
+        assert_eq!(bundle_prefix("17614.3.7.1.7"), Some((614, 3)));
+        assert_eq!(bundle_prefix("20621.3.11.11.3"), Some((621, 3)));
+        assert_eq!(bundle_prefix("16615"), Some((615, 0)));
         assert_eq!(bundle_prefix(""), None);
         assert_eq!(bundle_prefix("unknown"), None);
     }
@@ -133,25 +136,26 @@ mod tests {
     #[test]
     fn switches_when_system_webkit_predates_safari_15_4() {
         // Big Sur and Monterey before 12.3: staged WebKit is needed, whatever its version.
-        assert!(needs_staged_webkit(Some((16611, 3)), || None, true));
-        assert!(needs_staged_webkit(Some((16612, 1)), || None, true));
+        assert!(needs_staged_webkit(Some((611, 3)), || None, true));
+        assert!(needs_staged_webkit(Some((612, 1)), || None, true));
         // No staged copy, or an unreadable system version: leave it alone.
-        assert!(!needs_staged_webkit(Some((16611, 3)), || Some((16618, 3)), false));
-        assert!(!needs_staged_webkit(None, || Some((16618, 3)), true));
+        assert!(!needs_staged_webkit(Some((611, 3)), || Some((618, 3)), false));
+        assert!(!needs_staged_webkit(None, || Some((618, 3)), true));
     }
 
     #[test]
     fn switches_to_a_staged_engine_with_color_mix_when_the_system_one_lacks_it() {
         // Monterey 12.3+ (WebKit 613) with a Safari 17 update staged.
-        assert!(needs_staged_webkit(Some((16613, 3)), || Some((16618, 3)), true));
+        assert!(needs_staged_webkit(Some((613, 3)), || Some((618, 3)), true));
+        assert!(needs_staged_webkit(bundle_prefix("17613.3.9.1.16"), || bundle_prefix("17618.3.11.11.7"), true));
         // Safari 16.0 / 16.1 engines lack color-mix() too.
-        assert!(needs_staged_webkit(Some((16614, 2)), || Some((16614, 3)), true));
+        assert!(needs_staged_webkit(Some((614, 2)), || Some((614, 3)), true));
         // The staged copy has no color-mix() either, or its version is unknown: keep the system one.
-        assert!(!needs_staged_webkit(Some((16613, 3)), || Some((16614, 1)), true));
-        assert!(!needs_staged_webkit(Some((16613, 3)), || None, true));
+        assert!(!needs_staged_webkit(Some((613, 3)), || Some((614, 1)), true));
+        assert!(!needs_staged_webkit(Some((613, 3)), || None, true));
         // Safari 16.2+ and Ventura+ engines already have it; the staged version is not even read.
         let unread = || -> Option<(u32, u32)> { panic!("the staged version is not needed") };
-        assert!(!needs_staged_webkit(Some((16614, 3)), unread, true));
-        assert!(!needs_staged_webkit(Some((16615, 1)), unread, true));
+        assert!(!needs_staged_webkit(Some((614, 3)), unread, true));
+        assert!(!needs_staged_webkit(Some((615, 1)), unread, true));
     }
 }
