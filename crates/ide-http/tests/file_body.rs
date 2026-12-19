@@ -1,8 +1,8 @@
 //! Files included in a request body (`< ./file`), as a server receives them.
 
-use ide_core::CancellationToken;
+use ide_core::{CancellationToken, IdeError};
 use ide_http::{History, HttpExchange, RunInput};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -67,6 +67,203 @@ async fn run(dir: &Path, text: &str, responses: Vec<&'static str>) -> (HttpExcha
     })
     .await
     .unwrap()
+}
+
+const SECRET: &str = "private-body-contents";
+
+fn project_with_secret() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(dir.path().join("secret.bin"), SECRET).unwrap();
+    (dir, root)
+}
+
+fn refusal(path: &str) -> String {
+    format!("body file `{path}` is outside the project or not found")
+}
+
+async fn run_err(root: &Path, text: &str) -> IdeError {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let text = format!("@url = http://{}\n{text}", listener.local_addr().unwrap());
+    let file = root.join("requests.http");
+    let input = RunInput::new(&text, 0, Some(&file), Some(root), None);
+    let cancel = CancellationToken::new();
+    let globals = Default::default();
+    let err = tokio::select! {
+        result = ide_http::run(input, &globals, &cancel) => result.expect_err("expected a preparation error"),
+        _ = listener.accept() => panic!("the request reached the server"),
+    };
+    assert!(tokio::time::timeout(Duration::from_millis(100), listener.accept()).await.is_err());
+    err
+}
+
+#[tokio::test]
+async fn a_body_file_above_the_project_is_refused() {
+    let (_dir, root) = project_with_secret();
+    let err = run_err(&root, "POST {{url}}/\n\n< ../secret.bin\n").await;
+    assert_eq!(err.message, refusal("../secret.bin"));
+}
+
+fn prepare_err(root: &Path, dir: &Path, text: &str) -> IdeError {
+    let file = dir.join("requests.http");
+    let input = RunInput::new(text, 0, Some(&file), Some(root), None);
+    ide_http::prepare(&input, &Default::default()).unwrap_err()
+}
+
+#[test]
+fn an_absolute_body_file_outside_the_project_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let path = outside.path().join("secret.bin");
+    std::fs::write(&path, SECRET).unwrap();
+    let path = path.to_str().unwrap();
+    let err = prepare_err(root.path(), root.path(), &format!("POST http://h/\n\n< {path}\n"));
+    assert_eq!(err.message, refusal(path));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_body_link_out_of_the_project_is_refused() {
+    let (dir, root) = project_with_secret();
+    std::os::unix::fs::symlink(dir.path().join("secret.bin"), root.join("link.bin")).unwrap();
+    let err = prepare_err(&root, &root, "POST http://h/\n\n< ./link.bin\n");
+    assert_eq!(err.message, refusal("./link.bin"));
+}
+
+#[test]
+fn a_variable_body_path_is_checked_after_substitution() {
+    let (_dir, root) = project_with_secret();
+    let err = prepare_err(&root, &root, "@file = ../secret.bin\nPOST http://h/\n\n< {{file}}\n");
+    assert_eq!(err.message, refusal("{{file}}"));
+}
+
+#[test]
+fn a_script_preview_cannot_read_outside_the_project() {
+    let (_dir, root) = project_with_secret();
+    let text = r#"< {% request.variables.set("seen", request.body.tryGetSubstituted()); %}
+POST http://h/
+X-Seen: {{seen}}
+
+< ../secret.bin
+"#;
+    let file = root.join("requests.http");
+    let input = RunInput::new(text, 0, Some(&file), Some(&root), None);
+    let err = match ide_http::prepare(&input, &Default::default()) {
+        Err(err) => err,
+        Ok(request) => {
+            assert!(!request.headers.iter().any(|(_, value)| value.contains(SECRET)), "secret in headers");
+            panic!("expected the script preview to refuse the body file");
+        }
+    };
+    assert!(!err.message.contains(SECRET));
+    assert!(err.message.starts_with("pre-request script:"), "{}", err.message);
+    assert!(err.message.contains(&refusal("../secret.bin")), "{}", err.message);
+}
+
+#[test]
+fn curl_refuses_a_body_file_outside_the_project() {
+    let (_dir, root) = project_with_secret();
+    let file = root.join("requests.http");
+    let input = RunInput::new("POST http://h/\n\n< ../secret.bin\n", 0, Some(&file), Some(&root), None);
+    let result = ide_http::curl(&input, &Default::default());
+    assert!(!result.as_ref().is_ok_and(|command| command.contains(SECRET)), "secret in cURL command");
+    assert_eq!(result.unwrap_err().message, refusal("../secret.bin"));
+}
+
+#[test]
+fn a_request_outside_the_project_cannot_read_its_neighbours() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("body.json"), "{}").unwrap();
+    let err = prepare_err(root.path(), outside.path(), "POST http://h/\n\n< ./body.json\n");
+    assert_eq!(err.message, refusal("./body.json"));
+}
+
+#[test]
+fn a_missing_body_file_in_the_project_is_not_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let err = prepare_err(dir.path(), dir.path(), "POST http://h/\n\n< ./missing.bin\n");
+    assert!(err.message.starts_with("cannot read ") && err.message.contains("missing.bin"), "{}", err.message);
+}
+
+#[test]
+fn a_missing_body_file_above_the_project_is_refused() {
+    let (_dir, root) = project_with_secret();
+    let err = prepare_err(&root, &root, "POST http://h/\n\n< ../missing.bin\n");
+    assert_eq!(err.message, refusal("../missing.bin"));
+}
+
+#[cfg(unix)]
+fn assert_refused_through_directory_link(path: &str) {
+    let (dir, root) = project_with_secret();
+    std::os::unix::fs::symlink(dir.path(), root.join("out")).unwrap();
+    let err = prepare_err(&root, &root, &format!("POST http://h/\n\n< {path}\n"));
+    assert_eq!(err.message, refusal(path));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_directory_link_to_an_outside_body_file_is_refused() {
+    assert_refused_through_directory_link("out/secret.bin");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_directory_link_to_a_missing_outside_body_file_is_refused() {
+    assert_refused_through_directory_link("out/missing.bin");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dangling_body_link_out_of_the_project_is_refused() {
+    let (dir, root) = project_with_secret();
+    std::os::unix::fs::symlink(dir.path().join("missing.bin"), root.join("link.bin")).unwrap();
+    let err = prepare_err(&root, &root, "POST http://h/\n\n< ./link.bin\n");
+    assert_eq!(err.message, refusal("./link.bin"));
+}
+
+#[cfg(unix)]
+fn assert_outside_body_links_refused(suffix: &str) {
+    assert_refused_through_directory_link(&format!("out{suffix}"));
+    let path = format!("./link.bin{suffix}");
+    for target in ["secret.bin", "missing.bin"] {
+        let (dir, root) = project_with_secret();
+        std::os::unix::fs::symlink(dir.path().join(target), root.join("link.bin")).unwrap();
+        let err = prepare_err(&root, &root, &format!("POST http://h/\n\n< {path}\n"));
+        assert_eq!(err.message, refusal(&path), "link.bin -> {target}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_trailing_slash_does_not_reveal_whether_a_body_link_target_exists() {
+    assert_outside_body_links_refused("/");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_trailing_slash_dot_does_not_reveal_whether_a_body_link_target_exists() {
+    assert_outside_body_links_refused("/.");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_body_link_inside_the_project_sends_the_target_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.bin"), png()).unwrap();
+    std::os::unix::fs::symlink("a.bin", dir.path().join("link.bin")).unwrap();
+    let (_, seen) = run(dir.path(), "POST {{url}}/\n\n< ./link.bin\n", vec![OK]).await;
+    assert_eq!(seen[0].1, png());
+}
+
+#[tokio::test]
+async fn a_variable_body_path_inside_the_project_is_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("data")).unwrap();
+    std::fs::write(dir.path().join("data/a.json"), "{}\n").unwrap();
+    let (_, seen) = run(dir.path(), "@dir = data\nPOST {{url}}/\n\n< {{dir}}/a.json\n", vec![OK]).await;
+    assert_eq!(seen[0].1, b"{}\n");
 }
 
 #[tokio::test]

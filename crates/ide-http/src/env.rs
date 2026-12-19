@@ -936,7 +936,8 @@ mod tests {
         let empty = HashMap::new();
         let dynamic = Rc::new(RefCell::new(HashMap::new()));
         let resolver = layer(&[], envs.variables(None), &empty, &empty, false, Rc::clone(&dynamic));
-        let seen = crate::exec::preview_substituted_body(&raw.body, &raw.headers, &resolver, None).unwrap();
+        let files = crate::exec::BodyFiles::new(None, None);
+        let seen = crate::exec::preview_substituted_body(&raw.body, &raw.headers, &resolver, &files).unwrap();
         let prepared = crate::exec::prepare_with(
             raw,
             &crate::exec::Substitution {
@@ -945,7 +946,7 @@ mod tests {
                 envs: &envs,
                 env: None,
                 globals: &empty,
-                base_dir: None,
+                files: &files,
                 request_vars: &empty,
                 dynamic: &dynamic,
                 overrides: &[],

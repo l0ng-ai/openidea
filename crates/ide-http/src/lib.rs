@@ -249,6 +249,7 @@ fn prepare_unchecked(
     let file_dir = input.file.and_then(Path::parent);
     // An unsaved buffer has no folder of its own: its relative paths start at the project root.
     let base_dir = file_dir.or(input.root).map(Path::to_path_buf);
+    let files = exec::BodyFiles::new(base_dir.as_deref(), input.root);
     let env_vars = envs.variables(input.env);
     let dynamic = Rc::new(RefCell::new(HashMap::new()));
     let mut request_globals = globals.clone();
@@ -268,7 +269,7 @@ fn prepare_unchecked(
             env_first: input.env.is_some(),
             globals,
             dynamic: &dynamic,
-            base_dir: base_dir.as_deref(),
+            files: &files,
             overrides: input.overrides,
             budget: Rc::clone(&budget),
         })
@@ -288,7 +289,7 @@ fn prepare_unchecked(
             envs: &envs,
             env: input.env,
             globals: &request_globals,
-            base_dir: base_dir.as_deref(),
+            files: &files,
             request_vars: &request_vars,
             dynamic: &dynamic,
             overrides: input.overrides,
