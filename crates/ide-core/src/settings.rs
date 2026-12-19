@@ -2656,6 +2656,7 @@ impl MavenSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TypeScriptSettings {
+    /// `auto` (`node_modules/typescript` in trusted projects, else bundled),
     /// `bundled` (the server's own TypeScript), `workspace` (`node_modules/typescript`),
     /// or a path to a TypeScript `lib` directory.
     pub version: String,
@@ -2674,12 +2675,7 @@ pub struct TypeScriptSettings {
 
 impl Default for TypeScriptSettings {
     fn default() -> Self {
-        Self {
-            version: "bundled".into(),
-            tsserver_max_memory: 0,
-            tsserver_log: TsServerLog::Off,
-            watch_problems: false,
-        }
+        Self { version: "auto".into(), tsserver_max_memory: 0, tsserver_log: TsServerLog::Off, watch_problems: false }
     }
 }
 
