@@ -547,10 +547,16 @@ impl Session {
         data: &[u8],
         progress: &(dyn Fn(f64) + Send + Sync),
     ) -> IdeResult<()> {
-        use std::io::Write as _;
-        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-        gz.write_all(data)?;
-        self.put_gzip_with_progress(remote, &gz.finish()?, progress).await
+        let data = data.to_vec();
+        let packed = tokio::task::spawn_blocking(move || {
+            use std::io::Write as _;
+            let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            gz.write_all(&data)?;
+            gz.finish()
+        })
+        .await
+        .map_err(|e| io(e.to_string()))??;
+        self.put_gzip_with_progress(remote, &packed, progress).await
     }
 
     /// Sends an already compressed gzip stream; the remote file contains the decoded bytes.
@@ -587,19 +593,34 @@ impl Session {
         for chunk in packed.chunks(256 * 1024) {
             tokio::select! {
                 written = process.write(chunk) => written?,
-                code = &mut exit => return Err(failed(code)),
+                code = &mut exit => {
+                    self.remove_remote_file(remote).await;
+                    return Err(failed(code));
+                }
             }
             sent += chunk.len();
             progress(sent as f64 / packed.len().max(1) as f64);
         }
         tokio::select! {
             closed = process.eof() => closed?,
-            code = &mut exit => return Err(failed(code)),
+            code = &mut exit => {
+                self.remove_remote_file(remote).await;
+                return Err(failed(code));
+            }
         }
         match exit.await {
             Some(0) => Ok(()),
-            code => Err(failed(code)),
+            code => {
+                self.remove_remote_file(remote).await;
+                Err(failed(code))
+            }
         }
+    }
+
+    /// Best effort: an SSH drop does not guarantee the host removes a `.part` immediately.
+    async fn remove_remote_file(&self, remote: &str) {
+        let q = crate::shell::quote;
+        let _ = self.exec(&format!("rm -f {}", q(remote)), None).await;
     }
 
     /// An SFTP session on its own channel.
