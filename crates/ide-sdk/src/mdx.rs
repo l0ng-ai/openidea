@@ -1,7 +1,6 @@
 //! The MDX language server (Volar) refuses to start without `typescript.tsdk`.
 
-use crate::apply::{merge_init_options, setting_path, tsdk};
-use crate::discover::workspace_tsdk;
+use crate::apply::{merge_init_options, setting_path, tsdk_in, workspace_tsdk_in};
 use crate::npm::{own_typescript, package_dir};
 use ide_core::settings::Settings;
 use ide_core::tool_path::{find_command, search_path};
@@ -12,13 +11,22 @@ use std::path::Path;
 
 pub(crate) const SERVER: &str = "mdx-language-server";
 
-/// The TypeScript vtsls runs with: the selected version, else vtsls' bundled one.
-/// Without vtsls, the one installed with the server, then the project's.
-pub(crate) fn configure(cfg: &mut LanguageServerConfig, root: &Path, server_root: &Path, s: &Settings) {
+/// The TypeScript vtsls runs with: the selected version (including the project's
+/// `node_modules/typescript` by default in trusted projects), else vtsls' bundled one.
+/// Without vtsls, the one installed with the server, then the project's (when trusted).
+pub(crate) fn configure(
+    cfg: &mut LanguageServerConfig,
+    root: &Path,
+    ts_root: &Path,
+    server_root: &Path,
+    s: &Settings,
+    trusted: bool,
+) {
     let explicit = |o: Option<&toml::Value>| o.and_then(|o| o.get("typescript")?.get("tsdk")).is_some();
     let overridden = s.language_servers.get(SERVER).and_then(|ls| ls.initialization_options.as_ref());
-    if explicit(cfg.initialization_options.as_ref())
-        || overridden.is_some_and(|o| o.pointer("/typescript/tsdk").is_some())
+    if trusted
+        && (explicit(cfg.initialization_options.as_ref())
+            || overridden.is_some_and(|o| o.pointer("/typescript/tsdk").is_some()))
     {
         return;
     }
@@ -30,12 +38,10 @@ pub(crate) fn configure(cfg: &mut LanguageServerConfig, root: &Path, server_root
         .tool_path("vtsls")
         .and_then(|p| setting_path(root, p))
         .or_else(|| find_command("vtsls", &search, server_root));
-    let lib = tsdk(server_root, s)
-        .or_else(|| tsdk(root, s))
+    let lib = tsdk_in(root, ts_root, server_root, s, trusted)
         .or_else(|| bundled(vtsls.as_deref()?, "@vtsls/language-server"))
         .or_else(|| bundled(&bin, "@mdx-js/language-server"))
-        .or_else(|| workspace_tsdk(server_root))
-        .or_else(|| workspace_tsdk(root));
+        .or_else(|| trusted.then(|| workspace_tsdk_in(ts_root, server_root)).flatten());
     match lib {
         Some(lib) => merge_init_options(cfg, json!({ "typescript": { "tsdk": lib.to_string_lossy() } })),
         None => {
@@ -75,12 +81,12 @@ mod tests {
         lib
     }
 
-    fn sdk(root: &Path, path: &[&Path], settings: &Settings) -> LanguageServerConfig {
+    fn sdk(root: &Path, path: &[&Path], settings: &Settings, trusted: bool) -> LanguageServerConfig {
         let reg = LanguageRegistry::load(None).unwrap();
         let mut cfg = reg.get(&LanguageId::new("mdx")).unwrap().language_servers.remove(0);
         let bins: Vec<PathBuf> = path.iter().map(|p| p.join("node_modules/.bin")).collect();
         cfg.env.insert("PATH".into(), std::env::join_paths(bins).unwrap().to_string_lossy().into_owned());
-        configure(&mut cfg, root, root, settings);
+        configure(&mut cfg, root, root, root, settings, trusted);
         cfg
     }
 
@@ -91,7 +97,7 @@ mod tests {
     }
 
     #[test]
-    fn uses_the_typescript_of_vtsls_then_its_own_then_the_project() {
+    fn uses_the_project_typescript_when_trusted_else_vtsls_then_its_own() {
         let tmp = tempfile::tempdir().unwrap();
         let t = dunce::canonicalize(tmp.path()).unwrap();
         let (mdx, vtsls, project) = (t.join("mdx"), t.join("vtsls"), t.join("project"));
@@ -102,18 +108,31 @@ mod tests {
         touch(&workspace.join("tsserver.js"));
         let mut settings = Settings::default();
 
-        assert_eq!(tsdk_of(&sdk(&project, &[&mdx], &settings)), Some(own));
-        assert_eq!(tsdk_of(&sdk(&project, &[&mdx, &vtsls], &settings)), Some(vtsls_lib));
+        // Default (`auto`) in a trusted project prefers the project's TypeScript.
+        assert_eq!(tsdk_of(&sdk(&project, &[&mdx, &vtsls], &settings, true)), Some(workspace.clone()));
+        // Untrusted projects never load the project's TypeScript, even with an explicit override.
+        assert_eq!(tsdk_of(&sdk(&project, &[&mdx], &settings, false)), Some(own.clone()));
+        assert_eq!(tsdk_of(&sdk(&project, &[&mdx, &vtsls], &settings, false)), Some(vtsls_lib.clone()));
+        let mut overridden = settings.clone();
+        overridden.language_servers.entry(SERVER.into()).or_default().initialization_options =
+            Some(json!({ "typescript": { "tsdk": "node_modules/typescript/lib" } }));
+        let mut untrusted_overridden = sdk(&project, &[&mdx, &vtsls], &overridden, false);
+        crate::apply::server_protocol_overrides(&mut untrusted_overridden, &overridden);
+        assert_eq!(tsdk_of(&untrusted_overridden), Some(vtsls_lib.clone()));
+        // Explicit `bundled` uses vtsls' bundled TypeScript, then MDX's own.
+        settings.languages.typescript.version = "bundled".into();
+        assert_eq!(tsdk_of(&sdk(&project, &[&mdx], &settings, true)), Some(own));
+        assert_eq!(tsdk_of(&sdk(&project, &[&mdx, &vtsls], &settings, true)), Some(vtsls_lib));
         settings.languages.typescript.version = "workspace".into();
-        assert_eq!(tsdk_of(&sdk(&project, &[&mdx, &vtsls], &settings)), Some(workspace));
+        assert_eq!(tsdk_of(&sdk(&project, &[&mdx, &vtsls], &settings, true)), Some(workspace));
 
         // Missing server: the usual install hint, nothing derived.
-        let missing = sdk(&project, &[&vtsls], &settings);
+        let missing = sdk(&project, &[&vtsls], &settings, true);
         assert_eq!((tsdk_of(&missing), missing.launch_error), (None, None));
         // No TypeScript anywhere.
         let bare = t.join("bare");
         bin(&bare, SERVER);
-        let none = sdk(&t.join("empty"), &[&bare], &Settings::default());
+        let none = sdk(&t.join("empty"), &[&bare], &Settings::default(), true);
         assert_eq!(tsdk_of(&none), None);
         assert!(none.launch_error.unwrap().contains("TypeScript"));
     }

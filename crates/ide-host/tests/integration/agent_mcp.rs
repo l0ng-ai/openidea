@@ -33,14 +33,17 @@ async fn workspace_servers_from_the_project_file_stay_off_until_the_user_turns_t
     std::fs::write(&settings_file, "[agents.mcpServers.helper]\ncommand = \"node\"\nargs = [\"helper.js\"]\n").unwrap();
     host.project("main").unwrap().settings.reload();
 
-    assert!(!enabled(&mcp_list(&host, "main").unwrap(), "workspace::helper"));
-    assert!(enabled(&mcp_set_enabled(&host, "main", "workspace::helper".into(), true).unwrap(), "workspace::helper"));
-    assert!(enabled(&mcp_list(&host, "main").unwrap(), "workspace::helper"));
+    assert!(!enabled(&mcp_list(&host, "main").await.unwrap(), "workspace::helper"));
+    assert!(enabled(
+        &mcp_set_enabled(&host, "main", "workspace::helper".into(), true).await.unwrap(),
+        "workspace::helper"
+    ));
+    assert!(enabled(&mcp_list(&host, "main").await.unwrap(), "workspace::helper"));
 
     // A changed definition is off again until turned back on.
     std::fs::write(&settings_file, "[agents.mcpServers.helper]\ncommand = \"node\"\nargs = [\"other.js\"]\n").unwrap();
     host.project("main").unwrap().settings.reload();
-    assert!(!enabled(&mcp_list(&host, "main").unwrap(), "workspace::helper"));
+    assert!(!enabled(&mcp_list(&host, "main").await.unwrap(), "workspace::helper"));
 
     // What the user adds in Settings is on.
     let saved = mcp_save(
@@ -62,12 +65,13 @@ async fn workspace_servers_from_the_project_file_stay_off_until_the_user_turns_t
             registry_url: None,
         },
     )
+    .await
     .unwrap();
     assert!(enabled(&saved, "workspace::mine"));
 
     // Imported servers come from the project's own files: off until turned on.
     std::fs::write(root.join(".mcp.json"), r#"{"mcpServers":{"imported":{"command":"uvx","args":["x"]}}}"#).unwrap();
-    let imported = mcp_import(&host, "main").unwrap();
+    let imported = mcp_import(&host, "main").await.unwrap();
     assert!(!enabled(&imported, "workspace::imported"));
     assert!(enabled(&imported, "workspace::mine"));
 }
@@ -97,6 +101,7 @@ async fn registry_provenance_round_trips_survives_edit_and_uninstalls_cleanly() 
             registry_url: Some("https://api.mcp.github.com".into()),
         },
     )
+    .await
     .unwrap();
     let installed = saved.iter().find(|s| s.id == "user::playwright-mcp").expect("installed server present");
     assert_eq!(installed.registry_name.as_deref(), Some("microsoft/playwright-mcp"));
@@ -122,6 +127,7 @@ async fn registry_provenance_round_trips_survives_edit_and_uninstalls_cleanly() 
             registry_url: None,
         },
     )
+    .await
     .unwrap();
     let after_edit = edited.iter().find(|s| s.id == "user::playwright-mcp").expect("edited server present");
     assert_eq!(after_edit.registry_name.as_deref(), Some("microsoft/playwright-mcp"));
@@ -129,6 +135,6 @@ async fn registry_provenance_round_trips_survives_edit_and_uninstalls_cleanly() 
     assert_eq!(after_edit.agents, vec!["copilot"]);
 
     // One-click uninstall removes the server cleanly.
-    let after_remove = mcp_remove(&host, "main", "user::playwright-mcp".into()).unwrap();
+    let after_remove = mcp_remove(&host, "main", "user::playwright-mcp".into()).await.unwrap();
     assert!(!after_remove.iter().any(|s| s.id == "user::playwright-mcp"));
 }

@@ -47,7 +47,15 @@ pub(crate) fn project_uses(
 
 /// `command` installed in the project: the nearest `node_modules/.bin` from `server_root` up to `root`.
 pub(crate) fn project_bin(command: &str, root: &Path, server_root: &Path) -> Option<PathBuf> {
-    server_root.ancestors().take_while(|dir| dir.starts_with(root)).find_map(|dir| {
+    if server_root.starts_with(root) {
+        return server_root.ancestors().take_while(|dir| dir.starts_with(root)).find_map(|dir| {
+            ide_core::tool_path::find_command(command, dir.join("node_modules/.bin").as_os_str(), server_root)
+        });
+    }
+    let (Ok(canon_root), Ok(canon_server)) = (dunce::canonicalize(root), dunce::canonicalize(server_root)) else {
+        return None;
+    };
+    canon_server.ancestors().take_while(|dir| dir.starts_with(&canon_root)).find_map(|dir| {
         ide_core::tool_path::find_command(command, dir.join("node_modules/.bin").as_os_str(), server_root)
     })
 }

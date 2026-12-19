@@ -518,6 +518,13 @@ export const commands = {
 	appCliInstall: () => typedError<CliInstallation, IdeError>(__TAURI_INVOKE("app_cli_install")),
 	/**  Removes the installed `openidea` command; returns the links removed. */
 	appCliUninstall: () => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("app_cli_uninstall")),
+	/**  The custom app icon as a base64 PNG; `None` while the installed icon is used. */
+	appIconPreview: () => __TAURI_INVOKE<string | null>("app_icon_preview"),
+	/**
+	 *  Changes the icon of the running app to `images`, base64 PNGs of 16, 20, 24, 32, 40, 48, 64, 128,
+	 *  256, 512 and 1024 px; `None` goes back to the installed icon.
+	 */
+	appIconSet: (images: string[] | null) => typedError<null, IdeError>(__TAURI_INVOKE("app_icon_set", { images })),
 	appInfo: () => __TAURI_INVOKE<AppInfo>("app_info"),
 	/**
 	 *  Downloads and installs the available update, streaming progress to `on_progress` and
@@ -22696,6 +22703,7 @@ export type TypeScriptSettings = TypeScriptSettings_Serialize | TypeScriptSettin
 
 export type TypeScriptSettings_Deserialize = {
 	/**
+	 *  `auto` (`node_modules/typescript` in trusted projects, else bundled),
 	 *  `bundled` (the server's own TypeScript), `workspace` (`node_modules/typescript`),
 	 *  or a path to a TypeScript `lib` directory.
 	 */
@@ -22717,6 +22725,7 @@ export type TypeScriptSettings_Deserialize = {
 
 export type TypeScriptSettings_Serialize = {
 	/**
+	 *  `auto` (`node_modules/typescript` in trusted projects, else bundled),
 	 *  `bundled` (the server's own TypeScript), `workspace` (`node_modules/typescript`),
 	 *  or a path to a TypeScript `lib` directory.
 	 */
