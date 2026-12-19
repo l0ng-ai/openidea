@@ -1944,7 +1944,7 @@ export const commands = {
 	 *  its state running.
 	 */
 	notebookDebugStart: (id: string, python: string | null, name: string, justMyCode: boolean) => typedError<DebugSessionId, IdeError>(__TAURI_INVOKE("notebook_debug_start", { id, python, name, justMyCode })),
-	notebookEdit: (id: string, version: number, edit: NotebookEdit) => typedError<NotebookSnapshot, IdeError>(__TAURI_INVOKE("notebook_edit", { id, version, edit })),
+	notebookEdit: (id: string, version: number, edit: NotebookEdit) => typedError<NotebookEditResult, IdeError>(__TAURI_INVOKE("notebook_edit", { id, version, edit })),
 	notebookExecute: (id: string, cells: string[], python: string | null, request: RequestId, onOutput: Channel<NotebookOutputEvent>) => typedError<NotebookSnapshot, IdeError>(__TAURI_INVOKE("notebook_execute", { id, cells, python, request, onOutput })),
 	notebookGet: (id: string) => typedError<NotebookSnapshot, IdeError>(__TAURI_INVOKE("notebook_get", { id })),
 	notebookInterrupt: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("notebook_interrupt", { id })),
@@ -9150,6 +9150,8 @@ export type DataSource_Deserialize = {
 	driver?: DbDriver,
 	/**  An app-wide driver profile id; classpaths never come from a project. */
 	jdbcDriver?: string,
+	/**  JDK home the JDBC driver process runs on, on the database host; empty: detect one. */
+	jdkHome?: string,
 	host?: string,
 	port?: number | null,
 	database?: string,
@@ -9199,6 +9201,8 @@ export type DataSource_Serialize = {
 	driver: DbDriver,
 	/**  An app-wide driver profile id; classpaths never come from a project. */
 	jdbcDriver?: string,
+	/**  JDK home the JDBC driver process runs on, on the database host; empty: detect one. */
+	jdkHome?: string,
 	host: string,
 	port: number | null,
 	database: string,
@@ -16779,6 +16783,17 @@ export type NotebookCellDoc = {
 };
 
 export type NotebookEdit = { type: "setSource"; cell: string; source: string } | { type: "insertCell"; after: string | null; cellType: string } | { type: "deleteCell"; cell: string } | { type: "moveCell"; cell: string; before: string | null } | { type: "setCellType"; cell: string; cellType: string } | { type: "setOutputs"; cell: string; outputs: unknown[]; executionCount: number | null };
+
+/**  Compact reply for a source edit: enough to advance the UI without resending outputs. */
+export type NotebookEditAck = {
+	version: number,
+	dirty: boolean,
+	canUndo: boolean,
+	canRedo: boolean,
+};
+
+/**  Reply to `notebook_edit`: a compact acknowledgement for `SetSource`, a full snapshot otherwise. */
+export type NotebookEditResult = NotebookEditAck | NotebookSnapshot;
 
 export type NotebookOutputEvent = {
 	id: string,
