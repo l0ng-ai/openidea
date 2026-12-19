@@ -79,18 +79,21 @@ pub async fn http_execute(
 }
 
 #[command(trust = trusted)]
-pub fn http_history(host: &Host, window: &str) -> IdeResult<Vec<HistoryEntry>> {
-    Ok(host.project(window)?.http_history.list())
+pub async fn http_history(host: &Host, window: &str) -> IdeResult<Vec<HistoryEntry>> {
+    let history = host.project(window)?.http_history.clone();
+    blocking(move || Ok(history.list())).await
 }
 
 #[command(trust = trusted)]
-pub fn http_history_get(host: &Host, window: &str, id: String) -> IdeResult<HttpExchange> {
-    host.project(window)?.http_history.get(&id)
+pub async fn http_history_get(host: &Host, window: &str, id: String) -> IdeResult<HttpExchange> {
+    let history = host.project(window)?.http_history.clone();
+    blocking(move || history.get(&id)).await
 }
 
 #[command(trust = trusted)]
-pub fn http_history_clear(host: &Host, window: &str) -> IdeResult<()> {
-    host.project(window)?.http_history.clear()
+pub async fn http_history_clear(host: &Host, window: &str) -> IdeResult<()> {
+    let history = host.project(window)?.http_history.clone();
+    blocking(move || history.clear()).await
 }
 
 /// Convert to cURL and Copy: request `index` of `text` (the editor buffer of `path`), with

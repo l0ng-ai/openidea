@@ -5,11 +5,19 @@ import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { EmptyState, Icon, IconButton, Tabs, Tree, fileIconName, T } from "@/ui";
-import { editorService } from "@/workbench/contributions";
+import { editorService, localChangedPaths, useLocalChanges } from "@/workbench/contributions";
 import { ColumnDivider } from "./ColumnDivider";
 import { coverageColumns, readCoverageWidths, saveCoverageWidths } from "./columns";
 import { coverageTree, formatPercent, sortTree, type CoverageNode, type SortKey } from "./model";
-import { activeSuite, closeSuite, selectSuite, setCoverageVisible, setHideFullyCovered, useCoverage } from "./store";
+import {
+  activeSuite,
+  closeSuite,
+  selectSuite,
+  setCoverageVisible,
+  setHideFullyCovered,
+  setShowOnlyModified,
+  useCoverage,
+} from "./store";
 import styles from "./Coverage.module.css";
 
 export function CoverageTabs() {
@@ -39,6 +47,8 @@ export function CoverageHeaderActions() {
   const visible = useCoverage((s) => s.visible);
   const hasSuite = useCoverage((s) => !!s.activeId);
   const hideCovered = useCoverage((s) => s.hideFullyCovered);
+  const onlyModified = useCoverage((s) => s.showOnlyModified);
+  const hasVcs = useLocalChanges((s) => !!s.provider);
   return (
     <>
       <IconButton icon="folder-open" size="small" action="coverage.importReport" />
@@ -57,6 +67,14 @@ export function CoverageHeaderActions() {
         pressed={hideCovered}
         disabled={!hasSuite}
         onClick={() => setHideFullyCovered(!hideCovered)}
+      />
+      <IconButton
+        icon="changelist"
+        size="small"
+        title="Show Only Modified Files"
+        pressed={onlyModified}
+        disabled={!hasSuite || !hasVcs}
+        onClick={() => setShowOnlyModified(!onlyModified)}
       />
     </>
   );
@@ -84,6 +102,13 @@ export function CoverageView() {
   const suite = useCoverage((s) => activeSuite(s));
   const visible = useCoverage((s) => s.visible);
   const hideCovered = useCoverage((s) => s.hideFullyCovered);
+  const onlyModified = useCoverage((s) => s.showOnlyModified);
+  // Without a VCS provider there are no change lists to filter by.
+  const changeLists = useLocalChanges((s) => (onlyModified && s.provider ? s.lists : null));
+  const modified = useMemo(
+    () => (changeLists ? new Set(localChangedPaths(changeLists, null, true)) : null),
+    [changeLists],
+  );
   const root = useProject((s) => s.project?.root ?? "");
   const [sort, setSort] = useState<{ key: SortKey; ascending: boolean }>({ key: "name", ascending: true });
   const [expanded, setExpanded] = useState<Set<string> | null>(null);
@@ -99,8 +124,9 @@ export function CoverageView() {
   useEffect(() => saveCoverageWidths(preferred), [preferred]);
 
   const roots = useMemo(
-    () => (suite ? sortTree(coverageTree(suite.data, root, true, hideCovered), sort.key, sort.ascending) : []),
-    [suite, root, sort, hideCovered],
+    () =>
+      suite ? sortTree(coverageTree(suite.data, root, true, hideCovered, modified), sort.key, sort.ascending) : [],
+    [suite, root, sort, hideCovered, modified],
   );
   const effectiveExpanded = useMemo(
     () => expanded ?? new Set(roots.filter((n) => n.dir).map((n) => n.path)),
@@ -203,7 +229,13 @@ export function CoverageView() {
         empty={
           <EmptyState
             title={
-              hideCovered && suite.data.files.length ? "All files are fully covered" : "The report covers no files"
+              !suite.data.files.length
+                ? "The report covers no files"
+                : !modified
+                  ? "All files are fully covered"
+                  : hideCovered && suite.data.files.some((f) => modified.has(f.path))
+                    ? "All modified files are fully covered"
+                    : "No modified files in the report"
             }
           />
         }

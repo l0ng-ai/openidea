@@ -293,6 +293,7 @@ const CWD_MACRO_LABELS: Record<(typeof CWD_MACROS)[number], string> = {
   ContentRoot: "Content root",
   MODULE_DIR: "Module directory",
   MODULE_WORKING_DIR: "Module working directory",
+  ModuleFileDir: "Module file directory",
   USER_HOME: "User home directory",
 };
 
@@ -406,7 +407,7 @@ export function ConfigForm({
   const fullCustomForm = config.kind === "tomcat" || (!!type?.customForm && type.customFormLayout === "full");
   const buildPolicyApplies = (c: RunConfig) => isJvmApplication(c) || c.kind === "maven" || c.kind === "gradle";
   // Compound and debug-only types (Remote JVM Debug) start no process of their own.
-  const noProcess = compound || !!type?.debugOnly;
+  const noProcess = compound || !!type?.debugOnly || !!type?.noProcess;
   const params = compound ? {} : formParams(config, type);
   const update = (patch: Partial<RunConfig>) => onChange({ ...config, ...patch });
   const setParam = (key: string, value: string) => {

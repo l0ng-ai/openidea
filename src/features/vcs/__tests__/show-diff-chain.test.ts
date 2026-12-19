@@ -196,6 +196,17 @@ it("opens a changelist-node selection of several changed files as one diff chain
   expect(data.chain.map((d: { path: string }) => d.path)).toEqual(["/repo/a.ts", "/repo/b.ts", "/repo/z.ts"]);
 });
 
+it("opens the changelist chain in the preview tab so Next File reuses it (#11358)", async () => {
+  setContext("activeToolWindow", "commit");
+  useCommit.setState({ selection: ["/repo/a.ts", "/repo/b.ts", "/repo/z.ts"] });
+  await getAction("vcs.showDiff")!.run({ arg: undefined, ctx: { vcsAvailable: true } });
+  // Next File steps through the chain in a preview tab (DiffEditor's openDiff with
+  // { preview: true }): the first diff must start in that same slot, like a single
+  // file's Show Diff, or it stays open behind the preview.
+  expect(opened).toHaveBeenCalledTimes(1);
+  expect(opened.mock.calls[0]![1]).toEqual({ preview: true, focus: true });
+});
+
 it("opens the front diff window from the modal Local Changes selection (⌘D)", async () => {
   modal();
   setContext("activeToolWindow", "git");
@@ -263,6 +274,24 @@ it("Compare with Local opens selected files as a chain in the front window under
     left: { rev: "def456" },
     right: { type: "worktree" },
   });
+});
+
+it("Compare with Local opens the chain in the preview tab without the modal interface (#11358)", async () => {
+  useProject.setState({ settings: null });
+  const change: LogChange = {
+    path: "b.ts",
+    repo: "/repo",
+    oldPath: null,
+    kind: "modified",
+    before: null,
+    after: "abc123",
+    statsFrom: "p",
+    statsTo: "c",
+    diff: { path: "/repo/b.ts", left: { type: "rev", rev: "p" }, right: { type: "rev", rev: "c" } },
+  };
+  await compareChangesWithLocal([change, { ...change, path: "z.ts", after: "def456" }]);
+  expect(opened).toHaveBeenCalledTimes(1);
+  expect(opened.mock.calls[0]![1]).toEqual({ preview: true, focus: true });
 });
 
 it("keeps the hunk's line when Show Diff opens the front window (gutter popup)", async () => {

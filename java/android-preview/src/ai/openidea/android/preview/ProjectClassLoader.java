@@ -1,0 +1,250 @@
+package ai.openidea.android.preview;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Enumeration;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.zip.ZipFile;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.commons.ClassRemapper;
+import org.objectweb.asm.commons.Remapper;
+
+/**
+ * Controlled project class loader:
+ * 1. Hard-filters Android SDK stub android.jar entries from project classpaths.
+ * 2. Forces JDK, Android framework (from layoutlib.jar), and layoutlib-api packages parent-first.
+ * 3. Loads project classes, AndroidX, Compose, Material3, and project Kotlin/Coroutines child-first
+ *    so project Kotlin/stdlib versions never conflict with the host's sdk-common runtime.
+ */
+public final class ProjectClassLoader extends URLClassLoader {
+    private static final String[] PARENT_FIRST_PREFIXES = {
+        "java.",
+        "javax.",
+        "sun.",
+        "jdk.",
+        "org.w3c.",
+        "org.xml.",
+        "org.xmlpull.",
+        "org.kxml2.",
+        "android.",
+        "com.android.internal.",
+        "com.android.layoutlib.",
+        "com.android.ide.common.rendering.",
+        "com.android.resources.",
+        "dalvik.",
+        "libcore.",
+    };
+
+    private final List<Path> acceptedEntries;
+    private final List<Path> filteredStubEntries;
+    private final RClassRegistry rClassRegistry;
+
+    private ProjectClassLoader(
+            URL[] urls,
+            ClassLoader parent,
+            List<Path> acceptedEntries,
+            List<Path> filteredStubEntries,
+            RClassRegistry rClassRegistry) {
+        super(urls, parent);
+        this.acceptedEntries = Collections.unmodifiableList(acceptedEntries);
+        this.filteredStubEntries = Collections.unmodifiableList(filteredStubEntries);
+        this.rClassRegistry = rClassRegistry;
+    }
+
+    public static ProjectClassLoader create(
+            List<Path> rawClasspath, RClassRegistry rClassRegistry, ClassLoader parent) throws IOException {
+        List<Path> accepted = new ArrayList<>();
+        List<Path> filtered = new ArrayList<>();
+        List<URL> urls = new ArrayList<>();
+        Set<Path> seen = new LinkedHashSet<>();
+
+        if (rawClasspath != null) {
+            for (Path entry : rawClasspath) {
+                if (entry == null || !Files.exists(entry)) {
+                    continue;
+                }
+                Path normalized = entry.toAbsolutePath().normalize();
+                if (!seen.add(normalized)) {
+                    continue;
+                }
+                if (isStubAndroidJar(normalized)) {
+                    filtered.add(normalized);
+                    System.err.println("[preview] Filtered stub android.jar from classpath: " + normalized);
+                    continue;
+                }
+                accepted.add(normalized);
+                urls.add(normalized.toUri().toURL());
+            }
+        }
+        return new ProjectClassLoader(urls.toArray(new URL[0]), parent, accepted, filtered, rClassRegistry);
+    }
+
+    /**
+     * Detects Android SDK stub android.jar (contains android/os/Build.class without layoutlib Bridge).
+     */
+    public static boolean isStubAndroidJar(Path path) {
+        if (!Files.isRegularFile(path)) {
+            return false;
+        }
+        String fileName = path.getFileName().toString().toLowerCase();
+        if (!fileName.endsWith(".jar")) {
+            return false;
+        }
+        String full = path.toString().replace('\\', '/').toLowerCase();
+        if (fileName.equals("android.jar") && full.contains("/platforms/android-")) {
+            return true;
+        }
+        try (ZipFile zip = new ZipFile(path.toFile())) {
+            boolean hasAndroidBuild = zip.getEntry("android/os/Build.class") != null
+                    || zip.getEntry("android/view/View.class") != null;
+            if (!hasAndroidBuild) {
+                return false;
+            }
+            boolean isLayoutlib = zip.getEntry("com/android/layoutlib/bridge/Bridge.class") != null;
+            return !isLayoutlib;
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
+    public List<Path> getAcceptedEntries() {
+        return acceptedEntries;
+    }
+
+    public List<Path> getFilteredStubEntries() {
+        return filteredStubEntries;
+    }
+
+    private static boolean isParentFirst(String name) {
+        for (String prefix : PARENT_FIRST_PREFIXES) {
+            if (name.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Override
+    protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+        synchronized (getClassLoadingLock(name)) {
+            Class<?> loaded = findLoadedClass(name);
+            if (loaded != null) {
+                if (resolve) {
+                    resolveClass(loaded);
+                }
+                return loaded;
+            }
+
+            if (isRemappedBuildClass(name)) {
+                Class<?> buildClass = defineRemappedBuildClass(name);
+                if (resolve) {
+                    resolveClass(buildClass);
+                }
+                return buildClass;
+            }
+
+            if (isParentFirst(name)) {
+                return super.loadClass(name, resolve);
+            }
+
+            try {
+                Class<?> found = findClass(name);
+                if (resolve) {
+                    resolveClass(found);
+                }
+                return found;
+            } catch (ClassNotFoundException ignored) {
+                return super.loadClass(name, resolve);
+            }
+        }
+    }
+
+    private static boolean isRemappedBuildClass(String name) {
+        return "android.os.Build".equals(name) || name.startsWith("android.os.Build$");
+    }
+
+    /**
+     * layoutlib.jar ships android.os.Build renamed to android.os._Original_Build so host
+     * loaders can re-define android.os.Build per session. Remap it on demand with ASM.
+     */
+    private Class<?> defineRemappedBuildClass(String name) throws ClassNotFoundException {
+        String suffix = name.substring("android.os.Build".length());
+        String originalResource = "android/os/_Original_Build" + suffix + ".class";
+        ClassLoader parent = getParent();
+        try (InputStream in = parent != null ? parent.getResourceAsStream(originalResource) : null) {
+            if (in == null) {
+                throw new ClassNotFoundException(name);
+            }
+            ClassReader reader = new ClassReader(in);
+            ClassWriter writer = new ClassWriter(0);
+            Remapper remapper = new Remapper() {
+                @Override
+                public String map(String internalName) {
+                    if ("android/os/_Original_Build".equals(internalName)) {
+                        return "android/os/Build";
+                    }
+                    if (internalName.startsWith("android/os/_Original_Build$")) {
+                        return "android/os/Build" + internalName.substring("android/os/_Original_Build".length());
+                    }
+                    return internalName;
+                }
+            };
+            reader.accept(new ClassRemapper(writer, remapper), 0);
+            byte[] bytes = writer.toByteArray();
+            return defineClass(name, bytes, 0, bytes.length);
+        } catch (IOException e) {
+            throw new ClassNotFoundException("Failed to remap " + name, e);
+        }
+    }
+
+    @Override
+    protected Class<?> findClass(String name) throws ClassNotFoundException {
+        try {
+            return super.findClass(name);
+        } catch (ClassNotFoundException e) {
+            if (rClassRegistry != null && rClassRegistry.canSynthesize(name)) {
+                byte[] bytes = rClassRegistry.generateRClassBytes(name);
+                if (bytes != null) {
+                    return defineClass(name, bytes, 0, bytes.length);
+                }
+            }
+            throw e;
+        }
+    }
+
+    @Override
+    public URL getResource(String name) {
+        URL local = findResource(name);
+        return local != null ? local : super.getResource(name);
+    }
+
+    @Override
+    public Enumeration<URL> getResources(String name) throws IOException {
+        List<URL> combined = new ArrayList<>();
+        Enumeration<URL> local = findResources(name);
+        while (local.hasMoreElements()) {
+            combined.add(local.nextElement());
+        }
+        ClassLoader parent = getParent();
+        if (parent != null) {
+            Enumeration<URL> fromParent = parent.getResources(name);
+            while (fromParent.hasMoreElements()) {
+                URL url = fromParent.nextElement();
+                if (!combined.contains(url)) {
+                    combined.add(url);
+                }
+            }
+        }
+        return Collections.enumeration(combined);
+    }
+}

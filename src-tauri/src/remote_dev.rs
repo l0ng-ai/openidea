@@ -101,6 +101,7 @@ pub struct Connection {
     pub root: String,
     pub display_name: String,
     pub host: String,
+    pub(crate) home: String,
     /// The server's `std::env::consts::OS`: where the project's commands run.
     pub os: String,
     /// The server's `std::env::consts::ARCH`: which platform binary matches the host.
@@ -114,6 +115,7 @@ pub struct Connection {
     /// its own channels, a settings window shares this connection with its parent, and paired
     /// phones' windows use it too).
     channels: Channels,
+    settings_dialogs: SettingsDialogs,
     next_channel: std::sync::atomic::AtomicU64,
     /// Paired phones' windows on this project (`mobile.rs`). The server knows them by these
     /// labels, as views of the same project, and its events for them go to the phone.
@@ -614,6 +616,48 @@ pub struct RemoteProject {
     pub project: ide_host::ops::project::ProjectInfo,
 }
 
+// The server sees one project window for both the workbench and its Settings window.
+// Only the initiating plugin's modal dialogs and their replies belong in Settings.
+#[derive(Default)]
+struct SettingsDialogs(Mutex<HashMap<(String, String), usize>>);
+
+struct SettingsDialogCall<'a>(&'a SettingsDialogs, Vec<(String, String)>);
+
+impl SettingsDialogs {
+    fn begin(&self, plugin: &str, views: impl Iterator<Item = String>) -> SettingsDialogCall<'_> {
+        let keys: Vec<_> = views.map(|view| (plugin.to_owned(), view)).collect();
+        let mut active = self.0.lock();
+        for key in &keys {
+            *active.entry(key.clone()).or_default() += 1;
+        }
+        SettingsDialogCall(self, keys)
+    }
+
+    fn accepts(&self, event: &ide_host::plugins::PluginEvent) -> bool {
+        use ide_host::plugins::PluginEvent;
+        match event {
+            PluginEvent::RevealView { plugin_id, view } | PluginEvent::ViewMessage { plugin_id, view, .. } => {
+                self.0.lock().contains_key(&(plugin_id.clone(), view.clone()))
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Drop for SettingsDialogCall<'_> {
+    fn drop(&mut self) {
+        let mut active = self.0.0.lock();
+        for key in &self.1 {
+            if let Some(count) = active.get_mut(key) {
+                *count -= 1;
+                if *count == 0 {
+                    active.remove(key);
+                }
+            }
+        }
+    }
+}
+
 struct ClientHandler {
     app: AppHandle,
     window: String,
@@ -691,7 +735,20 @@ impl Handler for ClientHandler {
                 match serde_json::from_value::<ide_host::plugins::remote_host::PluginEventMessage>(params) {
                     Ok(m) => {
                         if let Some(event) = ide_host::plugins::remote_host::sanitize_forwarded(m.event) {
-                            crate::commands::plugin::deliver_to(&self.window, event);
+                            let settings = m.window.is_some()
+                                && self
+                                    .connection
+                                    .get()
+                                    .and_then(std::sync::Weak::upgrade)
+                                    .is_some_and(|c| c.settings_dialogs.accepts(&event));
+                            if settings {
+                                crate::commands::plugin::deliver_to(
+                                    &crate::windows::settings_label(&self.window),
+                                    event,
+                                );
+                            } else {
+                                crate::commands::plugin::deliver_to(&self.window, event);
+                            }
                         }
                     }
                     Err(e) => tracing::warn!("remote plugin event: {e}"),
@@ -1027,7 +1084,7 @@ async fn open_request<T: serde::de::DeserializeOwned>(
         .map_err(ide_host::rpc::error_from_reply)
 }
 
-async fn host_instance(peer: &Peer) -> IdeResult<String> {
+pub(crate) async fn host_instance(peer: &Peer) -> IdeResult<String> {
     let call = Invoke { window: SERVER_WINDOW.into(), cmd: "host_instance".into(), args: serde_json::json!({}) };
     open_request(peer, "invoke", call, OPEN_TIMEOUT).await
 }
@@ -1260,12 +1317,14 @@ pub async fn remote_connect(
         root: root.clone(),
         display_name: project.display_name.clone(),
         host: host.clone(),
+        home: info.home.clone(),
         os: info.os.clone(),
         server_arch: info.arch.clone(),
         server_version: info.version.clone(),
         server_mismatch: server_mismatch.clone(),
         commands: commands.clone(),
         channels,
+        settings_dialogs: SettingsDialogs::default(),
         next_channel: std::sync::atomic::AtomicU64::new(1),
         phones: Mutex::default(),
         session,
@@ -2417,7 +2476,7 @@ pub async fn remote_invoke(
         .remote_dev
         .get(&label)
         .ok_or_else(|| IdeError::unavailable("this window is not connected to a remote host"))?;
-    let batch_execution = cmd == "db_execute_stream";
+    let batch_execution = cmd == "db_execute_stream" || cmd == "db_execute_file_stream";
     let mut finite_channel = None;
     if let Value::Object(map) = &mut args {
         for (name, v) in map {
@@ -2437,6 +2496,27 @@ pub async fn remote_invoke(
             }
         }
     }
+    let _settings_call = if matches!(cmd.as_str(), "plugin_run_command" | "plugin_view_event")
+        && window.label() == crate::windows::settings_label(&label)
+        && let Some(plugin) = args["pluginId"].as_str()
+    {
+        let view = args["view"].as_str();
+        Some(
+            c.settings_dialogs.begin(
+                plugin,
+                state
+                    .plugins
+                    .ui_items("dialogs")
+                    .into_iter()
+                    .filter(|item| {
+                        item.plugin_id == plugin && item.decl["modeless"] != true && view.is_none_or(|v| v == item.key)
+                    })
+                    .map(|item| item.key),
+            ),
+        )
+    } else {
+        None
+    };
     let mirrored = (cmd == "doc_edit").then(|| args.clone());
     let web_url = cmd == "web_url";
     let call = Invoke { window: SERVER_WINDOW.into(), cmd, args };
@@ -2449,7 +2529,8 @@ pub async fn remote_invoke(
         if batch_execution
             && !c.peer.is_closed()
             && e.kind == ide_core::error::ErrorKind::Protocol
-            && e.message == "command db_execute_stream is not available remotely"
+            && (e.message == "command db_execute_stream is not available remotely"
+                || e.message == "command db_execute_file_stream is not available remotely")
         {
             // The console can use the old command. This rejection happens before execution.
             e
@@ -2644,6 +2725,25 @@ async fn invoke_reply(peer: &Peer, call: Invoke, snapshot_timeout: std::time::Du
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_dialog_routes_are_scoped_to_the_call_and_plugin() {
+        use ide_host::plugins::PluginEvent;
+        let routes = SettingsDialogs::default();
+        let reveal = |id: &str, view: &str| PluginEvent::RevealView { plugin_id: id.into(), view: view.into() };
+        let reply =
+            PluginEvent::ViewMessage { plugin_id: "notes".into(), view: "password".into(), message: "ok".into() };
+        let outer = routes.begin("notes", std::iter::once("password".into()));
+        assert!(routes.accepts(&reveal("notes", "password")));
+        assert!(!routes.accepts(&reveal("notes", "editor")));
+        assert!(!routes.accepts(&reveal("other", "password")));
+        let inner = routes.begin("notes", std::iter::once("password".into()));
+        drop(outer);
+        assert!(routes.accepts(&reply));
+        drop(inner);
+        assert!(!routes.accepts(&reply));
+        assert!(!routes.accepts(&reveal("notes", "password")));
+    }
 
     #[test]
     fn servers_verify_against_the_updater_key_from_the_app_config() {
@@ -2870,12 +2970,14 @@ mod tests {
             root: root.into(),
             display_name: "app".into(),
             host: "host".into(),
+            home: "/home/dev".into(),
             os: "linux".into(),
             server_arch: "x86_64".into(),
             server_version: env!("CARGO_PKG_VERSION").into(),
             server_mismatch: None,
             commands: Vec::new(),
             channels: Arc::default(),
+            settings_dialogs: SettingsDialogs::default(),
             next_channel: std::sync::atomic::AtomicU64::new(1),
             phones: Mutex::default(),
             session: None,
@@ -2976,7 +3078,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let trust = ide_host::trust::TrustStore::load(&tmp.path().join("config"), &tmp.path().join("data"));
         let c = connected(RemoteTarget::Ssh { config: "box".into() }, "/srv/app");
-        for class in [TrustClass::OutsideRestricted, TrustClass::Trusted] {
+        for class in [TrustClass::OutsideRestricted, TrustClass::OutsideProject, TrustClass::Trusted] {
             let error = c.authorize(&trust, class).unwrap_err();
             assert_eq!(error.kind, ide_core::error::ErrorKind::Unavailable);
         }

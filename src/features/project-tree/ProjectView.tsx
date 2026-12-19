@@ -21,7 +21,7 @@ import {
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import type { FileEntry } from "@/bindings";
-import { revealRange, useEditorRegistry } from "@/editor/api";
+import { isLibraryPath, markLibraryFile, revealRange, useEditorRegistry } from "@/editor/api";
 import { useDocMeta } from "@/editor/core/model/document";
 import { closeFilePreview, openPopup } from "@/editor/lsp/popupStore";
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
@@ -40,6 +40,8 @@ import {
   opensExternally,
   menuGroupItems,
   prepareMenuGroups,
+  documentLabel,
+  useDocumentLabels,
   useFileDecoration,
   useFileDecorations,
   type DecorationSegment,
@@ -73,9 +75,22 @@ import {
 import { badgeKind } from "@/ui/symbolKind";
 import { projectScopeForPath } from "@/ui/folderPresentation";
 import { isConfiguredLibraryDirectory, prepareLibraryTargets } from "./addLibrary";
-import { contextMenuItems, newMenuItems, projectViewMenuGroupContext } from "./contextMenu";
+import { contextMenuItems, newMenuItems, prepareNewMenu, projectViewMenuGroupContext } from "./contextMenu";
 import { openNewPopup } from "./newPopupModel";
-import { presentationBadge, presentationIcon, useJvmPresentation } from "@/ui/filePresentation";
+import {
+  applyOutline,
+  findNestedSymbol,
+  findOuterSymbol,
+  isNestedClassEntry,
+  nestedClasses,
+  nestedClassTree,
+  type NestedClass,
+} from "./classNesting";
+import { lspRequest, withDocument } from "@/features/code-insight/ipc";
+import { isVirtualUri } from "@/platform/virtualDocs";
+import { isClassFile } from "@/platform/classFiles";
+import { classKindIcon, presentationBadge, presentationIcon, useJvmPresentation } from "@/ui/filePresentation";
+import { useClassKind } from "@/ui/classKinds";
 import {
   isModuleFolder,
   moduleFolderIcon,
@@ -88,7 +103,9 @@ import { folderKind } from "./folderKind";
 import { PROJECT_TYPES, projectTypeFolderBadge } from "@/ui/projectType";
 import { useHomeDir } from "./home";
 import {
+  archiveRoot,
   compareNames,
+  isArchiveNode,
   keyLike,
   fileMemberNodes,
   memberNodes,
@@ -98,6 +115,7 @@ import {
   visibleInfo,
   type ProjectNode,
 } from "./model";
+import { jdkSourceCoordinates, resolveJdkSource } from "./jdkSource";
 import {
   cancelEditing,
   checkEditingName,
@@ -153,6 +171,86 @@ function onClipboard(e: ReactClipboardEvent<HTMLDivElement>, action: string) {
   if ((e.target as HTMLElement).closest("input, textarea")) return;
   e.preventDefault();
   void executeAction(action);
+}
+
+/**
+ * Jumps a nested library class row to its declaration: resolve the outer class
+ * to the source the server actually holds (a real file or a `jdt://` document),
+ * find the nested type by name in that document's outline, and reveal it there.
+ * Falls back to opening the inner class file when either step is unavailable.
+ */
+export async function revealNestedClass(
+  node: ProjectNode,
+  options: { preview?: boolean; focus?: boolean } = {},
+): Promise<void> {
+  if (node.classChild && node.classOuterPath && node.member) {
+    try {
+      const target = await call(commands.lspResolveClassFile(node.classOuterPath));
+      const outline = await withDocument(target, (doc) => lspRequest(() => commands.docOutline(doc)));
+      const symbol = findNestedSymbol(outline, node.classChain ?? [node.member.name]);
+      if (symbol) {
+        // A resolved source can be a real file on disk; keep it read-only like its class.
+        if (isLibraryPath(node.classOuterPath) && !isVirtualUri(target)) markLibraryFile(target);
+        await revealRange(target, { start: symbol.selection_range.start }, options);
+        return;
+      }
+    } catch {
+      // No resolved source / outline: fall through to the class file below.
+    }
+  }
+  if (node.member) await revealRange(node.path, { start: node.member.selection_range.start }, options);
+  else await openFile(node.path, options);
+}
+
+/**
+ * Opens a project-tree row. A library class (including the outer file of a
+ * nested row) lands on its own declaration: without an explicit selection the
+ * editor keeps the caret from a previously opened nested row in the same tab.
+ */
+export async function openClassRow(
+  node: ProjectNode,
+  options: { preview?: boolean; focus?: boolean } = {},
+): Promise<void> {
+  if (node.classChild) return revealNestedClass(node, options);
+  if (!node.member && isClassFile(node.path) && (node.readOnly || isReadOnlyPath(node.key))) {
+    try {
+      const target = await call(commands.lspResolveClassFile(node.path));
+      const outline = await withDocument(target, (doc) => lspRequest(() => commands.docOutline(doc)));
+      const symbol = findOuterSymbol(outline, nameOf(node.path).replace(/\.class$/i, ""));
+      if (isLibraryPath(node.path) && !isVirtualUri(target)) markLibraryFile(target);
+      await revealRange(target, { start: symbol?.selection_range.start ?? { line: 0, col: 0 } }, options);
+      return;
+    } catch {
+      // Resolution may be unavailable; still reset the caret below.
+    }
+    await revealRange(node.path, { start: { line: 0, col: 0 } }, options);
+    return;
+  }
+  // A JDK source row is a `src.zip!` virtual path with no language server attached. Resolve it
+  // to the document the Java server indexes so Go to Definition works across the whole JDK.
+  // First reuse the class-file resolution that already makes Maven library classes navigable:
+  // java-analyzer indexes JDK src.zip sources and answers `classFile` with a materialized
+  // source document. jdtls may reject a `.java` entry, so fall back to workspace symbols.
+  if (!node.member && jdkSourceCoordinates(node.path)) {
+    try {
+      const target = await call(commands.lspResolveClassFile(node.path));
+      const outline = await withDocument(target, (doc) => lspRequest(() => commands.docOutline(doc)));
+      const symbol = findOuterSymbol(outline, jdkSourceCoordinates(node.path)!.simple);
+      if (!isVirtualUri(target)) markLibraryFile(target);
+      await revealRange(target, { start: symbol?.selection_range.start ?? { line: 0, col: 0 } }, options);
+      return;
+    } catch {
+      // No class-file resolution (e.g. jdtls on a `.java` entry, or no server): try symbols.
+    }
+    const target = await resolveJdkSource(node.path);
+    if (target && target.path !== node.path) {
+      if (!isVirtualUri(target.path)) markLibraryFile(target.path);
+      await revealRange(target.path, { start: { line: target.line, col: target.col } }, options);
+      return;
+    }
+  }
+  if (node.member) await revealRange(node.path, { start: node.member.selection_range.start }, options);
+  else await openFile(node.path, options);
 }
 
 /** The mounted tree, for actions that move focus into it. */
@@ -439,6 +537,8 @@ const Row = memo(function Row({
     s.members && node.root && !node.icon ? s.projectTypes.get(node.path) : undefined,
   );
   const file = useJvmPresentation(node.dir || node.placeholder ? "" : node.path, node.entry?.mtimeMs);
+  const libraryClass = !node.dir && !node.placeholder && !node.icon && node.readOnly && /\.class$/i.test(node.path);
+  const classKind = useClassKind(libraryClass ? node.path : "");
   const expanded = useProjectTree((s) => node.dir && s.expanded.has(node.key));
   const holdsOpen = useProjectTree((s) => node.dir && holdsOpenFile(node.path, s.openFiles));
   const libraryDir = useProject((s) =>
@@ -457,7 +557,7 @@ const Row = memo(function Row({
         : PROJECT_TYPES[projectType].icon
       : node.dir || node.placeholder || node.icon
         ? iconFor(node, roots, root, build, detected, expanded, holdsOpen, libraryDir, webRoots)
-        : presentationIcon(node.path, file, roots, root, build.spring));
+        : (classKindIcon(classKind) ?? presentationIcon(node.path, file, roots, root, build.spring)));
   const moduleFolder =
     node.dir && !node.placeholder && !!root && isModuleFolder(relativePath(root, node.path), node.root, build.modules);
   const isEditing =
@@ -515,6 +615,17 @@ const Row = memo(function Row({
         {!!file?.runnable && icon !== "spring-boot" && icon !== "jvm-test" && (
           <Icon name="runnable-mark" size={16} className={styles.overlay} />
         )}
+        {/* Only a real readonly file carries the lock: groups, jar containers and package
+            directories inherit `readOnly` too, but IDEA never badges those. */}
+        {node.readOnly && !node.dir && !node.placeholder && !node.group && !node.virtualFolder && (
+          <Icon
+            name="lock"
+            size={8}
+            className={clsx(styles.readOnlyBadge, dimIcon && styles.faded)}
+            style={{ width: 8, height: 8 }}
+            label={tx("Read-only")}
+          />
+        )}
       </span>
       {isEditing && editing ? (
         <InlineEditor
@@ -543,6 +654,14 @@ const Row = memo(function Row({
                 <HighlightedText text={deco.label ?? label} indices={matches} tone="accent" />
               )}
             </span>
+            {!deco.label &&
+              node.label.startsWith(label + ".") &&
+              node.label !== label + ".java" &&
+              node.label !== label + ".class" && (
+                <span title={node.label}>
+                  <Icon name="lock" size={12} label={node.label} />
+                </span>
+              )}
             {deco.suffix && <DecorationSuffix segments={deco.suffix} color={deco.suffixColor} />}
             {(detail || showUnavailableDetail) && (
               <span className={styles.detail} title={detailTitle}>
@@ -628,6 +747,44 @@ const MemberRow = memo(function MemberRow({
             {item.detail}
           </span>
         )}
+      </span>
+    </span>
+  );
+});
+
+/** A nested class of a library class file: the file's own icon plus a read-only badge. */
+const ClassRow = memo(function ClassRow({
+  node,
+  matches,
+  onClick,
+  onPointerDown,
+}: Pick<RowProps, "node" | "matches" | "onClick" | "onPointerDown">) {
+  // Read the declared type from the class file's access flags, exactly like a top-level
+  // library class row. The outline kind is only a fallback while the batch is in flight.
+  const bytecodeKind = useClassKind(node.classFilePath ?? "");
+  const icon = classKindIcon(bytecodeKind ?? node.classKind ?? null) ?? fileIconName(node.label, node.path);
+  return (
+    <span
+      className={styles.content}
+      data-project-key={node.key}
+      data-project-path={node.path}
+      data-project-icon={icon}
+      data-project-readonly
+      onClick={(e) => onClick(node, e)}
+      onPointerDown={(e) => onPointerDown(node, e)}
+    >
+      <span className={styles.iconStack}>
+        <Icon name={icon} size={16} className={styles.icon} />
+        <Icon
+          name="lock"
+          size={8}
+          className={styles.readOnlyBadge}
+          style={{ width: 8, height: 8 }}
+          label={tx("Read-only")}
+        />
+      </span>
+      <span className={styles.labelGroup}>
+        <HighlightedText className={styles.label} text={node.label} indices={matches} tone="accent" />
       </span>
     </span>
   );
@@ -754,17 +911,24 @@ export function ProjectView() {
   const [blankDrop, setBlankDrop] = useState(false);
   const revealing = useRef(false);
 
+  const labelProviders = useDocumentLabels((s) => s.providers);
+  const pluginSettings = useProject((s) => s.settings?.plugins);
   const fileLabel = useCallback(
     (node: ProjectNode) => {
-      if (node.dir || node.group || node.member || node.placeholder || !node.label.endsWith(".java")) return node.label;
+      if (node.dir || node.group || node.member || node.placeholder || node.virtualFolder) return node.label;
+      if (!/\.(java|class)$/.test(node.label))
+        return documentLabel(node.path, node.label, labelProviders, pluginSettings);
       const [stem] = splitExtension(node.label);
       if (!isJavaIdentifier(stem)) return node.label;
+      // A library's sources and compiled classes, like the project's own.
+      if (node.path.includes("!/") || isLibraryPath(node.path)) return stem;
+      if (!node.label.endsWith(".java")) return node.label;
       const { ownerRoot, ownerRoots } = projectScopeForPath(node.path, root, roots, undefined, attached);
       if (!ownerRoot || !isInside(node.path, ownerRoot)) return node.label;
       const kind = rootFor(ownerRoots, relativeTo(ownerRoot, parentOf(node.path)))?.kind;
       return kind === "source" || kind === "test" ? stem : node.label;
     },
-    [root, roots, attached],
+    [root, roots, attached, labelProviders, pluginSettings],
   );
 
   const getLabel = useCallback((node: ProjectNode) => decoratedLabel(node, fileLabel(node)), [fileLabel]);
@@ -774,6 +938,7 @@ export function ProjectView() {
   const unity = useProjectTree((s) => s.unity);
   const unityLocation = useRemote(() => unity && projectLocation(root));
   const outlines = useProjectTree((s) => s.outlines);
+  const listings = useProjectTree((s) => s.listings);
   const showMembers = options.showMembers;
 
   // Member rows per file, rebuilt only when an outline loads or drops.
@@ -782,6 +947,32 @@ export function ProjectView() {
     for (const [p, items] of outlines) map.set(p, fileMemberNodes(p, items));
     return map;
   }, [outlines]);
+
+  // Nested classes of read-only library class files. The tree comes from file
+  // names immediately; a loaded outline replaces each row's fallback location.
+  const { classChildren, hiddenClasses } = useMemo(() => {
+    const map = new Map<string, ProjectNode[]>();
+    const hidden = new Set<string>();
+    const collect = (list: readonly NestedClass[]) => {
+      for (const n of list) {
+        hidden.add(n.path);
+        collect(n.children);
+      }
+    };
+    for (const node of model.byKey.values()) {
+      if (node.dir || node.group || node.member || node.classChild || !/\.class$/i.test(node.path)) continue;
+      if (!isReadOnlyPath(node.key)) continue;
+      const listing = listings.get(parentOf(node.path));
+      if (!listing) continue;
+      const roots = nestedClasses(node.path, listing);
+      for (const entry of listing) if (isNestedClassEntry(entry, node.path)) hidden.add(entry.path);
+      if (!roots.length) continue;
+      collect(roots);
+      applyOutline(roots, outlines.get(node.path), node.path);
+      for (const [key, rows] of nestedClassTree(roots, node.key)) map.set(key, rows);
+    }
+    return { classChildren: map, hiddenClasses: hidden };
+  }, [model, listings, outlines]);
 
   // Open Files / All Changed Files: show new files' folders expanded.
   useEffect(() => autoExpand(model), [model]);
@@ -799,7 +990,7 @@ export function ProjectView() {
     if (!showMembers) return;
     for (const key of expanded) {
       const node = model.byKey.get(key);
-      if (node && !node.dir && !node.placeholder && !node.group && !outlines.has(node.path))
+      if (node && !node.dir && !node.placeholder && !node.group && !isArchiveNode(node) && !outlines.has(node.path))
         void loadOutline(node.path);
     }
   }, [showMembers, expanded, model, outlines]);
@@ -882,28 +1073,41 @@ export function ProjectView() {
       n.dir
         ? !n.placeholder
         : n.member
-          ? n.member.children.length > 0
-          : // A file whose outline came back empty (unsupported or no members) has nothing to show.
-            !n.placeholder &&
-            !n.group &&
-            (model.children.has(n.key) || (showMembers && (outlines.get(n.path)?.length ?? 1) > 0)),
-    [model.children, showMembers, outlines],
+          ? n.member.children.length > 0 || classChildren.has(n.key)
+          : isArchiveNode(n) ||
+            // A file whose outline came back empty (unsupported or no members) has nothing to show.
+            (!n.placeholder &&
+              !n.group &&
+              (model.children.has(n.key) ||
+                classChildren.has(n.key) ||
+                (showMembers && (outlines.get(n.path)?.length ?? 1) > 0))),
+    [model.children, classChildren, showMembers, outlines],
   );
 
   const loadChildren = useCallback(
     (n: ProjectNode) =>
-      n.member || n.virtualFolder ? Promise.resolve() : n.dir ? loadDir(n.path) : loadOutline(n.path),
+      n.member || n.virtualFolder
+        ? Promise.resolve()
+        : n.dir
+          ? loadDir(n.path)
+          : isArchiveNode(n)
+            ? loadDir(archiveRoot(n.path))
+            : loadOutline(n.path),
     [],
   );
   const showLoadingRow = useCallback((node: ProjectNode) => !node.dir || slowListings.has(node.path), [slowListings]);
 
   const getChildren = useCallback(
     (n: ProjectNode) => {
+      const nested = classChildren.get(n.key);
+      if (nested) return nested;
       if (n.member) return memberNodes(n.path, n.member.children);
-      const children = model.children.get(n.key);
-      const rows = !n.dir && !n.group ? outlineRows.get(n.path) : undefined;
-      if (!children) return rows;
-      const merged = rows ? [...children, ...rows] : children;
+      const listing = model.children.get(n.key);
+      const children = hiddenClasses.size ? listing?.filter((c) => !hiddenClasses.has(c.path)) : listing;
+      const rows = showMembers && !n.dir && !n.group ? outlineRows.get(n.path) : undefined;
+      const extra = nested ?? rows;
+      if (!children) return extra;
+      const merged = extra ? [...children, ...extra] : children;
       if (
         model.projectedDirectories?.has(n.key) ||
         !decorationProviders.size ||
@@ -918,9 +1122,18 @@ export function ProjectView() {
         if (options.foldersFirst && a.dir !== b.dir) return a.dir ? -1 : 1;
         return compareNames(labels.get(a)!, labels.get(b)!);
       });
-      return rows ? [...sorted, ...rows] : sorted;
+      return extra ? [...sorted, ...extra] : sorted;
     },
-    [decorationProviders, model, options.foldersFirst, options.sortBy, outlineRows],
+    [
+      decorationProviders,
+      model,
+      options.foldersFirst,
+      options.sortBy,
+      outlineRows,
+      classChildren,
+      hiddenClasses,
+      showMembers,
+    ],
   );
 
   const onExpandedChange = useCallback((next: Set<string>, node: ProjectNode, open: boolean) => {
@@ -938,21 +1151,18 @@ export function ProjectView() {
       !o.autoscrollToSource ||
       !lead ||
       lead.dir ||
+      isArchiveNode(lead) ||
       lead.group ||
       lead.placeholder ||
       next.size !== 1
     )
       return;
     const opts = { preview: previewTabEnabled(), focus: false, external: false };
-    if (lead.member) {
-      void revealRange(lead.path, { start: lead.member.selection_range.start }, opts);
-    } else void openFile(lead.path, opts);
+    void openClassRow(lead, opts);
   }, []);
 
   const onActivate = useCallback((node: ProjectNode) => {
-    if (node.member) {
-      void revealRange(node.path, { start: node.member.selection_range.start }, { focus: true });
-    } else if (!node.dir && !node.placeholder && !node.group) void openFile(node.path, { focus: true });
+    if (!node.dir && !node.placeholder && !node.group) void openClassRow(node, { focus: true });
   }, []);
 
   const onContextMenu = useCallback((node: ProjectNode | null, sel: Set<string>, e: ReactMouseEvent) => {
@@ -991,6 +1201,7 @@ export function ProjectView() {
     void Promise.all([
       prepareMenuGroups("projectView", contributionContext),
       prepareLibraryTargets(target.filter((n) => !n.virtualFolder)),
+      prepareNewMenu(target),
     ]).then(() => {
       if (useProjectTree.getState().mode !== state.mode) return;
       const items = contextMenuItems(target, at, { contributionContext });
@@ -1013,22 +1224,24 @@ export function ProjectView() {
     if (node.placeholder || (node.group && !node.virtualFolder) || dragged.current) return;
     const { options: o } = useProjectTree.getState();
     if (ed) return;
-    if (e.detail > 1 && !(node.dir && o.singleClickExpand && e.detail % 2 === 1)) return;
-    if (node.dir) {
+    // An archive is browsed like a folder, not opened.
+    const folder = node.dir || isArchiveNode(node);
+    if (e.detail > 1 && !(folder && o.singleClickExpand && e.detail % 2 === 1)) return;
+    if (folder) {
       if (o.singleClickExpand) toggleExpanded(node);
       return;
     }
     if (opensExternally(node.path)) return;
     if (!o.singleClickOpen && !previewTabEnabled()) return;
     const opts = { preview: o.singleClickOpen ? undefined : true, focus: false };
-    if (node.member) void revealRange(node.path, { start: node.member.selection_range.start }, opts);
-    else void openFile(node.path, opts);
+    void openClassRow(node, opts);
   }, []);
 
   // Pointer-driven drag & drop (HTML5 DnD is unreliable inside the Tauri webview).
   // The single click already toggled the folder; double-click must not toggle it back.
   const onRowDoubleClick = useCallback((node: ProjectNode, e: ReactMouseEvent) => {
-    if (node.dir && !node.placeholder && useProjectTree.getState().options.singleClickExpand) e.stopPropagation();
+    if ((node.dir || isArchiveNode(node)) && !node.placeholder && useProjectTree.getState().options.singleClickExpand)
+      e.stopPropagation();
   }, []);
 
   const onRowPointerDown = useCallback((node: ProjectNode, e: ReactPointerEvent) => {
@@ -1342,7 +1555,9 @@ export function ProjectView() {
 
   const renderNode = useCallback(
     (node: ProjectNode, state: TreeRowState) =>
-      node.member ? (
+      node.classChild ? (
+        <ClassRow node={node} matches={state.matches} onClick={onRowClick} onPointerDown={onRowPointerDown} />
+      ) : node.member ? (
         <MemberRow node={node} matches={state.matches} onClick={onRowClick} onPointerDown={onRowPointerDown} />
       ) : (
         <Row
@@ -1432,7 +1647,10 @@ export function ProjectView() {
         }
         getChildren={getChildren}
         isExpandable={isExpandable}
-        activateExpandable={(node) => !node.dir && model.children.has(node.key)}
+        // A nested class row expands with its chevron; double-click opens its declaration.
+        activateExpandable={(node) =>
+          !!node.classChild || (!node.dir && !isArchiveNode(node) && model.children.has(node.key))
+        }
         loadChildren={loadChildren}
         showLoadingRow={showLoadingRow}
         renderNode={renderNode}
@@ -1444,7 +1662,7 @@ export function ProjectView() {
         selected={selected}
         onSelectionChange={onSelectionChange}
         onActivate={onActivate}
-        showPhoneMenu={(n) => !n.placeholder && !n.member && (!n.group || !!n.virtualFolder)}
+        showPhoneMenu={(n) => n.key === lead && !n.placeholder && !n.member && (!n.group || !!n.virtualFolder)}
         onContextMenu={onContextMenu}
       />
       {drag &&

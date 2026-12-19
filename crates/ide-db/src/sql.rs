@@ -361,7 +361,9 @@ pub fn completion_columns(driver: DbDriver, scope: CompletionScope) -> String {
              c.name, c.type, CASE WHEN startsWith(c.type, 'Nullable(') \
              OR startsWith(c.type, 'LowCardinality(Nullable(') THEN 'YES' ELSE 'NO' END, c.is_in_primary_key, 1, c.comment \
              FROM system.columns c JOIN system.tables t ON t.database = c.database AND t.name = c.table \
-             WHERE lower(c.database) NOT IN ('system', 'information_schema') AND t.is_temporary = 0",
+             WHERE c.database NOT IN ('system', 'information_schema', 'INFORMATION_SCHEMA') \
+             AND t.database NOT IN ('system', 'information_schema', 'INFORMATION_SCHEMA') \
+             AND t.is_temporary = 0",
             "c.database",
             "c.database, c.table, c.position",
         ),
@@ -1346,6 +1348,9 @@ mod tests {
         assert!(keys.contains("SELECT name, 0, expr FROM system.data_skipping_indices"));
         let completion = completion_columns(driver, CompletionScope::All);
         assert!(completion.contains("c.is_in_primary_key, 1"));
+        assert!(completion.contains("c.database NOT IN ('system', 'information_schema', 'INFORMATION_SCHEMA')"));
+        assert!(completion.contains("t.database NOT IN ('system', 'information_schema', 'INFORMATION_SCHEMA')"));
+        assert!(!completion.contains("lower(c.database)"));
         assert!(completion.contains("ORDER BY c.database, c.table, c.position LIMIT 50000"));
     }
 

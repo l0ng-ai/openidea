@@ -33,6 +33,7 @@ const RAW = import.meta.glob<string>(["./expui/**/*.svg", "./openidea/**/*.svg",
 });
 
 const ICONS = {
+  "openidea-mark": "openidea/general/openideaMark",
   "project-android": "brands/android",
   "project-flutter": "brands/flutter",
   "project-vite": "brands/vite",
@@ -73,6 +74,11 @@ const ICONS = {
   "project-swift": "brands/swift",
   "project-apple-app": "openidea/projects/appleApp",
   "project-apple-framework": "openidea/projects/appleFramework",
+  "project-csharp": "openidea/projects/csharpProject",
+  "project-solution": "openidea/projects/solution",
+  "project-solution-folder": "openidea/projects/solutionFolder",
+  "project-fsharp": "openidea/projects/fsharpProject",
+  "project-vb": "openidea/projects/vbProject",
   "project-symfony": "brands/symfony",
   "project-vue": "brands/vue",
   "project-xcode": "brands/xcode",
@@ -424,6 +430,7 @@ const ICONS = {
   "zoom-out": "openidea/general/zoomOut",
   "actual-size": "openidea/general/actualZoom",
   chessboard: "openidea/general/chessboard",
+  grid: "openidea/general/grid",
   eyedropper: "openidea/general/eyedropper",
   archive: "openidea/general/archive",
   minimize: "general/openInToolWindow",
@@ -435,6 +442,7 @@ const ICONS = {
   hide: "general/hide",
   pin: "general/pin",
   eye: "general/show",
+  "show-all-files": "openidea/general/showAllFiles",
   "show-read-access": "actions/showReadAccess",
   "show-write-access": "actions/showWriteAccess",
   "show-import-statements": "actions/showImportStatements",
@@ -530,6 +538,7 @@ const ICONS = {
   remote: "openidea/general/remote",
   p2p: "openidea/general/p2p",
   mobile: "openidea/general/mobile",
+  "rotate-device": "openidea/general/rotateDevice",
   "file-new": "openidea/general/newFile",
   "browser-chrome": "openidea/browsers/chrome",
   "browser-chromium": "openidea/browsers/chromium",
@@ -1389,6 +1398,7 @@ const EXT_ICONS = table({
   "file-font": "ttf otf woff woff2",
   "file-patch": "patch diff rej",
   "file-java": "java",
+  class: "class",
   "file-kotlin": "kt",
   "file-kotlin-script": "kts",
   "file-groovy": "groovy gvy gy gsh",
@@ -1442,7 +1452,7 @@ const EXT_ICONS = table({
   "file-http": "http rest",
   "file-regexp": "regexp",
   "file-idl": "idl",
-  "file-binary": "class bin dat so dylib dll o a wasm pyc",
+  "file-binary": "bin dat so dylib dll o a wasm pyc",
 });
 
 /** Source files for languages without a file-type icon. */

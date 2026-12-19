@@ -36,6 +36,8 @@ export default defineConfig({
         "agentSelectionDrag.spec.ts",
         "debugValueLayout.spec.ts",
         "gitInlineBlameLayout.spec.ts",
+        "mobileAgentTasks.spec.ts",
+        "mobileWorkspaces.spec.ts",
         "runConfigScrollbarGutter.spec.ts",
       ],
       use: { ...devices["Desktop Safari"], viewport: { width: 1400, height: 900 } },

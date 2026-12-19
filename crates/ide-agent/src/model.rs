@@ -208,6 +208,10 @@ pub struct AgentTask {
     pub usage: Option<AgentUsage>,
     /// Messages waiting for the current turn to end, oldest first.
     pub queue: Vec<AgentQueued>,
+    /// Messages sent into the running turn that the agent has not taken yet, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub steering: Vec<AgentQueued>,
     #[serde(default)]
     pub capabilities: AgentCapabilities,
     /// When a [`AgentStatus::Limited`] task's limit resets (ms since the epoch), if the agent said.
@@ -554,6 +558,10 @@ pub struct AgentPrompt {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[specta(optional)]
     pub target_config: Vec<AgentConfigChoice>,
+    /// Promote this task to a swarm coordinator before dispatching this message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub swarm: bool,
     pub text: String,
     pub files: Vec<IpcPath>,
     pub images: Vec<AgentImage>,
@@ -731,6 +739,14 @@ pub struct AgentFormOption {
     pub label: String,
     #[serde(default)]
     pub description: String,
+}
+
+/// A URL the agent asks the user to open out of band (ACP `elicitation/create`, URL mode).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentUrlElicitation {
+    pub elicitation_id: String,
+    pub url: String,
 }
 
 /// High-level semantic category of an agent tool call for observability attribution.
@@ -959,6 +975,10 @@ pub enum AgentEntry {
         /// field name to its values, `decline`, or nothing to cancel.
         #[serde(default)]
         form: Option<AgentForm>,
+        /// Set when the agent asks the user to open an external URL out of band (ACP URL elicitation);
+        /// answered with `accept`, `decline`, or nothing to cancel.
+        #[serde(default)]
+        url_elicitation: Option<AgentUrlElicitation>,
         /// Name of the chosen option, or `None` while pending. Cancelled requests read "Cancelled".
         chosen: Option<String>,
     },
@@ -1365,6 +1385,15 @@ pub enum AgentEvent {
         task: String,
         event_id: String,
         reason: AgentAttentionReason,
+    },
+    /// A transient notice from the agent (`session/update` with `sessionUpdate: "notice"`).
+    Notice {
+        task: String,
+        severity: String,
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        description: Option<String>,
     },
 }
 

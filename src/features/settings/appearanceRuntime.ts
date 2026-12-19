@@ -367,8 +367,9 @@ export function installIdleSave(config: () => { enabled: boolean; seconds: numbe
     clearTimeout(timer);
     const { enabled, seconds } = config();
     if (!enabled || !useProject.getState().project) return;
-    // Only after input: an idle IDE with nothing typed has nothing to save.
-    timer = setTimeout(() => void executeAction("file.save"), seconds * 1000);
+    // Only after input: an idle IDE with nothing typed has nothing to save. Untitled buffers have
+    // no file yet: saving one asks where, which an idle save must not.
+    timer = setTimeout(() => void executeAction("file.save", { skipUntitled: true }), seconds * 1000);
   };
   for (const ev of INPUT_EVENTS) window.addEventListener(ev, arm, { capture: true, passive: true });
   return () => {

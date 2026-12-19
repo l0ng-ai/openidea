@@ -482,6 +482,51 @@ describe("queued message actions", () => {
     });
   });
 
+  describe("messages waiting for the agent to pick them up", () => {
+    function showWaiting() {
+      useProject.setState({ settings: { agents: { sendWith: "enter", whileRunning: "steer" } } as never });
+      useAgents.setState({
+        tasks: new Map([
+          [
+            "A",
+            {
+              ...task("A"),
+              status: "running",
+              capabilities: { steer: true, images: true },
+              steering: [item("waiting")],
+              queue: [item("queued")],
+            },
+          ],
+        ]),
+      });
+      render(<SessionEditor input={{ kind: SESSION_KIND, key: sessionKey("A"), data: { task: "A" } }} />);
+      return within(screen.getByLabelText("Queued messages"));
+    }
+
+    it("come first and can only be sent now", () => {
+      const queue = showWaiting();
+      const waiting = queue.getByText("waiting");
+      expect(waiting.compareDocumentPosition(queue.getByText("queued"))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+      expect(queue.getByRole("img", { name: "Waiting for the agent to pick it up" })).toBeInTheDocument();
+      const [sendWaiting, sendQueued] = queue.getAllByRole("button", { name: "Send now" });
+      expect(sendWaiting).toHaveAttribute("aria-keyshortcuts", "↵");
+      expect(sendQueued).not.toHaveAttribute("aria-keyshortcuts");
+      expect(queue.getAllByRole("button", { name: "Edit" })).toHaveLength(1);
+      expect(queue.getAllByRole("button", { name: "Remove" })).toHaveLength(1);
+    });
+
+    it("are sent now from their row or with the send-now key, oldest first", async () => {
+      backend.sendQueued.mockResolvedValue(ok(null));
+      const queue = showWaiting();
+      fireEvent.click(queue.getAllByRole("button", { name: "Send now" })[0]!);
+      await waitFor(() => expect(backend.sendQueued).toHaveBeenCalledExactlyOnceWith("A", "waiting"));
+      fireEvent.keyDown(screen.getByRole("textbox", { name: "Message" }), { key: "Enter" });
+      await waitFor(() => expect(backend.sendQueued).toHaveBeenCalledTimes(2));
+      expect(backend.sendQueued).toHaveBeenLastCalledWith("A", "waiting");
+      expect(backend.prompt).not.toHaveBeenCalled();
+    });
+  });
+
   it("labels an attachment-only message as queued", () => {
     const queued = {
       id: "image-only",

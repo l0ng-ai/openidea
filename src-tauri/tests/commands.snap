@@ -144,6 +144,12 @@ android_launch_avd                           trusted            desktop      bin
 android_logcat                               trusted            desktop      bindings async
 android_modules                              always             project_host bindings async
 android_pair_wifi                            trusted            desktop      bindings async
+android_preview_clear_cache                  trusted            project_host bindings async
+android_preview_download_jdk                 trusted            project_host bindings async
+android_preview_install_engine               trusted            project_host bindings async
+android_preview_list_previews                trusted            project_host bindings async
+android_preview_render                       trusted            project_host bindings async
+android_preview_status                       always             project_host bindings async
 android_run_targets                          trusted            desktop      bindings async
 android_sdk_status                           always             project_host bindings async
 android_stop_emulator                        trusted            desktop      bindings async
@@ -222,6 +228,7 @@ db_disconnect                                trusted            project_host bin
 db_drop_database                             trusted            project_host bindings async
 db_dump_info                                 trusted            desktop      bindings async
 db_execute                                   trusted            project_host bindings async
+db_execute_file_stream                       trusted            project_host bindings async
 db_execute_stream                            trusted            project_host bindings async
 db_explain                                   trusted            project_host bindings async
 db_export_file                               always             desktop      bindings async
@@ -416,6 +423,7 @@ fs_delete                                    always             project_host bin
 fs_delete_many                               always             project_host bindings async
 fs_delete_with_undo                          always             project_host bindings async
 fs_entry_kind                                always             project_host bindings async
+fs_find_package_dir                          always             project_host bindings async
 fs_has_trash                                 always             project_host bindings sync
 fs_open_with_system                          always             desktop      bindings async
 fs_probe                                     always             project_host bindings async
@@ -425,6 +433,7 @@ fs_read_range                                always             project_host bin
 fs_read_text                                 always             project_host bindings async
 fs_read_texts                                always             project_host bindings async
 fs_real_project_path                         always             project_host bindings async
+fs_refresh                                   always             project_host bindings async
 fs_rename                                    always             project_host bindings async
 fs_resolve_reference                         always             project_host bindings async
 fs_same_file                                 always             project_host bindings async
@@ -459,9 +468,9 @@ http_environment_file                        trusted            project_host bin
 http_environments                            trusted            project_host bindings async
 http_execute                                 trusted            project_host bindings async
 http_from_curl                               trusted            desktop      bindings sync
-http_history                                 trusted            project_host bindings sync
-http_history_clear                           trusted            project_host bindings sync
-http_history_get                             trusted            project_host bindings sync
+http_history                                 trusted            project_host bindings async
+http_history_clear                           trusted            project_host bindings async
+http_history_get                             trusted            project_host bindings async
 http_requests                                trusted            desktop      bindings sync
 http_run_steps                               trusted            project_host bindings async
 http_variable_definitions                    trusted            project_host bindings async
@@ -503,6 +512,7 @@ jdtls_required_java                          always             project_host bin
 jupyter_server_add                           trusted            project_host bindings async
 jupyter_server_remove                        always             project_host bindings sync
 jupyter_servers                              trusted            project_host bindings async
+jvm_class_kinds                              always             project_host bindings async
 jvm_file_presentations                       always             project_host bindings async
 languages                                    always             desktop      bindings sync
 light_edit_open                              always             desktop      bindings async
@@ -564,6 +574,7 @@ lsp_resolve_code_action                      trusted            project_host bin
 lsp_resolve_command                          trusted            project_host bindings async
 lsp_resolve_completion                       trusted            project_host bindings async
 lsp_resolve_enum                             trusted            project_host bindings async
+lsp_resolve_library_source                   trusted            project_host bindings async
 lsp_restart                                  trusted            project_host bindings async
 lsp_restart_named                            trusted            desktop      bindings async
 lsp_restore_revision                         trusted            project_host bindings sync
@@ -750,7 +761,7 @@ plugin_unpack_package                        always             desktop      bin
 plugin_view_badges                           trusted            project_host bindings sync
 plugin_view_event                            outside_restricted project_host bindings async
 plugin_view_render                           trusted            project_host bindings async
-plugin_web_page                              outside_restricted desktop      bindings sync
+plugin_web_page                              outside_project    desktop      bindings sync
 plugin_web_pty_spawn                         trusted            desktop      bindings async
 plugin_web_read_file                         trusted            desktop      bindings async
 plugin_web_save_file                         trusted            desktop      bindings async
@@ -783,6 +794,7 @@ refactor_file_move_edits                     always             project_host bin
 refactor_file_move_text_edits                always             project_host bindings async
 refactor_move_files                          always             project_host bindings async
 refactor_python_mention_edits                always             project_host bindings async
+refactor_python_notebook_rename              always             project_host bindings async
 refactor_undo_file_move                      always             project_host bindings async
 remote_bootstrap_list                        always             desktop      bindings async
 remote_cancel_connect                        always             desktop      bindings sync
@@ -994,11 +1006,13 @@ tools_uninstall                              outside_restricted project_host bin
 tools_updates                                outside_restricted project_host bindings async
 undo_workspace_edit                          always             project_host bindings async
 unity_add_package                            trusted            project_host bindings async
+unity_capture_screenshot                     trusted            project_host bindings async
 unity_editor_command                         trusted            project_host bindings async
 unity_editor_state                           trusted            project_host bindings async
 unity_pipeline_state                         trusted            project_host bindings async
 unity_project_model                          always             project_host bindings async
 unity_recompile_scripts                      trusted            project_host bindings async
+unity_run_tests                              trusted            project_host bindings async
 user_font_data                               always             desktop      -        async
 vcs_accept_conflict_side                     trusted            project_host bindings async
 vcs_add_to_ignore                            trusted            project_host bindings async
@@ -1030,6 +1044,7 @@ vcs_commit_crlf_paths                        trusted            project_host bin
 vcs_commit_file_change                       always             project_host bindings async
 vcs_commit_files                             always             project_host bindings async
 vcs_commit_large_files                       trusted            project_host bindings async
+vcs_commit_refs                              always             project_host bindings async
 vcs_commit_selection_changes                 always             project_host bindings async
 vcs_commits_changes                          always             project_host bindings async
 vcs_compare_paths                            always             project_host bindings async
@@ -1104,6 +1119,7 @@ vcs_rebase_with                              trusted            project_host bin
 vcs_rebase_with_editor                       trusted            project_host bindings async
 vcs_refresh_revision_documents               always             project_host bindings async
 vcs_refresh_roots                            always             project_host bindings async
+vcs_refs_version                             always             project_host bindings async
 vcs_remote                                   trusted            project_host bindings async
 vcs_remotes                                  always             project_host bindings async
 vcs_remove_worktree                          trusted            project_host bindings async
@@ -1176,14 +1192,16 @@ window_end_prompt                            always             desktop      bin
 window_flash_taskbar                         always             desktop      bindings sync
 window_group_cancel_close                    always             desktop      bindings sync
 window_group_close                           always             desktop      bindings sync
-window_group_close_tabs                      always             desktop      bindings sync
+window_group_close_tabs                      always             desktop      bindings async
 window_group_current                         always             desktop      bindings sync
 window_group_detach                          always             desktop      bindings async
+window_group_hibernate                       always             desktop      bindings sync
 window_group_join                            always             desktop      bindings async
 window_group_merge                           always             desktop      bindings async
 window_group_reorder                         always             desktop      bindings async
 window_group_restore                         always             desktop      bindings async
 window_group_select                          always             desktop      bindings async
+window_group_set_hibernation_blocked         always             desktop      bindings sync
 window_is_fullscreen                         always             desktop      bindings sync
 window_new                                   always             desktop      bindings async
 window_open_clone                            always             desktop      bindings async

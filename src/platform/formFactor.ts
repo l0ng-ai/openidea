@@ -43,12 +43,14 @@ const FINE_WITH_HOVER = "(any-pointer: fine) and (any-hover: hover)";
 export function installFormFactor(win: Window = window, root: HTMLElement = win.document.documentElement): () => void {
   const coarse = win.matchMedia(COARSE_POINTER);
   const mouse = win.matchMedia(FINE_WITH_HOVER);
+  // WKWebView can report a hovering pointer on an iPhone. It has no desktop mode like DeX.
+  const iphone = navigator.userAgent.includes("iPhone");
   let width = win.innerWidth;
   let height = win.innerHeight;
   const update = () => {
     // Android shrinks the WebView for the IME. Switching shells would unmount the
     // focused field and immediately dismiss the keyboard. Rotation still changes width.
-    const touch = coarse.matches && !mouse.matches;
+    const touch = iphone || (coarse.matches && !mouse.matches);
     const shrinking = win.innerWidth === width && win.innerHeight < height;
     if (!touch || !shrinking || !hasFocusedTextField(root.ownerDocument)) {
       width = win.innerWidth;

@@ -291,6 +291,7 @@ struct State {
     locations: Vec<(String, u32, u32)>,
     settings: BTreeMap<String, String>,
     locale: Option<String>,
+    http_environments: BTreeMap<String, String>,
 }
 
 /// What the plugin sent a language server.
@@ -1647,6 +1648,31 @@ pub mod current {
         with(|s| s.locale.clone().unwrap_or_else(|| "en".into()))
     }
 
+    pub fn http_environment(path: Option<&str>) -> Option<String> {
+        with(|s| {
+            if let Some(p) = path
+                && let Some(v) = s.http_environments.get(p)
+            {
+                return Some(v.clone());
+            }
+            s.http_environments.get("").cloned()
+        })
+    }
+
+    pub fn set_http_environment(path: Option<&str>, environment: Option<&str>) -> Result<(), Error> {
+        with(|s| {
+            let key = path.unwrap_or("").to_owned();
+            if let Some(env) = environment.filter(|e| !e.is_empty()) {
+                s.http_environments.insert(key, env.to_owned());
+                s.http_environments.insert(String::new(), env.to_owned());
+            } else {
+                s.http_environments.remove(&key);
+                s.http_environments.remove("");
+            }
+            Ok(())
+        })
+    }
+
     pub fn open_url(url: &str) -> Result<(), Error> {
         let trimmed = url.trim();
         if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
@@ -2816,7 +2842,9 @@ pub mod current {
     pub fn subscribe(kind: EventKind) -> Result<(), Error> {
         with(|s| {
             let cap = match kind {
-                EventKind::ActionPerformed | EventKind::InputModeChanged => Some("events.input"),
+                EventKind::ActionPerformed | EventKind::InputModeChanged | EventKind::InputMethodChanged => {
+                    Some("events.input")
+                }
                 EventKind::RunOutput => Some("run.output"),
                 EventKind::AgentLimitsChanged => Some("agents.limits"),
                 EventKind::Scheduled

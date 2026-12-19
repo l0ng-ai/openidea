@@ -1,6 +1,7 @@
 //! `openidea-server`: the headless IDE backend.
 //!
 //! * `--stdio`: JSON-RPC over stdin/stdout for SSH / remote development clients.
+//! * `--mobile-stdio`: phone-only SSH bridge to the local daemon, never a desktop client.
 //! * `--attach <project>`: the host's persistent remote development daemon, serving `<project>`.
 //! * `--web`: HTTP + WebSocket server exposing the full OpenIDEA web interface on a configurable port.
 //! * `--mcp-stdio`: MCP stdio bridge.
@@ -32,6 +33,7 @@ usage:
   openidea-server devices [list | revoke <device-id>]
   openidea-server --web [options] [<project>]
   openidea-server --stdio
+  openidea-server --mobile-stdio
   openidea-server --attach <project-path>
   openidea-server --scheduler
   openidea-server --mcp-stdio [--project <path>]
@@ -211,6 +213,11 @@ fn main() {
 
     let base = server_home();
     #[cfg(unix)]
+    if args.first().is_some_and(|a| a == "--mobile-stdio") {
+        let ok = args.len() == 1 && mobile_stdio(&base).is_ok();
+        std::process::exit(if ok { 0 } else { 1 });
+    }
+    #[cfg(unix)]
     if args.first().is_some_and(|a| a == "pair" || a == "--pair") {
         let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
         let code = runtime.block_on(run_pair_cli(&base, &args[1..]));
@@ -323,6 +330,31 @@ impl RunOutcome {
     }
 }
 
+/// A single-byte request follows version negotiation. Neither the normal attach path nor
+/// an old client can accidentally request startup, an upgrade, or another client's windows.
+#[cfg(unix)]
+fn mobile_stdio(base: &std::path::Path) -> std::io::Result<()> {
+    use ide_pair::ssh;
+    use std::io::{self, Read, Write};
+    let (mut input, mut output) = (io::stdin(), io::stdout());
+    output.write_all(ssh::server_banner(rpc::PROTOCOL_VERSION).as_bytes())?;
+    output.flush()?;
+    let mut action = [0];
+    input.read_exact(&mut action)?;
+    let start = match action[0] {
+        ssh::ATTACH => false,
+        ssh::START => true,
+        _ => return Err(io::ErrorKind::InvalidInput.into()),
+    };
+    let status = match ide_host::daemon::connect_mobile_host(base, start) {
+        Ok(Some(stream)) => return ide_host::daemon::bridge(stream, input, output),
+        Ok(None) => ssh::STOPPED,
+        Err(_) => ssh::INCOMPATIBLE,
+    };
+    output.write_all(&[status])?;
+    output.flush()
+}
+
 fn init_tracing() {
     // stdout carries the protocol in --stdio mode: logs always go to stderr.
     tracing_subscriber::fmt()
@@ -370,22 +402,21 @@ async fn run(base: PathBuf, mode: Mode) -> RunOutcome {
             let peer = Arc::new(OnceLock::new());
             let sink_peer = peer.clone();
             let plugins_data = data_dir.clone();
-            let host = Arc::new(
-                Host::new(HostConfig {
-                    config_dir,
-                    local_data_dir: data_dir.clone(),
-                    data_dir,
-                    languages,
-                    syntax: Arc::default(),
-                    sink_for: Box::new(move |window| rpc::event_sink(sink_peer.clone(), Some(window.to_owned()))),
-                    owner: |w| w,
-                    runtime: tokio::runtime::Handle::current(),
-                    project_environment: true,
-                })
-                // The client answers no svn prompts here: svn runs non-interactively.
-                .with_subversion(false)
-                .with_vcs_provider(ide_host::ops::vcs::p4::provider()),
-            );
+            let host = Host::new(HostConfig {
+                config_dir,
+                local_data_dir: data_dir.clone(),
+                data_dir,
+                languages,
+                syntax: Arc::default(),
+                sink_for: Box::new(move |window| rpc::event_sink(sink_peer.clone(), Some(window.to_owned()))),
+                owner: |w| w,
+                runtime: tokio::runtime::Handle::current(),
+                project_environment: true,
+            })
+            // The client answers no svn prompts here: svn runs non-interactively.
+            .with_subversion(false)
+            .with_vcs_provider(ide_host::ops::vcs::p4::provider())
+            .shared();
             start_mcp(&host, &base);
             let plugins = start_plugins(&plugins_data, &host, peer.clone());
             inherit_trust(&host);
@@ -396,7 +427,7 @@ async fn run(base: PathBuf, mode: Mode) -> RunOutcome {
             RunOutcome::exit(0)
         }
         Mode::Scheduler => {
-            let host = Arc::new(Host::new(HostConfig {
+            let host = Host::new(HostConfig {
                 config_dir,
                 local_data_dir: data_dir.clone(),
                 data_dir,
@@ -406,7 +437,8 @@ async fn run(base: PathBuf, mode: Mode) -> RunOutcome {
                 owner: |w| w,
                 runtime: tokio::runtime::Handle::current(),
                 project_environment: true,
-            }));
+            })
+            .shared();
             start_mcp(&host, &base);
             inherit_trust(&host);
             host.automations.set_headless_worker_mode(true);
@@ -464,22 +496,21 @@ async fn run(base: PathBuf, mode: Mode) -> RunOutcome {
                 phones.enable_serve_mode();
             }
             let recent = Arc::new(ide_workspace::RecentProjects::load(&config_dir));
-            let host = Arc::new(
-                Host::new(HostConfig {
-                    config_dir,
-                    local_data_dir: data_dir.clone(),
-                    data_dir,
-                    languages,
-                    syntax: Arc::default(),
-                    sink_for: Box::new(move |window| sink_clients.sink(window.to_owned())),
-                    owner: |w| w,
-                    runtime: tokio::runtime::Handle::current(),
-                    project_environment: true,
-                })
-                // The client answers no svn prompts here: svn runs non-interactively.
-                .with_subversion(false)
-                .with_vcs_provider(ide_host::ops::vcs::p4::provider()),
-            );
+            let host = Host::new(HostConfig {
+                config_dir,
+                local_data_dir: data_dir.clone(),
+                data_dir,
+                languages,
+                syntax: Arc::default(),
+                sink_for: Box::new(move |window| sink_clients.sink(window.to_owned())),
+                owner: |w| w,
+                runtime: tokio::runtime::Handle::current(),
+                project_environment: true,
+            })
+            // The client answers no svn prompts here: svn runs non-interactively.
+            .with_subversion(false)
+            .with_vcs_provider(ide_host::ops::vcs::p4::provider())
+            .shared();
             start_mcp(&host, &base);
             let plugins = start_plugins(&plugins_data, &host, clients.clone());
             inherit_trust(&host);

@@ -4,6 +4,7 @@
   --agent-fs-ui: calc(var(--fs-ui) + var(--agent-font-zoom, 0px));
   --agent-fs-small: calc(var(--fs-small) + var(--agent-font-zoom, 0px));
   --agent-fs-code: calc(var(--fs-code) + var(--agent-font-zoom, 0px));
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -11,6 +12,7 @@
   background-color: var(--background-image-surface);
   color: var(--fg);
   font-family: var(--agent-font-ui, var(--font-ui));
+  font-size: var(--agent-fs-ui);
 }
 
 .header {
@@ -241,9 +243,6 @@
 .tileBody {
   --session-content-width: 100%;
   --session-card-width: 96%;
-  --agent-fs-ui: calc(var(--fs-ui) + var(--agent-font-zoom, 0px));
-  --agent-fs-small: calc(var(--fs-small) + var(--agent-font-zoom, 0px));
-  --agent-fs-code: calc(var(--fs-code) + var(--agent-font-zoom, 0px));
   flex: 1;
   min-height: 0;
   display: flex;

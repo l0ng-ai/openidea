@@ -1994,9 +1994,40 @@ fn outgoing_commits_follow_the_push_target_and_its_fetch_refspec() {
     assert!(repo.branch_info().unwrap().outgoing.is_none());
     fx.git(&["config", "--replace-all", "remote.fork.fetch", fetch]);
     let alternate = fx.tmp.path().join("different-push-endpoint.git");
+    // A different or an extra push URL (a mirror) still pushes the branch the tracking ref follows
+    // (#11221); only Push's remote check leaves the fetch ref out.
     fx.git(&["remote", "set-url", "--push", "fork", alternate.to_str().unwrap()]);
-    assert!(repo.branch_info().unwrap().outgoing.is_none());
+    assert_eq!(repo.branch_info().unwrap().outgoing.as_ref(), Some(&outgoing));
+    let selection = repo.default_push_target(Some("main")).unwrap().unwrap().selection;
+    assert_eq!((&*selection.remote, &*selection.target), ("fork", "review/main"));
     assert!(repo.inspect_push(&selection, false, &cancel).unwrap().remote_tip.is_none());
+    let fork_url = fx.git(&["remote", "get-url", "fork"]);
+    fx.git(&["remote", "set-url", "--push", "fork", &fork_url]);
+    fx.git(&["remote", "set-url", "--add", "--push", "fork", alternate.to_str().unwrap()]);
+    assert_eq!(repo.branch_info().unwrap().outgoing.as_ref(), Some(&outgoing));
+    assert_eq!(repo.branches().unwrap().iter().find(|b| b.current).unwrap().outgoing.as_ref(), Some(&outgoing));
+    assert!(repo.inspect_push(&selection, false, &cancel).unwrap().remote_tip.is_none());
+}
+
+#[test]
+fn push_keeps_the_upstream_when_the_remote_also_pushes_to_a_mirror() {
+    let (fx, _) = Fixture::with_origin();
+    fx.git(&["push", "-q", "origin", "main:refs/heads/review"]);
+    fx.git(&["fetch", "-q", "origin"]);
+    fx.git(&["switch", "-q", "-c", "topic", "--track", "origin/review"]);
+    fx.write("t.txt", "topic\n");
+    fx.commit_all("Topic work");
+    let origin_url = fx.git(&["remote", "get-url", "origin"]);
+    let mirror = fx.tmp.path().join("mirror.git");
+    git_in(fx.tmp.path(), &["init", "-q", "--bare", mirror.to_str().unwrap()]);
+    fx.git(&["remote", "set-url", "--add", "--push", "origin", &origin_url]);
+    fx.git(&["remote", "set-url", "--add", "--push", "origin", mirror.to_str().unwrap()]);
+    let repo = fx.repo();
+
+    let selection = repo.default_push_target(Some("topic")).unwrap().unwrap().selection;
+    assert_eq!((&*selection.remote, &*selection.target), ("origin", "review"));
+    let outgoing = repo.branch_info().unwrap().outgoing.unwrap();
+    assert_eq!((&*outgoing.remote, &*outgoing.branch, outgoing.count), ("origin", "review", 1));
 }
 
 #[test]

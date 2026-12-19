@@ -4,11 +4,20 @@
  * for `crates/ide-lsp/src/lib.rs` next to `crates/ide-vcs/src/lib.rs`).
  */
 
-const baseName = (p: string) => p.slice(p.lastIndexOf("/") + 1);
+const windowsPath = (p: string) => /^([A-Za-z]:[\\/]|\\\\)/.test(p);
+
+const baseName = (p: string) => {
+  const i = windowsPath(p) ? Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\")) : p.lastIndexOf("/");
+  return p.slice(i + 1);
+};
 
 /** Parent directory names of `path`, nearest first. */
 function parents(path: string): string[] {
-  return path.split("/").slice(0, -1).filter(Boolean).reverse();
+  return path
+    .split(windowsPath(path) ? /[\\/]/ : "/")
+    .slice(0, -1)
+    .filter(Boolean)
+    .reverse();
 }
 
 /**

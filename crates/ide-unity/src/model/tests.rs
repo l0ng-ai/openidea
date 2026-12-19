@@ -1,5 +1,5 @@
 use super::*;
-use crate::unity::editor_version;
+use crate::editor_version;
 
 fn write(root: &Path, relative: &str, text: &str) {
     let path = root.join(relative);

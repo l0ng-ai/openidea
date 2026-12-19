@@ -46,7 +46,7 @@ pub async fn clipboard_text(app: AppHandle) -> IdeResult<Option<String>> {
 A missing list entry, or a list entry without a declaration, fails to compile. The crate docs of `ide-command` describe every option. The conventions:
 
 - every command returns `IdeResult<T>` (it rejects with `IdeError` in JS);
-- every command declares its [trust class](/en/contribute/security#project-trust-and-restricted-mode): `always`, `outside_restricted` (no project or a trusted one) or `trusted`;
+- every command declares its [trust class](/en/contribute/security#project-trust-and-restricted-mode): `always`, `outside_restricted` (no project or a trusted one), `outside_project` (also a window editing loose files) or `trusted`;
 - project-scoped commands resolve the project from the calling window;
 - streaming results use a `Channel<T>` argument; cancellable requests take a UI-allocated `RequestId` and are cancelled via `cancel_request`.
 
@@ -209,5 +209,5 @@ You don't write anything special for remote development. In a remote window, `sr
 
 1. Put the logic in the owning crate; convert errors to `IdeError` at its edge; use IPC coordinates.
 2. If it touches a project, write it in `ide-host::ops::<domain>` with `#[command(trust = …)]` and add it to the module's `domain!`. If only the desktop can run it, write the Tauri fn in `src-tauri/src/commands/<domain>.rs` with `#[desktop_command(trust = …)]` and add it to the module's `desktop_domain!`.
-3. Choose its trust class: `always` (also in Restricted Mode), `outside_restricted` (also with no project open) or `trusted`. If it executes anything, it is `trusted`.
+3. Choose its trust class: `always` (also in Restricted Mode), `outside_restricted` (also with no project open), `outside_project` (also in a window editing loose files; only when nothing from the files' folder is read or run) or `trusted`. If it executes anything, it is `trusted`.
 4. `pnpm gen:bindings`, then call it with `call(commands.yourCommand(...))`. It also rewrites `src-tauri/tests/commands.snap`; check that the new line shows the trust class and placement you meant.

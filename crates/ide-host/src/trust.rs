@@ -445,6 +445,7 @@ impl crate::Host {
                 project.flutter.stop();
                 project.devtools.stop();
                 project.widget_preview.stop();
+                project.android_preview.stop();
                 self.processes.kill_project(&project.root);
                 project.notebooks.restrict().await;
                 let windows: Vec<_> = self
@@ -481,8 +482,9 @@ impl crate::Host {
             return Ok(());
         }
         match self.project(window) {
+            Ok(project) if project.light && trust == TrustClass::OutsideProject => Ok(()),
             Ok(project) => project.require_trust(),
-            Err(_) if trust == TrustClass::OutsideRestricted => Ok(()),
+            Err(_) if matches!(trust, TrustClass::OutsideRestricted | TrustClass::OutsideProject) => Ok(()),
             Err(error) => Err(error),
         }
     }

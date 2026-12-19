@@ -325,3 +325,38 @@ describe("TypeScript parameter properties (#9220)", () => {
     expect(classOf(1, "plain")).toMatch(/cm-sem-rainbow-\d/);
   });
 });
+
+describe("Svelte component tag names (#11392)", () => {
+  const types = ["member", "property"];
+  const mods = ["declaration"];
+
+  it("leaves a tag name's member to the custom tag colour, not a server token", () => {
+    const lines = ['<Table.Root class="w-full">', "</Table.Root>"];
+    const doc = Text.of(lines);
+    // The server omits the head's token and sends the member after `.`.
+    const data = [0, lines[0]!.indexOf("Root"), 4, 1, 0, 1, lines[1]!.indexOf("Root"), 4, 1, 0];
+    const ranges = semanticRanges(
+      doc,
+      { data, tokenTypes: types, tokenModifiers: mods },
+      false,
+      "svelte",
+      svelteLanguage.parser.parse(doc.toString()),
+    );
+    expect(ranges).toEqual([]);
+  });
+
+  it("keeps the server tokens of the same member in a template expression", () => {
+    const lines = ["<Table.Row><td>{Table.Root.name}</td></Table.Row>"];
+    const doc = Text.of(lines);
+    const data = [0, lines[0]!.indexOf("Root"), 4, 1, 0];
+    const ranges = semanticRanges(
+      doc,
+      { data, tokenTypes: types, tokenModifiers: mods },
+      false,
+      "svelte",
+      svelteLanguage.parser.parse(doc.toString()),
+    );
+    const at = ranges.find((r) => doc.sliceString(r.from, r.to) === "Root");
+    expect(at?.className).toBe("cm-sem-property");
+  });
+});

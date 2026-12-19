@@ -3,7 +3,7 @@ import { create } from "zustand";
 import type { RequestId, ToolInfo, ToolUpdate } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { isCancelled, nextRequestId } from "@/platform/ipc";
-import { notifications, useToolUpdates } from "@/workbench/contributions";
+import { notifications, useToolInstalls, useToolUpdates } from "@/workbench/contributions";
 import { cancelTask, queueTask, upsertTask, useTasks } from "@/workbench/tasks";
 import { toolsBackend } from "./backend";
 import { tx } from "@/platform/i18n";
@@ -141,6 +141,20 @@ export function publishToolUpdates(): () => void {
   publish(useTools.getState());
   return useTools.subscribe((s, prev) => {
     if (s.updates !== prev.updates || s.tools !== prev.tools) publish(s);
+  });
+}
+
+/** Publishes the installs in progress to this window's status bar. */
+export function publishToolInstalls(): () => void {
+  const publish = (jobs: Readonly<Record<string, InstallJob>>) =>
+    useToolInstalls.setState({
+      installing: Object.fromEntries(
+        Object.entries(jobs).map(([name, j]) => [name, { fraction: j.fraction, message: j.message }]),
+      ),
+    });
+  publish(useTools.getState().jobs);
+  return useTools.subscribe((s, prev) => {
+    if (s.jobs !== prev.jobs) publish(s.jobs);
   });
 }
 

@@ -3,12 +3,13 @@
  * Stepping), Python Debugger and Run/Debug. Consumed by the run and debugger
  * features (and `ide-run` for encoding / termination timeout).
  */
-import { useEffect } from "react";
-import { WORKFLOW_LIMITS } from "@/platform/workflowSettings";
+import { useEffect, useId, useState } from "react";
+import { javacHeapMb, WORKFLOW_LIMITS } from "@/platform/workflowSettings";
+import { useTx } from "@/platform/i18n";
 import { useSettingsPageFocus } from "@/workbench/contributions";
 import { isTauri } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import type { SelectOption } from "@/ui";
+import { Input, type SelectOption } from "@/ui";
 import { ColorSwatches, FormGroup, GlobListEditor, Row, SettingNumber, Toggle } from "../components/Form";
 import { usePageContext, useSetting } from "../components/context";
 import { PathInput } from "../languages/PathInput";
@@ -17,6 +18,7 @@ import { lazyPage } from "./lazyPage";
 import type { PageSpec } from "./spec";
 import { ToggleNumber } from "./workflowControls";
 import dataViewStyles from "./DebuggerDataViews.module.css";
+import styles from "./Workflow.module.css";
 
 const CMakeProfiles = lazyPage("build.cmake", () => import("./cmake").then((m) => m.CMakeProfiles));
 const Toolchains = lazyPage("build.toolchains", () => import("./toolchains").then((m) => m.Toolchains));
@@ -187,6 +189,45 @@ function ValueTooltipRow() {
   );
 }
 
+function JavacHeapRow() {
+  const id = useId();
+  const tx = useTx();
+  const [size, setSize] = useSetting<number | null | undefined>("build.javacHeapMb");
+  const [draft, setDraft] = useState<{ text: string; initial: number | null } | null>(null);
+  const parse = (text: string) => (/^\d+$/.test(text.trim()) ? javacHeapMb(Number(text)) : null);
+  const invalid = draft !== null && draft.text.trim() !== "" && parse(draft.text) === null;
+  return (
+    <Row
+      label="Java build process heap size (MB)"
+      htmlFor={id}
+      hint={
+        invalid
+          ? tx("Enter a positive whole number of megabytes or leave blank.")
+          : tx(
+              "Applies to the IDE's javac server only. With no IDE limit, it uses the heap limit in .mvn/jvm.config or defaults to 2048 MB.",
+            )
+      }
+    >
+      <Input
+        id={id}
+        className={styles.small}
+        inputMode="numeric"
+        placeholder={tx("Auto")}
+        invalid={invalid}
+        value={draft?.text ?? (size == null ? "" : String(size))}
+        onChange={(e) => {
+          const text = e.target.value;
+          const initial = draft ? draft.initial : (size ?? null);
+          setDraft({ text, initial });
+          // An invalid suffix must not leave a partial value (e.g. 4 from "4g") staged.
+          setSize(text.trim() ? (parse(text) ?? initial) : null);
+        }}
+        onBlur={() => setDraft(null)}
+      />
+    </Row>
+  );
+}
+
 const BUILD_WINDOW_WHEN = [
   { value: "always", label: "Always" },
   { value: "onError", label: "Only on errors" },
@@ -227,6 +268,12 @@ export const EXECUTION_PAGES: PageSpec[] = [
             label: "Focus Build tool window",
             options: BUILD_WINDOW_WHEN,
             hint: "When Build opens, whether it takes keyboard focus from the editor.",
+          },
+          {
+            kind: "custom",
+            label: "Java build process heap size (MB)",
+            keywords: ["javac", "JVM", "Xmx", "jvm.config"],
+            component: JavacHeapRow,
           },
           {
             kind: "toggle",

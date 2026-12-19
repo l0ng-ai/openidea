@@ -228,7 +228,8 @@ function apply(model: BuildModel | null, registered: Registered) {
     const key = JSON.stringify([root, build.dir]);
     if (build.syncedAt == null && !syncedGradle.has(key)) {
       syncedGradle.add(key);
-      const linked = gradle.linkedProjects?.includes(build.dir) || linkedByUser.has(`gradle:${build.dir}`);
+      const linked =
+        build.linkedInIdea || gradle.linkedProjects?.includes(build.dir) || linkedByUser.has(`gradle:${build.dir}`);
       if (build.dir === "" || members.has(build.dir) || linked) requestSync("gradle", build.dir);
       else offered.gradle.push(build.dir);
     }

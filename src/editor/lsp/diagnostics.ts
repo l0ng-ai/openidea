@@ -212,12 +212,16 @@ export interface ProblemMark extends ScrollbarMark {
   severity: Severity;
 }
 
+/** Unused code reported below a warning: only greyed out, not counted or marked (IDEA's Unused symbol). */
+export const isQuietUnused = (d: LintDiagnostic) =>
+  (d.severity === "hint" || d.severity === "info") && !!d.markClass?.includes("cm-lsp-unnecessary");
+
 /** Overview-lane (scrollbar) marks for diagnostics, errors on top. */
 export function diagnosticMarks(diags: readonly LintDiagnostic[]): ProblemMark[] {
   const out: ProblemMark[] = [];
   for (const d of diags) {
     const color = MARK_COLOR[d.severity];
-    if (!color || d.markClass?.includes("cm-lsp-unnecessary") || d.markClass?.includes("cm-lsp-typo")) continue;
+    if (!color || isQuietUnused(d) || d.markClass?.includes("cm-lsp-typo")) continue;
     out.push({
       from: d.from,
       to: d.to,

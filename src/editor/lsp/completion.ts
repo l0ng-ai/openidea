@@ -1290,6 +1290,16 @@ async function contributedItems(ctx: CompletionContext, exact: boolean, sort: ty
   return split(sort({ ...result, options }, typed), typed);
 }
 
+/**
+ * Whether `ctx.pos` is in another language's fragment of the file, by the
+ * `openideaEmbeddedAt` language-data key (`(state, pos) => boolean`; SQL in a
+ * C# string): only contributed sources answer there, not the file's server or keywords.
+ */
+function inEmbedded(ctx: CompletionContext): boolean {
+  type At = (state: CompletionContext["state"], pos: number) => boolean;
+  return ctx.state.languageDataAt<At>("openideaEmbeddedAt", ctx.pos).some((at) => at(ctx.state, ctx.pos));
+}
+
 /** Show suggestions as you type: sources only answer explicit requests when it is off. */
 function gated(source: CompletionSource, exact = false): CompletionSource {
   return (ctx) => {
@@ -1297,6 +1307,7 @@ function gated(source: CompletionSource, exact = false): CompletionSource {
     if (ctx.state.field(smartLookup, false) && source !== claimingLspSource) return null;
     const only = exclusiveSource(ctx);
     if (only) return source === contributedSource && !exact ? only(ctx) : null;
+    if (source !== contributedSource && inEmbedded(ctx)) return null;
     // At a Java declaration's name only names fit: IDEA lists no live templates there, and
     // jdtls' own name proposals repeat the type (`orderBookOrderBook`).
     if (source !== variableNameSource && javaDeclarationAt(ctx)) return null;

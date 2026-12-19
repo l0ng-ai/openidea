@@ -1017,6 +1017,19 @@ impl Documents {
         self.workspace_edits.lock().records.clear();
     }
 
+    /// Holds the workspace `operations` lock until `release` delivers a message.
+    /// For `ide-host` integration tests only.
+    #[doc(hidden)]
+    pub fn test_hold_operations_until(
+        &self,
+        ready: &std::sync::mpsc::Sender<()>,
+        release: std::sync::mpsc::Receiver<()>,
+    ) {
+        let _operation = self.operations.lock();
+        let _ = ready.send(());
+        let _ = release.recv();
+    }
+
     /// Refuse to overwrite work made after the refactoring; keep the undo record on failure.
     pub fn undo_workspace_edit(&self, id: u32) -> IdeResult<()> {
         self.workspace_edit_history(id, false)

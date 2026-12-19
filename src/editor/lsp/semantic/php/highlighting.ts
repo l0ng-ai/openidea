@@ -6,6 +6,7 @@ import type { SyntaxNode } from "@lezer/common";
 type PhpStyle =
   | "constant"
   | "classConstant"
+  | "classReference"
   | "enumCase"
   | "field"
   | "staticField"
@@ -13,6 +14,7 @@ type PhpStyle =
   | "parameter"
   | "promotedProperty"
   | "this"
+  | "variable"
   | "namedArgument"
   | "metadata"
   | "attributeBracket"
@@ -88,6 +90,8 @@ function variableStyle(node: SyntaxNode, doc: Text): PhpStyle | undefined {
   if (parent?.name === "ClassMemberName" && parent.parent?.name === "ScopedExpression") return "staticField";
   if (parent?.name === "VariableDeclarator" && parent.parent?.name === "PropertyDeclaration")
     return parent.parent.getChild("static") ? "staticField" : "field";
+  // The grammar tags the receiver of `$a->b` like a property; it is a variable, as in `$a = 1`.
+  if (parent?.name === "MemberExpression" && parent.firstChild?.from === node.from) return "variable";
   return undefined;
 }
 
@@ -96,6 +100,12 @@ function qualifiedNameStyle(node: SyntaxNode, qualified: SyntaxNode, text: strin
   const owner = qualified.parent;
   if (!owner) return undefined;
   if (owner.name === "CallExpression") return isLastChild(node) ? "functionCall" : undefined;
+  // `new \App\Foo` and `\App\Foo::bar()`: the class is the last name.
+  if (
+    owner.name === "NewExpression" ||
+    (owner.name === "ScopedExpression" && owner.firstChild?.from === qualified.from)
+  )
+    return isLastChild(node) ? classReferenceStyle(text) : undefined;
   if (owner.name === "NamespaceUseDeclaration" || owner.name === "UseClause") {
     if (!isLastChild(node)) return undefined;
     const kind = importKind(owner);
@@ -104,6 +114,11 @@ function qualifiedNameStyle(node: SyntaxNode, qualified: SyntaxNode, text: strin
   // `false`, `true` and `(unset)` come out as a qualified name with an empty recovery node.
   if (owner.name === "NamedType") return typeStyle(owner, text);
   return undefined;
+}
+
+/** `Foo` after `new` or before `::`; `self`, `parent` and `static` are keywords. */
+function classReferenceStyle(text: string): PhpStyle {
+  return Object.hasOwn(SELF_KEYWORDS, text.toLowerCase()) ? "keyword" : "classReference";
 }
 
 function nameStyle(node: SyntaxNode, doc: Text): PhpStyle | undefined {
@@ -122,8 +137,7 @@ function nameStyle(node: SyntaxNode, doc: Text): PhpStyle | undefined {
     return body === "DeclarationList" || body === "EnumBody" ? "classConstant" : "constant";
   }
   if (parent?.name === "NamedType") return typeStyle(parent, text);
-  if (parent?.name === "ScopedExpression" && parent.firstChild?.from === node.from)
-    return Object.hasOwn(SELF_KEYWORDS, text.toLowerCase()) ? "keyword" : undefined;
+  if (parent?.name === "ScopedExpression" && parent.firstChild?.from === node.from) return classReferenceStyle(text);
   if (parent?.name === "ClassMemberName") {
     const scoped = parent.parent;
     if (scoped?.name === "ScopedExpression") {
@@ -151,7 +165,7 @@ function nameStyle(node: SyntaxNode, doc: Text): PhpStyle | undefined {
   if (parent?.name === "UseAsClause") return "functionCall";
   // `foo insteadof B`: a bare method name on the left, the other trait's name on the right.
   if (parent?.name === "UseInsteadOfClause") return parent.firstChild?.from === node.from ? "functionCall" : undefined;
-  if (parent?.name === "NewExpression") return Object.hasOwn(SELF_KEYWORDS, text.toLowerCase()) ? "keyword" : undefined;
+  if (parent?.name === "NewExpression") return classReferenceStyle(text);
   return /^(die|exit)$/i.test(text) ? "keyword" : undefined;
 }
 

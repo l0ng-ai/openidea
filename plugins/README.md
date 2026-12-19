@@ -21,7 +21,7 @@ crates/ide-plugin/tests/fixtures/  # test plugins: hello, jobs, language-toy, mi
 crates/ide-host/src/bin/openidea-plugin/theme-template/  # the theme new themes start from
 ```
 
-The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.24.0`, world
+The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.25.0`, world
 `plugin`).
 
 ## 1. Quick start
@@ -376,7 +376,7 @@ machine. Users can revoke optional capabilities in Settings › Plugins.
 | `build.run`              | high   | API 1.23 (`reload_maven`, `run_maven`): reload Maven projects and run, debug, or save Maven goal configurations through the IDE's Maven runner; trusted projects only                                                                  |
 | `storage`                | low    | `host::storage` (64 MiB per plugin, counting UTF-8 bytes of keys and values)                                                                                                                                                           |
 | `events`                 | low    | file opened/saved, editor focused, repository changed events                                                                                                                                                                           |
-| `events.input`           | medium | `action-performed` and `input-mode-changed` events                                                                                                                                                                                     |
+| `events.input`           | medium | `action-performed`, `input-mode-changed` and `input-method-changed` (API 1.25) events                                                                                                                                                  |
 | `process:<program>`      | high   | `Project::run_process`, language servers, debug adapters, runs                                                                                                                                                                         |
 | `lsp:<server>`           | high   | API 1.9: `Project::language_server_request` / `language_server_notify` to that running language server (its name in the language definition); trusted projects only                                                                    |
 | `java.agent`             | high   | API 1.10: the `[[contributes.javaAgents]]` jar runs inside the Java applications you start; derived from that declaration, never listed                                                                                                |
@@ -450,10 +450,24 @@ are always available. Calling a gated function without its capability returns
 
 ## 3. Writing code (Rust SDK)
 
+### API 1.25
+
+API 1.25.0 is in development on `main`. Use `engines.openidea = "^1.25"` and the
+matching SDK. Plugins for 1.24 and earlier keep working.
+
+With `events.input`, subscribe to `input-method-changed` (or declare
+`on-event:input-method-changed`) to follow the OS keyboard layout and IME state on
+Windows. The event is JSON `{language, hkl, imeOpen}`: `language` is `CN` while a
+Chinese layout's IME is open and `EN` otherwise, `hkl` is the active layout's
+8-digit hex HKL value, and `imeOpen` says whether the IME is open. It fires when the
+layout or IME changes, including switches made with the IDE's `inputMethod.*`
+actions and Windows shortcuts, and once with the current state when a plugin
+subscribes. Other platforms never fire it, and a plugin does not need to be
+focusing a document to receive it.
+
 ### API 1.24
 
-API 1.24.0 is in development on `main`. Use `engines.openidea = "^1.24"` and the
-matching SDK. Plugins for 1.23 and earlier keep working.
+API 1.24.0 shipped with OpenIDEA 0.1.61. New in 1.24:
 
 `[[contributes.projectGenerators]]` adds New Project generators in the format of the
 built-in `generators/<id>.toml`, with an optional package SVG `icon` and
@@ -1274,7 +1288,7 @@ and preserves complete characters. Disabling, unloading, reclaiming or stopping 
 plugin ends its children, as does closing the window that started them.
 
 `run-command` receives an optional string argument: `executeAction("plugin.<plugin id>.<command id>", "arg")`
-from another feature, or nothing when run from Search Everywhere / a shortcut. `ctx.selected_paths()` lists the files and folders a Project view or editor tab menu ran the command on (the argument is the first of them); it is empty otherwise. No capability is needed.
+from another feature. `ctx.selected_paths()` lists the files and folders a Project view or editor tab menu ran the command on (the argument is the first of them). A shortcut for a `projectView.context` resource command also receives the selected paths while the Project view has focus. Without a supplied selection, the list is empty. No capability is needed.
 
 ### Reading a file's bytes
 
@@ -1819,6 +1833,7 @@ log/blame return empty lists and diff returns `None`.
 | `settings-changed`      | `events`       | API 1.4, `Event::Other`: JSON array of this plugin's changed setting keys (effective values)                                                               |
 | `extensions-changed`    | —              | API 1.5, `Event::Other`: JSON array of this plugin's extension points whose contributions changed                                                          |
 | `input-mode-changed`    | `events.input` | API 1.4, `Event::Other`: JSON `{path, mode, sub}` on focused Vim mode changes; `ctx.editor()` includes the document and current selections                 |
+| `input-method-changed`  | `events.input` | API 1.25, `Event::Other`: JSON `{language, hkl, imeOpen}` when the OS keyboard layout or IME state changes on Windows, and once when subscribing           |
 | `files-changed`         | `events`       | debounced created, modified and removed paths in open projects (API 1.3)                                                                                   |
 | `file-saved`            | `events`       | after the file is written                                                                                                                                  |
 | `editor-focused`        | `events`       | the focused editor changes (path, or none)                                                                                                                 |
@@ -1829,11 +1844,11 @@ log/blame return empty lists and diff returns `None`.
 | `project-tree-expanded` | `events`       | API 1.21: Project view folders expanded, as a JSON array of absolute paths (`Event::Other`); once with the folders already open when the plugin subscribes |
 | `scheduled`             | —              | the `on-schedule` period elapsed                                                                                                                           |
 
-Vim `input-mode-changed` flushes the frontend queue and wakes the event pump.
-Its subscribers bypass the idle delay. A subsequent mode change does not
-cancel the previous mode handler. While a delivery is outstanding for a
-plugin and window, later transitions wait in the bounded event queue. At
-capacity the latest mode is retained. Delivery is asynchronous, so a key
+Vim `input-mode-changed` and OS `input-method-changed` flush the frontend queue
+and wake the event pump. Their subscribers bypass the idle delay. A subsequent
+mode change does not cancel the previous mode handler. While a delivery is
+outstanding for a plugin and window, later transitions wait in the bounded event
+queue. At capacity the latest mode is retained. Delivery is asynchronous, so a key
 may still arrive before a handler finishes.
 
 Most events are batched. A running plugin gets them within a fraction of a second,
@@ -4019,6 +4034,44 @@ the plugin has code, as a `ViewEvent::Message`. The plugin replies with
 The tab participates in the standard `EditorDocumentLifecycle` (dirty indicator,
 Save / Don't Save / Cancel prompt on close, Undo / Redo, and read-only toggle).
 `crates/ide-plugin/tests/fixtures/web-content` is a built fixture exercising this flow.
+
+### Plugin-managed document sessions
+
+A plugin can load an editable document on demand and release its resources
+when the editor closes. Declare one optional session contract per plugin.
+For example, a plugin with a default binary custom editor called `packed`
+for `*.packed` files can declare the following.
+
+```toml
+[contributes.documentSessions]
+loadAction = "fetch"
+closeAction = "release"
+label = { editor = "packed", suffix = ".packed", setting = "shortNames" }
+```
+
+Open a content tab with a fresh key, empty content, `readOnly: true` and
+three actions. Give two of them the declared IDs and mark the third
+`save: true`. Tabs without that combination keep their ordinary behavior.
+
+- On first mount the IDE invokes the load action. Reply with the text and
+  `readOnly: false`. If loading fails, the user can retry from the toolbar.
+- On Save, acknowledge with `saved: true` only after committing the changes.
+  A save error leaves the tab dirty.
+- On close the IDE sends the close action with an empty string, even after
+  Discard. Release the session and acknowledge the request. Also clean up
+  on plugin shutdown since a crash can bypass the close notification.
+
+The IDE omits these inputs from session restoration and recently closed
+tabs. Older hosts can skip the declaration and display the actions as
+buttons. Keep credentials and document contents out of the initial input
+and metadata. The plugin owns any encryption and storage.
+
+The optional `label` shortens the displayed name in Project and the binary
+editor title. The owning default binary editor must explicitly match
+`*<suffix>`. The Project tree marks the shortened name with a lock and
+exposes the complete name on hover. Set the named plugin setting to
+`false` to show the full name. File operations use the original path.
+`crates/ide-plugin/tests/fixtures/document-sessions` is a built fixture exercising this flow.
 
 ### Translations
 

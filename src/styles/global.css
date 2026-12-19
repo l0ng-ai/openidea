@@ -6,6 +6,7 @@
    every mono preview (Find results, Usages, …). */
 :root {
   --icon-color: var(--fg-icon);
+  --safe-area-top: max(env(safe-area-inset-top, 0px), var(--android-safe-top, 0px));
   --safe-area-left: env(safe-area-inset-left);
   --safe-area-right: env(safe-area-inset-right);
   font-variant-ligatures: none;

@@ -10,6 +10,33 @@ import { useProject } from "@/platform/project";
 import { searchEndpoints, type EndpointEntry } from "@/workbench/contributions";
 import { HTTP_LANGUAGE } from "./editor";
 import { METHODS } from "./language";
+import { INLINE_SCRIPT, scriptEnd } from "./scriptScan";
+
+const STANDARD_METHODS = new Set<string>(METHODS);
+const PRIOR_REQUEST = new RegExp(
+  `^\\s*(?:${METHODS.join("|")})\\s+|^\\s*[A-Z][A-Z0-9_-]*\\s+(?:https?://|\\{\\{|/)|^\\s*https?://`,
+);
+
+/** Whether `lineNum` (1-based) follows an earlier request line in the same `###` block (headers/body). */
+function hasEarlierRequestInBlock(doc: Text, lineNum: number): boolean {
+  let startLine = lineNum;
+  while (startLine > 1 && !/^\s*###/.test(doc.line(startLine - 1).text)) startLine--;
+  let inScript = false;
+  for (let n = startLine; n < lineNum; n++) {
+    const text = doc.line(n).text;
+    if (inScript) {
+      if (scriptEnd(text) >= 0) inScript = false;
+      continue;
+    }
+    const open = INLINE_SCRIPT.exec(text);
+    if (open) {
+      if (scriptEnd(text.slice(open[0].length)) < 0) inScript = true;
+      continue;
+    }
+    if (PRIOR_REQUEST.test(text)) return true;
+  }
+  return false;
+}
 
 /** The request line holding `offset`: its method and the path part of the URL, as document offsets. */
 export function requestPathAt(
@@ -17,8 +44,10 @@ export function requestPathAt(
   offset: number,
 ): { method: string; path: string; from: number; to: number } | null {
   const line = doc.lineAt(offset);
-  const m = new RegExp(`^(\\s*(?:(${METHODS.join("|")})\\s+)?)(\\S+)`).exec(line.text);
+  const m = new RegExp(`^(\\s*(?:(${METHODS.join("|")}|[A-Z][A-Z0-9_-]*)\\s+)?)(\\S+)`).exec(line.text);
   if (!m) return null;
+  const method = m[2] ?? "GET";
+  if (m[2] && !STANDARD_METHODS.has(method) && hasEarlierRequestInBlock(doc, line.number)) return null;
   const url = m[3]!;
   // The scheme and host, or a `{{host}}` variable standing for them.
   const origin = /^(?:https?:\/\/[^/\s?#]+|\{\{[^}]+\}\}(?=\/))/.exec(url)?.[0];
@@ -28,7 +57,7 @@ export function requestPathAt(
   const path = url.slice(origin?.length ?? 0).replace(/[?#].*$/, "");
   // No path (`http://host`): the whole URL is the link.
   const from = path ? start + (origin?.length ?? 0) : start;
-  return { method: m[2] ?? "GET", path: path || "/", from, to: path ? from + path.length : start + url.length };
+  return { method, path: path || "/", from, to: path ? from + path.length : start + url.length };
 }
 
 const segments = (p: string) => p.split("/").filter(Boolean);
@@ -47,7 +76,10 @@ function matches(request: string[], pattern: string[]): boolean {
 /** Endpoints `method` `path` reaches: the exact path, else after a context path (`/app` + mapping). */
 export function endpointsFor(endpoints: readonly EndpointEntry[], method: string, path: string): EndpointEntry[] {
   const request = segments(path);
-  const sameMethod = endpoints.filter((e) => e.method === method || e.method === "*");
+  const isCustom = !STANDARD_METHODS.has(method);
+  const sameMethod = endpoints.filter((e) =>
+    isCustom ? e.method === method : e.method === method || e.method === "*",
+  );
   const exact = sameMethod.filter((e) => matches(request, segments(e.url)));
   if (exact.length) return exact;
   for (let skip = 1; skip < request.length; skip++) {

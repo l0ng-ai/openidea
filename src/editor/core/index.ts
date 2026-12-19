@@ -9,8 +9,10 @@ import {
   registerEditorBanner,
   registerOverlay,
   registerStatusItem,
+  useContributions,
 } from "@/workbench/contributions";
 import { _provideCodePreview, _provideCopyPathChooser, _provideDocumentAttacher, editorsFor } from "@/editor/api";
+import { useDocMeta } from "./model/document";
 import { openCopyPathChooser } from "./copyPathChooser";
 import { isUntitledUri } from "@/platform/virtualDocs";
 import { formatDocument } from "@/editor/lsp/format";
@@ -25,6 +27,7 @@ import {
   snapshotSplitLayouts,
 } from "./splitSizes";
 import { previewExtensions } from "./cm/preview";
+import { customDocuments, documentDirty } from "./model/customDocuments";
 import { registerEditorActions } from "./actions";
 import { registerLibrarySourcesActions } from "./librarySources";
 import { installColorScheme } from "./colorSchemeRuntime";
@@ -60,9 +63,13 @@ export function activate(): void | (() => void) {
     activeCursor: () => ctrl.activeCursor(),
     saveAll: (opts) => ctrl.saveAll(opts),
     copyAs: (path, target) => ctrl.copyAs(path, target),
+    openEncoding: (path) => useDocMeta.getState()[path]?.encoding,
     dirtyDocumentIds: () => [...ctrl.manager.byId.values()].filter((m) => m.getMeta().dirty).map((m) => m.doc),
     untitledDirtyDocumentIds: () =>
       [...ctrl.manager.byId.values()].filter((m) => isUntitledUri(m.path) && m.getMeta().dirty).map((m) => m.doc),
+    dirtyCustomDocumentCount: () =>
+      [...customDocuments(useTabs.getState(), useContributions.getState().editorKinds).values()].filter(documentDirty)
+        .length,
     focus: () => ctrl.focus(),
     openPaths: () => ctrl.openPaths(),
     onOpenTabsChange: (fn) => useTabs.subscribe(fn),

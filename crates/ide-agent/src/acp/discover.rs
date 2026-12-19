@@ -79,6 +79,31 @@ async fn run_once(
     let work = async {
         let negotiated = conn.initialize(&client_info()).await.map_err(discovery_error)?;
         let cwd_s = cwd.to_string_lossy().into_owned();
+        if negotiated.session("options") && selected_model.is_none() && reserved.is_none() {
+            match conn.request::<_, Value>("session/options", json!({ "cwd": cwd_s }), None).await {
+                Ok(response) => {
+                    let mut options = config::options_of(&response);
+                    config::add_client_options(spec, &mut options);
+                    let model_option = options.iter().find(|o| o.category.as_deref() == Some("model"));
+                    let mut levels = BTreeMap::new();
+                    if response.get("configOptions").is_some_and(Value::is_array)
+                        && let Some(model) = model_option.and_then(|o| o.current.as_ref())
+                    {
+                        levels.insert(model.clone(), levels_for_model_from_slice(&options));
+                    }
+                    let commands =
+                        response.get("availableCommands").map(|_| config::commands_of(&response, launch.base_id()));
+                    return Ok::<_, String>(Discovered {
+                        resumed_without_models: false,
+                        config: options,
+                        commands,
+                        levels,
+                    });
+                }
+                Err(ide_jsonrpc::RpcError::Server { code: ide_jsonrpc::codes::METHOD_NOT_FOUND, .. }) => {}
+                Err(e) => return Err(discovery_error(e)),
+            }
+        }
         // No project MCP during discovery: Cursor can spend a long time spawning servers.
         // `ephemeral` asks agents that persist at `session/new` to drop the discovery session.
         let mut params = json!({ "cwd": cwd_s, "mcpServers": [] });

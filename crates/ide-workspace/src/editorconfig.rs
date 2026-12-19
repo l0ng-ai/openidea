@@ -295,7 +295,8 @@ impl EditorConfig {
             _ => {}
         }
         let parsed = stamp.and_then(|stamp| {
-            let text = std::fs::read_to_string(path).ok()?;
+            // Editor decoding: drops a BOM (which `trim` keeps) and reads UTF-16.
+            let text = ide_vfs::load_text(path).ok()?.text;
             Some((stamp, Arc::new(parse(&text))))
         });
         let result = parsed.as_ref().map(|(_, p)| p.clone());
@@ -458,6 +459,30 @@ mod tests {
         write(&r.join("sub/.editorconfig"), "[*.rs]\nindent_size = 3\nmax_line_length = 100\n");
         let sub = ec.resolve(&r.join("sub/a.rs")).unwrap();
         assert_eq!((sub.indent_size, sub.max_line_length), (Some(3), Some(100)));
+    }
+
+    /// Saved as UTF-8 with signature (Windows PowerShell 5.1's `Set-Content -Encoding utf8`) or as
+    /// UTF-16 (its `>` redirection).
+    #[test]
+    fn byte_order_marks_and_utf16() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path().canonicalize().unwrap();
+        write(&r.join(".editorconfig"), "root = true\n[*]\nindent_size = 8\ninsert_final_newline = true\n");
+        write(&r.join("app/.editorconfig"), "\u{feff}root = true\r\n\r\n[*]\r\nindent_style = tab\r\n");
+        write(&r.join("lib/.editorconfig"), "\u{feff}[*.cs]\r\nindent_size = 2\r\n");
+        let utf16: Vec<u8> =
+            "\u{feff}root = true\r\n[*]\r\nindent_style = tab\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        std::fs::create_dir_all(r.join("wide")).unwrap();
+        std::fs::write(r.join("wide/.editorconfig"), utf16).unwrap();
+        let ec = EditorConfig::new();
+
+        for dir in ["app", "wide"] {
+            let p = ec.resolve(&r.join(dir).join("a.c")).unwrap();
+            assert_eq!(p.indent_style, Some(IndentStyle::Tab), "{dir}");
+            assert_eq!((p.indent_size, p.insert_final_newline), (None, None), "{dir}: root = true stops the search");
+        }
+        let lib = ec.resolve(&r.join("lib/a.cs")).unwrap();
+        assert_eq!((lib.indent_size, lib.insert_final_newline), (Some(2), Some(true)));
     }
 
     #[test]

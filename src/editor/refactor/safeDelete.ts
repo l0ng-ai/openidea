@@ -493,7 +493,7 @@ function declaredSymbols(items: readonly OutlineItem[]): OutlineItem[] {
 
 /**
  * References from outside `paths` to the symbols the files declare ({@link declaredSymbols}), and
- * the files' own usages: their imports, a Vue component's tags ({@link fileReferenceUsages}).
+ * the files' own usages: their imports, a Vue or Svelte component's tags ({@link fileReferenceUsages}).
  * Unsupported when no reference search could run for any of them.
  */
 export async function fileUsages(paths: readonly string[], signal?: AbortSignal): Promise<FileUsages> {
@@ -560,7 +560,7 @@ export async function fileUsages(paths: readonly string[], signal?: AbortSignal)
 }
 
 /**
- * Find Usages (⌥F7) on a file, from the project view or a Vue component's Show component usages:
+ * Find Usages (⌥F7) on a file, from the project view or a Vue / Svelte component's Show component usages:
  * the usages panel, or a notice when there are none or no server can tell.
  */
 export async function showFileUsages(path: string): Promise<void> {

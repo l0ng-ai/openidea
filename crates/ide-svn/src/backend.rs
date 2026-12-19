@@ -785,6 +785,7 @@ impl WorkingCopy {
             log_merge_time_ms: None,
             graph_boundary_parents: Vec::new(),
             on_current_branch: Some(true),
+            containing_branches: Vec::new(),
             author: entry.author.clone(),
             // Subversion records a user name only.
             email: String::new(),

@@ -5,7 +5,7 @@ import { useEditorRegistry } from "@/editor/api";
 import { useProject } from "@/platform/project";
 import { ServerStatus } from "./ServerStatus";
 import { useServers, type ServerEntry } from "./servers";
-import { useToolUpdates } from "@/workbench/contributions";
+import { useToolInstalls, useToolUpdates } from "@/workbench/contributions";
 
 const fileIconName = vi.hoisted(() => vi.fn(() => "file-json"));
 vi.mock("@/ui", async (original) => {
@@ -29,6 +29,7 @@ afterEach(() => {
   fileIconName.mockClear();
   useServers.setState({ servers: new Map() });
   useToolUpdates.setState({ latest: {}, canInstall: {} });
+  useToolInstalls.setState({ installing: {} });
   useEditorRegistry.setState({ active: null });
   useProject.setState({ project: null });
 });
@@ -101,6 +102,30 @@ describe("Language server status popup", () => {
     fireEvent.click(button);
     fireEvent.click(screen.getByRole("button", { name: "Update jdtls" }));
     expect(install).toHaveBeenCalledWith("jdtls");
+    off();
+  });
+
+  it("shows the install's progress in place of Install, and stays open", () => {
+    const install = vi.fn();
+    const off = registerAction({ id: "tools.install", title: "Install", run: ({ arg }) => install(arg) });
+    useServers.setState({
+      servers: new Map([[1 as never, server("missing", "brew install jdtls")]]),
+    });
+    useToolUpdates.setState({ canInstall: { jdtls: true } });
+    render(<ServerStatus />);
+    fireEvent.click(screen.getByRole("button", { name: /^Language servers/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Install jdtls" }));
+    expect(install).toHaveBeenCalledWith("jdtls");
+
+    act(() => useToolInstalls.setState({ installing: { jdtls: { fraction: 0.4, message: "Downloading jdtls" } } }));
+    expect(screen.getByText("Installing…")).toBeVisible();
+    expect(screen.getByRole("progressbar", { name: "Installing jdtls" })).toHaveAttribute("aria-valuenow", "40");
+    expect(screen.getByText("Downloading jdtls")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Install jdtls" })).toBeNull();
+    expect(screen.queryByText("brew install jdtls")).toBeNull();
+
+    act(() => useToolInstalls.setState({ installing: {} }));
+    expect(screen.getByRole("button", { name: "Install jdtls" })).toBeVisible();
     off();
   });
 

@@ -49,7 +49,9 @@ export function RunWidget() {
   // reaches it too, as in CLion.
   const building = useContextKeys((s) => !!s["build.running"]);
   const runCount = withoutAttachedDebug(running, debugServices).length;
-  const count = runCount + debug.length + (building ? 1 : 0);
+  // The count is the running processes (a build before launch is not another one).
+  const processCount = runCount + debug.length;
+  const count = processCount + (building ? 1 : 0);
   const stopping = running.some((s) => s.status === "stopping") || debug.some((s) => s.status === "stopping");
   const stop = () => void executeAction("run.stop", "widget");
   const targetStopping =
@@ -217,14 +219,14 @@ export function RunWidget() {
                 size="large"
                 iconSize={16}
                 className={clsx(styles.widgetButton, styles.widgetFilled, styles.widgetFilledStop)}
-                title={count === 1 ? tx`Stop '${stopName ?? ""}'` : tx`Stop (${count} running)`}
+                title={processCount > 1 ? tx`Stop (${processCount} running)` : tx`Stop '${stopName ?? ""}'`}
                 shortcut={shortcutLabel("run.stop")}
                 aria-haspopup={count > 1 ? "menu" : undefined}
                 onClick={stop}
               />
-              {count > 1 && (
+              {processCount > 1 && (
                 <span className={styles.stopCount} aria-hidden="true">
-                  {count}
+                  {processCount}
                 </span>
               )}
             </span>

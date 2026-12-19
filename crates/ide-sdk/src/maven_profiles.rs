@@ -44,9 +44,10 @@ pub fn configure_offline(cfg: &mut LanguageServerConfig, offline: bool) {
     }
 }
 
-/// The user settings m2e reads (Settings › Maven, else `~/.m2/settings.xml`, with the
-/// configured local repository) with `active` added to `<activeProfiles>`. Named after its
-/// content: m2e reloads a settings file only when the configured path changes.
+/// The user settings m2e reads (Settings › Maven, else the one `.mvn/maven.config` names, else
+/// `~/.m2/settings.xml`, with the configured local repository) with `active` added to
+/// `<activeProfiles>`. Named after its content: m2e reloads a settings file only when the
+/// configured path changes.
 fn write_settings(root: &Path, s: &Settings, active: &[&str], dir: &Path) -> Option<PathBuf> {
     let (_, base) = crate::apply::m2e_user_settings(root, s, &crate::home_dir().unwrap_or_default());
     let Some(text) = with_active_profiles(&base, active) else {

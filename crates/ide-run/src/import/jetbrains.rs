@@ -6,7 +6,7 @@
 //! Python, Django server, Django tests, pytest, npm, Jest, Vitest, Node.js, Shell Script,
 //! Application, JAR Application, Spring Boot, Go Application / Go Test, Flutter, Dockerfile and compound configurations become the
 //! matching kinds; other types are skipped with their type.
-//! `$PROJECT_DIR$` (and `$MODULE_DIR$`, `$MODULE_WORKING_DIR$`, `$ContentRoot$`,
+//! `$PROJECT_DIR$` (and `$MODULE_DIR$`, `$MODULE_WORKING_DIR$`, `$ModuleFileDir$`, `$ContentRoot$`,
 //! `$ProjectFileDir$`, all the project directory here) and `$USER_HOME$` are replaced; another
 //! path variable skips the configuration.
 //!
@@ -331,10 +331,12 @@ impl Cx<'_> {
             let value = match name {
                 "PROJECT_DIR" | "ContentRoot" | "ProjectFileDir" => self.project_dir.to_string_lossy().into_owned(),
                 // Which module's directory is unknown here when there are several.
-                "MODULE_DIR" | "MODULE_WORKING_DIR" if self.modules > 1 => {
+                "MODULE_DIR" | "MODULE_WORKING_DIR" | "ModuleFileDir" if self.modules > 1 => {
                     return Err(SkipReason::SeveralModules { variable: format!("${name}$") });
                 }
-                "MODULE_DIR" | "MODULE_WORKING_DIR" => self.project_dir.to_string_lossy().into_owned(),
+                "MODULE_DIR" | "MODULE_WORKING_DIR" | "ModuleFileDir" => {
+                    self.project_dir.to_string_lossy().into_owned()
+                }
                 "USER_HOME" => {
                     self.machine_values.set(true);
                     self.home.clone().ok_or(SkipReason::PathVariable { variable: format!("${name}$") })?
@@ -1500,6 +1502,7 @@ mod tests {
             machine_values: Cell::new(false),
         };
         assert_eq!(cx.expand("$PROJECT_DIR$/src $5 a$b").unwrap(), "/p/src $5 a$b");
+        assert_eq!(cx.expand("$ModuleFileDir$/src").unwrap(), "/p/src");
         assert_eq!(cx.expand_with("cd $PROJECT_DIR$ && $PATH$", Unknown::Keep).unwrap(), "cd /p && $PATH$");
         assert!(!cx.machine_values.get());
         assert_eq!(dot_slash("run.sh".into()), "./run.sh");
@@ -1521,6 +1524,10 @@ mod tests {
         assert_eq!(
             several.expand("$MODULE_DIR$/x"),
             Err(SkipReason::SeveralModules { variable: "$MODULE_DIR$".into() })
+        );
+        assert_eq!(
+            several.expand("$ModuleFileDir$/x"),
+            Err(SkipReason::SeveralModules { variable: "$ModuleFileDir$".into() })
         );
         assert_eq!(several.expand("$PROJECT_DIR$/x").unwrap(), "/p/x");
         assert_eq!(strip_quotes("\"not slow\""), "not slow");

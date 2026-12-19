@@ -49,7 +49,7 @@ import { editorsFor, onEditorEvent, useEditorRegistry, type TextEditorHandle } f
 import { openPopup } from "@/editor/lsp/popupStore";
 import { executeAction, executeActionOrThrow, getAction, onActionExecuted } from "@/platform/actions";
 import { clearContext, setContext, type ContextValue } from "@/platform/context";
-import { isTauri, onIdeEvent } from "@/platform/ipc";
+import { callDesktop, isTauri, onIdeEvent, type InputMethodState } from "@/platform/ipc";
 import { onLocalDiagnostics } from "@/platform/localDiagnostics";
 import { isOpenable, openExternalUrl } from "@/platform/openUrl";
 import { tx, VerbatimTextContext } from "@/platform/i18n";
@@ -65,6 +65,8 @@ import {
   maybeCommitService,
   maybeDatabaseService,
   maybeEditorService,
+  maybeHttpClientEnvironmentService,
+  onHttpEnvironmentChanged,
   registerStatusItem,
 } from "@/workbench/contributions";
 import { pickItems, promptInput } from "@/workbench/inputDialogs";
@@ -452,6 +454,8 @@ const POST_INTERVAL_MS = 500;
 const CARET_FLUSH_MS = 120;
 /** The caret is at rest after this long; conversation loads wait for it. */
 const CARET_SETTLE_MS = 600;
+/** How often the focused window's OS input state is sampled while a plugin watches it. */
+const INPUT_METHOD_POLL_MS = 250;
 
 let wanted = new Set<EventKind>();
 let queue: WorkbenchEvent[] = [];
@@ -459,6 +463,10 @@ let postTimer: ReturnType<typeof setTimeout> | null = null;
 let postDue = 0;
 let settleTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingCaret: { editor: TextEditorHandle; project: ProjectInfo | null; doc: number; path: string } | null = null;
+let inputMethodTimer: ReturnType<typeof setInterval> | null = null;
+let inputMethodRead = false;
+let inputMethodAnnounce = false;
+let inputMethodState: InputMethodState | null = null;
 
 function invalidateCaret() {
   if (settleTimer) clearTimeout(settleTimer);
@@ -501,6 +509,13 @@ export function refreshEventKinds() {
       if (wanted.has("settings-changed")) post({ kind: "settingsChanged", value: [] });
       // A plugin that just subscribed learns the folders already open.
       postProjectTreeExpanded(projectViewExpanded());
+      if (wanted.has("http-environment-changed")) {
+        const envByFile = maybeHttpClientEnvironmentService()?.environmentsByFile() ?? {};
+        for (const [path, environment] of Object.entries(envByFile)) {
+          post({ kind: "httpEnvironmentChanged", value: { path, environment: environment ?? null } });
+        }
+      }
+      syncInputMethodWatch(true);
     })
     .catch(() => {});
 }
@@ -514,8 +529,14 @@ function post(event: WorkbenchEvent) {
   }
   // Project-tree expand notes must appear with the folder, not after the 500ms
   // workbench batch — flush this event (and anything already queued) immediately.
-  // Vim mode consumers (e.g. IMEs) also need to react before the next keystroke.
-  if (event.kind === "projectTreeExpanded" || event.kind === "inputModeChanged") {
+  // Vim mode and OS input-method consumers (e.g. IMEs) also need to react
+  // before the next keystroke.
+  if (
+    event.kind === "projectTreeExpanded" ||
+    event.kind === "inputModeChanged" ||
+    event.kind === "inputMethodChanged" ||
+    event.kind === "httpEnvironmentChanged"
+  ) {
     queue.push(event);
     if (postTimer) {
       clearTimeout(postTimer);
@@ -542,9 +563,65 @@ function postProjectTreeExpanded(paths: readonly string[]) {
   post({ kind: "projectTreeExpanded", value: [...paths] });
 }
 
+function sameInputMethod(a: InputMethodState | null, b: InputMethodState): boolean {
+  return a !== null && a.language === b.language && a.hkl === b.hkl && a.ime_open === b.ime_open;
+}
+
+function stopInputMethodWatch() {
+  if (inputMethodTimer) clearInterval(inputMethodTimer);
+  inputMethodTimer = null;
+  inputMethodAnnounce = false;
+  inputMethodState = null;
+}
+
+async function pollInputMethod() {
+  // The command reads the IDE's UI thread, which every window shares: only the focused
+  // window reports it, and one that gains focus reads it at once.
+  if (inputMethodRead || !document.hasFocus()) return;
+  inputMethodRead = true;
+  const announce = inputMethodAnnounce;
+  inputMethodAnnounce = false;
+  try {
+    const state = await callDesktop<InputMethodState>("input_method_state", {});
+    if (!inputMethodTimer) return;
+    const changed = !sameInputMethod(inputMethodState, state);
+    inputMethodState = state;
+    // Windows only. Post every transition, plus the current state once for a new subscriber.
+    if ((changed || announce) && wanted.has("input-method-changed")) {
+      post({
+        kind: "inputMethodChanged",
+        value: { language: state.language, hkl: state.hkl, imeOpen: state.ime_open },
+      });
+    }
+  } catch {
+    // Not available on this platform (non-Windows) or the window is gone: stop until
+    // the wanted kinds change again instead of polling a failing command.
+    stopInputMethodWatch();
+  } finally {
+    inputMethodRead = false;
+  }
+}
+
+/** Samples the OS input state while any plugin wants `input-method-changed`. */
+function syncInputMethodWatch(announce = false) {
+  if (!wanted.has("input-method-changed") || !isTauri()) {
+    stopInputMethodWatch();
+    return;
+  }
+  if (announce) inputMethodAnnounce = true;
+  if (!inputMethodTimer) {
+    inputMethodTimer = setInterval(() => void pollInputMethod(), INPUT_METHOD_POLL_MS);
+  }
+  void pollInputMethod();
+}
+
 /** Reports the events plugins subscribed to: files opened and saved, actions run, repositories changed. */
 function trackWorkbenchEvents(): () => void {
   refreshEventKinds();
+  const onWindowFocus = () => {
+    if (inputMethodTimer) void pollInputMethod();
+  };
+  window.addEventListener("focus", onWindowFocus);
   const offActive = useEditorRegistry.subscribe((s, prev) => {
     if (s.active !== prev.active) invalidateCaret();
   });
@@ -604,6 +681,10 @@ function trackWorkbenchEvents(): () => void {
   };
   const offProblems = onIdeEvent("diagnostics", problemsChanged);
   const offLocalProblems = onLocalDiagnostics(problemsChanged);
+  const offHttpEnv = onHttpEnvironmentChanged((path, environment) => {
+    if (!wanted.has("http-environment-changed")) return;
+    post({ kind: "httpEnvironmentChanged", value: { path, environment } });
+  });
   return () => {
     offEditor();
     offActive();
@@ -613,6 +694,9 @@ function trackWorkbenchEvents(): () => void {
     offSettings();
     offProblems();
     offLocalProblems();
+    offHttpEnv();
+    window.removeEventListener("focus", onWindowFocus);
+    stopInputMethodWatch();
     if (postTimer) clearTimeout(postTimer);
     postTimer = null;
     invalidateCaret();
@@ -930,6 +1014,17 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
     case "contextChanged":
       refreshContextKeys();
       return true;
+    case "httpEnvironmentChanged": {
+      const httpEnv = maybeHttpClientEnvironmentService();
+      if (!httpEnv) return true;
+      const activePath = useEditorRegistry.getState().active?.ctx.path ?? null;
+      const targetPath =
+        e.path ?? (activePath && (activePath.endsWith(".http") || activePath.endsWith(".rest")) ? activePath : null);
+      // Without a path, only the active `.http` editor, as `set-http-environment` documents.
+      if (targetPath && (httpEnv.environmentsByFile()[targetPath] ?? null) !== (e.environment ?? null))
+        httpEnv.setEnvironment(targetPath, e.environment ?? null);
+      return true;
+    }
     case "windowStatusItemChanged":
       setStatusItem(e.pluginId, e.id, e.item, true);
       return true;
@@ -1222,6 +1317,7 @@ async function handleWindowRequest(e: Extract<PluginEvent, { type: "windowReques
       await editor.openInput({
         kind: PLUGIN_CONTENT_EDITOR_KIND,
         key: contentTabKey(e.pluginId, WASM_CONTENT_VIEW, data.key),
+        ...(data.session ? { skipReopen: true } : {}),
         data,
       });
       await pluginsBackend().answerCommand(e.requestId, { kind: "value", value: null });

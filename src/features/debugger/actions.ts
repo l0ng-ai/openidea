@@ -1277,6 +1277,15 @@ export function registerDebugActions(): () => void {
       run: () => focusedDebugView()?.setValue?.(),
     },
     {
+      id: "debug.markObject",
+      title: "Mark Object…",
+      category: "Debug",
+      icon: "tag",
+      keyWhen: "debugVariablesFocus",
+      when: paused,
+      run: () => focusedDebugView()?.markObject?.(),
+    },
+    {
       // IDEA's watches toolbar; they take Move Line Up / Down's shortcut there.
       id: "debug.moveWatchUp",
       title: "Move Watch Up",
@@ -1292,6 +1301,15 @@ export function registerDebugActions(): () => void {
       icon: "arrow-down",
       keyWhen: "debugVariablesFocus",
       run: () => focusedDebugView()?.moveWatch?.(1),
+    },
+    {
+      // Shift+F4 in IDEA's Variables view, where it takes Edit Source in New Window's shortcut.
+      id: "debug.jumpToTypeSource",
+      title: "Jump to Type Source",
+      category: "Debug",
+      keyWhen: "debugVariablesFocus",
+      when: "debugSessionPaused",
+      run: () => focusedDebugView()?.jumpToTypeSource?.(),
     },
     {
       id: "debug.jumpToSource",

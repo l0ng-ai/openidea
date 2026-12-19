@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { getContext } from "./context";
 import { classifyFormFactor, installFormFactor, useFormFactor } from "./formFactor";
 
@@ -85,5 +85,17 @@ describe("installFormFactor", () => {
     for (const f of listeners) f();
     expect(useFormFactor.getState()).toEqual({ formFactor: "phone", touch: true });
     uninstall();
+  });
+
+  it("keeps the project switcher and phone tabs on iPhone even with a hovering pointer", () => {
+    const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (iPhone; CPU iPhone OS)");
+    coarse = anyFine = anyHover = true;
+    const uninstall = installFormFactor(win, root);
+    try {
+      expect(useFormFactor.getState()).toEqual({ formFactor: "phone", touch: true });
+    } finally {
+      uninstall();
+      agent.mockRestore();
+    }
   });
 });

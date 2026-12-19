@@ -76,7 +76,7 @@ PHPantom reads the PHP version from `composer.json` (or its own `.phpantom.toml`
 
 ### Composer
 
-In a Composer project without `vendor/`, or whose installed packages differ from `composer.lock`, a banner "Composer dependencies are not installed" appears above PHP files and `composer.json`, with **Install** (runs `composer install` on the configured PHP) and **Ignore**.
+In a Composer project without `vendor/`, or whose installed packages differ from `composer.lock`, a banner "Composer dependencies are not installed" appears above PHP files and `composer.json`, with **Install** (runs `composer install` on the configured PHP) and **Ignore**. If your `composer.json` lives in a subfolder or nested packages have their own manifests without `vendor/`, set **Settings › Languages & Frameworks › PHP › Composer › composer.json** to that manifest or its folder (also used for **Auto** PHP language level and Intelephense `ext-*` stubs).
 
 ## Static analysis and formatting
 

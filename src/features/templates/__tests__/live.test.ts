@@ -65,6 +65,78 @@ describe("expressions", () => {
     expect(unsupportedExpressionFunctions("broken(")).toEqual(["broken("]);
   });
 
+  it("replaces with regularExpression() as Java's String.replaceAll does", () => {
+    const re = (value: string, pattern: string, replacement: string) =>
+      evaluateExpression("regularExpression(V, P, R)", {}, { V: value, P: pattern, R: replacement });
+    expect(re("UserServiceTest", "Test$", "")).toBe("UserService");
+    expect(re("a.b.c", "\\.", "/")).toBe("a/b/c");
+    expect(re("john.smith", "(\\w+)\\.(\\w+)", "$2, $1")).toBe("smith, john");
+    expect(re("2026-12-18", "(?<y>\\d+)-(?<m>\\d+)-(?<d>\\d+)", "${d}.${m}.${y}")).toBe("18.12.2026");
+    // `\` quotes the next character; `$12` with one group is group 1 then "2".
+    expect(re("cost", "cost", "\\$5")).toBe("$5");
+    expect(re("ab", "(a)", "$12")).toBe("a2b");
+    // An optional group that took no part in the match adds nothing.
+    expect(re("ab", "(x)?b", "[$1]")).toBe("a[]");
+    expect(evaluateExpression('regularExpression("a-b", "-", "_")', {})).toBe("a_b");
+    // Java's leading inline flags.
+    expect(re("Foo foo", "(?i)foo", "x")).toBe("x x");
+    expect(re("a\nb", "(?s)a.b", "x")).toBe("x");
+  });
+
+  it("gives no value for an invalid regularExpression() pattern or replacement", () => {
+    const re = (pattern: string, replacement: string) =>
+      evaluateExpression("regularExpression(V, P, R)", {}, { V: "abc", P: pattern, R: replacement });
+    expect(re("(", "x")).toBe("");
+    expect(re("(b)", "$2")).toBe("");
+    expect(re("b", "$x")).toBe("");
+    expect(re("b", "${name}")).toBe("");
+    expect(re("b", "x\\")).toBe("");
+    expect(re("(?x)b", "")).toBe("");
+    expect(evaluateExpression('regularExpression("abc", "b")', {})).toBe("");
+  });
+
+  it("converts underscores, spaces and words like IDEA's string functions", () => {
+    const fn = (call: string, value: string) => evaluateExpression(`${call}(V)`, {}, { V: value });
+    expect(fn("underscoresToCamelCase", "foo_bar")).toBe("fooBar");
+    expect(fn("underscoresToCamelCase", "FOO_BAR_BAZ")).toBe("fooBarBaz");
+    expect(fn("underscoresToCamelCase", "_foo__bar_")).toBe("FooBar");
+    expect(fn("underscoresToCamelCase", "foo_-bar")).toBe("foo");
+    expect(fn("underscoresToCamelCase", "plain")).toBe("plain");
+    expect(fn("spaceSeparated", "fooBar")).toBe("foo Bar");
+    expect(fn("spaceSeparated", "user_name-field")).toBe("user name field");
+    expect(fn("spaceSeparated", "caféLatte")).toBe("café Latte");
+    expect(fn("spaceSeparated", "имяПользователя")).toBe("имя Пользователя");
+    expect(fn("spaceSeparated", "parseHTTPResponse")).toBe("parse HTTP Response");
+    expect(fn("underscoresToCamelCase", "foo_²bar")).toBe("foo");
+    expect(fn("spacesToUnderscores", "foo bar  baz")).toBe("foo_bar__baz");
+    expect(fn("underscoresToSpaces", "foo_bar__baz")).toBe("foo bar  baz");
+    expect(fn("firstWord", "hello big world")).toBe("hello");
+    expect(fn("firstWord", "single")).toBe("single");
+    expect(fn("firstWord", " leading")).toBe("");
+  });
+
+  it("escapes a value for a string literal with escapeString()", () => {
+    const esc = (value: string) => evaluateExpression("escapeString(V)", {}, { V: value });
+    expect(esc('say "hi"\\n')).toBe('say \\"hi\\"\\\\n');
+    expect(esc("a\tb\nc\rd\be\ff")).toBe("a\\tb\\nc\\rd\\be\\ff");
+    expect(esc("\u0001​ ")).toBe("\\u0001\\u200B\\u2028");
+    expect(esc("😀")).toBe("\\uD83D\\uDE00");
+    expect(esc("café ünï 文字")).toBe("café ünï 文字");
+  });
+
+  it("does not report IDEA's string functions as unsupported", () => {
+    for (const fn of [
+      "regularExpression",
+      "underscoresToCamelCase",
+      "spaceSeparated",
+      "spacesToUnderscores",
+      "underscoresToSpaces",
+      "firstWord",
+      "escapeString",
+    ])
+      expect(unsupportedExpressionFunctions(`${fn}(fileName())`)).toEqual([]);
+  });
+
   it("formats dates", () => {
     const d = new Date(2026, 0, 5, 9, 7, 3);
     expect(formatDate(d)).toBe("2026-01-05");

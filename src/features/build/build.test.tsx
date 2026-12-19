@@ -21,6 +21,7 @@ import { useTasks } from "@/workbench/tasks";
 import { BuildTitleItem } from "./BuildTitleItem";
 import { BuildHeaderActions, BuildView, useBuildFilters } from "./BuildView";
 import { activate } from "./index";
+import * as buildModel from "./model";
 import {
   appendOutput,
   fileChildren,
@@ -28,12 +29,15 @@ import {
   finishSummary,
   firstError,
   formatDuration,
+  linesFromOutputText,
   messageFiles,
   rootChildren,
   rootNode,
   MAX_CONSOLE_LINES,
 } from "./model";
 import {
+  applyBuildEvent,
+  applyBuildEvents,
   BUILD_TASK_ID,
   followLaunchBuild,
   rerunBuild,
@@ -43,6 +47,7 @@ import {
   stopBuild,
   useBuildRun,
   type BuildBackend,
+  type BuildState,
 } from "./store";
 
 const err = (path: string | null, line: number, text = "cannot find symbol"): BuildMessage => ({
@@ -130,6 +135,110 @@ describe("build model", () => {
     ]);
     const many = appendOutput([], "x\n".repeat(MAX_CONSOLE_LINES + 5), "out");
     expect(many).toHaveLength(MAX_CONSOLE_LINES);
+  });
+});
+
+function applyBuildEventsPerEvent(s: BuildState, events: readonly BuildEvent[]): BuildState {
+  let state = s;
+  for (const e of events) state = { ...state, ...applyBuildEvent(state, e) };
+  return state;
+}
+
+describe("build store batch flush", () => {
+  it("matches per-event state and appends console output once per batch", () => {
+    const initial: BuildState = {
+      request: 1,
+      kind: "build",
+      file: null,
+      cmake: null,
+      formatVerify: null,
+      publishOptions: null,
+      dotnetCommand: null,
+      rerunAction: null,
+      title: "old",
+      system: "gradle",
+      status: "running",
+      message: null,
+      durationMs: null,
+      messages: [{ severity: "info", text: "prior", path: null, range: null, code: null }],
+      lines: linesFromOutputText("seed\n".repeat(19_990), "out"),
+      dropped: 0,
+      files: [],
+      selected: null,
+      stepCwd: "/old",
+    };
+    const warnMsg = warn("/p/App.java", 2);
+    const events: BuildEvent[] = [
+      { kind: "started", system: "maven", title: "first build" },
+      { kind: "step", command: "mvn -pl core compile", cwd: "/p/core" },
+      { kind: "output", text: "line-a\nline-b\n", stderr: false },
+      { kind: "message", message: warnMsg },
+      { kind: "output", text: "stderr line\n", stderr: true },
+      { kind: "progress", message: "halfway", fraction: null },
+      { kind: "started", system: "maven", title: "restarted" },
+      { kind: "step", command: "mvn -pl app compile", cwd: "/p/app" },
+      { kind: "output", text: "after restart\n", stderr: false },
+      { kind: "output", text: "line1\nline2\nline3\n", stderr: false },
+      { kind: "message", message: err("/p/App.java", 9) },
+      { kind: "step", command: "mvn test", cwd: "/p" },
+      { kind: "output", text: "tail\n", stderr: false },
+    ];
+    const expected = applyBuildEventsPerEvent(initial, events);
+
+    const appendSpy = vi.spyOn(buildModel, "appendConsoleLines");
+    const batched = applyBuildEvents(initial, events);
+    expect(appendSpy).toHaveBeenCalledTimes(1);
+    appendSpy.mockRestore();
+
+    expect(batched.lines).toEqual(expected.lines);
+    expect(batched.dropped).toBe(expected.dropped);
+    expect(batched.messages).toEqual(expected.messages);
+    expect(batched.stepCwd).toBe(expected.stepCwd);
+    expect(batched.title).toBe(expected.title);
+    expect(batched.system).toBe(expected.system);
+    expect(batched.message).toBe(expected.message);
+    expect(batched.dropped).toBeGreaterThan(0);
+  });
+
+  it("applies the finished-build output filter like executeBuild flush", () => {
+    const initial: BuildState = {
+      request: 1,
+      kind: "build",
+      file: null,
+      cmake: null,
+      formatVerify: null,
+      publishOptions: null,
+      dotnetCommand: null,
+      rerunAction: null,
+      title: "done",
+      system: "maven",
+      status: "success",
+      message: null,
+      durationMs: 1000,
+      messages: [],
+      lines: linesFromOutputText("keep\n".repeat(MAX_CONSOLE_LINES - 5), "out"),
+      dropped: 0,
+      files: [],
+      selected: null,
+      stepCwd: null,
+    };
+    const events: BuildEvent[] = [
+      { kind: "progress", message: "late progress", fraction: null },
+      { kind: "output", text: "late-out\n", stderr: false },
+      { kind: "step", command: "late-step", cwd: "/late" },
+      { kind: "message", message: warn("/p/Late.java", 1) },
+    ];
+    const accept = (e: BuildEvent) => e.kind === "output" || e.kind === "step";
+    const expected = applyBuildEventsPerEvent(initial, events.filter(accept));
+    const batched = applyBuildEvents(initial, events, accept);
+    expect(batched).toMatchObject({
+      lines: expected.lines,
+      dropped: expected.dropped,
+      stepCwd: expected.stepCwd,
+      title: initial.title,
+      messages: initial.messages,
+      message: initial.message,
+    });
   });
 });
 

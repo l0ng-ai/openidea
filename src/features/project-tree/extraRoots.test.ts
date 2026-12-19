@@ -258,19 +258,6 @@ describe("library reveal root selection", () => {
       expected: `${GRADLE}/sourceHash/a-1.0-sources.jar!/x/A.java`,
     },
     {
-      name: "an unregistered archive inside the project",
-      requested: "jar:file:///p/lib/a.jar!/x/A.class",
-      roots: [],
-      expected: null,
-    },
-    {
-      name: "an unregistered archive inside a workspace member",
-      requested: "/member/lib/a.jar!/x/A.class",
-      roots: [],
-      members: ["/member"],
-      expected: null,
-    },
-    {
       name: "an unregistered archive inside a broader library folder",
       requested: "jar:file:///jdk8/jre/lib/rt.jar!/java/lang/String.class",
       roots: ["/jdk8"],
@@ -305,6 +292,21 @@ describe("library reveal root selection", () => {
       const key = model.keyOfPath.get(expected)!;
       expect(visibleInfo(model, useProjectTree.getState().expanded).visible.has(key)).toBe(true);
     });
+  });
+
+  it.each([
+    { name: "the project", requested: "jar:file:///p/lib/a.jar!/x/A.class", members: undefined },
+    { name: "a workspace member", requested: "/member/lib/a.jar!/x/A.class", members: ["/member"] },
+  ])("reveals an unregistered archive inside $name in place, below its folder", ({ requested, members }) => {
+    setProjectFsForTests(new MemoryFs({ "/p/pom.xml": "x" }, "/p"), "/p");
+    initProjectTree("/p", "proj", members);
+    const entry = requested.replace("jar:file://", "");
+    const archive = entry.slice(0, entry.indexOf("!/"));
+    expect(revealPath(requested)).toBe(true);
+    const { expanded, revealRequest } = useProjectTree.getState();
+    expect(revealRequest?.path).toBe(entry);
+    expect(expanded.has(archive)).toBe(true);
+    expect(expanded.has(`${archive}!/x`)).toBe(true);
   });
 
   it("matches a Windows archive root registered with backslashes", () => {
@@ -442,6 +444,52 @@ describe("library files in java-analyzer's cache", () => {
     ).toBe(true);
     expect(useProjectTree.getState().revealRequest?.path).toBe("/m2/foo-1.0.jar!/org/demo/Foo.class");
     expect(asked).not.toHaveBeenCalled();
+  });
+
+  const registerJdkModuleRoot = () => {
+    const root = "/jdk21/lib/src.zip!/java.base";
+    unregister();
+    unregister = registerProjectViewRoot({
+      id: "externalLibraries",
+      label: "External Libraries",
+      icon: "library",
+      readOnly: true,
+      children: [
+        {
+          label: "Libraries",
+          icon: "library",
+          children: [{ label: "java.base", icon: "library", path: root }],
+        },
+      ],
+    });
+    return root;
+  };
+
+  it("reveals a JDK module source from a jdt URI when src.zip is listed per module", () => {
+    const root = registerJdkModuleRoot();
+    const asked = answer(async () => null);
+    const uri =
+      "jdt://contents/java.base/java.lang/String.class?=p/%5C/jdk21%5C/lib%5C/jrt-fs.jar%3Cjava.lang%28String.class";
+    expect(revealPath(uri)).toBe(true);
+    expect(useProjectTree.getState().revealRequest?.path).toBe(`${root}/java/lang/String.java`);
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  it("reveals a materialized JDK source when src.zip is listed per module", async () => {
+    const root = registerJdkModuleRoot();
+    const materialized = "/Users/me/Caches/java-analyzer/sources/src/abcdef0123456789/java/lang/String.java";
+    answer(async (p) =>
+      p === materialized
+        ? {
+            archive: "/jdk21/lib/src.zip",
+            entry: "java.base/java/lang/String.java",
+            binaryArchive: null,
+            decompiled: false,
+          }
+        : null,
+    );
+    expect(revealPath(materialized, true)).toBe(false);
+    await vi.waitFor(() => expect(useProjectTree.getState().revealRequest?.path).toBe(`${root}/java/lang/String.java`));
   });
 
   it("does not ask for virtual or untitled .java URIs", () => {
@@ -637,6 +685,32 @@ describe("solution project folders with Dependencies, bin/obj exclusion, and Sel
     initProjectTree(null);
   });
 
+  it("sorts a linked file among the project's files by name, as Rider does", async () => {
+    unregister();
+    unregister = registerProjectViewRoot({
+      id: "dotnetProject:/p/src/App/App.csproj",
+      label: "App",
+      icon: "project-dotnet",
+      path: "/p/src/App",
+      menuPath: "/p/src/App/App.csproj",
+      beforeProject: true,
+      excludeNames: ["bin", "obj"],
+      children: [deps, { label: "stylecop.json", icon: "json", path: "/p/stylecop.json", file: true }],
+    });
+    await loadDir("/p");
+    await loadDir("/p/src");
+    await loadDir("/p/src/App");
+    const model = currentModel();
+    const app = model.roots.find((r) => r.label === "App")!;
+    expect(model.children.get(app.key)!.map((k) => k.label)).toEqual([
+      "Dependencies",
+      "Models",
+      "App.csproj",
+      "Program.cs",
+      "stylecop.json",
+    ]);
+  });
+
   it("defers loading until expanded, then shows Dependencies first and omits bin and obj", async () => {
     const initial = currentModel();
     const sln = initial.roots[0]!;
@@ -704,6 +778,39 @@ describe("solution project folders with Dependencies, bin/obj exclusion, and Sel
       expect(key).toBe("/p/src/App/Models/Order.cs");
       expect(visibleInfo(model, useProjectTree.getState().expanded).visible.has(key!)).toBe(true);
     });
+  });
+
+  it("lists only the names a project includes, and reveals the rest in the project folder", async () => {
+    unregister();
+    const fs = new MemoryFs(
+      {
+        "/p/App.csproj": "<Project />",
+        "/p/Program.cs": "class P {}",
+        "/p/.idea/workspace.xml": "<project />",
+      },
+      "/p",
+    );
+    setProjectFsForTests(fs, "/p");
+    initProjectTree("/p", "proj");
+    unregister = registerProjectViewRoot({
+      id: "dotnetProject:/p/App.csproj",
+      label: "App",
+      icon: "project-dotnet",
+      path: "/p",
+      menuPath: "/p/App.csproj",
+      beforeProject: true,
+      excludeNames: ["bin", "obj"],
+      includeNames: ["program.CS"],
+    });
+    expect(revealPath("/p/Program.cs")).toBe(true);
+    await vi.waitFor(() => {
+      const key = currentModel().keyOfPath.get("/p/Program.cs");
+      expect(key && isLibKey(key)).toBe(true);
+    });
+    const listed = [...currentModel().byKey.values()].filter((n) => isLibKey(n.key) && !n.root).map((n) => n.label);
+    expect(listed).toEqual(["Program.cs"]);
+    expect(revealPath("/p/App.csproj")).toBe(true);
+    await vi.waitFor(() => expect(currentModel().keyOfPath.get("/p/App.csproj")).toBe("/p/App.csproj"));
   });
 
   it("reveals files inside a standalone project sitting at the repository root", async () => {

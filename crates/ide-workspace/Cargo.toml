@@ -6,10 +6,12 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+base64.workspace = true
 dunce.workspace = true
 ide-core.workspace = true
 ide-text.workspace = true
 ide-vfs.workspace = true
+ide-unity.workspace = true
 ignore.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }

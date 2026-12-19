@@ -31,6 +31,8 @@ interface CoverageState {
   visible: boolean;
   /** Coverage tool window filter: hide fully covered files. */
   hideFullyCovered: boolean;
+  /** Coverage tool window filter: only files with local VCS changes. */
+  showOnlyModified: boolean;
 }
 
 export const useCoverage = create<CoverageState>(() => ({
@@ -38,6 +40,7 @@ export const useCoverage = create<CoverageState>(() => ({
   activeId: null,
   visible: false,
   hideFullyCovered: false,
+  showOnlyModified: false,
 }));
 
 export function captureCoverageProject() {
@@ -101,6 +104,10 @@ export function setCoverageVisible(visible: boolean) {
 
 export function setHideFullyCovered(hideFullyCovered: boolean) {
   useCoverage.setState({ hideFullyCovered });
+}
+
+export function setShowOnlyModified(showOnlyModified: boolean) {
+  useCoverage.setState({ showOnlyModified });
 }
 
 export function resetCoverage() {

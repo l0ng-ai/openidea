@@ -857,6 +857,7 @@ mod tests {
             options: vec![],
             questions: vec![],
             form: None,
+            url_elicitation: None,
             chosen: None,
         };
         t.push(permission(1));
