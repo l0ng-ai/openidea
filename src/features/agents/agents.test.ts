@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { iconMarkup } from "@/ui/icons";
 import type { AgentConfigOption, AgentEntry, AgentProvider, AgentStatus, AgentTask } from "@/bindings";
 import {
   applyCompletion,
@@ -107,6 +108,33 @@ describe("providerLogo", () => {
     expect(name).toBe(providerLogo({ id: "other", icon: { url: svg("a") } }));
     expect(name).not.toBe(providerLogo({ id: "mine", icon: { url: svg("b") } }));
     expect(name).not.toBe(providerLogo({ id: "mine", icon: { url: svg("a"), urlDark: svg("b") } }));
+  });
+
+  it("reads an entry's images once, and names the same image alike in a refreshed entry", () => {
+    const entry = () => ({ id: "mine", icon: { url: svg("once"), urlDark: svg("once dark") } });
+    const agent = entry();
+    const name = providerLogo(agent);
+    const stringify = vi.spyOn(JSON, "stringify");
+    try {
+      expect(providerLogo(agent)).toBe(name);
+      expect(providerLogo({ ...agent })).toBe(name);
+      expect(stringify).not.toHaveBeenCalled();
+    } finally {
+      stringify.mockRestore();
+    }
+    expect(providerLogo(entry())).toBe(name);
+  });
+
+  it("keeps each agent's own fallback when agents share an icon object", () => {
+    const icon = { url: svg("shared") };
+    const mine = providerLogo({ id: "mine", icon });
+    const copy = providerLogo({ id: "work", base: "claude", icon });
+    expect(iconMarkup(mine)?.replace(/data-icon="[^"]*"/, "")).toBe(
+      iconMarkup("toolwindow-agents")?.replace(/data-icon="[^"]*"/, ""),
+    );
+    expect(copy).not.toBe(mine);
+    expect(providerLogo({ id: "mine", icon })).toBe(mine);
+    expect(providerLogo({ id: "claude", icon })).toBe(copy);
   });
 
   it("uses the registry's icon only for agents without a bundled logo", () => {

@@ -119,17 +119,27 @@ export function providerIcon(provider: string, base?: string | null): string {
   return isIconName(`agent-${id}`) ? `agent-${id}` : "toolwindow-agents";
 }
 
+type LogoSource = Partial<Pick<AgentIcon, "url" | "urlDark" | "registryUrl">>;
+
+/** Logo names by agent entry, then by bundled logo: naming an image reads all of it. */
+const logoNames = new WeakMap<LogoSource, Map<string, string>>();
+
 /**
  * The icon name of an agent's logo: the image its agent file names, else the bundled logo, else the
  * ACP Registry's icon, else the generic agents icon. An image that does not load shows the next one.
  */
-export function providerLogo(agent: {
-  id: string;
-  base?: string | null;
-  icon?: Partial<Pick<AgentIcon, "url" | "urlDark" | "registryUrl">> | null;
-}): string {
-  const { url, urlDark, registryUrl } = agent.icon ?? {};
-  let name = providerIcon(agent.id, agent.base);
+export function providerLogo(agent: { id: string; base?: string | null; icon?: LogoSource | null }): string {
+  const bundled = providerIcon(agent.id, agent.base);
+  if (!agent.icon) return bundled;
+  let names = logoNames.get(agent.icon);
+  if (!names) logoNames.set(agent.icon, (names = new Map()));
+  let name = names.get(bundled);
+  if (name === undefined) names.set(bundled, (name = imageLogo(agent.icon, bundled)));
+  return name;
+}
+
+function imageLogo({ url, urlDark, registryUrl }: LogoSource, bundled: string): string {
+  let name = bundled;
   if (registryUrl && name === "toolwindow-agents")
     name = logoIcon({ light: registryUrl, dark: registryUrl, fallback: name, black: true });
   const light = url ?? urlDark;
