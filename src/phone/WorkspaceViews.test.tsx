@@ -93,11 +93,55 @@ it("offers projects for a live desktop and Connect for a disconnected host", () 
   expect(onConnect).toHaveBeenCalledExactlyOnceWith(peer);
 });
 
-it("keeps host projects collapsed on the home screen and opens host details on demand", () => {
-  const { onConnect } = home();
+it("shows saved local, bridged remote and direct projects inline under collapsible hosts", () => {
+  const { onConnect, onOpen, onAllow } = home();
+  const localRow = screen.getByRole("button", { name: /Open app on Studio/ });
+  const bridgedRow = screen.getByRole("button", { name: /Open app on Lab via Studio/ });
+  const directRow = screen.getByRole("button", { name: /Open app on Orbit/ });
+  expect(localRow).toHaveTextContent("Local");
+  expect(bridgedRow).toHaveTextContent("SSH · Lab");
+  expect(directRow).toHaveTextContent("Direct");
+
+  fireEvent.click(bridgedRow);
+  expect(onOpen).toHaveBeenCalledExactlyOnceWith(via);
+  expect(onConnect).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: /Actions for app on Lab via Studio/ }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Connect without Studio" }));
+  expect(onAllow).toHaveBeenCalledExactlyOnceWith(via);
+
+  fireEvent.click(screen.getByRole("button", { name: "Collapse projects on Studio" }));
   expect(screen.queryByRole("button", { name: /Open app on Lab via Studio/ })).toBeNull();
+  expect(screen.getByRole("button", { name: /Open app on Orbit/ })).toBeVisible();
+  expect(onConnect).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Expand projects on Studio" }));
+  expect(screen.getByRole("button", { name: /Open app on Lab via Studio/ })).toBeVisible();
+
   fireEvent.click(screen.getByRole("button", { name: "Connect to Studio" }));
   expect(onConnect).toHaveBeenCalledExactlyOnceWith(desktop);
+});
+
+it("searches inline projects across hosts and caps long per-host lists until expanded", () => {
+  const many = Array.from({ length: 7 }, (_, i) => ({
+    ...studio,
+    key: `studio-p${i}`,
+    name: `service-${i}`,
+    path: `/users/dev/service-${i}`,
+    displayPath: `~/service-${i}`,
+    open: false,
+    openedAtMs: 100 - i,
+  }));
+  home({ hosts: [desktop, server], workspaces: [...many, orbit, via] });
+  expect(screen.getByRole("button", { name: /Open service-0 on Studio/ })).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Open service-5 on Studio/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Show 3 more" }));
+  expect(screen.getByRole("button", { name: /Open app on Lab via Studio/ })).toBeVisible();
+
+  fireEvent.click(screen.getByRole("button", { name: "Collapse projects on Studio" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Search projects or hosts" }), { target: { value: "Lab" } });
+  expect(screen.getByRole("button", { name: /Open app on Lab via Studio/ })).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Open app on Orbit/ })).toBeNull();
 });
 
 it("shows both hops, offers direct access to the right remote, and can rename or forget the first hop offline", () => {

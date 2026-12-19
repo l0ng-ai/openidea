@@ -32,7 +32,7 @@ import {
 import { openLayer } from "@/ui/popupState";
 import { ProjectBadge, RemoteKindTag } from "@/workbench/ProjectBadge";
 import mobile from "@/workbench/mobile/MobileShell.module.css";
-import { hostLabels, type PhoneHost, type Workspace } from "@/platform/phoneWorkspace";
+import { hostLabels, isPairedDesktop, type PhoneHost, type Workspace } from "@/platform/phoneWorkspace";
 import gate from "./PhoneGate.module.css";
 import styles from "./WorkspaceViews.module.css";
 
@@ -300,11 +300,18 @@ function ProjectButton({
   detail,
   location = locationOf(w),
   routeLabel = workspaceLabel(w),
+  routeTag,
   showPath = false,
   mode = "home",
   marker,
   id,
-}: RowProps & { location?: string; mode?: "home" | "host" | "picker"; marker?: string; id?: string }) {
+}: RowProps & {
+  location?: string;
+  routeTag?: string;
+  mode?: "home" | "host" | "picker";
+  marker?: string;
+  id?: string;
+}) {
   const t = useTx();
   const kind = transportOf(w);
   const path = `${location}:${w.displayPath}`;
@@ -326,11 +333,27 @@ function ProjectButton({
       <ProjectBadge name={w.name} path={badgeLocation(w)} className={mode === "home" ? styles.avatar : undefined} />
       <span className={styles.text}>
         <span className={styles.line}>
-          <span className={styles.projectName} title={w.name}>
-            {w.name}
-          </span>
+          {mode === "host" ? (
+            <>
+              <span className={styles.projectTitle}>
+                <span className={styles.projectName} title={w.name}>
+                  {w.name}
+                </span>
+                {w.pinned && <Icon name="pin" size={12} className={styles.pinIcon} />}
+              </span>
+              {routeTag && (
+                <span className={styles.routeTag} title={routeTag}>
+                  {routeTag}
+                </span>
+              )}
+            </>
+          ) : (
+            <span className={styles.projectName} title={w.name}>
+              {w.name}
+            </span>
+          )}
         </span>
-        {(mode !== "host" || w.via) && (
+        {mode !== "host" && (
           <span className={styles.location} title={routeLabel}>
             <span className={styles.ellipsis}>{routeLabel}</span>
           </span>
@@ -364,12 +387,13 @@ function ProjectButton({
   );
 }
 
-export function ProjectRow(props: RowProps & { location?: string; nested?: boolean }) {
+export function ProjectRow(props: RowProps & { location?: string; nested?: boolean; direct?: boolean }) {
   const {
     workspace: w,
     selected,
     disabled,
     nested,
+    direct,
     location = locationOf(w),
     onClose,
     onPin,
@@ -378,13 +402,20 @@ export function ProjectRow(props: RowProps & { location?: string; nested?: boole
   } = props;
   const t = useTx();
   const id = useId();
+  const routeTag = nested
+    ? w.via
+      ? (props.routeLabel ?? workspaceLabel(w))
+      : direct
+        ? t("Direct")
+        : t("Local")
+    : undefined;
   const items: MenuItem[] = [];
   if (onPin) items.push({ label: w.pinned ? "Unpin" : "Pin", icon: "pin", run: onPin });
   if (onAllow && directCandidate(w)) items.push({ label: t`Connect without ${w.via}`, icon: "p2p", run: onAllow });
   if (onRemove) items.push({ label: "Remove from Recent Projects", icon: "close", danger: true, run: onRemove });
   return (
     <div className={clsx(styles.row, selected && styles.selected)}>
-      <ProjectButton {...props} id={id} mode={nested ? "host" : "home"} />
+      <ProjectButton {...props} id={id} routeTag={routeTag} mode={nested ? "host" : "home"} />
       {(onClose || items.length > 0) && (
         <div className={styles.rowActions}>
           {onClose && (
@@ -540,10 +571,14 @@ function HostDetails({
   );
 }
 
+const INLINE_PROJECT_LIMIT = 5;
+
 function HostGroup({
   host,
   labels,
   projects,
+  allProjects,
+  searching,
   lastUsed,
   online,
   revealed,
@@ -553,6 +588,8 @@ function HostGroup({
   host: PhoneHost;
   labels: ReadonlyMap<string, string>;
   projects: readonly Workspace[];
+  allProjects: readonly Workspace[];
+  searching: boolean;
   lastUsed: boolean;
   online: boolean;
   revealed: boolean;
@@ -561,11 +598,25 @@ function HostGroup({
 }) {
   const t = useTx();
   const [details, setDetails] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+  const [showAll, setShowAll] = useState(false);
   const slider = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const label = labels.get(host.id)!;
+  const names = useMemo(() => projectLabels(allProjects, labels), [allProjects, labels]);
   const status = connection(host, online);
   const tone = !online || !host.connected ? "neutral" : host.relayed ? "warning" : "success";
+  const hasProjects = projects.length > 0;
+  const expanded = hasProjects && (searching || !collapsed);
+  const ordered = useMemo(
+    () => [...projects].sort((a, b) => Number(b.pinned) - Number(a.pinned) || Number(b.open) - Number(a.open)),
+    [projects],
+  );
+  const priority = ordered.filter((w) => w.pinned || w.open).length;
+  const limit = Math.max(INLINE_PROJECT_LIMIT, priority);
+  const shown = searching || showAll || ordered.length <= limit ? ordered : ordered.slice(0, limit);
+  const remaining = ordered.length - shown.length;
+  const allowDirect = online && isPairedDesktop(host);
   useEffect(() => {
     const row = slider.current;
     if (!revealed || !row) return;
@@ -584,70 +635,105 @@ function HostGroup({
     };
   }, [revealed, onReveal]);
   return (
-    <div
-      ref={slider}
-      className={styles.group}
-      data-revealed={revealed || undefined}
-      onScroll={(e) => {
-        const open = e.currentTarget.scrollLeft > 0;
-        if (open !== revealed) onReveal(open ? host.id : undefined);
-      }}
-    >
-      <div className={styles.row}>
-        <button
-          ref={trigger}
-          type="button"
-          className={styles.host}
-          data-workspace-row=""
-          aria-label={host.connected && online ? t`Projects on ${label}` : t`Connect to ${label}`}
-          onClick={() => (revealed ? onReveal() : actions.onConnect(host))}
-        >
-          <span className={styles.text}>
-            <span className={styles.line}>
-              <span className={clsx(styles.ellipsis, label !== host.name && styles.suffixed)} title={label}>
-                <bdi>{label}</bdi>
-              </span>
-            </span>
-            <span className={styles.meta}>
-              <span aria-hidden="true">
-                <Badge dot tone={tone}>
-                  {status}
-                </Badge>
-              </span>
-              <span className={styles.ellipsis}>
-                {[transportName(host.transport), status, lastUsed && t("Last used")].filter(Boolean).join(" · ")}
-              </span>
-            </span>
-          </span>
-          <Icon name="chevron-right" size={16} className={styles.disclosure} />
-        </button>
-        <IconButton
-          icon="more"
-          iconSize={18}
-          title={t`Host details for ${label}`}
-          aria-haspopup="dialog"
-          onClick={() => setDetails(true)}
-        />
-      </div>
-      <button
-        type="button"
-        className={styles.deleteConnection}
-        aria-label={t`Delete connection to ${label}`}
-        aria-haspopup="dialog"
-        aria-hidden={!revealed}
-        disabled={!revealed}
-        onClick={() => {
-          trigger.current?.focus({ preventScroll: true });
-          actions.onForget(host);
+    <div className={styles.hostItem}>
+      <div
+        ref={slider}
+        className={styles.group}
+        data-revealed={revealed || undefined}
+        onScroll={(e) => {
+          const open = e.currentTarget.scrollLeft > 0;
+          if (open !== revealed) onReveal(open ? host.id : undefined);
         }}
       >
-        <T>Delete</T>
-      </button>
+        <div className={styles.row}>
+          {hasProjects && (
+            <IconButton
+              className={styles.toggle}
+              icon={expanded ? "chevron-down" : "chevron-right"}
+              iconSize={16}
+              aria-expanded={expanded}
+              title={expanded ? t`Collapse projects on ${label}` : t`Expand projects on ${label}`}
+              onClick={() => setCollapsed((c) => !c)}
+            />
+          )}
+          <button
+            ref={trigger}
+            type="button"
+            className={clsx(styles.host, hasProjects && styles.hostWithToggle)}
+            data-workspace-row=""
+            aria-label={host.connected && online ? t`Projects on ${label}` : t`Connect to ${label}`}
+            onClick={() => (revealed ? onReveal() : actions.onConnect(host))}
+          >
+            <span className={styles.text}>
+              <span className={styles.line}>
+                <span className={clsx(styles.ellipsis, label !== host.name && styles.suffixed)} title={label}>
+                  <bdi>{label}</bdi>
+                </span>
+              </span>
+              <span className={styles.meta}>
+                <span aria-hidden="true">
+                  <Badge dot tone={tone}>
+                    {status}
+                  </Badge>
+                </span>
+                <span className={styles.ellipsis}>
+                  {[transportName(host.transport), status, lastUsed && t("Last used")].filter(Boolean).join(" · ")}
+                </span>
+              </span>
+            </span>
+            {!hasProjects && <Icon name="chevron-right" size={16} className={styles.disclosure} />}
+          </button>
+          <IconButton
+            className={styles.moreButton}
+            icon="more"
+            iconSize={18}
+            title={t`Host details for ${label}`}
+            aria-haspopup="dialog"
+            onClick={() => setDetails(true)}
+          />
+        </div>
+        <button
+          type="button"
+          className={styles.deleteConnection}
+          aria-label={t`Delete connection to ${label}`}
+          aria-haspopup="dialog"
+          aria-hidden={!revealed}
+          disabled={!revealed}
+          onClick={() => {
+            trigger.current?.focus({ preventScroll: true });
+            actions.onForget(host);
+          }}
+        >
+          <T>Delete</T>
+        </button>
+      </div>
+      {expanded && (
+        <div className={styles.children}>
+          {shown.map((w) => (
+            <ProjectRow
+              key={w.key}
+              workspace={w}
+              nested
+              direct={host.host}
+              {...names.row(w)}
+              onOpen={() => actions.onOpen(w)}
+              onPin={() => actions.onPin(w)}
+              onRemove={() => actions.onRemove(w)}
+              onAllow={allowDirect ? () => actions.onAllow(w) : undefined}
+            />
+          ))}
+          {remaining > 0 && (
+            <Button variant="ghost" className={styles.moreProjects} onClick={() => setShowAll(true)}>
+              {t`Show ${remaining} more`}
+            </Button>
+          )}
+        </div>
+      )}
       {details && (
         <HostDetails
           host={host}
           label={label}
-          projects={projects}
+          projects={allProjects}
           online={online}
           actions={actions}
           onDismiss={() => setDetails(false)}
@@ -665,23 +751,29 @@ function Hosts(actions: HomeProps) {
   const [revealed, setRevealed] = useState<string>();
   const online = useOnline();
   const labels = hostLabels(hosts);
+  const projectNames = useMemo(() => projectLabels(workspaces, labels), [workspaces, labels]);
   const groups = [
     { server: false, label: t("Paired Computers") },
     { server: true, label: t("Direct Connections") },
   ];
   const hasDesktops = hosts.some((h) => !h.host);
   const hasServers = hosts.some((h) => h.host);
-  const showSearch = hosts.length > 2 || query.length > 0;
+  const showSearch = hosts.length > 2 || workspaces.length > 4 || query.length > 0;
   const showFilter = showSearch && hasDesktops && hasServers;
-  const visible = hosts.filter(
-    (h) =>
-      (!showFilter || servers === undefined || h.host === servers) &&
-      labels.get(h.id)!.toLowerCase().includes(query.trim().toLowerCase()),
-  );
+  const trimmed = query.trim().toLowerCase();
+  const searching = trimmed.length > 0;
+  const visible = hosts.flatMap((h) => {
+    if (showFilter && servers !== undefined && h.host !== servers) return [];
+    const allProjects = workspaces.filter((w) => w.hostId === h.id);
+    const hostMatches = !searching || labels.get(h.id)!.toLowerCase().includes(trimmed);
+    const matchingProjects = hostMatches ? allProjects : allProjects.filter((w) => projectNames.matches(w, query));
+    if (!hostMatches && !matchingProjects.length) return [];
+    return [{ host: h, allProjects, projects: matchingProjects }];
+  });
   return (
     <div className={styles.page} onKeyDown={navigateRows}>
       {showSearch && (
-        <Search label="Search hosts" query={query} setQuery={setQuery}>
+        <Search label="Search projects or hosts" query={query} setQuery={setQuery}>
           {showFilter && (
             <WorkspaceActions
               title={t("Filter hosts")}
@@ -698,17 +790,19 @@ function Hosts(actions: HomeProps) {
       )}
       <div className={styles.list} onScroll={() => setRevealed(undefined)}>
         {groups.map(({ server, label }) => {
-          const group = visible.filter((h) => h.host === server);
+          const group = visible.filter((item) => item.host.host === server);
           return (
             group.length > 0 && (
               <section key={label} className={styles.hostSection}>
                 <h2 className={styles.section}>{label}</h2>
-                {group.map((host) => (
+                {group.map(({ host, allProjects, projects }) => (
                   <HostGroup
                     key={host.id}
                     labels={labels}
                     host={host}
-                    projects={workspaces.filter((w) => w.hostId === host.id)}
+                    projects={projects}
+                    allProjects={allProjects}
+                    searching={searching}
                     lastUsed={!workspaces.length && host === hosts.find((h) => !h.host)}
                     online={online}
                     revealed={revealed === host.id}
@@ -720,7 +814,7 @@ function Hosts(actions: HomeProps) {
             )
           );
         })}
-        {!visible.length && <EmptyState title="No matching hosts" />}
+        {!visible.length && <EmptyState title="No matching connections" />}
       </div>
     </div>
   );
@@ -732,12 +826,10 @@ export function WorkspaceHome(props: HomeProps) {
     <div className={styles.home}>
       <header className={clsx(mobile.appBar, styles.brand)}>
         <h1 className={gate.wordmark}>
-          <Icon name="openidea-mark" size={24} />
-          OpenIDEA
+          <Icon name="openidea-mark" size={22} />
+          <T>Connections</T>
         </h1>
-        <Button variant="ghost" icon="plus" onClick={onAdd}>
-          Add Connection
-        </Button>
+        <IconButton className={styles.addButton} icon="plus" iconSize={20} title="Add Connection" onClick={onAdd} />
       </header>
       <main className={clsx(mobile.pages, styles.island)}>
         <Hosts {...props} />
