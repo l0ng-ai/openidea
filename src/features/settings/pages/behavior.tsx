@@ -17,7 +17,7 @@ import { notifications } from "@/workbench/contributions";
 import { ZOOM_LIMITS } from "@/platform/zoom";
 import { customSchemes } from "@/platform/colorScheme";
 import { formatTimestamp } from "@/platform/dateFormat";
-import { Button, Checkbox, Icon, IconButton, Input, List, Popup, type SelectOption, T } from "@/ui";
+import { Button, Checkbox, IconButton, Input, List, Popup, type SelectOption, T } from "@/ui";
 import { NOTIFICATION_GROUPS } from "@/workbench/notificationStore";
 import {
   ColorSwatches,
@@ -35,10 +35,7 @@ import {
   IDLE_LIMITS,
   PROJECT_COLOR_STRENGTH,
   TREE_STICKY_MAX_ROWS,
-  APP_ICON_CHOICES,
   type Antialiasing,
-  type AppIconChoice,
-  type AppIconValid,
   type BackgroundImageAnchor,
   type BackgroundImageFill,
   type BackgroundImageValid,
@@ -53,7 +50,7 @@ import {
   type PresentationAssistantPosition,
   type PresentationAssistantSize,
 } from "../model/behaviorSchema";
-import { appIconPair, readAppIcon, svgDataUrl } from "../appIcon";
+import { defaultAppIcon, pngDataUrl, readAppIcon } from "../appIcon";
 import { labelMatches } from "../model/pages";
 import { ACCENT_PRESETS, LIMITS, type ThemeId } from "../model/schema";
 import type { PageSpec } from "./spec";
@@ -707,111 +704,72 @@ function BackgroundImageRows() {
   );
 }
 
-const APP_ICON_LABELS: Record<AppIconChoice, string> = {
-  default: "Default",
-  gradient: "Gradient",
-  custom: "Custom",
-};
-
-/** Appearance › App icon: the official icons so far, or the user's own SVGs. */
-function AppIconRows() {
-  const [icon, setIcon] = useSetting<AppIconValid>("appearance.appIcon");
+/** Appearance › App icon: the user's own SVG instead of the installed icon. Applies at once. */
+function AppIconRow() {
   const wayland = usePlatform((s) => s.wayland);
-  const name = useId();
-  const tr = useTx();
-  return (
-    <div className={styles.appIconGroup}>
-      <Row
-        label="App icon"
-        hint={
-          wayland
-            ? "On Wayland the desktop shows the launcher's icon, which this setting does not change"
-            : "Shown in the Dock or taskbar, in shortcuts and in the file manager's menu"
-        }
-      >
-        <div className={styles.appIcons} role="radiogroup" aria-label={tr("App icon")}>
-          {APP_ICON_CHOICES.map((choice) => {
-            const pair = appIconPair({ ...icon, choice });
-            return (
-              <label key={choice} className={styles.appIcon}>
-                <input
-                  type="radio"
-                  name={name}
-                  checked={icon.choice === choice}
-                  onChange={() => setIcon({ ...icon, choice })}
-                />
-                <span className={styles.appIconTile}>
-                  {pair ? (
-                    <>
-                      <img
-                        className={pair.dark !== pair.light ? styles.appIconLight : undefined}
-                        src={svgDataUrl(pair.light)}
-                        alt=""
-                        draggable={false}
-                      />
-                      {pair.dark !== pair.light && (
-                        <img className={styles.appIconDark} src={svgDataUrl(pair.dark)} alt="" draggable={false} />
-                      )}
-                    </>
-                  ) : (
-                    <Icon name="plus" size={16} />
-                  )}
-                </span>
-                <T>{APP_ICON_LABELS[choice]}</T>
-              </label>
-            );
-          })}
-        </div>
-      </Row>
-      <Indented>
-        {icon.choice === "custom" ? (
-          <>
-            <AppIconFile label="Light mode" svg={icon.light} onChange={(light) => setIcon({ ...icon, light })} />
-            <AppIconFile label="Dark mode" svg={icon.dark} onChange={(dark) => setIcon({ ...icon, dark })} />
-          </>
-        ) : (
-          <Toggle
-            label="Follow the light and dark mode of the OS"
-            checked={icon.followSystem}
-            onChange={(followSystem) => setIcon({ ...icon, followSystem })}
-          />
-        )}
-      </Indented>
-    </div>
-  );
-}
-
-function AppIconFile({ label, svg, onChange }: { label: string; svg: string; onChange: (svg: string) => void }) {
   const input = useRef<HTMLInputElement>(null);
+  const choose = useRef<HTMLButtonElement>(null);
+  const [custom, setCustom] = useState<string | null>(null);
   const [error, setError] = useState<string>();
-  const pick = async (file: File | undefined) => {
-    if (!file) return;
+  const tr = useTx();
+  useEffect(() => {
+    if (!isTauri()) return;
+    let live = true;
+    commands.appIconPreview().then(
+      (png) => live && setCustom(png && pngDataUrl(png)),
+      (e: unknown) => console.warn("cannot read the app icon", e),
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+  const change = async (file: File | null) => {
     try {
-      onChange(await readAppIcon(file));
+      const icon = file && (await readAppIcon(file));
+      if (isTauri()) await call(commands.appIconSet(icon && icon.images));
+      setCustom(icon && icon.preview);
       setError(undefined);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
   };
-  const hint = error ?? (svg ? undefined : "A square SVG. Without one, the icon of the other mode is used");
+  const hint =
+    error ??
+    (wayland
+      ? "On Wayland the desktop shows the launcher's icon, which this setting does not change"
+      : "Shown in the Dock or taskbar while OpenIDEA is running");
   return (
-    <Row label={label} hint={hint}>
-      {svg && <img className={styles.appIconPreview} src={svgDataUrl(svg)} alt="" />}
-      <Button size="small" onClick={() => input.current?.click()}>
-        Choose SVG…
-      </Button>
-      {svg && <IconButton icon="close" size="small" title="Remove" aria-label="Remove" onClick={() => onChange("")} />}
-      <input
-        ref={input}
-        type="file"
-        accept=".svg,image/svg+xml"
-        hidden
-        onChange={(e) => {
-          void pick(e.target.files?.[0]);
-          e.target.value = "";
-        }}
-      />
-    </Row>
+    <div className={styles.appIconGroup}>
+      <Row label="App icon" hint={hint}>
+        <img className={styles.appIconPreview} src={custom ?? defaultAppIcon} alt="" draggable={false} />
+        <Button ref={choose} size="small" onClick={() => input.current?.click()}>
+          Choose SVG…
+        </Button>
+        {custom && (
+          <Button
+            size="small"
+            onClick={() => {
+              choose.current?.focus();
+              void change(null);
+            }}
+          >
+            Reset
+          </Button>
+        )}
+        <input
+          ref={input}
+          type="file"
+          accept=".svg,image/svg+xml"
+          aria-label={tr("App icon")}
+          hidden
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (file) void change(file);
+          }}
+        />
+      </Row>
+    </div>
   );
 }
 
@@ -1320,7 +1278,7 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             kind: "custom",
             label: "App icon",
             keywords: ["logo", "Dock icon", "taskbar icon", "custom icon", "SVG"],
-            component: AppIconRows,
+            component: AppIconRow,
           },
         ],
       },

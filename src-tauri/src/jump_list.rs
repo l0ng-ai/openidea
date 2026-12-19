@@ -64,11 +64,10 @@ mod imp {
 
     pub fn refresh(app: &tauri::AppHandle, items: Vec<RecentProject>) {
         let app_id = app.config().identifier.clone();
-        let icon = crate::app_icon::ico_path(app);
         let worker = std::thread::Builder::new().name("openidea-jump-list".into()).spawn(move || {
             let _guard = UPDATE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let com = ComGuard::new();
-            if let Err(error) = update(&app_id, &items, icon.as_deref()) {
+            if let Err(error) = update(&app_id, &items) {
                 tracing::warn!(%error, "cannot update the taskbar Jump List");
             }
             drop(com);
@@ -101,7 +100,7 @@ mod imp {
         }
     }
 
-    fn update(app_id: &str, items: &[RecentProject], icon: Option<&std::path::Path>) -> windows::core::Result<()> {
+    fn update(app_id: &str, items: &[RecentProject]) -> windows::core::Result<()> {
         let app_id_hstring = HSTRING::from(app_id);
         let visible = visible_items(items);
         unsafe {
@@ -116,7 +115,6 @@ mod imp {
             let collection: IObjectCollection =
                 CoCreateInstance(&EnumerableObjectCollection, None, CLSCTX_INPROC_SERVER)?;
             let exe = HSTRING::from(std::env::current_exe()?.to_string_lossy().as_ref());
-            let icon = icon.map_or_else(|| exe.clone(), HSTRING::from);
             for (name, path) in visible {
                 let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
                 link.SetPath(&exe)?;
@@ -131,7 +129,7 @@ mod imp {
                 if let Some(parent) = path.parent() {
                     link.SetWorkingDirectory(&HSTRING::from(parent.to_string_lossy().as_ref()))?;
                 }
-                link.SetIconLocation(&icon, 0)?;
+                link.SetIconLocation(&exe, 0)?;
                 let properties: IPropertyStore = link.cast()?;
                 let mut title = PROPVARIANT::from(name);
                 let mut app_id_value = PROPVARIANT::from(app_id);
