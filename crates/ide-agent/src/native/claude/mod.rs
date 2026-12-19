@@ -38,7 +38,7 @@ use crate::provider::ProviderSpec;
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long command and model discovery may take. Claude Code loads its plugins, hooks and
 /// settings before it answers `initialize`, which takes well over five seconds on some setups.
-const DISCOVER_TIMEOUT: Duration = Duration::from_secs(60);
+const DISCOVER_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(15) } else { Duration::from_secs(60) };
 /// A stop that arrives this long before its prompt (the two race) still stops it.
 const EARLY_CANCEL: Duration = Duration::from_secs(2);
 
