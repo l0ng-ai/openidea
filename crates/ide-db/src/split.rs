@@ -7,9 +7,13 @@
 //! Offsets are UTF-16 code units, like everything on the IPC boundary.
 
 use crate::DbDriver;
-use ide_core::{IdeError, IdeResult};
+use ide_core::{CancellationToken, IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
 use specta::Type;
+
+fn cancelled(cancel: Option<&CancellationToken>) -> IdeResult<()> {
+    if cancel.is_some_and(CancellationToken::is_cancelled) { Err(IdeError::cancelled()) } else { Ok(()) }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -90,12 +94,72 @@ pub(super) fn clickhouse_keyword<'a>(sql: &mut &'a str) -> Option<&'a str> {
 
 /// Every statement of `text` that contains more than whitespace and comments.
 pub fn split(text: &str, driver: DbDriver) -> Vec<SqlStatement> {
-    split_with(text, driver, ";".into()).0
+    split_until(text, driver, None).expect("an uncancellable split")
+}
+
+/// [`split`], stopping when `cancel` is set.
+pub fn split_until(text: &str, driver: DbDriver, cancel: Option<&CancellationToken>) -> IdeResult<Vec<SqlStatement>> {
+    Ok(split_with(text, driver, ";".into(), cancel)?.0)
 }
 
 /// [`split`] with the mysql client's `delimiter` in effect at the start; also returns the one in
 /// effect at the end.
-fn split_with(text: &str, driver: DbDriver, mut delimiter: String) -> (Vec<SqlStatement>, String) {
+fn char_at(text: &str, i: usize) -> Option<char> {
+    text.get(i..)?.chars().next()
+}
+
+fn prev_char(text: &str, i: usize) -> Option<char> {
+    text.get(..i)?.chars().next_back()
+}
+
+fn next_at(text: &str, i: usize) -> usize {
+    char_at(text, i).map_or(i.min(text.len()), |c| i + c.len_utf8())
+}
+
+fn skip_chars(text: &str, mut i: usize, n: usize) -> usize {
+    for _ in 0..n {
+        i = next_at(text, i);
+    }
+    i
+}
+
+fn char_n(text: &str, i: usize, n: usize) -> Option<char> {
+    char_at(text, skip_chars(text, i, n))
+}
+
+fn last_char_at(text: &str, i: usize, n: usize) -> usize {
+    if n == 0 {
+        return i;
+    }
+    let after = skip_chars(text, i, n);
+    prev_char(text, after).map_or(i, |c| after - c.len_utf8())
+}
+
+fn boundary_at_or_after(text: &str, mut i: usize) -> usize {
+    i = i.min(text.len());
+    while i < text.len() && !text.is_char_boundary(i) {
+        i += 1;
+    }
+    i
+}
+
+/// Walk `from` to `to` (byte offsets on char boundaries) and return the UTF-16 offset of `to`.
+fn utf16_to(text: &str, mut from: usize, mut u16: u32, to: usize) -> u32 {
+    let to = boundary_at_or_after(text, to.min(text.len()));
+    while from < to {
+        let c = char_at(text, from).expect("char boundary");
+        u16 += c.len_utf16() as u32;
+        from += c.len_utf8();
+    }
+    u16
+}
+
+fn split_with(
+    text: &str,
+    driver: DbDriver,
+    mut delimiter: String,
+    cancel: Option<&CancellationToken>,
+) -> IdeResult<(Vec<SqlStatement>, String)> {
     let mysql = driver == DbDriver::Mysql;
     let clickhouse = driver == DbDriver::Clickhouse;
     // PL/SQL: `;` inside BEGIN…END / DECLARE…END blocks does not terminate a statement.
@@ -105,20 +169,12 @@ fn split_with(text: &str, driver: DbDriver, mut delimiter: String) -> (Vec<SqlSt
     let sqlite = driver == DbDriver::Sqlite;
     let sql_server = driver == DbDriver::SqlServer;
     let nested_comments = clickhouse || postgres || sql_server;
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
-    // UTF-16 offset of each char index (plus the end).
-    let mut u16_at = Vec::with_capacity(chars.len() + 1);
-    let mut u = 0u32;
-    for &(_, c) in &chars {
-        u16_at.push(u);
-        u += c.len_utf16() as u32;
-    }
-    u16_at.push(u);
-    let byte_at = |i: usize| chars.get(i).map_or(text.len(), |c| c.0);
+    cancelled(cancel)?;
 
     let mut out = Vec::new();
     let mut state = State::Code;
     let mut start = 0usize;
+    let mut start_u16 = 0u32;
     // Whether the current segment has anything but whitespace / comments.
     let mut has_code = false;
     let mut i = 0usize;
@@ -145,64 +201,70 @@ fn split_with(text: &str, driver: DbDriver, mut delimiter: String) -> (Vec<SqlSt
     // The next statement starts at `$at`, with nothing open.
     macro_rules! next_statement {
         ($at:expr) => {{
-            start = $at;
+            let at = boundary_at_or_after(text, $at);
+            start_u16 = utf16_to(text, start, start_u16, at);
+            start = at;
             has_code = false;
             (depth, declarations, block, package, script, defines) = (0, false, false, false, false, false);
             (body, parens, last_semi) = (Body::None, 0, None);
         }};
     }
-    let push = |out: &mut Vec<SqlStatement>, s: usize, e: usize, has_code: bool| {
+    let push = |out: &mut Vec<SqlStatement>, start: usize, start_u16: u32, end: usize, has_code: bool| {
         if !has_code {
             return;
         }
-        let seg = &text[byte_at(s)..byte_at(e)];
+        let start = start.min(text.len());
+        let end = end.min(text.len());
+        if start > end {
+            return;
+        }
+        let seg = &text[start..end];
         let lead = seg.len() - seg.trim_start().len();
         let trimmed = seg.trim();
         if trimmed.is_empty() {
             return;
         }
-        let lead_chars = seg[..lead].chars().count();
-        let len_chars = trimmed.chars().count();
-        out.push(SqlStatement {
-            from: u16_at[s + lead_chars],
-            to: u16_at[s + lead_chars + len_chars],
-            text: trimmed.to_owned(),
-        });
+        let from = start_u16 + utf16_to(text, start, 0, start + lead);
+        let to = from + utf16_to(trimmed, 0, 0, trimmed.len());
+        out.push(SqlStatement { from, to, text: trimmed.to_owned() });
     };
-    while i < chars.len() {
-        let c = chars[i].1;
-        let next = chars.get(i + 1).map(|c| c.1);
+    while i < text.len() {
+        if i.is_multiple_of(4096) {
+            cancelled(cancel)?;
+        }
+        let c = char_at(text, i).expect("char boundary");
+        let next = char_at(text, next_at(text, i));
         // Lines the client reads itself instead of sending them.
         let command = match c {
             'G' | 'g' => sql_server,
             'D' | 'd' => mysql && !has_code,
             _ => false,
         };
-        if command && state == State::Code && starts_line(&chars, i) {
-            if let Some(end) = go_line(&chars, i) {
+        if command && state == State::Code && starts_line(text, i) {
+            if let Some(end) = go_line(text, i) {
                 // sqlcmd and SSMS send the batch so far.
-                push(&mut out, start, i, has_code);
+                push(&mut out, start, start_u16, i, has_code);
                 next_statement!(end);
                 i = end;
                 continue;
             }
-            if let Some((set, end)) = delimiter_line(&chars, i) {
+            if let Some((set, end)) = delimiter_line(text, i) {
                 delimiter = set;
                 next_statement!(end);
                 i = end;
                 continue;
             }
         }
-        if state == State::Code && delimiter != ";" && text[byte_at(i)..].starts_with(delimiter.as_str()) {
-            push(&mut out, start, i, has_code);
-            i += delimiter.chars().count();
+        if state == State::Code && delimiter != ";" && text[i..].starts_with(delimiter.as_str()) {
+            push(&mut out, start, start_u16, i, has_code);
+            i = skip_chars(text, i, delimiter.chars().count());
             next_statement!(i);
             continue;
         }
         match state {
             State::Code => match c {
                 _ if plsql && !has_code && c.is_alphabetic() => {
-                    match plsql_unit(&chars, i) {
+                    match plsql_unit(text, i) {
                         Unit::Sql => {}
                         Unit::Block => block = true,
                         Unit::Subprogram => (block, declarations) = (true, true),
@@ -213,23 +275,23 @@ fn split_with(text: &str, driver: DbDriver, mut delimiter: String) -> (Vec<SqlSt
                     continue;
                 }
                 _ if snowflake && !has_code && c.is_alphabetic() => {
-                    if word_at(&chars, i, "DECLARE") {
+                    if word_at(text, i, "DECLARE") {
                         (script, block, declarations) = (true, true, true);
-                    } else if word_at(&chars, i, "BEGIN") {
+                    } else if word_at(text, i, "BEGIN") {
                         // `BEGIN;`, `BEGIN TRANSACTION`… open a transaction; anything else a block.
-                        let after = skip_ws(&chars, i + 5);
-                        let transaction = chars.get(after).is_none_or(|&(_, c)| c == ';')
-                            || ["TRANSACTION", "WORK", "NAME"].into_iter().any(|w| word_at(&chars, after, w));
+                        let after = skip_ws(text, skip_chars(text, i, 5));
+                        let transaction = char_at(text, after).is_none_or(|c| c == ';')
+                            || ["TRANSACTION", "WORK", "NAME"].into_iter().any(|w| word_at(text, after, w));
                         (script, block) = (!transaction, !transaction);
                     } else {
-                        defines = ["CREATE", "WITH", "EXECUTE"].into_iter().any(|w| word_at(&chars, i, w));
+                        defines = ["CREATE", "WITH", "EXECUTE"].into_iter().any(|w| word_at(text, i, w));
                     }
                     has_code = true;
                     // Re-read this character as code (it starts BEGIN / DECLARE).
                     continue;
                 }
                 _ if routines && !has_code && c.is_alphabetic() => {
-                    body = body_of(&chars, i, driver);
+                    body = body_of(text, i, driver);
                     has_code = true;
                     // Re-read this character as code.
                     continue;
@@ -241,12 +303,12 @@ fn split_with(text: &str, driver: DbDriver, mut delimiter: String) -> (Vec<SqlSt
                         && !package
                         && match body {
                             Body::None | Body::Blocks => true,
-                            Body::Trigger => last_semi.is_some_and(|semi| only_end(&chars, semi + 1, i)),
+                            Body::Trigger => last_semi.is_some_and(|semi| only_end(text, next_at(text, semi), i)),
                             Body::Batch => false,
                         };
                     if ends {
-                        push(&mut out, start, if block { i + 1 } else { i }, has_code);
-                        next_statement!(i + 1);
+                        push(&mut out, start, start_u16, if block { next_at(text, i) } else { i }, has_code);
+                        next_statement!(next_at(text, i));
                     } else {
                         has_code = true;
                         last_semi = Some(i);
@@ -254,9 +316,9 @@ fn split_with(text: &str, driver: DbDriver, mut delimiter: String) -> (Vec<SqlSt
                 }
                 _ if body == Body::Blocks
                     && parens == 0
-                    && ["BEGIN", "CASE", "END"].iter().any(|w| keyword_at(&chars, i, w)) =>
+                    && ["BEGIN", "CASE", "END"].iter().any(|w| keyword_at(text, i, w)) =>
                 {
-                    i = block_keyword(&chars, i, driver, &mut depth);
+                    i = block_keyword(text, i, driver, &mut depth);
                     has_code = true;
                 }
                 // Words are read whole: the `E` of `E'…'` starts one, and a `$` inside one quotes nothing.
@@ -264,17 +326,19 @@ fn split_with(text: &str, driver: DbDriver, mut delimiter: String) -> (Vec<SqlSt
                     has_code = true;
                     if matches!(c, 'E' | 'e') && next == Some('\'') {
                         (state, escape_string) = (State::Single, true);
-                        i += 1;
+                        i = next_at(text, i);
                     } else {
-                        while chars.get(i + 1).is_some_and(|&(_, c)| c.is_alphanumeric() || matches!(c, '_' | '$')) {
-                            i += 1;
+                        while char_at(text, next_at(text, i))
+                            .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+                        {
+                            i = next_at(text, i);
                         }
                     }
                 }
                 // Oracle's alternative quoting, `q'[it's]'` or `nq'{…}'`: no `'` or `;` inside ends it.
                 'n' | 'N' | 'q' | 'Q' if plsql => {
                     has_code = true;
-                    if let Some(end) = alternative_quote_end(&chars, i) {
+                    if let Some(end) = alternative_quote_end(text, i) {
                         i = end;
                         continue;
                     }
@@ -297,27 +361,30 @@ fn split_with(text: &str, driver: DbDriver, mut delimiter: String) -> (Vec<SqlSt
                 }
                 '/' if next == Some('*') => {
                     if nested_comments {
-                        let rest = after_nested_block_comment(&text[byte_at(i + 2)..]);
-                        let end = text.len() - rest.len();
-                        i = chars.partition_point(|&(offset, _)| offset < end);
+                        let rest = after_nested_block_comment(&text[skip_chars(text, i, 2)..]);
+                        i = boundary_at_or_after(text, text.len() - rest.len());
                         continue;
                     }
                     // MySQL runs the code of `/*! … */` and MariaDB that of `/*M! … */`: mysqldump's
                     // SETs and triggers are statements made of them alone.
-                    let after = |n: usize| chars.get(i + n).map(|&(_, c)| c);
-                    if mysql && (after(2) == Some('!') || (after(2) == Some('M') && after(3) == Some('!'))) {
+                    if mysql
+                        && (char_n(text, i, 2) == Some('!')
+                            || (char_n(text, i, 2) == Some('M') && char_n(text, i, 3) == Some('!')))
+                    {
                         has_code = true;
                     }
                     state = State::BlockComment;
-                    i += 1;
+                    i = next_at(text, i);
                 }
-                '/' if plsql && ends_line(&chars, i) && starts_line(&chars, i) => {
+                '/' if plsql && ends_line(text, i) && starts_line(text, i) => {
                     // SQL*Plus block terminator: `/` alone on its line ends the statement.
-                    push(&mut out, start, i, has_code);
-                    while chars.get(i).is_some_and(|&(_, c)| c != '\n') {
-                        i += 1;
+                    push(&mut out, start, start_u16, i, has_code);
+                    while char_at(text, i).is_some_and(|c| c != '\n') {
+                        i = next_at(text, i);
                     }
-                    start = i + 1;
+                    let at = next_at(text, i);
+                    start_u16 = utf16_to(text, start, start_u16, at);
+                    start = at;
                     has_code = false;
                     depth = 0;
                     declarations = false;
@@ -325,23 +392,23 @@ fn split_with(text: &str, driver: DbDriver, mut delimiter: String) -> (Vec<SqlSt
                     package = false;
                 }
                 // MySQL reads `5--1` as a subtraction.
-                '-' if next == Some('-') && (!mysql || mysql_dash_comment(chars.get(i + 2).map(|c| c.1))) => {
+                '-' if next == Some('-') && (!mysql || mysql_dash_comment(char_n(text, i, 2))) => {
                     state = State::LineComment;
-                    i += 1;
+                    i = next_at(text, i);
                 }
                 '#' if mysql || clickhouse => state = State::LineComment,
                 // The `//` of `file://…` (PUT, GET) or another URL is not a comment.
-                '/' if snowflake && next == Some('/') && chars[..i].last().is_some_and(|&(_, c)| c == ':') => {
+                '/' if snowflake && next == Some('/') && prev_char(text, i) == Some(':') => {
                     has_code = true;
-                    i += 1;
+                    i = next_at(text, i);
                 }
                 '/' if snowflake && next == Some('/') => {
                     state = State::LineComment;
-                    i += 1;
+                    i = next_at(text, i);
                 }
                 '$' if postgres || snowflake => {
                     // `$tag$ … $tag$` (tag may be empty); `$1` parameters are not quotes.
-                    let rest = &text[byte_at(i)..];
+                    let rest = &text[i..];
                     let tag_len = rest[1..].find('$').filter(|&n| {
                         rest[1..1 + n].chars().all(|c| c.is_alphanumeric() || c == '_')
                             && !rest[1..1 + n].starts_with(|c: char| c.is_ascii_digit())
@@ -349,66 +416,63 @@ fn split_with(text: &str, driver: DbDriver, mut delimiter: String) -> (Vec<SqlSt
                     has_code = true;
                     if let Some(n) = tag_len {
                         let tag = &rest[..n + 2];
-                        let body_start = byte_at(i) + tag.len();
+                        let body_start = i + tag.len();
                         let close = text[body_start..].find(tag).map_or(text.len(), |p| body_start + p + tag.len());
-                        // Jump to the char at byte `close`.
-                        while i < chars.len() && chars[i].0 < close {
-                            i += 1;
-                        }
+                        i = boundary_at_or_after(text, close);
                         continue;
                     }
                 }
                 // An unquoted body: `… AS BEGIN … END`, `… AS DECLARE … BEGIN … END`, an alert's
                 // `THEN BEGIN … END`. A column named `begin` is followed by `,`, `)`, `;` or FROM.
-                _ if defines && !script && depth == 0 && scripting_body(&chars, i) => {
+                _ if defines && !script && depth == 0 && scripting_body(text, i) => {
                     script = true;
-                    let body = skip_ws(&chars, i + if word_at(&chars, i, "AS") { 2 } else { 4 });
-                    declarations = word_at(&chars, body, "DECLARE");
-                    i = body - 1;
+                    let body_at = skip_ws(text, skip_chars(text, i, if word_at(text, i, "AS") { 2 } else { 4 }));
+                    declarations = word_at(text, body_at, "DECLARE");
+                    i = body_at;
+                    continue;
                 }
-                _ if script && word_at(&chars, i, "BEGIN") => {
+                _ if script && word_at(text, i, "BEGIN") => {
                     depth += 1;
                     declarations = false;
                 }
-                _ if script && word_at(&chars, i, "CASE") => depth += 1,
-                _ if script && word_at(&chars, i, "END") => {
+                _ if script && word_at(text, i, "CASE") => depth += 1,
+                _ if script && word_at(text, i, "END") => {
                     // `END IF` / `FOR` / `WHILE` / `LOOP` / `REPEAT` close statements that opened no
                     // block; `END` and `END CASE` close what BEGIN and CASE opened.
-                    let after = skip_ws(&chars, i + 3);
-                    let closing = ["IF", "FOR", "WHILE", "LOOP", "REPEAT", "CASE"]
-                        .into_iter()
-                        .find(|w| word_at(&chars, after, w));
+                    let after = skip_ws(text, skip_chars(text, i, 3));
+                    let closing =
+                        ["IF", "FOR", "WHILE", "LOOP", "REPEAT", "CASE"].into_iter().find(|w| word_at(text, after, w));
                     if matches!(closing, None | Some("CASE")) && depth > 0 {
                         depth -= 1;
                     }
-                    i = closing.map_or(i + 3, |w| after + w.len()) - 1;
+                    i = closing.map_or(last_char_at(text, i, 3), |w| last_char_at(text, after, w.len()));
                 }
-                _ if plsql && word_at(&chars, i, "BEGIN") => {
+                _ if plsql && word_at(text, i, "BEGIN") => {
                     depth += 1;
                     declarations = false;
                     has_code = true;
                 }
-                _ if plsql && word_at(&chars, i, "CASE") || plsql && word_at(&chars, i, "LOOP") => {
+                _ if plsql && word_at(text, i, "CASE") || plsql && word_at(text, i, "LOOP") => {
                     depth += 1;
                     has_code = true;
                 }
                 // `DECLARE … BEGIN … END;` is one block: the declarations of a top-level block
                 // end at BEGIN, so their `;` must not split it.
-                _ if plsql && word_at(&chars, i, "DECLARE") => {
+                _ if plsql && word_at(text, i, "DECLARE") => {
                     if depth == 0 {
                         declarations = true;
                     }
                     has_code = true;
                 }
-                _ if plsql && word_at(&chars, i, "END") => {
+                _ if plsql && word_at(text, i, "END") => {
                     // `END IF` closes an IF (which never opened a block); END LOOP / END CASE
                     // close the block their keyword opened. Other ENDs close a block.
-                    let after = skip_ws(&chars, i + 3);
-                    let closing = ["LOOP", "CASE", "IF"].into_iter().find(|w| word_at(&chars, after, w));
+                    let after = skip_ws(text, skip_chars(text, i, 3));
+                    let closing = ["LOOP", "CASE", "IF"].into_iter().find(|w| word_at(text, after, w));
                     if closing != Some("IF") && depth > 0 {
                         depth -= 1;
                     }
-                    i = closing.map_or(i + 3, |w| after + w.len()) - 1;
+                    i = closing.map_or(last_char_at(text, i, 3), |w| last_char_at(text, after, w.len()));
                     has_code = true;
                 }
                 '(' => {
@@ -424,10 +488,10 @@ fn split_with(text: &str, driver: DbDriver, mut delimiter: String) -> (Vec<SqlSt
             },
             State::Single => {
                 if (mysql || clickhouse || snowflake || escape_string) && c == '\\' {
-                    i += 1;
+                    i = next_at(text, i);
                 } else if c == '\'' {
                     if next == Some('\'') {
-                        i += 1;
+                        i = next_at(text, i);
                     } else {
                         (state, escape_string) = (State::Code, false);
                     }
@@ -435,10 +499,10 @@ fn split_with(text: &str, driver: DbDriver, mut delimiter: String) -> (Vec<SqlSt
             }
             State::Double => {
                 if (mysql || clickhouse) && c == '\\' {
-                    i += 1;
+                    i = next_at(text, i);
                 } else if c == '"' {
                     if next == Some('"') {
-                        i += 1;
+                        i = next_at(text, i);
                     } else {
                         state = State::Code;
                     }
@@ -446,14 +510,14 @@ fn split_with(text: &str, driver: DbDriver, mut delimiter: String) -> (Vec<SqlSt
             }
             State::Backtick => {
                 if clickhouse && (c == '\\' || (c == '`' && next == Some('`'))) {
-                    i += 1;
+                    i = next_at(text, i);
                 } else if c == '`' {
                     state = State::Code;
                 }
             }
             State::Bracket => {
                 if sql_server && c == ']' && next == Some(']') {
-                    i += 1;
+                    i = next_at(text, i);
                 } else if c == ']' {
                     state = State::Code;
                 }
@@ -468,14 +532,14 @@ fn split_with(text: &str, driver: DbDriver, mut delimiter: String) -> (Vec<SqlSt
             State::BlockComment => {
                 if c == '*' && next == Some('/') {
                     state = State::Code;
-                    i += 1;
+                    i = next_at(text, i);
                 }
             }
         }
-        i += 1;
+        i = next_at(text, i);
     }
-    push(&mut out, start, chars.len(), has_code);
-    (out, delimiter)
+    push(&mut out, start, start_u16, text.len(), has_code);
+    Ok((out, delimiter))
 }
 
 /// MySQL starts a `--` line comment only when the character after it is an ASCII space or an
@@ -612,26 +676,23 @@ enum Unit {
 }
 
 /// The first `n` words from `i`, upper-cased, as long as only whitespace separates them.
-fn leading_words(chars: &[(usize, char)], mut i: usize, n: usize) -> Vec<String> {
+fn leading_words(text: &str, mut i: usize, n: usize) -> Vec<String> {
     let mut words: Vec<String> = Vec::new();
     while words.len() < n {
-        let word: String = chars[i.min(chars.len())..]
-            .iter()
-            .map(|&(_, c)| c)
-            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
-            .collect();
+        let word: String =
+            text[i.min(text.len())..].chars().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$').collect();
         if word.is_empty() {
             break;
         }
-        i = skip_ws(chars, i + word.chars().count());
+        i = skip_ws(text, i + word.len());
         words.push(word.to_ascii_uppercase());
     }
     words
 }
 
 /// What kind of PL/SQL unit, if any, a statement starting at `i` is.
-fn plsql_unit(chars: &[(usize, char)], i: usize) -> Unit {
-    let words = leading_words(chars, i, 6);
+fn plsql_unit(text: &str, i: usize) -> Unit {
+    let words = leading_words(text, i, 6);
     let w = |n: usize| words.get(n).map_or("", String::as_str);
     match w(0) {
         "DECLARE" | "BEGIN" => return Unit::Block,
@@ -650,8 +711,8 @@ fn plsql_unit(chars: &[(usize, char)], i: usize) -> Unit {
 }
 
 /// The body a statement starting at `i` may hold, by the rule of the dialect's own client.
-fn body_of(chars: &[(usize, char)], i: usize, driver: DbDriver) -> Body {
-    let words = leading_words(chars, i, 4);
+fn body_of(text: &str, i: usize, driver: DbDriver) -> Body {
+    let words = leading_words(text, i, 4);
     let w = |n: usize| words.get(n).map_or("", String::as_str);
     match driver {
         // sqlite3: CREATE [TEMP | TEMPORARY] TRIGGER.
@@ -664,7 +725,7 @@ fn body_of(chars: &[(usize, char)], i: usize, driver: DbDriver) -> Body {
             let n = if (w(1), w(2)) == ("OR", "REPLACE") { 3 } else { 1 };
             if w(0) == "CREATE" && matches!(w(n), "FUNCTION" | "PROCEDURE") { Body::Blocks } else { Body::None }
         }
-        DbDriver::Mysql if mysql_routine(chars, i) => Body::Blocks,
+        DbDriver::Mysql if mysql_routine(text, i) => Body::Blocks,
         // A routine must be alone in its batch, so SQL Server reads the rest of it as the body.
         DbDriver::SqlServer => {
             let n = match (w(0), w(1), w(2)) {
@@ -680,10 +741,10 @@ fn body_of(chars: &[(usize, char)], i: usize, driver: DbDriver) -> Body {
 
 /// Whether a MySQL statement at `i` creates a stored program:
 /// `CREATE [OR REPLACE] [DEFINER = user] [AGGREGATE] {PROCEDURE | FUNCTION | TRIGGER | EVENT}`.
-fn mysql_routine(chars: &[(usize, char)], mut i: usize) -> bool {
+fn mysql_routine(text: &str, mut i: usize) -> bool {
     let word = |i: &mut usize| {
-        let word = leading_words(chars, *i, 1).pop().unwrap_or_default();
-        *i = skip_ws(chars, *i + word.chars().count());
+        let word = leading_words(text, *i, 1).pop().unwrap_or_default();
+        *i = skip_ws(text, *i + word.len());
         word
     };
     if word(&mut i) != "CREATE" {
@@ -695,18 +756,18 @@ fn mysql_routine(chars: &[(usize, char)], mut i: usize) -> bool {
     }
     if next == "DEFINER" {
         // `= 'name'@'host'`, `name@host`, `CURRENT_USER()`…: up to a blank outside quotes.
-        if chars.get(i).is_some_and(|&(_, c)| c == '=') {
-            i = skip_ws(chars, i + 1);
+        if char_at(text, i) == Some('=') {
+            i = skip_ws(text, next_at(text, i));
         }
-        while let Some(&(_, c)) = chars.get(i)
+        while let Some(c) = char_at(text, i)
             && !c.is_whitespace()
         {
-            i += 1;
+            i = next_at(text, i);
             if matches!(c, '\'' | '"' | '`') {
-                i = chars[i..].iter().position(|&(_, q)| q == c).map_or(chars.len(), |n| i + n + 1);
+                i = text[i..].find(c).map_or(text.len(), |n| i + n + c.len_utf8());
             }
         }
-        i = skip_ws(chars, i);
+        i = skip_ws(text, i);
         next = word(&mut i);
     }
     if next == "AGGREGATE" {
@@ -716,31 +777,29 @@ fn mysql_routine(chars: &[(usize, char)], mut i: usize) -> bool {
 }
 
 /// [`word_at`] for a keyword, which a MySQL / T-SQL `@variable` or a qualified `t.end` is not.
-fn keyword_at(chars: &[(usize, char)], i: usize, word: &str) -> bool {
-    word_at(chars, i, word) && chars[..i].last().is_none_or(|&(_, c)| c != '@' && c != '.')
+fn keyword_at(text: &str, i: usize, word: &str) -> bool {
+    word_at(text, i, word) && prev_char(text, i).is_none_or(|c| c != '@' && c != '.')
 }
 
 /// Counts the BEGIN, CASE or END at `i` into the block `depth` of a body. Returns the index of
 /// its last character, or of the word after END that belongs to it.
-fn block_keyword(chars: &[(usize, char)], i: usize, driver: DbDriver, depth: &mut usize) -> usize {
-    if word_at(chars, i, "BEGIN") {
+fn block_keyword(text: &str, i: usize, driver: DbDriver, depth: &mut usize) -> usize {
+    if word_at(text, i, "BEGIN") {
         // T-SQL's BEGIN TRAN, BEGIN DIALOG… are statements.
-        let after = skip_ws(chars, i + 5);
+        let after = skip_ws(text, skip_chars(text, i, 5));
         let statement = driver == DbDriver::SqlServer
-            && ["TRAN", "TRANSACTION", "DISTRIBUTED", "DIALOG", "CONVERSATION"]
-                .iter()
-                .any(|w| word_at(chars, after, w));
+            && ["TRAN", "TRANSACTION", "DISTRIBUTED", "DIALOG", "CONVERSATION"].iter().any(|w| word_at(text, after, w));
         if !statement {
             *depth += 1;
         }
-        return i + 4;
+        return last_char_at(text, i, 5);
     }
-    if word_at(chars, i, "CASE") {
+    if word_at(text, i, "CASE") {
         // Its END closes it, not the block; outside a block it holds no `;` (psql).
         if *depth > 0 {
             *depth += 1;
         }
-        return i + 3;
+        return last_char_at(text, i, 4);
     }
     // MySQL's END IF / LOOP / REPEAT / WHILE close statements that opened no block, and T-SQL's
     // END CONVERSATION is a statement; END CASE / TRY / CATCH close what they name.
@@ -749,35 +808,34 @@ fn block_keyword(chars: &[(usize, char)], i: usize, driver: DbDriver, depth: &mu
         DbDriver::SqlServer => (&["TRY", "CATCH"], &["CONVERSATION"]),
         _ => (&[], &[]),
     };
-    let after = skip_ws(chars, i + 3);
-    let named = closing.iter().chain(neutral).find(|w| word_at(chars, after, w));
+    let after = skip_ws(text, skip_chars(text, i, 3));
+    let named = closing.iter().chain(neutral).find(|w| word_at(text, after, w));
     if named.is_none_or(|w| !neutral.contains(w)) {
         *depth = depth.saturating_sub(1);
     }
-    named.map_or(i + 2, |w| after + w.len() - 1)
+    named.map_or(last_char_at(text, i, 3), |w| last_char_at(text, after, w.len()))
 }
 
 /// The end (`\n` or the end of the text) of a SQL Server `GO` line starting at `i`. As in sqlcmd, a
 /// `--` comment may follow GO and `GO;` is SQL. A repeat count (`GO 2`) is not run here: the line
 /// is left to the server.
-fn go_line(chars: &[(usize, char)], i: usize) -> Option<usize> {
-    if !word_at(chars, i, "GO") {
+fn go_line(text: &str, i: usize) -> Option<usize> {
+    if !word_at(text, i, "GO") {
         return None;
     }
-    let end = chars[i..].iter().position(|&(_, c)| c == '\n').map_or(chars.len(), |n| i + n);
-    let rest: String = chars[i + 2..end].iter().map(|&(_, c)| c).collect();
-    let rest = rest.trim_start();
+    let end = text[i..].find('\n').map_or(text.len(), |n| i + n);
+    let rest = text[skip_chars(text, i, 2)..end].trim_start();
     (rest.is_empty() || rest.starts_with("--")).then_some(end)
 }
 
 /// The mysql client's `DELIMITER x` at `i`: the new delimiter and the end of its line, which the
 /// command takes whole. An argument the client refuses (none, a backslash) leaves it SQL.
-fn delimiter_line(chars: &[(usize, char)], i: usize) -> Option<(String, usize)> {
-    if !word_at(chars, i, "DELIMITER") {
+fn delimiter_line(text: &str, i: usize) -> Option<(String, usize)> {
+    if !word_at(text, i, "DELIMITER") {
         return None;
     }
-    let end = chars[i..].iter().position(|&(_, c)| c == '\n').map_or(chars.len(), |n| i + n);
-    let line: String = chars[i + "DELIMITER".len()..end].iter().map(|&(_, c)| c).collect();
+    let end = text[i..].find('\n').map_or(text.len(), |n| i + n);
+    let line = &text[skip_chars(text, i, "DELIMITER".len())..end];
     let argument = line.strip_prefix([' ', '\t'])?.trim_start_matches([' ', '\t']);
     let delimiter = match argument.chars().next()? {
         quote @ ('\'' | '"' | '`') => argument[1..].split(quote).next().unwrap_or_default(),
@@ -787,23 +845,23 @@ fn delimiter_line(chars: &[(usize, char)], i: usize) -> Option<(String, usize)> 
 }
 
 /// Whether only END, blanks and comments lie in `from..to`: the `;` END `;` ending a SQLite trigger.
-fn only_end(chars: &[(usize, char)], from: usize, to: usize) -> bool {
-    let at = past_blanks(chars, from, to);
-    word_at(chars, at, "END") && past_blanks(chars, at + 3, to) == to
+fn only_end(text: &str, from: usize, to: usize) -> bool {
+    let at = past_blanks(text, from, to);
+    word_at(text, at, "END") && past_blanks(text, skip_chars(text, at, 3), to) == to
 }
 
 /// The first index of `i..to` that is neither whitespace nor in a comment.
-fn past_blanks(chars: &[(usize, char)], mut i: usize, to: usize) -> usize {
-    let starts = |i: usize, s: &str| chars[i..to].iter().map(|&(_, c)| c).take(2).eq(s.chars());
+fn past_blanks(text: &str, mut i: usize, to: usize) -> usize {
+    let starts = |i: usize, s: &str| text.get(i..to).is_some_and(|rest| rest.starts_with(s));
     while i < to {
-        if chars[i].1.is_whitespace() {
-            i += 1;
+        let c = char_at(text, i).expect("char boundary");
+        if c.is_whitespace() {
+            i = next_at(text, i);
         } else if starts(i, "--") {
-            i = chars[i..to].iter().position(|&(_, c)| c == '\n').map_or(to, |n| i + n);
+            i = text[i..to].find('\n').map_or(to, |n| i + n);
         } else if starts(i, "/*") {
-            i = (i + 2..to.saturating_sub(1))
-                .find(|&j| chars[j].1 == '*' && chars[j + 1].1 == '/')
-                .map_or(to, |j| j + 2);
+            let from = skip_chars(text, i, 2);
+            i = text[from..to].find("*/").map_or(to, |n| from + n + 2);
         } else {
             break;
         }
@@ -812,26 +870,25 @@ fn past_blanks(chars: &[(usize, char)], mut i: usize, to: usize) -> usize {
 }
 
 /// Whether the characters at `i` are the keyword `word` (identifier bounds respected).
-fn word_at(chars: &[(usize, char)], i: usize, word: &str) -> bool {
-    let (before, after) = (chars[..i].last().map(|&(_, c)| c), chars.get(i).map(|&(_, c)| c));
+fn word_at(text: &str, i: usize, word: &str) -> bool {
+    let (before, after) = (prev_char(text, i), char_at(text, i));
     before.is_none_or(|c| !c.is_alphanumeric() && c != '_' && c != '$')
         && after.is_some_and(|c| c.is_ascii_alphabetic())
-        && chars[i..].iter().take(word.len()).map(|&(_, c)| c.to_ascii_uppercase()).eq(word.chars())
-        && chars.get(i + word.len()).is_none_or(|&(_, c)| !c.is_alphanumeric() && c != '_' && c != '$')
+        && text[i..].chars().take(word.len()).map(|c| c.to_ascii_uppercase()).eq(word.chars())
+        && char_at(text, skip_chars(text, i, word.len())).is_none_or(|c| !c.is_alphanumeric() && c != '_' && c != '$')
 }
 
 /// The index just past the Oracle `q'…'` or `nq'…'` literal at `i` (the end when unclosed). Its
 /// delimiter closes with `]`, `}`, `)` or `>` after `[`, `{`, `(` or `<`, else with itself.
-fn alternative_quote_end(chars: &[(usize, char)], i: usize) -> Option<usize> {
-    let at = |n: usize| chars.get(n).map(|&(_, c)| c);
-    if chars[..i].last().is_some_and(|&(_, c)| c.is_alphanumeric() || matches!(c, '_' | '$' | '#')) {
+fn alternative_quote_end(text: &str, i: usize) -> Option<usize> {
+    if prev_char(text, i).is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '#')) {
         return None;
     }
-    let q = if matches!(at(i), Some('n' | 'N')) { i + 1 } else { i };
-    if !matches!(at(q), Some('q' | 'Q')) || at(q + 1) != Some('\'') {
+    let q = if matches!(char_at(text, i), Some('n' | 'N')) { next_at(text, i) } else { i };
+    if !matches!(char_at(text, q), Some('q' | 'Q')) || char_n(text, q, 1) != Some('\'') {
         return None;
     }
-    let close = match at(q + 2)? {
+    let close = match char_n(text, q, 2)? {
         '[' => ']',
         '{' => '}',
         '(' => ')',
@@ -839,82 +896,140 @@ fn alternative_quote_end(chars: &[(usize, char)], i: usize) -> Option<usize> {
         c if c.is_whitespace() => return None,
         c => c,
     };
-    let body = q + 3;
-    Some((body..chars.len()).find(|&j| chars[j].1 == close && at(j + 1) == Some('\'')).map_or(chars.len(), |j| j + 2))
+    let mut j = skip_chars(text, q, 3);
+    while j < text.len() {
+        if char_at(text, j) == Some(close) && char_n(text, j, 1) == Some('\'') {
+            return Some(skip_chars(text, j, 2));
+        }
+        j = next_at(text, j);
+    }
+    Some(text.len())
 }
 
 /// Whether `AS` or `THEN` at `i` is followed by a Snowflake Scripting block.
-fn scripting_body(chars: &[(usize, char)], i: usize) -> bool {
-    let Some(word) = ["AS", "THEN"].into_iter().find(|w| word_at(chars, i, w)) else { return false };
-    let body = skip_ws(chars, i + word.len());
-    if word_at(chars, body, "DECLARE") {
+fn scripting_body(text: &str, i: usize) -> bool {
+    let Some(word) = ["AS", "THEN"].into_iter().find(|w| word_at(text, i, w)) else { return false };
+    let body = skip_ws(text, skip_chars(text, i, word.len()));
+    if word_at(text, body, "DECLARE") {
         return true;
     }
-    if !word_at(chars, body, "BEGIN") {
+    if !word_at(text, body, "BEGIN") {
         return false;
     }
-    let after = skip_ws(chars, body + 5);
-    chars.get(after).is_some_and(|&(_, c)| !matches!(c, ',' | ')' | ';')) && !word_at(chars, after, "FROM")
+    let after = skip_ws(text, skip_chars(text, body, 5));
+    char_at(text, after).is_some_and(|c| !matches!(c, ',' | ')' | ';')) && !word_at(text, after, "FROM")
 }
 
 /// Whether only whitespace follows `i` until the end of its line.
-fn ends_line(chars: &[(usize, char)], i: usize) -> bool {
-    chars[i + 1..].iter().take_while(|&&(_, c)| c != '\n').all(|&(_, c)| c.is_whitespace())
+fn ends_line(text: &str, i: usize) -> bool {
+    let mut at = next_at(text, i);
+    while at < text.len() {
+        let c = char_at(text, at).expect("char boundary");
+        if c == '\n' {
+            return true;
+        }
+        if !c.is_whitespace() {
+            return false;
+        }
+        at = next_at(text, at);
+    }
+    true
 }
 
 /// Whether only whitespace precedes `i` since the start of its line.
-fn starts_line(chars: &[(usize, char)], i: usize) -> bool {
-    chars[..i].iter().rev().take_while(|&&(_, c)| c != '\n').all(|&(_, c)| c.is_whitespace())
+fn starts_line(text: &str, mut i: usize) -> bool {
+    while i > 0 {
+        let c = prev_char(text, i).expect("char boundary");
+        if c == '\n' {
+            return true;
+        }
+        if !c.is_whitespace() {
+            return false;
+        }
+        i -= c.len_utf8();
+    }
+    true
 }
 
 /// The index of the first non-whitespace character at or after `i`.
-fn skip_ws(chars: &[(usize, char)], i: usize) -> usize {
-    chars[i..].iter().position(|&(_, c)| !c.is_whitespace()).map_or(chars.len(), |n| i + n)
+fn skip_ws(text: &str, mut i: usize) -> usize {
+    while i < text.len() {
+        let c = char_at(text, i).expect("char boundary");
+        if !c.is_whitespace() {
+            return i;
+        }
+        i = next_at(text, i);
+    }
+    text.len()
 }
 
 /// The statement to run for a caret at `offset` (UTF-16): the one containing
 /// it, else the nearest one before it (caret after `;` or on a blank line
 /// below), else the next one.
 pub fn statement_at(text: &str, offset: u32, driver: DbDriver) -> Option<SqlStatement> {
-    let all = split(text, driver);
+    statement_at_until(text, offset, driver, None).expect("an uncancellable split")
+}
+
+/// [`statement_at`], stopping when `cancel` is set.
+pub fn statement_at_until(
+    text: &str,
+    offset: u32,
+    driver: DbDriver,
+    cancel: Option<&CancellationToken>,
+) -> IdeResult<Option<SqlStatement>> {
+    let all = split_until(text, driver, cancel)?;
     if let Some(s) = all.iter().find(|s| s.from <= offset && offset <= s.to) {
-        return Some(s.clone());
+        return Ok(Some(s.clone()));
     }
     // Between statements: the previous one when only whitespace / `;` separates it from the caret.
     let prev = all.iter().rev().find(|s| s.to <= offset);
     let next = all.iter().find(|s| s.from > offset);
     match (prev, next) {
         (Some(p), Some(n)) => {
-            let gap = utf16_slice(text, p.to, offset);
+            let gap = utf16_slice(text, p.to, offset, cancel)?;
             let blank_lines = gap.matches('\n').count();
-            if blank_lines <= 1 { Some(p.clone()) } else { Some(n.clone()) }
+            if blank_lines <= 1 { Ok(Some(p.clone())) } else { Ok(Some(n.clone())) }
         }
-        (Some(p), None) => Some(p.clone()),
-        (None, n) => n.cloned(),
+        (Some(p), None) => Ok(Some(p.clone())),
+        (None, n) => Ok(n.cloned()),
     }
 }
 
 /// Statements overlapping the UTF-16 range `from..to` (a selection): the
 /// selected text itself, split.
 pub fn statements_in(text: &str, from: u32, to: u32, driver: DbDriver) -> Vec<SqlStatement> {
-    let selected = utf16_slice(text, from, to);
+    statements_in_until(text, from, to, driver, None).expect("an uncancellable split")
+}
+
+/// [`statements_in`], stopping when `cancel` is set.
+pub fn statements_in_until(
+    text: &str,
+    from: u32,
+    to: u32,
+    driver: DbDriver,
+    cancel: Option<&CancellationToken>,
+) -> IdeResult<Vec<SqlStatement>> {
+    let selected = utf16_slice(text, from, to, cancel)?;
     // A DELIMITER above the selection still holds in it.
     let delimiter = if driver == DbDriver::Mysql {
-        split_with(utf16_slice(text, 0, from), driver, ";".into()).1
+        split_with(utf16_slice(text, 0, from, cancel)?, driver, ";".into(), cancel)?.1
     } else {
         ";".into()
     };
-    split_with(selected, driver, delimiter)
+    Ok(split_with(selected, driver, delimiter, cancel)?
         .0
         .into_iter()
         .map(|s| SqlStatement { from: s.from + from, to: s.to + from, ..s })
-        .collect()
+        .collect())
 }
 
-fn utf16_slice(text: &str, from: u32, to: u32) -> &str {
+fn utf16_slice<'a>(text: &'a str, from: u32, to: u32, cancel: Option<&CancellationToken>) -> IdeResult<&'a str> {
     let mut u = 0u32;
     let (mut a, mut b) = (text.len(), text.len());
-    for (i, c) in text.char_indices() {
+    for (n, (i, c)) in text.char_indices().enumerate() {
+        if n.is_multiple_of(4096) {
+            cancelled(cancel)?;
+        }
         if u == from && a == text.len() {
             a = i;
         }
@@ -924,7 +1039,7 @@ fn utf16_slice(text: &str, from: u32, to: u32) -> &str {
         }
         u += c.len_utf16() as u32;
     }
-    if a > b { "" } else { &text[a..b] }
+    Ok(if a > b { "" } else { &text[a..b] })
 }
 
 #[cfg(test)]
@@ -1139,6 +1254,49 @@ mod tests {
         let s = split(sql, DbDriver::Sqlite);
         assert_eq!((s[0].from, s[0].to), (0, 11));
         assert_eq!((s[1].from, s[1].to), (13, 21));
+    }
+
+    fn utf16_len(text: &str) -> u32 {
+        text.chars().map(|c| c.len_utf16() as u32).sum()
+    }
+
+    fn assert_statement_offsets(sql: &str, statements: &[SqlStatement]) {
+        let mut search_from = 0usize;
+        for statement in statements {
+            let at = sql[search_from..]
+                .find(&statement.text)
+                .unwrap_or_else(|| panic!("missing statement {:?}", statement.text))
+                + search_from;
+            assert_eq!(statement.from, utf16_len(&sql[..at]), "{:?}", statement.text);
+            assert_eq!(statement.to, statement.from + utf16_len(&statement.text), "{:?}", statement.text);
+            search_from = at + statement.text.len();
+        }
+    }
+
+    #[test]
+    fn a_large_script_keeps_statement_text_and_utf16_offsets() {
+        let mut sql = String::new();
+        let mut expected = Vec::new();
+        for n in 0..2500 {
+            let statement = format!("select '{n}😀' as \"имя\"");
+            sql.push_str(&statement);
+            sql.push_str(";\n");
+            expected.push(statement);
+        }
+        sql.push_str("/* 😀 /* nested ; */ tail */\nselect 2;\n");
+        expected.push("/* 😀 /* nested ; */ tail */\nselect 2".into());
+        let statements = split(&sql, DbDriver::Postgres);
+        assert_eq!(statements.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), expected);
+        assert_statement_offsets(&sql, &statements);
+
+        let procedure = "CREATE PROCEDURE p()\nBEGIN\n  SELECT '😀';\n  SELECT 2;\nEND";
+        let mysql = format!("DELIMITER //\n{procedure} //\nDELIMITER ;\nCALL p();\n");
+        let mysql_statements = split(&mysql, DbDriver::Mysql);
+        assert_eq!(mysql_statements.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), vec![procedure, "CALL p()"]);
+        assert_statement_offsets(&mysql, &mysql_statements);
+
+        let whole = statements_in(&sql, 0, utf16_len(&sql), DbDriver::Postgres);
+        assert_eq!(whole, statements);
     }
 
     #[test]
@@ -1518,5 +1676,19 @@ mod tests {
             assert_eq!(texts("DELIMITER //\nSELECT 1 //", driver), vec!["DELIMITER //\nSELECT 1 //"]);
             assert_eq!(texts("CREATE PROCEDURE p AS SELECT 1; SELECT 2", driver).len(), 2);
         }
+    }
+
+    #[test]
+    fn a_cancelled_split_stops_before_returning_statements() {
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let sql = "SELECT 1; SELECT 2;";
+        let error = split_until(sql, DbDriver::Sqlite, Some(&cancel)).unwrap_err();
+        assert_eq!(error.kind, ide_core::error::ErrorKind::Cancelled);
+        let error = statement_at_until(sql, 0, DbDriver::Sqlite, Some(&cancel)).unwrap_err();
+        assert_eq!(error.kind, ide_core::error::ErrorKind::Cancelled);
+        let error = statements_in_until(sql, 0, 8, DbDriver::Sqlite, Some(&cancel)).unwrap_err();
+        assert_eq!(error.kind, ide_core::error::ErrorKind::Cancelled);
+        assert_eq!(split(sql, DbDriver::Sqlite).len(), 2);
     }
 }

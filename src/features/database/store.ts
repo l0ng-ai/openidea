@@ -2162,7 +2162,7 @@ export async function runScriptFileOn(
       ? await readDesktopText(filePath)
       : await call(commands.fsReadText(filePath));
     ensureNotCancelled();
-    const parsed = await call(commands.dbStatements(id, text, 0, text.length));
+    const parsed = await call(commands.dbStatements(id, text, 0, text.length, null));
     ensureNotCancelled();
     prepared = true;
     totalStatements = parsed.length;
@@ -2683,7 +2683,7 @@ async function consoleStatements(
   to: number,
   confirmUnsafe?: ConfirmUnsafe,
 ): Promise<SqlStatement[]> {
-  const statements: SqlStatement[] = await call(commands.dbStatements(id, text, from, to));
+  const statements: SqlStatement[] = await call(commands.dbStatements(id, text, from, to, null));
   if (!statements.length) return [];
   const driver = sourceById(id)?.driver ?? "sqlite";
   const bound = await withParams(statements, driver);

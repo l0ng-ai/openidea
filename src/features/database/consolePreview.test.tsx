@@ -12,7 +12,7 @@ import { streamExecution } from "./executeStream.fixture";
 import { useDatabase } from "./store";
 import { provideToolWindowService } from "@/workbench/contributions";
 
-const backend = vi.hoisted(() => ({ execute: vi.fn(), stream: vi.fn(), statements: vi.fn() }));
+const backend = vi.hoisted(() => ({ execute: vi.fn(), stream: vi.fn(), statements: vi.fn(), cancel: vi.fn() }));
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/platform/ipc")>();
@@ -23,6 +23,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       dbExecute: backend.execute,
       dbExecuteStream: backend.stream,
       dbStatements: backend.statements,
+      cancelRequest: backend.cancel,
     },
   };
 });
@@ -78,6 +79,7 @@ beforeEach(() => {
   backend.statements.mockImplementation((_id: unknown, text: string, from: number, to: number) =>
     Promise.resolve({ status: "ok", data: statements(text, from, to) }),
   );
+  backend.cancel.mockReset().mockResolvedValue(undefined);
   backend.execute.mockImplementation((_r: unknown, _id: unknown, submitted: Array<{ text: string }>) =>
     Promise.resolve({
       status: "ok",
@@ -307,7 +309,7 @@ describe("the execution range preview", () => {
       await act(async () => {});
       expect(bordered(view)).toEqual(["SELECT 2"]);
       // The same splitting request an Execute with this caret would make.
-      expect(backend.statements).toHaveBeenCalledWith("pg", doc, 13, 13);
+      expect(backend.statements).toHaveBeenCalledWith("pg", doc, 13, 13, expect.any(Number));
     } finally {
       view.destroy();
     }
@@ -370,6 +372,32 @@ describe("the execution range preview", () => {
         await act(async () => {
           await pending;
         });
+      view.destroy();
+    }
+  });
+
+  it("cancels a stale preview split when the caret moves again", async () => {
+    const doc = "SELECT 1;\nSELECT 2;\nSELECT 3;";
+    let release!: (value: { status: "ok"; data: ReturnType<typeof statements> }) => void;
+    backend.statements.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    const view = makeView(doc, 3);
+    try {
+      await act(async () => {});
+      expect(backend.statements).toHaveBeenCalledTimes(1);
+      const first = backend.statements.mock.calls[0]![4] as number;
+      view.dispatch({ selection: { anchor: 13 } });
+      await act(async () => {});
+      expect(backend.cancel).toHaveBeenCalledWith(first);
+      expect(backend.statements).toHaveBeenCalledTimes(2);
+      release({ status: "ok", data: statements(doc, 3, 3) });
+      await act(async () => {});
+      expect(bordered(view)).toEqual(["SELECT 2"]);
+    } finally {
       view.destroy();
     }
   });

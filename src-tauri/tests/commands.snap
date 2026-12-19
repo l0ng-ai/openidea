@@ -266,7 +266,7 @@ db_set_password                              trusted            project_host bin
 db_set_ssh_secret                            trusted            project_host bindings async
 db_source_folders                            trusted            project_host bindings sync
 db_sources                                   trusted            project_host bindings sync
-db_statements                                trusted            project_host bindings sync
+db_statements                                trusted            project_host bindings async
 db_table_details                             trusted            project_host bindings async
 db_table_grants                              trusted            project_host bindings async
 db_table_page                                trusted            project_host bindings async
