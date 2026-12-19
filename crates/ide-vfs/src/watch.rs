@@ -307,7 +307,10 @@ impl Drop for Inner {
         let watcher = state.watcher.lock().take();
         drop(watcher);
         if let Some(t) = self.thread.take() {
-            let _ = t.join();
+            // The callback can drop the last `Arc<Watcher>` on this thread.
+            if std::thread::current().id() != t.thread().id() {
+                let _ = t.join();
+            }
         }
     }
 }
@@ -2850,5 +2853,64 @@ mod tests {
         let reason = watcher.unwatched_reason().expect("watch limit must be reported");
         assert!(reason.contains("max_user_watches"), "{reason}");
         assert!(reason.contains("cannot watch"), "{reason}");
+    }
+
+    /// The project callback upgrades `Weak<Watcher>` on the debounce thread. If
+    /// that temporary `Arc` is the last strong ref, `Watcher` is dropped there
+    /// and `Drop for Inner` must not join the current thread.
+    #[test]
+    fn dropping_the_last_watcher_on_the_callback_thread_does_not_join_itself() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::write(root.join("changed.rs"), "fn main() {}\n").unwrap();
+
+        let weak = Arc::new(std::sync::OnceLock::<Weak<Watcher>>::new());
+        let (holding_tx, holding_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        let finished = Arc::new(AtomicBool::new(false));
+        let panicked = Arc::new(AtomicBool::new(false));
+        let entered = Arc::new(AtomicBool::new(false));
+
+        let watcher = {
+            let weak = weak.clone();
+            let finished = finished.clone();
+            let panicked = panicked.clone();
+            let entered = entered.clone();
+            Arc::new(
+                Watcher::start(
+                    &root,
+                    vec![],
+                    Arc::new(ide_core::NullSink),
+                    Box::new(move |_| {
+                        if entered.swap(true, Ordering::SeqCst) {
+                            return;
+                        }
+                        let held = weak.get().and_then(Weak::upgrade).expect("watcher still alive");
+                        holding_tx.send(()).expect("test waits for the callback");
+                        release_rx.lock().recv().expect("test drops the owner first");
+                        let drop_held = std::panic::AssertUnwindSafe(|| drop(held));
+                        if std::panic::catch_unwind(drop_held).is_err() {
+                            panicked.store(true, Ordering::SeqCst);
+                        }
+                        finished.store(true, Ordering::SeqCst);
+                    }),
+                )
+                .unwrap(),
+            )
+        };
+        weak.set(Arc::downgrade(&watcher)).unwrap();
+        watcher.report(&[], &[root.join("changed.rs")], &[]);
+
+        holding_rx.recv_timeout(Duration::from_secs(10)).expect("callback holds the upgraded Watcher");
+        drop(watcher);
+        release_tx.send(()).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !finished.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(finished.load(Ordering::SeqCst), "callback thread must finish after dropping the last Watcher");
+        assert!(!panicked.load(Ordering::SeqCst), "dropping Watcher on its own thread must not panic");
     }
 }
