@@ -269,6 +269,24 @@ function inlineTagHtml(tag: string, body: string): string {
   }
 }
 
+/** Attributes DOMPurify never reads as a link, so any text may go back into them. */
+const URI_SAFE_ATTRIBUTES = new Set([
+  "alt",
+  "class",
+  "for",
+  "id",
+  "label",
+  "name",
+  "pattern",
+  "placeholder",
+  "role",
+  "summary",
+  "title",
+  "value",
+  "style",
+  "xmlns",
+]);
+
 /**
  * Puts the inline tags' HTML back where their placeholders are, in the text of the sanitized
  * HTML only. A placeholder can also land in an attribute (`<img alt="{@link Foo}">`), where the
@@ -292,7 +310,7 @@ export function restoreInlineTags(html: string, tags: string[]): string {
         const tag = tags[Number(index)];
         return tag === undefined ? all : (fragment(tag).textContent ?? "");
       });
-      if (isAllowedUri(value)) attr.value = value;
+      if (URI_SAFE_ATTRIBUTES.has(attr.name.toLowerCase()) || isAllowedUri(value)) attr.value = value;
       else el.removeAttribute(attr.name);
     }
   }

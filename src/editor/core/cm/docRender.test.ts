@@ -134,6 +134,13 @@ describe("extractInlineTags", () => {
     },
   );
 
+  it("keeps a text attribute whose tag text looks like a scheme", () => {
+    const { text, html } = extractInlineTags(`<a href="https://example.com" title="{@code Foo}: bar">x</a>`);
+    const root = document.createElement("div");
+    root.innerHTML = restoreInlineTags(markdownToSafeHtml(text), html);
+    expect(root.querySelector("a")?.getAttribute("title")).toBe("Foo: bar");
+  });
+
   it("keeps a code span out of the Markdown, so a_b_c is not italicised", () => {
     const { text } = extractInlineTags("{@code a_b_c}");
     expect(text).not.toContain("a_b_c");
