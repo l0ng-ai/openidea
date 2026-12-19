@@ -166,9 +166,7 @@ pub(crate) fn run(req: Request<'_>) -> IdeResult<SearchSummary> {
     }
 
     if !ctx.ctl.should_stop() {
-        // An explicitly selected directory must be reachable even when an ancestor
-        // ignore file excludes it. Ignore files inside that directory still apply.
-        let read_parent_ignore_files = !matches!(req.scope, SearchScope::Directory { .. } | SearchScope::Files { .. });
+        let read_parent_ignore_files = reads_parent_ignore_files(req.scope, &on_disk);
         walk_files(
             &on_disk,
             req.ignore_rules,
@@ -197,6 +195,28 @@ pub(crate) fn run(req: Request<'_>) -> IdeResult<SearchSummary> {
         cancelled,
         elapsed_ms: u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX),
     })
+}
+
+/// Whether a walk of `roots` applies the ignore files above them. A directory scope on a
+/// folder those files exclude (Find in Files on `venv/pkg` with `venv/` ignored) searches all
+/// of it, minding only the ignore files inside it; any other folder keeps the project's rules.
+pub(crate) fn reads_parent_ignore_files(scope: &SearchScope, roots: &[PathBuf]) -> bool {
+    !(matches!(scope, SearchScope::Directory { .. }) && roots.iter().any(|root| ignored_by_ancestors(root)))
+}
+
+/// Whether the ignore files above `dir` exclude it: listing its parent with them leaves it out.
+fn ignored_by_ancestors(dir: &Path) -> bool {
+    let Some(parent) = dir.parent() else { return false };
+    if !dir.is_dir() {
+        return false;
+    }
+    !WalkBuilder::new(parent)
+        .hidden(false)
+        .max_depth(Some(1))
+        .require_git(ide_core::ignored::inside_git_repo(parent))
+        .build()
+        .flatten()
+        .any(|entry| entry.path() == dir)
 }
 
 /// A per-thread file visitor of [`walk_files`].

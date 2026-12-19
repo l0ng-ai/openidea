@@ -277,6 +277,18 @@ fn searches_ignored_and_hidden_files_but_not_ignored_folders() {
 }
 
 #[test]
+fn directory_scope_keeps_the_projects_ignore_rules_below_a_folder_they_do_not_exclude() {
+    let p = project(&[
+        (".gitignore", b"node_modules/\n"),
+        ("web/app.js", b"needle\n"),
+        ("web/node_modules/lib/index.js", b"needle\n"),
+    ]);
+    let scope = SearchScope::Directory { path: ide_core::IpcPath(p.path().join("web")) };
+    let (views, _) = run(p.path(), &SearchQuery { scope, ..query("needle") });
+    assert_eq!(paths(&views), ["web/app.js"]);
+}
+
+#[test]
 fn directory_scope_searches_recursively_inside_an_ignored_folder() {
     let p = project(&[
         (".gitignore", b"venv/\n"),
