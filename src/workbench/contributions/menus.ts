@@ -101,7 +101,8 @@ export type ContextMenuId =
   | "selectIn"
   | "new"
   | "copyPath"
-  | "copyPasteSpecial";
+  | "copyPasteSpecial"
+  | "renderedDoc";
 
 /**
  * Entries of open menu slots: the native main menu's (src-tauri/src/menu.rs
@@ -155,6 +156,25 @@ export interface MenuGroupContext {
   column?: number;
   /** The tab's input, when the menu is for an editor tab without a path. */
   input?: EditorInput;
+  /** Rendered documentation menu: the right-clicked doc comment. */
+  renderedDoc?: RenderedDocMenuContext;
+}
+
+/** A doc comment rendered in the editor, as the rendered documentation menu names it. */
+export interface RenderedDocMenuContext {
+  path: string;
+  language: string;
+  /** `block` or `line`. */
+  style: string;
+  /** Comment offsets: `start` inclusive, `end` exclusive. */
+  start: number;
+  end: number;
+  /** The comment verbatim, markers included. */
+  text: string;
+  /** The HTML the IDE rendered from `text`. */
+  html: string;
+  /** Whether the view currently shows a plugin's alternate HTML. */
+  translated: boolean;
 }
 
 export interface MenuGroupContribution {
