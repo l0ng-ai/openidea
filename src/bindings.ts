@@ -21996,7 +21996,33 @@ export type SyntaxForeground = {
 /**  Highlight classes sent to the UI, which maps each onto a Lezer tag. */
 export type SyntaxHighlightKind = "keyword" | "string" | "stringSpecial" | "escape" | "regexp" | "atom" | "number" | "constant" | "comment" | "docComment" | "function" | "functionCall" | "builtin" | "type" | "namespace" | "variable" | "selfVariable" | "property" | "attribute" | "macro" | "label" | "tag" | "operator" | "punctuation" | "parameter" | 
 /**  A shell command name (`pgrep`, a script's own function). */
-"command";
+"command" | 
+/**  A class declaration's name (Scala class). */
+"class" | 
+/**  A trait declaration's name (Scala trait). */
+"trait" | 
+/**  An object declaration's name (Scala object). */
+"object" | 
+/**  An enum declaration's name (Scala enum). */
+"enum" | 
+/**  An enum case's name (Scala enum entry). */
+"enumEntry" | 
+/**  A type alias' name (Scala `type Alias = …`). */
+"typeAlias" | 
+/**  A type parameter's name. */
+"typeParameter" | 
+/**  A `val` (Scala field or top-level value). */
+"val" | 
+/**  A `var` (Scala field or top-level variable). */
+"var" | 
+/**  A local `val`/`var` inside a block. */
+"localVariable" | 
+/**  A name bound by a pattern (`case x =>`). */
+"patternVariable" | 
+/**  An `implicit` parameter (Scala implicit parameter). */
+"implicitParameter" | 
+/**  A tag in a documentation comment (`@param`). */
+"docCommentTag";
 
 /**  Highlighted ranges of a whole document, packed like LSP semantic tokens. */
 export type SyntaxHighlights = {
