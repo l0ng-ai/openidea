@@ -3793,6 +3793,7 @@ export const commands = {
 	 *  `background` (`#rrggbb`) paints a new window until its page has loaded.
 	 */
 	windowOpenSettings: (page: string | null, newProjects: boolean, background: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("window_open_settings", { page, newProjects, background })),
+	windowPointerOverOther: () => typedError<boolean, IdeError>(__TAURI_INVOKE("window_pointer_over_other")),
 	/**
 	 *  Signals that this window passed its close checks and waits for peers closing in the same
 	 *  batch/tab group so they hide together in one frame. Returns `false` if the batch was cancelled.
