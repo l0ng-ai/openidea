@@ -41,9 +41,6 @@ CLAUDE.local.md
 !.claude/skills/pr
 !.claude/skills/verify
 
-# build.sh local prefs
-.build.prefs.local
-
 # Local reference screenshots
 pycharm-screenshots/
 dist-phone

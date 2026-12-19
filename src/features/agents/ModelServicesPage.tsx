@@ -300,14 +300,20 @@ function ServiceEditor({
   const ready = !disabled && valid && !needsKey;
   const id = input.trim();
   const canAdd = !!id && !/[{}]/.test(id) && !models.some((m) => m.id === id && m.protocol === protocol);
-  const available = ids.filter((modelId) => !models.some((m) => m.id === modelId));
+  // The Model ID field also narrows a long fetched list.
+  const filter = id.toLowerCase();
+  const available = ids.filter(
+    (modelId) =>
+      !models.some((m) => m.id === modelId && m.protocol === protocol) && modelId.toLowerCase().includes(filter),
+  );
   const allSelected = available.length > 0 && available.every((modelId) => selected.includes(modelId));
   const count = selected.length;
   const toggleAll = () => setSelected(allSelected ? [] : available);
   const addSelected = () => {
     const next = [...models];
     for (const modelId of selected) {
-      if (!next.some((m) => m.id === modelId)) next.push({ id: modelId, enabled: true, protocol });
+      if (!next.some((m) => m.id === modelId && m.protocol === protocol))
+        next.push({ id: modelId, enabled: true, protocol });
     }
     patch({ models: next });
     setSelected([]);

@@ -227,3 +227,20 @@ async fn model_probes_use_the_selected_protocol_not_the_discovery_protocol() {
         mock.join().unwrap();
     }
 }
+
+#[tokio::test]
+async fn a_response_without_a_model_list_is_an_error() {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut item = AiCatalog::read(&legacy()).unwrap().services.remove(0);
+    item.base_url = format!("http://{}", listener.local_addr().unwrap());
+    let mock = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let _: Vec<_> =
+            BufReader::new(&socket).lines().map(Result::unwrap).take_while(|line| !line.is_empty()).collect();
+        let body = r#"{"error":"not a model list"}"#;
+        write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    });
+    assert!(item.list_models().await.is_err());
+    mock.join().unwrap();
+}

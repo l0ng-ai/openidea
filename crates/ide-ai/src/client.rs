@@ -72,11 +72,8 @@ impl AiService {
     /// OpenAI and OpenAI-compatible relays (`GET {base}/models` → `data[].id`).
     async fn list_openai_models(&self, client: &reqwest::Client) -> IdeResult<Vec<String>> {
         let value = self.request(self.protocol, client.get(format!("{}/models", self.endpoint(self.protocol)))).await?;
-        Ok(value["data"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-            .into_iter()
+        Ok(model_list(&value, "data")?
+            .iter()
             .filter_map(|m| m["id"].as_str().filter(|id| valid_id(id)).map(str::to_owned))
             .collect())
     }
@@ -89,14 +86,14 @@ impl AiService {
             let mut url = format!("{}/v1/models", self.endpoint(self.protocol));
             if let Some(id) = &after {
                 url.push_str("?after_id=");
-                url.push_str(id);
+                url.extend(id.bytes().map(|b| match b {
+                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+                    _ => format!("%{b:02X}"),
+                }));
             }
             let value = self.request(self.protocol, client.get(&url)).await?;
-            let mut page: Vec<String> = value["data"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-                .into_iter()
+            let mut page: Vec<String> = model_list(&value, "data")?
+                .iter()
                 .filter_map(|m| m["id"].as_str().filter(|id| valid_id(id)).map(str::to_owned))
                 .collect();
             let has_more = value["has_more"].as_bool().unwrap_or(false);
@@ -122,11 +119,8 @@ impl AiService {
     async fn list_gemini_models(&self, client: &reqwest::Client) -> IdeResult<Vec<String>> {
         let url = format!("{}/v1beta/models", self.endpoint(self.protocol));
         let value = self.request(self.protocol, client.get(&url)).await?;
-        Ok(value["models"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-            .into_iter()
+        Ok(model_list(&value, "models")?
+            .iter()
             .filter(|m| {
                 m["supportedGenerationMethods"]
                     .as_array()
@@ -184,4 +178,9 @@ impl AiService {
             Err(IdeError::unavailable("Invalid model response"))
         }
     }
+}
+
+/// The array of models in a list response; anything else is not a model list.
+fn model_list<'a>(value: &'a Value, field: &str) -> IdeResult<&'a Vec<Value>> {
+    value[field].as_array().ok_or_else(|| IdeError::unavailable("Invalid model list"))
 }
