@@ -86,6 +86,7 @@ impl Harness {
             config_dir: Some(config_dir.clone()),
             pending_dir: pending_dir.clone(),
             cwd: cwd.clone(),
+            remote: false,
         };
         let shim = Shim::new(config, cli.clone(), Arc::new(|line| eprintln!("[claude] {line}")));
         let client = super::super::serve(shim, Arc::new(TestClient { seen: seen.clone(), answers: answers.clone() }));
@@ -1401,6 +1402,121 @@ async fn live_fork_and_rollback() {
     h3.settle().await;
     let answer = last(&h3, &s);
     assert!(answer.contains("APPLE") && !answer.contains("BOAT"), "rolled back: {answer}");
+}
+
+// ---------- version probe ----------
+
+/// A shim connection used only for `initialize` (no session processes).
+struct VersionOnlyCli;
+
+impl Cli for VersionOnlyCli {
+    fn launch(&self, _: &Launch, _: OnStderr) -> std::io::Result<cli::CliIo> {
+        panic!("version probe tests must not launch a session")
+    }
+}
+
+#[cfg(unix)]
+fn fake_claude_version_script(dir: &Path, log: Option<&Path>) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let script = dir.join("fake-claude");
+    let pid_file = dir.join("version.pid");
+    let log_line = log.map(|p| format!("printf 'x\\n' >> '{}'\n", p.display())).unwrap_or_default();
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n{log_line}if [ \"$1\" = \"--version\" ]; then echo $$ > '{}'; exec sleep 60; fi\n",
+            pid_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+#[cfg(unix)]
+fn version_probe_pid(dir: &Path) -> u32 {
+    std::fs::read_to_string(dir.join("version.pid")).unwrap().trim().parse().unwrap()
+}
+
+#[cfg(unix)]
+fn assert_version_probe_gone(pid: u32) {
+    let gone = (0..50).any(|_| {
+        if ide_core::process::process_alive(pid) {
+            std::thread::sleep(Duration::from_millis(20));
+            false
+        } else {
+            true
+        }
+    });
+    assert!(gone, "version probe {pid} still running after the timeout");
+}
+
+#[cfg(unix)]
+async fn initialize_with_program(program: &str, remote: bool) -> (Value, Duration) {
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let answers = Arc::new(Mutex::new(VecDeque::new()));
+    let cwd = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+    let config = Config {
+        program: program.into(),
+        args: Vec::new(),
+        env: Vec::new(),
+        config_dir: None,
+        pending_dir: tempfile::tempdir().unwrap().keep(),
+        cwd: cwd.clone(),
+        remote,
+    };
+    let shim = Shim::new(config, Arc::new(VersionOnlyCli), Arc::new(|_| {}));
+    let client = super::super::serve(shim, Arc::new(TestClient { seen, answers }));
+    let start = std::time::Instant::now();
+    let init = tokio::time::timeout(
+        Duration::from_secs(6),
+        client.request("initialize", json!({ "protocolVersion": 1, "clientCapabilities": { "subagents": {} } }), None),
+    )
+    .await
+    .expect("initialize must answer within six seconds")
+    .unwrap();
+    (init, start.elapsed())
+}
+
+/// A `claude --version` that never returns must not hold up `initialize` past the probe timeout.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hanging_version_probe_does_not_delay_initialize() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = fake_claude_version_script(dir.path(), None);
+    let (init, elapsed) = initialize_with_program(&script.to_string_lossy(), false).await;
+    assert!(elapsed < Duration::from_secs(6), "initialize took {:?}", elapsed);
+    assert!(init["agentInfo"]["version"].is_null());
+    assert_version_probe_gone(version_probe_pid(dir.path()));
+}
+
+/// Two local connections with the same probe key must reuse one `--version` run.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn version_probe_is_cached_across_connections() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("calls");
+    let script = fake_claude_version_script(dir.path(), Some(&log));
+    let program = script.to_string_lossy().into_owned();
+    let (_, first) = initialize_with_program(&program, false).await;
+    assert!(first < Duration::from_secs(6));
+    let (_, second) = initialize_with_program(&program, false).await;
+    assert!(second < Duration::from_millis(500), "cached probe took {:?}", second);
+    assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);
+}
+
+/// A remote launch must not reuse a local cache entry with the same program, cwd and env.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn remote_version_probe_does_not_reuse_the_local_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("calls");
+    let script = fake_claude_version_script(dir.path(), Some(&log));
+    let program = script.to_string_lossy().into_owned();
+    initialize_with_program(&program, false).await;
+    initialize_with_program(&program, true).await;
+    assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 2);
 }
 
 // ---------- pure translations ----------
