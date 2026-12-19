@@ -18,6 +18,7 @@ mod bridge;
 mod ducklake;
 
 use bridge::Bridge;
+pub(crate) use bridge::{JdkCandidates, JdkChoice};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -182,6 +183,11 @@ impl DbManager {
             &source.options,
         ))
         .map_err(|e| IdeError::internal(e.to_string()))?;
+        // Only when set, so approvals recorded before this setting existed stay valid.
+        if !source.jdk_home.is_empty() {
+            settings.extend_from_slice(b"\0jdk-home\0");
+            settings.extend_from_slice(source.jdk_home.as_bytes());
+        }
         if let Some(lake) = &source.duck_lake {
             settings.extend_from_slice(b"\0ducklake\0");
             serde_json::to_writer(&mut settings, lake).map_err(|e| IdeError::internal(e.to_string()))?;
@@ -217,7 +223,8 @@ impl DbManager {
             })
             .ok_or_else(|| IdeError::invalid("Choose an installed DuckDB JDBC driver for the workspace"))?;
         let source = DataSource { url: "jdbc:duckdb:".into(), ..Default::default() };
-        JdbcPool::connect(&source, None, driver, self.jdbc_registry()?.with_file_name("jdbc")).await
+        JdbcPool::connect(&source, None, driver, self.jdbc_registry()?.with_file_name("jdbc"), self.jdk_candidates())
+            .await
     }
 
     pub(crate) async fn prepare_workspace_duckdb_source(
@@ -262,7 +269,7 @@ impl DbManager {
         target
             .properties
             .extend(limits.map(|(name, value)| crate::DbProperty { name: name.into(), value: value.into() }));
-        Ok(WorkspaceDuckDbSource { target, driver, cache })
+        Ok(WorkspaceDuckDbSource { target, driver, cache, jdks: self.jdk_candidates() })
     }
 
     pub(crate) async fn open_pool(
@@ -278,7 +285,8 @@ impl DbManager {
             return crate::Pool::connect(source, password, Some(&self.root)).await;
         }
         let driver = self.approved_jdbc_driver(source, testing)?;
-        JdbcPool::connect(source, password, driver, self.jdbc_registry()?.with_file_name("jdbc"))
+        let cache = self.jdbc_registry()?.with_file_name("jdbc");
+        JdbcPool::connect(source, password, driver, cache, self.jdk_candidates())
             .await
             .map(Box::new)
             .map(crate::Pool::Jdbc)
@@ -301,11 +309,12 @@ pub(crate) struct WorkspaceDuckDbSource {
     target: DataSource,
     driver: DbJdbcDriver,
     cache: PathBuf,
+    jdks: JdkCandidates,
 }
 
 impl WorkspaceDuckDbSource {
     pub(crate) async fn connect(self, password: Option<&str>) -> IdeResult<JdbcPool> {
-        JdbcPool::connect(&self.target, password, self.driver, self.cache).await
+        JdbcPool::connect(&self.target, password, self.driver, self.cache, self.jdks).await
     }
 }
 
@@ -382,6 +391,7 @@ impl JdbcPool {
         password: Option<&str>,
         driver: DbJdbcDriver,
         cache: PathBuf,
+        candidates: JdkCandidates,
     ) -> IdeResult<Self> {
         if source.duck_lake.is_some() {
             return Err(IdeError::invalid("DuckLake catalogs require a DuckLake connection"));
@@ -400,12 +410,13 @@ impl JdbcPool {
             }
             fields.extend([p.name.clone(), p.value.clone()]);
         }
-        Self::open(driver, cache, fields).await
+        let jdk = JdkChoice { home: source.jdk_home.clone(), candidates };
+        Self::open(driver, cache, fields, jdk).await
     }
 
-    async fn open(driver: DbJdbcDriver, cache: PathBuf, fields: Vec<String>) -> IdeResult<Self> {
+    async fn open(driver: DbJdbcDriver, cache: PathBuf, fields: Vec<String>, jdk: JdkChoice) -> IdeResult<Self> {
         driver.validate()?;
-        let bridge = tokio::task::spawn_blocking(move || Bridge::start(&cache, &driver.jars))
+        let bridge = tokio::task::spawn_blocking(move || Bridge::start(&cache, &driver.jars, &jdk))
             .await
             .map_err(|e| IdeError::internal(e.to_string()))??;
         let args: Vec<_> = fields.iter().map(String::as_str).collect();
@@ -773,6 +784,26 @@ fn schema_columns(rows: Vec<Vec<Option<String>>>) -> HashMap<String, Vec<crate::
 mod tests {
     use super::*;
 
+    fn db_jdks() -> JdkCandidates {
+        Arc::new(|| ide_sdk::java::installed_jdks().to_vec())
+    }
+
+    #[test]
+    fn a_new_jdk_home_in_a_project_source_needs_approval_again() -> IdeResult<()> {
+        ide_ssh::secrets::testing::use_memory_store();
+        let tmp = tempfile::tempdir()?;
+        let ssh = Arc::new(ide_ssh::SshManager::new(tmp.path().join("ssh")));
+        let db = DbManager::new(tmp.path().join("project"), tmp.path().join("p.json"), tmp.path().join("h.json"), ssh)
+            .with_global_sources(tmp.path().join("global"));
+        let source = DataSource { id: "a".into(), driver: crate::DbDriver::Jdbc, ..Default::default() };
+        db.approve_jdbc_source(&source)?;
+        db.check_jdbc_project_approval(&source, false)?;
+        let changed = DataSource { jdk_home: "./tools/jdk".into(), ..source };
+        assert!(db.check_jdbc_project_approval(&changed, false).is_err());
+        db.approve_jdbc_source(&changed)?;
+        db.check_jdbc_project_approval(&changed, false)
+    }
+
     #[test]
     fn only_private_jdbc_databases_keep_one_connection() {
         for url in [
@@ -834,7 +865,7 @@ mod tests {
             class_name: "org.duckdb.DuckDBDriver".into(),
             url_template: String::new(),
         };
-        let pool = JdbcPool::connect(&source, None, driver, tmp.path().join("jdbc")).await?;
+        let pool = JdbcPool::connect(&source, None, driver, tmp.path().join("jdbc"), db_jdks()).await?;
         let stop = CancellationToken::new();
         let path = |file| tmp.path().join(file).to_string_lossy().replace('\'', "''");
         let archive = "archive.db:1";
