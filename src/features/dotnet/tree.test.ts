@@ -228,6 +228,8 @@ describe("the .NET solution tree", () => {
       ["Frameworks", [["Microsoft.NETCore.App", ""]]],
       ["Analyzers", [["Analyzers.dll", ""]]],
     ]);
+    // A project reference names its project: opening it selects that project's row, as in Rider.
+    expect(deps[0]!.children![1]!.children!.map((c) => c.target)).toEqual(["/repo/Lib/Lib.csproj"]);
     // Rider's Dependencies menu: Manage NuGet Packages for the project that owns the node (#10983).
     expect(deps[0]!.menuItems).toEqual([
       { kind: "action", action: "dotnet.managePackages", arg: "/repo/App/App.csproj" },

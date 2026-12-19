@@ -1163,7 +1163,8 @@ export function ProjectView() {
   }, []);
 
   const onActivate = useCallback((node: ProjectNode) => {
-    if (!node.dir && !node.placeholder && !node.group) void openClassRow(node, { focus: true });
+    if (node.target) revealPath(node.target, true);
+    else if (!node.dir && !node.placeholder && !node.group) void openClassRow(node, { focus: true });
   }, []);
 
   const onContextMenu = useCallback((node: ProjectNode | null, sel: Set<string>, e: ReactMouseEvent) => {
