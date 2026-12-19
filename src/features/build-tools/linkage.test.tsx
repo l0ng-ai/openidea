@@ -204,6 +204,51 @@ it("re-reads the build model when an applied Groovy or Kotlin script changes", a
   }
 });
 
+it.each([
+  ["/p/a/.mvn/maven.config", false],
+  ["/p/a/.mvn/jvm.config", true],
+] as const)("offers a Maven reload after saving %s (watcher event: %s)", async (path, watched) => {
+  const { useBanner } = useEditorBanners.getState().banners.get("buildTools.loadChanges")!;
+  const { result } = renderHook(() => useBanner("/p/a/pom.xml"));
+  expect(result.current).toBeNull();
+  mocks.model.mockClear().mockResolvedValue({ ...model, maven: { ...model.maven!, stale: true } });
+  vi.useFakeTimers();
+  try {
+    await act(async () => {
+      _emitEditorEvent({ type: "docSaved", doc: 1, path });
+      if (watched) emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [path], removed: [] });
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(mocks.model).toHaveBeenCalledTimes(1);
+    expect(result.current?.actions?.[0]?.label).toBe("Load Maven Changes");
+    expect(mocks.sync).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  ["created", "/p/.mvn/maven.config", 1],
+  ["modified", "C:\\p\\a\\.mvn\\jvm.config", 1],
+  ["removed", "/p/a/.mvn/extensions.xml", 1],
+  ["modified", "/p/a/extensions.xml", 0],
+  ["modified", "/p/a/.mvn/other.config", 0],
+] as const)("checks for external Maven option changes: %s %s", async (kind, path, reloads) => {
+  mocks.model.mockClear().mockResolvedValue({ ...model, maven: { ...model.maven!, stale: true } });
+  if (reloads) mocks.sync.mockResolvedValueOnce(model);
+  vi.useFakeTimers();
+  try {
+    await act(async () => {
+      emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [], removed: [], [kind]: [path] });
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(mocks.model).toHaveBeenCalledTimes(reloads);
+    expect(mocks.sync).toHaveBeenCalledTimes(reloads);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("offers unlink on a root's context menu and persists a confirmed project setting", async () => {
   render(<MavenView />);
   fireEvent.contextMenu(screen.getByText("project-a"));
