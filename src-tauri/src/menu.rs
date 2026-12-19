@@ -150,7 +150,7 @@ struct RenderedMenu {
 
 /// A visible menu row. Unused keymap accelerators are intentionally absent.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum RenderedItem {
+pub(crate) enum RenderedItem {
     Submenu {
         id: String,
         title: String,
@@ -295,6 +295,17 @@ fn render_items(entries: &[Entry], config: &MenuConfig, recent: &[RecentItem]) -
         }
     }
     out
+}
+
+/// The macOS Dock icon's menu: New Window, then the projects of File › Open Recent. AppKit adds the
+/// open windows and Options / Show All Windows / Hide / Quit around them.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn dock_items(config: &MenuConfig, recent: &[RecentItem]) -> Vec<RenderedItem> {
+    let mut entries = vec![act("window.new", "New Window")];
+    if !recent.is_empty() {
+        entries.extend([Entry::Separator, Entry::RecentProjects]);
+    }
+    render_items(&entries, config, recent)
 }
 
 fn structure_key(item: &RenderedItem) -> (u8, &str) {
@@ -821,6 +832,71 @@ mod tests {
         let rendered = render_bar(&entries, &labels, &[]);
         assert_eq!(changed_menus(&render_bar(&entries, &base, &[]), &rendered), ["view"]);
         assert_eq!(rendered.iter().find(|menu| menu.id == "view").unwrap().title, "视图");
+    }
+
+    /// The rows of a Dock menu: `*` marks a disabled header.
+    fn dock_rows(config: &MenuConfig, recent: &[RecentItem]) -> Vec<String> {
+        dock_items(config, recent)
+            .into_iter()
+            .map(|item| match item {
+                RenderedItem::Action { id, text, .. } => format!("{text} ({id})"),
+                RenderedItem::Placeholder { text, .. } => format!("*{text}"),
+                RenderedItem::Separator => "-".into(),
+                other => panic!("unexpected Dock item {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn dock_menu_without_recent_projects_has_only_new_window() {
+        assert_eq!(dock_rows(&MenuConfig::default(), &[]), ["New Window (window.new)"]);
+    }
+
+    #[test]
+    fn dock_menu_lists_the_projects_of_open_recent_in_the_interface_language() {
+        let project = |path: &str, at: f64| ide_workspace::RecentProject {
+            path: path.into(),
+            name: path.rsplit('/').next().unwrap().into(),
+            opened_at_ms: at,
+            branch: None,
+            missing: false,
+        };
+        let recent = [project("/srv/a/api", 40.0), project("/srv/b/api", 30.0), project("/srv/R&D", 20.0)];
+        let mut config = MenuConfig::default();
+        assert_eq!(
+            dock_rows(&config, &recent_items(&recent, &[], None)),
+            [
+                "New Window (window.new)",
+                "-",
+                "/srv/a/api (recent:/srv/a/api)",
+                "/srv/b/api (recent:/srv/b/api)",
+                "R&D (recent:/srv/R&D)",
+            ]
+        );
+
+        let remote = [RemoteRecent {
+            location: "ssh://devbox/srv/app".into(),
+            name: "app".into(),
+            detail: "me@devbox:/srv/app".into(),
+            opened_at_ms: 10.0,
+        }];
+        config.labels.insert("menu.window.new".into(), "新建窗口".into());
+        config.labels.insert("menu.recent.local".into(), "本地".into());
+        assert_eq!(
+            dock_rows(&config, &recent_items(&recent[2..], &remote, None)),
+            [
+                "新建窗口 (window.new)",
+                "-",
+                "*本地",
+                "R&D (recent:/srv/R&D)",
+                "-",
+                "*SSH · me@devbox",
+                "app  —  /srv/app (recent:ssh://devbox/srv/app)",
+            ]
+        );
+
+        let many: Vec<_> = (0..40).map(|i| project(&format!("/p/{i}"), f64::from(i))).collect();
+        assert_eq!(dock_rows(&config, &recent_items(&many, &[], None)).len(), MAX_RECENT + 2);
     }
 
     #[test]

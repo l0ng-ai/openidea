@@ -465,6 +465,10 @@ actions and Windows shortcuts, and once with the current state when a plugin
 subscribes. Other platforms never fire it, and a plugin does not need to be
 focusing a document to receive it.
 
+`host::set_inline_labels` (`decorations.set-labels`, `project.read`) draws short labels at
+positions over the text without moving it, for jump labels such as EasyMotion's. See
+_Decorations_.
+
 ### API 1.24
 
 API 1.24.0 shipped with OpenIDEA 0.1.61. New in 1.24:
@@ -1178,6 +1182,7 @@ then run `openidea-plugin check`.
 | `host::set_markdown_decorations`                                                                               | `decorations.set-markdown`                   | API 1.16: the same sets with `markdown_hover` cards; shares set ids and limits with `set_decorations`. Requires `project.read`.                                                                                                                                                                                                                                                                                                             |
 | `host::set_styled_decorations`                                                                                 | `decorations.set-styled`                     | API 1.17: those items with their own `#rrggbb` / `#rrggbbaa` `colors`; `style` may be empty when colors are set; shares set ids and limits with `set_decorations`. Requires `project.read`.                                                                                                                                                                                                                                                 |
 | `host::set_actionable_decorations`                                                                             | `decorations.set-actionable`                 | API 1.21: those items with up to 4 hover-card `actions` per item; each runs one of the plugin's declared commands as if from Find Action and closes the card. Shares set ids and limits with `set_decorations`. Requires `project.read`.                                                                                                                                                                                                    |
+| `host::set_inline_labels`                                                                                      | `decorations.set-labels`                     | API 1.25: short labels (1–8 characters) drawn at a position over the text without moving it, such as jump labels; optional `colors`. Shares set ids and limits with `set_decorations`. Requires `project.read`.                                                                                                                                                                                                                             |
 | `host::set_file_decoration`, `clear_file_decorations`                                                          | `decorations.{set-file,clear-file}`          | API 1.4: project-tree badges/styles. Requires `project.read`.                                                                                                                                                                                                                                                                                                                                                                               |
 | `host::set_file_note`                                                                                          | `decorations.set-file-note`                  | API 1.7: a note after the name in the project tree (one line, at most 200 characters). Requires `project.read`.                                                                                                                                                                                                                                                                                                                             |
 | `host::set_file_icon`, `set_file_icons`                                                                        | `decorations.{set-file-icon,set-file-icons}` | API 1.8: assign one of the plugin's declared `[[contributes.fileIcons]]` icons to a file or plain folder by path (individually or up to 10,000 entries per set). Requires `project.read`.                                                                                                                                                                                                                                                   |
@@ -1812,6 +1817,14 @@ undeclared command fails the call. A `label` is 1–64 bytes without control cha
 `tooltip` at most 256 bytes, an `argument` at most 4 KiB; `icon` is a registered icon name or
 a declared manifest SVG path. Set ids, limits and `clear_decorations` are shared with
 `set_decorations`.
+
+API 1.25 adds `set_inline_labels`: short labels drawn at a `position` over the text, for
+jump labels such as EasyMotion's. A label covers the characters under it instead of pushing
+them aside, so hundreds of them leave the layout and the caret where they were. Each `text`
+is one line of 1–8 characters; `colors` work as for `set_styled_decorations`, and without
+them the label takes the accent. Set ids, limits and `clear_decorations` are shared with the
+other editor decorations. A plugin cannot read single keystrokes, so the example
+(`crates/ide-plugin/tests/fixtures/easymotion`) asks for the label with `host::input`.
 
 The new Git reads run on the project machine, require a trusted open project and
 `vcs.read`, and disable repository-configured helpers, textconv and external diff
