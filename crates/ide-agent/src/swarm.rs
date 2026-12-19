@@ -1180,6 +1180,7 @@ impl AgentManager {
                     woken_seq: 0,
                     post_seq: 0,
                     removed: false,
+                    removed_seq: None,
                     parent: None,
                     want: None,
                     machine: None,
