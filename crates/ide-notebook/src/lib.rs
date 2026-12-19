@@ -2,4 +2,4 @@
 pub mod document;
 pub mod kernel;
 
-pub use document::{NotebookCell, NotebookDocument, NotebookEdit, NotebookSnapshot};
+pub use document::{NotebookCell, NotebookCellText, NotebookDocument, NotebookEdit, NotebookEditAck, NotebookSnapshot};
