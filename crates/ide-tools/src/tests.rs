@@ -416,6 +416,61 @@ fn install_joined_after_it_finished_returns_the_result() {
     assert_eq!(info.version.as_deref(), Some("1.0"));
 }
 
+/// A slow joiner emit must not be dropped when its 256-slot queue fills; it still needs the result.
+#[test]
+fn joined_install_survives_a_full_event_queue() {
+    let slot = match install_slot("full-queue-join-slot", &CancellationToken::new()) {
+        Ok(slot) => slot,
+        Err(_) => panic!("no install is running"),
+    };
+    let ok = ToolInfo {
+        name: "test-tool".into(),
+        display_name: "Test Tool".into(),
+        kind: ToolKind::LanguageServer,
+        command: "test-tool".into(),
+        languages: vec![],
+        status: ToolStatus::Installed,
+        path: None,
+        version: Some("2.0".into()),
+        install_method: None,
+        can_install: true,
+        unavailable_reason: None,
+        can_uninstall: true,
+        install_hint: None,
+        homepage: None,
+        custom_error: None,
+        default_args: vec![],
+        default_initialization_options: None,
+        alternatives: vec![],
+        companion: false,
+    };
+    let owner_ok = ok.clone();
+    let owner = {
+        let slot = slot.clone();
+        std::thread::spawn(move || {
+            for i in 0..1000 {
+                slot.broadcast(InstallEvent::Line { text: format!("line {i}") });
+            }
+            // Stay "installing" long enough for a slow joiner to drain and not mistake a dropped listener for finish.
+            std::thread::sleep(Duration::from_millis(500));
+            release_install_slot("full-queue-join-slot", &slot);
+            slot.finish(Ok(owner_ok));
+        })
+    };
+    let info = join_install(&slot, &CancellationToken::new(), &|e| {
+        if matches!(e, InstallEvent::Line { .. }) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    })
+    .unwrap();
+    owner.join().unwrap();
+    assert_eq!(info.version.as_deref(), Some("2.0"));
+    match install_slot("full-queue-join-slot", &CancellationToken::new()) {
+        Ok(fresh) => release_install_slot("full-queue-join-slot", &fresh),
+        Err(_) => panic!("the finished install still holds its slot"),
+    }
+}
+
 /// Full release install through a fake `curl` that serves a local release JSON and archive.
 #[cfg(unix)]
 #[test]
