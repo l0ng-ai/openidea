@@ -11,7 +11,12 @@ import { serverCodeLenses } from "./serverCodeLens";
  */
 import { historyGroupExtension } from "./historyGroup";
 import type { Extension } from "@codemirror/state";
-import { registerEditorContribution, type EditorDocContext, type WorkingCopyResolver } from "@/editor/api";
+import {
+  blockRangeFormatter,
+  registerEditorContribution,
+  type EditorDocContext,
+  type WorkingCopyResolver,
+} from "@/editor/api";
 import {
   registerEditorBanner,
   registerOverlay,
@@ -36,6 +41,7 @@ import { unimplementedFunctionsExtension } from "./semantic/cpp/unimplemented";
 import { autoImportExtension } from "./autoImport";
 import { jsxAttrValueExtension } from "./jsxAttrValue";
 import { docCommentStubExtension } from "./docCommentStub";
+import { formatBlockRange } from "./format";
 import { importsOnPasteExtension, registerImportsOnPasteActions } from "./importsOnPaste";
 import { installConfigurationNavigationEvents } from "./configurationNavigation";
 import { installAvailabilityEvents } from "./availability";
@@ -96,6 +102,7 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
     autoImportExtension(),
     jsxAttrValueExtension(ctx.language),
     ...(ctx.language === "csharp" ? [docCommentStubExtension] : []),
+    blockRangeFormatter.of(formatBlockRange),
     importsOnPasteExtension(),
     unresolvedReferences(),
     syntaxErrorsExtension(),

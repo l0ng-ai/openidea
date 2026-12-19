@@ -311,6 +311,8 @@ pub struct SmartKeysSettings {
     pub semicolon_at_statement_end: bool,
     /// Simultaneous `<tag></tag>` editing: renaming a tag renames its matching tag.
     pub simultaneous_tag_editing: bool,
+    /// Reformat a multi-line block when typing its closing `}`.
+    pub reformat_block_on_typing_brace: bool,
     /// Reformat on paste: `none` | `indentBlock` | `indentEachLine`.
     pub reformat_on_paste: String,
     /// Advanced Settings: Copy/Cut without a selection copies the whole caret lines.
@@ -362,6 +364,7 @@ impl Default for SmartKeysSettings {
             tab_out_of_pair: true,
             semicolon_at_statement_end: true,
             simultaneous_tag_editing: true,
+            reformat_block_on_typing_brace: true,
             reformat_on_paste: "indentEachLine".into(),
             copy_line_when_no_selection: true,
             select_copied_line: true,
@@ -663,6 +666,21 @@ impl Default for EncodingSettings {
             utf8_bom: "never".into(),
             mappings: BTreeMap::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod smart_keys_tests {
+    use super::SmartKeysSettings;
+
+    #[test]
+    fn reformat_block_on_typing_brace_defaults_to_true_for_existing_settings() {
+        let settings: SmartKeysSettings = serde_json::from_str(r#"{"pairBrackets":false}"#).unwrap();
+        assert!(!settings.pair_brackets);
+        assert!(settings.reformat_block_on_typing_brace);
+
+        let disabled: SmartKeysSettings = serde_json::from_str(r#"{"reformatBlockOnTypingBrace":false}"#).unwrap();
+        assert!(!disabled.reformat_block_on_typing_brace);
     }
 }
 

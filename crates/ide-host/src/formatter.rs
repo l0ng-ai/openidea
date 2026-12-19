@@ -954,6 +954,28 @@ async fn provider_edits(
     options: FormatOptions,
 ) -> IdeResult<Option<Vec<TextEdit>>> {
     let doc = snap.doc;
+    if options.lsp_only {
+        if options.on_save && !settings.editor.format_on_save {
+            return Ok(None);
+        }
+        if snap.read_only {
+            return Err(IdeError::invalid("The file is read-only"));
+        }
+        let Some(doc) = doc else {
+            return Ok(None);
+        };
+        let edits = project.lsp.format(doc, range, options).await?;
+        let text = snap.text;
+        return tokio::task::spawn_blocking(move || {
+            let edits = minimal_edits(&text, edits);
+            Some(match range {
+                Some(range) => within_lines(&text, edits, range),
+                None => edits,
+            })
+        })
+        .await
+        .map_err(|e| IdeError::internal(e.to_string()));
+    }
     let language = project.languages.get(&snap.language);
     if options.tool.is_none()
         && let Some(id) = settings.languages.plugin_formatters.get(snap.language.as_str()).filter(|s| !s.is_empty())

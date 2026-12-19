@@ -9014,6 +9014,7 @@
   "Reformat File: {name}": "重新格式化文件：{name}",
   "Reformat File…": "重新格式化文件…",
   "Reformat according to style": "按照样式重新格式化",
+  "Reformat block on typing '}'": "输入 '}' 时重新格式化代码块",
   "Reformat code": "重新格式化代码",
   "Reformat code on save": "保存时重新格式化代码",
   "Reformat on paste": "粘贴时重新格式化",

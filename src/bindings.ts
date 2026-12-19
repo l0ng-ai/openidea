@@ -12318,6 +12318,8 @@ export type FormatOptions = {
 	onSave?: boolean,
 	/**  External formatter to run whatever the settings select. */
 	tool?: ExternalFormatter | null,
+	/**  Run only the language server (skip external and plugin formatters), without waiting for startup. */
+	lspOnly?: boolean,
 };
 
 export type FormatterChoice = {
@@ -20851,6 +20853,8 @@ export type SmartKeysSettings = {
 	semicolonAtStatementEnd?: boolean,
 	/**  Simultaneous `<tag></tag>` editing: renaming a tag renames its matching tag. */
 	simultaneousTagEditing?: boolean,
+	/**  Reformat a multi-line block when typing its closing `}`. */
+	reformatBlockOnTypingBrace?: boolean,
 	/**  Reformat on paste: `none` | `indentBlock` | `indentEachLine`. */
 	reformatOnPaste?: string,
 	/**  Advanced Settings: Copy/Cut without a selection copies the whole caret lines. */

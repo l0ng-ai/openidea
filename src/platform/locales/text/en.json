@@ -4817,6 +4817,7 @@
   "Reformat Code dialog for `{ files?, directories? }`, as for a project view selection.": "Reformat Code dialog for `{ files?, directories? }`, as for a project view selection.",
   "Reformat Code…": "Reformat Code…",
   "Reformat Commit Message": "Reformat Commit Message",
+  "Reformat block on typing '}'": "Reformat block on typing '}'",
   "Reformat with": "Reformat with",
   "Reformat with Biome": "Reformat with Biome",
   "Reformat with Black": "Reformat with Black",
