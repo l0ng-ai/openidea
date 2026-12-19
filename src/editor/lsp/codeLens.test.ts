@@ -122,11 +122,39 @@ describe("usages lens targets", () => {
         item("<function>", "function", 3),
       ]),
     ];
-    expect(lensTargets(items).map((t) => t.name)).toEqual(["Cart", "count"]);
+    expect(lensTargets(items, "typescript").map((t) => t.name)).toEqual(["Cart", "count"]);
+  });
+
+  it("skips Svelte functions svelte-language-server names by their text", () => {
+    // The names svelte-language-server 0.19 gives a full arrow, a cut-off one and a `function` expression.
+    const items = [
+      item("tooltip", "function", 0, [
+        item('() => (node.title = "")', "function", 1),
+        item("async ({ formElement, formData, action, cancel, su...", "function", 2),
+        item('node.title = ""...', "function", 3),
+        item("function () { return 1; }", "function", 4),
+      ]),
+      item("map() callback", "function", 5),
+      item(".used-class", "class", 6),
+      item("计算总价", "function", 7),
+      item("größe", "function", 8),
+      item("paral·lel", "function", 9),
+    ];
+    expect(lensTargets(items, "svelte").map((t) => t.name)).toEqual([
+      "tooltip",
+      ".used-class",
+      "计算总价",
+      "größe",
+      "paral·lel",
+    ]);
+  });
+
+  it("keeps operators named with `=>` elsewhere", () => {
+    expect(lensTargets([item("operator<=>", "function", 0)], "cpp").map((t) => t.name)).toEqual(["operator<=>"]);
   });
 
   it("counts a CSS selector's usages from its name, past the `.`", () => {
-    const targets = lensTargets([item(".button", "class", 0), item("button", "class", 1)]);
+    const targets = lensTargets([item(".button", "class", 0), item("button", "class", 1)], "css");
     expect(targets.map((t) => t.col)).toEqual([1, 0]);
   });
 });
