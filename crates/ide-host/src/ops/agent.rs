@@ -3658,7 +3658,7 @@ async fn build_observability_catalog(host: &Host, window: &str) -> Observability
         .as_ref()
         .map(|p| p.settings.effective().mcp_server.enabled)
         .unwrap_or_else(|| host.global_settings.effective().mcp_server.enabled);
-    let ide_mcp_tool_count = crate::mcp::list_tools_for_window(host, window).len() as u32;
+    let ide_mcp_tool_count = crate::mcp::active_tool_count_for_window(host, window);
 
     let ide_wasm_plugins = match host.plugin_host() {
         Some(plugin_host) => {

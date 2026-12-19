@@ -67,6 +67,7 @@ export const MCP_PORT_LIMITS = { min: 1, max: 65535 };
 export const MCP_BACKGROUND_IDLE_LIMITS = { min: 0, max: 1440 };
 export const MCP_BACKGROUND_PROJECT_LIMITS = { min: 1, max: 32 };
 export const MCP_BACKGROUND_MODES = ["off", "trusted", "listed"] as const;
+export const MCP_TOOL_PROFILES = ["all", "ideOnly"] as const;
 /** Agents › IDE MCP Server › Listen address: its default (`ide-core::settings::DEFAULT_MCP_ADDRESS`). */
 export const DEFAULT_MCP_ADDRESS = "127.0.0.1";
 
@@ -229,6 +230,10 @@ export interface ValidSettings extends WorkflowSettings {
     backgroundProjectLimit: number;
     /** Exposed IDE Tools turned off: neither listed to clients nor run. */
     disabledTools: string[];
+    /** Built-in tool preset exposed before per-tool `disabledTools` overrides. */
+    toolProfile: (typeof MCP_TOOL_PROFILES)[number];
+    /** Hide optional tool groups whose backing features are absent from the project. */
+    contextualTools: boolean;
   };
 }
 
@@ -365,6 +370,8 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     backgroundIdleMinutes: 30,
     backgroundProjectLimit: 8,
     disabledTools: [],
+    toolProfile: "all",
+    contextualTools: false,
   },
   webServer: { username: "", password: "", token: "", port: null, host: null },
   ...DEFAULT_WORKFLOW,
@@ -765,6 +772,8 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       ),
       backgroundProjectPaths: [...new Set(stringList(obj(root.mcpServer).backgroundProjectPaths))],
       disabledTools: [...new Set(stringList(obj(root.mcpServer).disabledTools))],
+      toolProfile: oneOf(obj(root.mcpServer).toolProfile, MCP_TOOL_PROFILES, d.mcpServer.toolProfile),
+      contextualTools: bool(obj(root.mcpServer).contextualTools, d.mcpServer.contextualTools),
       backgroundIdleMinutes: num(
         obj(root.mcpServer).backgroundIdleMinutes,
         d.mcpServer.backgroundIdleMinutes,

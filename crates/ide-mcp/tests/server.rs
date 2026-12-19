@@ -325,6 +325,8 @@ async fn a_folder_served_in_the_background_answers_initialize_list_and_call() {
         "single-root workspace should not require a turn-1 get_workspace_roots call: {instructions}"
     );
     assert!(instructions.contains("Call `get_workspace_roots` when checking for attached projects"), "{instructions}");
+    assert!(instructions.contains("find_references") && instructions.contains("rename_refactoring"));
+    assert!(instructions.contains("check_files"), "{instructions}");
     assert!(!instructions.contains("no project of its own"), "{instructions}");
     let list = rpc_for(&s, &inside, "tools/list", json!({})).await;
     assert_eq!(list["result"]["tools"][0]["description"], format!("Names {}", inventory.display()), "{list}");

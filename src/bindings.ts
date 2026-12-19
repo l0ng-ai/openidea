@@ -16171,6 +16171,17 @@ export type McpServerSettings_Deserialize = {
 	 *  own settings only, never a project's.
 	 */
 	disabledTools?: string[],
+	/**
+	 *  Preset controlling whether built-in IDE tools that overlap with CLI agent tools are exposed.
+	 *  Read from the IDE's own settings only, never a project's.
+	 */
+	toolProfile?: McpToolProfile,
+	/**
+	 *  Omit tool groups whose backing features are absent from the project (Database with no data
+	 *  sources, Dev Containers without a `devcontainer.json`, HTTP Client without `.http`/`.rest`
+	 *  files, and Plugin views with no declared views). Read from the IDE's own settings only.
+	 */
+	contextualTools?: boolean,
 };
 
 /**  Agents › MCP Server: agents use the IDE's built-in tools. */
@@ -16225,6 +16236,17 @@ export type McpServerSettings_Serialize = {
 	 *  own settings only, never a project's.
 	 */
 	disabledTools: string[],
+	/**
+	 *  Preset controlling whether built-in IDE tools that overlap with CLI agent tools are exposed.
+	 *  Read from the IDE's own settings only, never a project's.
+	 */
+	toolProfile: McpToolProfile,
+	/**
+	 *  Omit tool groups whose backing features are absent from the project (Database with no data
+	 *  sources, Dev Containers without a `devcontainer.json`, HTTP Client without `.http`/`.rest`
+	 *  files, and Plugin views with no declared views). Read from the IDE's own settings only.
+	 */
+	contextualTools: boolean,
 };
 
 /**  What Settings › Agents › IDE MCP Server shows. */
@@ -16346,6 +16368,17 @@ export type McpServer_Serialize = {
 	/**  Normalized MCP registry base URL when installed from an MCP registry. */
 	registryUrl?: string | null,
 };
+
+/**  Which built-in IDE tools the MCP server exposes before per-tool `disabled_tools` overrides. */
+export type McpToolProfile = 
+/**  Expose all built-in IDE tools (default). */
+"all" | 
+/**
+ *  Expose IDE-exclusive tools (code insight, diagnostics, refactoring, editors, run/debug,
+ *  database, dev containers, HTTP client, automations, plugins) and omit tools that duplicate
+ *  an agent's built-in file, text-search, shell, and Git CLI tools.
+ */
+"ideOnly";
 
 /**  One tool advertised by an MCP server during `tools/list`. */
 export type McpToolSummary = {
