@@ -132,7 +132,7 @@ async function desktopInvoke(session: PhoneSession, cmd: string, args?: InvokeAr
 
 // Discovery can return megabytes on the same connection as the visible task list.
 const discoveryCommands = new Set(["find_files", "find_files_named", "run_configs", "vcs_branches", "vcs_remotes"]);
-// Read-only commands frequently requested concurrently by multiple views on project open.
+// Read-only commands that several views request at once when a project opens.
 const coalescedCommands = new Set([
   "languages",
   "agent_skills_list",
@@ -144,13 +144,11 @@ const coalescedCommands = new Set([
 ]);
 
 /** Sends this window's commands to the desktop of `session` from now on. */
-export function routeToDesktop(session: PhoneSession, options?: { relayed?: boolean }) {
+export function routeToDesktop(session: PhoneSession) {
   foreground = session;
   closing = new Set();
   served = new Set(session.commands);
-  const relayed = options?.relayed === true;
-  // Downloading multi-megabyte desktop fonts over a relayed single QUIC stream stalls every RPC.
-  const userFonts = served.has("user_font_data") && !relayed;
+  const userFonts = served.has("user_font_data");
   setRemoteUserFonts(userFonts, session.id);
   const switched = lastFontSession && (lastFontSession.id !== session.id || lastFontSession.userFonts !== userFonts);
   lastFontSession = { id: session.id, userFonts };
@@ -159,26 +157,32 @@ export function routeToDesktop(session: PhoneSession, options?: { relayed?: bool
   const subscriber = session.view && served.has("agent_unsubscribe") ? `phone-view:${crypto.randomUUID()}` : null;
   let projectVersion = 0;
   const inFlight = new Map<string, Promise<unknown>>();
-  let languagesCache: Promise<unknown> | undefined;
+  /** Callers that join a request get their own copy of its result. */
+  const coalesce = (cmd: string, args: InvokeArgs | undefined, send: () => Promise<unknown>) => {
+    const key = `${projectVersion}:${cmd}:${JSON.stringify(args ?? null)}`;
+    const existing = inFlight.get(key);
+    if (existing) return existing.then((value) => structuredClone(value));
+    const request = send().finally(() => {
+      if (inFlight.get(key) === request) inFlight.delete(key);
+    });
+    inFlight.set(key, request);
+    return request;
+  };
   const route: InvokeRoute = (cmd, args, invokeOptions) => {
     if (runsOnPhone(cmd)) return null;
     if (!served.has(cmd)) {
       return Promise.reject({ kind: "unavailable", message: tx`${cmd} is not available on the phone`, data: null });
     }
-    if (cmd === "user_font_data") {
-      if (relayed) {
-        return Promise.reject({ kind: "unavailable", message: "Remote fonts disabled over relay", data: null });
-      }
-      if (options?.relayed === undefined && session.transport === "iroh") {
-        return invokeRuntime<PhoneLink | null>("phone_link", { connection: session.connection })
-          .catch(() => null)
-          .then((link) => {
-            if (link?.relayed) {
-              throw { kind: "unavailable", message: "Remote fonts disabled over relay", data: null };
-            }
-            return desktopInvoke(session, cmd, args, invokeOptions);
-          });
-      }
+    if (cmd === "user_font_data" && session.transport === "iroh") {
+      // Multi-megabyte font downloads over a relay stall every other request on the connection.
+      // A transient error leaves the family to be loaded again once the path is direct.
+      return invokeRuntime<PhoneLink | null>("phone_link", { connection: session.connection })
+        .catch(() => null)
+        .then((link) => {
+          if (link?.relayed)
+            throw { kind: "unavailable", message: tx("Desktop fonts are not loaded over a relay"), data: null };
+          return desktopInvoke(session, cmd, args, invokeOptions);
+        });
     }
     if (cmd === "open_project" || cmd === "close_project") {
       projectVersion++;
@@ -186,38 +190,17 @@ export function routeToDesktop(session: PhoneSession, options?: { relayed?: bool
       resetPairedProject(session);
       subscription = undefined;
     }
-    if (cmd === "languages" && !args) {
-      if (!languagesCache) {
-        const request = desktopInvoke(session, cmd, args, invokeOptions).catch((error) => {
-          if (languagesCache === request) languagesCache = undefined;
-          throw error;
-        });
-        languagesCache = request;
-      }
-      return languagesCache;
-    }
     if (discoveryCommands.has(cmd)) {
       const version = projectVersion;
-      const run = () => {
-        // Project listeners all run synchronously. Let the subscription start even if its listener runs last.
-        return Promise.resolve().then(async () => {
+      // Project listeners all run synchronously. Let the subscription start even if its listener runs last.
+      const run = () =>
+        Promise.resolve().then(async () => {
           await subscription;
           if (version !== projectVersion || usePairedHost.getState() !== session)
             throw { kind: "cancelled", message: "Project changed", data: null };
           return desktopInvoke(session, cmd, args, invokeOptions);
         });
-      };
-      if (coalescedCommands.has(cmd)) {
-        const key = `${version}:${cmd}:${JSON.stringify(args ?? null)}`;
-        const existing = inFlight.get(key);
-        if (existing) return existing;
-        const request = run().finally(() => {
-          if (inFlight.get(key) === request) inFlight.delete(key);
-        });
-        inFlight.set(key, request);
-        return request;
-      }
-      return run();
+      return coalescedCommands.has(cmd) ? coalesce(cmd, args, run) : run();
     }
     if (cmd === "open_project") {
       // A tap in the picker can race a phone detach or an explicit desktop close.
@@ -240,16 +223,7 @@ export function routeToDesktop(session: PhoneSession, options?: { relayed?: bool
       if (subscriber) workbenchFeeds.set(session, { subscriber, ready: subscription });
       return request;
     }
-    if (coalescedCommands.has(cmd)) {
-      const key = `${projectVersion}:${cmd}:${JSON.stringify(args ?? null)}`;
-      const existing = inFlight.get(key);
-      if (existing) return existing;
-      const request = desktopInvoke(session, cmd, args, invokeOptions).finally(() => {
-        if (inFlight.get(key) === request) inFlight.delete(key);
-      });
-      inFlight.set(key, request);
-      return request;
-    }
+    if (coalescedCommands.has(cmd)) return coalesce(cmd, args, () => desktopInvoke(session, cmd, args, invokeOptions));
     const request = desktopInvoke(session, cmd, args, invokeOptions);
     return cmd === "close_project" ? trackClose(request) : request;
   };

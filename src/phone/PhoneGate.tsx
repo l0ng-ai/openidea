@@ -306,7 +306,7 @@ export function PhoneGate({
       const prev = before.current?.key === workspace.key ? before.previous : before.current;
       useActiveWorkspace.setState({ current: workspace, previous: prev, viewingTask: null, target: null });
       rememberPhoneProject(workspace.path);
-      routeToDesktop(next, { relayed: hostFor(next.id)?.relayed });
+      routeToDesktop(next);
       const navigation = windows.live.get(workspace.key)?.navigation ?? candidate.navigation;
       const page = target ? "agents" : navigation.page;
       useMobileShell.setState(target ? { ...navigation, page, returnTo: null, pushed: null } : navigation, true);
@@ -340,7 +340,7 @@ export function PhoneGate({
         if (old) {
           useActiveWorkspace.setState(before, true);
           rememberPhoneProject(old.workspace.path);
-          routeToDesktop(old.session, { relayed: hostFor(old.session.id)?.relayed });
+          routeToDesktop(old.session);
           useMobileShell.setState(old.navigation, true);
           useProject.setState({ project: old.project, settings: old.project.settings });
         } else setScreen({ kind: "home" });
