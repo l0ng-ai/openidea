@@ -229,7 +229,7 @@ it("filters the branch list as the user types and picks the top match with Enter
   expect(mocks.merges[0]).toMatchObject({ branches: ["refs/heads/feature/REQ-126-明细汇总多选"] });
 });
 
-it("sends compatible options and restores the options only after confirming", async () => {
+it("sends compatible options and restores them and the branch only after confirming", async () => {
   render(<VcsDialogHost />);
   await act(() => showMergeDialog());
   await pick("Branch to merge", "feature-a");
@@ -260,8 +260,7 @@ it("sends compatible options and restores the options only after confirming", as
   );
 
   await act(() => showMergeDialog());
-  // The merged branch is not remembered.
-  expect(screen.getByRole("button", { name: "Branch to merge" })).toHaveTextContent("Select branch");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Branch to merge" })).toHaveTextContent("feature-a"));
   expect(screen.getByRole("group", { name: "Merge options" })).toHaveTextContent("--allow-unrelated-histories");
   expect(screen.getByRole("textbox", { name: "Commit message" })).toHaveValue("");
   open();
@@ -324,6 +323,18 @@ describe("the branch picker", () => {
     expect(trigger()).toHaveTextContent("Select branch");
     expect(merge()).toBeDisabled();
     expect(await listed()).not.toContain("Recent");
+  });
+
+  it.each([
+    ["is preselected over the recent one", "refs/heads/develop", "develop"],
+    ["was deleted", "refs/heads/gone", "feature-a"],
+    ["is now the current branch", "refs/heads/main", "feature-a"],
+  ])("when the last merged branch %s", async (_, ref, shown) => {
+    localStorage.setItem("openidea.vcs.mergeOptions:/p", JSON.stringify({ ref, flags: [] }));
+    remember("/p/a", ["feature-a"]);
+    await open("/p/a");
+
+    await waitFor(() => expect(trigger()).toHaveTextContent(shown));
   });
 
   it("follows the picked repository's recent branches when the earlier choice is not there", async () => {

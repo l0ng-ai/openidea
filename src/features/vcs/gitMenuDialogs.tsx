@@ -403,12 +403,15 @@ const MERGE_EXCLUSIVE: Record<MergeFlag, readonly MergeFlag[]> = {
   allowUnrelatedHistories: [],
 };
 
-function savedMergeFlags(key: string): Set<MergeFlag> {
+function savedMerge(key: string) {
   try {
-    const saved = JSON.parse(localStorage.getItem(key) ?? "null") as { flags?: unknown } | null;
-    return restoreFlags(saved?.flags, MERGE_FLAGS, MERGE_EXCLUSIVE);
+    const saved = JSON.parse(localStorage.getItem(key) ?? "null") as { ref?: unknown; flags?: unknown } | null;
+    return {
+      ref: typeof saved?.ref === "string" ? saved.ref : null,
+      flags: restoreFlags(saved?.flags, MERGE_FLAGS, MERGE_EXCLUSIVE),
+    };
   } catch {
-    return new Set();
+    return { ref: null, flags: new Set<MergeFlag>() };
   }
 }
 
@@ -436,8 +439,9 @@ function MergeDialog({ initialRepo, onClose }: { initialRepo?: string | null; on
   const version = useVcs((state) => state.version);
   const branches = useBranches(repo, true, version);
   const [settingsKey] = useState(() => `openidea.vcs.mergeOptions:${useVcs.getState().root ?? ""}`);
-  const [chosenRef, setRef] = useState<string | null>(null);
-  const [flags, setFlags] = useState(() => savedMergeFlags(settingsKey));
+  const [saved] = useState(() => savedMerge(settingsKey));
+  const [chosenRef, setRef] = useState(saved.ref);
+  const [flags, setFlags] = useState(saved.flags);
   const [message, setMessage] = useState("");
   const supportsNoVerify = useGitSupportsNoVerify();
   const recent = useMemo(() => recentBranches(repo), [repo]);
@@ -460,7 +464,7 @@ function MergeDialog({ initialRepo, onClose }: { initialRepo?: string | null; on
         choices[i]!.length ? [{ value: label, label, section: true }, ...choices[i]!] : [],
       ),
       choices: choices.flat(),
-      // Only a branch you were last on is a safe guess; otherwise the choice is left to you.
+      // Without a last merged branch, only one you were last on is a safe guess.
       fallbackRef: choices[0]![0]?.value,
     };
   }, [branches, recent]);
@@ -517,7 +521,7 @@ function MergeDialog({ initialRepo, onClose }: { initialRepo?: string | null; on
     const project = useProject.getState().project;
     const { value: ref, label: branch } = selected;
     try {
-      localStorage.setItem(settingsKey, JSON.stringify({ flags: [...flags] }));
+      localStorage.setItem(settingsKey, JSON.stringify({ ref, flags: [...flags] }));
     } catch {
       // Workspace preferences may be unavailable.
     }
