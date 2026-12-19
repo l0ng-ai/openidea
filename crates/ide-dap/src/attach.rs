@@ -217,17 +217,16 @@ fn detect_go_binary(exe: &str) -> bool {
     }
 }
 
-/// `Some` when `data` is an ELF, Mach-O or PE image: true if a Go build-info section holds the marker.
+/// `Some` when `data` is an ELF or Mach-O image: true if a Go build-info section holds the marker.
+/// A PE image has no such section (Go's linker folds build info into `.data`), so it takes the
+/// bounded scan like any other file.
 fn go_buildinfo_in_image(data: &[u8]) -> Option<bool> {
     match object::FileKind::parse(data).ok()? {
         object::FileKind::MachOFat32 => Some(fat_has_go_buildinfo::<object::read::macho::FatArch32>(data)),
         object::FileKind::MachOFat64 => Some(fat_has_go_buildinfo::<object::read::macho::FatArch64>(data)),
-        object::FileKind::Elf32
-        | object::FileKind::Elf64
-        | object::FileKind::MachO32
-        | object::FileKind::MachO64
-        | object::FileKind::Pe32
-        | object::FileKind::Pe64 => Some(parsed_has_go_buildinfo(data)),
+        object::FileKind::Elf32 | object::FileKind::Elf64 | object::FileKind::MachO32 | object::FileKind::MachO64 => {
+            Some(parsed_has_go_buildinfo(data))
+        }
         _ => None,
     }
 }
