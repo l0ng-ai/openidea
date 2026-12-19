@@ -1154,15 +1154,64 @@ impl History {
     }
 }
 
-/// A task's [`History`], read from its file the first time anything needs it: most tasks of
-/// a project aren't opened between two starts, and their conversations are most of what the
-/// task store holds.
-/// Maximum number of idle, saved tasks whose conversation histories remain loaded in RAM.
-/// Older idle histories are transparently reloaded from disk on next access.
+/// How many conversations of idle tasks stay in memory once read; the least recently read are
+/// written out and read again from the task file on their next use.
 const MAX_LOADED_IDLE_HISTORIES: usize = 8;
 
 static NEXT_HISTORY_ACCESS: AtomicU64 = AtomicU64::new(1);
 
+/// What the task file holds of `s`.
+fn task_file(s: &TaskState) -> TaskFile {
+    TaskFile {
+        task: s.task.clone(),
+        session_id: s.session_id.clone(),
+        entries: s.history.conversation.main.entries.clone(),
+        wanted: s.wanted.clone(),
+        pending_model: None,
+        pending_switch: s.pending_model.clone(),
+        before: (*s.before).clone(),
+        saved: s.saved.clone(),
+        touched: s.touched.as_deref().cloned(),
+        turn: None,
+        turns: s.history.turns.iter().map(|t| t.as_deref().cloned()).collect(),
+        subagents: s.history.conversation.saved_subagents(),
+        pending_rollback: s.pending_rollback,
+        title_renamed: s.title_renamed,
+        auto_title: s.auto_title.clone(),
+        ephemeral: s.ephemeral,
+        pending_native_fork: s.pending_native_fork.clone(),
+        needs_handoff: s.needs_handoff,
+        applied_files: s.applied_files.clone(),
+        pending_judge: s.pending_judge.clone(),
+        ide_mcp_invocations: s.ide_mcp_invocations.clone(),
+        startup_memory_ids: s.startup_memory_ids.clone(),
+        baseline_pending: s.baseline_pending,
+    }
+}
+
+/// Unloads the least recently read conversations beyond `keep` (never `protect`'s) of tasks
+/// that are idle; returns how many were unloaded.
+fn evict_idle_histories(tasks: Vec<Arc<Task>>, keep: usize, protect: Option<&str>) -> usize {
+    let mut loaded: Vec<(u64, Arc<Task>)> = tasks
+        .into_iter()
+        .filter(|t| protect.is_none_or(|p| p != t.id) && t.state.lock().history.is_loaded())
+        .map(|t| (t.history_access.load(Ordering::Relaxed), t))
+        .collect();
+    if loaded.len() <= keep {
+        return 0;
+    }
+    loaded.sort_by_key(|(access, _)| *access);
+    let to_evict = loaded.len() - keep;
+    let evicted = loaded.into_iter().take(to_evict).filter(|(_, task)| task.unload_history_if_idle()).count();
+    if evicted > 0 {
+        ide_core::memory::release_free_pages_soon();
+    }
+    evicted
+}
+
+/// A task's [`History`], read from its file the first time anything needs it: most tasks of
+/// a project aren't opened between two starts, and their conversations are most of what the
+/// task store holds.
 struct StoredHistory {
     /// The task file, for a history not read yet or eligible to unload back to disk.
     file: Option<PathBuf>,
@@ -2292,41 +2341,19 @@ impl AgentManager {
             (was_loaded, select(&timeline.entries))
         };
         if !was_loaded {
-            self.evict_idle_histories(MAX_LOADED_IDLE_HISTORIES, Some(&task.id));
+            // Unloading writes the task files: not on the reader's thread.
+            let tasks: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
+            let protect = task.id.clone();
+            drop(self.shared.runtime.spawn_blocking(move || {
+                evict_idle_histories(tasks, MAX_LOADED_IDLE_HISTORIES, Some(&protect));
+            }));
         }
         Ok(result)
     }
 
-    /// Releases cached in-memory conversation histories of idle, saved tasks back to disk.
-    /// Returns the number of task histories unloaded.
+    /// Writes out and drops the conversations of idle tasks; returns how many were dropped.
     pub fn compact(&self) -> usize {
-        self.evict_idle_histories(0, None)
-    }
-
-    /// Unloads the oldest idle, saved task histories beyond `keep` (excluding `protect`).
-    fn evict_idle_histories(&self, keep: usize, protect: Option<&str>) -> usize {
-        let tasks: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
-        let mut loaded: Vec<(u64, Arc<Task>)> = tasks
-            .into_iter()
-            .filter(|t| protect.is_none_or(|p| p != t.id) && t.state.lock().history.is_loaded())
-            .map(|t| (t.history_access.load(Ordering::Relaxed), t))
-            .collect();
-        if loaded.len() <= keep {
-            return 0;
-        }
-        // Oldest accessed first.
-        loaded.sort_by_key(|(access, _)| *access);
-        let to_evict = loaded.len() - keep;
-        let mut evicted = 0;
-        for (_, task) in loaded.into_iter().take(to_evict) {
-            if task.unload_history_if_idle() {
-                evicted += 1;
-            }
-        }
-        if evicted > 0 {
-            ide_core::memory::release_free_pages_soon();
-        }
-        evicted
+        evict_idle_histories(self.tasks.read().values().cloned().collect(), 0, None)
     }
 
     /// Session ids the tasks already hold (native drivers reuse the CLI's own id).
@@ -7017,31 +7044,7 @@ impl Task {
                 tracing::warn!("not saving agent task {}: its conversation couldn't be read", self.id);
                 return;
             }
-            TaskFile {
-                task: s.task.clone(),
-                session_id: s.session_id.clone(),
-                entries: s.history.conversation.main.entries.clone(),
-                wanted: s.wanted.clone(),
-                pending_model: None,
-                pending_switch: s.pending_model.clone(),
-                before: (*s.before).clone(),
-                saved: s.saved.clone(),
-                touched: s.touched.as_deref().cloned(),
-                turn: None,
-                turns: s.history.turns.iter().map(|t| t.as_deref().cloned()).collect(),
-                subagents: s.history.conversation.saved_subagents(),
-                pending_rollback: s.pending_rollback,
-                title_renamed: s.title_renamed,
-                auto_title: s.auto_title.clone(),
-                ephemeral: s.ephemeral,
-                pending_native_fork: s.pending_native_fork.clone(),
-                needs_handoff: s.needs_handoff,
-                applied_files: s.applied_files.clone(),
-                pending_judge: s.pending_judge.clone(),
-                ide_mcp_invocations: s.ide_mcp_invocations.clone(),
-                startup_memory_ids: s.startup_memory_ids.clone(),
-                baseline_pending: s.baseline_pending,
-            }
+            task_file(&s)
         };
         let bytes = serde_json::to_vec(&copy);
         drop(copy);
@@ -7059,13 +7062,12 @@ impl Task {
         self.history_access.store(NEXT_HISTORY_ACCESS.fetch_add(1, Ordering::Relaxed), Ordering::Relaxed);
     }
 
-    /// Drops the in-memory conversation history when the task is idle and fully saved on disk.
+    /// Writes the task file and drops the conversation from memory when the task is idle; it is
+    /// read again on its next use. Written here, under the state lock: some changes (`apply_local`)
+    /// wait for the turn's next `persist` and aren't in the file yet.
     fn unload_history_if_idle(&self) -> bool {
-        if !self.state.lock().history.is_loaded() {
-            return false;
-        }
-        let file = self.file.lock();
-        if file.deleted || file.saved < self.saves_asked.load(Ordering::Acquire) {
+        let mut file = self.file.lock();
+        if file.deleted {
             return false;
         }
         let live = self.live.lock();
@@ -7073,7 +7075,9 @@ impl Task {
             return false;
         }
         let mut s = self.state.lock();
-        if s.ephemeral
+        if !s.history.is_loaded()
+            || s.history.unreadable
+            || s.ephemeral
             || s.busy
             || s.autonomous != AutonomousTurn::Idle
             || s.pending_prompt.is_some()
@@ -7082,6 +7086,16 @@ impl Task {
         {
             return false;
         }
+        let asked = self.saves_asked.fetch_add(1, Ordering::AcqRel) + 1;
+        let path = self.shared.paths.store_dir.join(format!("{}.json", self.id));
+        if let Err(e) =
+            serde_json::to_vec(&task_file(&s)).map_err(|e| e.to_string()).and_then(|b| write_file(&path, &b))
+        {
+            tracing::warn!("saving agent task {}: {e}", self.id);
+            return false;
+        }
+        file.saved = asked;
+        s.history.set_file(path);
         s.history.unload()
     }
 
@@ -8214,10 +8228,13 @@ impl Task {
                 tracing::debug!("agent task {}: idle, stopping the agent until the next message", task.id);
                 close_live(live).await;
                 task.clear_shown_background();
-                task.save();
-                if task.unload_history_if_idle() {
-                    ide_core::memory::release_free_pages_soon();
-                }
+                let task = task.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if task.unload_history_if_idle() {
+                        ide_core::memory::release_free_pages_soon();
+                    }
+                })
+                .await;
             }
         });
     }

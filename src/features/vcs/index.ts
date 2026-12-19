@@ -82,6 +82,7 @@ import { MergeRebaseWidget } from "./MergeRebaseWidget";
 import { installFileConfirmations } from "./confirmations";
 import { installIncomingCheck } from "./incoming";
 import { closeLogTab, installGitLog, selectGitTab, useGitLog } from "./logStore";
+import { installSvnToolWindow } from "./svnWorkingCopies";
 import {
   currentRepoRoot,
   annotateLabel,
@@ -182,7 +183,7 @@ export function trackCommitWindow(): () => void {
         icon: "toolwindow-commit",
         anchor: "left",
         order: 1,
-        component: lazyComponent(() => import("./CommitView").then((m) => m.CommitToolWindow)),
+        component: lazyComponent(() => import("./CommitView").then((m) => m.CommitToolWindow), { prefetch: true }),
         headerContent: lazyComponent(() => import("./CommitView").then((m) => m.CommitTabs)),
         tabsReplaceTitle: true,
         useBadge: () => {
@@ -421,26 +422,7 @@ export function activate(): () => void {
     installOperationNoticeExpiry(() => resolvedNoticeRepo),
     installRootSync(),
     installGitLog(),
-    (() => {
-      let alive = true;
-      let started = false;
-      let stopSvn: (() => void) | null = null;
-      const maybeStart = () => {
-        if (started || !Object.values(useVcs.getState().kinds).includes("subversion")) return;
-        started = true;
-        void import("./svnWorkingCopies").then(({ installSvnToolWindow }) => {
-          if (!alive) return;
-          stopSvn = installSvnToolWindow();
-        });
-      };
-      const off = useVcs.subscribe(maybeStart);
-      maybeStart();
-      return () => {
-        alive = false;
-        off();
-        stopSvn?.();
-      };
-    })(),
+    installSvnToolWindow(),
     installDiagnosticsTracking(),
     installCommitChecks(),
     useTodoSettings.subscribe(() => {

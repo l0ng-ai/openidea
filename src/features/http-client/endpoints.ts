@@ -7,9 +7,12 @@ import { tx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { gutterIconMarkup, showContextMenu } from "@/ui";
 import { notifications, onEndpointsChanged, searchEndpoints, type EndpointEntry } from "@/workbench/contributions";
+import { aspnetEndpointsOf, aspnetHost } from "./aspnet/routeIndex";
 import { appendGeneratedRequests } from "./generatedRequests";
 import { headerCompletion } from "./headers";
 import { applyHostVariable } from "./hostVariable";
+import { phpEndpointsOf } from "./php/routeIndex";
+import { pythonEndpointsOf } from "./python/routeIndex";
 import { sourceReader } from "./spring/editor";
 import { findHost } from "./spring/request";
 import { METHODS } from "./language";
@@ -39,7 +42,7 @@ export async function endpointRequest(endpoint: EndpointEntry): Promise<string> 
   const host =
     (!endpoint.pluginId && DEFAULT_HOSTS[endpoint.framework ?? ""]) ||
     (!endpoint.pluginId && endpoint.framework === "ASP.NET Core"
-      ? await (await import("./aspnet/routeIndex")).aspnetHost(endpoint.path, root)
+      ? await aspnetHost(endpoint.path, root)
       : await findHost(endpoint.path, root, sourceReader));
   const [block] = await applyHostVariable([renderEndpoint(endpoint, host)], host);
   return block!;
@@ -193,13 +196,11 @@ export function endpointEditorExtension(ctx: EditorDocContext): Extension {
           const own: Promise<EndpointEntry[]> = !root
             ? Promise.resolve([])
             : ctx.language === "python"
-              ? import("./python/routeIndex").then((m) => m.pythonEndpointsOf(root, ctx.path, text())).catch(() => [])
+              ? pythonEndpointsOf(root, ctx.path, text()).catch(() => [])
               : ctx.language === "php" || ctx.language === "yaml"
-                ? import("./php/routeIndex").then((m) => m.phpEndpointsOf(root, ctx.path, text())).catch(() => [])
+                ? Promise.resolve(phpEndpointsOf(root, ctx.path, text()))
                 : /\.(?:cs|cshtml)$/i.test(ctx.path)
-                  ? import("./aspnet/routeIndex")
-                      .then((m) => m.aspnetEndpointsOf(root, ctx.path, text()))
-                      .catch(() => [])
+                  ? aspnetEndpointsOf(root, ctx.path, text()).catch(() => [])
                   : Promise.resolve([]);
           void Promise.all([searchEndpoints(root, isPluginProvider), own]).then(([plugins, routes]) => {
             const entries = [...plugins.filter((e) => e.pluginId), ...routes];
@@ -210,7 +211,6 @@ export function endpointEditorExtension(ctx: EditorDocContext): Extension {
               const pos = this.view.state.doc.line(e.line + 1).from;
               byLine.set(pos, [...(byLine.get(pos) ?? []), e]);
             }
-            if (!byLine.size && !this.view.state.field(marks).length) return;
             this.view.dispatch({ effects: setMarks.of([...byLine].map(([pos, endpoints]) => ({ pos, endpoints }))) });
           });
         }

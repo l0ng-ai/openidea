@@ -11,7 +11,7 @@ vi.mock("@/platform/ipc", async (original) => {
   const actual = await original<typeof import("@/platform/ipc")>();
   return {
     ...actual,
-    commands: { ...actual.commands, vcsRevisionChildren: mocks.files, vcsLog: mocks.log, cancelRequest: mocks.cancel },
+    commands: { ...actual.commands, vcsRevisionFiles: mocks.files, vcsLog: mocks.log, cancelRequest: mocks.cancel },
   };
 });
 

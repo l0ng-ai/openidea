@@ -21,7 +21,7 @@ import { tx, useTx, useTxTemplate } from "@/platform/i18n";
 import { call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
 import { sshLabel } from "@/platform/remoteSettings";
 import { workflowSettings } from "@/platform/workflowSettings";
-import { Button, EmptyState, IconButton, LogPane, Spinner, Tabs, T, lazyComponent } from "@/ui";
+import { Button, EmptyState, IconButton, LogPane, Spinner, Tabs, T } from "@/ui";
 import type { MenuItem } from "@/ui";
 import {
   notifications,
@@ -49,13 +49,15 @@ import {
   type DockerTarget,
   type ServiceNode,
 } from "./model";
-const ComposeProjectDashboard = lazyComponent(() => import("./dashboard").then((m) => m.ComposeProjectDashboard));
-const ContainerDashboard = lazyComponent(() => import("./dashboard").then((m) => m.ContainerDashboard));
-const ContainerProcessesView = lazyComponent(() => import("./dashboard").then((m) => m.ContainerProcessesView));
-const ImageDashboard = lazyComponent(() => import("./dashboard").then((m) => m.ImageDashboard));
-const ImageLayersView = lazyComponent(() => import("./dashboard").then((m) => m.ImageLayersView));
-const NetworkDashboard = lazyComponent(() => import("./dashboard").then((m) => m.NetworkDashboard));
-const VolumeDashboard = lazyComponent(() => import("./dashboard").then((m) => m.VolumeDashboard));
+import {
+  ComposeProjectDashboard,
+  ContainerDashboard,
+  ContainerProcessesView,
+  ImageDashboard,
+  ImageLayersView,
+  NetworkDashboard,
+  VolumeDashboard,
+} from "./dashboard";
 import { openContainerLogInEditor } from "./logEditor";
 import { hasComposeSource, jumpToComposeProjectSource, jumpToContainerComposeSource } from "./composeSource";
 import {

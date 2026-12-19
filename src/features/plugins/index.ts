@@ -1,92 +1,60 @@
+import { pluginLanguageVisuals } from "./languageVisuals";
 /**
- * Plugins feature entry point: keeps the heavy plugin host bridge, webview runtime,
- * and editor contributions off cold start until at least one plugin is installed,
- * a cached plugin theme exists, Settings › Plugins opens, or a plugin action runs.
+ * Plugins: Settings › Plugins (installed list, enable/disable, install from
+ * disk with a permission page, uninstall, theme selection) and the runtime
+ * bridge to the plugin host (`ide_host::plugins`): UI contributions are
+ * projected by `projection.ts` / `points.tsx`.
+ *
+ * Actions: `plugins.settings`, `plugins.installFromDisk`, `plugins.reloadAll`,
+ * `plugins.importIntellijTheme` (a theme plugin file; `arg`: its path),
+ * `plugins.importInstalledIntellijTheme` (from the JetBrains IDEs on this machine),
+ * plus one action per plugin command: `plugin.<pluginId>.<commandId>`
+ * (searchable in Search Everywhere › Actions and bindable in the keymap editor;
+ * a string arg is forwarded to the plugin).
+ *
+ * Editor contribution `plugins.lineMarkers`: gutter icons from plugin
+ * `line-markers` providers (`lineMarkerGutter.ts`).
+ * Editor contribution `plugins.syntaxDecorations`: theme-token foreground marks
+ * from `syntax-decorations` providers (`syntaxDecorations.ts`).
  */
-import { batchActionRegistrations, executeAction, getAction, registerActions, type Action } from "@/platform/actions";
-import { useFormFactor } from "@/platform/formFactor";
-import { call, commands } from "@/platform/ipc";
+import { registerEditorContribution } from "@/editor/api";
+import { executeAction, registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
-import { lazyComponent } from "@/ui";
-import { registerSettingsPage } from "@/workbench/contributions";
-
-const SETTINGS_PAGE_ID = "plugins";
-const PLUGIN_THEME_CACHE_KEY = "openidea.pluginTheme";
-
-function hasCachedPluginTheme(): boolean {
-  try {
-    return typeof localStorage !== "undefined" && localStorage.getItem(PLUGIN_THEME_CACHE_KEY) !== null;
-  } catch {
-    return false;
-  }
-}
+import { editorService, registerOverlay } from "@/workbench/contributions";
+import { providePluginThemePreviews, startPluginBridge } from "./bridge";
+import { ConsentDialogHost, provideConsentDialog } from "./consent";
+import { pluginLineMarkerGutter } from "./lineMarkerGutter";
+import { reviewActions } from "./views/reviewActions";
+import { startViewUi } from "./uiPoints";
+import { syncPluginExecutors } from "./executors";
+import { showInstalledIntellijThemes } from "./intellijThemesDialogStore";
+import { startWorkspaceContains } from "./workspaceContains";
+import { startPluginDecorations } from "./decorations";
+import { startPluginSyntaxDecorations } from "./syntaxDecorations";
+import { startPluginConsoleRules } from "./consoleRules";
+import { startOneDarkNotice } from "./oneDarkNotice";
+import { startIndexedMarkers } from "./indexedMarkers";
+import { startPluginNavigation } from "./navigation";
+import { IntellijThemesDialogHost, registerPluginsPage } from "./settingsPages";
+import {
+  installFromDisk,
+  installAllFromMarket,
+  refreshPlugins,
+  reloadPlugin,
+  SETTINGS_PAGE_ID,
+  updateAllPlugins,
+  usePlugins,
+} from "./store";
 
 export function activate(): () => void {
-  let disposed = false;
-  let loaded = false;
-  let loading: Promise<void> | null = null;
-  let runtimeDisposer: (() => void) | null = null;
-
-  const ensureRuntime = (): Promise<void> => {
-    if (loaded || disposed) return Promise.resolve();
-    if (loading) return loading;
-    loading = import("./runtime")
-      .then(({ activatePluginsRuntime }) => {
-        if (disposed || loaded) return;
-        loaded = true;
-        batchActionRegistrations(() => {
-          runtimeDisposer = activatePluginsRuntime();
-        });
-      })
-      .catch((e) => {
-        loading = null;
-        console.error("plugins runtime failed to load", e);
-      });
-    return loading;
-  };
-
-  const stubAction = (meta: Omit<Action, "run">): Action => {
-    const run: Action["run"] = async (ctx) => {
-      await ensureRuntime();
-      if (disposed) return;
-      const real = getAction(meta.id);
-      if (real && real.run !== run) await real.run(ctx);
-    };
-    return { ...meta, run };
-  };
-
-  const checkInstalled = () => {
-    if (loaded || disposed) return;
-    void call(commands.pluginList())
-      .then((snap) => {
-        if (!disposed && !loaded && (snap.plugins.length > 0 || snap.activeTheme !== null || snap.ui.length > 0)) {
-          void ensureRuntime();
-        }
-      })
-      .catch(() => {});
-  };
-
-  const disposers: Array<() => void> = [];
-
-  if (useFormFactor.getState().formFactor !== "phone") {
-    disposers.push(
-      registerSettingsPage({
-        id: SETTINGS_PAGE_ID,
-        title: "Plugins",
-        order: 250,
-        bleed: true,
-        keywords: ["plugin", "extension", "wasm", "install", "theme", "marketplace"],
-        component: lazyComponent(async () => {
-          await ensureRuntime();
-          const m = await import("./PluginsPage");
-          return m.PluginsPage;
-        }),
-      }),
-    );
-  }
-
-  disposers.push(
+  const disposers = [
+    registerPluginsPage(),
+    registerOverlay({ id: "plugins.consent", component: ConsentDialogHost }),
+    registerOverlay({ id: "plugins.intellijThemes", component: IntellijThemesDialogHost }),
+    provideConsentDialog(),
+    providePluginThemePreviews(),
     registerActions([
+      ...reviewActions,
       {
         id: "plugins.settings",
         title: "Plugins…",
@@ -95,35 +63,50 @@ export function activate(): () => void {
         keywords: ["extensions", "manage plugins"],
         run: () => void executeAction("file.settings", SETTINGS_PAGE_ID),
       },
-      stubAction({
+      {
         id: "plugins.installFromDisk",
         title: "Install Plugin from Disk…",
         category: "Plugins",
         icon: "plugin",
         keywords: ["extension", "wasm", "plugin.toml"],
-      }),
-      stubAction({
+        run: async ({ arg }) => {
+          await installFromDisk(typeof arg === "string" ? arg : undefined);
+        },
+      },
+      {
         id: "plugins.installFromMarket",
         title: "Install Plugins from Marketplace",
         category: "Plugins",
         hidden: true,
-      }),
-      stubAction({
+        // Arg: a marketplace plugin id (Import Settings) or a list of them (Settings Sync); each
+        // plugin shows its own install page.
+        run: async ({ arg }) => {
+          await installAllFromMarket(arg);
+        },
+      },
+      {
         id: "plugins.updateAll",
         title: "Update All Plugins",
         category: "Plugins",
         icon: "plugin",
         keywords: ["upgrade", "marketplace", "new version"],
-      }),
-      stubAction({
+        run: async () => {
+          await updateAllPlugins();
+        },
+      },
+      {
         id: "plugins.importIntellijTheme",
         title: "Import IntelliJ Theme from File…",
         category: "Plugins",
         icon: "plugin",
         keywords: ["intellij", "jetbrains", "theme", "jar", "theme.json", "color scheme"],
+        // Installing needs a project's window.
         when: "projectOpen",
-      }),
-      stubAction({
+        run: async ({ arg }) => {
+          await (await import("./intellijImport")).importIntellijTheme(typeof arg === "string" ? arg : undefined);
+        },
+      },
+      {
         id: "plugins.importInstalledIntellijTheme",
         title: "Import Theme from JetBrains IDE…",
         category: "Plugins",
@@ -139,29 +122,40 @@ export function activate(): () => void {
           "migrate",
         ],
         when: "projectOpen",
-      }),
-      stubAction({
+        run: () => showInstalledIntellijThemes(),
+      },
+      {
         id: "plugins.reloadAll",
         title: "Reload Plugins",
         category: "Plugins",
         icon: "refresh",
         keywords: ["dev plugin", "rebuild"],
-      }),
+        run: async () => {
+          const ids = usePlugins.getState().plugins.map((p) => p.id);
+          for (const id of ids) await reloadPlugin(id);
+        },
+      },
     ]),
+    startPluginBridge(),
+    startPluginNavigation(),
+    startOneDarkNotice(),
+    startIndexedMarkers(),
+    startPluginDecorations(),
+    startPluginSyntaxDecorations(),
+    startPluginConsoleRules(),
+    // Plugin custom editors (tab kind) and context menu entries.
+    startViewUi((input) => void editorService().openInput(input)),
+    // "Run/Debug with <title>" of plugins whose Java agent is bound to an executor.
+    syncPluginExecutors(),
+    startWorkspaceContains(),
+    // Gutter icons from plugins' `line-markers` providers (next to the LSP ones).
+    registerEditorContribution({ id: "plugins.languageFeatures", order: 58, extensions: pluginLanguageVisuals }),
+    registerEditorContribution({ id: "plugins.lineMarkers", order: 57, extensions: pluginLineMarkerGutter }),
+    // Dev plugins (`<project>/.openidea/plugins`) depend on the open project.
     useProject.subscribe((s, prev) => {
-      if (s.project?.root !== prev.project?.root || s.project?.trusted !== prev.project?.trusted) checkInstalled();
+      if (s.project?.root !== prev.project?.root || s.project?.trusted !== prev.project?.trusted) void refreshPlugins();
     }),
-  );
-
-  if (hasCachedPluginTheme()) void ensureRuntime();
-  else checkInstalled();
-
-  return () => {
-    disposed = true;
-    batchActionRegistrations(() => {
-      disposers.reverse().forEach((d) => d());
-      runtimeDisposer?.();
-      runtimeDisposer = null;
-    });
-  };
+  ];
+  void refreshPlugins();
+  return () => disposers.reverse().forEach((d) => d());
 }

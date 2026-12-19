@@ -33,12 +33,7 @@ vi.mock("@/platform/ipc", async (original) => {
   const actual = await original<typeof import("@/platform/ipc")>();
   return {
     ...actual,
-    commands: {
-      ...actual.commands,
-      vcsBlame: mocks.blame,
-      vcsRevisionChildren: mocks.files,
-      docSnapshot: mocks.snapshot,
-    },
+    commands: { ...actual.commands, vcsBlame: mocks.blame, vcsRevisionFiles: mocks.files, docSnapshot: mocks.snapshot },
   };
 });
 vi.mock("../logStore", async (original) => ({
@@ -50,7 +45,7 @@ let dispose: () => void;
 beforeEach(async () => {
   vi.clearAllMocks();
   useVcs.setState({ roots: ["/repo", "/repo/nested"], statusLoaded: true, heads: {}, byPath: new Map() });
-  mocks.files.mockResolvedValue({ status: "ok", data: ["file.txt", "other.txt", "folder/"] });
+  mocks.files.mockResolvedValue({ status: "ok", data: ["file.txt", "other.txt"] });
   dispose = registerVcsActions();
   await vi.waitFor(() =>
     expect(isActionEnabled(getAction("vcs.compareWithRevision")!, { vcsAvailable: true })).toBe(true),
@@ -175,7 +170,7 @@ it("refreshes tracked-file enablement when HEAD changes", async () => {
   const action = getAction("vcs.compareWithRevision")!;
   expect(isActionEnabled(action, { vcsAvailable: true })).toBe(false);
   await vi.waitFor(() => expect(isActionEnabled(action, { vcsAvailable: true }, "/repo/new.txt")).toBe(true));
-  expect(mocks.files).toHaveBeenCalledWith("/repo", "new-head", "");
+  expect(mocks.files).toHaveBeenCalledWith("/repo", "new-head");
 });
 
 it("reports blame failures", async () => {

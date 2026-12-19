@@ -587,9 +587,9 @@ impl ProjectIndex {
                     data.files
                         .iter()
                         .flatten()
-                        .filter(|e| !e.ignored && e.path.starts_with(&path) && !seen.contains(&e.path))
+                        .filter(|e| !e.ignored && e.path.starts_with(&path) && !seen.contains(&*e.path))
                         .filter(|e| std::fs::symlink_metadata(&e.path).is_err())
-                        .map(|e| e.path.clone()),
+                        .map(|e| e.path.to_path_buf()),
                 );
             }
         }

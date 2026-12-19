@@ -15,6 +15,7 @@ import { stashTabOf } from "./gitTabs";
 import { selectGitTab } from "./logStore";
 import { isProtectedBranch } from "./branches";
 import { stripSlash } from "./model";
+import { pushTargets, showPushDialog } from "./remoteUi";
 import { inspectPushTargets, selectedPushOperation } from "./pushInspection";
 import { runRemoteRound } from "./ops";
 import type { CommittedRepository } from "./changeOps";
@@ -128,10 +129,7 @@ export async function pushAfterCommit(all: readonly CommittedRepository[]) {
   const committed = all.filter(({ repo }) => vcsKindOf(repo) === "git");
   if (!committed.length) return;
   const git = workflowSettings().vcs.git;
-  const review = async () => {
-    const { showPushDialog } = await import("./remoteUi");
-    showPushDialog({ selected: committed.map(({ repo }) => repo) });
-  };
+  const review = () => showPushDialog({ selected: committed.map(({ repo }) => repo) });
   if (git.showPushDialog && !git.pushDialogOnlyProtected) return review();
 
   const planned = (
@@ -173,7 +171,6 @@ export async function pushAfterCommit(all: readonly CommittedRepository[]) {
   )
     return review();
 
-  const { pushTargets } = await import("./remoteUi");
   await pushTargets(
     planned.map(({ repo, selection, setUpstream }, i) => ({
       repo,

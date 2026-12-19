@@ -6,7 +6,6 @@ import { indicatorLabel, indicatorTooltip, memorySections, summarizeMemory } fro
 import { RollingWindow, percentile } from "../stats";
 import { isEditorTypingEntry, keystrokeLatencies, supportsEntryType } from "../events";
 import { startPolling } from "../poll";
-import { installBackgroundMemoryTrim } from "../index";
 import { clearCaches } from "../store";
 
 const MB = 1024 * 1024;
@@ -211,37 +210,6 @@ describe("clearCaches", () => {
       expect(releaseCaches).toHaveBeenCalledOnce();
     } finally {
       provideEditorService(undefined);
-    }
-  });
-
-  it("trims caches once after the window stays blurred for the idle delay and cancels on focus", () => {
-    vi.useFakeTimers();
-    const releaseCaches = vi.fn();
-    provideEditorService({ releaseCaches } as unknown as EditorService);
-    vi.spyOn(document, "hasFocus").mockReturnValue(false);
-    const dispose = installBackgroundMemoryTrim(1000);
-    try {
-      // Blur then focus before delay expires: no trim.
-      window.dispatchEvent(new Event("blur"));
-      vi.advanceTimersByTime(500);
-      window.dispatchEvent(new Event("focus"));
-      vi.advanceTimersByTime(2000);
-      expect(releaseCaches).not.toHaveBeenCalled();
-
-      // Blur and stay away past delay: trims once.
-      window.dispatchEvent(new Event("blur"));
-      vi.advanceTimersByTime(1000);
-      expect(releaseCaches).toHaveBeenCalledTimes(1);
-
-      // Additional blur while still away does not repeat until focus returns.
-      window.dispatchEvent(new Event("blur"));
-      vi.advanceTimersByTime(5000);
-      expect(releaseCaches).toHaveBeenCalledTimes(1);
-    } finally {
-      dispose();
-      provideEditorService(undefined);
-      vi.useRealTimers();
-      vi.restoreAllMocks();
     }
   });
 });

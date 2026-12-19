@@ -29,7 +29,7 @@ import { hostTrash } from "@/platform/trash";
 import { useProject } from "@/platform/project";
 import { confirmDialog, openDialog } from "./dialogs";
 import { validateBranchName } from "./branchOps";
-import { useBranches, useBranchInfo } from "./branchHooks";
+import { useBranches, useBranchInfo } from "./gitMenuDialogs";
 import { RepoPicker } from "./RepoPicker";
 import { addFilesTitle, baseName, effectiveKind, stripSlash, vcsNameOf } from "./model";
 import { errorMessage, logConsole, runOp, saveAll } from "./ops";

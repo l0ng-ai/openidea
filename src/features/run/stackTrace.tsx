@@ -11,10 +11,9 @@ import { fontWeightOf } from "@/platform/editorSettings";
 import { resolveMonoFont } from "@/platform/fonts";
 import { useProject } from "@/platform/project";
 import { registerOverlay, toolWindowService } from "@/workbench/contributions";
-import { Dialog, lazyComponent, T } from "@/ui";
+import { Dialog, T } from "@/ui";
 import { ConsoleModel } from "./console";
-
-const ConsoleView = lazyComponent(() => import("./ConsoleView").then((m) => m.ConsoleView));
+import { ConsoleView } from "./ConsoleView";
 import { findOutputLinks } from "./links";
 import { useRun } from "./store";
 import styles from "./StackTrace.module.css";

@@ -227,10 +227,6 @@ export function registerFileEditorProvider(p: FileEditorProvider): () => void {
   };
 }
 
-export function getFileEditorProvider(id: string): FileEditorProvider | undefined {
-  return fileEditorProviders.get(id);
-}
-
 /**
  * Opens locations under a URI scheme a feature owns (a notebook cell's
  * `vscode-notebook-cell:` URI): the editor hands them over instead of opening

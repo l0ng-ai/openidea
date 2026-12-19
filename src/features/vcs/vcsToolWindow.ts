@@ -9,7 +9,9 @@ import { useVcs, vcsKindOf } from "./store";
 import { vcsToolWindowIcon, vcsToolWindowTitle } from "./vcsKind";
 
 // One component for every registration: a new title must not remount the window's content.
-const component = lazyComponent<{ id: string }>(() => import("./GitLog").then((m) => m.GitToolWindow));
+const component = lazyComponent<{ id: string }>(() => import("./GitLog").then((m) => m.GitToolWindow), {
+  prefetch: true,
+});
 const headerContent = lazyComponent<{ id: string }>(() => import("./GitLog").then((m) => m.GitTabs));
 
 /** Registers the tool window and keeps its title and icon on the selected root's system. */

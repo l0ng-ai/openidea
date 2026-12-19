@@ -16,7 +16,6 @@ import { agentRunSettings, onWorkflowSettingsChange } from "@/platform/workflowS
 import { showContextMenu, lazyComponent, lazyWhen, type MenuItem } from "@/ui";
 import {
   SERVICES_WINDOW,
-  loadLazyRunConfigTypes,
   maybeServicesActionService,
   menuGroupItems,
   parsePluginJavaDebug,
@@ -102,7 +101,7 @@ import {
   runServiceSelection,
   watchServiceRunningCount,
 } from "./services";
-import { tomcatDebugExtension } from "./tomcatDebugLazy";
+import { tomcatDebugExtension } from "./TomcatSessionPanel";
 import { liveServiceSession, serviceSessions, withoutAttachedDebug } from "./serviceSessions";
 import { ServiceImportHost } from "./serviceImport";
 import { selectedBuildTarget } from "./buildTarget";
@@ -122,6 +121,7 @@ import {
 } from "./applicationUpdate";
 import { hotReload, hotReloadSession, hotRestart, syncFlutterRunApps } from "./flutterHotReload";
 import { registerFlutterBuildActions } from "./flutterBuild";
+import { selectAndroidVariant, toggleAndroidVariants } from "./AndroidVariantChooser";
 import {
   avdOf,
   chosenAndroidDevice,
@@ -130,6 +130,8 @@ import {
   refreshAndroidDevices,
   stopEmulator,
 } from "./androidDevices";
+import { openAndroidPairDialog } from "./AndroidPairDialog";
+import { selectCMakeProfile, toggleCMakeProfiles } from "./CMakeProfileChooser";
 import { cmakeConfigureConfigs, cmakeDebugUnavailable, reloadCMakeProject, reloadCMakeProjects } from "./cmake";
 import { registerXcodeCleanActions } from "./xcodeClean";
 import { makeGutter } from "./makeGutter";
@@ -766,12 +768,10 @@ export function activate(): () => void {
     registerOverlay({ id: "run.chooser", component: ConfigChooserOverlay }),
     registerOverlay({
       id: "run.editConfigs",
-      component: lazyWhen(useEditConfigsOpen, async () => {
-        await loadLazyRunConfigTypes();
-        return (await import("./EditConfigsDialog")).EditConfigsOverlay;
-      }),
+      component: lazyWhen(useEditConfigsOpen, () => import("./EditConfigsDialog").then((m) => m.EditConfigsOverlay)),
     }),
     registerOverlay({ id: "run.dialogs", component: RunDialogsOverlay }),
+    registerOverlay({ id: "run.serviceImport", component: ServiceImportHost }),
     registerOverlay({ id: "run.serviceImport", component: ServiceImportHost }),
     registerServiceProvider(runServiceProvider),
     registerServiceSelectionItems(runServiceSelection),
@@ -922,7 +922,7 @@ export function activate(): () => void {
         title: "Select CMake Profile…",
         category: "Run",
         keywords: ["cmake", "profile", "preset", "build type"],
-        run: () => import("./CMakeProfileChooser").then((m) => m.toggleCMakeProfiles()),
+        run: () => void toggleCMakeProfiles(),
       },
       {
         id: "run.cmakeSelectProfile",
@@ -932,7 +932,6 @@ export function activate(): () => void {
         run: async ({ arg }) => {
           if (typeof arg !== "string" || !arg) return;
           try {
-            const { selectCMakeProfile } = await import("./CMakeProfileChooser");
             await selectCMakeProfile(arg);
           } catch (e) {
             notifications().notify({ level: "error", title: "Cannot select the CMake profile", body: String(e) });
@@ -945,7 +944,7 @@ export function activate(): () => void {
         category: "Build",
         keywords: ["android", "build variant", "flavor", "build type", "debug", "release"],
         when: "projectOpen && androidProject",
-        run: () => import("./AndroidVariantChooser").then((m) => m.toggleAndroidVariants()),
+        run: () => toggleAndroidVariants(),
       },
       {
         id: "run.androidSelectVariant",
@@ -956,7 +955,6 @@ export function activate(): () => void {
           const { module, variant } = (arg ?? {}) as { module?: string | null; variant?: string };
           if (typeof variant !== "string" || !variant) return;
           try {
-            const { selectAndroidVariant } = await import("./AndroidVariantChooser");
             await selectAndroidVariant(module ?? null, variant);
           } catch (e) {
             notifications().notify({ level: "error", title: tx("Cannot select the build variant"), body: String(e) });
@@ -1001,8 +999,7 @@ export function activate(): () => void {
         category: "Run",
         keywords: ["android", "adb", "wireless", "wifi", "pair", "connect"],
         when: "projectOpen && androidProject",
-        run: () =>
-          import("./AndroidPairDialog").then((m) => m.openAndroidPairDialog(() => void refreshAndroidDevices())),
+        run: () => openAndroidPairDialog(() => void refreshAndroidDevices()),
       },
       {
         id: "run.androidSdkSettings",
