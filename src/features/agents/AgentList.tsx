@@ -1714,7 +1714,7 @@ function AgentDefaults({
   const newTaskApprovals = (form.useValue("agents.newTaskApprovals") as "bypass" | "ask" | undefined) ?? "bypass";
   const chosen = all[agent.id] ?? {};
   const allTyped = (form.useValue("agents.customModels") ?? {}) as Record<string, string[]>;
-  const typedModels = (agent.acceptsAnyModel && allTyped[agent.id]) || [];
+  const typedModels = agent.acceptsAnyModel ? (allTyped[agent.id] ?? []) : null;
   const refreshModels = backend.refreshModels;
   const previewCopilotModels = backend.previewCopilotModels;
   const needsAccountCatalog = agent.id === "copilot" && agent.installed && !!(refreshModels || previewCopilotModels);
@@ -1812,7 +1812,7 @@ function AgentDefaults({
   const unknownModelSettings =
     !!selectedModel &&
     !!modelOption?.values.some((v) => v.value === selectedModel) &&
-    !typedModels.includes(selectedModel) &&
+    !typedModels?.includes(selectedModel) &&
     !Object.hasOwn(effectiveAgent.thoughtLevels ?? {}, selectedModel);
   const fetchKey =
     authGate === "ready" && agent.installed && canLoadModelSettings && selectedModel && unknownModelSettings
@@ -1902,7 +1902,7 @@ function AgentDefaults({
         }
       }
     }
-    if (agent.acceptsAnyModel && value && id === modelOption?.id && !modelOption.values.some((v) => v.value === value))
+    if (typedModels && value && id === modelOption?.id && !modelOption.values.some((v) => v.value === value))
       form.set("agents.customModels", { ...allTyped, [agent.id]: [...typedModels, value] });
     const { [agent.id]: __, ...others } = all;
     form.set("agents.defaults", Object.keys(next).length ? { ...others, [agent.id]: next } : others);
@@ -1918,7 +1918,7 @@ function AgentDefaults({
             : tx`Agent's default (${fallback})`
           : tx("Agent's default");
         const currentChoice = chosen[o.id] ?? "";
-        const typed = o === modelOption && !!agent.acceptsAnyModel;
+        const typed = o === modelOption && !!typedModels;
         const unavailableChoice =
           currentChoice && !o.values.some((v) => v.value === currentChoice)
             ? [{ value: currentChoice, label: tx`${currentChoice} (unavailable)`, verbatim: true, disabled: !typed }]

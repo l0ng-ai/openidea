@@ -19,6 +19,7 @@ import {
   modelConfigOptions,
   modeIcon,
   TASK_ONLY_APPROVAL,
+  UNREPORTED_MODEL,
 } from "./composerModel";
 import { customModels, setCustomModels, togglePinnedModel, useAgents } from "./store";
 import styles from "./Composer.module.css";
@@ -293,16 +294,7 @@ interface ConfigPickerProps {
 
 function composerOptions(config: readonly AgentConfigOption[], draft = false) {
   const options = mainOptions(config);
-  if (draft && !options.some((o) => o.category === "model"))
-    options.unshift({
-      id: "model",
-      name: "Model",
-      category: "model",
-      description: null,
-      current: null,
-      values: [],
-      via: "option",
-    });
+  if (draft && !options.some((o) => o.category === "model")) options.unshift(UNREPORTED_MODEL);
   return options;
 }
 
@@ -751,10 +743,16 @@ function ModelPicker({
     );
   const choose = (value: string) => {
     setOpen(null);
-    if (provider?.acceptsAnyModel && !model.values.some((v) => v.value === value))
+    if (provider && typedModels && !model.values.some((v) => v.value === value))
       saveTypedModels(provider.id, [...typedModels, value], () => onChange(model.id, value));
     else onChange(model.id, value);
   };
+
+  const noModels = (
+    <p className={styles.catalogNote} role="status">
+      {modelRefresh?.refreshing ? <T>Loading models…</T> : <T>No models reported by this agent.</T>}
+    </p>
+  );
 
   const hasSettingsChip = !unavailable && !modelRefresh?.loadingSettings && !!summary;
 
@@ -815,26 +813,28 @@ function ModelPicker({
                 <T>Choose another model before starting.</T>
               </p>
             )}
-            {model.values.length > 0 || !modelRefresh ? (
+            {model.values.length > 0 || !modelRefresh || typedModels ? (
               <SelectListbox
                 aria-label={tx(model.name)}
                 value={modelValue}
                 searchable={longList}
-                {...(provider?.acceptsAnyModel && typedModelSearch)}
+                {...(typedModels && typedModelSearch)}
                 options={
-                  provider?.acceptsAnyModel
+                  typedModels
                     ? findableById(configPickerOptions(model, pinnedModels, false))
                     : configPickerOptions(model, pinnedModels, false)
                 }
                 alignDetails
                 listClassName={styles.modelList}
+                empty={model.values.length === 0 && noModels}
                 onChoose={choose}
                 renderAction={(opt) => {
                   const raw = model.values.find((v) => v.value === opt.value);
                   if (!raw) return null;
                   const pinned = pinnedModels.includes(raw.value);
                   const showPin = longList || pinned;
-                  const removable = provider && typedModels.includes(raw.value) && raw.value !== modelValue;
+                  const removable =
+                    provider && typedModels && typedModels.includes(raw.value) && raw.value !== modelValue;
                   if (!raw.costCategory && !showPin && !removable) return null;
                   return (
                     <>
@@ -872,9 +872,7 @@ function ModelPicker({
                 }}
               />
             ) : (
-              <p className={styles.catalogNote} role="status">
-                {modelRefresh?.refreshing ? <T>Loading models…</T> : <T>No models reported by this agent.</T>}
-              </p>
+              noModels
             )}
             {modelRefresh && <ModelRefreshFooter key={modelRefresh.retryAtMs} {...modelRefresh} />}
           </>

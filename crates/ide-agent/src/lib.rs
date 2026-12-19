@@ -3507,6 +3507,7 @@ impl AgentManager {
             let target = match session_target {
                 Some(target) => target,
                 None if discovered.is_some() => discovered.unwrap(),
+                None if option == "model" && task.shared.accepts_any_model(&provider) => config::unreported_model(),
                 None => return Err(IdeError::not_found("no such setting")),
             };
             if s.pending_model.is_some() && config::is_per_model_option(&target) {
@@ -7848,12 +7849,34 @@ impl Task {
                 IdeError::invalid(format!("{} has no value {value} in the current model catalog", target.name))
             })?;
         let unlisted = self.shared.paths.catalogs.is_unlisted(&self.shared, &provider, &value);
+        let no_process = self.live.lock().is_none();
         let selection = {
             let mut s = self.state.lock();
             if s.task.status == AgentStatus::Archived {
                 return Err(IdeError::invalid("the task is archived"));
             }
             s.model_choice += 1;
+            // Nothing to switch or resume yet, as after a failed start: the next message starts on it.
+            if unlisted && !s.busy && s.session_id.is_none() && no_process {
+                s.pending_model = None;
+                s.discovering_model = None;
+                s.task.config.retain(|o| !config::is_per_model_option(o));
+                if !s.task.config.iter().any(|o| o.id == target.id) {
+                    s.task.config.push(target.clone());
+                }
+                let model = s.task.config.iter_mut().find(|o| o.id == target.id).expect("model option");
+                if !model.values.iter().any(|v| v.value == value) {
+                    model.values.push(candidate);
+                }
+                model.current = Some(value.clone());
+                s.task.model = Some(value.clone());
+                s.wanted.retain(|c| c.id != target.id);
+                s.wanted.push(AgentConfigChoice { id: target.id, value });
+                drop(s);
+                self.persist();
+                self.emit_task();
+                return Ok(());
+            }
             s.discovering_model = Some(s.model_choice);
             DiscoveringModel { state: &self.state, generation: s.model_choice }
         };

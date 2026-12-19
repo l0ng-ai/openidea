@@ -210,11 +210,12 @@ export const providerDefaults = (provider: string | undefined): Record<string, s
 
 const NO_MODELS: readonly string[] = [];
 
-/** The model IDs typed in for `provider`, for an agent that takes ones it doesn't list. */
+/** The model IDs typed in for `provider`; `null` when it only takes the models it lists. */
 export const customModels = (
   provider: AgentProvider | undefined,
   settings = useProject.getState().settings,
-): readonly string[] => (provider?.acceptsAnyModel && settings?.agents?.customModels?.[provider.id]) || NO_MODELS;
+): readonly string[] | null =>
+  provider?.acceptsAnyModel ? (settings?.agents?.customModels?.[provider.id] ?? NO_MODELS) : null;
 
 export async function setCustomModels(provider: string, models: readonly string[]) {
   const { [provider]: _, ...others } = useProject.getState().settings?.agents?.customModels ?? {};

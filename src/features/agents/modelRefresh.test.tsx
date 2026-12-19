@@ -522,6 +522,57 @@ it("selects a listed model typed by its ID and removes a typed one", async () =>
   expect(backend.setSetting).toHaveBeenCalledExactlyOnceWith("global", "agents.customModels", "{}");
 });
 
+const relayTask: AgentTask = {
+  id: "relay-task",
+  title: "Relay chat",
+  provider: "first",
+  status: "ready",
+  isolation: "local",
+  model: "big",
+  cwd: "/models",
+  branch: null,
+  base: null,
+  baseCommit: null,
+  error: null,
+  createdMs: 0,
+  updatedMs: 0,
+  config: [option("model", "model", ["big", "small"])],
+  commands: [],
+  usage: null,
+  queue: [],
+};
+
+it("takes a typed model when the agent reported no list", async () => {
+  backend.providers[0]!.acceptsAnyModel = true;
+  backend.providers[0]!.config = [];
+  savesSettings();
+  await connect();
+  render(<HomeEditor />);
+  await waitFor(() => expect(useAgents.getState().modelRequests.size).toBe(0));
+  fireEvent.click(screen.getByRole("button", { name: "Model" }));
+  expect(screen.getByText("No models reported by this agent.")).toBeVisible();
+  fireEvent.keyDown(document, { key: "Escape" });
+  typeModel("relay/glm-6");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Model" })).toHaveTextContent(/^relay\/glm-6$/));
+  fireEvent.click(screen.getByRole("button", { name: "Start" }));
+  await waitFor(() => expect(backend.create).toHaveBeenCalled());
+  expect(backend.create.mock.calls[0]![0].config).toEqual([{ id: "model", value: "relay/glm-6" }]);
+});
+
+it("takes a typed model in a chat without a model list", async () => {
+  const task = { ...relayTask, config: [], model: null };
+  const input = { kind: SESSION_KIND, key: sessionKey(task.id), data: { task: task.id } };
+  backend.providers[0]!.acceptsAnyModel = true;
+  backend.providers[0]!.config = [];
+  backend.tasks = [task];
+  backend.activeInput = input;
+  savesSettings();
+  await connect();
+  render(<SessionEditor input={input} />);
+  typeModel("relay/glm-6");
+  await waitFor(() => expect(backend.setConfig).toHaveBeenCalledWith("relay-task", "model", "relay/glm-6"));
+});
+
 it("offers no model entry for an agent with a fixed list", async () => {
   render(<HomeEditor />);
   await waitFor(() => expect(useAgents.getState().modelRequests.size).toBe(0));
@@ -531,25 +582,7 @@ it("offers no model entry for an agent with a fixed list", async () => {
 });
 
 it("keeps a chat's model and shows the agent's error when it refuses a typed one", async () => {
-  const task: AgentTask = {
-    id: "relay-task",
-    title: "Relay chat",
-    provider: "first",
-    status: "ready",
-    isolation: "local",
-    model: "big",
-    cwd: "/models",
-    branch: null,
-    base: null,
-    baseCommit: null,
-    error: null,
-    createdMs: 0,
-    updatedMs: 0,
-    config: [option("model", "model", ["big", "small"])],
-    commands: [],
-    usage: null,
-    queue: [],
-  };
+  const task = relayTask;
   const input = { kind: SESSION_KIND, key: sessionKey(task.id), data: { task: task.id } };
   backend.providers[0]!.acceptsAnyModel = true;
   backend.tasks = [task];

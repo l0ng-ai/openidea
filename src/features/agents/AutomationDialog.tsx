@@ -581,7 +581,7 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
   const unknownModelSettings = Boolean(
     selectedModel &&
     modelOption?.values.some((v) => v.value === selectedModel) &&
-    !typedModels.includes(selectedModel) &&
+    !typedModels?.includes(selectedModel) &&
     !thoughtLevelsLoaded,
   );
   useEffect(() => {

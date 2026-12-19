@@ -5232,6 +5232,14 @@ async fn a_refused_unlisted_model_fails_the_start_with_the_agents_error() {
     let error = mgr.task(&task.id).unwrap().state.lock().task.error.clone().unwrap();
     assert!(error.contains("model not found on this relay"), "{error}");
     assert!(!agent.calls.lock().iter().any(|call| call == "session/prompt"), "must not run on another model");
+
+    // No session and no known list: another ID can still be typed, and the next message uses it.
+    mgr.task(&task.id).unwrap().state.lock().task.config.clear();
+    mgr.set_config(&task.id, "model", "relay/glm-6".into()).await.unwrap();
+    mgr.prompt(&task.id, text("again"), false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert!(sent_model(&agent, "relay/glm-6"));
+    assert_eq!(mgr.task(&task.id).unwrap().state.lock().task.model.as_deref(), Some("relay/glm-6"));
     mgr.shutdown();
 }
 

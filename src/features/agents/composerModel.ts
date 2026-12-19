@@ -715,13 +715,28 @@ export function modelConfigOptions(config: readonly AgentConfigOption[]): AgentC
   return config.filter(isModelConfig);
 }
 
-/** Adds the model IDs typed in for the agent to the models it lists. */
+/** The model option of an agent that reported none. */
+export const UNREPORTED_MODEL: AgentConfigOption = {
+  id: "model",
+  name: "Model",
+  category: "model",
+  description: null,
+  current: null,
+  values: [],
+  via: "option",
+};
+
+/**
+ * Adds the model IDs typed in for the agent to the models it lists, or to an empty list when it
+ * reported none. `null`: the agent only takes the models it lists.
+ */
 export function withCustomModels(
   config: readonly AgentConfigOption[],
-  models: readonly string[],
+  models: readonly string[] | null,
 ): readonly AgentConfigOption[] {
-  if (!models.length) return config;
-  return config.map((o) =>
+  if (!models) return config;
+  const listed = config.some((o) => o.category === "model") ? config : [...config, UNREPORTED_MODEL];
+  return listed.map((o) =>
     o.category === "model"
       ? {
           ...o,
