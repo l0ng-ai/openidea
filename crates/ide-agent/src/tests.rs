@@ -7314,6 +7314,36 @@ async fn config_choice_shows_before_the_agent_answers() {
     assert!(shown < entered, "the composer updates before the agent answers");
 }
 
+/// An agent that doesn't answer a setting change must not hold a scheduled message (#11572):
+/// `/loop` keeps it claimed until the change returns, and Send Now refuses while it is claimed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_turn_stops_waiting_for_a_setting_the_agent_does_not_answer() {
+    let agent = Arc::new(FakeAgent {
+        extra_options: Mutex::new(vec![json!({
+            "id": "fast", "category": "model_config", "type": "select", "currentValue": "true",
+            "options": [{"value": "true", "name": "On"}, {"value": "false", "name": "Off"}]
+        })]),
+        delay_config: Duration::from_secs(5),
+        ..Default::default()
+    });
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), agent.clone());
+    let _down = ShutDown(&mgr);
+    let task = mgr
+        .create(NewAgentTask { prompt: text("again"), provider: "claude".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let meta = ScheduledTurnMeta {
+        extra_choices: vec![AgentConfigChoice { id: "fast".into(), value: "false".into() }],
+        ..Default::default()
+    };
+    let started = std::time::Instant::now();
+    mgr.prompt_scheduled(&task.id, text("again"), meta).await.unwrap();
+    assert!(started.elapsed() < Duration::from_secs(3), "waited {:?} for the agent", started.elapsed());
+    assert!(agent.config_entered.lock().is_some(), "the change was sent");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn discovery_times_out_when_session_new_hangs() {
     let agent = Arc::new(FakeAgent { hold_session_new: AtomicBool::new(true), ..Default::default() });
