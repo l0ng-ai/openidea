@@ -14902,5 +14902,11 @@
   "Choose an SVG file of at most 16 KB or a PNG file of at most 47 KB.": "请选择不超过 16 KB 的 SVG 文件或不超过 47 KB 的 PNG 文件。",
   "Default icon": "默认图标",
   "Gear plain": "齿轮",
-  "List files": "列出文件"
+  "List files": "列出文件",
+  "Icon": "图标",
+  "Icon in dark themes": "深色主题图标",
+  "SVG or PNG file, up to 64 KiB. Empty: the default icon.": "SVG 或 PNG 文件，最大 64 KiB。留空则使用默认图标。",
+  "Empty: the same icon as in light themes.": "留空则使用与浅色主题相同的图标。",
+  "Select an icon": "选择图标",
+  "Select an icon for {name}": "为 {name} 选择图标"
 }

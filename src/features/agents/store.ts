@@ -82,7 +82,7 @@ import {
   isBusy,
   isInterrupted,
   isWaitingForNetwork,
-  providerIcon,
+  providerLogo,
   sessionKey,
   updateEntryInPlace,
   upsertEntry,
@@ -207,9 +207,9 @@ export function updateDraft(patch: Partial<Draft>) {
 export const providerDefaults = (provider: string | undefined): Record<string, string> =>
   (provider && useProject.getState().settings?.agents?.defaults?.[provider]) || {};
 
-/** The logo of agent `id`: a copy of a built-in agent shows the logo of the agent it copies. */
+/** The logo of agent `id`, also one no longer in the list. */
 export const agentIcon = (id: string, providers: readonly AgentProvider[] = useAgents.getState().providers) =>
-  providerIcon(id, providers.find((p) => p.id === id)?.base);
+  providerLogo(providers.find((p) => p.id === id) ?? { id });
 
 /**
  * New Task settings use the authoritative catalog, retaining an explicitly selected
@@ -1633,6 +1633,7 @@ export async function refreshProviders() {
   const root = useProject.getState().project?.root;
   const providers = await call(commands.agentProviders()).catch(() => null);
   if (!providers || gen !== generation || root !== useProject.getState().project?.root) return;
+  const before = useAgents.getState().providers;
   useAgents.setState((s) => {
     const modelCatalogs = new Map(s.modelCatalogs);
     const modelRequestTargets = new Map(s.modelRequestTargets);
@@ -1646,6 +1647,9 @@ export async function refreshProviders() {
     }
     return { providers, modelCatalogs, modelRequestTargets };
   });
+  // Session tabs show their agent's logo.
+  if ([...before, ...providers].some(({ id }) => agentIcon(id, before) !== agentIcon(id, providers)))
+    notifyTabTitlesChanged();
 }
 
 export const NO_COMMANDS: readonly AgentCommand[] = [];

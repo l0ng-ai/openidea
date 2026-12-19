@@ -1685,6 +1685,7 @@ async fn discover_timeout_and_transient_network_errors_never_request_sticky_acp_
             login_hint: String::new(),
             source: crate::AgentSource::Builtin,
             base: None,
+            icon: Default::default(),
         }
     };
 

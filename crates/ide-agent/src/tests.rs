@@ -1857,6 +1857,8 @@ fn instance_of(id: &str, base: &str) -> crate::CustomAgentInput {
         command: String::new(),
         args: Vec::new(),
         env: std::collections::BTreeMap::new(),
+        icon: None,
+        icon_dark: None,
     }
 }
 

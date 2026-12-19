@@ -5,7 +5,6 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import clsx from "clsx";
 import type { AgentConfigOption } from "@/bindings";
 import { useFormFactor } from "@/platform/formFactor";
-import { providerIcon } from "./model";
 import { useTx } from "@/platform/i18n";
 import { Dialog, Icon, IconButton, Popup, Select, T, Toggle } from "@/ui";
 import { SelectListbox, type SelectOption } from "@/ui/Select";
@@ -18,7 +17,7 @@ import {
   modeIcon,
   TASK_ONLY_APPROVAL,
 } from "./composerModel";
-import { togglePinnedModel, useAgents } from "./store";
+import { agentIcon, togglePinnedModel, useAgents } from "./store";
 import styles from "./Composer.module.css";
 
 /** Long or multi-provider model catalogs benefit from search and pinning; short lists stay clean. */
@@ -337,6 +336,7 @@ function PhoneConfigPickers({
 }: ConfigPickerProps & { provider?: string; agentName: string; agentPicker: ReactNode; extraControls?: ReactNode }) {
   const tx = useTx();
   const [open, setOpen] = useState(false);
+  const icon = useAgents((s) => agentIcon(provider ?? "", s.providers));
   const options = composerOptions(config, modelRefresh?.draft).map((o) => ({
     ...o,
     current: values?.[o.id] ?? o.current,
@@ -362,7 +362,7 @@ function PhoneConfigPickers({
         aria-description={accessName ? tx(accessName) : undefined}
         onClick={() => setOpen(true)}
       >
-        <Icon name={providerIcon(provider ?? "")} size={16} />
+        <Icon name={icon} size={16} />
         <span>{name}</span>
         {access && <Icon name="unlock" size={14} />}
         <Icon name="chevron-down" size={12} />

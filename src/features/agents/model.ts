@@ -2,13 +2,14 @@
 import { firstTurn } from "./historyPage";
 import type {
   AgentEntry,
+  AgentIcon,
   AgentStatus,
   AgentSubagentStatus,
   AgentTask,
   AutomationRunStatus,
   InterruptionReason,
 } from "@/bindings";
-import { isIconName, type IconName } from "@/ui/icons";
+import { isIconName, logoIcon, type IconName } from "@/ui/icons";
 
 export const SESSION_KIND = "agent-session";
 export const COMPARE_KIND = "agent-compare";
@@ -116,6 +117,23 @@ export function providerIcon(provider: string, base?: string | null): string {
   if (base) return providerIcon(base);
   const id = ICON_ALIASES[provider] ?? (provider.startsWith("hermes-") ? "hermes" : provider);
   return isIconName(`agent-${id}`) ? `agent-${id}` : "toolwindow-agents";
+}
+
+/**
+ * The icon name of an agent's logo: the image its agent file names, else the bundled logo, else the
+ * ACP Registry's icon, else the generic agents icon. An image that does not load shows the next one.
+ */
+export function providerLogo(agent: {
+  id: string;
+  base?: string | null;
+  icon?: Partial<Pick<AgentIcon, "url" | "urlDark" | "registryUrl">> | null;
+}): string {
+  const { url, urlDark, registryUrl } = agent.icon ?? {};
+  let name = providerIcon(agent.id, agent.base);
+  if (registryUrl && name === "toolwindow-agents")
+    name = logoIcon({ light: registryUrl, dark: registryUrl, fallback: name, black: true });
+  const light = url ?? urlDark;
+  return light ? logoIcon({ light, dark: urlDark ?? light, fallback: name }) : name;
 }
 
 export const isBusy = (s: AgentStatus) => s === "running" || s === "starting" || s === "needsInput";

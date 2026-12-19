@@ -21,7 +21,7 @@
  * - Element ids (clip paths) are made unique per instance: WebKit can't resolve
  *   references into `display: none` subtrees, so ids must never be shared.
  */
-import { useId, useLayoutEffect, useMemo, useRef, type CSSProperties } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import clsx from "clsx";
 import { create } from "zustand";
 import styles from "./icons.module.css";
@@ -852,6 +852,8 @@ function themedIcon(name: string): string | null | undefined {
 }
 
 function iconPath(name: string): string | undefined {
+  const logo = LOGOS.get(name);
+  if (logo) return iconPath(logo.fallback);
   const themed = themedIcon(name);
   if (themed && EXTERNAL.has(themed)) return themed;
   if (name.startsWith(EXTERNAL_PREFIX)) return EXTERNAL.has(name) ? name : undefined;
@@ -1115,6 +1117,31 @@ export function isImageIcon(name: string): boolean {
   return name.length <= MAX_IMAGE_ICON && /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+=*$/.test(name);
 }
 
+/** An image of unknown origin shown as an icon, only ever through `<img>`. */
+export interface LogoImage {
+  light: string;
+  dark: string;
+  /** The icon shown when neither image loads. */
+  fallback: string;
+  /** Drawn in black: inverted in dark themes. */
+  black?: boolean;
+}
+
+const LOGOS = new Map<string, LogoImage>();
+const logoNames = new Map<string, string>();
+
+/** The icon name that draws `image`: the same one for the same image, in this window only. */
+export function logoIcon(image: LogoImage): string {
+  const key = JSON.stringify([image.light, image.dark, image.fallback, !!image.black]);
+  let name = logoNames.get(key);
+  if (!name) {
+    name = `logo:${logoNames.size}`;
+    logoNames.set(key, name);
+    LOGOS.set(name, image);
+  }
+  return name;
+}
+
 export interface IconProps {
   /**
    * Icon name; unknown names render the generic file icon. `symbol-<kind>` renders a symbol node icon,
@@ -1129,6 +1156,8 @@ export interface IconProps {
 }
 
 export function Icon(props: IconProps) {
+  const logo = LOGOS.get(props.name);
+  if (logo) return <LogoIcon {...props} logo={logo} />;
   return isImageIcon(props.name) ? <ImageIcon {...props} /> : <SvgIcon {...props} />;
 }
 
@@ -1144,6 +1173,36 @@ function ImageIcon({ name, size = 16, className, style, label }: IconProps) {
       aria-hidden={label ? undefined : true}
       draggable={false}
     />
+  );
+}
+
+function LogoIcon({ logo, ...props }: IconProps & { logo: LogoImage }) {
+  const { size = 16, className, style, label } = props;
+  const [failed, setFailed] = useState<readonly string[]>([]);
+  const usable = (src: string) => !failed.includes(src);
+  const light = [logo.light, logo.dark].find(usable);
+  const dark = [logo.dark, logo.light].find(usable);
+  if (!light || !dark) return <Icon {...props} name={logo.fallback} />;
+  const image = (src: string, theme?: string) => (
+    <img
+      className={clsx(styles.icon, styles.logo, logo.black && styles.logoBlack, theme, className)}
+      style={style}
+      src={src}
+      width={size}
+      height={size}
+      alt={label ?? ""}
+      aria-hidden={label ? undefined : true}
+      draggable={false}
+      referrerPolicy="no-referrer"
+      onError={() => setFailed((all) => [...all, src])}
+    />
+  );
+  if (light === dark) return image(light);
+  return (
+    <>
+      {image(light, styles.logoLight)}
+      {image(dark, styles.logoDark)}
+    </>
   );
 }
 

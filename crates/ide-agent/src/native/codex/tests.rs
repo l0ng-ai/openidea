@@ -137,6 +137,7 @@ for line in sys.stdin:
         login_hint: String::new(),
         source: crate::AgentSource::Builtin,
         base: None,
+        icon: Default::default(),
     };
     let found = discover(spec, tmp.path().to_path_buf()).await.unwrap();
     let models: Vec<_> = found
