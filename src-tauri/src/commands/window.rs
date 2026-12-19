@@ -869,8 +869,8 @@ pub(crate) fn install_verified(
 
 /// Downloads and installs the available update, streaming progress to `on_progress` and
 /// broadcasting app-wide status to every open window. Cancellable through `request` until
-/// the download completes; the UI (or backend if the initiating window closed) then restarts
-/// with `app_restart`. One install runs at a time; concurrent callers join it.
+/// the download completes; a waiting window then restarts with `app_restart`, the others
+/// offer it. One install runs at a time; concurrent callers join it.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]

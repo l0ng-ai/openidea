@@ -688,14 +688,11 @@ async fn run_detached_install(app: AppHandle, id: u64, source: UpdateSource, req
         let _ = app.emit(UPDATE_INSTALL_EVENT, &snapshot);
     }
 
-    if result.is_ok() {
-        let has_live_waiter = waiter_windows.iter().any(|label| app.get_webview_window(label).is_some());
-        if !has_live_waiter {
-            let windows = app.state::<crate::windows::WindowsState>();
-            windows.set_restart();
-            crate::commands::window::app_quit(app.clone(), windows);
-        }
-    } else if crate::windows::project_window_labels(&app).is_empty() {
+    // A window still waiting on the install restarts into the new version itself. Without one,
+    // the other open windows show the finished install with its Restart action instead of being
+    // restarted under the user; with no window left, the app was only kept alive for the install.
+    let has_live_waiter = waiter_windows.iter().any(|label| app.get_webview_window(label).is_some());
+    if (result.is_err() || !has_live_waiter) && crate::windows::project_window_labels(&app).is_empty() {
         let settings = state.global_settings.effective();
         let keep_for_automations = state.host.automations.keeps_local_host_alive(&state.host);
         let keep_for_web = state.web_server.is_running();
@@ -906,7 +903,7 @@ mod tests {
 
         let (final_snap, waiters) = coord.finish(id, Ok(()));
         assert_eq!(final_snap.as_ref().map(|s| &s.phase), Some(&UpdateInstallPhase::Installed));
-        assert!(waiters.is_empty(), "backend should see no live waiters and trigger restart itself");
+        assert!(waiters.is_empty(), "no window waits on the install any more");
     }
 
     #[test]
