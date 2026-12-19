@@ -187,6 +187,15 @@ async fn a_folder_of_the_repository_holds_the_settings() {
     sync_now(&root, &Storage::new(), None, false).unwrap();
     assert_eq!(root.global_settings.effective().editor.font_size, 13.0, "the root keeps its own settings");
 
+    // Moving to a folder that holds settings asks first, as a new repository does.
+    root.global_settings
+        .set(ide_workspace::settings::SettingsScope::Global, "settingsSync.repositoryFolder", "ide/openidea".into())
+        .unwrap();
+    let before_choice = tree();
+    assert!(sync_now(&root, &Storage::new(), None, false).unwrap().needs_choice);
+    assert_eq!(tree(), before_choice);
+    assert_eq!(root.global_settings.effective().editor.font_size, 13.0);
+
     // Moving A to an empty folder uploads its settings there; the old folder is left alone.
     let old = tree();
     a.global_settings

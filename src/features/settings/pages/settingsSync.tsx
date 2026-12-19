@@ -172,7 +172,7 @@ export const SETTINGS_SYNC_PAGE: PageSpec = {
         {
           kind: "custom",
           label: "Repository URL",
-          keywords: ["server url", "username", "password", "webdav", "folder", "directory"],
+          keywords: ["server url", "username", "password", "webdav", "Folder", "Directory"],
           component: BackendFields,
         },
         {

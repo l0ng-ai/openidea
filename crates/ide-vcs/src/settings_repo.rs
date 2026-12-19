@@ -44,11 +44,13 @@ const FOLDER_KEY: &str = "openidea.folder";
 /// `folder` as a path inside the repository (`a/b`, without the slashes around it), or an
 /// error for one that is absolute or leaves the repository.
 pub fn settings_folder(folder: &str) -> IdeResult<String> {
-    let folder = folder.trim().trim_end_matches('/');
-    let invalid = folder.starts_with('/')
+    let given = folder.trim();
+    let folder = given.trim_end_matches('/').trim_end();
+    let invalid = given.starts_with('/')
         || folder.contains(['\\', ':'])
-        || folder.split('/').any(|part| matches!(part, "" | "." | "..") || part.eq_ignore_ascii_case(".git"));
-    if !folder.is_empty() && invalid {
+        || folder.split('/').any(|part| matches!(part, "" | "." | ".."))
+        || ide_core::real_path::names_git_dir(Path::new(folder));
+    if !given.is_empty() && invalid {
         return Err(IdeError::invalid(format!(
             "invalid settings folder \"{folder}\": use a relative path inside the repository, such as openidea/settings"
         )));
@@ -117,13 +119,8 @@ impl SettingsRepo {
         let repo = Self { dir: dir.to_path_buf(), prefix, prompts };
         if dir.join("HEAD").is_file() {
             let current = bare_run_raw(dir, &["config", "--get", "remote.origin.url"], None)?;
-            if text(current) == url {
-                let synced_folder = text(bare_run_raw(dir, &["config", "--get", FOLDER_KEY], None)?);
-                if synced_folder != folder {
-                    // The last sync's files are not this folder's: no merge base until the next sync.
-                    bare_run_raw(dir, &["update-ref", "-d", SYNCED], None)?;
-                    bare_run(dir, &["config", FOLDER_KEY, &folder], None)?;
-                }
+            // The merge base belongs to the URL and the folder: another of either starts over.
+            if text(current) == url && Self::synced_folder(dir)? == folder {
                 return Ok(repo);
             }
             std::fs::remove_dir_all(dir)?;
@@ -133,6 +130,20 @@ impl SettingsRepo {
         bare_run(dir, &["remote", "add", "--", "origin", url], None)?;
         bare_run(dir, &["config", FOLDER_KEY, &folder], None)?;
         Ok(repo)
+    }
+
+    /// The folder the clone in `dir` syncs; a clone made before folders existed syncs the root.
+    fn synced_folder(dir: &Path) -> IdeResult<String> {
+        let args = ["config", "--local", "--get", FOLDER_KEY];
+        let out = bare_run_raw(dir, &args, None)?;
+        match out.code {
+            Some(0) => {
+                let value = out.stdout_str();
+                Ok(value.strip_suffix('\n').unwrap_or(&value).to_owned())
+            }
+            Some(1) => Ok(String::new()),
+            _ => Err(crate::cli::failure(&args, &out.stderr, &out.stdout, out.code)),
+        }
     }
 
     /// Fetches the remote's branches; the one settings live on is `main`, else `master`, else the
@@ -290,6 +301,12 @@ mod tests {
         root.fetch().unwrap();
         assert_eq!(root.files(&second, &["editor.json".into(), "keymaps.json".into()]).unwrap(), editor);
 
+        // A clone made before folders existed keeps its merge base at the root.
+        let old = root.synced().unwrap();
+        run(&tmp.path().join("root"), &["--git-dir=.", "config", "--unset", FOLDER_KEY], None).unwrap();
+        let root = SettingsRepo::open(&tmp.path().join("root"), &url, "", false).unwrap();
+        assert_eq!(root.synced().as_deref(), Some(old.as_str()));
+
         // Another folder has no merge base yet; the same one keeps it.
         assert_eq!(a.synced().as_deref(), Some(second.as_str()));
         let a = SettingsRepo::open(&tmp.path().join("a"), &url, "ide/openidea", false).unwrap();
@@ -302,7 +319,23 @@ mod tests {
     fn refuses_a_folder_outside_the_repository() {
         assert_eq!(settings_folder("").unwrap(), "");
         assert_eq!(settings_folder(" a/b/ ").unwrap(), "a/b");
-        for folder in ["/abs", "..", "a/../b", "a/./b", "a//b", ".git", "a/.GIT", "C:/x", "a\\b", "\\\\server\\x"] {
+        assert_eq!(settings_folder("IDE /").unwrap(), "IDE");
+        for folder in [
+            "/abs",
+            "/",
+            "///",
+            "..",
+            "a/../b",
+            "a/./b",
+            "a//b",
+            ".git",
+            "a/.GIT",
+            "a/.git./b",
+            "a/.git /b",
+            "C:/x",
+            "a\\b",
+            "\\\\server\\x",
+        ] {
             let error = settings_folder(folder).unwrap_err();
             assert_eq!(error.kind, ErrorKind::InvalidInput, "{folder}");
             assert!(error.message.contains("relative path inside the repository"), "{folder}");
