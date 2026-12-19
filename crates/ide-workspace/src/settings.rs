@@ -759,6 +759,10 @@ impl SettingsStore {
             return Err(IdeError::invalid(format!("invalid settings key {key:?}")));
         }
         reject_sensitive_otlp_header_write(segments, &value)?;
+        // Each write reads the file, changes one key and writes it back: two at once would drop
+        // one of them. Every store of the process shares the global file, so the lock is global.
+        static WRITES: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+        let _writing = WRITES.lock();
         let defaults = defaults_json();
         let mut cursor = &defaults;
         let mut map_entry = false;
@@ -2658,6 +2662,30 @@ mod tests {
         std::fs::write(project.join(".openidea/settings.toml"), "[notifications]\nsystemNotifications = true\n")
             .unwrap();
         assert!(!settings.reload().notifications.system_notifications);
+    }
+
+    #[test]
+    fn concurrent_writes_to_the_same_file_keep_every_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let settings = std::sync::Arc::new(SettingsStore::load(tmp.path(), None));
+        let other = std::sync::Arc::new(SettingsStore::load(tmp.path(), None));
+        let keys = ["editor.fontSize", "editor.tabSize", "editor.lineHeight", "appearance.zoom"];
+        let values = [json!(15), json!(3), json!(1.5), json!(110)];
+        std::thread::scope(|scope| {
+            for round in 0..20 {
+                for (i, (key, value)) in keys.iter().zip(&values).enumerate() {
+                    let store = if (i + round) % 2 == 0 { settings.clone() } else { other.clone() };
+                    let value = value.clone();
+                    scope.spawn(move || store.set(SettingsScope::Global, key, value).unwrap());
+                }
+            }
+        });
+        let written = settings.reload();
+        assert_eq!(
+            (written.editor.font_size, written.editor.tab_size, written.appearance.zoom),
+            (15.0, 3, 110),
+            "{written:?}"
+        );
     }
 
     #[test]
