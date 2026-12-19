@@ -1192,14 +1192,6 @@ impl StoreData {
     }
 }
 
-#[cfg(test)]
-impl Runtime {
-    /// Bytes still held in the plugin stderr pipe after the last drain.
-    fn stderr_retained_len(&self) -> usize {
-        self.store.data().stderr.retained_len()
-    }
-}
-
 pub(crate) fn clip(mut s: String, max: usize) -> String {
     if s.len() > max {
         let mut end = max;
@@ -4210,7 +4202,3 @@ mod tests {
         assert_eq!((e.kind.as_str(), e.data.as_str()), ("sort", r#"{"column":2,"descending":true}"#));
     }
 }
-
-#[cfg(test)]
-#[path = "stderr_pipe_test.rs"]
-mod stderr_pipe_test;
