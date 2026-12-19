@@ -207,27 +207,37 @@ impl Ledger {
 
     /// Compares what the plugin needs with what was granted.
     pub fn decide(&mut self, req: &Request<'_>) -> Decision {
+        self.decide_with_change(req).0
+    }
+
+    /// Like [`decide`](Self::decide), also reporting whether the ledger was mutated.
+    pub fn decide_with_change(&mut self, req: &Request<'_>) -> (Decision, bool) {
         let Some(grant) = self.grants.get_mut(&req.subject) else {
-            return Decision::NeedsConfirmation { new: req.required.clone(), first_time: true };
+            return (Decision::NeedsConfirmation { new: req.required.clone(), first_time: true }, false);
         };
-        if !req.required.iter().chain(&req.optional).any(|c| c == &Capability::NetAsk) {
+        let mut changed = false;
+        if !grant.net_hosts.is_empty() && !req.required.iter().chain(&req.optional).any(|c| c == &Capability::NetAsk) {
             grant.net_hosts.clear();
+            changed = true;
         }
-        retain_setting_hosts(grant, req);
+        if retain_setting_hosts(grant, req) {
+            changed = true;
+        }
         if !grant.confirmed {
-            return Decision::NeedsConfirmation { new: req.required.clone(), first_time: true };
+            return (Decision::NeedsConfirmation { new: req.required.clone(), first_time: true }, changed);
         }
         let new: Vec<Capability> = req.required.iter().filter(|c| !grant.has(c)).cloned().collect();
         if !new.is_empty() && !grant.ask_on_use {
-            return Decision::NeedsConfirmation { new, first_time: false };
+            return (Decision::NeedsConfirmation { new, first_time: false }, changed);
         }
         // Same or fewer needs: accept an update silently (plan 4.6).
         if grant.version != req.version || grant.package_hash != req.package_hash {
             grant.version = req.version.to_owned();
             grant.package_hash = req.package_hash.to_owned();
+            changed = true;
         }
         let granted = req.required.iter().chain(&req.optional).filter(|c| grant.has(c)).cloned().collect();
-        Decision::Allowed { granted, pending: new }
+        (Decision::Allowed { granted, pending: new }, changed)
     }
 
     /// Records the user's confirmation: `required` plus the accepted optional capabilities.
@@ -425,7 +435,11 @@ fn revoke_capability(grant: &mut Grant, cap: &Capability) -> bool {
     grant.granted.remove(&s)
 }
 
-fn retain_setting_hosts(grant: &mut Grant, req: &Request<'_>) {
+fn retain_setting_hosts(grant: &mut Grant, req: &Request<'_>) -> bool {
+    if grant.setting_hosts.is_empty() {
+        return false;
+    }
+    let before = grant.setting_hosts.len();
     let declared: Vec<String> = req
         .required
         .iter()
@@ -434,6 +448,7 @@ fn retain_setting_hosts(grant: &mut Grant, req: &Request<'_>) {
         .map(|c| c.to_string())
         .collect();
     grant.setting_hosts.retain(|cap, _| declared.contains(cap));
+    grant.setting_hosts.len() != before
 }
 
 /// Pins an explicitly selected executable, retaining a multicall shim's filename.
