@@ -172,7 +172,7 @@
 .helpSection {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2-5, 10px);
+  gap: var(--space-2);
 }
 .helpSection + .helpSection {
   padding-top: var(--space-4);
@@ -267,7 +267,7 @@
   text-align: start;
   min-height: 50px;
   padding: var(--space-2-5, 10px) var(--space-2);
-  gap: var(--space-2-5, 10px);
+  gap: var(--space-2);
   border-radius: var(--radius-popup);
 }
 .choice > svg:last-child {
