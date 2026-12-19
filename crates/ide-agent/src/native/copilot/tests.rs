@@ -1720,15 +1720,13 @@ while True:
 "#,
     );
     let cache = Arc::new(super::CatalogCache::default());
-    let err = super::discover_with_timeout(
-        stalled_models,
-        tmp.path().to_path_buf(),
-        cache.clone(),
-        Duration::from_millis(500),
-    )
-    .await
-    .err()
-    .expect("expected timeout");
+    // Long enough for the script to start and answer `connect` on a busy machine (a full parallel
+    // test run): a timeout during the handshake is case 2, not this one.
+    let err =
+        super::discover_with_timeout(stalled_models, tmp.path().to_path_buf(), cache.clone(), Duration::from_secs(3))
+            .await
+            .err()
+            .expect("expected timeout");
     assert_eq!(err.acp_fallback, super::AcpFallback::None);
 
     // 2. Binary stalls before `connect` responds -> `AcpFallback::Once` (never `Sticky`).
