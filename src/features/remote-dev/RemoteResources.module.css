@@ -259,6 +259,66 @@
 
 .columnsTitle {
   flex: 1;
+  min-width: 0;
+}
+
+.sortCol {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.sortNumeric {
+  justify-content: flex-end;
+}
+
+.sortButton {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  max-width: 100%;
+  min-width: 0;
+  padding: 1px 0;
+  margin: -1px 0;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: default;
+}
+
+.sortNumeric .sortButton {
+  justify-content: flex-end;
+}
+
+.sortButton:hover {
+  color: var(--fg-strong);
+}
+
+.sortButton:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.sortButton svg {
+  flex: none;
+}
+
+.sortLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sorted {
+  color: var(--fg-strong);
+  font-weight: 500;
+}
+
+.processList {
+  min-width: 0;
 }
 
 .groupRow,

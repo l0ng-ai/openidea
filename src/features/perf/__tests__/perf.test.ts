@@ -2,7 +2,16 @@ import { describe, expect, it, vi } from "vitest";
 import type { ProcessMemory } from "@/platform/ipc";
 import { provideEditorService, type EditorService } from "@/workbench/contributions";
 import { formatBytes, formatCount, formatMs, formatSize, formatUptime } from "../format";
-import { indicatorLabel, indicatorTooltip, memorySections, summarizeMemory } from "../memory";
+import {
+  applyPinnedOrder,
+  indicatorLabel,
+  indicatorTooltip,
+  memorySections,
+  readProcessSort,
+  summarizeMemory,
+  toggleProcessSort,
+  writeProcessSort,
+} from "../memory";
 import { RollingWindow, percentile } from "../stats";
 import { isEditorTypingEntry, keystrokeLatencies, supportsEntryType } from "../events";
 import { startPolling } from "../poll";
@@ -198,6 +207,72 @@ describe("memory breakdown", () => {
     expect(sections[0]!.cpu).toBe("–");
     expect(sections[0]!.rows.every((r) => !r.endable)).toBe(true);
     expect(memorySections([])).toEqual([]);
+  });
+
+  it("sorts rows within each category with tie-breakers and nulls last", () => {
+    const unsorted: ProcessMemory[] = [
+      {
+        category: "process",
+        label: "bash",
+        detail: "Terminal",
+        pid: 101,
+        processes: 1,
+        bytes: 2 * MB,
+        cpuPercent: 0.02,
+      },
+      { category: "process", label: "bash", detail: "Terminal", pid: 102, processes: 1, bytes: 4 * MB, cpuPercent: 0 },
+      { category: "process", label: "cargo", detail: "Run", pid: 103, processes: 2, bytes: 58 * MB, cpuPercent: 300 },
+      { category: "process", label: "unknown", detail: null, pid: 104, processes: 1, bytes: null, cpuPercent: null },
+    ];
+
+    const byCpuDesc = memorySections(unsorted, { key: "cpu", direction: "desc" })[0]!.rows;
+    // Active CPU sits first; sub-0.05% ("0%") rows tie on CPU and fall back to Memory desc; nulls sit last.
+    expect(byCpuDesc.map((r) => r.pid)).toEqual([103, 102, 101, 104]);
+
+    const byCpuAsc = memorySections(unsorted, { key: "cpu", direction: "asc" })[0]!.rows;
+    expect(byCpuAsc.map((r) => r.pid)).toEqual([102, 101, 103, 104]);
+
+    const byMemDesc = memorySections(unsorted, { key: "memory", direction: "desc" })[0]!.rows;
+    expect(byMemDesc.map((r) => r.pid)).toEqual([103, 102, 101, 104]);
+
+    const byMemAsc = memorySections(unsorted, { key: "memory", direction: "asc" })[0]!.rows;
+    expect(byMemAsc.map((r) => r.pid)).toEqual([101, 102, 103, 104]);
+
+    const byNameAsc = memorySections(unsorted, { key: "name", direction: "asc" })[0]!.rows;
+    expect(byNameAsc.map((r) => r.pid)).toEqual([102, 101, 103, 104]);
+
+    // Stable keys follow the process identity rather than its sorted index.
+    const keyByPid = (list: typeof byCpuDesc) => Object.fromEntries(list.map((r) => [r.pid, r.key]));
+    expect(keyByPid(byCpuDesc)).toEqual(keyByPid(byNameAsc));
+  });
+
+  it("toggles sort defaults by column type, persists safely, and preserves pinned order", () => {
+    expect(toggleProcessSort({ key: "cpu", direction: "desc" }, "cpu")).toEqual({ key: "cpu", direction: "asc" });
+    expect(toggleProcessSort({ key: "cpu", direction: "asc" }, "memory")).toEqual({ key: "memory", direction: "desc" });
+    expect(toggleProcessSort({ key: "memory", direction: "desc" }, "name")).toEqual({ key: "name", direction: "asc" });
+    expect(toggleProcessSort({ key: "name", direction: "asc" }, "name")).toEqual({ key: "name", direction: "desc" });
+
+    const key = "openidea.test.processSort";
+    const fallback = { key: "memory" as const, direction: "desc" as const };
+    localStorage.removeItem(key);
+    expect(readProcessSort(key, fallback)).toEqual(fallback);
+    writeProcessSort(key, { key: "name", direction: "asc" });
+    expect(readProcessSort(key, fallback)).toEqual({ key: "name", direction: "asc" });
+    expect(readProcessSort(key, fallback, ["cpu", "memory"])).toEqual(fallback);
+    localStorage.setItem(key, "{bad json");
+    expect(readProcessSort(key, fallback)).toEqual(fallback);
+    localStorage.removeItem(key);
+
+    const pinned = applyPinnedOrder(
+      [
+        { id: "b", cpu: 90 },
+        { id: "c", cpu: 50 },
+        { id: "a", cpu: 1 },
+      ],
+      ["a", "gone", "b"],
+      (x) => x.id,
+    );
+    expect(pinned.map((x) => x.id)).toEqual(["a", "b", "c"]);
   });
 });
 
