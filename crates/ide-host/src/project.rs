@@ -2733,6 +2733,27 @@ impl Project {
         self.cache_dir.join("build")
     }
 
+    /// The settings-level ignored names a scope keeps: a directory scope that explicitly selects
+    /// a folder also lifts a plain ignored name naming a folder on the selected path itself (the
+    /// way project marks lift above), so searching inside a selected `venv` package finds every
+    /// depth instead of only the first level. A pattern never lifts.
+    fn lift_selected_ignored_names(names: Vec<String>, scope: &ide_search::SearchScope, root: &Path) -> Vec<String> {
+        let selected = match scope {
+            ide_search::SearchScope::Directory { path } => root.join(path).strip_prefix(root).ok().and_then(|rel| {
+                rel.components().rev().map(|component| component.as_os_str().to_str()).collect::<Option<Vec<_>>>()
+            }),
+            _ => None,
+        };
+        names
+            .into_iter()
+            .filter(|name| {
+                let name = name.trim();
+                let plain = !name.contains(['*', '?', '[', ']']);
+                !(plain && selected.as_ref().is_some_and(|parts| parts.iter().any(|part| *part == name)))
+            })
+            .collect()
+    }
+
     /// File masks (`ide_search::FileMask`) for Find in Files and inspections: the
     /// excluded roots, the ignored names and the "Exclude files" patterns (files,
     /// and everything under such folders).
@@ -2775,8 +2796,17 @@ impl Project {
             scope.project_path_masks(&self.root, &folders)
         };
         let settings = self.settings.effective();
-        let names =
-            settings.files.ignored_names.iter().cloned().chain(settings.project_structure.exclude_file_patterns());
+        let names = Self::lift_selected_ignored_names(
+            settings
+                .files
+                .ignored_names
+                .iter()
+                .cloned()
+                .chain(settings.project_structure.exclude_file_patterns())
+                .collect(),
+            scope,
+            &self.root,
+        );
         for name in names {
             let name = name.trim();
             if !name.is_empty() && !name.contains(['/', ',']) {
@@ -5684,5 +5714,35 @@ mod internal_exclude_tests {
         let subproject = home.join("repo");
         std::fs::create_dir_all(&subproject).unwrap();
         assert!(internal_exclude_globs(&subproject, &internal_dirs).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod selected_ignored_name_tests {
+    use super::Project;
+    use ide_search::SearchScope;
+    use std::path::Path;
+
+    const NAMES: [&str; 4] = ["venv", "__pycache__", "*.log", "tmp*"];
+
+    #[test]
+    fn a_directory_scope_lifts_a_plain_ignored_name_on_the_selected_path() {
+        let root = Path::new("/proj");
+        let scope = SearchScope::Directory { path: "venv/PKG".into() };
+        assert_eq!(
+            Project::lift_selected_ignored_names(NAMES.iter().map(|s| (*s).to_string()).collect(), &scope, root),
+            vec!["__pycache__".to_string(), "*.log".to_string(), "tmp*".to_string()]
+        );
+    }
+
+    #[test]
+    fn other_scopes_lift_nothing_and_unrelated_names_stay() {
+        let root = Path::new("/proj");
+        for scope in [SearchScope::Project, SearchScope::Directory { path: "src".into() }] {
+            assert_eq!(
+                Project::lift_selected_ignored_names(NAMES.iter().map(|s| (*s).to_string()).collect(), &scope, root),
+                NAMES.iter().map(|s| (*s).to_string()).collect::<Vec<_>>()
+            );
+        }
     }
 }
