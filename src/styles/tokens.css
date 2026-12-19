@@ -122,6 +122,12 @@ html[data-os="windows"] {
   --chart-series: #e07a7c;
   --chart-series-secondary: #d59637;
 
+  /* Table Color Mapping: the strongest wash of the lowest and of the highest value. The ends of IDEA's
+     gradients for dark themes (TableHeatmapColorLayer: 87,150,92 and 189,87,87), which IDEA paints
+     opaque, at the strength that keeps the cell's text at 4.5:1. */
+  --db-heatmap-low: #57965c70;
+  --db-heatmap-high: #bd575770;
+
   /* status */
   --danger: #f57e84;
   --warning: #d59637;
@@ -687,6 +693,10 @@ html[data-os="windows"] {
   --chart-series: #d9686a;
   --chart-series-secondary: #b55e12;
 
+  /* table heatmap (the ends of IDEA's gradients for light themes: 54,150,80 and 228,108,120) */
+  --db-heatmap-low: #36965099;
+  --db-heatmap-high: #e46c7899;
+
   /* status */
   --danger: #c54e58;
   --warning: #a56906;
@@ -1025,6 +1035,9 @@ html[data-os="windows"] {
 
   --chart-series: #ff9b9f;
   --chart-series-secondary: #f2c55c;
+
+  --db-heatmap-low: #57965c99;
+  --db-heatmap-high: #bd575799;
 
   --danger: #ff9b9f;
   --warning: #f2c55c;
@@ -1428,6 +1441,8 @@ html[data-os="windows"] {
   --syn-invalid: var(--palette-red);
   --chart-series: var(--palette-red);
   --chart-series-secondary: var(--palette-yellow);
+  --db-heatmap-low: color-mix(in srgb, var(--palette-green) 18%, transparent);
+  --db-heatmap-high: color-mix(in srgb, var(--palette-red) 18%, transparent);
   --warning: var(--palette-yellow);
   --wave-warning: var(--palette-yellow);
   --fg-bulb: var(--palette-yellow);
@@ -1791,6 +1806,8 @@ html[data-os="windows"] {
   --success: #6aa6f0;
   --db-connected: var(--success);
   --db-connected-ring: var(--success);
+  /* The low end in the blue of IDEA's earlier gradients (54,106,207; light 88,140,243), apart from the red high end. */
+  --db-heatmap-low: #366acf70;
 }
 :root[data-theme="light"][data-red-green] {
   --vcs-added: #0a5bd1;
@@ -1800,6 +1817,7 @@ html[data-os="windows"] {
   --success: #1f66cc;
   --db-connected: var(--success);
   --db-connected-ring: var(--success);
+  --db-heatmap-low: #588cf399;
 }
 /*
  * The bundled schemes' red-green variants (IDEA's deuteranopia / protanopia values): syntax

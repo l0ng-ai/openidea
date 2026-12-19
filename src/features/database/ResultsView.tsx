@@ -27,7 +27,15 @@ import { ToolWindowContentTabs } from "@/workbench/toolwindows/ToolWindows";
 import { ChartView } from "./ChartView";
 import { ColumnsPopup } from "./ColumnsPopup";
 import { cellOf, cutLength, hasCutCells, loadCells, loadPage, rowsOf, useCutCells } from "./cutCells";
-import { DataView, ExtractorSelect, PanelToggle, copyFormatOf, exportMenu, type DataPanel } from "./DataView";
+import {
+  TableColoringMenu,
+  DataView,
+  ExtractorSelect,
+  PanelToggle,
+  copyFormatOf,
+  exportMenu,
+  type DataPanel,
+} from "./DataView";
 import { queryTable, type ExportData, type ExportFormat } from "./export";
 import {
   buildRowEdits,
@@ -635,6 +643,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
           onClick={(e) => void showExport({ x: e.clientX, y: e.clientY })}
         />
         {view === "table" && <PanelToggle panel={panel} onChange={setPanel} />}
+        {view === "table" && <TableColoringMenu />}
         {onClose && <IconButton icon="close" title="Close" onClick={onClose} />}
       </Toolbar>
       {view === "chart" ? (

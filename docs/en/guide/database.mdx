@@ -203,6 +203,11 @@ Closing a selected result activates its left neighbor, or its right neighbor if 
 - A side panel with **Record**, **Value** and **Aggregates** (count, distinct, nulls, sum, average, median, min, max).
 - JSON values get a JSON editor with **Reformat** and **Open in Window**. In a read-only grid, double-click a JSON cell or press `Enter` to view it.
 - **Alternate row colors** under **Settings** → **Tools** → **Database** shades every second row of every data grid, including query workspaces and CSV tables. **Alternate Row Colors** in Find Action toggles the same switch. It is off by default.
+- **Table Coloring Options** in the toolbar of a query result or a table shades cells by value, in every data grid, including query workspaces and CSV tables. It is off by default, and its choices are also in Find Action:
+  - **Table Color Mapping**: **Sequential** shades numeric cells in one color, strongest at the lowest value and faint at the highest. **Diverging** uses two colors, one growing toward the lowest value and one toward the highest, with none at the middle of the range.
+  - **Options**: **Whole Table** (the default) places a value in the range of all numeric columns, **Each Column Independently** in the range of its own column. A range covers the loaded rows (in a query workspace, the page shown), so a local filter or the search bar's **Filter rows** does not change the colors.
+  - **Color Boolean Columns** (on by default) also shades the true and false cells of boolean columns while a mapping is on.
+  - A selected cell, a search match and a cell with a pending change keep their own colors.
 
 ### Edit data
 

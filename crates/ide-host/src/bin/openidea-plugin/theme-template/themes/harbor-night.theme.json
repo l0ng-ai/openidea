@@ -48,6 +48,10 @@
     "--chart-series": "#e07a7c",
     "--chart-series-secondary": "#d59637",
 
+    // Table heatmap
+    "--db-heatmap-low": "#57965c70",
+    "--db-heatmap-high": "#bd575770",
+
     // Status
     "--danger": "#f57e84",
     "--warning": "#d59637",

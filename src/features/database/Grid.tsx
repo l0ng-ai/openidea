@@ -12,6 +12,7 @@ import {
   useRef,
   useState,
   type ClipboardEvent,
+  type CSSProperties,
   type FocusEvent,
   type KeyboardEvent,
   type MouseEvent,
@@ -39,7 +40,8 @@ import {
 import { copyAggregate, registerCellGrid, type CellActions } from "./cellActions";
 import { AGGREGATE_ROWS, aggregateText, aggregates } from "./resultView";
 import { useProject } from "@/platform/project";
-import { alternateRowColors } from "./store";
+import { booleanPosition, heatAt, heatPosition, heatRanges, type Heat } from "./heatmap";
+import { alternateRowColors, colorBooleanColumns, tableColorMapping, tableColorMappingScope } from "./store";
 import type { DbDriver } from "@/platform/ipc";
 
 export interface GridColumn {
@@ -68,6 +70,12 @@ export function isNumericColumn(type: string, sample: readonly Cell[]): boolean 
   return values.length > 0 && values.every((v) => NUMBER.test(v));
 }
 
+/** The class of each Table Color Mapping wash; the cell sets its share of the wash in `--heat`. */
+const HEAT_CLASS: Record<Heat["end"], string | undefined> = {
+  low: styles.cellHeatLow,
+  high: styles.cellHeatHigh,
+};
+
 /** The grid's own copy formats (the extractor drop-down chooses one for plain ⌘C). */
 export type CopyFormat = "tsv" | "csv" | "onerow";
 
@@ -76,6 +84,13 @@ export interface GridProps {
   rowCount: number;
   /** Displayed value (pending edits applied). */
   value: (row: number, col: number) => Cell;
+  /**
+   * The loaded rows, when `value` shows them filtered or sorted: Table Color Mapping takes its ranges from
+   * them, so a filter does not recolour the cells left. A function that changes only with the data, which
+   * keeps the ranges from being worked out again on every render. Without it: `value` over `rowCount`.
+   */
+  loadedValue?: (row: number, col: number) => Cell;
+  loadedRowCount?: number;
   /** The whole length (UTF-16 units) of a cell shown cut short (a page carries only the start of a large value); `null` when it is whole. */
   truncated?: (row: number, col: number) => number | null;
   /** Reads the whole values of cut cells (the resolved values follow `cells`); `null` when they could not be read. */
@@ -302,6 +317,9 @@ export function Grid(props: GridProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const rowH = gridRowHeight(useProject((s) => s.settings?.editor?.fontSize) ?? undefined);
   const striped = useProject((s) => alternateRowColors(s.settings));
+  const colorMapping = useProject((s) => tableColorMapping(s.settings));
+  const colorMappingScope = useProject((s) => tableColorMappingScope(s.settings));
+  const booleansColored = useProject((s) => colorBooleanColumns(s.settings));
   const numberWidth = Math.max(40, String(firstRowNumber + rowCount - 1).length * 8 + 8);
   const [rawSel, setSel] = useState<Sel | null>(null);
   const sel = useMemo(() => boundSelection(rawSel, rowCount, columns.length), [rawSel, rowCount, columns.length]);
@@ -359,6 +377,21 @@ export function Grid(props: GridProps) {
   /** Boolean columns edit as a checkbox; enum columns offer their allowed values. */
   const bools = columns.map((c) => isBooleanType(c.type, props.driver));
   const enums = columns.map((c) => c.enumValues ?? enumValuesOfType(c.type));
+  /** Table Color Mapping: the ranges of the loaded rows (null: off). A boolean column is no numeric one, whatever its driver stores. */
+  const heatValue = props.loadedValue ?? value;
+  const heatRowCount = props.loadedRowCount ?? rowCount;
+  const heatRange = useMemo(
+    () =>
+      colorMapping === "off"
+        ? null
+        : heatRanges(
+            numeric.map((isNumeric, c) => isNumeric && !isBooleanType(columns[c]?.type ?? "", props.driver)),
+            heatRowCount,
+            heatValue,
+          ),
+    [colorMapping, numeric, columns, props.driver, heatRowCount, heatValue],
+  );
+  const booleanText = booleanLiterals(props.driver);
   useEffect(() => {
     const sampleRows = Math.min(rowCount, 50);
     const samples = columns.map((_, ci) => Array.from({ length: sampleRows }, (_, r) => value(r, ci)));
@@ -487,6 +520,25 @@ export function Grid(props: GridProps) {
     if (!sel) return false;
     const n = norm(sel);
     return (r >= n.top && r <= n.bottom && c >= n.left && c <= n.right) || !!sel.rows?.includes(r);
+  };
+
+  /**
+   * The wash of a plain cell under Table Color Mapping. The cell loop asks for none for a selected, matched
+   * or edited cell, which keep their own colours.
+   */
+  const heatOfCell = (c: number, val: Cell): Heat | null => {
+    if (colorMapping === "off" || !heatRange) return null;
+    if (bools[c]) {
+      const isTrue = val === booleanText.t;
+      return booleansColored && (isTrue || val === booleanText.f)
+        ? heatAt(booleanPosition(isTrue), colorMapping)
+        : null;
+    }
+    // As in IDEA, a column without a range of its own stays plain under the whole table's range too.
+    const own = heatRange.columns[c];
+    if (!own) return null;
+    const position = heatPosition(val, colorMappingScope === "column" ? own : heatRange.table);
+    return position === null ? null : heatAt(position, colorMapping);
   };
 
   const selectedRows = (): number[] => {
@@ -1212,6 +1264,10 @@ export function Grid(props: GridProps) {
                   );
                 }
                 const val = value(r, c);
+                const isSelected = selected(r, c);
+                const isMatch = !!props.isMatch?.(r, c);
+                const isModified = !!props.isModified?.(r, c);
+                const heat = isSelected || isMatch || isModified || state !== null ? null : heatOfCell(c, val);
                 const cut = props.truncated?.(r, c) ?? null;
                 const [shown, total] = [val?.length ?? 0, cut ?? 0];
                 // Boolean cells show a checkbox while the grid is editable (DataGrip); Space toggles too.
@@ -1222,15 +1278,19 @@ export function Grid(props: GridProps) {
                     // oxlint-disable-next-line react/no-array-index-key -- SQL aliases can repeat; cells and selection use column positions
                     key={c}
                     role="gridcell"
-                    aria-selected={selected(r, c)}
+                    aria-selected={isSelected}
                     className={clsx(
                       styles.cell,
                       numeric[c] && styles.cellNumber,
-                      props.isMatch?.(r, c) && styles.cellMatch,
+                      heat && HEAT_CLASS[heat.end],
+                      isMatch && styles.cellMatch,
                       currentMatch?.row === r && currentMatch.col === c && styles.cellMatchCurrent,
-                      selected(r, c) && styles.cellSelected,
-                      props.isModified?.(r, c) && styles.cellModified,
+                      isSelected && styles.cellSelected,
+                      isModified && styles.cellModified,
                     )}
+                    style={
+                      heat ? ({ "--heat": `${Math.round(heat.intensity * 100) / 100}` } as CSSProperties) : undefined
+                    }
                     onMouseDown={(e) => onCellMouseDown(e, r, c)}
                     onMouseEnter={() => {
                       if (dragging.current === "cells")

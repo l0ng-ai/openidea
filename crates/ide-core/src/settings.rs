@@ -605,7 +605,7 @@ impl Default for AgentAutomationSettings {
 
 /// A hand-edited value these settings don't know reads as the default, rather than
 /// failing the whole settings file.
-fn or_default<'de, D, T>(d: D) -> Result<T, D::Error>
+pub(crate) fn or_default<'de, D, T>(d: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: serde::de::DeserializeOwned + Default,
@@ -3047,6 +3047,35 @@ mod tests {
         assert!(on.database.alternate_row_colors);
         let saved = serde_json::to_value(&on).unwrap();
         assert_eq!(saved["database"]["alternateRowColors"], true);
+    }
+
+    #[test]
+    fn table_color_mapping_has_ideas_defaults_in_older_settings_and_round_trips() {
+        let old: Settings = serde_json::from_str(r#"{"database":{"inEditorResults":true}}"#).unwrap();
+        let old = serde_json::to_value(&old).unwrap();
+        assert_eq!(old["database"]["tableColorMapping"], "off");
+        assert_eq!(old["database"]["tableColorMappingScope"], "table");
+        assert_eq!(old["database"]["colorBooleanColumns"], true);
+
+        let set: Settings = serde_json::from_str(
+            r#"{"database":{"tableColorMapping":"diverging","tableColorMappingScope":"column","colorBooleanColumns":false}}"#,
+        )
+        .unwrap();
+        let set = serde_json::to_value(&set).unwrap();
+        assert_eq!(set["database"]["tableColorMapping"], "diverging");
+        assert_eq!(set["database"]["tableColorMappingScope"], "column");
+        assert_eq!(set["database"]["colorBooleanColumns"], false);
+
+        // A value this version does not know (a typo, a newer version's mode) reads as the default
+        // and leaves the rest of the file readable.
+        let unknown: Settings = serde_json::from_str(
+            r#"{"database":{"tableColorMapping":"rainbow","tableColorMappingScope":"row","alternateRowColors":true}}"#,
+        )
+        .unwrap();
+        let unknown = serde_json::to_value(&unknown).unwrap();
+        assert_eq!(unknown["database"]["tableColorMapping"], "off");
+        assert_eq!(unknown["database"]["tableColorMappingScope"], "table");
+        assert_eq!(unknown["database"]["alternateRowColors"], true);
     }
 
     #[test]

@@ -121,6 +121,17 @@
   text-overflow: ellipsis;
   user-select: none;
 }
+/* Table Color Mapping (IDEA's TableHeatmapColorLayer): a cell's wash, in the colour of the low or of the
+   high end of the scale. IDEA's sequential gradient fades its low colour from the lowest value; its
+   diverging one runs from the low colour through the background to the high colour. Each token is the
+   theme's strongest wash, and the cell takes the share of it set in --heat, from 0 to 1. The grid gives
+   no wash to a selected, matched or edited cell. */
+.cellHeatLow {
+  background-color: color-mix(in srgb, var(--db-heatmap-low) calc(var(--heat) * 100%), transparent);
+}
+.cellHeatHigh {
+  background-color: color-mix(in srgb, var(--db-heatmap-high) calc(var(--heat) * 100%), transparent);
+}
 .cellSelected {
   background: var(--bg-editor-selection);
 }

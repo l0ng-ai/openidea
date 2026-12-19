@@ -21,7 +21,15 @@ import { SqlFilterInput } from "./SqlFilterInput";
 import { FilterHistoryMenu } from "./FilterHistoryMenu";
 import { clearHistory, historyEntries, recordHistory, removeHistory, type FilterHistoryKind } from "./filterHistory";
 import { ColumnsPopup } from "./ColumnsPopup";
-import { DataView, ExtractorSelect, PanelToggle, copyFormatOf, exportMenu, type DataPanel } from "./DataView";
+import {
+  TableColoringMenu,
+  DataView,
+  ExtractorSelect,
+  PanelToggle,
+  copyFormatOf,
+  exportMenu,
+  type DataPanel,
+} from "./DataView";
 import { tableTarget, type ExportData, type ExportFormat } from "./export";
 import {
   buildRowEdits,
@@ -548,6 +556,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
           onClick={() => openDialog({ kind: "import", id: ref.id, schema: ref.schema, table: ref.table })}
         />
         <PanelToggle panel={panel} onChange={setPanel} />
+        <TableColoringMenu />
       </Toolbar>
       <div className={styles.filterBar}>
         <label className={styles.filterField} ref={whereField}>

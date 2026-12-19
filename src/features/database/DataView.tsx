@@ -25,6 +25,7 @@ import {
   Icon,
   IconButton,
   Input,
+  Menu,
   Popup,
   SearchField,
   Select,
@@ -52,7 +53,7 @@ import {
   type LocalSort,
   type SearchOptions,
 } from "./resultView";
-import { openDialog } from "./store";
+import { openDialog, TABLE_COLOR_MAPPING_SCOPES, TABLE_COLOR_MAPPINGS } from "./store";
 import { hasLineBreak } from "./cellPreview";
 import {
   initialJsonText,
@@ -201,6 +202,42 @@ function setPanelPosition(position: PanelPosition): void {
   } catch {
     // Still applies until the IDE restarts.
   }
+}
+
+/** The rows of Table Coloring Options, as in IDEA's group: the mapping, its range, boolean columns. Each row is checked by its action. */
+const TABLE_COLORING_ITEMS: MenuItem[] = [
+  { kind: "header", label: "Table Color Mapping" },
+  ...TABLE_COLOR_MAPPINGS.map(({ action, label }): MenuItem => ({ kind: "action", action, label })),
+  { kind: "header", label: "Options" },
+  ...TABLE_COLOR_MAPPING_SCOPES.map(({ action, label }): MenuItem => ({ kind: "action", action, label })),
+  { kind: "separator" },
+  { kind: "action", action: "db.toggleColorBooleanColumns" },
+];
+
+/** The toolbar's Table Coloring Options menu (IDEA's TableViewColoringGroup, which follows its record view toggle). */
+export function TableColoringMenu() {
+  const button = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <IconButton
+        ref={button}
+        icon="db-table-coloring"
+        title="Table Coloring Options"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      />
+      <Menu
+        open={open}
+        anchor={button}
+        items={TABLE_COLORING_ITEMS}
+        placement="bottom-end"
+        onClose={() => setOpen(false)}
+        aria-label="Table Coloring Options"
+      />
+    </>
+  );
 }
 
 /** The Record / Value / Aggregates panel's toggle (IDEA's "Show Value Editor"). */
@@ -460,6 +497,8 @@ export function DataView(props: DataViewProps) {
             columns={columns}
             rowCount={shown}
             value={(r, c) => value(at(r), c)}
+            loadedValue={value}
+            loadedRowCount={rowCount}
             truncated={props.truncated && ((r, c) => props.truncated!(at(r), c))}
             loadFull={
               props.loadFull && ((cells) => props.loadFull!(cells.map(({ row, col }) => ({ row: at(row), col }))))
