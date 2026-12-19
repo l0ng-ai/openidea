@@ -3,7 +3,7 @@ title: "Java and Kotlin"
 description: "How OpenIDEA provides code insight, builds, runs, tests and debugs Java and Kotlin projects with JDT LS, Kotlin LSP, Maven and Gradle."
 ---
 
-OpenIDEA uses `java-analyzer` by default for Java code insight. Kotlin uses JetBrains Kotlin LSP. Maven and Gradle projects are imported automatically, and run, test and debug work through the same run configurations for both languages. See the [support matrix](/en/languages/index) for how this compares with other languages.
+OpenIDEA uses `java-analyzer` by default for Java code insight. Kotlin uses JetBrains Kotlin LSP. JSP pages use the external `openidea-jsp-lsp` language server. Maven and Gradle projects are imported automatically, and run, test and debug work through the same run configurations for both languages. See the [support matrix](/en/languages/index) for how this compares with other languages.
 
 ## Language servers
 
@@ -12,7 +12,7 @@ OpenIDEA uses `java-analyzer` by default for Java code insight. Kotlin uses JetB
 | Java                   | `java-analyzer`                           | Eclipse JDT Language Server (`jdtls`), `kmp-lsp`                   | `java-analyzer dap` with java-analyzer, Microsoft java-debug with jdtls |
 | Kotlin                 | Kotlin LSP (JetBrains, `kotlin-lsp`)      | Kotlin Language Server (fwcd, `kotlin-language-server`), `kmp-lsp` | Kotlin Debug Adapter (fwcd)                                             |
 | Groovy, Gradle scripts | `groovy-language-server` (you provide it) |                                                                    |                                                                         |
-| JSP                    | none (highlighting only)                  |                                                                    |                                                                         |
+| JSP                    | `openidea-jsp-lsp` (you provide it)       |                                                                    |                                                                         |
 
 A fallback starts only while the server listed before it is not installed. To pick one explicitly, open **Settings › Languages & Frameworks › Language Servers**, select either server and use **Language server for Java** (or Kotlin): **Automatic** uses the first one available, **None** turns code insight off. The choice can be global or for the current project.
 
@@ -53,6 +53,8 @@ When you open a Java or Kotlin file and its server is missing, a notification of
 A `jdtls` already on your `PATH` (Homebrew, Scoop or a release archive) is used too. OpenIDEA starts it on the JVM directly instead of through its Python launcher script, so Python is not required. When you start a debug session without java-debug, the IDE offers to install it and restarts jdtls with the bundle.
 
 Groovy has no installer: build [groovy-language-server](https://github.com/GroovyLanguageServer/groovy-language-server) yourself and put it on `PATH` as `groovy-language-server`, or set its executable in **Language Servers**.
+
+JSP has no installer: download `openidea-jsp-lsp` from its [GitHub releases](https://github.com/Johnny5826/openidea-jsp-lsp/releases) and unpack it into a stable folder. It needs Node.js 20+ and has no npm dependencies. In **Language Servers**, set **Path** to `node` (or `node.exe`) and **Arguments** to `<folder>/server.js --stdio`; optional arguments such as `--maven-repo` and `--jdk-src` are described in its README. The server provides hover and Go to Definition for Java code in scriptlets and expressions, EL `${...}`, JSTL tags and includes, and JavaScript in `<script>`, `on*` event attributes (`onclick`, `onLoad`, …) and `href="javascript:..."` links, plus completion, signature help, diagnostics, document symbols, links and folding.
 
 ### JDK detection
 
@@ -162,4 +164,4 @@ Navigation between MyBatis mapper interfaces and their XML statements is not par
 - Java tests run through Maven or Gradle. A project without either build tool has no test runner.
 - The jdtls compiler (ECJ) is stricter than javac in some places. Known case: a generic method call used directly as an `if`, `while`, `for` or `do` condition or a ternary condition — for example `if (getCacheObject(key))` with a `<T> T getCacheObject(String key)` method — compiles with javac but ECJ reports `Type mismatch: cannot convert from Object to boolean`. Assigning the call to a `boolean` variable first compiles on both (see [#2624](https://github.com/l0ng-ai/openidea/issues/2624)).
 - The Kotlin bridge is Maven only and exposes compiled Kotlin classes to Java. It does not give Java-to-Kotlin source navigation or refactoring.
-- Groovy needs a `groovy-language-server` you build yourself, and JSP has syntax highlighting only.
+- Groovy needs a `groovy-language-server` you build yourself; JSP uses the external `openidea-jsp-lsp`, which needs Node.js 20+ and is installed manually.
