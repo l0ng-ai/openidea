@@ -440,20 +440,36 @@ test("shows local, bridged remote and direct projects under hosts on Connections
   await button(page, "Back").tap();
   await connect(page, /Orbit VM/);
   await button(page, "Back").tap();
-  await expect(button(page, /Open checkout-api on Studio Mac/)).toContainText("Local");
-  await expect(button(page, /Open render-worker on Lab VM via Studio Mac/)).toContainText("SSH · Lab VM");
-  await expect(button(page, /Open release-kit on Orbit VM via Studio Mac/)).toContainText("P2P · Orbit VM");
-  await expect(button(page, /Open release-kit on Orbit VM via Studio Mac/)).not.toContainText("via Studio Mac");
-  await expect(button(page, /Open site on Ubuntu via Studio Mac/)).toContainText("WSL · Ubuntu");
-  await expect(button(page, /Open checkout-api on Orbit VM/)).toContainText("Direct");
+  const localRow = button(page, /Open checkout-api on Studio Mac/);
+  const sshBridgedRow = button(page, /Open render-worker on Lab VM via Studio Mac/);
+  const p2pBridgedRow = button(page, /Open release-kit on Orbit VM via Studio Mac/);
+  const wslBridgedRow = button(page, /Open site on Ubuntu via Studio Mac/);
+  const directRow = button(page, /Open checkout-api on Orbit VM/);
+  await expect(localRow).toContainText("Local");
+  await expect(localRow.locator("[data-remote-hops]")).toHaveCount(0);
+  await expect(localRow.locator("[data-remote-hop]")).toHaveCount(0);
+  await expect(sshBridgedRow).toContainText("SSH · Lab VM");
+  await expect(sshBridgedRow.locator('[data-remote-hops="iroh->ssh"]')).toBeVisible();
+  await expect(sshBridgedRow.locator("[data-remote-hop]")).toBeVisible();
+  await expect(p2pBridgedRow).toContainText("P2P · Orbit VM");
+  await expect(p2pBridgedRow).not.toContainText("via Studio Mac");
+  await expect(p2pBridgedRow.locator('[data-remote-hops="iroh->iroh"]')).toBeVisible();
+  await expect(p2pBridgedRow.locator("[data-remote-hop]")).toBeVisible();
+  await expect(wslBridgedRow).toContainText("WSL · Ubuntu");
+  await expect(wslBridgedRow.locator('[data-remote-hops="iroh->wsl"]')).toBeVisible();
+  await expect(directRow).toContainText("Direct");
+  await expect(directRow.locator("[data-remote-hops]")).toHaveCount(0);
+  await expect(directRow.locator("[data-remote-hop]")).toHaveCount(0);
   await photo(page, info, "06-connections-tree");
 
   await button(page, "Collapse projects on Studio Mac").tap();
-  await expect(button(page, /Open render-worker on Lab VM via Studio Mac/)).toHaveCount(0);
+  await expect(sshBridgedRow).toHaveCount(0);
   await button(page, "Expand projects on Studio Mac").tap();
 
-  await button(page, /Open render-worker on Lab VM via Studio Mac/).tap();
-  await expect(widget(page, /render-worker.*Lab VM.*SSH/)).toBeVisible();
+  await sshBridgedRow.tap();
+  const active = widget(page, /render-worker.*Lab VM.*SSH/);
+  await expect(active).toBeVisible();
+  await expect(active.locator('[data-remote-hops="iroh->ssh"]')).toBeVisible();
   expect((await ipcCalls(page, "remote_invoke")).filter((a) => a.cmd === "open_project")).toMatchObject([
     { connection: 1, args: JSON.stringify({ path: "ssh://lab/work/render-worker", keepOpen: true }) },
   ]);

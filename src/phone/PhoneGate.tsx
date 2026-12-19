@@ -55,6 +55,7 @@ import {
 } from "@/platform/phoneWorkspace";
 import {
   badgeLocation,
+  badgeVia,
   hostLabels,
   transportName,
   transportOf,
@@ -817,7 +818,12 @@ export function PhoneGate({
         title={detail}
         onClick={() => void executeAction("phone.projectsAndConnections")}
       >
-        <ProjectBadge name={current.name} path={badgeLocation(current)} />
+        <ProjectBadge
+          name={current.name}
+          path={badgeLocation(current)}
+          viaTransport={badgeVia(current)}
+          className={styles.widgetBadge}
+        />
         <span data-phone-project-text="">
           <strong>
             <span>{current.name}</span>
