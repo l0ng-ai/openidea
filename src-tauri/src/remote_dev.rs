@@ -2895,6 +2895,8 @@ mod tests {
         );
     }
 
+    // The cleanup is a POSIX command for the remote host; Windows has no `sh` or `touch -t` for it.
+    #[cfg(unix)]
     #[test]
     fn stale_server_parts_cleanup_drops_only_old_parts() {
         let dir = tempfile::tempdir().unwrap();
