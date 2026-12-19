@@ -387,7 +387,7 @@
   content: "";
   flex: 1;
   height: 1px;
-  background: var(--border);
+  background: var(--border-popup);
 }
 .optBody {
   display: flex;
@@ -515,11 +515,12 @@
   text-align: start;
   border: 0;
   background: none;
-  color: var(--accent);
+  color: var(--link);
   font: inherit;
   cursor: pointer;
 }
 .checkProblemLink:hover {
+  color: var(--link-hover);
   text-decoration: underline;
 }
 .stageButton {
@@ -541,6 +542,7 @@
   cursor: pointer;
 }
 .inspectionFix:hover {
+  color: var(--link-hover);
   text-decoration: underline;
 }
 .trailerPopup {
