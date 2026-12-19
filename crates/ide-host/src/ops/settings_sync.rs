@@ -491,7 +491,7 @@ mod tests {
         assert!(asked.needs_choice);
         // The same directory written another way is still the one asked about; another user is not.
         let url = server.url.trim_end_matches('/').to_owned();
-        b.global_settings.set(SettingsScope::Global, "settingsSync.webdavUrl", format!("{url}/").into()).unwrap();
+        b.global_settings.set(SettingsScope::Global, "settingsSync.webdavUrl", url.clone().into()).unwrap();
         b.global_settings.set(SettingsScope::Global, "settingsSync.webdavUsername", "other".into()).unwrap();
         let refused = tokio::task::spawn_blocking({
             let b = b.clone();
