@@ -1249,7 +1249,7 @@ function loadPage(replace: boolean, id: string, before = false): Promise<void> {
               return cached ? [[r, cached] as const] : [];
             }),
           );
-      let knownRefs: Set<string> | null = needsBranchOwnership
+      const knownRefs: Set<string> | null = needsBranchOwnership
         ? new Set(
             Object.values(refs)
               .flat()
