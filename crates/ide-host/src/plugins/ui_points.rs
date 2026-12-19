@@ -148,7 +148,8 @@ const RUN_CONSOLE_TOOLBAR_MENU: &str = "runConsole.toolbar";
 const CUSTOM_EDITOR_TOOLBAR_MENU: &str = "customEditor.toolbar";
 pub(super) const GIT_BRANCHES_POPUP_MENU: &str = "git.branches.popup";
 pub(super) const GIT_BRANCH_CONTEXT_MENU: &str = "git.branch.context";
-const MENU_IDS: [&str; 21] = [
+const RENDERED_DOC_MENU: &str = "renderedDoc.context";
+const MENU_IDS: [&str; 22] = [
     "editor.context",
     "projectView.context",
     "editorTab.context",
@@ -170,6 +171,7 @@ const MENU_IDS: [&str; 21] = [
     CUSTOM_EDITOR_TOOLBAR_MENU,
     GIT_BRANCHES_POPUP_MENU,
     GIT_BRANCH_CONTEXT_MENU,
+    RENDERED_DOC_MENU,
 ];
 const MAX_TITLE: usize = 256;
 const MAX_SETTINGS: usize = 200;
@@ -299,6 +301,9 @@ pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
         pkg.manifest.needs_api("contributes.menus.projectViewContext", 21)?;
     }
     declared_command(pkg, MENUS, &d.command)?;
+    if d.menu == RENDERED_DOC_MENU {
+        pkg.manifest.needs_api("contributes.menus: renderedDoc.context", 25)?;
+    }
     if ["editor.title", "mainToolbar", "problems.context", "searchResults.context"].contains(&d.menu.as_str()) {
         pkg.manifest.needs_api("contributes.menus: language workbench menus", 4)?;
     }

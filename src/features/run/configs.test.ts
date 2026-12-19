@@ -95,6 +95,30 @@ describe("config merge / override", () => {
     ]);
   });
 
+  it("groups plugin-exported configs under the matching declared run-config type", () => {
+    const unregister = registerRunConfigType({
+      id: "plugin:kt:android",
+      label: "Kotlin Android",
+      icon: "terminal",
+      fields: [],
+      commandLine: () => null,
+      matches: (c) => c.kind === "plugin" && c.id.startsWith("plugin:kt:android"),
+    });
+    try {
+      const groups = groupConfigs([
+        cfg({ id: "plugin:kt:android:run:app", kind: "plugin" }),
+        cfg({ id: "plugin:kt:android:run:lib", kind: "plugin" }),
+        cfg({ id: "npm:dev", kind: "npm" }),
+      ]);
+      expect(groups.map((g) => [g.kind, g.label, g.configs.map((c) => c.id)])).toEqual([
+        ["plugin:kt:android", "Kotlin Android", ["plugin:kt:android:run:app", "plugin:kt:android:run:lib"]],
+        ["npm", "npm", ["npm:dev"]],
+      ]);
+    } finally {
+      unregister();
+    }
+  });
+
   it("prefers an application config as the default selection", () => {
     const list = [
       cfg({ id: "cargo:build" }),

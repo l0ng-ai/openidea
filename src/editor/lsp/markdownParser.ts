@@ -28,3 +28,29 @@ export function markdownToSafeHtml(markdown: string, passive = true): string {
   renderMath(root);
   return takeDetachedHtml(root);
 }
+
+/** Sanitizes documentation HTML from a plugin (`rendered-doc`): the same passive policy as Markdown output. */
+export function sanitizeDocHtml(html: string): string {
+  const root = DOMPurify.sanitize(html, {
+    USE_PROFILES: { html: true },
+    ALLOWED_URI_REGEXP: ALLOWED_URI,
+    FORBID_TAGS: [
+      "style",
+      "form",
+      "img",
+      "picture",
+      "audio",
+      "video",
+      "source",
+      "track",
+      "iframe",
+      "object",
+      "embed",
+      "link",
+    ],
+    FORBID_ATTR: ["style", "src", "srcset", "poster", "background"],
+    RETURN_DOM: true,
+  });
+  if (!(root instanceof HTMLElement)) return "";
+  return takeDetachedHtml(root);
+}
