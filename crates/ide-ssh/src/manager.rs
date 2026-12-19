@@ -22,7 +22,11 @@ pub struct SshManager {
     /// Asks for credentials while connecting (the desktop app's dialog).
     prompt: RwLock<Option<AuthPrompt>>,
     configs: RwLock<Vec<SshConfiguration>>,
-    sessions: Mutex<HashMap<String, Arc<Session>>>,
+    sessions: Mutex<HashMap<String, (u64, Arc<Session>)>>,
+    /// Sessions whose configuration forwards are being stopped after a settings change.
+    retiring: Arc<Mutex<HashMap<String, Arc<Session>>>>,
+    /// Bumped when a configuration's connection settings change or the configuration is removed.
+    epochs: Mutex<HashMap<String, u64>>,
     /// Serialises connecting per configuration so concurrent users share one
     /// session (an unreachable host doesn't hold up the others).
     opening: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -45,6 +49,8 @@ impl SshManager {
             prompt: RwLock::default(),
             configs: RwLock::default(),
             sessions: Mutex::default(),
+            retiring: Arc::new(Mutex::default()),
+            epochs: Mutex::default(),
             opening: Mutex::default(),
             unknown: Mutex::default(),
         }
@@ -67,8 +73,9 @@ impl SshManager {
         self.saved.resolve_legacy(action)
     }
 
-    /// Replaces the configurations (Settings › SSH Configurations); sessions of
-    /// changed or removed ones are closed, secrets of removed ones forgotten.
+    /// Replaces the configurations (Settings › SSH Configurations). Changed or removed
+    /// configurations stop their `LocalForward` / `RemoteForward`s; holders of the old
+    /// session keep the connection. Secrets of removed configurations are forgotten.
     pub fn set_configs(&self, configs: Vec<SshConfiguration>) {
         let old = std::mem::replace(&mut *self.configs.write(), configs.clone());
         for o in old {
@@ -80,14 +87,58 @@ impl SshManager {
                         && n.auth == o.auth
                         && n.key_file == o.key_file => {}
                 Some(_) => {
-                    self.sessions.lock().remove(&o.id);
+                    self.retire(&o.id);
                 }
                 None => {
-                    self.sessions.lock().remove(&o.id);
+                    self.retire(&o.id);
                     self.entered.lock().remove(&o.id);
                     self.saved.delete(&o.id);
                 }
             }
+        }
+    }
+
+    /// Drops the shared session of `id` and stops its configuration forwards without closing
+    /// a connection another holder still needs.
+    fn retire(&self, id: &str) {
+        *self.epochs.lock().entry(id.to_owned()).or_default() += 1;
+        let Some((_, session)) = self.sessions.lock().remove(id) else { return };
+        session.abort_config_listeners();
+        self.retiring.lock().insert(id.to_owned(), session.clone());
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let retiring = self.retiring.clone();
+            let id = id.to_owned();
+            handle.spawn(async move {
+                session.stop_config_forwards().await;
+                let mut retiring = retiring.lock();
+                if retiring.get(&id).is_some_and(|s| Arc::ptr_eq(s, &session)) {
+                    retiring.remove(&id);
+                }
+            });
+        }
+    }
+
+    fn epoch(&self, id: &str) -> u64 {
+        self.epochs.lock().get(id).copied().unwrap_or(0)
+    }
+
+    /// Waits until a retired session of `id` has released its configuration forward ports.
+    async fn wait_retired(&self, id: &str) {
+        loop {
+            let session = self.retiring.lock().get(id).cloned();
+            if let Some(session) = session {
+                session.stop_config_forwards().await;
+                let mut retiring = self.retiring.lock();
+                if retiring.get(id).is_some_and(|s| Arc::ptr_eq(s, &session)) {
+                    retiring.remove(id);
+                }
+                return;
+            }
+            let stale = self.sessions.lock().get(id).is_some_and(|(epoch, _)| *epoch != self.epoch(id));
+            if !stale {
+                return;
+            }
+            tokio::task::yield_now().await;
         }
     }
 
@@ -165,31 +216,60 @@ impl SshManager {
 
     /// The shared session of configuration `id`, connecting first if needed.
     pub async fn session(&self, id: &str) -> IdeResult<Arc<Session>> {
-        if let Some(s) = self.live(id) {
-            return Ok(s);
+        loop {
+            if let Some(s) = self.live(id) {
+                return Ok(s);
+            }
+            let lock = self.opening.lock().entry(id.to_owned()).or_default().clone();
+            let _opening = lock.lock().await;
+            if let Some(s) = self.live(id) {
+                return Ok(s);
+            }
+            self.wait_retired(id).await;
+            let epoch = self.epoch(id);
+            let config = self.config(id)?;
+            let secret = self.secret_async(&config).await;
+            let session = match self.connect(id, &SshTarget::from(&config), secret.as_deref()).await {
+                Ok(session) => Arc::new(session),
+                Err(_) if self.epoch(id) != epoch => continue,
+                Err(e) => return Err(e),
+            };
+            if self.epoch(id) != epoch {
+                continue;
+            }
+            // The shared session carries the config's port forwards, restarted on every reconnect.
+            session.start_forwards().await;
+            if self.epoch(id) != epoch {
+                session.stop_config_forwards().await;
+                continue;
+            }
+            let inserted = {
+                let mut sessions = self.sessions.lock();
+                if self.epoch(id) != epoch {
+                    false
+                } else {
+                    sessions.insert(id.to_owned(), (epoch, session.clone()));
+                    true
+                }
+            };
+            if !inserted {
+                session.stop_config_forwards().await;
+                continue;
+            }
+            return Ok(session);
         }
-        let lock = self.opening.lock().entry(id.to_owned()).or_default().clone();
-        let _opening = lock.lock().await;
-        if let Some(s) = self.live(id) {
-            return Ok(s);
-        }
-        let config = self.config(id)?;
-        let secret = self.secret_async(&config).await;
-        let session = Arc::new(self.connect(id, &SshTarget::from(&config), secret.as_deref()).await?);
-        // The shared session carries the config's port forwards, restarted on every reconnect.
-        session.start_forwards().await;
-        self.sessions.lock().insert(id.to_owned(), session.clone());
-        Ok(session)
     }
 
     fn live(&self, id: &str) -> Option<Arc<Session>> {
+        let epoch = self.epoch(id);
         let mut sessions = self.sessions.lock();
         match sessions.get(id) {
-            Some(s) if !s.is_closed() => Some(s.clone()),
-            Some(_) => {
+            Some((seen, s)) if *seen == epoch && !s.is_closed() => Some(s.clone()),
+            Some((_, s)) if s.is_closed() => {
                 sessions.remove(id);
                 None
             }
+            Some(_) => None,
             None => None,
         }
     }
@@ -235,7 +315,7 @@ impl SshManager {
     /// right now (no terminal, tunnel or transfer in progress); returns whether it did.
     pub fn release(&self, id: &str) -> bool {
         let mut sessions = self.sessions.lock();
-        let unused = sessions.get(id).is_some_and(|s| Arc::strong_count(s) == 1);
+        let unused = sessions.get(id).is_some_and(|(_, s)| Arc::strong_count(s) == 1);
         if unused {
             sessions.remove(id);
         }
@@ -244,7 +324,7 @@ impl SshManager {
 
     /// Ids of the configurations with an open session.
     pub fn connected(&self) -> Vec<String> {
-        self.sessions.lock().iter().filter(|(_, s)| !s.is_closed()).map(|(k, _)| k.clone()).collect()
+        self.sessions.lock().iter().filter(|(_, (_, s))| !s.is_closed()).map(|(k, _)| k.clone()).collect()
     }
 
     /// Whether connecting to `config` will need a secret the user has not given.
@@ -302,6 +382,8 @@ impl SshManager {
             prompt: RwLock::default(),
             configs: RwLock::default(),
             sessions: Mutex::default(),
+            retiring: Arc::new(Mutex::default()),
+            epochs: Mutex::default(),
             opening: Mutex::default(),
             unknown: Mutex::default(),
         }
