@@ -7,6 +7,7 @@
   "Cannot copy the session ID": "无法复制会话 ID",
   "Choose JDK Home": "选择 JDK 主目录",
   "Configure Python Interpreter": "配置 Python 解释器",
+  "Console input": "控制台输入",
   "Copies the agent's own id for the session, for resuming it in the agent's CLI.": "复制 agent 自己的会话 ID，用于在 agent 的命令行里恢复该会话。",
   "Copy Agent Session ID": "复制 Agent 会话 ID",
   "Copy Session ID": "复制会话 ID",
