@@ -157,7 +157,8 @@ fn repository(host: &Host, prompts: bool) -> IdeResult<Option<(Backend, Vec<&'st
                 &config.webdav_username,
                 host.settings_sync_webdav_password(),
             )?;
-            (Backend::Webdav(store), format!("webdav {url} {}", config.webdav_username))
+            let target = format!("webdav {}", store.identity());
+            (Backend::Webdav(store), target)
         }
     };
     Ok(Some((backend, CATEGORIES.into_iter().filter(|c| sync::enabled(&config, c)).collect(), target)))
@@ -220,7 +221,9 @@ pub fn sync_now(
     };
     // The answer was about the repository the question named; another one gets its own question.
     if answer.as_ref().is_some_and(|a| a.target != target) {
-        return Err(IdeError::invalid("the settings repository changed since you were asked; sync again"));
+        return Err(IdeError::invalid(
+            "The settings repository changed since you were asked. Sync again to answer for this one.",
+        ));
     }
     let mode = answer.map(|a| a.mode);
     let machine = host.global_settings.effective().settings_sync.plugins.then(|| machine_id(host)).transpose()?;
@@ -389,6 +392,7 @@ mod tests {
     use super::*;
     use ide_core::settings::Settings;
     use ide_ssh::secrets::testing::use_memory_store;
+    use ide_workspace::settings::SettingsScope;
 
     #[tokio::test]
     async fn the_webdav_password_is_saved_outside_the_settings_file() {
@@ -485,6 +489,22 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(asked.needs_choice);
+        // The same directory written another way is still the one asked about; another user is not.
+        let url = server.url.trim_end_matches('/').to_owned();
+        b.global_settings.set(SettingsScope::Global, "settingsSync.webdavUrl", format!("{url}/").into()).unwrap();
+        b.global_settings.set(SettingsScope::Global, "settingsSync.webdavUsername", "other".into()).unwrap();
+        let refused = tokio::task::spawn_blocking({
+            let b = b.clone();
+            let target = asked.target.clone().unwrap();
+            move || {
+                sync_now(&b, &Storage::new(), Some(SettingsSyncAnswer { mode: SettingsSyncMode::Merge, target }), false)
+            }
+        })
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert!(refused.message.contains("changed since you were asked"), "{}", refused.message);
+        b.global_settings.set(SettingsScope::Global, "settingsSync.webdavUsername", "".into()).unwrap();
         let merged = tokio::task::spawn_blocking({
             let b = b.clone();
             let target = asked.target.clone().unwrap();
