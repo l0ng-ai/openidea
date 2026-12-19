@@ -196,9 +196,18 @@ async fn a_folder_of_the_repository_holds_the_settings() {
         .set(ide_workspace::settings::SettingsScope::Global, "settingsSync.repositoryFolder", "ide/openidea".into())
         .unwrap();
     let before_choice = tree();
-    assert!(sync_now(&root, &Storage::new(), None, false).unwrap().needs_choice);
+    let asked = sync_now(&root, &Storage::new(), None, false).unwrap();
+    assert!(asked.needs_choice);
     assert_eq!(tree(), before_choice);
     assert_eq!(root.global_settings.effective().editor.font_size, 13.0);
+
+    // The folder changes again before the answer: the answer was about the other folder.
+    root.global_settings
+        .set(ide_workspace::settings::SettingsScope::Global, "settingsSync.repositoryFolder", "".into())
+        .unwrap();
+    let error = sync_now(&root, &Storage::new(), answer(&asked, SettingsSyncMode::ReplaceRemote), false).unwrap_err();
+    assert!(error.message.contains("changed since you were asked"), "{}", error.message);
+    assert_eq!(tree(), before_choice);
 
     // Moving A to an empty folder uploads its settings there; the old folder is left alone.
     let old = tree();
