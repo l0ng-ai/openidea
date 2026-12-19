@@ -340,7 +340,7 @@ function TaskRow({
   );
   const swarm = useSwarm(task.swarm?.swarmId);
   const { branch, host, remote } = execution(task, swarm, workspace, head);
-  const icon = team ? "swarm" : agentIcon(task.provider);
+  const icon = useAgents((s) => (team ? "swarm" : agentIcon(task.provider, s.providers)));
   const currentBranch = head ?? workspace?.branch ?? null;
   const effectiveStatus = task.swarmStatus ?? task.status;
   const status = effectiveStatus === "stopped" ? "Stopped" : taskStatusLabel({ ...task, status: effectiveStatus });

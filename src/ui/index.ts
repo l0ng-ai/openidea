@@ -22,13 +22,14 @@ export {
   beginDrag,
   dragSession,
   dropZoneAt,
-  isOutsideWindow,
   registerDropTarget,
   setDragRequiresAlt,
   startPointerDrag,
+  watchWindowLeave,
   type DragData,
   type DragSession,
   type DropEdge,
+  type WindowLeaveWatch,
 } from "./pointerDrag";
 export * from "./Tree";
 export * from "./List";

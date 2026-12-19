@@ -33,6 +33,10 @@ export function canDragOutRemote(kind: RemoteDragSource["kind"]): boolean {
   return true;
 }
 
+export function pointerOverOtherWindow(): Promise<boolean> {
+  return call(commands.windowPointerOverOther());
+}
+
 async function runOsDrag(start: () => Promise<boolean>): Promise<boolean> {
   const drag = {};
   running = drag;

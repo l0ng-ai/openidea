@@ -137,6 +137,7 @@ for line in sys.stdin:
         login_hint: String::new(),
         source: crate::AgentSource::Builtin,
         base: None,
+        icon: Default::default(),
     };
     let found = discover(spec, tmp.path().to_path_buf()).await.unwrap();
     let models: Vec<_> = found
@@ -361,6 +362,14 @@ fn settings_follow_the_thread_and_the_models() {
     assert_eq!(config_options(&models, &s).as_array().unwrap().len(), 3);
     assert!(s.set(&models, EFFORT, "low").is_err());
     assert!(s.set(&models, MODEL, "nope").is_err());
+    // A typed model codex doesn't list (a relay's) is sent as written, without another model's effort.
+    let mut relay = Settings::of(&result, &models);
+    relay.set_unlisted_model("relay/glm-6");
+    assert_eq!((relay.effort.as_deref(), relay.model_slug(&models).as_str()), (None, "relay/glm-6"));
+    let options = config_options(&models, &relay);
+    assert_eq!(options[0]["currentValue"], "relay/glm-6");
+    assert_eq!(options[0]["options"][2], json!({"value": "relay/glm-6", "name": "relay/glm-6"}));
+    assert_eq!(options[1]["id"], MODE, "no effort is made up for it");
     s.set(&models, MODE, "full-access").unwrap();
     assert_eq!((s.mode.approval_policy(), s.mode.sandbox_policy()), ("never", json!({"type": "dangerFullAccess"})));
     s.set(&models, COLLABORATION_MODE, PLAN_COLLABORATION_MODE).unwrap();
