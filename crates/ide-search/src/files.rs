@@ -50,6 +50,7 @@ pub fn scope_files(
     walk_files(
         &on_disk,
         true,
+        !matches!(scope, SearchScope::Directory { .. } | SearchScope::Files { .. }),
         &|path| mask.has_directory_exclusions() && mask.excludes_dir(&rel_path(root, path)),
         || {
             let keep = &keep;
