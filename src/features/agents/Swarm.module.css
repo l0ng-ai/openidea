@@ -752,9 +752,6 @@ button.hexLabel:hover {
   align-items: center;
   gap: var(--space-1-5);
 }
-.clickableNode {
-  cursor: pointer;
-}
 .hexLabel {
   width: 100%;
   height: 100%;

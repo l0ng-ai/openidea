@@ -279,10 +279,7 @@ export function SwarmGraph({
                 <g
                   key={name}
                   transform={`translate(${node.x} ${node.y})`}
-                  className={
-                    (name === current.author ? styles.currentNode : styles.node) +
-                    (clickable ? " " + styles.clickableNode : "")
-                  }
+                  className={name === current.author ? styles.currentNode : styles.node}
                   role={clickable ? "button" : undefined}
                   tabIndex={clickable ? 0 : undefined}
                   aria-label={
