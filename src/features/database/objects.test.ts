@@ -227,7 +227,7 @@ describe("database object SQL", () => {
 
 describe("keys and indexes in Modify Table (DataGrip)", () => {
   const drivers: DbDriver[] = ["sqlite", "postgres", "mysql", "sqlServer", "clickhouse", "oracle", "snowflake", "jdbc"];
-  const schemaOf: Record<DbDriver, string> = {
+  const schemaOf: Partial<Record<DbDriver, string>> = {
     sqlite: "main",
     postgres: "public",
     mysql: "app",
@@ -279,7 +279,7 @@ describe("keys and indexes in Modify Table (DataGrip)", () => {
     const sql = (driver: DbDriver) => {
       const d = orders(false);
       d[0] = { ...d[0]!, primaryKey: true };
-      return alterTableSql(driver, schemaOf[driver], "orders", "orders", d, undefined, { indexes: [] });
+      return alterTableSql(driver, schemaOf[driver]!, "orders", "orders", d, undefined, { indexes: [] });
     };
     expect(Object.fromEntries(drivers.map((d) => [d, sql(d)]))).toEqual({
       sqlite: [],
@@ -297,7 +297,10 @@ describe("keys and indexes in Modify Table (DataGrip)", () => {
     const sql = (driver: DbDriver, primaryKeyName?: string) => {
       const d = orders(true);
       d[0] = { ...d[0]!, primaryKey: false };
-      return alterTableSql(driver, schemaOf[driver], "orders", "orders", d, undefined, { primaryKeyName, indexes: [] });
+      return alterTableSql(driver, schemaOf[driver]!, "orders", "orders", d, undefined, {
+        primaryKeyName,
+        indexes: [],
+      });
     };
     expect(sql("postgres", "orders_pkey")).toEqual(["alter table public.orders drop constraint orders_pkey;"]);
     expect(sql("sqlServer", "PK__orders__3213E83F")).toEqual([
@@ -337,7 +340,7 @@ describe("keys and indexes in Modify Table (DataGrip)", () => {
 
   it("adds and drops unique keys", () => {
     const add = (driver: DbDriver) =>
-      alterTableSql(driver, schemaOf[driver], "orders", "orders", orders(false), undefined, {
+      alterTableSql(driver, schemaOf[driver]!, "orders", "orders", orders(false), undefined, {
         indexes: [fresh("unique", keyName(driver, "orders", "uk"), ["code"])],
       });
     expect(Object.fromEntries(drivers.map((d) => [d, add(d)]))).toEqual({
@@ -352,7 +355,7 @@ describe("keys and indexes in Modify Table (DataGrip)", () => {
     });
     const drop = (driver: DbDriver) => {
       const d = indexDraftOf(index("orders_code_key", ["code"], { unique: true, key: "unique" }), 1)!;
-      return alterTableSql(driver, schemaOf[driver], "orders", "orders", orders(false), undefined, {
+      return alterTableSql(driver, schemaOf[driver]!, "orders", "orders", orders(false), undefined, {
         indexes: [{ ...d, dropped: true }],
       });
     };
@@ -367,7 +370,7 @@ describe("keys and indexes in Modify Table (DataGrip)", () => {
 
   it("creates and drops indexes, and keeps an existing one unless dropped", () => {
     const create = (driver: DbDriver) =>
-      alterTableSql(driver, schemaOf[driver], "orders", "orders", orders(false), undefined, {
+      alterTableSql(driver, schemaOf[driver]!, "orders", "orders", orders(false), undefined, {
         indexes: [fresh("index", "orders_code_index", ["code", "id"], true)],
       });
     expect(Object.fromEntries(drivers.map((d) => [d, create(d)]))).toEqual({
@@ -382,7 +385,7 @@ describe("keys and indexes in Modify Table (DataGrip)", () => {
     });
     const drop = (driver: DbDriver) => {
       const d = indexDraftOf(index("orders_code", ["code"]), 1)!;
-      return alterTableSql(driver, schemaOf[driver], "orders", "orders", orders(false), undefined, {
+      return alterTableSql(driver, schemaOf[driver]!, "orders", "orders", orders(false), undefined, {
         indexes: [{ ...d, dropped: true }],
       });
     };

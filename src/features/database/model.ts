@@ -549,6 +549,9 @@ export function parseSourceUrl(raw: string): { source: Partial<DataSource>; pass
         if (mode) source.ssl = mode;
         break;
       }
+      case "protocol":
+        properties.push({ name: k, value: v });
+        break;
       case "sslrootcert":
       case "ssl-ca":
         source.sslCaFile = v;
@@ -570,6 +573,10 @@ export function parseSourceUrl(raw: string): { source: Partial<DataSource>; pass
   if (vendor.driver === "clickhouse") {
     if (m[1]!.toLowerCase() === "https") source.ssl = "verifyFull";
     else if (m[1]!.toLowerCase() === "http") source.ssl = "disable";
+  }
+  if (vendor.driver === "redis") {
+    const secure = ["rediss", "valkeys"].includes(m[1]!.toLowerCase());
+    source.ssl = secure || (source.ssl && source.ssl !== "disable") ? "verifyFull" : "disable";
   }
   if (properties.length) source.properties = properties;
   return { source, password };

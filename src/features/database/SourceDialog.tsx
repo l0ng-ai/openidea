@@ -149,6 +149,10 @@ const PROPERTIES: Record<string, { names: string[]; hint: string }> = {
     ],
     hint: "Sent as run-time parameters when connecting (any server setting, e.g. statement_timeout). application_name names the session; connect_timeout is in seconds.",
   },
+  redis: {
+    names: ["protocol", "connect_timeout"],
+    hint: "Use RESP2 for Redis 5. ACL usernames and RESP3 require Redis 6 or later. connect_timeout is in seconds.",
+  },
   mysql: {
     names: ["sql_mode", "max_execution_time", "wait_timeout", "charset", "collation", "connect_timeout"],
     hint: "Set as session variables after connecting (SET SESSION name = value). charset and collation pick the connection character set; connect_timeout is in seconds.",
@@ -658,6 +662,7 @@ export function SourceDialog({
   const clickhouse = s.driver === "clickhouse";
   const oracle = s.driver === "oracle";
   const snowflake = s.driver === "snowflake";
+  const redis = s.driver === "redis";
   // Same drivers an SSH tunnel carries: a helper such as `kubectl port-forward` forwards a TCP port.
   const externalAvailable =
     !sqlite && !snowflake && !jdbc && isTauri() && !remote && !hasMachineRoute() && !s.pluginOwner;
@@ -793,6 +798,7 @@ export function SourceDialog({
         (!duckdb || jdbcUrl.startsWith(DUCKDB_JDBC_PREFIX));
   const lakeDriver = jdbcProfile?.className === "org.duckdb.DuckDBDriver";
   const valid =
+    (!redis || (/^\d*$/.test(database.trim()) && Number(database) <= 4294967295)) &&
     (!externalTunnel ||
       (!externalError &&
         !!externalTunnel.executable.trim() &&
@@ -809,11 +815,13 @@ export function SourceDialog({
           : (urlOnly ? urlValid : !!s.host?.trim()) &&
             (!sshOn || sshTunnelReady(ssh, sshConfigs)) &&
             (!snowflake || (!!s.user?.trim() && (sf.auth !== "keyPair" || !!sf.privateKeyFile?.trim())))));
-  const sslOn = (s.ssl ?? "prefer") !== "disable";
+  const redisSsl = (urlOnly ? parsedUrl?.source.ssl : s.ssl) === "disable" ? "disable" : "verifyFull";
+  const sslOn = (redis ? redisSsl : (s.ssl ?? "prefer")) !== "disable";
 
   /** What is saved / tested: a preset's port when the field was left empty. */
   const effective = (): DataSource => ({
     ...s,
+    ...(redis && { options: { ...blankOptions(), ...connectionTimers("redis") }, ssl: redisSsl }),
     ...(windowsAuth ? { user: "", savePassword: false } : { auth: undefined }),
     name,
     port: s.port ?? (s.vendor ? vendor.port : null),
@@ -910,6 +918,17 @@ export function SourceDialog({
         database,
         ...(v.driver !== "postgres" && x.externalTunnel ? { externalTunnel: null } : {}),
         ssl: v.ssl ?? (v.driver === "clickhouse" ? "disable" : x.ssl),
+        ...(v.driver === "redis" && x.driver !== "redis"
+          ? {
+              ssl: "disable" as const,
+              database: "0",
+              user: "",
+              properties: [],
+              urlOnly: false,
+              url: "",
+              options: { ...blankOptions(), ...connectionTimers("redis") },
+            }
+          : {}),
         ...(v.driver === "sqlite" && x.driver !== "jdbc" ? { options: { ...x.options, keepAliveSecs: null } } : {}),
         ...(v.driver === "snowflake"
           ? { host: x.host === "localhost" ? "" : x.host, snowflake: { ...blankSnowflake(), ...x.snowflake } }
@@ -948,7 +967,8 @@ export function SourceDialog({
       host: h,
       port,
       database: db,
-      ...(user ? { user } : {}),
+      ...(user || redis ? { user } : {}),
+      ...(redis && p.source.properties ? { properties: p.source.properties } : {}),
       ...(ssl ? { ssl } : {}),
       ...(sslCaFile ? { sslCaFile } : {}),
       ...(sslCertFile ? { sslCertFile } : {}),
@@ -1065,7 +1085,7 @@ export function SourceDialog({
     { id: "general", label: "General" },
     { id: "options", label: "Options" },
     ...(sqlite || snowflake || jdbc ? [] : [{ id: "ssh" as const, label: "SSH/SSL" }]),
-    ...(sqlite ? [] : [{ id: "schemas" as const, label: "Schemas" }]),
+    ...(sqlite || redis ? [] : [{ id: "schemas" as const, label: "Schemas" }]),
     ...(lakeMode ? [] : [{ id: "advanced" as const, label: "Advanced" }]),
   ];
   const current = tabs.some((t) => t.id === tab) ? tab : "general";
@@ -1125,66 +1145,70 @@ export function SourceDialog({
         <T>Data source type:</T>
       </span>
       <Select aria-label="Data source type" value={vendor.id} options={TYPES} onChange={(id) => setType(id)} />
-      <span className={styles.formLabel}>{tx(genericJdbc ? "JDBC driver profile:" : "Driver:")}</span>
-      <div className={styles.formRow}>
-        <Select
-          className={styles.fill}
-          aria-label={genericJdbc ? "JDBC driver profile" : "Connection driver"}
-          value={jdbc ? selectedProfileId : ""}
-          disabled={jdbcOnly && !jdbcProfiles.drivers}
-          onChange={(id) => {
-            if (!id && !jdbcOnly) setType(vendor.id, true);
-            else chooseProfile(availableProfiles?.find((d) => d.id === id));
-          }}
-          options={[
-            {
-              value: "",
-              label: jdbcOnly ? "Choose a JDBC driver profile" : "Built-in",
-              disabled: duckdb,
-            },
-            ...(availableProfiles ?? []).map(jdbcProfileOption),
-            ...(jdbc && s.jdbcDriver && !jdbcProfile
-              ? [
-                  {
-                    value: s.jdbcDriver,
-                    label: installedJdbcProfile?.name ?? tx`${s.jdbcDriver} (missing)`,
-                    verbatim: true,
-                    disabled: true,
-                  },
-                ]
-              : []),
-          ]}
-        />
-        <Button disabled={!jdbcProfiles.drivers} onClick={() => setShowJdbcProfiles(true)}>
-          {tx(jdbc && jdbcProfile && !genericJdbc ? "Go to Driver" : "Manage Drivers…")}
-        </Button>
-      </div>
-      {jdbcProfiles.error ? (
-        <div className={styles.formFull} role="alert">
-          {jdbcProfiles.error}{" "}
-          <Button onClick={jdbcProfiles.retry}>
-            <T>Retry</T>
-          </Button>
-        </div>
-      ) : !jdbcProfiles.drivers && jdbc ? (
-        <span className={styles.formFull} role="status">
-          <T>Loading JDBC driver profiles…</T>
-        </span>
-      ) : duckdb && !jdbcProfile && !availableProfiles?.length ? (
-        <span className={styles.formFull} role="status">
-          <T>Add the official DuckDB JDBC JAR in Manage Drivers… to connect.</T>
-        </span>
-      ) : jdbc && s.jdbcDriver && !jdbcProfile && jdbcProfiles.drivers ? (
-        <span className={`${styles.formFull} ${styles.bad}`} role="alert">
-          {tx(
-            duckdb
-              ? "Select a DuckDB driver profile or add the official DuckDB JDBC JAR in Manage Drivers…"
-              : installedJdbcProfile
-                ? "The JDBC driver profile is assigned to a different data source type. Select a matching profile or update its type in Custom JDBC."
-                : "The JDBC driver profile is missing. Select or add a profile before connecting.",
-          )}
-        </span>
-      ) : null}
+      {!redis && (
+        <>
+          <span className={styles.formLabel}>{tx(genericJdbc ? "JDBC driver profile:" : "Driver:")}</span>
+          <div className={styles.formRow}>
+            <Select
+              className={styles.fill}
+              aria-label={genericJdbc ? "JDBC driver profile" : "Connection driver"}
+              value={jdbc ? selectedProfileId : ""}
+              disabled={jdbcOnly && !jdbcProfiles.drivers}
+              onChange={(id) => {
+                if (!id && !jdbcOnly) setType(vendor.id, true);
+                else chooseProfile(availableProfiles?.find((d) => d.id === id));
+              }}
+              options={[
+                {
+                  value: "",
+                  label: jdbcOnly ? "Choose a JDBC driver profile" : "Built-in",
+                  disabled: duckdb,
+                },
+                ...(availableProfiles ?? []).map(jdbcProfileOption),
+                ...(jdbc && s.jdbcDriver && !jdbcProfile
+                  ? [
+                      {
+                        value: s.jdbcDriver,
+                        label: installedJdbcProfile?.name ?? tx`${s.jdbcDriver} (missing)`,
+                        verbatim: true,
+                        disabled: true,
+                      },
+                    ]
+                  : []),
+              ]}
+            />
+            <Button disabled={!jdbcProfiles.drivers} onClick={() => setShowJdbcProfiles(true)}>
+              {tx(jdbc && jdbcProfile && !genericJdbc ? "Go to Driver" : "Manage Drivers…")}
+            </Button>
+          </div>
+          {jdbcProfiles.error ? (
+            <div className={styles.formFull} role="alert">
+              {jdbcProfiles.error}{" "}
+              <Button onClick={jdbcProfiles.retry}>
+                <T>Retry</T>
+              </Button>
+            </div>
+          ) : !jdbcProfiles.drivers && jdbc ? (
+            <span className={styles.formFull} role="status">
+              <T>Loading JDBC driver profiles…</T>
+            </span>
+          ) : duckdb && !jdbcProfile && !availableProfiles?.length ? (
+            <span className={styles.formFull} role="status">
+              <T>Add the official DuckDB JDBC JAR in Manage Drivers… to connect.</T>
+            </span>
+          ) : jdbc && s.jdbcDriver && !jdbcProfile && jdbcProfiles.drivers ? (
+            <span className={`${styles.formFull} ${styles.bad}`} role="alert">
+              {tx(
+                duckdb
+                  ? "Select a DuckDB driver profile or add the official DuckDB JDBC JAR in Manage Drivers…"
+                  : installedJdbcProfile
+                    ? "The JDBC driver profile is assigned to a different data source type. Select a matching profile or update its type in Custom JDBC."
+                    : "The JDBC driver profile is missing. Select or add a profile before connecting.",
+              )}
+            </span>
+          ) : null}
+        </>
+      )}
       {duckdb ? (
         <>
           <span className={styles.formLabel}>
@@ -1481,12 +1505,12 @@ export function SourceDialog({
           {!windowsAuth && (
             <>
               <label className={styles.formLabel} htmlFor="db-user">
-                <T>User:</T>
+                {redis ? tx("ACL username") : tx("User:")}
               </label>
               <Input
                 id="db-user"
                 value={s.user ?? ""}
-                placeholder={urlOnly ? "from the URL" : ""}
+                placeholder={urlOnly ? "from the URL" : redis ? "default" : ""}
                 onChange={(e) => set({ user: e.target.value })}
               />
             </>
@@ -1549,12 +1573,13 @@ export function SourceDialog({
           {!urlOnly && !jdbc && (
             <>
               <label className={styles.formLabel} htmlFor="db-database">
-                <T>Database:</T>
+                {redis ? tx("Database number") : tx("Database:")}
               </label>
               <Input
                 id="db-database"
                 value={s.database ?? ""}
-                placeholder={oracle ? "Service name, e.g. ORCLPDB1" : undefined}
+                invalid={redis && (!/^\d*$/.test(database.trim()) || Number(database) > 4294967295)}
+                placeholder={redis ? "0" : oracle ? "Service name, e.g. ORCLPDB1" : undefined}
                 onChange={(e) => set({ database: e.target.value })}
               />
               {snowflake && (
@@ -1695,7 +1720,7 @@ export function SourceDialog({
           <T>For read-only access, use a database account with read-only privileges.</T>
         </span>
       ) : null}
-      {!jdbc && (
+      {!jdbc && !redis && (
         <>
           <span className={styles.formLabel}>
             <T>Transaction control:</T>
@@ -1736,7 +1761,7 @@ export function SourceDialog({
           />
         </>
       )}
-      {!sqlite && !jdbc && (
+      {!sqlite && !jdbc && !redis && (
         <>
           <label className={styles.formLabel} htmlFor="db-time-zone">
             <T>Time zone:</T>
@@ -1777,7 +1802,7 @@ export function SourceDialog({
           />
         </>
       )}
-      {!jdbc && (
+      {!jdbc && !redis && (
         <>
           <label className={styles.formLabel} htmlFor="db-startup">
             <T>Startup script:</T>
@@ -2061,8 +2086,15 @@ export function SourceDialog({
       <Select
         aria-label="SSL mode"
         className={styles.narrowSelect}
-        value={s.ssl ?? "prefer"}
-        options={clickhouse ? SSL.filter((mode) => mode.value !== "prefer") : SSL}
+        value={redis ? redisSsl : (s.ssl ?? "prefer")}
+        disabled={redis && urlOnly}
+        options={
+          redis
+            ? SSL.filter((mode) => mode.value === "disable" || mode.value === "verifyFull")
+            : clickhouse
+              ? SSL.filter((mode) => mode.value !== "prefer")
+              : SSL
+        }
         onChange={(ssl) => {
           const secure = ssl !== "disable" && ssl !== "prefer";
           const oldSecure = s.ssl !== "disable" && s.ssl !== "prefer";
@@ -2078,7 +2110,7 @@ export function SourceDialog({
         id="db-ssl-ca"
         label="CA file:"
         value={s.sslCaFile ?? ""}
-        placeholder={s.ssl === "verifyCa" || s.ssl === "verifyFull" ? "System roots when empty" : ""}
+        placeholder={redis ? "" : s.ssl === "verifyCa" || s.ssl === "verifyFull" ? "System roots when empty" : ""}
         disabled={!sslOn}
         title="CA Certificate File"
         onChange={(sslCaFile) => set({ sslCaFile })}

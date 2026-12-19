@@ -18,6 +18,7 @@ pub mod history;
 mod oracle;
 pub mod plan;
 pub mod plugin;
+pub mod redis;
 pub mod secrets;
 mod snowflake;
 pub mod source;
@@ -557,6 +558,10 @@ fn group_foreign_keys(rows: Vec<Vec<Option<String>>>, tables: &[CompletionTable]
 /// Snowflake is HTTPS to a named host: a tunnel's local end cannot pass its certificate check.
 fn tunneled(driver: DbDriver) -> bool {
     !matches!(driver, DbDriver::Sqlite | DbDriver::Snowflake | DbDriver::Jdbc)
+}
+
+fn ensure_sql_driver(driver: DbDriver) -> IdeResult<()> {
+    if driver == DbDriver::Redis { Err(IdeError::invalid("Redis does not support SQL operations")) } else { Ok(()) }
 }
 
 /// The database host and port the SSH host forwards to.
@@ -1106,6 +1111,11 @@ impl DbManager {
         let connected = self.open_pool(&target, password.as_deref(), true).await;
         self.keep_sso(source).await;
         let pool = connected.map_err(|e| self.connection_error(e, source))?;
+        if let Pool::Redis(redis) = &pool {
+            let version = redis.version(&CancellationToken::new()).await;
+            pool.close().await;
+            return version;
+        }
         if let Pool::Jdbc(p) = &pool {
             let version = p.version.clone();
             pool.close().await;
@@ -1113,6 +1123,7 @@ impl DbManager {
         }
         let version = match source.driver {
             DbDriver::Jdbc => unreachable!("JDBC uses driver metadata"),
+            DbDriver::Redis => unreachable!("Redis does not use SQL connections"),
             DbDriver::Sqlite => "SELECT 'SQLite ' || sqlite_version()",
             DbDriver::Postgres | DbDriver::Clickhouse => "SELECT version()",
             DbDriver::Mysql => "SELECT CONCAT(@@version_comment, ' ', VERSION())",
@@ -1229,6 +1240,7 @@ impl DbManager {
     pub async fn databases(&self, id: &str) -> IdeResult<Databases> {
         let id = split_target(id).0;
         let source = self.source(id)?;
+        ensure_sql_driver(source.driver)?;
         let introspection = &source.introspection;
         let system = introspection.show_system;
         let pool = self.pool(id).await?;
@@ -1386,7 +1398,9 @@ impl DbManager {
     /// Every schema (the Schemas tab picks the ones the tree shows); system schemas
     /// only with [`DbIntrospection::show_system`].
     pub async fn schemas(&self, id: &str) -> IdeResult<Vec<String>> {
-        let system = self.source(id)?.introspection.show_system;
+        let source = self.source(id)?;
+        ensure_sql_driver(source.driver)?;
+        let system = source.introspection.show_system;
         let pool = self.pool(id).await?;
         Self::schemas_on(&pool, system).await
     }
@@ -1803,6 +1817,7 @@ impl DbManager {
         };
         match driver {
             DbDriver::Jdbc => unreachable!("JDBC uses driver metadata"),
+            DbDriver::Redis => unreachable!("Redis does not use SQL connections"),
             DbDriver::Sqlite => {
                 let stmts = cells(pool.rows(&sql::sqlite_ddl(schema, name), MAX_META_ROWS).await?, 0);
                 if stmts.is_empty() {
@@ -2326,6 +2341,7 @@ impl DbManager {
     ) -> IdeResult<QueryResult> {
         let connection = self.connection_cancellable(id, cancel).await?;
         let pool = connection.pool;
+        ensure_sql_driver(pool.driver())?;
         let expected_manual = console.and_then(|console| console.expected_manual);
         if expected_manual.is_some() && !matches!(&*pool, Pool::Postgres(_)) {
             return Err(postgres_console_mode_changed());
@@ -2656,7 +2672,7 @@ mod tests {
         assert_eq!(size.total_bytes, 4096);
     }
 
-    fn manager(dir: &Path) -> DbManager {
+    pub(super) fn manager(dir: &Path) -> DbManager {
         ide_ssh::secrets::testing::use_memory_store();
         let data = dir.join("data");
         let ssh = Arc::new(SshManager::new(data.join("ssh-passwords.json")));

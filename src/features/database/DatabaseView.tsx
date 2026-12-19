@@ -342,6 +342,7 @@ export function DatabaseView() {
           })
           .sort((a, b) => byName(a.source, b.source));
       case "source": {
+        if (n.source.driver === "redis") return [];
         const id = n.source.id ?? "";
         if (listsTreeDatabases(n.source)) {
           const duckdb = duckdbCatalogTree(n.source);
@@ -456,6 +457,7 @@ export function DatabaseView() {
 
   const load = async (n: Node) => {
     if (n.kind === "source") {
+      if (n.source.driver === "redis") return;
       const id = n.source.id ?? "";
       const current = databaseRequest(id);
       const connected = await connect(id);
@@ -486,7 +488,7 @@ export function DatabaseView() {
   const picker = (n: Node, lead: boolean) => {
     if (n.kind !== "source" && n.kind !== "database") return null;
     const source = n.kind === "source" ? n.source : sourceOf(n.id);
-    if (!source?.id || source.driver === "sqlite") return null;
+    if (!source?.id || source.driver === "sqlite" || source.driver === "redis") return null;
     const sourceId = source.id;
     const database = n.kind === "database" ? n.name : null;
     const target = n.kind === "database" ? n.id : sourceId;
@@ -562,7 +564,7 @@ export function DatabaseView() {
   };
 
   const expandable = (n: Node) =>
-    n.kind === "source" ||
+    (n.kind === "source" && n.source.driver !== "redis") ||
     n.kind === "sourceFolder" ||
     n.kind === "database" ||
     n.kind === "schema" ||

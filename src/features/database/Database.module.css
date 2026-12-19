@@ -433,6 +433,114 @@
   box-shadow: inset 0 0 0 1px var(--accent);
 }
 
+.redisBrowser {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  gap: var(--space-2);
+}
+.redisToolbar,
+.redisCommandBar,
+.redisActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+.redisToolbar > input,
+.redisCommandBar > input {
+  min-width: 0;
+  flex: 1;
+}
+.redisBody {
+  display: grid;
+  grid-template-columns: minmax(280px, 1fr) minmax(360px, 1.4fr);
+  min-height: 320px;
+  max-height: 60vh;
+  gap: var(--space-2);
+}
+.redisKeyList,
+.redisValuePane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  gap: var(--space-1);
+  overflow: auto;
+  border: 1px solid var(--border);
+  padding: var(--space-1);
+}
+.redisKeyHeader,
+.redisKeyRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 72px 72px;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 28px;
+  padding: 0 var(--space-1);
+  text-align: start;
+}
+.redisKeyHeader {
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+  border-bottom: 1px solid var(--border);
+}
+.redisKeyRow {
+  border-radius: var(--radius-small);
+  color: var(--fg);
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+.redisKeyRow:hover,
+.redisKeyRow[data-selected] {
+  background: var(--bg-hover);
+}
+.redisKeyName,
+.redisKeyType,
+.redisKeyTtl {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.redisKeyType,
+.redisKeyTtl {
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+.redisValueHeader {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding-bottom: var(--space-1);
+  border-bottom: 1px solid var(--border);
+}
+.redisValueHeader span {
+  color: var(--fg-muted);
+}
+.redisValueEditor,
+.redisValueOutput,
+.redisCommandOutput {
+  flex: 1;
+  min-height: 120px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: var(--space-1-5);
+  border: 1px solid var(--border);
+  background: var(--bg-editor);
+  color: var(--fg-editor);
+  font-family: var(--font-mono);
+  font-size: var(--fs-code);
+  white-space: pre-wrap;
+  overflow: auto;
+  resize: vertical;
+}
+.redisCommandOutput {
+  flex: none;
+  max-height: 160px;
+  margin: 0;
+}
+
 /* Results. */
 .error {
   margin: 0;

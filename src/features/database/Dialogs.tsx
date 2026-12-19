@@ -11,6 +11,7 @@ import styles from "./Database.module.css";
 import { isImeKey } from "@/platform/ime";
 import { tx } from "@/platform/i18n";
 
+const RedisBrowser = lazyComponent(() => import("./RedisBrowser").then((m) => m.RedisBrowser));
 const ObjectDialogs = lazyComponent(() => import("./ObjectDialogs").then((m) => m.ObjectDialogs));
 const ExportDialog = lazyComponent(() => import("./ExportDialog").then((m) => m.ExportDialog));
 const HistoryDialog = lazyComponent(() => import("./DataDialogs").then((m) => m.HistoryDialog));
@@ -188,6 +189,7 @@ function ParamsDialog({
 export function DatabaseDialogs() {
   const dialog = useDatabase((s) => s.dialog);
   if (!dialog) return null;
+  if (dialog.kind === "redis") return <RedisBrowser key={dialog.id} id={dialog.id} />;
   if (dialog.kind === "source")
     return (
       <SourceDialog

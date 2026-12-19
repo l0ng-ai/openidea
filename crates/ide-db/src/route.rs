@@ -77,6 +77,8 @@ pub(super) struct ConnectionSlot {
 
 fn routed_target(source: &DataSource, slot: Option<&RouteSlot>) -> DataSource {
     match slot.and_then(|s| s.get()) {
+        // Redis routes the socket through loopback but still verifies the original TLS name.
+        Some(route) if source.driver == DbDriver::Redis => DataSource { port: Some(route.port()), ..source.clone() },
         Some(route) => DataSource { host: "127.0.0.1".into(), port: Some(route.port()), ..source.clone() },
         None => source.clone(),
     }
@@ -173,11 +175,19 @@ impl DbManager {
             .and_then(|slot| slot.value.get())
             .filter(|connection| !connection.is_closed())
             .map(|connection| connection.pool.clone())
+            .map(|pool| ensure_sql_driver(pool.driver()).map(|_| pool))
+            .transpose()?
             .ok_or_else(|| IdeError::invalid("Connect the data source in the Database tool window first"))
     }
 
     pub async fn pool(&self, id: &str) -> IdeResult<Arc<Pool>> {
-        Ok(self.connection(id).await?.pool)
+        let pool = self.connection(id).await?.pool;
+        ensure_sql_driver(pool.driver())?;
+        Ok(pool)
+    }
+
+    pub async fn connect(&self, id: &str) -> IdeResult<()> {
+        self.connection(id).await.map(|_| ())
     }
 
     pub(super) async fn connection(&self, id: &str) -> IdeResult<Connection> {

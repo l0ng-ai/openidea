@@ -413,6 +413,7 @@ pub enum Pool {
     Jdbc(Box<crate::jdbc::JdbcPool>),
     Oracle(crate::oracle::OraclePool),
     Snowflake(crate::snowflake::SnowflakePool),
+    Redis(crate::redis::RedisPool),
 }
 
 /// Some servers and proxies (e.g. Aliyun RDS for MySQL 5.6) advertise `CLIENT_DEPRECATE_EOF` but
@@ -995,6 +996,7 @@ impl Pool {
             Pool::Jdbc(_) => DbDriver::Jdbc,
             Pool::Oracle(_) => DbDriver::Oracle,
             Pool::Snowflake(_) => DbDriver::Snowflake,
+            Pool::Redis(_) => DbDriver::Redis,
         }
     }
 
@@ -1004,6 +1006,7 @@ impl Pool {
         match self {
             Pool::Jdbc(p) => p.ping().await,
             Pool::Clickhouse(p) => p.ping().await,
+            Pool::Redis(p) => p.ping().await,
             _ => self.rows(self.ping_sql(), 1).await.map(|_| ()),
         }
     }
@@ -1027,6 +1030,9 @@ impl Pool {
         }
         if source.driver == DbDriver::Snowflake {
             return crate::snowflake::SnowflakePool::connect(source, password, setup, root).await.map(Pool::Snowflake);
+        }
+        if source.driver == DbDriver::Redis {
+            return crate::redis::RedisPool::connect(source, password, &setup).await.map(Pool::Redis);
         }
         let timeout = setup.connect_timeout.unwrap_or(Duration::from_secs(30));
         let init = Arc::new(setup.statements);
@@ -1264,6 +1270,7 @@ impl Pool {
             DbDriver::Jdbc => Err(IdeError::invalid("An installed JDBC driver profile is required")),
             DbDriver::Clickhouse => unreachable!(),
             DbDriver::Oracle | DbDriver::Snowflake => unreachable!(),
+            DbDriver::Redis => unreachable!("Redis is checked above"),
         }
     }
 
@@ -1273,6 +1280,7 @@ impl Pool {
             Pool::Clickhouse(p) => p.close(),
             Pool::Jdbc(p) => p.close().await,
             Pool::Snowflake(p) => p.close().await,
+            Pool::Redis(p) => p.close(),
             Pool::Sqlite(p) => p.close().await,
             Pool::Postgres(p) => p.closed.store(true, Ordering::Relaxed),
             Pool::Mysql(p) => p.closed.store(true, Ordering::Relaxed),
@@ -1286,6 +1294,7 @@ impl Pool {
             Pool::Clickhouse(p) => p.is_closed(),
             Pool::Jdbc(p) => p.is_closed(),
             Pool::Snowflake(p) => p.is_closed(),
+            Pool::Redis(p) => p.is_closed(),
             Pool::Sqlite(p) => p.is_closed(),
             Pool::Postgres(p) => p.closed.load(Ordering::Relaxed),
             Pool::Mysql(p) => p.closed.load(Ordering::Relaxed),
@@ -1860,6 +1869,7 @@ impl Held {
                 }
                 Held::Snowflake(p.clone(), None)
             }
+            Pool::Redis(_) => return Err(IdeError::invalid("Redis does not support SQL transactions")),
         })
     }
 
@@ -1874,6 +1884,7 @@ impl Held {
                 Held::SqlServer(Box::new(Lease::Own(p.dedicated_connection().await.map_err(mssql_err)?)))
             }
             Pool::Oracle(p) => Held::Oracle(Box::new(p.open_own().await?)),
+            Pool::Redis(_) => return Err(IdeError::invalid("Redis does not support SQL transactions")),
             _ => Self::acquire(pool).await?,
         })
     }
@@ -2226,6 +2237,7 @@ pub fn begin_statement(driver: DbDriver) -> &'static str {
         DbDriver::SqlServer => "BEGIN TRAN",
         DbDriver::Oracle => "", // opens implicitly with autocommit off
         DbDriver::Sqlite | DbDriver::Postgres | DbDriver::Clickhouse | DbDriver::Snowflake | DbDriver::Jdbc => "BEGIN",
+        DbDriver::Redis => "",
     }
 }
 
