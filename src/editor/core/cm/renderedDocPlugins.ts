@@ -1,5 +1,5 @@
 /**
- * Alternate rendered documentation from plugins (`rendered-doc` providers, API 1.25).
+ * Alternate rendered documentation from plugins (`rendered-doc` providers, API 1.26).
  *
  * A rendered doc comment asks the backend for the plugin's HTML after drawing the
  * original. The answer is cached by comment and original HTML; a plugin that changes
@@ -7,7 +7,6 @@
  * stale and asks again. A stale answer stays on screen until the new one arrives.
  */
 import { loadMarkdown } from "@/editor/lsp/markdown";
-import { pluginsBackend } from "@/features/plugins/backend";
 import { call, commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 
@@ -39,8 +38,6 @@ const MAX_ENTRIES = 512;
 
 const keyOf = (q: RenderedDocQuery) => `${q.path}\u0000${q.language}\u0000${q.style}\u0000${q.text}\u0000${q.html}`;
 
-let watching = false;
-
 /** Marks cached answers for `path` (or every file) stale and asks again. */
 export function notifyRenderedDocsChanged(path: string | null, languages: readonly string[]) {
   for (const entry of entries.values()) {
@@ -49,16 +46,6 @@ export function notifyRenderedDocsChanged(path: string | null, languages: readon
     entry.stale = true;
     if (entry.listeners.size) request(entry);
   }
-}
-
-function watch() {
-  if (watching) return;
-  watching = true;
-  pluginsBackend().onEvent((event) => {
-    if (event.type === "renderedDocsChanged") {
-      notifyRenderedDocsChanged(event.path, event.languages);
-    }
-  });
 }
 
 async function fetchHtml(q: RenderedDocQuery): Promise<string | null> {
@@ -97,7 +84,6 @@ export function peekRenderedDoc(q: RenderedDocQuery): string | null | undefined 
  * `listener` whenever a new answer differs. Returns the unsubscribe function.
  */
 export function watchRenderedDoc(q: RenderedDocQuery, listener: (html: string | null) => void): () => void {
-  watch();
   const key = keyOf(q);
   let entry = entries.get(key);
   if (!entry) {
