@@ -646,24 +646,32 @@ function HostGroup({
         }}
       >
         <div className={styles.row}>
-          {hasProjects && (
-            <IconButton
-              className={styles.toggle}
-              icon={expanded ? "chevron-down" : "chevron-right"}
-              iconSize={16}
-              aria-expanded={expanded}
-              title={expanded ? t`Collapse projects on ${label}` : t`Expand projects on ${label}`}
-              onClick={() => setCollapsed((c) => !c)}
-            />
-          )}
           <button
             ref={trigger}
             type="button"
-            className={clsx(styles.host, hasProjects && styles.hostWithToggle)}
+            className={styles.host}
             data-workspace-row=""
-            aria-label={host.connected && online ? t`Projects on ${label}` : t`Connect to ${label}`}
-            onClick={() => (revealed ? onReveal() : actions.onConnect(host))}
+            aria-expanded={hasProjects ? expanded : undefined}
+            aria-label={
+              hasProjects
+                ? expanded
+                  ? t`Collapse projects on ${label}`
+                  : t`Expand projects on ${label}`
+                : host.connected && online
+                  ? t`Projects on ${label}`
+                  : t`Connect to ${label}`
+            }
+            onClick={() => {
+              if (revealed) onReveal();
+              else if (hasProjects) setCollapsed((c) => !c);
+              else actions.onConnect(host);
+            }}
           >
+            {hasProjects && (
+              <span className={styles.toggle} aria-hidden="true">
+                <Icon name={expanded ? "chevron-down" : "chevron-right"} size={16} />
+              </span>
+            )}
             <span className={styles.text}>
               <span className={styles.line}>
                 <span className={clsx(styles.ellipsis, label !== host.name && styles.suffixed)} title={label}>

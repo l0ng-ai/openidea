@@ -257,10 +257,16 @@
   align-items: center;
 }
 .rowActions button,
-.toggle,
 .moreButton {
   width: var(--phone-hit, 44px);
   height: var(--phone-hit, 44px);
+}
+.toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--fg-secondary);
 }
 .row :disabled {
   opacity: 0.6;
@@ -326,9 +332,6 @@
   gap: var(--space-2);
   min-height: 56px;
   padding: var(--space-2) var(--space-1) var(--space-2) var(--space-4);
-}
-.hostWithToggle {
-  padding-inline-start: var(--space-1);
 }
 .host:active,
 .open:active {

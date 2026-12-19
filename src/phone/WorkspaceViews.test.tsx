@@ -117,9 +117,7 @@ it("shows saved local, bridged remote and direct projects inline under collapsib
 
   fireEvent.click(screen.getByRole("button", { name: "Expand projects on Studio" }));
   expect(screen.getByRole("button", { name: /Open app on Lab via Studio/ })).toBeVisible();
-
-  fireEvent.click(screen.getByRole("button", { name: "Connect to Studio" }));
-  expect(onConnect).toHaveBeenCalledExactlyOnceWith(desktop);
+  expect(onConnect).not.toHaveBeenCalled();
 });
 
 it("searches inline projects across hosts and caps long per-host lists until expanded", () => {
