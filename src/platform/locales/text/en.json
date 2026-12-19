@@ -629,6 +629,8 @@
   "At breakpoint": "At breakpoint",
   "At startup and every 4 hours while OpenIDEA runs. Each new version is announced once per session.": "At startup and every 4 hours while OpenIDEA runs. Each new version is announced once per session.",
   "Attach": "Attach",
+  "Attach File": "Attach File",
+  "Attach File…": "Attach File…",
   "Attach Library Root": "Attach Library Root",
   "Attach Source Folder…": "Attach Source Folder…",
   "Attach Sources…": "Attach Sources…",

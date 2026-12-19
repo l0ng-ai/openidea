@@ -39,6 +39,7 @@ import { useComposerEditorPath, useEditorChip } from "./composerContext";
 import { useDocMeta } from "@/editor/core/model/document";
 import { openEditorPaths } from "@/editor/api";
 import { imeSyllableSpaces } from "@/editor/core/cm/imeCommit";
+import { choosePaths } from "@/platform/choosePath";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { isDraggingOut } from "@/platform/dragOut";
 import { nativeDropPoint } from "@/platform/nativeDrop";
@@ -407,7 +408,7 @@ export function Composer(props: ComposerProps) {
   const viewRef = useRef<EditorView | null>(null);
   const pendingImages = useRef(new Map<symbol, number>());
   const boxRef = useRef<HTMLDivElement>(null);
-  const imageInput = useRef<HTMLInputElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
   const placeholderSlot = useRef(new Compartment());
   const readOnlySlot = useRef(new Compartment());
   const pasteRawUntilRef = useRef(0);
@@ -1173,18 +1174,21 @@ export function Composer(props: ComposerProps) {
   }, [id]);
 
   const addLocalFiles = useCallback(
-    async (rawPaths: readonly string[], insert = rememberImageCaret()) => {
+    async (rawPaths: readonly string[], insert = rememberImageCaret(), fromHost = false) => {
       const paths = rawPaths.map(ipcPath);
+      const attachOutside = !fromHost;
       if (!paths.some((path) => IMAGE_EXTENSIONS.test(path))) {
         insert([]);
-        addPaths(paths, true);
+        addPaths(paths, attachOutside);
         return;
       }
       const view = viewRef.current;
       const entries = await Promise.all(
         paths.map(async (path) => {
           const url = IMAGE_EXTENSIONS.test(path)
-            ? await invokeLocal<string>("fs_read_image", { path }).catch(() => null)
+            ? fromHost
+              ? await call(commands.fsReadImage(path)).catch(() => null)
+              : await invokeLocal<string>("fs_read_image", { path }).catch(() => null)
             : null;
           const image = url ? imageFromDataUrl(url, basename(path)) : null;
           return [path, image && (image.data.length * 3) / 4 <= MAX_IMAGE_BYTES ? image : null] as const;
@@ -1194,11 +1198,32 @@ export function Composer(props: ComposerProps) {
       insert(entries.flatMap(([, image]) => (image ? [image] : [])));
       addPaths(
         entries.flatMap(([path, image]) => (image ? [] : [path])),
-        true,
+        attachOutside,
       );
     },
     [addPaths, rememberImageCaret],
   );
+
+  const attachFiles = useCallback(() => {
+    if (isTauri() && !isWebMode()) {
+      const insert = rememberImageCaret();
+      if (isRemoteWindow()) {
+        void choosePaths({ directory: false, title: tx("Attach File"), defaultPath: root || undefined })
+          .then((paths) => (paths.length ? addLocalFiles(paths, insert, true) : insert([])))
+          .catch(() => insert([]));
+        return;
+      }
+      void import("@/platform/dialog")
+        .then(({ open }) => open({ multiple: true, title: tx("Attach File"), defaultPath: root || undefined }))
+        .then((picked) => {
+          const paths = typeof picked === "string" ? [picked] : (picked ?? []);
+          return paths.length ? addLocalFiles(paths, insert) : insert([]);
+        })
+        .catch(() => insert([]));
+      return;
+    }
+    fileInput.current?.click();
+  }, [addLocalFiles, rememberImageCaret, root, tx]);
 
   const fitsLimit = (name: string, size: number) => {
     if (size <= MAX_IMAGE_BYTES) return true;
@@ -2195,8 +2220,8 @@ export function Composer(props: ComposerProps) {
             onClose={() => setAddOpen(false)}
             aria-label="Add Context"
             items={[
-              { id: "reference", label: "Reference a File (@)", icon: "paperclip", run: insertMention },
-              { id: "image", label: "Attach Image…", icon: "image", run: () => imageInput.current?.click() },
+              { id: "reference", label: "Reference a File (@)", icon: "mention", run: insertMention },
+              { id: "file", label: "Attach File…", icon: "paperclip", run: attachFiles },
               ...(!props.hideStash
                 ? [
                     {
@@ -2242,7 +2267,7 @@ export function Composer(props: ComposerProps) {
             </>
           )}
           <input
-            ref={imageInput}
+            ref={fileInput}
             type="file"
             accept="image/png,image/jpeg,image/gif,image/webp"
             multiple

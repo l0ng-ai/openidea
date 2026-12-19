@@ -49,7 +49,7 @@ Codex keeps its own project trust decision. If it disables the current project's
     Press the shortcut, or click **New Agent Task** in the **Agents** tool window (on the right).
   </Step>
   <Step title="Describe the task">
-    Type what the agent should do. Type `@` to reference a file, `/` for the agent's slash commands, and paste or attach images (**Attach Image…**) when the agent accepts them.
+    Type what the agent should do. Type `@` to reference a file, `/` for the agent's slash commands, and paste, drop, or attach files and images (**Attach File…**).
   </Step>
   <Step title="Choose where it works">
     - **New worktree**: the agent works in a new Git worktree on a branch named `agent/<task>`, created from the base branch you pick. Your checkout is not touched. Worktrees are created next to the project, in a folder named `<project>.worktrees`.
@@ -124,7 +124,7 @@ Drag the pane's left edge to resize it. The width applies to every task and is r
 
 - **Send to Agent** in the editor and Project view context menus adds the selection or the selected files as `@` references to the message you typed last. It has no default shortcut; assign one in **Settings › Keymap**.
 - **Send to Agent** also reaches an agent CLI running in a [Terminal](/en/guide/terminal) tab: Claude Code, Codex, Gemini CLI, Qwen Code, OpenCode, GitHub Copilot CLI or Cursor's `cursor-agent`. It types the reference (`@src/app.ts`, or `@src/app.ts#L10-25` for a selection) into the agent's input without pressing Enter and moves the focus there. Paths are relative to the directory the agent works in. When there are several targets, choose one from the popup; the one you used last comes first. An agent inside `tmux`, an SSH tab, or another program that hides it from the terminal is not listed.
-- Referenced files up to 256 KB are embedded in the prompt when the agent accepts embedded files.
+- Small referenced text files up to 32 KB are embedded in the prompt when the agent accepts embedded files; larger files and binary attachments are sent as `resource_link` references with MIME type and size metadata.
 - When the [built-in MCP server](/en/guide/mcp) is on, every task is given OpenIDEA's tools as an MCP server, so the agent can use the IDE's search, symbol lookup, problems, run configurations and more.
 
 ## The Agents tool window

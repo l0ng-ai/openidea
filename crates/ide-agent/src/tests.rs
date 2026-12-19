@@ -3833,13 +3833,17 @@ fn prompts_become_acp_content_blocks() {
         blocks(&p, &[], None),
         [
             json!({"type": "text", "text": "look"}),
-            json!({"type": "resource_link", "uri": "file:///p/my%20file.rs", "name": "my file.rs"}),
+            json!({"type": "resource_link", "uri": "file:///p/my%20file.rs", "name": "my file.rs", "mimeType": "text/x-rust"}),
             json!({"type": "image", "mimeType": "image/png", "data": "AAA"}),
         ]
     );
     assert_eq!(
-        blocks(&p, &[Some("fn a() {}".into())], None)[1],
-        json!({"type": "resource", "resource": {"uri": "file:///p/my%20file.rs", "text": "fn a() {}"}})
+        blocks(
+            &p,
+            &[PreparedFile { text: Some("fn a() {}".into()), mime_type: Some("text/x-rust"), size: Some(9) }],
+            None
+        )[1],
+        json!({"type": "resource", "resource": {"uri": "file:///p/my%20file.rs", "text": "fn a() {}", "mimeType": "text/x-rust"}})
     );
     // A slash command goes through as typed: the agent runs it.
     let skill = clean(text(" /triage dry-run\n")).unwrap();
@@ -3857,6 +3861,66 @@ fn prompts_become_acp_content_blocks() {
         AgentPrompt { text: "```txt\nlog line\n```\nWhy does this fail?".into(), ..AgentPrompt::default() };
     assert_eq!(title_of(&fenced_first), "Why does this fail?");
     assert!(clean(text(" ")).is_none());
+}
+
+#[test]
+fn prepare_file_populates_mime_and_size_and_caps_eager_text_embedding() {
+    let dir = tempfile::tempdir().unwrap();
+    let small_md = dir.path().join("notes.md");
+    std::fs::write(&small_md, "# hello\n").unwrap();
+    let large_csv = dir.path().join("metrics.csv");
+    std::fs::write(&large_csv, "a,b\n".repeat(10_000)).unwrap();
+    let small_pdf = dir.path().join("spec.pdf");
+    std::fs::write(&small_pdf, b"%PDF-1.4\n%%EOF\n").unwrap();
+    let video = dir.path().join("demo.mp4");
+    std::fs::write(&video, b"\x00\x00\x00\x18ftypmp42").unwrap();
+    let folder = dir.path().join("v1.0");
+    std::fs::create_dir(&folder).unwrap();
+
+    let prompt = AgentPrompt {
+        text: "inspect".into(),
+        files: vec![
+            IpcPath(small_md.clone()),
+            IpcPath(large_csv.clone()),
+            IpcPath(small_pdf.clone()),
+            IpcPath(video.clone()),
+            IpcPath(folder.clone()),
+        ],
+        ..Default::default()
+    };
+    let prepared: Vec<_> = prompt.files.iter().map(|f| prepare_file(&f.0, true)).collect();
+    let out = blocks(&prompt, &prepared, None);
+
+    // Small UTF-8 text embeds when allowed.
+    assert_eq!(out[1]["type"], "resource");
+    assert_eq!(out[1]["resource"]["mimeType"], "text/markdown");
+    assert_eq!(out[1]["resource"]["text"], "# hello\n");
+
+    // Large CSV (> 32 KiB) stays a resource_link with mimeType + size.
+    assert_eq!(out[2]["type"], "resource_link");
+    assert_eq!(out[2]["mimeType"], "text/csv");
+    assert_eq!(out[2]["size"], 40_000);
+
+    // Even a small ASCII PDF is never embedded as raw text.
+    assert_eq!(out[3]["type"], "resource_link");
+    assert_eq!(out[3]["mimeType"], "application/pdf");
+    assert_eq!(out[3]["size"], 15);
+
+    // Video carries mimeType and size.
+    assert_eq!(out[4]["type"], "resource_link");
+    assert_eq!(out[4]["mimeType"], "video/mp4");
+    assert_eq!(out[4]["size"], 12);
+
+    // Directories omit mimeType and size even when their name contains a dot.
+    assert_eq!(out[5]["type"], "resource_link");
+    assert!(out[5].get("mimeType").is_none());
+    assert!(out[5].get("size").is_none());
+
+    // When allow_embed is false, small UTF-8 files stay resource_link with mimeType and size.
+    let no_embed = prepare_file(&small_md, false);
+    assert_eq!(no_embed.text, None);
+    assert_eq!(no_embed.mime_type, Some("text/markdown"));
+    assert_eq!(no_embed.size, Some(8));
 }
 
 fn editor_at(path: &Path, visible: bool, dirty: bool) -> EditorContext {
