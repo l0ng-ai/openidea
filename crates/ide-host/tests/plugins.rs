@@ -8032,11 +8032,42 @@ async fn a_review_diff_routes_only_valid_actions_to_its_owner() {
     assert!(f.host.diff_review_action("main", &session, comment(0)).await.is_err());
     assert!(f.host.wait_events(Duration::from_secs(3)));
     f.run("execution", "review", None).unwrap();
-    assert!(
-        f.take_events()
-            .into_iter()
-            .any(|(_, e)| { matches!(e, PluginEvent::OpenReviewDiff { review, .. } if review.threads.len() == 1) })
-    );
+    assert!(f.take_events().into_iter().any(|(_, e)| {
+        matches!(e, PluginEvent::OpenReviewDiff { review, at: None, .. } if review.threads.len() == 1)
+    }));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_review_diff_can_open_at_a_line_and_requires_api_1_25() {
+    let f = execution_fixture();
+    f.take_events();
+    f.run("execution", "review-at", None).unwrap();
+    assert!(f.take_events().into_iter().any(|(client, event)| {
+        client.as_deref() == Some("main")
+            && matches!(
+                event,
+                PluginEvent::OpenReviewDiff {
+                    plugin_id,
+                    path,
+                    at: Some(ide_plugin::DiffPosition { line: 1, side: ide_plugin::ReviewSide::Left }),
+                    ..
+                } if plugin_id == "execution" && path == "src/review.rs"
+            )
+    }));
+
+    // A plugin declaring API 1.24 is rejected on `views.open-review-diff-at`, while `open-review-diff` still works.
+    let old = fixture(Limits::default());
+    let copy = old._tmp.path().join("execution-124");
+    copy_dir(&sample("execution"), &copy);
+    let manifest_path = copy.join("plugin.toml");
+    let manifest = std::fs::read_to_string(&manifest_path).unwrap().replace("^1.25", "^1.24");
+    std::fs::write(&manifest_path, manifest).unwrap();
+    let info = old.install(&copy);
+    assert!(info.error.is_none(), "{:?}", info.error);
+    let err = old.run("execution", "review-at", None).unwrap_err();
+    assert!(err.contains("views.open-review-diff-at") && err.contains("1.25"), "{err}");
+    old.run("execution", "review", None).unwrap();
 }
 
 #[cfg(unix)]

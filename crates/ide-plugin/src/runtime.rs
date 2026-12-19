@@ -420,6 +420,7 @@ pub trait HostApi: Send + Sync {
         diff: crate::FileDiff,
         path: String,
         review: crate::DiffReview,
+        at: Option<crate::DiffPosition>,
     );
     fn close_diff_review(&self, client: &str, session: &str);
     fn reply_diff_review(

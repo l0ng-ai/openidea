@@ -87,6 +87,15 @@ impl Plugin for Execution {
                 host::open_review_diff(&diff, "revision-1", "src/review.rs", &review())?;
                 Ok(None)
             }
+            "review-at" => {
+                let diff = FileDiff {
+                    left: Some("first\nbefore".into()),
+                    right: Some("first\nafter".into()),
+                    ..Default::default()
+                };
+                host::open_review_diff_at(&diff, "revision-1", "src/review.rs", &review(), 1, ReviewSide::Left)?;
+                Ok(None)
+            }
             "diff" => {
                 host::open_diff(
                     &ContentDiff {

@@ -218,7 +218,7 @@ it.each(["success", "error"])("drops a late preview %s after switching pairs on 
   );
 });
 
-function discussion(): ReviewReply {
+function discussion(at?: { line: number; side: "left" | "right" }): ReviewReply {
   return {
     kind: "discussion",
     value: {
@@ -226,6 +226,7 @@ function discussion(): ReviewReply {
       path: "dir/config.toml",
       diff: diff("1/2"),
       review: { canComment: true, threads: [] },
+      ...(at ? { at } : {}),
     },
   };
 }
@@ -238,7 +239,7 @@ it.each(["opened", "discussion"])("locates only the originating mount for %s dif
   const first = await mount();
   await mount();
   const regular = vi.spyOn(actions, "executeAction").mockResolvedValue(true);
-  if (kind === "discussion") activations.push(Promise.resolve(discussion()));
+  if (kind === "discussion") activations.push(Promise.resolve(discussion({ line: 0, side: "left" })));
   first.select();
   first.activate();
   const calls = kind === "discussion" ? open.mock.calls : regular.mock.calls;
@@ -248,7 +249,11 @@ it.each(["opened", "discussion"])("locates only the originating mount for %s dif
     throw new Error("missing diff path");
   editor.path = input.path;
   if (kind === "discussion") {
-    expect(input).toMatchObject({ context: { kind: "review.diff", session: "thread-session" } });
+    expect(input).toMatchObject({
+      line: 0,
+      lineSide: "left",
+      context: { kind: "review.diff", session: "thread-session" },
+    });
   }
   regular.mockRestore();
   await act(async () => {

@@ -2897,10 +2897,11 @@ impl HostApi for PluginApi {
         diff: ide_plugin::FileDiff,
         path: String,
         review: ide_plugin::DiffReview,
+        at: Option<ide_plugin::DiffPosition>,
     ) {
         self.shared.sink.emit(
             Some(client),
-            PluginEvent::OpenReviewDiff { plugin_id: self.id().into(), session, diff, path, review },
+            PluginEvent::OpenReviewDiff { plugin_id: self.id().into(), session, diff, path, review, at },
         );
     }
 
