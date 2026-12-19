@@ -1501,7 +1501,8 @@ describe("a Branch filter entry the Log fails to resolve", () => {
     expect(repoData.branchReads).toEqual(["/p"]);
     expect(repoData.tagReads).toEqual(["/p"]);
     await waitFor(() => expect(useGitLog.getState().loading).toBe(false));
-    expect(vcsLog.mock.calls.some(([, query]) => (query.branches ?? []).length === 0)).toBe(true);
+    // The deletion reloads the Log without the stale entry: the next query asks for the rest only.
+    await waitFor(() => expect(vcsLog.mock.calls.map(([, query]) => query.branches ?? [])).toContainEqual([]));
   });
 
   it("keeps the entry when a repository's branch list cannot be read", async () => {
