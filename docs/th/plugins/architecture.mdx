@@ -1,0 +1,102 @@
+---
+title: "สถาปัตยกรรมและแซนด์บ็อกซ์"
+description: "การทำงานของโค้ดปลั๊กอิน: WebAssembly components, WIT worlds, การเรียก host, แซนด์บ็อกซ์, ขีดจำกัดทรัพยากร และโมเดลหนึ่งเธรดต่อหนึ่งปลั๊กอิน"
+---
+
+โค้ดปลั๊กอินคือ WebAssembly **component** (component model, WASI preview 2) ที่ทำงานภายใน IDE บน [wasmtime](https://wasmtime.dev) โดยไม่มีสิทธิ์เข้าถึงไฟล์ เครือข่าย environment หรือโปรเซสโดยตรง ทุกอย่างที่ทำนอกเหนือจากการคำนวณล้วนๆ จะต้องผ่านฟังก์ชันที่ IDE จัดเตรียมให้ และแต่ละฟังก์ชันจะตรวจสอบ [capabilities](/th/plugins/capabilities) ที่ผู้ใช้อนุมัติไว้
+
+## องค์ประกอบต่างๆ
+
+| ส่วนประกอบ | ตำแหน่งที่อยู่                                                                                             | บทบาทหน้าที่                                                                                                                               |
+| ---------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Plugin API | [`wit/`](https://github.com/l0ng-ai/openidea/tree/main/wit)                                                | สัญญาเชื่อมต่อ: แพ็กเกจ WIT `openidea:plugin@1.7.0`, อินเทอร์เฟซและ worlds ของมัน                                                          |
+| Rust SDK   | [`sdk/rust/openidea-plugin`](https://github.com/l0ng-ai/openidea/tree/main/sdk/rust/openidea-plugin)       | ตัวครอบแบบมีชนิดข้อมูล (typed wrappers) บน WIT, trait `Plugin`, `register_plugin!` และ mock host สำหรับ `cargo test`                       |
+| Packages   | [`crates/ide-extension`](https://github.com/l0ng-ai/openidea/tree/main/crates/ide-extension)               | Manifest, capabilities และระดับความเสี่ยง, บัญชีรายการสิทธิ์ (grant ledger), contribution points, แพ็กเกจ `.oiplugin` และดัชนี marketplace |
+| Runtime    | [`crates/ide-plugin`](https://github.com/l0ng-ai/openidea/tree/main/crates/ide-plugin)                     | เอนจิน wasmtime, หนึ่ง `Store` ต่อหนึ่งปลั๊กอิน, ขีดจำกัดต่างๆ และหนึ่ง actor thread ต่อปลั๊กอินที่ทำงานอยู่                               |
+| Host       | [`crates/ide-host/src/plugins`](https://github.com/l0ng-ai/openidea/tree/main/crates/ide-host/src/plugins) | อิมพลีเมนต์ host API ติดตั้งและกำกับดูแลปลั๊กอิน โค้ดชุดเดียวกันนี้รันทั้งในแอปเดสก์ท็อปและใน `openidea-server`                            |
+
+สำหรับรายละเอียดการทำงานภายในของ host ดูได้ที่ [Plugin host](/th/contribute/architecture/plugin-host) ในเอกสารสำหรับผู้ร่วมพัฒนา
+
+## Worlds, imports และ exports
+
+Plugin API คือแพ็กเกจ WIT หนึ่งชุด world พื้นฐานของมันคือ `plugin` ซึ่งระบุสิ่งที่ component สามารถ **import** (อินเทอร์เฟซของ host ที่ปลั๊กอินเรียกใช้) และสิ่งที่ต้อง **export** (อินเทอร์เฟซของปลั๊กอินที่ IDE เรียกใช้):
+
+- Imports: `log`, `ui`, `storage`, `fs`, `workspace`, `editor`, `decorations`, `invocation`, `vcs`, `commit`, `events`, `tasks`, `diagnostics`, `net`, `secrets`, `process`, `ipc`, `output`, `auth`, `command-runner`, `views`, `run`, `run-targets`, `database`, `mcp`, `settings`
+- Exports: `lifecycle` (activate, deactivate), `commands` (รันคำสั่ง), `event-handler` (ชุดของเหตุการณ์)
+
+ฟีเจอร์เสริมต่างๆ จะเป็น world แยกต่างหากที่รวม `plugin` เข้าไปด้วยและเพิ่ม export หนึ่งรายการ ปลั๊กอินจะ export รายการใดรายการหนึ่งต่อเมื่อ manifest ของมันประกาศ contribution ที่ตรงกันไว้เท่านั้น:
+
+| World                          | เพิ่ม export               | ประกาศด้วย                                                           | แฟล็ก `register_plugin!` ของ SDK |
+| ------------------------------ | -------------------------- | -------------------------------------------------------------------- | -------------------------------- |
+| `plugin-syntax`                | `syntax-provider`          | ภาษาที่ไม่มี grammar                                                 | `syntax`                         |
+| `plugin-providers`             | `providers`                | `[[contributes.providers]]`                                          | `providers`                      |
+| `plugin-views`                 | `view-provider`            | `views`, `customEditors`                                             | `views`                          |
+| `plugin-indexing`              | `document-indexer`         | `documentIndexers`                                                   | `indexing`                       |
+| `plugin-semantic-tokens`       | `semantic-tokens-provider` | ชนิด provider `semantic-tokens`                                      | `semantic_tokens`                |
+| `plugin-hover`                 | `hover-provider`           | ชนิด provider `hover`                                                | `hover`                          |
+| `plugin-inlay-hints`           | `inlay-hints-provider`     | ชนิด provider `inlay-hints`                                          | `inlay_hints`                    |
+| `plugin-diagnostics`           | `diagnostics-provider`     | ชนิด provider `diagnostics`                                          | `diagnostics`                    |
+| `plugin-file-actions`          | `file-actions`             | ชนิด provider `code-actions`                                         | `file_actions`                   |
+| `plugin-details`               | `detail-provider`          | views ที่ตั้งค่า `location = "services"`                             | `details`                        |
+| `plugin-commit-checks`         | `commit-checker`           | `commitChecks`                                                       | `commit_checks`                  |
+| `plugin-endpoints`             | `endpoints-provider`       | `endpoints`                                                          | `endpoints`                      |
+| `plugin-run-configurations`    | `run-configurations`       | `runConfigurations`                                                  | `run_configurations`             |
+| `plugin-test-results`          | `test-results`             | run detectors ที่ตั้งค่า `framework = "plugin"`                      | `test_results`                   |
+| `plugin-language-features`     | `language-features`        | ชนิด provider ของ API 1.4                                            | `language_features`              |
+| `plugin-injections`            | `injections`               | ชนิด provider `injections`                                           | `injections`                     |
+| `plugin-mcp`                   | `mcp-provider`             | `mcpTools`                                                           | `mcp`                            |
+| `plugin-run-target-validation` | `run-target-validation`    | ไม่ต้องประกาศ ถูกเรียกใช้สำหรับ run targets ของปลั๊กอินเอง (API 1.5) | `run_target_validation`          |
+
+ในภาษา Rust คุณเพียงระบุแฟล็กเหล่านั้นลงไป เช่น `register_plugin!(MyPlugin, providers, views)` นอกจากนี้แต่ละ world ยังมีคู่แฝดแบบ export อย่างเดียว (`syntax`, `editor-providers`, `views-provider`, …) ที่เครื่องมือ component สามารถนำไปรวมกับ `plugin` ได้
+
+## การเรียกใช้งานทั้งสองทิศทาง
+
+- **IDE → ปลั๊กอิน** (exports): IDE จะเรียก `commands.run` เมื่อผู้ใช้รันคำสั่ง เรียก `event-handler.handle` พร้อมชุดเหตุการณ์ที่ติดตามไว้ เรียกฟังก์ชันของ provider เมื่อตัวแก้ไขต้องการ completion, hover และอื่นๆ และเรียก `view-provider.render` เพื่อวาดหน้าต่าง view
+- **ปลั๊กอิน → IDE** (imports): ภายในคำสั่งเรียกใดๆ เหล่านี้ ปลั๊กอินสามารถเรียกใช้ฟังก์ชันของ host เช่น `editor.text-editor.document`, `workspace.project.read-file` หรือ `net.fetch` หากปลั๊กอินขาด capability ของฟังก์ชันนั้น ฟังก์ชันจะคืนค่า `error::denied("<capability>")` โดยปลั๊กอินจะยังคงทำงานต่อไปและสามารถลดระดับการทำงานลงได้อย่างเหมาะสม
+
+การเรียกในเวอร์ชัน 1.x ทั้งหมดเป็นแบบ **synchronous**: การเรียก host จะบล็อกอินสแตนซ์ของปลั๊กอินจนกว่าจะคืนค่า และ provider ของตัวแก้ไขจะได้รับข้อความเอกสารทั้งหมดในทุกครั้งที่ถูกเรียก ตำแหน่งต่างๆ ใช้บรรทัดที่เริ่มจาก 0 และคอลัมน์แบบ UTF-16 เช่นเดียวกับในตัวแก้ไขและ LSP (ยกเว้น syntax provider ที่ใช้ UTF-8 byte offsets ซึ่ง IDE จะแปลงให้)
+
+## แซนด์บ็อกซ์
+
+ปลั๊กอินแต่ละตัวจะได้รับ wasmtime `Store` ของตัวเอง:
+
+- ไม่มี preopened directories, ไม่มี environment variables, ไม่มีเครือข่าย และไม่มี stdin หรือ stdout ที่สืบทอดมา
+- จาก WASI มีให้เฉพาะนาฬิกา (clocks) และค่าสุ่ม (randomness) เท่านั้น
+- stderr จะถูกดักจับไว้: ข้อความจาก `eprintln!` จะถูกส่งไปยัง log ของ IDE และข้อความ panic จะถูกแสดงพร้อมกับข้อมูลการแครช
+
+ไฟล์ เครือข่าย โปรเซส sockets และข้อมูลลับ (secrets) สามารถเข้าถึงได้ผ่านฟังก์ชันของ host เท่านั้น โดยแต่ละอย่างจะถูกควบคุมด้วย capability พาธทั้งหมดจะถูกแปลงไปยังตำแหน่งจริงก่อนตรวจสอบ ดังนั้น symlink จึงไม่สามารถหลุดออกนอก root ของโปรเจกต์หรือไดเรกทอรีที่ได้รับอนุญาตได้
+
+Web views และ web custom editors จะทำงานภายใน `<iframe sandbox="allow-scripts">` ที่โหลดจาก URL scheme `openidea-plugin` ของ IDE เอง ซึ่งเป็น opaque origin ที่ไม่มีเครือข่าย ไม่มี cookies หรือ storage ไม่มี IDE API และเข้าถึงได้เฉพาะไฟล์ของหน้านั้นๆ เท่านั้น หน้าเว็บจะสื่อสารกับโค้ดของปลั๊กอินผ่าน `postMessage`
+
+## ขีดจำกัด
+
+ทุกการเรียกเข้าสู่ปลั๊กอินจะถูกจำกัดขอบเขตไว้ดังนี้:
+
+| ขีดจำกัด                                                                          | ค่าที่กำหนด                                                                 |
+| --------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| CPU                                                                               | งบประมาณ fuel ประมาณ 5·10⁹ คำสั่ง wasm ต่อการเรียกหนึ่งครั้ง                |
+| คำสั่ง เหตุการณ์ การเปิดใช้งาน การปิดใช้งาน                                       | เวลาจริง (wall clock) 5 วินาที                                              |
+| การเรียกที่เปิดงาน (`tasks.begin`)                                                | 60 วินาที และต่ออายุใหม่ทุกครั้งที่งานรายงานความคืบหน้าหรือตรวจสอบการยกเลิก |
+| Provider ของตัวแก้ไข (syntax, completion, code actions, navigation, line markers) | ผลลัพธ์ที่มาช้ากว่า 50 ms จะถูกทิ้ง และการเรียกจะถูกขัดจังหวะที่ 500 ms     |
+| หน่วยความจำ                                                                       | Linear memory ขนาด 256 MiB                                                  |
+| อินสแตนซ์ที่ว่างงาน                                                               | ถูกเรียกคืนทรัพยากรหลังจากไม่มีการเรียกใช้งาน 5 นาที                        |
+
+ช่วงเวลาที่รอการตอบสนองจากผู้ใช้ (ตัวเลือก, กล่องรับข้อความ, กล่องยืนยัน) จะไม่ถูกนับรวมในขีดจำกัดเวลา ส่วนฟังก์ชันของ host แต่ละตัวยังมีขีดจำกัดเฉพาะของตัวเอง (ขนาดไฟล์ จำนวน handles ขนาดข้อมูลตอบกลับ) ซึ่งระบุไว้ใน [`plugins/README.md`](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md)
+
+## เธรดและการแครช
+
+ปลั๊กอินที่ทำงานอยู่แต่ละตัวจะรันบนเธรดของตัวเอง (เป็น actor ที่เป็นเจ้าของ runtime ของปลั๊กอิน) ผู้เรียกจะเข้าคิวงานและรอคำตอบ ดังนั้นการเรียกเข้าสู่อินสแตนซ์เดียวกันจะไม่รันพร้อมกัน ตัวเรียกจากฝั่งตัวแก้ไขสามารถหยุดรอเมื่อถึง soft deadline ได้ขณะที่การเรียกยังคงดำเนินต่อไปจนถึง hard deadline และสามารถยกเลิกการเรียกจากเธรดใดก็ได้ การจำกัดเวลาจริงใช้กลไก epoch interruption ของ wasmtime
+
+หากเกิด panic, trap, การละเมิดสิทธิ์ หรือเกินขีดจำกัด อินสแตนซ์นั้นจะถูกยุติลง ระบบจะแจ้งเตือนผู้ใช้หนึ่งครั้ง และปลั๊กอินจะเริ่มต้นใหม่เมื่อถูกเรียกใช้อีกครั้ง หลังจากช่วงเวลาหยุดพักที่เพิ่มเป็นสองเท่าทุกครั้งที่แครชติดต่อกัน (1 วินาที, 2 วินาที, …, สูงสุด 60 วินาที) หากแครชติดต่อกันสามครั้ง ปลั๊กอินจะถูกทำเครื่องหมายว่า **Failed** สำหรับเซสชันนั้นพร้อมแสดงเหตุผลใน **Settings › Plugins** โดยสามารถกด **Restart** ปิดแล้วเปิดใหม่ หรือ **Reload from disk** เพื่อเริ่มการทำงานอีกครั้ง การเรียกที่คืนค่าได้ตามปกติจะรีเซ็ตตัวนับ และปลั๊กอินที่แครชจะไม่ส่งผลกระทบต่อตัว IDE เอง
+
+หน้า **Settings › Plugins** จะแสดงจำนวนครั้งที่ปลั๊กอินถูกเปิดใช้งาน ค่าความหน่วงของการเรียกล่าสุด (p95) จำนวนการแครช ผลลัพธ์ของตัวแก้ไขที่มาช้า และการเรียกคืนอินสแตนซ์ที่ว่างงาน
+
+## โปรเจกต์ระยะไกล (Remote projects)
+
+โค้ดของปลั๊กอินจะทำงานในที่ที่โปรเจกต์อยู่ เมื่อหน้าต่างเปิดโปรเจกต์ระยะไกล แอปเดสก์ท็อปจะส่งโค้ดปลั๊กอินที่เปิดใช้งานและสิทธิ์ที่ได้รับไปยัง `openidea-server` เพื่อรันไว้ข้างๆ ไฟล์จริง: การอ่านไฟล์ การค้นหา โปรเซส คำขอเครือข่าย และ diagnostics ทั้งหมดจะทำงานบนเครื่องระยะไกล และโปรแกรม `process:` จะถูกค้นหาจากเครื่องนั้น ข้อมูลลับ (secrets) ยังคงเก็บไว้ใน keychain ของเครื่องเดสก์ท็อป โดยเซิร์ฟเวอร์จะร้องขอเมื่อมีคำขอที่ต้องใช้ ส่วน views, การแจ้งเตือน, รายการบน status bar และเทอร์มินัลของปลั๊กอินระยะไกลจะแสดงในหน้าต่างตามปกติ
+
+ข้อจำกัดปัจจุบัน: ปลั๊กอินระดับโปรเจกต์ (`.openidea/plugins`) ยังไม่ทำงานในโปรเจกต์ระยะไกล และพื้นที่เก็บข้อมูลของปลั๊กอินบนเซิร์ฟเวอร์จะเริ่มต้นแบบว่างเปล่า
+
+## Async และ API 2.0
+
+API 1.x ถูกออกแบบให้เป็นแบบ synchronous โดยตั้งใจ ส่วน WASI 0.3 async components ถูกวางแผนไว้สำหรับ API 2.0 โดยทำงานผ่าน adapter ใน host ที่ช่วยให้ปลั๊กอิน 1.x ยังคงทำงานต่อไปได้ ดูรายละเอียดที่ [เวอร์ชันของ API](/th/plugins/versioning)

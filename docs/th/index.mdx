@@ -1,0 +1,289 @@
+---
+title: "OpenIDEA"
+"og:title": "OpenIDEA — IDE โอเพนซอร์สที่สร้างด้วย Rust รองรับกว่า 60 ภาษา"
+sidebarTitle: "หน้าแรก"
+description: "ดาวน์โหลด OpenIDEA สำหรับ macOS, Windows และ Linux พร้อมคีย์ลัดสไตล์ IntelliJ IDEA ระบบวิเคราะห์โค้ดอัจฉริยะ การดีบัก และ Git ใน IDE โอเพนซอร์สแบบ Native"
+mode: "custom"
+---
+
+import { pluginCatalog } from "/snippets/plugin-catalog.jsx";
+import { FeaturedPlugins } from "/snippets/marketplace.jsx";
+
+export const Kbd = ({ children }) => <span className="oi-kbd">{children}</span>;
+
+<div className="oi-home">
+
+<section className="oi-hero" itemScope itemType="https://schema.org/SoftwareApplication">
+  <span itemProp="applicationCategory" hidden>DeveloperApplication</span>
+  <div className="oi-hero-glow" aria-hidden="true" />
+  <div className="oi-grid-bg" aria-hidden="true" />
+  <div className="oi-wrap oi-hero-inner">
+    <a className="oi-pill" href="https://github.com/l0ng-ai/openidea">
+      <span className="oi-pill-dot" />
+      โอเพนซอร์ส · Apache 2.0
+      <span className="oi-pill-arrow">→</span>
+    </a>
+    <h1 className="oi-title">
+      IDE ที่คุณคุ้นเคย
+      <br />
+      <span className="oi-title-accent">สร้างใหม่ด้วย Rust</span>
+    </h1>
+    <p className="oi-lead">
+      <span itemProp="name">OpenIDEA</span> นำคีย์ลัด หน้าต่างเครื่องมือ และ Search Everywhere ที่คุ้นเคยของ IntelliJ IDEA
+      มาสู่แอปเดสก์ท็อปแบบ Native ที่รองรับกว่า 60 ภาษา
+    </p>
+    <div className="oi-actions" itemProp="offers" itemScope itemType="https://schema.org/Offer">
+      <a className="oi-btn oi-btn-primary" itemProp="url" href="https://github.com/l0ng-ai/openidea/releases/latest">
+        ดาวน์โหลดฟรี
+        <span itemProp="price" hidden>0</span>
+        <span itemProp="priceCurrency" hidden>USD</span>
+      </a>
+      <a className="oi-btn oi-btn-ghost" href="/th/introduction">
+        อ่านเอกสารคู่มือ
+      </a>
+    </div>
+    <p className="oi-platforms">
+      <span itemProp="operatingSystem">macOS</span> · <span itemProp="operatingSystem">Windows</span> · <span itemProp="operatingSystem">Linux</span>
+    </p>
+  </div>
+
+  <div className="oi-wrap">
+    <img
+      className="oi-shot"
+      src="/images/ide-dark.webp"
+      alt="OpenIDEA ในธีมมืด: โปรเจกต์ Java พร้อมโครงสร้างโปรเจกต์และเอดิเตอร์"
+      width="2880"
+      height="1800"
+      noZoom
+    />
+  </div>
+</section>
+
+<section id="sponsors" className="oi-wrap oi-sponsors" aria-labelledby="sponsors-title">
+  <h2 id="sponsors-title" className="oi-eyebrow">
+    ผู้สนับสนุน
+  </h2>
+  <div className="oi-sponsor-row">
+    <img src="/images/hualong.png" alt="" width="64" height="64" noZoom />
+    <div>
+      <h3>HuaLongAI</h3>
+      <p>บริการเข้าถึง API สำหรับโมเดล Codex, DeepSeek และ Claude</p>
+    </div>
+    <a className="oi-link" href="https://openidea.hualong-ai.com/" rel="sponsored">
+      สมัครรับเครดิต $2 →
+    </a>
+  </div>
+</section>
+
+<section className="oi-section">
+  <div className="oi-wrap">
+    <div className="oi-eyebrow">ผลทดสอบประสิทธิภาพ</div>
+    <h2 className="oi-h2">ความเร็วระดับ Native ที่วัดผลจากภายนอก</h2>
+    <p className="oi-sub">
+      เปิดโปรเจกต์ freqtrade (Python, ~770 ไฟล์) ด้วยแคชพร้อมใช้งาน ค่ามัธยฐานจากการรัน 5 ครั้ง เทียบกับ IntelliJ IDEA
+      2026.2.3 ที่ตั้งค่าเริ่มต้น
+    </p>
+    <div className="oi-stats">
+      <div className="oi-stat">
+        <div className="oi-stat-num">
+          0.9<small>s</small>
+        </div>
+        <div className="oi-stat-label">หน้าต่างพร้อมโปรเจกต์</div>
+        <div className="oi-bar">
+          <span style={{ width: "29%" }} />
+        </div>
+        <div className="oi-stat-vs">3.1 s ใน IntelliJ IDEA</div>
+      </div>
+      <div className="oi-stat">
+        <div className="oi-stat-num">
+          1.1<small>s</small>
+        </div>
+        <div className="oi-stat-label">พร้อมใช้งาน CPU นิ่ง</div>
+        <div className="oi-bar">
+          <span style={{ width: "8%" }} />
+        </div>
+        <div className="oi-stat-vs">13.2 s ใน IntelliJ IDEA</div>
+      </div>
+      <div className="oi-stat">
+        <div className="oi-stat-num">
+          169<small>MB</small>
+        </div>
+        <div className="oi-stat-label">หน่วยความจำทุกโปรเซส</div>
+        <div className="oi-bar">
+          <span style={{ width: "8%" }} />
+        </div>
+        <div className="oi-stat-vs">2011 MB ใน IntelliJ IDEA</div>
+      </div>
+      <div className="oi-stat">
+        <div className="oi-stat-num">
+          0.3<small>s</small>
+        </div>
+        <div className="oi-stat-label">ปิดโปรแกรม</div>
+        <div className="oi-bar">
+          <span style={{ width: "5%" }} />
+        </div>
+        <div className="oi-stat-vs">5.9 s ใน IntelliJ IDEA</div>
+      </div>
+    </div>
+    <p className="oi-footnote">
+      Windows 11, 32-core AMD, RAM 62 GB ทั้งนี้ IDEA วิเคราะห์ภาษา Python เชิงลึกกว่า คำว่า "พร้อมใช้งาน"
+      จึงไม่ใช่ปริมาณงานที่เท่ากันทั้งสองฝั่ง สามารถทดสอบซ้ำได้ด้วย{" "}
+      <a href="https://github.com/l0ng-ai/openidea/blob/main/perf/compare">perf/compare</a>
+    </p>
+  </div>
+</section>
+
+<section className="oi-section">
+  <div className="oi-wrap">
+    <div className="oi-eyebrow">ครบจบในหน้าต่างเดียว</div>
+    <h2 className="oi-h2">IDE เต็มรูปแบบ ไม่ใช่แค่เอดิเตอร์ที่ใส่ส่วนขยาย</h2>
+    <div className="oi-features">
+      <a className="oi-feature" href="/th/languages/index">
+        <Icon icon="code" size={18} />
+        <h3>รองรับกว่า 60 ภาษา</h3>
+        <p>
+          เอดิเตอร์และระบบวิเคราะห์โค้ดอัจฉริยะสำหรับทุกภาษา พร้อมติดตั้ง Language Server
+          ที่โปรเจกต์ต้องการได้ในคลิกเดียว
+        </p>
+      </a>
+      <a className="oi-feature" href="/th/guide/search">
+        <Icon icon="magnifying-glass" size={18} />
+        <h3>ค้นหาได้ทุกอย่าง</h3>
+        <p>
+          Search Everywhere, Find Action, Go to Class / File / Symbol และ Find in Files ทั่วทั้งโปรเจกต์ที่จัดทำ Index
+          แล้ว
+        </p>
+      </a>
+      <a className="oi-feature" href="/th/guide/refactoring">
+        <Icon icon="wand-magic-sparkles" size={18} />
+        <h3>Refactor อย่างมั่นใจ</h3>
+        <p>Rename, Extract, Inline, Change Signature และ Safe Delete พร้อมการตรวจสอบโค้ดและ Quick Fix</p>
+      </a>
+      <a className="oi-feature" href="/th/guide/debugging">
+        <Icon icon="bug" size={18} />
+        <h3>รัน ทดสอบ และดีบัก</h3>
+        <p>ดีบักเกอร์, Test Runner, Coverage และ Profiler แยกแต่ละเครื่องมือในหน้าต่างเฉพาะของตัวเอง</p>
+      </a>
+      <a className="oi-feature" href="/th/guide/vcs">
+        <Icon icon="code-branch" size={18} />
+        <h3>Git, เทอร์มินัล, ฐานข้อมูล</h3>
+        <p>คอมมิต ดู Log และจัดการ Branch เทอร์มินัลจริง ตัวเชื่อมต่อฐานข้อมูล และ HTTP Client ในตัว</p>
+      </a>
+      <a className="oi-feature" href="/th/guide/remote/ssh">
+        <Icon icon="server" size={18} />
+        <h3>การพัฒนาแบบรีโมต</h3>
+        <p>
+          ทำงานบนเครื่องปลายทางผ่าน SSH หรือใน Dev Container โดยขับเคลื่อนด้วย <code>openidea-server</code>
+        </p>
+      </a>
+      <a className="oi-feature" href="/th/guide/agents">
+        <Icon icon="sparkles" size={18} />
+        <h3>AI Agents</h3>
+        <p>รัน Coding Agent ในหน้าต่างเครื่องมือ และให้เข้าถึงเครื่องมือของ IDE เองผ่าน MCP Server ในตัว</p>
+      </a>
+      <a className="oi-feature" href="/th/plugins/index">
+        <Icon icon="puzzle-piece" size={18} />
+        <h3>ปลั๊กอิน WebAssembly</h3>
+        <p>
+          ปลั๊กอินใน Sandbox ที่ช่วยเพิ่ม Action, การเติมโค้ดอัตโนมัติ, หน้าต่างเครื่องมือ และเอดิเตอร์
+          ส่วนธีมและภาษาไม่จำเป็นต้องเขียนโค้ด
+        </p>
+      </a>
+    </div>
+  </div>
+</section>
+
+<section className="oi-section">
+  <div className="oi-wrap">
+    <div className="oi-plug-head">
+      <div>
+        <div className="oi-eyebrow">Plugin Marketplace</div>
+        <h2 className="oi-h2">{pluginCatalog.plugins.length} ปลั๊กอินและเพิ่มขึ้นเรื่อยๆ</h2>
+        <p className="oi-sub">
+          Spring, Laravel, Symfony, Kubernetes, ข้อความคอมมิตด้วย AI, ธีม และอีกมากมาย จากผู้เผยแพร่{" "}
+          {pluginCatalog.publishers} ราย ทุกแพ็กเกจมีการลงนามและทำงานใน WebAssembly Sandbox
+        </p>
+      </div>
+      <a className="oi-btn oi-btn-ghost" href="/plugins">
+        เรียกดู Marketplace →
+      </a>
+    </div>
+    <FeaturedPlugins catalog={pluginCatalog} href="/plugins" />
+  </div>
+</section>
+
+<section className="oi-section">
+  <div className="oi-wrap oi-split">
+    <div>
+      <div className="oi-eyebrow">ความคุ้นเคยของนิ้วมือที่ติดตัวมา</div>
+      <h2 className="oi-h2">คีย์ลัดของคุณใช้งานได้ทันที</h2>
+      <p className="oi-sub">
+        Keymap เริ่มต้นตรงกับ IntelliJ IDEA และมี Keymap ของ VS Code กับ Eclipse มาให้ในตัว
+        พร้อมระบบนำเข้าการตั้งค่าที่จะพกพาส่วนที่เหลือมาให้ด้วย
+      </p>
+      <a className="oi-link" href="/th/guide/migrate">
+        ย้ายมาจาก IDE อื่น →
+      </a>
+    </div>
+    <div className="oi-keys">
+      <div className="oi-key-row">
+        <span>
+          <Kbd>⇧</Kbd>
+          <Kbd>⇧</Kbd>
+        </span>
+        Search Everywhere
+      </div>
+      <div className="oi-key-row">
+        <span>
+          <Kbd>⌥</Kbd>
+          <Kbd>↵</Kbd>
+        </span>
+        Show context actions
+      </div>
+      <div className="oi-key-row">
+        <span>
+          <Kbd>⌘</Kbd>
+          <Kbd>⇧</Kbd>
+          <Kbd>A</Kbd>
+        </span>
+        Find Action
+      </div>
+      <div className="oi-key-row">
+        <span>
+          <Kbd>⇧</Kbd>
+          <Kbd>F6</Kbd>
+        </span>
+        Rename
+      </div>
+      <div className="oi-key-row">
+        <span>
+          <Kbd>⌃</Kbd>
+          <Kbd>⇧</Kbd>
+          <Kbd>D</Kbd>
+        </span>
+        Debug
+      </div>
+    </div>
+  </div>
+</section>
+
+<section className="oi-cta">
+  <div className="oi-hero-glow oi-cta-glow" aria-hidden="true" />
+  <div className="oi-wrap oi-cta-inner">
+    <h2 className="oi-h2">เปิดโปรเจกต์ได้ในเวลาไม่ถึงวินาที</h2>
+    <p className="oi-sub">ฟรีและโอเพนซอร์ส สำหรับ macOS, Windows และ Linux</p>
+    <div className="oi-actions">
+      <a className="oi-btn oi-btn-primary" href="https://github.com/l0ng-ai/openidea/releases/latest">
+        ดาวน์โหลด
+      </a>
+      <a className="oi-btn oi-btn-ghost" href="/th/guide/quickstart">
+        เริ่มต้นใช้งานอย่างรวดเร็ว
+      </a>
+    </div>
+    <p className="oi-disclaimer">
+      OpenIDEA ไม่มีส่วนเกี่ยวข้องกับ JetBrains และ IntelliJ IDEA เป็นเครื่องหมายการค้าของ JetBrains s.r.o.
+    </p>
+  </div>
+</section>
+
+</div>

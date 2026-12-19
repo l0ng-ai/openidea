@@ -1,0 +1,185 @@
+---
+title: "C และ C++"
+description: "Code intelligence ด้วย clangd, การตั้งค่าการรัน CMake และ Makefile, การรันไฟล์เดี่ยว และการดีบักแบบ Native ด้วย lldb-dap, CodeLLDB หรือ GDB"
+---
+
+OpenIDEA รองรับ C, C++, Objective-C และ Objective-C++ ผ่าน [clangd](https://clangd.llvm.org) โดยการไฮไลต์ไวยากรณ์, Folding และ Outline ใช้งานได้ทันทีโดยไม่ต้องตั้งค่าเพิ่มเติม ส่วน Completion, Navigation, Diagnostics และ Refactoring มาจาก clangd ซึ่งความแม่นยำขึ้นอยู่กับว่า clangd ทราบ Compile Flags ของคุณหรือไม่ สำหรับภาษาอื่น ๆ ดูได้ที่ [ตารางสรุปการรองรับภาษา](/th/languages/index)
+
+| ภาษา          | นามสกุลไฟล์                                                                                           | Language server | Debugger (ค่าเริ่มต้น) |
+| ------------- | ----------------------------------------------------------------------------------------------------- | --------------- | ---------------------- |
+| C             | `.c`, `.h`                                                                                            | clangd          | lldb-dap               |
+| C++           | `.cpp`, `.cc`, `.cxx`, `.c++`, `.hpp`, `.hh`, `.hxx`, `.h++`, `.ipp`, `.tpp`, `.inl`, `.ixx`, `.cppm` | clangd          | lldb-dap               |
+| Objective-C   | `.m`                                                                                                  | clangd          | lldb-dap               |
+| Objective-C++ | `.mm`                                                                                                 | clangd          | lldb-dap               |
+
+ไฟล์ `.h` จะเปิดเป็นภาษา C โดยค่าเริ่มต้น หากต้องการให้ไฟล์ Header ถือเป็น C++ หรือให้ Header ของ Objective-C เป็น Objective-C เพื่อให้ Outline แสดงบล็อก `@interface` และ `@protocol` ให้เปลี่ยนการเชื่อมโยงไฟล์ใน **Settings › Editor › File Types**
+
+Outline ของไฟล์ Objective-C จะแสดงบล็อก `@interface`, `@implementation` และ `@protocol`, Category, เมธอดตาม Selector (`initWithName:age:`), Property, Instance Variable, ฟังก์ชัน C และป้าย `#pragma mark` ส่วนไฟล์ Objective-C++ ใช้ Grammar เดียวกัน ดังนั้น Declaration ของ C++ ที่อยู่นอกบล็อก Objective-C (เช่น Namespace หรือ Class) จะไม่แสดงในรายการ
+
+## Language server
+
+clangd เริ่มทำงานด้วย `--background-index --header-insertion=never` สำหรับ C และ C++ จึงสร้างดัชนีทั้งโปรเจกต์ในพื้นหลังและไม่แทรกบรรทัด `#include` เองโดยอัตโนมัติ
+
+clangd ค้นหา Workspace root โดยไล่ขึ้นไปจากไฟล์เพื่อหาไฟล์ใดไฟล์หนึ่งต่อไปนี้: `compile_commands.json`, `compile_flags.txt`, `.clangd`, `CMakeLists.txt`, `meson.build` หรือ `Makefile` ส่วน Objective-C และ Objective-C++ ใช้เฉพาะ `compile_commands.json`, `compile_flags.txt` และ `.clangd`
+
+### Compile flags
+
+clangd จำเป็นต้องทราบ Flag ที่ใช้คอมไพล์แต่ละไฟล์ หากไม่มี Server จะเดาเอาเอง ทำให้เกิด Error ปลอมเรื่องหา Header ไม่เจอหรือ Macro ที่ไม่รู้จัก ให้เตรียมไฟล์อย่างใดอย่างหนึ่งต่อไปนี้:
+
+- **`compile_commands.json`**: ฐานข้อมูลการคอมไพล์ CMake จะเขียนไฟล์นี้ลงในโฟลเดอร์ Build เมื่อเปิด `CMAKE_EXPORT_COMPILE_COMMANDS` และการตั้งค่า CMake ที่ OpenIDEA สร้างให้จะส่ง `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON` เสมอ (ดูหัวข้อ [CMake](#cmake)) สำหรับโปรเจกต์ที่ใช้ Make สามารถใช้เครื่องมืออย่าง Bear เพื่อสร้างไฟล์นี้ได้
+- **`compile_flags.txt`**: Flag หนึ่งรายการต่อหนึ่งบรรทัด ใช้กับทุกไฟล์ เหมาะสำหรับโปรเจกต์ขนาดเล็ก
+- **`.clangd`**: ไฟล์ตั้งค่าของ clangd เอง เช่น ใช้ชี้ `CompilationDatabase` ไปยังโฟลเดอร์ Build
+
+<Tip>
+เมื่อใช้ CMake profiles หรือ Preset ที่เปิดใช้งานอยู่ clangd จะอ่าน `compile_commands.json` ของ **active profile**: OpenIDEA จะรัน clangd โดยตั้ง `--compile-commands-dir` เป็นโฟลเดอร์ Build ของ Profile นั้น และจะรีสตาร์ตเมื่อคุณเลือก Profile อื่นในแถบ Title Bar หรือเมื่อโฟลเดอร์ของ Active profile ถูก Configure เป็นครั้งแรก ทั้งนี้ `compile_commands.json` ที่ Root ของโปรเจกต์, ไฟล์ `.clangd` ที่ระบุ `CompilationDatabase` หรือ `--compile-commands-dir` ในอาร์กิวเมนต์ของ Server จะมีลำดับความสำคัญสูงกว่า มิฉะนั้น clangd จะค้นหา `compile_commands.json` ในโฟลเดอร์แม่ของไฟล์และโฟลเดอร์ย่อย `build/` ของแต่ละชั้น สำหรับโฟลเดอร์อื่น ให้เพิ่มไฟล์ `.clangd` ที่ระบุ `CompileFlags: { CompilationDatabase: <dir> }`
+</Tip>
+
+### ฟังก์ชันที่ไม่มี Definition
+
+ฟังก์ชันที่ประกาศไว้โดยไม่มี Body (ใน Header, Namespace หรือ Class) ซึ่ง clangd ไม่พบ Definition จะถูกแสดงเป็นสีเทา พร้อมข้อความ "Function 'name' is declared but never defined" เมื่อชี้เมาส์ ยกเว้น Pure virtual, Defaulted และ Deleted function, Operator และ `signals:` ของคลาส Qt (ซึ่ง moc เป็นผู้เขียน) และจะยังไม่ตัดสินระหว่างที่ clangd กำลังสร้างดัชนี เพราะ Definition ในไฟล์ที่ยังไม่ได้ Index อาจดูเหมือนหายไป
+
+นี่คือ Inspection ชื่อ **Function declared but never defined** (อยู่ในกลุ่ม C/C++ ของ **Settings › Editor › Inspections** โดยค่าเริ่มต้นเป็น Weak warning) จึงแสดงในหน้าต่างเครื่องมือ Problems ด้วย ตัวเลือกแก้ไขภายใต้ `⌥↵` / `Alt+Enter` ได้แก่:
+
+- **Create Definition**: เขียน Definition เปล่าพร้อม Qualification ของ Namespace และ Class และตัด Default argument ออก ไปวางไว้ท้ายไฟล์ Source ของ Header นั้น (ค้นหาแบบเดียวกับ **Switch Header/Source**) หรือท้ายไฟล์ตัวเองหากเป็นไฟล์ Source อยู่แล้ว และวางเคอร์เซอร์ไว้ใน Body (ไม่มีให้ใช้สำหรับ Template)
+- **Implement Inline**: เติม Body เปล่าให้ Declaration ณ ตำแหน่งเดิม (เพิ่ม `inline` ให้ Free function ในไฟล์ Header)
+
+### โปรเจกต์ Xcode
+
+ในโฟลเดอร์ที่มี `buildServer.json` (ไฟล์ตั้งค่า Build server สำหรับโปรเจกต์ Xcode ดูที่ [Swift › โปรเจกต์ Xcode](/th/languages/swift#โปรเจกต์-xcode)) ไฟล์ C, C++, Objective-C และ Objective-C++ จะใช้ `sourcekit-lsp` แทน clangd โดย `sourcekit-lsp` จะรับ Flag ของแต่ละไฟล์จาก Build server และส่งต่อไปยัง clangd ในตัว ทำให้ Header ใน Search path ของ Target และไฟล์ `<Module>-Swift.h` ที่ถูกสร้างขึ้นสามารถ Resolve ได้ ไฟล์ Swift และไฟล์ตระกูล C ในโปรเจกต์จะใช้ `sourcekit-lsp` ร่วมกัน ทั้งนี้ Build server config ที่อยู่เฉพาะใต้ `.bsp/` จะไม่ถูกนำมาใช้สำหรับกรณีนี้ เพราะ sbt, Mill และ Bazel ก็เขียนโฟลเดอร์นั้นเช่นกัน หากไม่มี `buildServer.json` หรือไม่ได้ติดตั้ง `sourcekit-lsp` ไฟล์จะยังคงใช้ clangd ตามที่อธิบายไว้ข้างต้น
+
+### Live templates
+
+Live template สำหรับ C และ C++ ประกอบด้วย `main`, `fori`, `iter` (range-based `for`), `itit`, `incg` (Include guard ที่ตั้งชื่อตามไฟล์), `cl`, `nsp`, `lam`, `cout`, `uptr` และ `test` (GoogleTest) / `tc` (Catch2 หรือ doctest) ดูรายการทั้งหมดได้ใน **Settings › Editor › Live Templates**
+
+### ไฟล์ Header และ Source
+
+**Switch Header/Source** (อยู่ใน Find Action; `F10`, `⌥O` / `Alt+O` ใน Keymap แบบ VS Code) จะเปิดไฟล์คู่กันของไฟล์ปัจจุบัน เช่น เปิด `Foo.m` หรือ `Foo.cpp` จาก `Foo.h` และย้อนกลับ โดยจะถาม clangd ก่อน (`textDocument/switchSourceHeader` ซึ่งหาไฟล์ Source ในโฟลเดอร์อื่นได้ด้วย) หาก clangd ไม่ได้ทำงานสำหรับไฟล์นั้นหรือไม่มีคำตอบ จะเปิดไฟล์ในโปรเจกต์ที่มีชื่อเดียวกันและนามสกุลคู่กัน โดยให้โฟลเดอร์เดียวกันมาก่อน ส่วน **Related Symbol…** (`⌃⌘↑` / `Ctrl+Alt+Home`) จะแสดงรายการที่ชื่อตรงกันทั้งหมดแทน
+
+### การ Generate โค้ด
+
+**Generate…** (`⌘N` / `Alt+Insert`) ในคลาสหรือ struct ของ C++ จะมีตัวเลือก **Constructor**, **Getter**, **Setter**, **Getter and Setter**, **Equality Operators** (`operator==` และ `operator!=`) และ **Stream Output Operator** (`operator<<` พร้อมเพิ่ม `#include <ostream>` เมื่อจำเป็น) ควบคู่ไปกับ Action การ Generate ของ clangd เอง โดยเลือก Field ได้ในหน้าต่างโต้ตอบ และระบบจะเขียน Member แบบ Inline ไว้ท้ายคลาสในส่วน `public:` ชื่อของ Accessor จะตั้งตามชื่อ Field โดยตัด `m_`, `_` นำหน้า หรือ `_` ท้ายชื่อออก (`getName`, `isEnabled`, `setName`) และคืนค่าแบบ Value สำหรับ Scalar และ Pointer ส่วน Type อื่นคืนค่าเป็น `const &`
+
+### clangd ของ Apple
+
+`clangd` ที่มากับ Xcode และ Command Line Tools ไม่ได้รัน clang-tidy เมื่อโปรเจกต์มีไฟล์ `.clang-tidy` และ IDE กำลังใช้ clangd ของ Apple ระบบจะแสดงคำเตือนพร้อมปุ่ม **Install** เพื่อติดตั้งเวอร์ชันของ LLVM แทน
+
+### Preprocessor
+
+โค้ดที่ถูกตัดออกโดย Branch ของ `#if`, `#ifdef` หรือ `#else` ตาม Compile flag ปัจจุบันจะแสดงเป็นสีเทาตามที่ clangd รายงาน คำสั่ง **View › Show Macro Expansion** (ใน Find Action) จะแสดงผลลัพธ์การขยาย Macro ณ ตำแหน่งเคอร์เซอร์จากข้อมูล Hover ของ clangd และ **Expand macro** ภายใต้ `⌥↵` / `Alt+Enter` จะแทนที่ Macro ในโค้ดด้วยผลลัพธ์ที่ขยายแล้ว
+
+## การตั้งค่า
+
+**File › New › Project › C/C++** จะสร้างโปรเจกต์ CMake ด้วยภาษา C หรือ C++: แบบ **Executable** (`src/main.cpp` หรือ `src/main.c`) หรือ **Library** แบบ Static หรือ Shared (`include/<name>.h` และ `src/<name>.cpp` หรือ `.c` โดยโฟลเดอร์ `include` เปิดเป็น Public ให้ Target ที่ลิงก์มาใช้งาน) สำหรับ Shared library จะ Export สัญลักษณ์ทั้งหมดบน Windows ด้วย (`CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS`)
+
+เมื่อไม่มี clangd การเปิดไฟล์ C หรือ C++ จะแสดงการแจ้งเตือน "clangd is not installed" พร้อมปุ่ม **Install** หรือคุณสามารถติดตั้งจาก **Settings › Languages & Frameworks › Language Servers**
+
+| เครื่องมือ | วิธีการติดตั้ง                                                                 | หมายเหตุ                                                                                                                |
+| ---------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| clangd     | ดาวน์โหลดจาก GitHub releases ของ `clangd/clangd` ลงในโฟลเดอร์เครื่องมือของ IDE | มีไฟล์สำเร็จรูปสำหรับ macOS, Linux x64 และ Windows x64 บนแพลตฟอร์มอื่นให้ติดตั้ง clangd เอง (เช่น `apt install clangd`) |
+| CodeLLDB   | ดาวน์โหลดจาก GitHub releases ของ `vadimcn/codelldb`                            | ทางเลือกเสริม ดูหัวข้อ [การดีบัก](#การดีบัก)                                                                            |
+| lldb-dap   | IDE ไม่ได้ติดตั้งให้                                                           | มาพร้อม LLVM (`brew install llvm`) บน macOS IDE ยังค้นหาชุดของ Xcode ผ่าน `xcrun -f lldb-dap` ด้วย                      |
+| GDB        | IDE ไม่ได้ติดตั้งให้                                                           | ต้องใช้ GDB 14 ขึ้นไป                                                                                                   |
+
+หากมี clangd หรือ Debugger อยู่บน `PATH` แล้ว ระบบจะใช้งานทันที หากต้องการระบุไบนารีเฉพาะเจาะจง ให้เลือกในหน้าของเครื่องมือนั้นใน **Settings › Languages & Frameworks › Language Servers**
+
+IDE ไม่ได้จัดการตัวคอมไพเลอร์ การรันไฟล์เดี่ยวจะค้นหา `clang`, `gcc` หรือ `cc` (C) และ `clang++`, `g++` หรือ `c++` (C++) บน `PATH`
+
+## Build, Run และ Test
+
+### CMake
+
+สำหรับทุกโปรเจกต์ที่มี `CMakeLists.txt` OpenIDEA จะสร้าง Run configuration ดังนี้:
+
+- **CMake Configure**: `cmake -S . -B <build dir> -DCMAKE_EXPORT_COMPILE_COMMANDS=ON` (พร้อม `-DCMAKE_BUILD_TYPE=Debug` สำหรับโฟลเดอร์ Build ใหม่)
+- **CMake Build**: `cmake --build <build dir>` โดยจะรันขั้นตอน Configure ก่อนหากโฟลเดอร์ Build ยังไม่ได้ Configure
+- **CTest**: `ctest --test-dir <build dir> --output-on-failure` หลังจาก Build แต่ละเทสต์ที่ CTest รันจะแสดงในโครงสร้าง Test tree พร้อม Output ของเทสต์ที่ล้มเหลว
+- **Build &lt;target&gt;** สำหรับทุก Executable target และ Library target (Static, Shared, Module หรือ Object) รวมถึง Run configuration หนึ่งรายการต่อหนึ่ง Executable target การรัน Target จะสั่ง Build ก่อนเสมอ
+
+รายชื่อ Target มาจาก File API ของ CMake จึงปรากฏหลังจากการ Configure ครั้งแรก ส่วน Interface library, Utility target (เช่น `*_autogen` ของ Qt) และ Target ที่ CMake เพิ่มเอง (`ZERO_CHECK`, `ALL_BUILD`) จะไม่ได้รับการสร้าง Configuration โปรเจกต์ CMake ที่ซ้อนอยู่ข้างใน (เช่น โฟลเดอร์ที่เก็บหลาย Repository) จะได้ชุด Configuration แยกของตัวเอง
+
+หากไม่มี Profile ที่บันทึกไว้หรือ Preset ที่เปิดใช้งาน IDE จะใช้ทุกโฟลเดอร์ย่อยในโปรเจกต์ที่มี `CMakeCache.txt` หรือใช้ `build/` หากไม่มีเลย
+
+**Reload CMake Project** (ใน **Build › CMake**, Find Action และตัวสลับ CMake profile ในแถบ Title bar) จะ Configure Active profile ใหม่อีกครั้ง ซึ่งจะอัปเดต Target และ `compile_commands.json` ส่วน **Reset Cache and Reload CMake Project** จะลบ `CMakeCache.txt` และ `CMakeFiles` ของโฟลเดอร์ Build ก่อน ผลลัพธ์การ Configure จะแสดงในหน้าต่าง Run
+
+#### CMake profiles
+
+หากต้องการควบคุมโฟลเดอร์ Build ด้วยตนเอง ให้เพิ่ม Profile ใน **Settings › Build, Execution, Deployment › CMake** ซึ่งจัดวางเหมือนใน CLion: รายการเดียวเก็บทั้ง Profile ที่บันทึกไว้และ Preset พร้อมปุ่ม **Add**, **Remove**, **Copy** (<kbd>Ctrl+D</kbd>), **Move Up** และ **Move Down** โดยแต่ละ Profile มีฟิลด์ดังนี้:
+
+| ฟิลด์           | ความหมาย                                                                                                                                                                                   |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Enable profile  | Profile ที่ปิดใช้งานจะยังคงอยู่ในรายการเป็นสีเทาและไม่ถูกนำไปใช้                                                                                                                           |
+| Name            | แสดงในตัวสลับ Profile                                                                                                                                                                      |
+| Build type      | `Debug`, `Release`, `RelWithDebInfo`, `MinSizeRel` หรือกำหนดเอง (ส่งเป็น `CMAKE_BUILD_TYPE`) หากเว้นว่างจะเป็น **Default** แบบ CLion คือไม่กำหนด Build type และไม่ส่ง `--config`           |
+| Toolchain       | **Use Default** (Toolchain แรก) หรือเลือกจาก [Toolchains](#toolchains)                                                                                                                     |
+| Generator       | ค่า `-G` ที่เลือกใส่ได้ เช่น `Ninja`, `Unix Makefiles`, `MinGW Makefiles`, `Ninja Multi-Config`, `Visual Studio 17 2022` หรือ `Xcode` หากเว้นว่างจะปล่อยให้ CMake เลือกเอง                 |
+| CMake options   | อาร์กิวเมนต์เพิ่มเติมสำหรับขั้นตอน Configure                                                                                                                                               |
+| Build directory | หากเว้นว่างจะใช้ `cmake-build-<build type>` เช่น `cmake-build-debug` (`cmake-build-default` สำหรับ Build type แบบ Default)                                                                 |
+| Build options   | อาร์กิวเมนต์เพิ่มเติมสำหรับ `cmake --build` อาร์กิวเมนต์หลัง `--` จะถูกส่งต่อไปยังเครื่องมือ Build ดั้งเดิม                                                                                |
+| Cache variables | ค่าจาก `CMakeCache.txt` ของโฟลเดอร์ Build หลัง Configure (ติ๊ก **Show advanced** เพื่อดูทั้งหมด) การแก้ค่าจะเพิ่ม `-DNAME:TYPE=value` ลงใน CMake options เป็นตัวหนา และ **Revert** จะลบออก |
+| Environment     | ตั้งค่าสำหรับ Configure, Build, Test และ Run                                                                                                                                               |
+
+เช่นเดียวกับใน CLion จะมีเพียง **Active profile** เท่านั้นที่ถูก Build และ Run สามารถเลือกได้จากตัวสลับ Profile บนแถบ Title bar ข้างตัวเลือก Run configuration (หรือผ่าน **Select CMake Profile…**) หากไม่ได้เลือก ระบบจะใช้ Profile แรกที่เปิดใช้งาน Run configuration จะคง ID เดิมไว้ไม่ว่า Profile ใดจะ Active อยู่ การปรับแต่งต่าง ๆ จึงตามไปด้วยเมื่อสลับ Profile การเปลี่ยน Generator ของโฟลเดอร์ Build ที่มีอยู่แล้วจะล้าง CMake cache ในการ Configure ครั้งถัดไป
+
+#### CMake presets
+
+ไฟล์ `CMakePresets.json` หรือ `CMakeUserPresets.json` ที่ Root ของโปรเจกต์จะแสดง Configure preset ที่มองเห็นได้และมี `condition` เป็นจริงต่อท้ายจาก Profile ที่บันทึกไว้ เช่นเดียวกับใน CLion Preset จะอ่านได้อย่างเดียวและ**ถูกปิดใช้งานจนกว่าคุณจะเปิดใช้งาน** คุณสามารถ Copy เพื่อสร้าง Profile ที่แก้ไขได้
+
+- **CMake Configure** จะรัน `cmake --preset <name> -DCMAKE_EXPORT_COMPILE_COMMANDS=ON` โฟลเดอร์ Build คือ `binaryDir` ของ Preset หากไม่มี IDE จะเติม `-B build/<name>`
+- **CMake Build** และ **Build &lt;target&gt;** จะรัน `cmake --build --preset <build preset>` ด้วย Build preset แรกของ Configure preset นั้น หากไม่มีจะ Build โฟลเดอร์เหมือน Profile ทั่วไป
+- **CTest** จะรัน `ctest --preset <test preset>` ในลักษณะเดียวกัน
+- `environment` ของ Preset จะถูกตั้งค่าให้ Run configuration ด้วย โดย `CMAKE_BUILD_TYPE` ของ Preset หรือ `configuration` ของ Build preset (สำหรับ Multi-config generator) จะเป็นตัวกำหนด Configuration ของ Target (ค่าเริ่มต้นคือ `Debug`)
+- รองรับ Vendor field ของ CLion เพื่อเลือก Toolchain: `"vendor": { "jetbrains.com/clion": { "toolchain": "MinGW" } }`
+- โปรเจกต์ CMake ที่ซ้อนอยู่ข้างในจะใช้ Preset ของตัวเอง ส่วน Profile ในการตั้งค่าจะใช้กับโปรเจกต์ Root เท่านั้น
+
+IDE รองรับ `include`, `inherits` และเงื่อนไข (`equals`, `inList`, `matches`, `anyOf`, `not` ฯลฯ) รวมถึงขยาย Macro เช่น `${sourceDir}`, `${presetName}` และ `$env{NAME}` ไฟล์ที่ไม่สามารถอ่านได้ (JSON ไม่ถูกต้อง, ชื่อซ้ำ, การสืบทอดวนซ้ำ) จะถูกข้ามไป โดยหน้าตั้งค่า CMake จะแสดงสาเหตุให้ทราบ ตัวเลือก **Use CMakePresets.json** สามารถใช้ปิดการทำงานของ Preset ทั้งหมดได้
+
+#### Toolchains
+
+**Settings › Build, Execution, Deployment › Toolchains** แสดงรายการ Toolchain สำหรับทุกโปรเจกต์ โดยรายการแรกเป็นค่าเริ่มต้น Toolchain มีสามแบบ ได้แก่ **System** (ใช้เครื่องมือจาก Path ที่ระบุ มิฉะนั้นใช้จาก `PATH`), **MinGW** (โฟลเดอร์ MinGW หรือ MSYS2: ระบบจะนำโฟลเดอร์ `bin` ไว้หน้าสุดของ `PATH` พร้อมใช้ `gcc`, `g++`, `mingw32-make` และ `gdb` จากที่นั่น และใช้ Generator เป็น `MinGW Makefiles` เว้นแต่เครื่องมือ Build คือ Ninja) หรือ **Visual Studio** (Windows: ชุดติดตั้งหรือ Build Tools ที่มีเครื่องมือ C++) ปุ่ม **Detect toolchains** จะช่วยเพิ่มสภาพแวดล้อม MSYS2, MinGW และ Visual Studio ที่พบในตำแหน่งมาตรฐาน
+
+สำหรับ Visual Studio toolchain จะระบุชุดติดตั้งและ **Architecture** ที่ส่งให้ `vcvarsall.bat` (`x64`, `x86`, `arm64` หรือ `host_target` เช่น `x64_arm64` หากเว้นว่างจะใช้ตามเครื่อง) ขั้นตอน Configure, Build, CTest และ Run จะใช้ Environment ที่ได้มานี้ ซึ่งเป็นสิ่งที่ Generator อย่าง Ninja ต้องการเพื่อหา `cl.exe` รวมถึง Header และ Library ของระบบ Environment นี้จะถูกดึงค่าหนึ่งครั้งต่อหนึ่งชุดติดตั้งและ Architecture โดย Environment variable ของ Profile เองจะมีลำดับความสำคัญสูงกว่า หลังจากสลับ Toolchain หรือ Architecture ในโฟลเดอร์ Build ที่ Configure แล้ว ให้ลบ `CMakeCache.txt` เพื่อให้ CMake เลือกคอมไพเลอร์ใหม่ ทั้งนี้เซสชันดีบักยังไม่ใช้ Environment ของ Toolchain
+
+เครื่องมือแต่ละตัวสามารถกำหนดแยกกันได้: **CMake** (ใช้สำหรับ Configure, Build และ `ctest` ที่อยู่คู่กัน), **Build Tool** (`CMAKE_MAKE_PROGRAM`), **C Compiler** และ **C++ Compiler** (`CMAKE_C_COMPILER`, `CMAKE_CXX_COMPILER`) และ **Debugger** (ใช้แทน lldb-dap สำหรับ Run configuration ของ Profile นั้น) ใต้แต่ละช่องจะแสดง Executable ที่ Resolve ได้และเวอร์ชันของมัน Toolchain จะไม่เขียนทับสิ่งที่ Profile กำหนดไว้เอง ได้แก่ ตัวแปรใน CMake options หรือ `cacheVariables` ของ Preset, คอมไพเลอร์และเครื่องมือ Build เมื่อมีการระบุ Toolchain file และเครื่องมือ Build เมื่อ Generator ไม่สามารถใช้งานร่วมกันได้ (Visual Studio, Xcode หรือ Ninja คู่กับ make)
+
+#### Test executables
+
+Executable target ที่มีไฟล์ Source ซึ่งรวม GoogleTest (`gtest/…`, `gmock/…`), Catch2 v3 (`catch2/catch_…`) หรือ doctest จะถูกจัดเป็น Test configuration: เมื่อรันจะแสดงรายการเทสต์ใน Test tree พร้อมข้อความและตำแหน่งของเทสต์ที่ล้มเหลว โดย Catch2 จะรันด้วย `--reporter teamcity` และ doctest รันด้วย `--duration=true` เพื่อรายงานผลทีละเทสต์ เว้นแต่ Configuration จะกำหนด Reporter หรือ Duration option ของตัวเองไว้แล้ว
+
+ในไฟล์ Source ของ Test executable นั้น `TEST`, `TEST_F`, `TEST_P`, `TYPED_TEST`, `TEST_CASE`, `SCENARIO` และ `TEST_CASE_METHOD` จะมีไอคอนรันที่แถบ Gutter สำหรับรันเฉพาะเทสต์นั้น (`--gtest_filter`, Catch2 test spec, `--test-case` ของ doctest) และเปลี่ยนสีเป็นเขียวหรือแดงตามผลลัพธ์ล่าสุด
+
+### Makefiles
+
+ไฟล์ `Makefile`, `makefile` หรือ `GNUmakefile` จะสร้าง Configuration แบบ `make <target>` หนึ่งรายการต่อหนึ่ง Target โดย Target ชื่อ `test` และ `check` จะถูกทำเครื่องหมายเป็นเทสต์
+
+### ไฟล์เดี่ยว
+
+ไฟล์ C หรือ C++ ที่มีฟังก์ชัน `main` สามารถรันได้โดยไม่ต้องมีระบบ Build: ใช้ **Run Context Configuration** (`⌃⇧R` / `Ctrl+Shift+F10`) หรือ **Debug Context Configuration** (`⌃⇧D` บน macOS) IDE จะคอมไพล์ไฟล์พร้อมข้อมูลดีบัก (`-g` และเพิ่ม `-std=c++17` สำหรับ C++) ลงในโฟลเดอร์ชั่วคราวแล้วสั่งรัน
+
+ดูขั้นตอนทั่วไปได้ที่ [Run configurations](/th/guide/run) และ [Testing](/th/guide/testing)
+
+## การดีบัก
+
+การดีบักใช้ DAP adapter โดย Configuration ของ C และ C++ ใช้ **lldb-dap** เป็นค่าเริ่มต้น หากต้องการเปลี่ยน ให้เปิด Run configuration แล้วแก้ไข **Debug adapter**:
+
+- **lldb-dap (C, C++, Swift)**: Adapter ของ LLVM ซึ่งเป็นค่าเริ่มต้น IDE ไม่ได้ติดตั้งให้
+- **CodeLLDB (Rust, C, C++)**: IDE สามารถติดตั้งให้ได้ หากยังไม่ได้ติดตั้งเมื่อคุณเริ่มดีบัก การแจ้งเตือนจะเสนอให้ติดตั้ง
+- **GDB (C, C++)**: โหมด DAP ของ GDB เอง (`gdb -i dap`) ต้องใช้ GDB 14 ขึ้นไป เวอร์ชันที่เก่ากว่าจะถูกปฏิเสธพร้อมข้อความแจ้งเตือน
+
+**Attach to Process…** จะแสดงโปรเซสแบบ Native ด้วย โดยจะ Attach ด้วย CodeLLDB หากติดตั้งไว้ มิฉะนั้นจะใช้ lldb-dap
+
+ดูเรื่อง Breakpoint, การ Step และมุมมองตัวแปรได้ที่ [Debugging](/th/guide/debugging)
+
+## Arduino
+
+ไฟล์สเกตช์ `.ino` ใช้ Arduino Language Server ซึ่งควบคุม clangd พร้อม Compile context ที่ Arduino สร้างให้ IDE ไม่ได้ติดตั้งให้: โปรดติดตั้ง Arduino IDE 2 (ซึ่งรวม Arduino Language Server, Arduino CLI และ clangd ไว้แล้ว) และ Core ของบอร์ดที่ใช้งาน OpenIDEA จะค้นหาเครื่องมือเหล่านี้บน `PATH` หรือภายใน Arduino IDE 2
+
+หากต้องการเขียนทับ Path ให้ตั้งค่าใน **Settings › Languages & Frameworks › Language Servers** หรือตั้ง `languages.arduino.cli`, `languages.arduino.clangd`, `languages.arduino.languageServer` และ `languages.arduino.cliConfig` ใน `settings.toml` กำหนด FQBN ของบอร์ดใน `sketch.yaml` หรือ `languages.arduino.fqbn` ส่วนไฟล์ `.cpp` ทั่วไปที่อยู่ข้างสเกตช์จะยังคงให้บริการโดย clangd ตามปกติ
+
+ยังไม่มีคำสั่งสำหรับอัปโหลดหรือ Serial monitor สำหรับ Arduino
+
+## ข้อจำกัด
+
+- คุณภาพของ Code intelligence สำหรับ C และ C++ ขึ้นอยู่กับ Compile flags ที่ clangd ได้รับ หากไม่มี `compile_commands.json` หรือ `compile_flags.txt` อาจพบ Error ปลอมได้
+- IDE ไม่ได้สร้าง Compilation database ให้กับ Make, Meson หรือระบบ Build อื่น ๆ
+- Executable ของ Catch2 v2 (`catch.hpp`) และ Boost.Test จะรันเป็นแอปพลิเคชันทั่วไป โดยไม่แสดงรายการเทสต์ใน Test tree
+- IDE ไม่ได้ติดตั้ง lldb-dap และ GDB ให้

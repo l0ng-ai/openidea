@@ -1,0 +1,147 @@
+---
+title: "เริ่มต้นใช้งานอย่างรวดเร็ว"
+description: "ติดตั้งเครื่องมือปลั๊กอิน สร้างโครงปลั๊กอิน Rust คอมไพล์ ลิงก์เข้าสู่ OpenIDEA และรันคำสั่งของปลั๊กอิน"
+---
+
+บทแนะนำนี้จะพาสร้างปลั๊กอินโค้ดที่มีสองคำสั่ง ทดสอบ คอมไพล์เป็น WebAssembly และโหลดเข้าสู่ IDE โดยไม่ต้องติดตั้ง
+
+## สิ่งที่ต้องมีล่วงหน้า
+
+- ติดตั้ง OpenIDEA แล้ว
+- Rust ผ่าน [rustup](https://rustup.rs) คำสั่ง `openidea-plugin build` จะเพิ่ม target `wasm32-wasip2` ผ่าน rustup ให้อัตโนมัติหากยังไม่มี หรือคุณสามารถเพิ่มเองได้ด้วย `rustup target add wasm32-wasip2`
+
+<Steps>
+  <Step title="ติดตั้งเครื่องมือ openidea-plugin">
+    ```sh
+    cargo install --locked --git https://github.com/l0ng-ai/openidea ide-host --bin openidea-plugin
+    ```
+
+    คำสั่งนี้จะสร้างเครื่องมือจากสาขา `main` หากต้องการให้ตรงกับ OpenIDEA รุ่นที่เผยแพร่ ให้เพิ่ม `--tag v<version>` (เช่น `--tag v0.1.40`) แต่ละรุ่นที่เผยแพร่ยังมีไบนารี Linux x64 แนบมาด้วยคือ `openidea-plugin-linux-x86_64.gz`
+
+    `openidea-plugin --version` จะพิมพ์เวอร์ชันของเครื่องมือและ plugin API ที่ใช้ตรวจสอบ
+
+  </Step>
+
+  <Step title="สร้างโครงปลั๊กอิน">
+    ```sh
+    openidea-plugin new hello --id acme.hello
+    cd hello
+    ```
+
+    เทมเพลต `command` (ค่าเริ่มต้น) จะสร้างไฟล์ต่อไปนี้:
+
+    | ไฟล์ | คืออะไร |
+    | --- | --- |
+    | `plugin.toml` | Manifest: id `acme.hello`, ชื่อ `Hello`, สองคำสั่ง, ความสามารถ `editor.read` |
+    | `Cargo.toml` | crate แบบ `cdylib` ที่พึ่งพา SDK |
+    | `src/lib.rs` | คำสั่งต่างๆ พร้อมยูนิตเทสต์ที่ทดสอบกับ mock host ของ SDK |
+    | `README.md`, `.gitignore` | |
+
+    id มีรูปแบบ `<publisher>.<name>` ส่วนของ publisher (`acme`) คือสิ่งที่ใช้ลงนามเมื่อเผยแพร่ หากไม่ระบุ `--id` ระบบจะสร้าง id จากชื่อโฟลเดอร์ ส่วน `--name` ใช้กำหนดชื่อที่แสดงผล
+
+    Dependency ของ SDK จะชี้ไปยังรีพอซิทอรีนี้ที่ tag ของรุ่นเครื่องมือ (`{ git = "https://github.com/l0ng-ai/openidea", tag = "v…" }`) ส่ง `--sdk <path to sdk/rust/openidea-plugin>` หากต้องการใช้ซอร์สโค้ดที่เช็กเอาต์ไว้ในเครื่องแทน
+
+    เทมเพลตอื่นๆ: `--template theme`, `--template icon-theme`, `--template language` ซึ่งไม่ต้องเขียนโค้ด
+
+  </Step>
+
+  <Step title="รันยูนิตเทสต์">
+    ```sh
+    cargo test
+    ```
+
+    บนเครื่องของคุณ SDK จะสื่อสารกับ mock host จึงสามารถทดสอบตรรกะของคำสั่งได้โดยไม่ต้องเปิด IDE ดู [การทดสอบและการดีบัก](/th/plugins/testing)
+
+  </Step>
+
+  <Step title="คอมไพล์คอมโพเนนต์">
+    ```sh
+    openidea-plugin build
+    ```
+
+    คำสั่งนี้จะรัน `cargo build --release --target wasm32-wasip2` คัดลอกผลลัพธ์ไปยัง `dist/plugin.wasm` (พาธ `wasm` ใน manifest) จากนั้นรัน `openidea-plugin check` ซึ่งจะตรวจสอบแพ็กเกจเหมือนขั้นตอนการติดตั้งจริงและพิมพ์สิ่งที่ผู้ใช้จะถูกถามให้อนุญาต:
+
+    ```text
+    acme.hello 0.1.0 — Hello
+      code: dist/plugin.wasm (…, plugin API 1.4)
+      categories: tools
+      contributes 2 × commands
+      capability editor.read (required, Low risk): Read the focused editor's file and selection
+    ok
+    ```
+
+    ใช้ `openidea-plugin build --debug` สำหรับการ build แบบ debug
+
+  </Step>
+
+  <Step title="ลิงก์โฟลเดอร์เข้าสู่ IDE">
+    ```sh
+    openidea-plugin link
+    ```
+
+    `link` จะเพิ่มโฟลเดอร์ลงใน `links.json` ภายในไดเรกทอรีปลั๊กอินของ IDE ปลั๊กอินที่ลิงก์ไว้จะถูกอ่านจากโฟลเดอร์นั้นโดยตรง คุณจึงไม่ต้องติดตั้งใหม่ระหว่างพัฒนา `openidea-plugin links` ใช้แสดงรายการโฟลเดอร์ที่ลิงก์ไว้ และ `openidea-plugin unlink` ใช้ยกเลิกการลิงก์
+
+    <Note>
+    ไดเรกทอรีปลั๊กอินคือ `$OPENIDEA_PLUGINS_DIR` หรือ `ai.l0ng.openidea/plugins` ในไดเรกทอรีข้อมูลแอปของระบบ รุ่นพัฒนาของ OpenIDEA ที่สร้างจากซอร์สโค้ดจะใช้ไดเรกทอรีข้อมูลของตัวเอง: ให้ชี้ `OPENIDEA_PLUGINS_DIR` ไปยังโฟลเดอร์ `plugins` ของรุ่นนั้นเมื่อคุณลิงก์ ดู [ไดเรกทอรีข้อมูล](/th/reference/data-directories)
+    </Note>
+
+  </Step>
+
+  <Step title="อนุญาตและรันคำสั่ง">
+    1. เปิด **Settings › Plugins** (`⌘,` บน macOS, `Ctrl+Alt+S` บน Windows/Linux) ปลั๊กอินจะแสดงอยู่ใต้ **Linked for development** พร้อมสถานะ **Needs permission**
+    2. เลือกปลั๊กอินแล้วคลิก **Review Permissions…** จากนั้นคลิก **Allow** ในกล่องโต้ตอบ *Allow Hello to run?*
+    3. เปิด Find Action (`⌘⇧A` / `Ctrl+Shift+A`) แล้วรัน **Hello: Say Hello** จะมีแจ้งเตือนแสดงข้อความ *Hello #1 from Hello!*
+    4. เปิดไฟล์ใดก็ได้แล้วรัน **Hello: Line Count of Active File** คำสั่งจะคืนค่าข้อความซึ่ง IDE จะแสดงให้คุณเห็น
+  </Step>
+</Steps>
+
+## วงรอบการแก้ไข
+
+1. แก้ไข `src/lib.rs` (หรือ `plugin.toml`)
+2. รัน `openidea-plugin build`
+3. ใน **Settings › Plugins** เลือกปลั๊กอินแล้วคลิกปุ่ม **Reload from disk** ในหน้ารายละเอียด หรือรัน action **Reload Plugins** จาก Find Action
+
+หากเกิดข้อผิดพลาด รายละเอียดของปลั๊กอินใน **Settings › Plugins** จะแสดงสถานะและสาเหตุที่ล้มเหลว ดู [การทดสอบและการดีบัก](/th/plugins/testing) สำหรับวิธีดูล็อก
+
+## โค้ดข้างในทำอะไร
+
+```rust
+use openidea_plugin::{Error, Invocation, NotificationLevel, Plugin, host, register_plugin};
+
+#[derive(Default)]
+pub struct Main {
+    greetings: u32,
+}
+
+impl Plugin for Main {
+    fn run_command(&mut self, id: &str, ctx: &Invocation, _arg: Option<&str>) -> Result<Option<String>, Error> {
+        match id {
+            "say-hello" => {
+                self.greetings += 1;
+                let body = format!("Hello #{} from Hello!", self.greetings);
+                host::notify(NotificationLevel::Info, "Hello", &body);
+                Ok(None)
+            }
+            "line-count" => {
+                let editor = ctx.editor().ok_or("no file is open")?;
+                let text = editor.document()?.text;
+                Ok(Some(format!("{} lines in {}", text.lines().count(), editor.path())))
+            }
+            _ => Err(format!("unknown command {id}").into()),
+        }
+    }
+}
+
+register_plugin!(Main);
+```
+
+- `plugin.toml` ประกาศคำสั่งต่างๆ (`[[contributes.commands]]`) เพื่อให้ปรากฏใน Find Action ก่อนที่โค้ดจะถูกโหลด
+- `run_command` รับ id ของคำสั่งและบริบทการเรียกใช้ (โปรเจกต์ของหน้าต่างและเอดิเตอร์ที่โฟกัสอยู่)
+- `greetings` อยู่ใน instance และจะถูกรีเซ็ตเมื่อปลั๊กอินถูก unload หลังจากไม่ได้ใช้งาน เก็บข้อมูลที่ต้องคงอยู่ไว้ใน `host::storage` (ดู [วงจรชีวิตและอีเวนต์](/th/plugins/lifecycle))
+- การอ่านเอดิเตอร์ต้องใช้ความสามารถ `editor.read` หากไม่มี `editor.document()` จะคืนค่า `Error::Denied`
+
+## ขั้นตอนถัดไป
+
+- [Manifest](/th/plugins/manifest): รายละเอียดทุกฟิลด์ของ `plugin.toml`
+- [คำสั่งและ action](/th/plugins/guides/commands): เมนู คีย์ลัด เงื่อนไข `when` และอาร์กิวเมนต์ของคำสั่ง
+- [การแพ็กเกจและการลงนาม](/th/plugins/publishing/packaging): แปลงโฟลเดอร์เป็นไฟล์ `.oiplugin`

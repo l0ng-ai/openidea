@@ -1,0 +1,209 @@
+---
+title: "แป้นพิมพ์ลัด"
+description: "แป้นพิมพ์ลัดเริ่มต้นที่ใช้บ่อยที่สุดของคีย์แมป IntelliJ IDEA ใน OpenIDEA สำหรับ macOS และ Windows/Linux"
+---
+
+นี่คือแป้นพิมพ์ลัดเริ่มต้น: คีย์แมป **macOS** บน macOS และคีย์แมป **Windows** บน Windows และ Linux ทั้งสองแบบอ้างอิงตาม IntelliJ IDEA หากคุณสลับไปใช้คีย์แมป VS Code หรือ Eclipse หรือปรับแต่งแป้นพิมพ์ลัดไว้ ดูปุ่มที่ใช้งานจริงได้ที่ **Help › Keymap Reference** ใน IDE หรือไปที่ **Settings › Keymap** เพื่อแก้ไข ([Keymaps](/th/guide/keymap))
+
+สัญลักษณ์บน macOS: `⌘` Command, `⌥` Option, `⌃` Control, `⇧` Shift, `↵` Return, `⌫` Delete, `⌦` Forward Delete, `⎋` Escape, `⇥` Tab โดย `⇧⇧` และ `Shift Shift` หมายถึงกด Shift สองครั้ง ส่วน `⌃⌃` และ `Ctrl Ctrl` หมายถึงกด Control สองครั้ง เมื่อระบุไว้สองชุด สามารถใช้ชุดใดก็ได้
+
+แป้นพิมพ์ลัดบางตัวขึ้นอยู่กับตำแหน่งโฟกัสในขณะนั้น ตัวอย่างเช่น `⌘N` / `Alt+Insert` จะเป็น **Generate…** เมื่ออยู่ในตัวแก้ไข และเป็น **New** เมื่ออยู่ในหน้าต่างเครื่องมือ Project ส่วน `⌘R` / `Ctrl+F5` จะรันการตั้งค่าที่เลือกซ้ำในหน้าต่างเครื่องมือ Run และ Debug
+
+## การค้นหา
+
+| คำสั่ง                                      | macOS  | Windows / Linux    |
+| ------------------------------------------- | ------ | ------------------ |
+| ค้นหาทุกที่ (Search Everywhere)             | `⇧⇧`   | `Shift Shift`      |
+| ค้นหาคำสั่ง (Find Action…)                  | `⇧⌘A`  | `Ctrl+Shift+A`     |
+| ไปยังคลาส (Go to Class…)                    | `⌘O`   | `Ctrl+N`           |
+| ไปยังไฟล์ (Go to File…)                     | `⇧⌘O`  | `Ctrl+Shift+N`     |
+| ไปยังสัญลักษณ์ (Go to Symbol…)              | `⌥⌘O`  | `Ctrl+Alt+Shift+N` |
+| ค้นหาข้อความทุกที่ (Search Text Everywhere) | `⌥⇧⌘E` | `Ctrl+Alt+Shift+E` |
+| ค้นหาในไฟล์ (Find in Files…)                | `⇧⌘F`  | `Ctrl+Shift+F`     |
+| แทนที่ในไฟล์ (Replace in Files…)            | `⇧⌘R`  | `Ctrl+Shift+R`     |
+| ไฟล์ล่าสุด (Recent Files)                   | `⌘E`   | `Ctrl+E`           |
+| ตำแหน่งล่าสุด (Recent Locations)            | `⇧⌘E`  | `Ctrl+Shift+E`     |
+| ตัวสลับหน้าต่างและไฟล์ (Switcher)           | `⌃⇥`   | `Ctrl+Tab`         |
+
+## การนำทาง
+
+| คำสั่ง                                                    | macOS         | Windows / Linux        |
+| --------------------------------------------------------- | ------------- | ---------------------- |
+| ไปยังบรรทัด:คอลัมน์ (Go to Line:Column…)                  | `⌘L`          | `Ctrl+G`               |
+| ย้อนกลับ (Back)                                           | `⌘[` / `⌥⌘←`  | `Ctrl+Alt+Left`        |
+| ไปข้างหน้า (Forward)                                      | `⌘]` / `⌥⌘→`  | `Ctrl+Alt+Right`       |
+| ตำแหน่งที่แก้ไขล่าสุด (Last Edit Location)                | `⇧⌘⌫`         | `Ctrl+Shift+Backspace` |
+| ไปยังการประกาศหรือการใช้งาน (Go to Declaration or Usages) | `⌘B`          | `Ctrl+B`               |
+| ไปยังอิมพลีเมนต์ (Go to Implementation(s))                | `⌥⌘B`         | `Ctrl+Alt+B`           |
+| ไปยังการประกาศชนิดข้อมูล (Go to Type Declaration)         | `⇧⌘B` / `⌃⇧B` | `Ctrl+Shift+B`         |
+| เมธอดซูเปอร์คลาส (Navigate › Super Method)                | `⌘U`          | `Ctrl+U`               |
+| ไปยังเทสต์ (Navigate › Test)                              | `⇧⌘T`         | `Ctrl+Shift+T`         |
+| สัญลักษณ์ที่เกี่ยวข้อง (Navigate › Related Symbol…)       | `⌃⌘↑`         | `Ctrl+Alt+Home`        |
+| ค้นหาการใช้งาน (Find Usages)                              | `⌥F7`         | `Alt+F7`               |
+| แสดงการใช้งาน (Show Usages)                               | `⌥⌘F7`        | `Ctrl+Alt+F7`          |
+| ไฮไลต์การใช้งานในไฟล์ (Highlight Usages in File)          | `⇧⌘F7`        | `Ctrl+Shift+F7`        |
+| โครงสร้างไฟล์ (File Structure)                            | `⌘F12`        | `Ctrl+F12`             |
+| ลำดับชั้นการเรียก (Call Hierarchy)                        | `⌃⌥H`         | `Ctrl+Alt+H`           |
+| ลำดับชั้นชนิดข้อมูล (Type Hierarchy)                      | `⌃H`          | `Ctrl+H`               |
+| ลำดับชั้นเมธอด (Method Hierarchy)                         | `⇧⌘H`         | `Ctrl+Shift+H`         |
+| ข้ามไปยังแถบนำทาง (Jump to Navigation Bar)                | `⌘↑` / `⌥↖`   | `Alt+Home`             |
+| เลือกในมุมมอง (Select In…)                                | `⌥F1`         | `Alt+F1`               |
+| ข้อผิดพลาดถัดไป (Next Highlighted Error)                  | `F2`          | `F2`                   |
+| ข้อผิดพลาดก่อนหน้า (Previous Highlighted Error)           | `⇧F2`         | `Shift+F2`             |
+| สลับบุ๊กมาร์ก (Toggle Bookmark)                           | `F3`          | `F11`                  |
+| แสดงบุ๊กมาร์ก (Show Bookmarks)                            | `⌘F3`         | `Shift+F11`            |
+
+## ค้นหาในไฟล์ปัจจุบัน
+
+| คำสั่ง                                         | macOS | Windows / Linux             |
+| ---------------------------------------------- | ----- | --------------------------- |
+| ค้นหา (Find)                                   | `⌘F`  | `Ctrl+F`                    |
+| แทนที่ (Replace)                               | `⌘R`  | `Ctrl+R`                    |
+| ค้นหารายการถัดไป (Find Next Occurrence)        | `⌘G`  | `F3` / `Ctrl+L`             |
+| ค้นหารายการก่อนหน้า (Find Previous Occurrence) | `⇧⌘G` | `Shift+F3` / `Ctrl+Shift+L` |
+
+## การแก้ไขโค้ด
+
+| คำสั่ง                                                         | macOS           | Windows / Linux    |
+| -------------------------------------------------------------- | --------------- | ------------------ |
+| เติมโค้ดอัตโนมัติพื้นฐาน (Code Completion › Basic)             | `⌃Space`        | `Ctrl+Space`       |
+| แสดงการกระทำตามบริบท (Show Context Actions)                    | `⌥↵`            | `Alt+Enter`        |
+| ข้อมูลพารามิเตอร์ (Parameter Info)                             | `⌘P`            | `Ctrl+P`           |
+| เอกสารด่วน (Quick Documentation)                               | `F1` / `⌃J`     | `Ctrl+Q`           |
+| นิยามด่วน (Quick Definition)                                   | `⌥Space` / `⌘Y` | `Ctrl+Shift+I`     |
+| คำอธิบายข้อผิดพลาด (Error Description)                         | `⌘F1`           | `Ctrl+F1`          |
+| สร้างโค้ด (Generate…)                                          | `⌘N`            | `Alt+Insert`       |
+| เขียนทับเมธอด (Override Methods…)                              | `⌃O`            | `Ctrl+O`           |
+| อิมพลีเมนต์เมธอด (Implement Methods…)                          | `⌃I`            | `Ctrl+I`           |
+| ล้อมรอบด้วย (Surround With…)                                   | `⌥⌘T`           | `Ctrl+Alt+T`       |
+| แทรก Live Template (Insert Live Template…)                     | `⌘J`            | `Ctrl+J`           |
+| คอมเมนต์ระดับบรรทัด (Comment with Line Comment)                | `⌘/`            | `Ctrl+/`           |
+| คอมเมนต์ระดับบล็อก (Comment with Block Comment)                | `⌥⌘/` / `⌃⇧/`   | `Ctrl+Shift+/`     |
+| จัดรูปแบบโค้ด (Reformat Code)                                  | `⌥⌘L`           | `Ctrl+Alt+L`       |
+| จัดระเบียบ Import (Optimize Imports)                           | `⌃⌥O`           | `Ctrl+Alt+O`       |
+| ขยายการเลือก (Extend Selection)                                | `⌥↑`            | `Ctrl+W`           |
+| ย่อการเลือก (Shrink Selection)                                 | `⌥↓`            | `Ctrl+Shift+W`     |
+| ทำซ้ำบรรทัดหรือส่วนที่เลือก (Duplicate Line or Selection)      | `⌘D`            | `Ctrl+D`           |
+| ลบบรรทัด (Delete Line)                                         | `⌘⌫`            | `Ctrl+Y`           |
+| เลื่อนบรรทัดขึ้น (Move Line Up)                                | `⌥⇧↑`           | `Alt+Shift+Up`     |
+| เลื่อนบรรทัดลง (Move Line Down)                                | `⌥⇧↓`           | `Alt+Shift+Down`   |
+| เลื่อนคำสั่งขึ้น (Move Statement Up)                           | `⇧⌘↑`           | `Ctrl+Shift+Up`    |
+| เลื่อนคำสั่งลง (Move Statement Down)                           | `⇧⌘↓`           | `Ctrl+Shift+Down`  |
+| ปิดคำสั่งปัจจุบันให้สมบูรณ์ (Complete Current Statement)       | `⇧⌘↵`           | `Ctrl+Shift+Enter` |
+| รวมบรรทัด (Join Lines)                                         | `⌃⇧J`           | `Ctrl+Shift+J`     |
+| สลับตัวพิมพ์เล็ก-ใหญ่ (Toggle Case)                            | `⇧⌘U`           | `Ctrl+Shift+U`     |
+| เลือกคำที่ตรงกันถัดไปเพิ่ม (Add Selection for Next Occurrence) | `⌃G`            | `Alt+J`            |
+| เลือกคำที่ตรงกันทั้งหมด (Select All Occurrences)               | `⌃⌘G`           | `Ctrl+Alt+Shift+J` |
+| โหมดเลือกแบบคอลัมน์ (Column Selection Mode)                    | `⇧⌘8`           | `Alt+Shift+Insert` |
+| วางจากประวัติ (Paste from History…)                            | `⇧⌘V`           | `Ctrl+Shift+V`     |
+| เติมคำแบบวนซ้ำ (Cyclic Expand Word)                            | `⌥/`            | `Alt+/`            |
+| ยุบบล็อก (Collapse)                                            | `⌘-`            | `Ctrl+-`           |
+| ขยายบล็อก (Expand)                                             | `⌘=`            | `Ctrl+=`           |
+| ยุบทั้งหมด (Collapse All)                                      | `⇧⌘-`           | `Ctrl+Shift+-`     |
+| ขยายทั้งหมด (Expand All)                                       | `⇧⌘=`           | `Ctrl+Shift+=`     |
+
+## การรีแฟกเตอร์ (Refactoring)
+
+| คำสั่ง                                    | macOS | Windows / Linux    |
+| ----------------------------------------- | ----- | ------------------ |
+| เมนูรีแฟกเตอร์ (Refactor This…)           | `⌃T`  | `Ctrl+Alt+Shift+T` |
+| เปลี่ยนชื่อ (Rename…)                     | `⇧F6` | `Shift+F6`         |
+| เปลี่ยนลายเซ็นเมธอด (Change Signature…)   | `⌘F6` | `Ctrl+F6`          |
+| แยกเป็นตัวแปร (Introduce Variable…)       | `⌥⌘V` | `Ctrl+Alt+V`       |
+| แยกเป็นค่าคงที่ (Introduce Constant…)     | `⌥⌘C` | `Ctrl+Alt+C`       |
+| แยกเป็นฟิลด์ (Introduce Field…)           | `⌥⌘F` | `Ctrl+Alt+F`       |
+| แยกเป็นพารามิเตอร์ (Introduce Parameter…) | `⌥⌘P` | `Ctrl+Alt+P`       |
+| แยกเป็นเมธอด (Extract Method…)            | `⌥⌘M` | `Ctrl+Alt+M`       |
+| อินไลน์ (Inline…)                         | `⌥⌘N` | `Ctrl+Alt+N`       |
+| ย้าย (Move…)                              | `F6`  | `F6`               |
+| ลบอย่างปลอดภัย (Safe Delete…)             | `⌘⌦`  | `Alt+Delete`       |
+
+## การรันและบิลด์
+
+| คำสั่ง                                                      | macOS  | Windows / Linux  |
+| ----------------------------------------------------------- | ------ | ---------------- |
+| รันอะไรก็ได้ (Run Anything…)                                | `⌃⌃`   | `Ctrl Ctrl`      |
+| รัน (Run)                                                   | `⌃R`   | `Shift+F10`      |
+| ดีบัก (Debug)                                               | `⌃D`   | `Shift+F9`       |
+| รันการตั้งค่าตามบริบท (Run Context Configuration)           | `⌃⇧R`  | `Ctrl+Shift+F10` |
+| ดีบักการตั้งค่าตามบริบท (Debug Context Configuration)       | `⌃⇧D`  | —                |
+| เลือกการตั้งค่า Run/Debug (Select Run/Debug Configuration…) | `⌃⌥R`  | `Alt+Shift+F10`  |
+| ดีบัก… (Debug…)                                             | `⌃⌥D`  | `Alt+Shift+F9`   |
+| แก้ไขการตั้งค่า (Edit Configurations…)                      | `⌃⌥⇧R` | —                |
+| หยุดการทำงาน (Stop)                                         | `⌘F2`  | `Ctrl+F2`        |
+| บิลด์โปรเจกต์ (Build Project)                               | `⌘F9`  | `Ctrl+F9`        |
+
+## การดีบัก
+
+| คำสั่ง                                          | macOS        | Windows / Linux |
+| ----------------------------------------------- | ------------ | --------------- |
+| สลับ Breakpoint บรรทัด (Toggle Line Breakpoint) | `⌘F8`        | `Ctrl+F8`       |
+| ดู Breakpoints ทั้งหมด (View Breakpoints…)      | `⇧⌘F8`       | `Ctrl+Shift+F8` |
+| ทำงานต่อ (Resume Program)                       | `⌥⌘R` / `F9` | `F9`            |
+| ข้ามทีละบรรทัด (Step Over)                      | `F8`         | `F8`            |
+| เข้าไปในฟังก์ชัน (Step Into)                    | `F7`         | `F7`            |
+| เลือกเข้าไปในฟังก์ชัน (Smart Step Into)         | `⇧F7`        | `Shift+F7`      |
+| ออกจากฟังก์ชัน (Step Out)                       | `⇧F8`        | `Shift+F8`      |
+| รันไปยังเคอร์เซอร์ (Run to Cursor)              | `⌥F9`        | `Alt+F9`        |
+| ประเมินนิพจน์ (Evaluate Expression…)            | `⌥F8`        | `Alt+F8`        |
+| ประเมินนิพจน์ด่วน (Quick Evaluate Expression)   | `⌥⌘F8`       | `Ctrl+Alt+F8`   |
+| แสดงตำแหน่งที่กำลังรัน (Show Execution Point)   | `⌥F10`       | `Alt+F10`       |
+| เชื่อมต่อกับโปรเซส (Attach to Process…)         | `⌥⇧F5`       | `Ctrl+Alt+F5`   |
+
+## การควบคุมเวอร์ชัน (Version control)
+
+| คำสั่ง                                   | macOS  | Windows / Linux       |
+| ---------------------------------------- | ------ | --------------------- |
+| เมนูคำสั่ง VCS (VCS Operations…)         | `⌃V`   | `` Alt+` ``           |
+| คอมมิต (Commit)                          | `⌘K`   | `Ctrl+K`              |
+| พุช (Push…)                              | `⇧⌘K`  | `Ctrl+Shift+K`        |
+| อัปเดตโปรเจกต์ (Update Project…)         | `⌘T`   | `Ctrl+T`              |
+| ย้อนกลับการแก้ไข (Rollback…)             | `⌥⌘Z`  | `Ctrl+Alt+Z`          |
+| เพิ่มเข้า VCS (Add to VCS)               | `⌥⌘A`  | `Ctrl+Alt+A`          |
+| สาขา (Branches…)                         | —      | `` Ctrl+Shift+` ``    |
+| การเปลี่ยนแปลงถัดไป (Next Change)        | `⌃⌥⇧↓` | `Ctrl+Alt+Shift+Down` |
+| การเปลี่ยนแปลงก่อนหน้า (Previous Change) | `⌃⌥⇧↑` | `Ctrl+Alt+Shift+Up`   |
+| การเปลี่ยนแปลงล่าสุด (Recent Changes)    | `⌥⇧C`  | `Alt+Shift+C`         |
+
+## หน้าต่างเครื่องมือ (Tool windows)
+
+| คำสั่ง                                                        | macOS   | Windows / Linux    |
+| ------------------------------------------------------------- | ------- | ------------------ |
+| Project                                                       | `⌘1`    | `Alt+1`            |
+| Bookmarks                                                     | `⌘2`    | `Alt+2`            |
+| Find                                                          | `⌘3`    | `Alt+3`            |
+| Run                                                           | `⌘4`    | `Alt+4`            |
+| Debug                                                         | `⌘5`    | `Alt+5`            |
+| Problems                                                      | `⌘6`    | `Alt+6`            |
+| Structure                                                     | `⌘7`    | `Alt+7`            |
+| Services                                                      | `⌘8`    | `Alt+8`            |
+| Git                                                           | `⌘9`    | `Alt+9`            |
+| Commit                                                        | `⌘0`    | `Alt+0`            |
+| Terminal                                                      | `⌥F12`  | `Alt+F12`          |
+| ซ่อนหน้าต่างเครื่องมือทั้งหมด (Hide All Tool Windows)         | `⇧⌘F12` | `Ctrl+Shift+F12`   |
+| ขยายหน้าต่างเครื่องมือให้เต็มพื้นที่ (Maximize Tool Window)   | `⇧⌘'`   | `Ctrl+Shift+'`     |
+| ข้ามไปยังหน้าต่างเครื่องมือล่าสุด (Jump to Last Tool Window)  | `F12`   | `F12`              |
+| ซ่อนหน้าต่างเครื่องมือที่ใช้งานอยู่ (Hide Active Tool Window) | `⇧⎋`    | `Shift+Escape`     |
+| โฟกัสที่ตัวแก้ไข (Focus Editor)                               | `⎋`     | `Escape`           |
+| งาน Agent ใหม่ (New Agent Task)                               | `⇧⌘I`   | `Ctrl+Alt+Shift+I` |
+
+## ไฟล์ แท็บ และมุมมอง
+
+| คำสั่ง                                                              | macOS        | Windows / Linux         |
+| ------------------------------------------------------------------- | ------------ | ----------------------- |
+| การตั้งค่า (Settings…)                                              | `⌘,`         | `Ctrl+Alt+S`            |
+| โครงสร้างโปรเจกต์ (Project Structure…)                              | `⌘;`         | `Ctrl+Alt+Shift+S`      |
+| บันทึกเป็น (Save As…)                                               | `⇧⌘S`        | `Ctrl+Shift+S`          |
+| บันทึกทั้งหมด (Save All)                                            | `⌘S`         | `Ctrl+S`                |
+| ไฟล์ชั่วคราวใหม่ (New Scratch File…)                                | `⇧⌘N`        | `Ctrl+Alt+Shift+Insert` |
+| ดูตัวอย่างด่วนใน Project (Quick Preview (Project))                  | `Space`      | `Space`                 |
+| ปิดแท็บ (Close Tab)                                                 | `⌘W`         | `Ctrl+F4`               |
+| เลือกแท็บถัดไป (Select Next Tab)                                    | `⌃→` / `⇧⌘]` | `Alt+Right`             |
+| เลือกแท็บก่อนหน้า (Select Previous Tab)                             | `⌃←` / `⇧⌘[` | `Alt+Left`              |
+| สลับสคีมอย่างรวดเร็ว (Quick Switch Scheme…)                         | `` ⌃` ``     | `` Ctrl+` ``            |
+| ขยายขนาด IDE (Zoom In IDE)                                          | `⌃⌥=`        | `Alt+Shift+=`           |
+| ย่อขนาด IDE (Zoom Out IDE)                                          | `⌃⌥-`        | `Alt+Shift+-`           |
+| รีเซ็ตการซูม IDE (Reset IDE Zoom)                                   | `⌃⌥0`        | `Alt+Shift+0`           |
+| เพิ่มขนาดฟอนต์ในตัวแก้ไขทั้งหมด (Increase Font Size in All Editors) | `⌃⇧.`        | `Alt+Shift+.`           |
+| ลดขนาดฟอนต์ในตัวแก้ไขทั้งหมด (Decrease Font Size in All Editors)    | `⌃⇧,`        | `Alt+Shift+,`           |
+| สลับโหมดเต็มหน้าจอ (Toggle Full Screen)                             | `⌃⌘F`        | —                       |

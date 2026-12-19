@@ -1,0 +1,109 @@
+---
+title: "Refactoring"
+description: "Rename, introduce และ extract, inline, move, change signature และ safe delete พร้อมรายละเอียดว่าตัวไหนต้องพึ่ง language server"
+---
+
+เมนู **Refactor** รวมการทำ refactoring แบบ IntelliJ IDEA พร้อมปุ่มลัดที่คุ้นเคย การทำงานส่วนใหญ่ดำเนินการโดย language server ของไฟล์นั้น ดังนั้นสิ่งที่ใช้ได้จึงขึ้นอยู่กับภาษา: Rename ใช้งานได้เกือบทุกภาษา ส่วน Extract Method, Inline หรือ Change Signature จะปรากฏเฉพาะเมื่อเซิร์ฟเวอร์รองรับ เมื่อไม่สามารถทำ refactoring ณ ตำแหน่งเคอร์เซอร์ได้ จะมีข้อความบอกเหตุผล (เช่น "Cannot perform refactoring. Select the code to extract")
+
+## Refactor This
+
+| คำสั่ง             | macOS | Windows / Linux    |
+| ------------------ | ----- | ------------------ |
+| **Refactor This…** | `⌃T`  | `Ctrl+Alt+Shift+T` |
+
+**Refactor This…** จะแสดงเฉพาะ refactoring ที่ใช้ได้ ณ ตำแหน่งเคอร์เซอร์หรือส่วนที่เลือกไว้ โดยเริ่มจากรายการด้านล่าง ตามด้วย refactoring อื่น ๆ ที่ language server มีให้ ณ จุดนั้น (เช่น "Convert to arrow function" ใน TypeScript)
+
+## Refactoring ที่มีให้ใช้งาน
+
+| Refactoring              | macOS | Windows / Linux | ทำงานผ่าน                                                        |
+| ------------------------ | ----- | --------------- | ---------------------------------------------------------------- |
+| **Rename…**              | `⇧F6` | `Shift+F6`      | Language server; ตัวแปรท้องถิ่น (local) ทำได้แม้ไม่มีเซิร์ฟเวอร์ |
+| **Change Signature…**    | `⌘F6` | `Ctrl+F6`       | Java และ Python (หน้าต่าง dialog); ภาษาอื่น: language server     |
+| **Introduce Variable…**  | `⌥⌘V` | `Ctrl+Alt+V`    | Language server; กรณีไม่ซับซ้อนทำได้แม้ไม่มีเซิร์ฟเวอร์          |
+| **Introduce Constant…**  | `⌥⌘C` | `Ctrl+Alt+C`    | Language server; กรณีไม่ซับซ้อนทำได้แม้ไม่มีเซิร์ฟเวอร์          |
+| **Introduce Field…**     | `⌥⌘F` | `Ctrl+Alt+F`    | Language server                                                  |
+| **Introduce Parameter…** | `⌥⌘P` | `Ctrl+Alt+P`    | Language server                                                  |
+| **Extract Method…**      | `⌥⌘M` | `Ctrl+Alt+M`    | Language server                                                  |
+| **Extract Interface…**   | —     | —               | Java (หน้าต่าง dialog); TypeScript: language server              |
+| **Extract Type Alias…**  | —     | —               | TypeScript, JavaScript (`@typedef`): language server             |
+| **Inline…**              | `⌥⌘N` | `Ctrl+Alt+N`    | Language server                                                  |
+| **Move…**                | `F6`  | `F6`            | Language server หรือ Python (symbol); IDE (ไฟล์)                 |
+| **Safe Delete…**         | `⌘⌦`  | `Alt+Delete`    | IDE โดยใช้ข้อมูลการอ้างอิงจากเซิร์ฟเวอร์                         |
+| **Pull Members Up…**     | —     | —               | Java; PHP เมื่อใช้ Phoxite                                       |
+| **Push Members Down…**   | —     | —               | Java; PHP เมื่อใช้ Phoxite                                       |
+
+## Rename
+
+<Steps>
+  <Step title="เริ่มการเปลี่ยนชื่อ">
+    วางเคอร์เซอร์บนชื่อแล้วกด `⇧F6` / `Shift+F6` ชื่อนั้นจะแก้ไขได้ทันทีในตำแหน่งเดิม และจุดอื่น ๆ
+    ที่ใช้ชื่อนี้ในไฟล์จะเปลี่ยนตามขณะคุณพิมพ์
+  </Step>
+  <Step title="ยืนยันหรือยกเลิก">
+    กด `↵` / `Enter` หรือ `⇥` / `Tab` เพื่อนำการเปลี่ยนชื่อไปใช้ทั่วทั้งโปรเจกต์ กด `Esc` เพื่อคืนค่าชื่อเดิม
+  </Step>
+  <Step title="ใช้หน้าต่าง dialog เพื่อดูตัวเลือกเพิ่มเติม">
+    กด `⇧F6` / `Shift+F6` ซ้ำอีกครั้งเพื่อเปิดหน้าต่าง dialog การเปลี่ยนชื่อแทน
+  </Step>
+</Steps>
+
+เมื่อการเปลี่ยนแปลงกระทบมากกว่าหนึ่งไฟล์ หรือมีการเปลี่ยนชื่อหรือย้ายไฟล์ หน้าต่างตัวอย่าง (preview) จะแสดงรายชื่อไฟล์ที่ได้รับผลกระทบก่อนเขียนลงดิสก์ ยืนยันด้วย **Do Refactor** หากเซิร์ฟเวอร์อาจหาจุดอ้างอิงไม่ครบ (เช่น ขณะที่ยังโหลดโปรเจกต์ไม่เสร็จ) หน้าต่างตัวอย่างจะแจ้งเตือนไว้และปุ่มจะเปลี่ยนเป็น **Rename Anyway**
+
+หากไม่มี language server ทำงานอยู่ จะสามารถเปลี่ยนชื่อได้เฉพาะตัวแปรท้องถิ่นโดยอ้างอิงจาก syntax tree ส่วน member, type และ symbol ข้ามไฟล์อื่น ๆ ต้องรอให้เซิร์ฟเวอร์พร้อมก่อน
+
+## Introduce และ Extract
+
+**Introduce Variable**, **Introduce Constant**, **Introduce Field**, **Introduce Parameter** และ **Extract Method** ทำงานดังนี้:
+
+1. เลือกนิพจน์หรือชุดคำสั่ง หากวางเพียงเคอร์เซอร์ไว้ จะมีรายการตัวเลือกของนิพจน์รอบ ๆ จุดนั้นขึ้นมาให้เลือก โดยแต่ละรายการจะถูกไฮไลต์เมื่อคุณเลื่อนผ่าน
+2. หากนิพจน์นั้นปรากฏหลายครั้ง ให้เลือกว่าจะแทนที่เฉพาะจุดนี้หรือทั้งหมด (**Multiple occurrences found**)
+3. จากนั้นแก้ไขชื่อใหม่ได้ทันทีในตำแหน่งเดิม กด `↑` / `↓` เพื่อเลื่อนดูชื่อที่แนะนำ และกด `↵` / `Enter` เพื่อยืนยัน
+
+เมื่อ language server ไม่สามารถช่วยได้ คำสั่ง Introduce Variable และ Introduce Constant ยังคงทำงานจาก syntax tree ได้ในกรณีที่ชัดเจน และจะปฏิเสธพร้อมคำแนะนำในกรณีอื่น
+
+## ย้าย คัดลอก และเปลี่ยนชื่อไฟล์
+
+ในหน้าต่าง Project คำสั่ง **Rename…** (`⇧F6` / `Shift+F6`), **Move…** (`F6`, ลากและวาง หรือตัดแล้ววาง) และ **Copy…** (`F5`, คัดลอกและวาง หรือ `⌥`-ลาก / `Alt`-ลาก) จะเปิดหน้าต่าง dialog ขึ้นมา เมื่อเปิดใช้งาน **Search for references** การอ้างอิงถึงไฟล์นั้นจะถูกอัปเดตผ่าน language server ที่รองรับ (เช่น import ใน TypeScript); สำหรับ import ของ Python ตัว IDE จะเป็นผู้อัปเดตให้เอง และ **Search in comments and strings** จะช่วยค้นหาในคอมเมนต์และสตริงด้วย โดยการเปลี่ยนแปลงทั้งหมดจะแสดงในหน้าต่างตัวอย่างก่อนเสมอ
+
+ในตัวแก้ไขโค้ด การใช้ **Move…** กับ symbol จะเรียกใช้ move refactoring ของเซิร์ฟเวอร์ในภาษาที่รองรับ สำหรับ Java ระบบจะถามปลายทางที่จะย้ายไป: top-level class จะย้ายไปยัง package อื่น (package declaration, import และการอ้างอิงทั้งหมดจะตามไปด้วย), static member หรือ nested class ย้ายไปยังคลาสอื่น, instance method ย้ายไปยังคลาสของฟิลด์หรือพารามิเตอร์ตัวใดตัวหนึ่ง โดยคำเตือนต่าง ๆ จะถูกให้ยืนยันใน **Problems Detected** ก่อน
+
+ใน Python คำสั่ง **Move…** (`F6`) ในไฟล์ `.py` จะย้ายฟังก์ชัน คลาส และตัวแปรระดับบนสุด (top-level) ไปยังโมดูลอื่น หน้าต่าง dialog จะแสดงรายการทั้งหมด (รายการที่ตำแหน่งเคอร์เซอร์จะถูกติ๊กไว้) และรับปลายทาง **To file** เป็นพาธ `.py` ภายในโปรเจกต์ซึ่งอาจยังไม่มีไฟล์อยู่จริงก็ได้ Decorator และคอมเมนต์ด้านบนจะย้ายตามไปด้วย ทั้งสองโมดูลจะได้รับ import ที่จำเป็น และคำสั่ง `from … import` รวมถึงการใช้งานแบบ `module.name` ทั่วทั้งโปรเจกต์ รวมไฟล์ที่เปิดแก้ไขค้างไว้โดยยังไม่บันทึก จะชี้ไปยังโมดูลใหม่ ชื่อที่มีนิยามซ้ำอยู่ที่ปลายทางจะถูกปฏิเสธ ส่วนกรณี import cycle, `import *`, สตริงที่อ้างชื่อโมดูลเดิม และกรณีคล้ายกันจะถูกรายการขึ้นมาให้ยืนยันก่อน ทั้งนี้ไม่สามารถย้ายเมธอดของคลาสได้ โดยความสามารถนี้รันด้วย Python ของ **pylsp-rope (Python refactorings)**
+
+## Safe Delete
+
+<Steps>
+  <Step title="เริ่มต้น">
+    วางเคอร์เซอร์บนตำแหน่งประกาศแล้วกด `⌘⌦` / `Alt+Delete` หรือใช้ **Safe Delete…** กับไฟล์ในหน้าต่าง Project
+  </Step>
+  <Step title="ยืนยัน">ยืนยันการลบ คุณสามารถเลือกค้นหาในคอมเมนต์และสตริงได้ด้วย</Step>
+  <Step title="ตรวจสอบการใช้งาน">
+    หาก symbol นั้นยังถูกใช้งานอยู่ **Usages Detected** จะเสนอ **View Usages**, **Delete Anyway** หรือ **Cancel**
+    หากไม่มีการใช้งานแล้ว ตำแหน่งประกาศจะถูกลบออกพร้อม doc comment และ annotation ในหนึ่งขั้นตอนที่ undo กลับได้
+  </Step>
+</Steps>
+
+## Pull Members Up และ Push Members Down
+
+คำสั่งเหล่านี้ใช้ย้ายฟิลด์และเมธอดระหว่างคลาสกับ superclass หรือ subclass ในภาษา Java และในภาษา PHP (เมธอด พร็อพเพอร์ตี้ และค่าคงที่) เมื่อใช้ Phoxite เป็น PHP server หน้าต่าง dialog จะให้คุณเลือก member และปลายทาง โดยปัญหาที่อาจเกิดจากการย้ายจะแสดงใน **Problems Detected** ก่อนดำเนินการต่อ สำหรับ Java ความสามารถนี้มาจากส่วนขยายที่รวมมากับ OpenIDEA และสำหรับ PHP มาจาก Phoxite จึงไม่มีให้ใช้ในภาษาอื่นหรือ PHP server ตัวอื่น
+
+## Extract Interface
+
+ใน Java คำสั่ง **Refactor › Extract Interface…** จะสร้าง interface จากคลาสของไฟล์ปัจจุบัน ในหน้าต่าง dialog ให้กรอกชื่อ interface เลือก package และติ๊กเลือกเมธอด (และค่าคงที่) ที่ต้องการประกาศ ปุ่ม **Refactor** จะสร้าง interface ทำให้คลาส implement interface นั้น แทนที่คลาสด้วย interface ในทุกจุดที่เป็นไปได้ และเปิดไฟล์ใหม่ขึ้นมา ส่วนปุ่ม **Preview** จะแสดงรายการเปลี่ยนแปลงให้ดูก่อน
+
+ใน TypeScript ให้เลือก object type literal (เช่น `{ name: string; age: number }`) แล้วเลือก **Refactor › Extract Interface…** ตัว language server จะประกาศ `interface` ให้และนำมาใช้แทนที่จุดเดิม ส่วน **Refactor › Extract Type Alias…** จะทำแบบเดียวกันด้วยการประกาศ `type` สำหรับประเภทข้อมูลใด ๆ ที่เลือกไว้ และใน JavaScript จะเพิ่ม JSDoc `@typedef` ให้ จากนั้นชื่อใหม่จะสามารถแก้ไขชื่อได้ทันทีในตำแหน่งเดิมเหมือนหลังใช้ **Introduce Variable…** หากเซิร์ฟเวอร์ไม่มีอะไรให้แตกออกมาได้ ณ ส่วนที่เลือก ตัวแก้ไขจะแจ้งให้ทราบ
+
+## Change Signature
+
+ใน Java คำสั่ง **Change Signature…** (`⌘F6`) บนเมธอดจะเปิดหน้าต่าง dialog เพื่อเปลี่ยน visibility ประเภทค่าคืนกลับ และชื่อ รวมถึงเพิ่ม ลบ และจัดลำดับพารามิเตอร์ใหม่ พารามิเตอร์ใหม่จำเป็นต้องระบุค่าเริ่มต้นซึ่งจะถูกส่งไปให้ทุกจุดที่เรียกใช้งานอยู่เดิม ตัวเลือก **Delegate via overloading method** จะเก็บ signature เดิมไว้เป็น overload ที่เรียกต่อไปยัง signature ใหม่ บรรทัดตัวอย่างจะแสดงรูปแบบประกาศที่ได้ ปุ่ม **Refactor** จะอัปเดตเมธอด override และจุดเรียกทั้งหมดในขั้นตอนเดียว ส่วน **Preview** จะแสดงรายการเปลี่ยนแปลงก่อน ในภาษาอื่นคำสั่งนี้จะปรากฏเมื่อเซิร์ฟเวอร์มี code action สำหรับเขียน signature ใหม่ให้
+
+ใน Python คำสั่ง **Change Signature…** บนฟังก์ชัน เมธอด หรือคลาส (`__init__` ของคลาสนั้น) จะเปิดหน้าต่าง dialog แบบเดียวกันที่มีช่อง **Name** และตารางของ **Name** กับ **Default value** แถวสามารถเป็น `*args`, `**kwargs` หรือตัวคั่น `*` (ตามด้วย keyword-only) และ `/` (ก่อนหน้าเป็น positional-only) โดยช่องตัวอย่างจะแสดง `def` ที่ได้ พารามิเตอร์ใหม่ต้องมีค่าเริ่มต้นเพื่อให้จุดเรียกเดิมยังใช้งานได้ การเปลี่ยนชื่อพารามิเตอร์จะเปลี่ยนทั้งในเนื้อฟังก์ชันและใน keyword argument การระบุ type annotation, ประเภทค่าคืนกลับ และ decorator จะถูกคงไว้ครบ การเปลี่ยนแปลงจะครอบคลุมถึงตัวฟังก์ชัน เมธอดที่ override และทุกจุดที่เรียก รวมถึงในไฟล์ที่แก้ไขค้างไว้โดยยังไม่บันทึก ภายในหนึ่งขั้นตอนที่ undo ได้ จุดเรียกที่ rope และ type checker จับคู่ไม่ได้ (เช่น การ unpack `*args`, การเรียกที่มีคอมเมนต์คั่นระหว่างอาร์กิวเมนต์) จะแสดงขึ้นมาให้ยืนยันและคงไว้ตามเดิม ความสามารถนี้รันบน rope จาก **pylsp-rope (Python refactorings)** ใน **Settings › Languages & Frameworks › Language Servers** ซึ่ง IDE จะเสนอให้ติดตั้งหากยังไม่มี
+
+## Undo
+
+การทำ refactoring ถือเป็นหนึ่งขั้นตอนการ undo แม้ว่าจะแก้ไขหลายไฟล์ก็ตาม หลังการทำ refactoring ข้ามหลายไฟล์ การแจ้งเตือนจะเสนอปุ่ม **Undo** (และตามด้วย **Redo**) ให้
+
+## ข้อจำกัด
+
+- Refactoring อื่นนอกเหนือจาก Rename, Safe Delete และการทำงานสำรองจาก syntax tree จำเป็นต้องมี language server ที่กำลังทำงานและรองรับคำสั่งนั้น ตรวจสอบวิดเจ็ต **Language Services** บนแถบสถานะหากพบว่าคำสั่งหายไป
+- นอกเหนือจาก Java และ Python คำสั่ง Change Signature จะปรากฏเฉพาะเมื่อเซิร์ฟเวอร์รองรับการเขียน signature ใหม่เป็น code action เท่านั้น ใน Python การเรียก constructor ของ subclass (`Child()` ที่ไม่มี `__init__` ของตัวเอง) และการเรียกผ่านชื่อที่ type checker ตามไม่ได้อาจไม่ถูกอัปเดต
+- ไม่มี structural search-and-replace refactoring ในเมนูนี้ ให้ดู **Edit › Find › Replace Structurally…** ใน [Inspections](/th/guide/inspections)

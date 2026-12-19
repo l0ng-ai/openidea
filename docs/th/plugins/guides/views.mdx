@@ -1,0 +1,471 @@
+---
+title: "มุมมองและส่วนตกแต่ง (Views and decorations)"
+description: "Tool window, custom editor, web view, โหนดใน Services, แท็บเอดิเตอร์และเทอร์มินัลที่เปิดจากโค้ด รวมถึงส่วนตกแต่งในเอดิเตอร์และ Project tree"
+---
+
+ปลั๊กอินสามารถวาง UI ไว้ได้ในหลายตำแหน่ง:
+
+| ตำแหน่ง                                   | การประกาศ                                             | เนื้อหา                                                               |
+| ----------------------------------------- | ----------------------------------------------------- | --------------------------------------------------------------------- |
+| Tool window                               | `[[contributes.views]]`                               | เรนเดอร์ด้วยโค้ด (tree, list, form, table, message, HTML) หรือเว็บเพจ |
+| Tool window **Services**                  | `[[contributes.views]]` พร้อม `location = "services"` | Tree ที่เรนเดอร์ด้วยโค้ด พร้อมหน้าต่างรายละเอียดด้านข้าง              |
+| เอดิเตอร์สำหรับไฟล์เฉพาะ                  | `[[contributes.customEditors]]`                       | เรนเดอร์ด้วยโค้ดหรือเว็บเพจ; ใช้เอกสารข้อความร่วมกับไฟล์นั้น          |
+| แท็บเอดิเตอร์และเทอร์มินัล                | ไม่ต้องประกาศ (เปิดจากโค้ด)                           | แท็บเนื้อหา, แท็บล็อก, เซสชันเทอร์มินัล, ช่อง Output                  |
+| คำอธิบายประกอบในเอดิเตอร์และ Project tree | ไม่ต้องประกาศ (ตั้งค่าจากโค้ด)                        | Decorations                                                           |
+
+Gutter marker และปุ่มบน gutter เป็น editor provider: ดูที่
+[ฟีเจอร์ภาษา](/th/plugins/guides/language-features) ส่วนไอคอนไฟล์ดูได้ที่
+[ธีมไอคอน](/th/plugins/guides/icon-themes)
+
+## ประกาศ tool window
+
+```toml
+[[contributes.views]]
+id = "todos"
+title = "TODO Example"
+icon = "search"            # ชื่อไอคอนของ IDE (สูงสุด 64 ไบต์) หรือ SVG ในแพ็กเกจ
+location = "right"         # left, right (ค่าเริ่มต้น), bottom, services
+```
+
+| ฟิลด์       | API | หมายเหตุ                                                                                                                                       |
+| ----------- | --- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`        | 1.0 | ไม่ซ้ำกันภายในปลั๊กอิน                                                                                                                         |
+| `title`     | 1.0 | 1–256 ไบต์ แปลผ่านแคตตาล็อกของปลั๊กอิน                                                                                                         |
+| `icon`      | 1.0 | ชื่อไอคอนหรือ `.svg` ในแพ็กเกจ (ไม่เกิน 64 KiB, ผ่านการ sanitize)                                                                              |
+| `location`  | 1.0 | `left`, `right`, `bottom`; ส่วน `services` ต้องใช้ API 1.3                                                                                     |
+| `web`       | 1.0 | หน้าเว็บในแพ็กเกจ (`web/index.html`) แทนเนื้อหาที่เรนเดอร์ด้วยโค้ด ดู _Web views_                                                              |
+| `group`     | 1.3 | มุมมองของปลั๊กอินเดียวกันที่มี `group` เดียวกันจะใช้ tool window ร่วมกัน หนึ่งแท็บต่อมุมมอง ตามลำดับที่ประกาศไว้                               |
+| `when`      | 1.3 | นิพจน์ `when`; เมื่อเป็นเท็จ มุมมองจะถูกซ่อนจากแถบ stripe และแท็บของกลุ่ม โดยไม่ถูกเรนเดอร์หรือ activate                                       |
+| `secondary` | 1.3 | `true` จะวางไว้ในส่วนรองของ dock: **Left Bottom**, **Right Bottom** หรือ **Bottom Right** หากผู้ใช้ย้ายตำแหน่งไว้แล้ว ตำแหน่งที่บันทึกไว้จะชนะ |
+| `detail`    | 1.3 | `true` จะแสดงแท็บรายละเอียดของรายการที่เลือกใน tree หรือ list ข้างๆ กัน (ใช้ไม่ได้กับ `web`)                                                   |
+| `header`    | 1.3 | `none` สำหรับ tool-window web view ที่ไม่ได้จัดกลุ่มซึ่งวาดแถบด้านบนเอง (ดู _Web views_) ค่าเริ่มต้นคือ `default`                              |
+
+มุมมองที่ไม่มี `web` จำเป็นต้องมีโค้ด (`wasm`) การแสดงมุมมองจะกระตุ้นให้ปลั๊กอินทำงาน (`on-view:<id>`)
+
+### มุมมองแบบจัดกลุ่มและแบบมีเงื่อนไข
+
+```toml
+engines.openidea = "^1.3"
+
+[[contributes.views]]
+id = "endpoints"
+title = "Spring"
+group = "spring"
+when = "workspaceContains:pom.xml || workspaceContains:build.gradle"
+
+[[contributes.views]]
+id = "beans"
+title = "Beans"
+group = "spring"
+when = "plugin.my-plugin.ready"
+```
+
+การประกาศรายการแรกของกลุ่มจะเป็นตัวกำหนดชื่อหน้าต่าง ไอคอน ตำแหน่ง และ `secondary`
+แม้ว่ามุมมองนั้นกำลังถูกซ่อนอยู่ และหน้าต่างจะหายไปเมื่อทุกแท็บถูกซ่อน แท็บจะโหลดเมื่อถูกเลือกครั้งแรกและยังคง
+mount อยู่ตราบใดที่เงื่อนไขยังเป็นจริง ดังนั้น web view จึงรักษาสถานะไว้ได้เมื่อสลับแท็บ
+`when` จะถูกประเมินใหม่เมื่อ context เปลี่ยน, มีการสร้างหรือลบไฟล์ และเมื่อโปรเจกต์เปลี่ยน
+ฟิลด์เหล่านี้ควบคุมเพียงการมองเห็นเท่านั้น ไม่ได้ให้สิทธิ์การเข้าถึงใดๆ
+
+## เรนเดอร์มุมมองด้วยโค้ด
+
+ลงทะเบียน `register_plugin!(MyPlugin, views)` และ implement `openidea_plugin::views::Views`
+(WIT export `view-provider`) มุมมองคือข้อมูลที่ประกอบด้วยแถบเครื่องมือ (toolbar), เนื้อหา (body) และบรรทัดสถานะ (status)
+IDE จะวาดด้วยคอมโพเนนต์ของตัวเอง (รองรับธีม คีย์บอร์ด speed search) แล้วส่งสิ่งที่ผู้ใช้ทำกลับมา
+
+ตัวอย่างเช่น tool window ที่แสดงรายการคอมเมนต์ TODO:
+
+```rust
+use openidea_plugin::views::{Body, ListItem, View, ViewEvent, Viewport, Views};
+use openidea_plugin::{Error, Invocation, Location, TextQuery, host, register_plugin};
+
+fn query() -> TextQuery {
+    TextQuery { pattern: "TODO".into(), case_sensitive: true, ..Default::default() }
+}
+
+impl Views for TodoFinder {
+    fn render(&mut self, _view: &str, _viewport: Option<Viewport>, ctx: &Invocation) -> Result<View, Error> {
+        let found = ctx.project().ok_or("Open a project first")?.search_text(&query(), 500)?;
+        let items = found
+            .matches
+            .into_iter()
+            .map(|m| {
+                let detail = format!("{}:{}", m.location.path, m.location.range.start.line + 1);
+                ListItem::new(&serde_json::to_string(&m.location).unwrap(), &m.line).detail(&detail)
+            })
+            .collect();
+        Ok(View {
+            toolbar: vec![],
+            body: Body::List(items),
+            status: found.limit_hit.then(|| "Showing the first 500 matches".into()),
+        })
+    }
+
+    fn handle(&mut self, _view: &str, event: ViewEvent, _ctx: &Invocation) -> Result<(), Error> {
+        if let ViewEvent::Activate(key) = event {
+            let location: Location = serde_json::from_str(&key).map_err(|e| Error::Invalid(e.to_string()))?;
+            host::open_location(&location.path, location.range.start.line, location.range.start.character)?;
+        }
+        Ok(())
+    }
+}
+
+register_plugin!(TodoFinder, views);
+```
+
+เมื่อเนื้อหาเปลี่ยน ให้เรียก `host::refresh_view(view)` แล้ว IDE จะเรียก `render` ใหม่อีกครั้ง
+`host::reveal_view(view)` จะนำมุมมองหนึ่งของปลั๊กอินขึ้นมาด้านหน้าในหน้าต่างที่เรียก
+สำหรับ tool window `ctx.editor()` คือ text editor ที่ใช้งานอยู่ของหน้าต่างนั้น ทำให้ปุ่มบน toolbar
+ทำงานกับสิ่งที่ผู้ใช้กำลังแก้ไขได้
+
+### ป้ายตัวเลขบนแถบ Stripe (API 1.21)
+
+เรียก `host::set_view_badge(view, badge)` เพื่อแสดงตัวเลขหรือเครื่องหมายสั้นๆ บน `[[contributes.views]]`
+ที่ปลั๊กอินประกาศไว้ในหน้าต่างที่เรียก (ไม่ต้องใช้ capability):
+
+```rust
+let count = findings.len();
+host::set_view_badge("findings", (count > 0).then(|| count.to_string()).as_deref())?;
+// หรือล้างออกโดยตรง:
+host::set_view_badge("findings", None)?;
+```
+
+- ข้อความป้ายยาวได้สูงสุด 4 อักขระ (ค่าที่ยาวกว่านี้หรือมีอักขระควบคุมจะล้มเหลวด้วย `Error::Invalid`)
+- ตัวเลขที่มากกว่า 99 จะแสดงเป็น `"99+"`; ค่า `None`, `""` หรือ `"0"` จะล้างป้ายออก
+- ป้ายมีขอบเขตเฉพาะหน้าต่างที่เรียก จะถูกล้างเมื่อปลั๊กอินถูกปิดใช้งาน โหลดใหม่ หรือถอนการติดตั้ง
+  และถูกซ่อนเมื่อปิดการตั้งค่า **Settings › Appearance › Tool Windows › Show tool window badges**
+- ในมุมมองแบบจัดกลุ่ม (`group = ...`) ป้ายของแต่ละมุมมองสมาชิกจะปรากฏบนแท็บของตัวเอง
+  ส่วนไอคอนบนแถบ stripe จะแสดงผลรวมของป้ายตัวเลขที่มองเห็นอยู่ (จำกัดไม่เกิน `"99+"`)
+  หรือข้อความของสมาชิกตัวแรกที่แสดงป้ายหากมีป้ายใดไม่ใช่ตัวเลข
+- การส่งมุมมองที่ไม่ได้ประกาศไว้จะคืนค่า `Error::NotFound`
+
+### ชนิดของ Body
+
+| Body                                 | หมายเหตุ                                                                                                                                                                                 |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Body::Message(text)`                | ข้อความจัดกึ่งกลาง: สำหรับสถานะว่างและข้อผิดพลาด สร้างได้ด้วย `View::message(text)`                                                                                                      |
+| `Body::Tree(items)`                  | รายการแบบแบนของ `TreeItem` โดย `parent` อ้างถึง key ที่อยู่ก่อนหน้า `.expandable(expanded)` แสดงปุ่มกางก่อนที่รู้ลูก; `Expand` จะร้องขอลูกเมื่อถูกกาง                                    |
+| `Body::List(items)`                  | `ListItem::new(key, label)` พร้อม `.icon()` และ `.detail()` (ข้อความสีเทาหลัง label)                                                                                                     |
+| `Body::Form(fields)`                 | `Field::new(key, label, value)`: `Text`, `Multiline`, `Checkbox`, `Choice(options, chosen)` และ API 1.3 เพิ่ม `FieldValue::label(text)` กับ `FieldValue::readonly_text(text, multiline)` |
+| `Body::Table(table)`                 | `columns`, `total_rows`, `first_row`, `rows`, `editable` IDE จะขอเฉพาะแถวที่กำลังแสดง (`viewport`); `Viewport::range(viewport, total, default_rows)` ใช้จำกัดช่วงให้พอดี                 |
+| `Body::sortable_table(&table, sort)` | ตารางที่คลิกหัวคอลัมน์ได้ การคลิกจะส่งคอลัมน์และทิศทาง (`ViewEvent::sort()`); ให้เรียงข้อมูลแถวของคุณแล้ว render ใหม่                                                                    |
+| `Body::Html(html)`                   | HTML ภายในเฟรมแบบ sandbox (ด้านล่าง)                                                                                                                                                     |
+
+ปุ่มบน toolbar: `View::new(body).button(Button::new("refresh", "Refresh").icon("refresh"))`
+และ `.status("12 items")`
+
+`icon` ของรายการหรือปุ่มสามารถเป็นชื่อไอคอนของ IDE, ไอคอนปลั๊กอินที่ลงทะเบียนไว้ หรือภาพแรสเตอร์ขนาดเล็กในรูป `data:` URI
+(`data:image/png;base64,…`; PNG, JPEG, GIF หรือ WebP ไม่เกิน 64 KiB) โดยวาดที่ขนาดของไอคอน เช่น รูปโปรไฟล์หรือป้ายสถานะ pipeline
+ให้ดึงภาพมาเอง (ต้องขอสิทธิ์ `net`) แล้วส่งเข้ามาแบบ inline เนื่องจาก IDE จะไม่โหลด URL สำหรับไอคอน
+โฮสต์รุ่นเก่ากว่าจะแสดงไอคอนไฟล์ทั่วไปแทน
+
+### เหตุการณ์ (Events)
+
+`ViewEvent` มี `Button(id)`, `Activate(key)` (ดับเบิลคลิกหรือ Enter), `Select(key)`,
+`Expand(key)`, `Collapse(key)`, `Field(key, value)` (`true`/`false` สำหรับ checkbox),
+`Cell { row, column, value }`, `InsertRow(before)`, `DeleteRows(rows)` และ `Message(text)`
+จาก HTML body การคลิกแถวตารางและกด Space ถอดรหัสด้วย `event.table_select()`;
+ดับเบิลคลิกและ Enter ถอดรหัสด้วย `event.table_activate()` (API 1.3, เลขแถวแบบ 0-based สัมบูรณ์)
+
+Body, field และ event ที่เพิ่มเข้ามาใน API รุ่นใหม่กว่าจะเดินทางมาเป็น `Other { kind, data }`:
+IDE ที่ไม่รู้จัก body ชนิดนั้นจะแจ้งว่าต้องอัปเดต และจะละเว้น field type ที่ไม่รู้จักออกไป
+เมนูคลิกขวาของรายการใช้ `viewItem.context` (ดู
+[คำสั่งและแอ็กชัน](/th/plugins/guides/commands#menus)) คำสั่งที่เมนูนี้นำเสนอสำหรับรายการที่เลือกอยู่
+เมื่อถูกเรียกจากคีย์ลัด (หรือ Find Action) ขณะที่มุมมองมีโฟกัสคีย์บอร์ด จะได้รับ key ของรายการนั้นเป็นอาร์กิวเมนต์เช่นเดียวกับการกดจากเมนู
+และเป็น `None` เมื่อไม่มีรายการใดถูกเลือก
+
+## Custom editors
+
+Custom editor ใช้เปิดไฟล์ที่ตรงกับ pattern ที่กำหนด และแก้ไขเอกสารข้อความของไฟล์นั้น:
+
+```toml
+[[contributes.customEditors]]
+id = "table"
+title = "Table"
+patterns = ["*.csv", "*.tsv"]   # glob ชื่อไฟล์ 1–16 รูปแบบ ห้ามมีไดเรกทอรี
+priority = "default"            # หรือ "option": เปิดผ่าน Open With เท่านั้น
+layout = "tab"                  # "tab", "split", "preview" หรือ "tabs" (แท็บ Text/มุมมองด้านล่างใน API 1.24)
+# web = "web/index.html"        # หน้าเว็บแทนเนื้อหาที่เรนเดอร์ด้วยโค้ด
+```
+
+- `priority = "default"` จะเปิดไฟล์ที่ตรงกันในเอดิเตอร์ของปลั๊กอินทันที; ส่วน `"option"` จะเปิดให้เลือกผ่าน
+  **Open With** คำสั่ง **Open as Text** จะเปิดด้วย text editor; ส่วนปุ่ม "view source" ของปลั๊กอินเองทำแบบเดียวกันได้ด้วย
+  `host::open_editor_as_text(path, selection)` (`editor.open-as-text`, API 1.19)
+  ซึ่งเปิดไฟล์เหมือน `host::open_editor` แต่จะเปิดใน text editor เสมอ
+- `layout = "split"` หรือ `"preview"` จะเปิดไฟล์ใน text editor โดยมีเอดิเตอร์ของปลั๊กอินอยู่ข้างๆ
+  พร้อมปุ่มสลับ **Editor Only** / **Editor and Preview** / **Preview Only** บนแถบแท็บเหมือน Markdown
+  โดยค่าที่ระบุคือเลย์เอาต์เริ่มต้นเมื่อเปิดไฟล์ ส่วน `"tabs"` (API 1.24) จะครอบ text editor ด้วยแถบแท็บด้านล่าง
+  (`Text` | `<title>`) ที่เริ่มต้นบน **Text** และสลับไปยังมุมมองของปลั๊กอินเมื่อคลิก (หรือเมื่อเรียกด้วย `host::reveal_view`)
+  โดยยังคงเปิดเอกสารข้อความไว้ด้านล่าง และการเรียก `openLocation` จะสลับแท็บกลับมาที่ **Text**
+  ส่วน `"tab"` (ค่าเริ่มต้น) จะเปิดเป็นแท็บแยกของตัวเอง
+- ใน `render` และ `handle` ค่า `ctx.editor()` คือเอกสารของเอดิเตอร์นั้น อ่านด้วย `document()`
+  และแก้ไขด้วย `apply_edits(version, edits)` ตัว text editor ของไฟล์เดียวกันจะอัปเดตตาม, ใช้ประวัติ Undo/Redo ร่วมกัน
+  และ Save, เครื่องหมาย dirty กับหน้าต่างยืนยันก่อนปิดจะเป็นของเอกสารนั้น
+
+เอดิเตอร์ตาราง CSV จะแปลงการแก้ไขในตารางเป็นการแก้ไขข้อความ:
+
+```rust
+fn handle(&mut self, _view: &str, event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
+    let editor = ctx.editor().ok_or_else(|| Error::Invalid("the table editor needs a document".into()))?;
+    let doc = editor.document()?;
+    let edits = edits_for(&doc.text, &event)?;
+    if !edits.is_empty() {
+        // ล้าสมัยหากผู้ใช้พิมพ์ในมุมมองข้อความระหว่างนั้น; ตารางจะเรนเดอร์ใหม่อีกครั้ง
+        editor.apply_edits(doc.version, &edits)?;
+    }
+    Ok(())
+}
+```
+
+ต้องขอสิทธิ์ `editor.read` และ `editor.write`
+
+สำหรับไฟล์ไบนารีขนาดใหญ่ ให้ใช้ `binary = true` บน web custom editor ร่วมกับ `layout = "tab"`
+และ `engines.openidea = "^1.16"` IDE จะเปิดไฟล์โดยไม่สร้างเอกสารข้อความ หน้าเว็บจะได้รับเอกสารแบบอ่านอย่างเดียวพร้อมชื่อไฟล์
+และสามารถอ่านไฟล์ผ่าน web view bridge ได้
+
+ข้อความที่ส่งมาจาก binary editor จะแนบไฟล์ที่เปิดอยู่นั้นมาเป็น editor ในการเรียกปลั๊กอินด้วย
+
+หากคอมโพเนนต์ต้องการพาธไฟล์ ให้ส่งข้อความจากหน้าเว็บแล้วเรียก `host::pick_file` ขณะจัดการ view event (API 1.16)
+ซึ่งจะคืนค่าพาธบนโฮสต์ของโปรเจกต์ หรือ `None` หากผู้ใช้ยกเลิก ตัวอย่างเช่น ตัวดูไฟล์ Parquet
+สามารถเลือกชุดข้อมูลที่สองมาเปรียบเทียบกับไฟล์ที่เปิดอยู่ได้โดยใช้สิทธิ์ process ของ DuckDB ที่มีอยู่แล้ว
+ส่วนเนื้อหาไฟล์ให้ใช้เมธอด `openFile` และ `saveFile` ของหน้าเว็บ
+
+## HTML bodies
+
+`Body::Html` ทำงานภายในเฟรมแบบ sandbox: เป็น opaque origin ภายใต้ CSP ที่อนุญาตเฉพาะ inline script,
+inline style และภาพแบบ `data:` โดยไม่มีเครือข่ายและไม่มี IDE API สามารถสื่อสารกับปลั๊กอินได้ผ่าน
+`openidea.postMessage(text)` และ `openidea.onMessage(fn)` เท่านั้น ซึ่งจะส่งมาเป็น
+`ViewEvent::Message` และตอบกลับด้วย `host::post_view_message(view, text)`
+การ render ซ้ำจะโหลดเฟรมใหม่ทั้งหมด ดังนั้นควรให้หน้าเว็บเก็บสถานะของตัวเองไว้
+
+เฟรมจะเปลี่ยนตามธีมของ IDE โดยไม่ต้องโหลดใหม่ รูทของเฟรมจะมี `data-theme="light|dark"`
+และมีตัวแปร CSS เหล่านี้พร้อมค่าสีจริง:
+
+| ตัวแปร                                                                                                            | ความหมาย                                      |
+| ----------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| `--openidea-bg`, `--openidea-bg-elevated`, `--openidea-bg-hover`, `--openidea-bg-selected`, `--openidea-bg-input` | พื้นผิว (ตัวเฟรมเองโปร่งใส)                   |
+| `--openidea-fg`, `--openidea-fg-strong`, `--openidea-fg-muted`                                                    | ข้อความ                                       |
+| `--openidea-border`, `--openidea-focus-ring`, `--openidea-link`                                                   | เส้นขอบ, โฟกัส, ลิงก์                         |
+| `--openidea-accent`, `--openidea-fg-on-accent`                                                                    | สีเน้นและข้อความบนสีเน้น                      |
+| `--openidea-danger`, `--openidea-warning`, `--openidea-success`, `--openidea-info`                                | สีสถานะ                                       |
+| `--openidea-font-ui`, `--openidea-font-mono`, `--openidea-font-size`                                              | ฟอนต์ (ไม่สามารถใช้เว็บฟอนต์ที่มากับ IDE ได้) |
+
+สคริปต์ยังเข้าถึง `openidea.theme` (`{ dark, vars }`) และ `openidea.onThemeChange(fn)` ได้ด้วย
+ตัวแปรต่างๆ มีแต่เพิ่มเข้าในอนาคต (ไม่มีการลบ)
+
+## Web views
+
+มุมมองหรือ custom editor สามารถเป็นหน้าเว็บที่แพ็กมาพร้อมกับปลั๊กอินได้ สำหรับ UI ที่ body แบบ declarative
+ทำไม่ได้ (เช่น canvas หรือตัวแก้ไขแผนภาพ) และไม่จำเป็นต้องมีโค้ด Rust:
+
+```toml
+[[contributes.customEditors]]
+id = "preview"
+title = "Preview"
+patterns = ["*.dot", "*.gv"]
+layout = "split"
+web = "web/index.html"   # หน้าเว็บ; ไดเรกทอรีของมันคือขอบเขตไฟล์ที่โหลดได้
+```
+
+- ไดเรกทอรีของหน้าเว็บ (ห้ามเป็น root ของแพ็กเกจ) เป็นส่วนหนึ่งของการประกาศ: ทุกไฟล์ภายใต้ไดเรกทอรีนั้นจะถูกตรวจสอบ
+  (สูงสุด 4,096 ไฟล์และ 256 MiB, ห้ามมี symlink), ติดตั้ง และลงนามไปพร้อมกับแพ็กเกจ
+- หน้าเว็บโหลดเข้า `<iframe sandbox="allow-scripts">` จาก URL scheme ของ IDE เอง:
+  opaque origin, ไม่มีเครือข่าย, ไม่มี cookies หรือ storage และเข้าถึงได้เฉพาะไฟล์ของหน้าเว็บเอง
+  ให้ build ด้วยพาธแบบสัมพัทธ์ (ใน Vite: `base: "./"`)
+- อ็อบเจกต์ `openidea` แบบเดียวกับใน HTML body จะพร้อมใช้งานก่อนที่สคริปต์ของหน้าเว็บจะรัน พร้อมด้วยเมธอดเพิ่มเติมเหล่านี้:
+
+| `window.openidea`                    | สิ่งที่ทำ                                                                                                                                                                                         |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `document.get()`                     | `{ version, text, readOnly, name }` ของเอกสารใน custom editor (ไม่มีใน tool window)                                                                                                               |
+| `document.size()`                    | ขนาดเป็นไบต์ของไฟล์ที่เปิดใน binary custom editor                                                                                                                                                 |
+| `document.readRange(offset, length)` | อ่านไบต์จากไฟล์ไบนารีที่เปิดอยู่เป็น `Uint8Array` แต่ละครั้งอ่านได้สูงสุด 1 MiB และอาจคืนค่าน้อยกว่าเมื่อถึง EOF                                                                                  |
+| `document.edit(version, edits)`      | นำ `[{ from, to, insert }]` (UTF-16 offsets) ไปแก้ไขเป็นหนึ่งรายการ undo; reject ด้วย `stale` หากไม่ได้อยู่ที่ `version` นั้นแล้ว                                                                 |
+| `document.replace(version, text)`    | เหมือนกันแต่แทนที่ข้อความทั้งหมด                                                                                                                                                                  |
+| `document.onChange(fn)`              | รับ `{ version, text }` หลังจากมีการแก้ไขจากที่อื่น (text editor, Undo, หน้าต่างอื่น)                                                                                                             |
+| `saveFile({ name, data, filters? })` | เปิดไดอะล็อกบันทึกของ IDE; คืนค่าพาธที่เลือกหรือ `null`                                                                                                                                           |
+| `openFile({ filters? })`             | เปิดไดอะล็อกเปิดไฟล์ของ IDE; คืนค่า `{ name, data }` หรือ `null`                                                                                                                                  |
+| `onFileDrop(fn)`                     | สมัครรับไฟล์ที่ถูกลากมาวาง (`Array<{ name, data }>` เป็นไบต์ สูงสุด 10 ไฟล์ ไฟล์ละไม่เกิน 16 MiB ไม่มีพาธของเครื่อง) จาก Project, Commit Changes, Remote Host หรือ OS; คืนค่าฟังก์ชันยกเลิกการรับ |
+| `onFileDragState(fn)`                | ถูกเรียกพร้อม `{ active: boolean }` ขณะลากไฟล์ผ่านเหนือเฟรมที่สมัครไว้; คืนค่าฟังก์ชันยกเลิกการรับ                                                                                                |
+| `postMessage` / `onMessage`          | ส่งและรับข้อความกับโค้ดของปลั๊กอิน (เมื่อปลั๊กอินมีโค้ด)                                                                                                                                          |
+
+คีย์ลัดของ IDE ที่หน้าเว็บไม่ได้จับไว้ (Save, Close, Find Action…) จะยังคงทำงานได้ขณะที่หน้าเว็บมีโฟกัส
+ส่วนปุ่มแก้ไขข้อความจะอยู่กับหน้าเว็บ หากได้รับสิทธิ์ `clipboard` หน้าเว็บสามารถใช้ `navigator.clipboard` ได้
+
+**แถบหัวแบบกำหนดเอง** (API 1.3) Tool-window web view ที่ไม่ได้จัดกลุ่มสามารถประกาศ `header = "none"` ได้:
+เมื่อหน้าเว็บพร้อมใช้งาน IDE จะแทนที่ส่วนหัวของ tool window ด้วยปุ่มมุม (**Options**, **Hide**)
+และตั้งค่า `--openidea-corner-inset-width` (`64px`) กับ `--openidea-corner-inset-height` (`34px`)
+เพื่อให้หน้าเว็บเว้นระยะสำหรับแถบด้านบนของตัวเองได้:
+
+```css
+.toolbar {
+  min-height: var(--openidea-corner-inset-height, 0px);
+  padding-right: var(--openidea-corner-inset-width, 0px);
+}
+```
+
+**หน้าเว็บฝังตัว (Embedded pages)** (API 1.16) หน้าเว็บสามารถฝังเว็บไซต์อื่นใน `<iframe>` ได้เมื่อประกาศ origin ของเว็บเหล่านั้นไว้ใน `frames`
+แต่ละ origin ต้องอยู่ในรูป `https://host[:port]` (หรือ `http://` ไปยัง `localhost`, `127.0.0.1` หรือ `[::1]`)
+โดยไม่มีพาธ และต้องครอบคลุมด้วย capability `net:<host>` ใน manifest เพื่อแสดงให้ผู้ใช้เห็นบนหน้าติดตั้ง:
+
+```toml
+[capabilities]
+optional = ["net:play.example.com"]
+
+[[contributes.views]]
+id = "hall"
+title = "Game Hall"
+web = "web/index.html"
+frames = ["https://play.example.com"]   # สูงสุด 16 origins
+```
+
+หน้าเว็บในไดเรกทอรีนั้นจะได้รับ `frame-src` สำหรับ origin ที่ประกาศไว้และผู้ใช้ได้อนุญาตแล้ว;
+origin ที่ถูกปฏิเสธหรือถอนสิทธิ์จะถูกตัดออก และหากไม่มี `frames` หน้าเว็บจะฝังอะไรไม่ได้เลย
+หน้าเว็บที่ถูกฝังจะยังคงอยู่ใน sandbox ของเฟรม (รันสคริปต์ได้, opaque origin, ไม่มี cookies หรือ storage),
+ไม่ได้รับ `window.openidea` และหน้าเว็บของปลั๊กอินเองก็ยังคงไม่มีสิทธิ์เข้าถึงเครือข่ายด้วยตัวเอง
+เว็บไซต์ที่ปฏิเสธการถูกฝัง (`X-Frame-Options`, `frame-ancestors`) จะแสดงเป็นหน้าว่าง
+
+### โปรโตคอลของหน้าเว็บ (API 1.3)
+
+เมื่อระบุ `engines.openidea = "^1.3"` หน้าเว็บสามารถส่งข้อความ JSON ผ่าน `openidea.postMessage`
+เพื่อร้องขอการทำงานเพิ่มเติมจาก IDE ทั้งหมดนี้รันเฉพาะโปรแกรมที่ได้รับสิทธิ์ `process:<program>`
+ใน root ของโปรเจกต์ที่เชื่อถือได้ของหน้าต่างนั้นเท่านั้น และไม่ผ่าน shell:
+
+| `op`                                                          | สิ่งที่เปิด                                                                                                              |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `pty-spawn`, `pty-input`, `pty-resize`, `pty-kill`, `pty-ack` | PTY แบบโต้ตอบที่เฟรมเป็นเจ้าของ; เอาต์พุตส่งกลับมาเป็น `pty-data`, `pty-exit`, `pty-error` สูงสุด 8 เซสชันต่อปลั๊กอิน    |
+| `open-log-tab`                                                | แท็บเอดิเตอร์แบบอ่านอย่างเดียวที่ติดตามเอาต์พุตของโปรแกรม พร้อมปุ่มสลับอาร์กิวเมนต์                                      |
+| `open-content-tab`                                            | แท็บเอดิเตอร์บนเนื้อหาที่ปลั๊กอินส่งให้ พร้อมปุ่มบน toolbar ที่ตอบกลับด้วย `content-tab-reply`                           |
+| `open-diff`                                                   | API 1.7: ตัวดู diff สำหรับข้อความสองชุด (`left`, `right`, ป้ายชื่อเสริม, `title` และ `fileName` สำหรับการไฮไลต์ไวยากรณ์) |
+| `open-diff` ที่มีฝั่งหนึ่งเป็น `null`                         | API 1.10: ไฟล์ไม่มีอยู่ฝั่งนั้น (ถูกเพิ่มใหม่หรือถูกลบ); ตัวดู diff จะแสดงเฉพาะอีกฝั่งหนึ่ง                              |
+
+ดูฟิลด์ข้อความและข้อจำกัดทั้งหมดได้ใน
+[คู่มือปลั๊กอิน](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#web-frame-ptys-api-13)
+และดูตัวอย่างการใช้งานจริงได้ใน fixture `web-pty`, `web-log` และ `web-content` ใต้
+`crates/ide-plugin/tests/fixtures/`
+
+## สกินของแถบความคืบหน้า (Progress bar skins)
+
+ใน API 1.23 `[[contributes.progressBar]]` ช่วยให้หน้าเว็บในแพ็กเกจวาดตัวบ่งชี้ความคืบหน้าในวิดเจ็ตงานเบื้องหลังบนแถบสถานะได้
+ให้ละเว้น `surfaces` หรือตั้งค่า `surfaces = ["status-bar"]` สกินแรกที่มีสิทธิ์จะถูกใช้งาน
+ส่วนรายการงาน, การเปิดโปรเจกต์, การเริ่มต้นแอป และ Settings จะยังคงใช้ตัวบ่งชี้แบบดั้งเดิม
+
+IDE เป็นผู้ตัดสินใจว่าตัวบ่งชี้แต่ละตัวจะแสดงหรือหายไปเมื่อใด และจัดการการคลิกและการยกเลิก
+เฟรมสกินแต่ละอันอ่านสถานะตัวบ่งชี้ของตัวเองด้วย `openidea.progress.get()` และสมัครรับการเปลี่ยนแปลงด้วย `onChange(fn)`
+ซึ่งจะส่งการเปลี่ยนแปลงอย่างมากที่สุดหนึ่งครั้งต่อเฟรมแอนิเมชัน ให้เรียก `ready()` หลังจากวาดเสร็จ;
+ระหว่างนั้น IDE จะใช้ตัวบ่งชี้แบบดั้งเดิมไปก่อน รวมถึงช่วงเริ่มต้นระบบหรือเมื่อโหลดสกินไม่สำเร็จ
+เรียก `ready(false)` เพื่อคืนค่าตัวบ่งชี้เดิม ไม่ต้องขอ capability ใดๆ แต่สกินจะไม่ถูกโหลดใน Restricted Mode
+ดูรายละเอียด manifest และสัญญาเชื่อมต่อฉบับเต็มได้ที่
+[Progress bar skins](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#progress-bar-skins)
+
+## มุมมอง Services และหน้าต่างรายละเอียด
+
+`location = "services"` (API 1.3) จะวาง tree ของมุมมองไว้ใน tool window **Services** ข้างๆ
+Docker และ run configuration แทนที่จะสร้าง tool window แยกต่างหาก:
+
+```toml
+engines.openidea = "^1.3"
+
+[[contributes.views]]
+id = "kube"
+title = "Kubernetes"
+icon = "icons/kubernetes.svg"
+location = "services"
+
+[capabilities]
+optional = ["process:kubectl"]
+```
+
+รายการใน tree คือโหนดของ Services: `render`, `handle`, toolbar (ทำงานกับโหนดที่เลือกอยู่)
+และเมนู `viewItem.context` ทำงานเหมือนใน tool window ปกติ หน้าต่างด้านข้าง tree มาจาก export
+`detail-provider`: ลงทะเบียนด้วย `register_plugin!(MyPlugin, views, details)`
+และ implement `openidea_plugin::details::Details`:
+
+```rust
+use openidea_plugin::details::{Details, Pane, ProcessLog, Tab};
+
+impl Details for MyPlugin {
+    fn detail(&mut self, _view: &str, key: &str, _ctx: &Invocation) -> Result<Vec<Tab>, Error> {
+        let pod = key.trim_start_matches("pod:");
+        let log = ProcessLog::new("kubectl", &["logs", "-f", "--tail=1000", pod])
+            .toggle("ts", "Timestamps", &["--timestamps"]);
+        Ok(vec![Tab::new("log", "Log", log), Tab::new("inspect", "Inspect", Pane::Text(self.describe(pod)?))])
+    }
+}
+```
+
+หนึ่งโหนดมีได้สูงสุด 8 แท็บ; IDE สลับแท็บได้โดยไม่ต้องเรียกปลั๊กอิน และจะถามใหม่หลังจาก `host::refresh_view(view)`
+แท็บหนึ่งอาจเป็น `Pane::Message`, `Pane::Text` แบบอ่านอย่างเดียว (สูงสุด 1 MiB) หรือ `ProcessLog`:
+IDE จะรันโปรแกรมนั้น (ต้องได้รับสิทธิ์ `process:<program>`) ใน root ของโปรเจกต์และติดตามเอาต์พุต
+(ตัด ANSI ออก, เก็บ 5,000 บรรทัดล่าสุด, มี **Soft-wrap**, **Clear** และแสดง exit code เมื่อจบ)
+การเปิด-ปิด toggle จะต่อท้าย `args` ของตัวนั้นแล้วเริ่มรันโปรแกรมใหม่ โดยจะหยุดทำงานเมื่อปิดหน้าต่างหรือซ่อน Services
+
+**มุมมองแบบรายการและรายละเอียด** (API 1.3) มุมมองแบบ tree หรือ list ในตำแหน่งใดก็ได้สามารถประกาศ
+`detail = true` เพื่อแสดงแท็บ `Details` แบบเดียวกันข้างๆ รายการที่เลือก พร้อมเส้นแบ่งที่ปรับขนาดได้
+โฮสต์จะถามหลังเหตุการณ์ `select` ของรายการและถามซ้ำหลัง `refresh_view`
+
+## แท็บและเทอร์มินัลที่เปิดจากโค้ด
+
+ฟังก์ชันเหล่านี้เรียกได้จากคำสั่งหรือ event ของหน้าต่าง:
+
+| ฟังก์ชัน                                                | สิ่งที่เปิด                                                                                                                                                       |
+| ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `host::open_location(path, line, column)`               | ไฟล์โปรเจกต์ในเอดิเตอร์ พร้อมวางเคอร์เซอร์ที่ตำแหน่งนั้น (`project.read`; ไฟล์ในไดเรกทอรีส่วนตัวของปลั๊กอินก็เปิดได้เช่นกัน)                                      |
+| `host::open_editor(path, selection)`                    | API 1.4: เปิดไฟล์โปรเจกต์และเลือกช่วงข้อความ                                                                                                                      |
+| `host::open_terminal(title, program, args)`             | แท็บ Terminal ที่รัน `process:<program>` ที่ได้รับอนุญาตใน root ของโปรเจกต์                                                                                       |
+| `host::open_terminal_session(key, title, &cmd)`         | API 1.4: เทอร์มินัลแบบมี key; การเปิดซ้ำด้วย key เดิมจะโฟกัสแท็บนั้น เขียนข้อมูลเข้าด้วย `host::write_terminal(key, text)`; เมื่อปิดจะส่ง event `terminal-exited` |
+| `host::open_terminal_session_in(key, title, &cmd, cwd)` | API 1.18: เหมือนกัน แต่เริ่มต้นใน `cwd` ซึ่งเป็นไดเรกทอรีของโปรเจกต์ที่สัมพัทธ์กับ root และต้องอยู่ภายในโปรเจกต์                                                  |
+| `host::open_log_tab(key, title, &log)`                  | API 1.3: แท็บล็อกแบบอ่านอย่างเดียวจาก `ProcessLog` สูงสุด 32 แท็บต่อหน้าต่าง; ยังไม่รองรับในโปรเจกต์ระยะไกล                                                       |
+| `host::open_content_tab(&ContentTab { .. })`            | API 1.4: แท็บเอดิเตอร์เนื้อหาโดยไม่ใช้ web view; แอ็กชันจะมาเป็น event `content-tab-action` และตอบกลับด้วย `host::reply_content_tab`                              |
+| `host::open_diff(&ContentDiff { .. }, file_name)`       | API 1.7: ตัวดู diff บนข้อความสองชุด เช่น ไฟล์ก่อนและหลังการรีวิว; `file_name` ใช้เลือกการไฮไลต์ไวยากรณ์                                                           |
+| `host::open_file_diff(&diff, file_name)`                | API 1.10: เหมือนกันแต่ใช้ `FileDiff` ซึ่งฝั่งที่เป็น `None` หมายถึงไม่มีไฟล์อยู่ฝั่งนั้น ทำให้ไฟล์ที่เพิ่มใหม่หรือถูกลบแสดงฝั่งเดียวได้                           |
+| `host::output_append(channel, text)`                    | API 1.4: แท็บ **Output** แบบอ่านอย่างเดียวต่อหนึ่งแชนเนล (32 แชนเนล, แชนเนลละ 1 MiB); มี `output_clear` และ `output_reveal`                                       |
+
+```rust
+use openidea_plugin::{ContentAction, ContentTab, host};
+
+host::open_content_tab(&ContentTab {
+    key: "service-config".into(),
+    title: "service.toml".into(),
+    file_name: Some("service.toml".into()),
+    language: Some("toml".into()),
+    content: "name = \"demo\"\n".into(),
+    read_only: false,
+    actions: vec![ContentAction { id: "save".into(), label: "Apply".into(), primary: true, save: true, ..Default::default() }],
+})?;
+```
+
+แท็บ Markdown (`language` เป็น `markdown` หรือ `file_name` ลงท้ายด้วย `.md`) มีเลย์เอาต์ของตัวแก้ไข Markdown
+(Editor Only, Editor and Preview, Preview Only) และจะเปิดที่หน้าพรีวิวที่เรนเดอร์แล้วเมื่อเป็นแบบอ่านอย่างเดียว
+เช่น คำอธิบายของ merge request ลิงก์เว็บในพรีวิวจะเปิดในเบราว์เซอร์
+
+## ส่วนตกแต่ง (Decorations)
+
+Decorations (API 1.4, WIT `decorations.wit`) ใช้ใส่คำอธิบายประกอบในเอดิเตอร์และ Project tree
+ต้องใช้สิทธิ์ `project.read` และพาธต้องอยู่ภายในโปรเจกต์ที่เปิดอยู่
+
+```rust
+use openidea_plugin::{Decoration, FileDecoration, Position, Range, host};
+
+let at = Position::new(3, 20);
+host::set_decorations(&path, "blame", &[Decoration {
+    range: Range::new(at, at),
+    style: "muted".into(),
+    hover: Some("Fix the parser".into()),
+    after: Some("  Ada · 1a2b3c4d".into()),   // ข้อความธรรมดาที่แสดงต่อท้ายช่วง
+}])?;
+
+host::set_file_decoration(&path, "status", &FileDecoration {
+    badge: Some("M".into()),                  // ยาวไม่เกิน 2 อักขระ
+    style: "modified".into(),
+    tooltip: Some("Changed by the tool".into()),
+})?;
+```
+
+- สไตล์จะแมปไปยัง theme token: `highlight`, `search`, `added`, `modified`, `removed`,
+  `warning`, `error`, `info`, `underline`, `strikethrough`, `muted` สไตล์ที่ไม่รู้จักจะถูกข้ามไป
+- ชุดหนึ่งชุด (`set_id`) เป็นของปลั๊กอินและโปรเจกต์นั้น และใช้ร่วมกันในทุกหน้าต่างของโปรเจกต์
+  การตั้งค่าจะแทนที่รายการในชุดสำหรับไฟล์นั้น; `clear_decorations(set_id)` และ
+  `clear_file_decorations(set_id)` จะลบชุดนั้นออกจากทุกที่
+- ข้อจำกัด: สูงสุด 50 ชุดสำหรับเอดิเตอร์และ 50 ชุดสำหรับ tree ต่อปลั๊กอิน, 10,000 รายการในเอดิเตอร์ต่อไฟล์ และข้อมูลเมตา 4 MiB
+  การปิดใช้งาน การถอดปลั๊กอิน หรือการแครชจะลบส่วนตกแต่งเหล่านี้ออก; ส่วน idle reclaim จะยังคงรักษาไว้
+
+ตัวอย่างเช่น ปลั๊กอิน blame สามารถแปลงผลลัพธ์จาก `Project::vcs_blame` ให้เป็นส่วนตกแต่งท้ายบรรทัดได้

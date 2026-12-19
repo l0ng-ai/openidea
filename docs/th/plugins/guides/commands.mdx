@@ -1,0 +1,352 @@
+---
+title: "คำสั่งและ Actions"
+description: "ประกาศคำสั่ง กำหนดคีย์ลัด วางลงในเมนูและ status bar พร้อมตอบสนองต่อเหตุการณ์ของ workbench และการ commit"
+---
+
+คำสั่ง (command) คือหน่วยพื้นฐานของโค้ดปลั๊กอิน: สิ่งที่ผู้ใช้สามารถสั่งรันได้ รายการ
+`[[contributes.commands]]` ทุกรายการจะกลายเป็น IDE action ที่มี id คงที่คือ
+`plugin.<plugin-id>.<command-id>` เช่นเดียวกับ action ในตัวของ IDE มันจะแสดงใน
+**Find Action** (`⌘⇧A` / `Ctrl+Shift+A`) และ **Search Everywhere** สามารถกำหนดปุ่มลัดใน
+**Settings › Keymap** และนำไปวางในเมนู ทูลบาร์ และ status bar ได้
+
+คำสั่งที่ประกาศไว้จะพร้อมใช้งานทันทีที่เปิดใช้งานปลั๊กอิน **ก่อน** ที่โค้ดของปลั๊กอินจะถูกโหลด
+โค้ดจะถูกสร้างอินสแตนซ์ขึ้นเมื่อมีการรันคำสั่งใดคำสั่งหนึ่งเป็นครั้งแรก (ทุกคำสั่งมีผลเป็นการเปิดใช้งานแบบ
+`on-command:<id>` โดยปริยาย) ดังนั้นปลั๊กอินที่มีคำสั่งจำนวนมากจึงไม่มีภาระตอนเปิดโปรแกรม
+ดูเพิ่มเติมที่ [วงจรชีวิต](/th/plugins/lifecycle) สำหรับเรื่องการเปิดใช้งานและการเรียกคืนทรัพยากรเมื่อว่างงาน
+
+## ประกาศคำสั่ง
+
+```toml
+[[contributes.commands]]
+id = "count"                          # [a-z0-9][a-z0-9._-]*
+title = "Word Tools: Count Words"
+category = "Word Tools"               # จัดกลุ่มใน Find Action และตัวแก้ไข keymap
+when = "editorFocus"                  # เงื่อนไขการเปิดใช้งาน (ตัวเลือกเสริม)
+# icon = "run"                        # API 1.4: ชื่อไอคอนในตัวหรือไฟล์ SVG ในแพ็กเกจ
+```
+
+| ฟิลด์      | จำเป็น | หมายเหตุ                                                                                                                             |
+| ---------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `id`       | ใช่    | ต้องไม่ซ้ำกันภายในปลั๊กอิน id ของ action จะเป็น `plugin.<plugin-id>.<id>`                                                            |
+| `title`    | ใช่    | ความยาว 1–256 ไบต์ แปลภาษาได้ผ่านไฟล์ `locales/<tag>.json` ของปลั๊กอิน                                                               |
+| `category` | ไม่    | ยาวสูงสุด 256 ไบต์ ใช้จัดกลุ่มคำสั่งใน Find Action และ **Settings › Keymap**                                                         |
+| `when`     | ไม่    | นิพจน์ `when` (ดูด้านล่าง) เมื่อเป็นเท็จ คำสั่งจะถูกปิดใช้งาน และรายการในเมนูจะแสดงเป็นสีเทา                                         |
+| `icon`     | ไม่    | API 1.4 (`engines.openidea = "^1.4"`) ชื่อไอคอนในตัวหรือพาธ `.svg` ในแพ็กเกจ ใช้สำหรับเมนูบนทูลบาร์ (`editor.title`, `mainToolbar`)  |
+| `hidden`   | ไม่    | API 1.22 ค่า `true` จะซ่อนคำสั่งออกจาก Search Everywhere และ **Settings › Keymap** แต่ gutter actions, ลิงก์ และเมนูยังรันได้ตามปกติ |
+
+### นิพจน์ `when`
+
+`when` ใช้นิพจน์รูปแบบเดียวกับ action ในตัว ได้แก่ `key`, `key == value`,
+`key != value`, `!`, `&&`, `||` และวงเล็บ คีย์ที่มีประโยชน์บ่อยๆ:
+
+- `editorFocus`: ตัวแก้ไขข้อความกำลังโฟกัสอยู่
+- `editorLangId == sql`: รหัสภาษาของตัวแก้ไขที่โฟกัสอยู่
+- `workspaceContains:pom.xml`: โปรเจกต์ที่เปิดอยู่มีพาธดังกล่าวอยู่จริง (เทียบกับ root ของโปรเจกต์ ไม่ใช้ glob) ในเวิร์กสเปซที่มีหลายโปรเจกต์จะเป็นจริงเมื่อมีโปรเจกต์ใดโปรเจกต์หนึ่งมีไฟล์นี้ และจะอัปเดตเมื่อไฟล์เปลี่ยนแปลง หาก IDE ไม่รู้จักคีย์นี้จะถือว่าเป็นเท็จ
+- `plugin.<plugin-id>.<key>`: คีย์ที่ปลั๊กอินกำหนดขึ้นเองด้วย `host::set_context` (ดูด้านล่าง)
+
+## รันคำสั่ง
+
+ให้อิมพลีเมนต์ [`Plugin::run_command`](https://github.com/l0ng-ai/openidea/blob/main/sdk/rust/openidea-plugin/src/lib.rs)
+(WIT export `commands.run`) โดย `ctx` คือหน้าต่างที่เรียกใช้งาน: `ctx.project()`,
+`ctx.editor()` และ `ctx.selected_paths()`
+
+```rust
+use openidea_plugin::{Error, Invocation, NotificationLevel, Plugin, host, register_plugin};
+
+#[derive(Default)]
+struct WordTools;
+
+impl Plugin for WordTools {
+    fn run_command(&mut self, id: &str, ctx: &Invocation, _arg: Option<&str>) -> Result<Option<String>, Error> {
+        let editor = ctx.editor().ok_or("no file is open")?;
+        match id {
+            "count" => {
+                let words = editor.document()?.text.split_whitespace().count();
+                host::notify(NotificationLevel::Info, "Word count", &format!("{words} words"));
+                Ok(None)
+            }
+            // แปลงทุกส่วนที่เลือก (เคอร์เซอร์เดี่ยวคือค่าว่าง) ในการแก้ไขเดียวที่ undo ได้
+            "shout" => {
+                editor.transform_selections(|s| s.to_uppercase())?;
+                Ok(None)
+            }
+            _ => Err(Error::NotFound(format!("command {id}"))),
+        }
+    }
+}
+
+register_plugin!(WordTools);
+```
+
+ตัวอย่างนี้ต้องประกาศ `editor.read` และ `editor.write` ไว้ภายใต้ `[capabilities]`
+([Capabilities](/th/plugins/capabilities))
+
+ความหมายของผลลัพธ์ที่คืนค่า:
+
+- `Ok(Some(text))` จะแสดงข้อความให้ผู้ใช้เห็น; `Ok(None)` จะไม่แสดงอะไร
+- ข้อผิดพลาดจะแสดงเป็น _"`<title>` failed: …"_ และปลั๊กอินจะยังคงทำงานต่อไป การใช้ `"msg".into()` จะกลายเป็น `Error::Failed`
+- `Error::Cancelled` (ผู้ใช้ยกเลิก) และ `Error::Denied` (ไม่มี capability) จะไม่ถูกนับว่าปลั๊กอินล้มเหลว
+
+### อาร์กิวเมนต์และไฟล์ที่เลือก
+
+- `arg` เป็นสตริงแบบ optional โดยจะเป็น `None` เมื่อรันคำสั่งจาก Find Action หรือคีย์ลัด และจะมีค่าเมื่อฟีเจอร์อื่นรัน `plugin.<plugin-id>.<command-id>` พร้อมส่งอาร์กิวเมนต์ หรือเมื่อปุ่มการแจ้งเตือน code lens หรือ gutter action ส่งค่ามาให้
+- `ctx.selected_paths()` จะระบุรายชื่อไฟล์และโฟลเดอร์ที่คำสั่งถูกเรียกใช้จากเมนูใน Project view หรือแท็บตัวแก้ไข (โดยอาร์กิวเมนต์จะเป็นรายการแรกในนั้น) นอกเหนือจากกรณีนี้จะเป็นรายการว่าง
+- จากเมนู `problems.context` และ `searchResults.context` ฟังก์ชัน `selected_paths()` จะเก็บไฟล์ของปัญหาหรือผลลัพธ์ที่ตรงกันไว้ และ `arg` จะเป็น JSON รูปแบบ `{"path": "…", "line": 0, "column": 0}` (บรรทัดเริ่มจาก 0, คอลัมน์แบบ UTF-16)
+
+### ขีดจำกัด
+
+การเรียกคำสั่งมีงบเวลาจริง 5 วินาทีและงบประมาณ CPU fuel สำหรับงานที่ใช้เวลานานกว่านั้น
+ให้เปิด task ด้วย `host::begin_task(title, cancellable)`: ระหว่างที่ task เปิดอยู่ การเรียกจะรันได้นาน
+60 วินาที และทุกครั้งที่เรียก `report` หรือ `is_cancelled` จะเป็นการต่ออายุงบเวลานั้นใหม่
+ส่วนกล่องโต้ตอบต่างๆ (`host::pick`, `input`, `confirm`, …) จะไม่นับรวมในงบเวลาระหว่างที่รอผู้ใช้
+
+## คีย์ลัดแป้นพิมพ์
+
+```toml
+[[contributes.keymaps]]
+command = "count"
+key = "Ctrl+Alt+C"
+mac = "Meta+Alt+C"        # ตัวเลือกเสริม; macOS จะใช้ `key` ตามที่เขียนไว้หากไม่ระบุฟิลด์นี้
+```
+
+- ปุ่มปรับแต่ง (Modifiers): `Meta`, `Ctrl`, `Alt`, `Shift` ปุ่มหลัก: `A`–`Z`, `0`–`9`, `F1`–`F24`, `Enter`,
+  `Escape`, `Tab`, `Space`, `Backspace`, `Delete`, `Insert`, `Home`, `End`, `PageUp`,
+  `PageDown`, `Up`, `Down`, `Left`, `Right`, `Minus`, `Equal`, `Comma`, `Period`, `Slash`,
+  `Semicolon`, `Quote` และตั้งแต่ API 1.21 เพิ่ม `Backslash`, `Backquote`
+- Chord คือการกดสองจังหวะคั่นด้วยช่องว่าง: `Meta+K Meta+C`
+- ทุกการกดยกเว้นปุ่มฟังก์ชันต้องมี `Ctrl`, `Alt` หรือ `Meta` กำกับด้วย: ปุ่มเดี่ยวทั่วไปสงวนไว้สำหรับการพิมพ์
+- หากไม่ระบุ `mac` ฝั่ง macOS จะใช้ค่าจาก `key` โดยตรง ดังนั้น `Ctrl` ก็จะยังเป็น `Ctrl` ให้ระบุ `mac` ด้วย `Meta` เมื่อต้องการใช้ปุ่ม `⌘`
+- คีย์ลัดของปลั๊กอินเป็นค่าเริ่มต้นที่มีลำดับความสำคัญต่ำกว่าของ IDE: มันจะถูกข้ามไปหากชุด keymap หรือผู้ใช้ใช้งานปุ่มกดนั้นอยู่แล้ว หรือหาก action นั้นมีปุ่มลัดผูกไว้อยู่แล้ว ทั้งนี้ผู้ใช้สามารถกำหนดปุ่มใหม่ได้ใน **Settings › Keymap**
+
+### ปุ่ม Escape ในตัวแก้ไข
+
+API 1.10 อนุญาตให้คำสั่งตอบสนองต่อปุ่ม <kbd>Escape</kbd> เดี่ยวๆ ในตัวแก้ไขที่กำลังโฟกัส เพื่อล้างสิ่งที่ปลั๊กอินแสดงอยู่ตรงนั้น (เช่น ไฮไลต์ หรือโหมดพิเศษ):
+
+```toml
+[[contributes.keymaps]]
+command = "clear-highlight"
+key = "Escape"
+when = "plugin.my-plugin.highlighting"   # จำเป็นต้องระบุ; ตั้งค่าด้วย set-context ขณะที่มีสิ่งที่ต้องล้าง
+```
+
+- คำสั่งจะทำงานต่อเมื่อทุกสิ่งที่ IDE ทำกับปุ่ม Escape ในตัวแก้ไขไม่มีอะไรให้ทำแล้ว เช่น การปิดป๊อปอัป การปิด completion หรือ rename การยุบส่วนที่เลือกหรือเคอร์เซอร์เสริม และโหมด Vim
+- ต้องระบุ `when` เสมอ และ `key` (รวมถึง `mac` หากระบุ) ต้องเป็น `Escape` เท่านั้น Escape เป็นปุ่มเดี่ยวเพียงปุ่มเดียวที่ปลั๊กอินสามารถผูกคีย์ลัดได้ และ `when` จะถูกรับรองเฉพาะกับการผูกปุ่มลักษณะนี้เท่านั้น
+- เมื่อมีหลายปลั๊กอินที่เงื่อนไข `when` เป็นจริงพร้อมกัน ปลั๊กอินที่ถูกโหลดล่าสุดจะเป็นตัวที่ทำงาน
+
+## เมนู
+
+```toml
+[[contributes.menus]]
+menu = "editor.context"
+command = "test-selection"
+when = "editorLangId == markdown"   # ตัวเลือกเสริม
+```
+
+| `menu`                  | ตำแหน่ง                                                                      | API  |
+| ----------------------- | ---------------------------------------------------------------------------- | ---- |
+| `editor.context`        | เมนูคลิกขวาในตัวแก้ไข                                                        | 1.0  |
+| `projectView.context`   | เมนูคลิกขวาในหน้าต่างเครื่องมือ Project                                      | 1.0  |
+| `editorTab.context`     | เมนูคลิกขวาบนแท็บตัวแก้ไข                                                    | 1.0  |
+| `tools`                 | เมนู **Tools** ในแถบเมนูหลัก                                                 | 1.0  |
+| `viewItem.context`      | เมนูคลิกขวาของรายการใน view ของปลั๊กอินเอง (ต้องระบุ `view`)                 | 1.2  |
+| `commit.message`        | ทูลบาร์เหนือข้อความ commit (หน้าต่างเครื่องมือ Commit และกล่องโต้ตอบ Commit) | 1.3  |
+| `editor.title`          | พื้นที่ action บนแถบแท็บของตัวแก้ไข                                          | 1.4  |
+| `mainToolbar`           | ทูลบาร์หลัก                                                                  | 1.4  |
+| `problems.context`      | เมนูคลิกขวาของปัญหาในหน้าต่างเครื่องมือ Problems                             | 1.4  |
+| `searchResults.context` | เมนูคลิกขวาของผลลัพธ์การค้นหา                                                | 1.4  |
+| `services.context`      | เมนูคลิกขวาของโหนด Services ของ IDE เอง (run configurations, Docker)         | 1.18 |
+| `services.toolbar`      | ทูลบาร์ของ Services สำหรับโหนดที่เป็นของ IDE ที่เลือกไว้                     | 1.18 |
+| `openIn`                | เมนูย่อย **Open In** ในเมนูของตัวแก้ไข แท็บตัวแก้ไข และ Project view         | 1.19 |
+| `runConsole.toolbar`    | ทูลบาร์ของคอนโซล Run และ Debug                                               | 1.21 |
+
+การใช้เมนูที่ใหม่กว่า 1.0 หมายความว่าต้องประกาศเวอร์ชัน API อย่างน้อยเท่ากับเวอร์ชันนั้นใน `engines.openidea`
+ทุกรายการต้องระบุชื่อคำสั่งที่ปลั๊กอินประกาศไว้ และ `when` ของเมนูจะถูกนำมาใช้ร่วมกับ `when` ของตัวคำสั่งเอง
+
+**ไอคอนบนทูลบาร์** รายการใน `editor.title`, `mainToolbar` และ `commit.message` จะแสดงไอคอน โดยใช้ `icon` ของคำสั่ง หรือหากไม่มีจะใช้ `icon` จาก manifest ของปลั๊กอิน
+
+**เมนูย่อย (Submenus)** (API 1.3) ในเมนูบริบท (`*.context`) รายการที่ระบุ `submenu` ชื่อเดียวกันจะถูกจัดกลุ่มไว้ด้วยกันตามลำดับการประกาศ หากเมนูย่อยมีรายการที่มองเห็นได้เพียงรายการเดียว ระบบจะแสดงเป็นรายการปกติแทน ชื่อป้ายกำกับสามารถแปลผ่านแค็ตตาล็อกของปลั๊กอินได้
+
+```toml
+[[contributes.menus]]
+menu = "editor.context"
+command = "arthas.watch"
+submenu = "Arthas"
+```
+
+**เมนูรายการใน View** (API 1.2) `viewItem.context` ต้องระบุ `view` ซึ่งเป็น id ของ view ของปลั๊กอินเองที่โค้ดวาดเป็น `tree`, `list` หรือตาราง (ไม่ใช่ web view)
+คำสั่งแต่ละตัวจะได้รับคีย์ของรายการนั้นเป็นอาร์กิวเมนต์ เฉพาะ `when` ของเมนูนี้เท่านั้นที่สามารถทดสอบ
+`viewItem` (คีย์) และ `viewItemKind` (คีย์ส่วนที่อยู่หน้าเครื่องหมาย `:` ตัวแรก เช่น `pod` สำหรับ
+`pod:default/nginx`) สำหรับแถวในตาราง คีย์คือดัชนีแถวแบบเลขฐานสิบ ดูเพิ่มเติมที่
+[Views และ decorations](/th/plugins/guides/views)
+
+```toml
+[[contributes.menus]]
+menu = "viewItem.context"
+view = "pods"
+command = "kube.logs"
+when = "viewItemKind == pod"
+```
+
+**Open In** (API 1.19) รายการใน `openIn` จะไปรวมกับปลายทาง **Open In** ของ IDE เอง (Project
+View, Associated Application, Terminal, Browser…) ในเมนูของตัวแก้ไข แท็บตัวแก้ไข และ Project
+view คำสั่งจะได้รับไฟล์เช่นเดียวกับ `projectView.context` และไม่อนุญาตให้ใช้ `submenu`
+เนื่องจากรายการนี้อยู่ในเมนูย่อยอยู่แล้ว
+
+```toml
+[[contributes.menus]]
+menu = "openIn"
+command = "bpmn.showInDiagrams"
+when = "editorLang == xml"
+```
+
+**เมนู Services** (API 1.18) `services.context` และ `services.toolbar` ทำงานกับโหนดที่
+IDE ใส่ไว้ใน Services เอง ได้แก่ run configurations และ Docker containers นิพจน์ `when`
+จะมองเห็นค่าสำหรับแต่ละ service ที่เลือก ได้แก่ `serviceProvider` (`runConfigurations` หรือ
+`docker`), `serviceKind` (ชนิดของ configuration เช่น `spring-boot` หรือ
+`docker-container`), `serviceId`, `serviceName`, `serviceRunning`, `runConfigurationId`
+(ว่างสำหรับ container) และ `serviceSelectionCount` รายการจะแสดงต่อเมื่อ `when` เป็นจริงสำหรับทุก service ที่เลือก
+อาร์กิวเมนต์ของคำสั่งจะเป็นข้อความ JSON:
+`{"services": [{"provider", "id", "kind", "name", "running", "runConfigurationId"}]}`
+รายการบนทูลบาร์จะแสดง `icon` ของคำสั่ง หรือหากไม่มีจะใช้ไอคอนของปลั๊กอิน
+
+```toml
+[[contributes.menus]]
+menu = "services.context"
+command = "hotreload.attach"
+submenu = "Hot Reload"
+when = "serviceKind == 'spring-boot' && serviceRunning"
+```
+
+หากต้องการเปิด run configuration ที่เลือกไว้พร้อมกับ Java agent ของปลั๊กอิน ให้ผูก agent กับ executor แทน (`executor` บน `[[contributes.javaAgents]]`): รายการ **Run … with** และ
+**Debug … with** จะปรากฏขึ้นข้างๆ Run และ Debug รวมถึงในเมนูนี้ด้วย สำหรับรายการที่คุณสร้างขึ้นเอง คำสั่งจะรัน `pluginExecutor.<plugin id>.run` (หรือ `.debug`) พร้อมอาร์กิวเมนต์ตามที่ได้รับมา ซึ่งต้องใช้สิทธิ์ `ide.commands`:
+
+```rust
+host::execute_command("pluginExecutor.hotreload.run", arg.as_deref())?;
+```
+
+## รายการบน Status bar
+
+```toml
+[[contributes.statusBar]]
+id = "branch"
+text = "main"              # 1–128 ไบต์; โค้ดสามารถเปลี่ยนข้อความนี้ได้
+tooltip = "Current branch" # สูงสุด 1 KiB
+command = "refresh"        # หนึ่งในคำสั่งของปลั๊กอิน รันเมื่อถูกคลิก
+align = "right"            # left หรือ right (ค่าเริ่มต้น right)
+priority = 100             # 0–1000
+```
+
+รายการที่ประกาศไว้จะแสดงขึ้นตั้งแต่ก่อนที่โค้ดจะรัน และจากในโค้ดสามารถจัดการได้ดังนี้:
+
+- `host::set_status_item(id, &StatusItem { text, tooltip, command })` แสดงหรืออัปเดตรายการในทุกหน้าต่าง (สูงสุด 8 รายการต่อปลั๊กอิน และคงอยู่ขณะปลั๊กอินว่างงาน);
+  `remove_status_item(id)` ใช้ลบรายการออก
+- `host::set_window_status_item(id, item)` (API 1.4) เขียนทับรายการเฉพาะในหน้าต่างที่เรียกเท่านั้น; `remove_window_status_item(id)` จะย้อนกลับไปใช้รายการแบบโกลบอล ใช้ได้เฉพาะจากคำสั่งหรือเหตุการณ์ของหน้าต่างเท่านั้น
+- `host::set_status_item_menu(id, item, &menu)` และ `set_window_status_item_menu` (API 1.14)
+  กำหนดเมนูให้รายการ: เมื่อคลิกรายการจะเปิดเมนูโดยยึดตำแหน่งกับรายการนั้นแทนการรัน `command` และเมื่อเลือก action จะรันคำสั่งพร้อมอาร์กิวเมนต์ในหน้าต่างนั้น
+  รายการเมนูประกอบด้วย `StatusMenuEntry::action(label, command)` (ใช้ `.with_description(…)` สำหรับข้อความรอง เช่น URL และ `.with_argument(…)`), `Separator` และ `Header(text)` ได้สูงสุด 64 รายการ หาก action อ้างถึงคำสั่งที่ปลั๊กอินไม่ได้ประกาศไว้ การเรียกจะล้มเหลว การเรียก `set_status_item` ในภายหลังจะล้างเมนูนี้ออก
+
+## Context keys จากโค้ด
+
+`host::set_context(key, value)` ตั้งค่า `plugin.<plugin-id>.<key>` สำหรับนิพจน์ `when`
+(เป็น `true`, ตัวเลข หรือข้อความยาวสูงสุด 1024 ไบต์) ชื่อคีย์มีความยาว 1–64 ตัวอักษรจาก
+`A-Za-z0-9_-` ได้สูงสุด 100 คีย์ต่อปลั๊กอิน คีย์ที่ตั้งจากคำสั่งหรือเหตุการณ์จะมีผลเฉพาะหน้าต่างนั้น ส่วนคีย์ที่ตั้งจากนอกหน้าต่างจะมีผลกับทุกหน้าต่าง โดยค่าของหน้าต่างจะมีความสำคัญกว่า คีย์จะคงอยู่แม้รีโหลดหน้าต่างหรือเรียกคืนทรัพยากรเมื่อว่างงาน และจะถูกลบเมื่อปลั๊กอินหยุดทำงาน
+
+```rust
+host::set_context("ready", true)?;   // when = "plugin.acme.word-tools.ready"
+```
+
+## การแจ้งเตือนพร้อมปุ่มกด
+
+`host::notify(level, title, body)` แสดงบอลลูนแจ้งเตือนในหน้าต่างที่คำสั่งหรือเหตุการณ์มาจาก (หรือทุกหน้าต่างเมื่อไม่มีหน้าต่างต้นทาง) `host::notify_with_actions` เพิ่มปุ่มได้สูงสุดสามปุ่ม โดยแต่ละปุ่มจะรันหนึ่งในคำสั่งที่ปลั๊กอินประกาศไว้:
+
+```rust
+use openidea_plugin::{NotificationAction, NotificationLevel, host};
+
+let retry = NotificationAction::new("Retry", "check").argument("again");
+host::notify_with_actions(NotificationLevel::Warning, "Check failed", "The server did not answer.", &[retry])?;
+```
+
+API 1.5 เพิ่ม `Project::notify(level, title, body, actions)`: แสดงบอลลูนเฉพาะในหน้าต่างของโปรเจกต์นั้น (หน้าต่างที่ถูกโฟกัสล่าสุด) โดยเรียกใช้ได้จากงานตามกำหนดเวลาหรืองานเบื้องหลังด้วย หากโปรเจกต์ปิดไปแล้วจะล้มเหลวด้วย `Error::NotFound` ป้ายชื่อปุ่มยาวสูงสุด 256 ไบต์และอาร์กิวเมนต์ 64 KiB หากระบุคำสั่งที่ไม่ได้ประกาศไว้ การแจ้งเตือนทั้งหมดจะถูกปฏิเสธ
+
+## การรันคำสั่งอื่น
+
+`host::execute_command(id, arg)` (API 1.4, WIT `command-runner.execute`) รัน IDE action id ที่คงที่ หรือ `plugin.<plugin-id>.<command-id>` ในหน้าต่างที่เรียก คำสั่งของปลั๊กอินเองไม่ต้องใช้ capability ส่วน IDE actions และคำสั่งของปลั๊กอินอื่นต้องใช้ capability ความเสี่ยงสูง `ide.commands` IDE actions จะคืนค่า `None` ส่วนคำสั่งของปลั๊กอินจะคืนค่าผลลัพธ์ของมัน สามารถเรียกซ้อนกันได้ลึกสุด 8 ชั้นและเรียกได้เฉพาะจากคำสั่งหรือเหตุการณ์ของหน้าต่างเท่านั้น
+
+## เหตุการณ์ (Events)
+
+คำสั่งเป็นจุดเข้าใช้งานหนึ่ง ส่วนเหตุการณ์ของ workbench เป็นอีกจุดหนึ่ง ติดตามเหตุการณ์ได้ด้วย
+`host::subscribe(EventKind::FileSaved)` ใน `activate` หรือประกาศ
+`activation = ["on-event:file-saved"]` เพื่อปลุกปลั๊กอินเมื่อเกิดเหตุการณ์แรก แล้วจัดการชุดเหตุการณ์ใน
+`Plugin::handle_events(events, ctx)` (WIT `events.wit`, export `event-handler`)
+
+| ชนิด                    | Capability     | สิ่งที่ส่งมา                                                                                                                                           |
+| ----------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `file-opened`           | `events`       | มีไฟล์เปิดขึ้นในตัวแก้ไข                                                                                                                               |
+| `file-saved`            | `events`       | หลังจากเขียนบันทึกไฟล์เสร็จ                                                                                                                            |
+| `file-closed`           | `events`       | API 1.4: ตัวแก้ไขปิดลง (สตริงพาธแบบ JSON)                                                                                                              |
+| `files-changed`         | `events`       | API 1.3: พาธที่ถูกสร้าง / แก้ไข / ลบ ในโปรเจกต์ที่เปิดอยู่แบบ debounce แล้ว                                                                            |
+| `editor-focused`        | `events`       | ตัวแก้ไขที่โฟกัสอยู่เปลี่ยนไป                                                                                                                          |
+| `vcs-changed`           | `events`       | สถานะของ repository เปลี่ยนไป (commit, checkout, fetch…)                                                                                               |
+| `settings-changed`      | `events`       | API 1.4: คีย์การตั้งค่าของปลั๊กอินที่เปลี่ยนแปลง                                                                                                       |
+| `action-performed`      | `events.input` | มี IDE action ทำงาน: id, ชื่อ, แหล่งที่มา, คีย์ลัด                                                                                                     |
+| `input-mode-changed`    | `events.input` | API 1.4: โหมด Vim เปลี่ยนแปลงในตัวแก้ไขที่โฟกัสอยู่                                                                                                    |
+| `watched-files-changed` | `events`       | API 1.18: พาธที่เฝ้าดูด้วย `host::watch_paths` มีการเปลี่ยนแปลง                                                                                        |
+| `project-tree-expanded` | `events`       | API 1.21: โฟลเดอร์ใน Project view ถูกกางออก (อาร์เรย์ JSON ของพาธแบบสมบูรณ์ ในรูป `Event::Other`); ส่งครั้งหนึ่งสำหรับโฟลเดอร์ที่เปิดอยู่แล้วตอนติดตาม |
+| `scheduled`             | ไม่มี          | ครบช่วงเวลา `on-schedule:<secs>`                                                                                                                       |
+| `timer`                 | ไม่มี          | API 1.21: ตัวจับเวลา `host::schedule` ทำงาน (`Event::Timer(id)`)                                                                                       |
+
+เหตุการณ์จะถูกส่งมาเป็นชุด เรียงจากเก่าสุดก่อน แยกตามหน้าต่าง ปลั๊กอินที่ว่างงานจะรวบรวมเหตุการณ์ไว้เป็นเวลา 2
+วินาทีก่อนถูกปลุกให้ทำงาน `host::subscribe_paths(kind, &["config/*.yaml"])` (API 1.3)
+กรอง `file-opened`, `file-saved` และ `files-changed` ด้วย glob ที่เทียบกับ root ของโปรเจกต์
+`host::watch_paths(&paths)` (API 1.18) เฝ้าดูไฟล์และไดเรกทอรีภายนอกโปรเจกต์ของหน้าต่างที่สิทธิ์ `fs.read` ครอบคลุมถึง (ดูไดเรกทอรีแบบชั้นเดียว สูงสุด 32 พาธ) และส่ง
+`watched-files-changed` พร้อมพาธแบบสมบูรณ์ การเฝ้าดูจะสิ้นสุดลงพร้อมกับโปรเจกต์ หน้าต่าง หรือสิทธิ์นั้น และไม่มีการเฝ้าดูไฟล์ระยะไกล
+`host::schedule(id, after_ms)` (API 1.21) ปลุกปลั๊กอินหนึ่งครั้งหลังจากผ่านไป 250 ms ถึง 24 ชั่วโมง ด้วย
+`Event::Timer(id)` ในหน้าต่างของคำสั่งที่ตั้งค่ามัน หากตั้งค่า id เดิมซ้ำจะเป็นการแทนที่ค่าเดิม ดังนั้นนโยบายการลองใหม่และ backoff จึงอยู่ในการควบคุมของปลั๊กอินเอง และ
+`host::cancel_schedule(id)` ใช้ยกเลิก (ค้างได้สูงสุด 16 รายการ; รายการจะสิ้นสุดเมื่อปิดหน้าต่างหรือปลั๊กอินหยุดทำงาน ไม่หายเมื่อเรียกคืนทรัพยากรตอนว่างงาน)
+เหตุการณ์ชนิดที่ใหม่กว่า SDK จะมาในรูป `Event::Other { kind, data }` ดังนั้นควรจับคู่ enum แบบ `#[non_exhaustive]` ด้วยแขน `_` เสมอ
+
+## การ Commit
+
+ปลั๊กอินสามารถทำงานร่วมกับ commit ที่ผู้ใช้กำลังเตรียมอยู่ได้ (API 1.3, `commit.wit`):
+
+- **ปุ่มเหนือช่องข้อความ:** รายการเมนู `commit.message`
+- **อ่านฉบับร่าง:** `host::pending_commit()` (`vcs.read`) คืนค่าสิ่งที่หน้าต่าง Commit จะ commit ในตอนนี้:
+  แยกตามไฟล์ประกอบด้วย repository, พาธ, สถานะ และ `git diff` เฉพาะการเปลี่ยนแปลงที่เลือกไว้ (รวมทั้งหมด 1 MiB จากนั้นจะเป็น `truncated`)
+  พร้อมข้อความ Amend และค่า `revision` ตัวแก้ไขของไฟล์เหล่านั้นที่ยังไม่บันทึกจะถูกบันทึกให้ก่อน โดยไม่มีการ stage ไฟล์ใดๆ เพิ่ม
+- **เขียนข้อความ:** `host::set_commit_message(revision, text)` (`vcs.write`) จะแทนที่ข้อความเฉพาะเมื่อฉบับร่างยังอยู่ที่ `revision` เดิมเท่านั้น มิฉะนั้นจะล้มเหลวด้วย `Error::Stale` และข้อความของผู้ใช้จะยังคงอยู่
+
+```rust
+let draft = host::pending_commit()?.ok_or("no repository")?;
+let message = ask_the_model(&draft.changes)?;
+host::set_commit_message(draft.revision, &message)?;
+```
+
+ทั้งสองฟังก์ชันทำงานได้จากคำสั่งหรือเหตุการณ์ของหน้าต่างในโปรเจกต์ที่เชื่อถือได้เท่านั้น
+
+**การตรวจสอบก่อน Commit (Before-commit checks)** รายการ `[[contributes.commitChecks]]` (`id`, `title`) แต่ละตัวจะแสดงใน
+**Commit Options** โดยเปิดใช้งานเป็นค่าเริ่มต้น เมื่อผู้ใช้กด commit หลังจากตรวจสอบรายการของ IDE เองเสร็จแล้ว
+IDE จะเรียก export `commit-checker` ให้ลงทะเบียนด้วย
+`register_plugin!(MyPlugin, commit_checks)` และอิมพลีเมนต์
+`openidea_plugin::commit::CommitChecks`:
+
+```rust
+use openidea_plugin::commit::{CommitChecks, CommitProblem};
+use openidea_plugin::{CommitDraft, Error, Invocation};
+
+impl CommitChecks for MyPlugin {
+    fn check(&mut self, _check: &str, draft: &CommitDraft, _ctx: &Invocation) -> Result<Vec<CommitProblem>, Error> {
+        if draft.message.lines().next().is_some_and(|l| l.len() > 72) {
+            return Ok(vec![CommitProblem::new("The subject line is longer than 72 characters")]);
+        }
+        Ok(vec![])
+    }
+}
+```
+
+ปัญหาที่พบจะหยุดการ commit และแสดงข้างข้อความพร้อมชื่อของการตรวจสอบ จนกว่าผู้ใช้จะแก้ไขข้อความหรือเลือก **Commit Anyway** การตรวจสอบที่ล้มเหลว หมดเวลา หรือขาดสิทธิ์ `vcs.read` จะถูกรายงานเป็นปัญหาเช่นเดียวกัน
+
+## เนื้อหาที่เกี่ยวข้อง
+
+- [Manifest](/th/plugins/manifest) สำหรับเอกสารอ้างอิง `plugin.toml` ฉบับเต็ม
+- [Views และ decorations](/th/plugins/guides/views) สำหรับหน้าต่างเครื่องมือที่มีปุ่มสั่งรันโค้ด
+- [เอกสารอ้างอิง API](/th/plugins/api/index) สำหรับฟังก์ชันของ host ทั้งหมด

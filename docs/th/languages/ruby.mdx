@@ -1,0 +1,71 @@
+---
+title: "Ruby"
+description: "Ruby LSP และ Solargraph, การตรวจจับ interpreter ร่วมกับ version manager, การรัน Rake, RSpec และ Minitest, การดีบักด้วย rdbg และ Rails"
+---
+
+OpenIDEA รองรับการไฮไลต์ไวยากรณ์สำหรับไฟล์ Ruby (`.rb`, `.rake`, `.gemspec`, `.ru`, `.rbi`, `.jbuilder`, `.podspec` รวมถึง `Gemfile`, `Rakefile`, `Podfile`, `Vagrantfile` และไฟล์ชื่อคล้ายกัน) และเทมเพลต ERB โดยไม่ต้องตั้งค่าเพิ่มเติม ระบบวิเคราะห์โค้ดมาจาก Ruby LSP ส่วนงาน Rake, RSpec, Minitest และ `rails server` จะถูกตรวจจับเป็น run configuration โดยอัตโนมัติ และการดีบักจะใช้ `rdbg` จาก gem `debug` ของ Ruby ดูภาษาอื่น ๆ ได้ใน[ตารางสรุปการรองรับภาษา](/th/languages/index)
+
+## Language servers
+
+| Server               | เมื่อใดที่จะทำงาน                                                                                   |
+| -------------------- | --------------------------------------------------------------------------------------------------- |
+| `ruby-lsp` (Shopify) | ค่าเริ่มต้น Workspace root คือ `Gemfile`, `.ruby-version` หรือ `.rubocop.yml`                       |
+| `solargraph`         | ตัวสำรอง: ใช้เฉพาะเมื่อยังไม่ได้ติดตั้ง Ruby LSP เท่านั้น Root คือ `Gemfile` หรือ `.solargraph.yml` |
+
+ไฟล์ ERB (`.erb`, `.html.erb` และนามสกุลใกล้เคียง) จะมีการไฮไลต์ไวยากรณ์แต่ไม่มี language server
+
+## การตั้งค่า
+
+### Ruby interpreter
+
+**Settings › Languages & Frameworks › Ruby › Ruby interpreter** ใช้เลือก Ruby สำหรับรัน configuration ของ `ruby`, `rake` และ `rspec` รวมถึงกำหนดว่า standard library และ Bundler gems ของเวอร์ชันใดจะแสดงอยู่ภายใต้ **External Libraries** ในโครงสร้างโปรเจกต์
+
+**Auto** (ค่าเริ่มต้น) จะเลือก Ruby ที่ติดตั้งไว้ซึ่งตรงกับ `.ruby-version` (ค้นหาจากโปรเจกต์ไล่ขึ้นไปด้านบน) หากไม่มีจะใช้เวอร์ชันที่กำหนดโดย mise หรือ asdf และหากไม่มีอีกจะใช้ `ruby` บน `PATH` รายการที่แสดงจะรวม Ruby ที่ติดตั้งผ่าน rbenv, rvm, chruby (`~/.rubies`, `/opt/rubies`), mise และ asdf, Ruby ของ Homebrew รวมถึงตัวที่อยู่บน `PATH` (ไม่รวม shim ของ version manager)
+
+### การติดตั้ง language server
+
+เมื่อเปิดไฟล์ Ruby และยังไม่มี server ติดตั้งอยู่ การแจ้งเตือนจะเสนอปุ่ม **Install** ให้คุณ นอกจากนี้ยังดูรายการทั้งหมดได้ใน **Settings › Languages & Frameworks › Language Servers**
+
+| เครื่องมือ        | วิธีการติดตั้ง                                                                                                                                 |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Ruby LSP          | รัน `gem install ruby-lsp` เข้าไปยัง Ruby ของโปรเจกต์ (ตัวมันเองจะเปิดใหม่ภายใต้ Bundler ซึ่งจะพังหากใช้ private gem home ที่ path มีช่องว่าง) |
+| Solargraph        | รัน `gem install` เข้าไปยังโฟลเดอร์เครื่องมือของ IDE เอง                                                                                       |
+| `rdbg` (debugger) | IDE ไม่ได้ติดตั้งให้: ให้รัน `gem install debug` หรือเพิ่ม `debug` ลงใน Gemfile                                                                |
+
+การติดตั้งทั้งสองแบบต้องมี `gem` อยู่ใน `PATH` โดย IDE สามารถค้นหา executable ของ gem ได้แม้โฟลเดอร์ `bin` ของ gem ใน Ruby นั้นจะไม่ได้อยู่ใน `PATH` (เช่น Ruby ของ Homebrew)
+
+## การรันและทดสอบ
+
+ระบบจะตรวจจับเมื่อ root ของโปรเจกต์มี `Gemfile`, `Rakefile`, `.ruby-version`, `config.ru` หรือไฟล์ `.gemspec`:
+
+- **rails server** เมื่อมีไฟล์ `bin/rails`
+- **Rake** หนึ่ง configuration ต่อหนึ่ง task ที่นิยามไว้ใน `Rakefile` รวมถึงบล็อก `namespace` และ task แบบ `Rake::TestTask` / `RSpec::Core::RakeTask` โดย `test`, `spec`, `*:test` และ `*:spec` จะถูกจัดเป็น test configuration
+- **RSpec** เมื่อโปรเจกต์มีโฟลเดอร์ `spec/`, ไฟล์ `.rspec` หรือมี `rspec` ใน Gemfile
+- กรณีอื่น หากมีโฟลเดอร์ `test/` และไม่มี Rake task ชื่อ `test` ระบบจะสร้าง configuration แบบ **minitest** ที่โหลดไฟล์ `*_test.rb` / `test_*.rb` ทั้งหมดใต้ `test/`
+
+หากมี `Gemfile` การรันเหล่านี้จะทำงานผ่าน `bundle exec` โดย run configuration ประเภท **Ruby**, **Rake** และ **RSpec** มีตัวเลือก **Run with Bundler (bundle exec)** และช่อง **Launcher** สำหรับระบุ binstub หรือคำสั่งอื่น
+
+**Run Context Configuration** (`⌃⇧R` / `Ctrl+Shift+F10`):
+
+- ไฟล์ `*_spec.rb` จะรันผ่าน RSpec โดยใช้ไฟล์นั้นเป็นเป้าหมาย
+- ไฟล์ `*_test.rb` / `test_*.rb` จะรันผ่าน `rake test` (ในรูป `TEST=<file>`) หรือผ่าน configuration ของ minitest
+- ไฟล์ `.rb` อื่น ๆ จะรันด้วย `ruby` โดยเพิ่มโฟลเดอร์ซอร์สของโปรเจกต์เข้าไปใน load path (`-I`)
+
+ในไฟล์ Minitest และ Test::Unit จะมีไอคอนที่ gutter สำหรับรัน test class, module หรือ test method เดียว (`--name=Class#test_x`) ผลลัพธ์ของ Minitest จะถูกส่งไปยัง test tree พร้อมไฟล์และบรรทัดจริงของแต่ละเทสต์ ผ่าน reporter ที่ IDE โหลดเข้าไปตอนรันโดยไม่แก้ไขโปรเจกต์ และมีปุ่ม **Rerun Failed Tests** ให้ใช้งาน ดูรายละเอียดเพิ่มเติมที่ [การทดสอบ](/th/guide/testing)
+
+**Run with Coverage** ใช้ได้กับการรัน `ruby`, `bundle`, `rake`, `rspec` และ `rails` ผ่าน SimpleCov โดยโปรเจกต์ที่ใช้ Bundler ต้องใส่ `simplecov` ไว้ใน Gemfile ด้วย ดูเพิ่มเติมที่ [Code Coverage](/th/guide/coverage)
+
+## การดีบัก
+
+**Debug** ใช้งานได้กับไฟล์ Ruby รวมถึง configuration ที่ตรวจจับได้ของ Rake, RSpec, minitest และ `rails server` โดย IDE จะเรียก `rdbg` จาก Ruby ของโปรเจกต์ (และ `bundle` จากตัวติดตั้งเดียวกัน) ดังนั้นจึงต้องติดตั้ง gem `debug` ใน Ruby นั้นก่อน ดูเพิ่มเติมที่ [การดีบัก](/th/guide/debugging)
+
+## การรองรับเฟรมเวิร์ก
+
+- **Rails**: มี configuration `rails server`, แสดง gem ของโปรเจกต์ (รวมถึง Rails) ภายใต้ External Libraries, ไฮไลต์ไวยากรณ์ ERB และวัด coverage ของการรัน Rails ทั้งนี้ยังไม่มีระบบนำทางเฉพาะทางของ Rails (เช่น routes หรือการกระโดดจาก controller ไปยัง view) นอกเหนือจากสิ่งที่ Ruby LSP มีให้
+
+## ข้อจำกัด
+
+- RSpec รันได้เฉพาะทั้งไฟล์หรือทั้งชุดเทสต์ ยังไม่มีไอคอนที่ gutter สำหรับรัน `describe` / `it` รายตัว
+- ยังไม่รองรับการ attach หรือการดีบักระยะไกล (remote debugging) สำหรับโปรเซส Ruby
+- เทมเพลต ERB ยังไม่มีระบบวิเคราะห์โค้ด
+- IDE ไม่ได้ติดตั้ง gem `debug` ให้โดยอัตโนมัติ

@@ -1,0 +1,139 @@
+---
+title: "การตั้งค่าสภาพแวดล้อมการพัฒนา"
+description: "ติดตั้ง toolchain, build OpenIDEA จากซอร์สโค้ด, รันจาก worktree และหลีกเลี่ยงปัญหาที่พบบ่อยในการ build ครั้งแรก"
+---
+
+OpenIDEA เป็นแอป Tauri 2: มี Rust backend (`crates/`, `src-tauri/`) และ React + TypeScript frontend (`src/`) คุณจำเป็นต้องมี toolchain ทั้งสองฝั่งจึงจะรันแอปได้
+
+## สิ่งที่ต้องติดตั้งล่วงหน้า
+
+| เครื่องมือ                | เวอร์ชัน                | หมายเหตุ                                                                                                                   |
+| ------------------------- | ----------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Rust                      | stable, อย่างน้อย 1.96  | ดู `rust-version` ใน `Cargo.toml` ระดับราก ติดตั้ง `clippy` และ `rustfmt` ด้วย                                             |
+| Node.js                   | 22.x, อย่างน้อย 22.22.2 | CI ใช้ Node 22 ตัว Node จะรันสคริปต์ TypeScript โดยตรง และ jsdom ที่ล็อกเวอร์ชันไว้ต้องการ patch นี้หรือใหม่กว่าในสาย 22.x |
+| pnpm                      | 11                      | เวอร์ชันที่ CI ใช้งาน                                                                                                      |
+| Tauri system dependencies | —                       | แตกต่างตาม OS: ดูที่ [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)                                      |
+
+บน Linux (Ubuntu 22.04 เช่นเดียวกับใน CI) แพ็กเกจระบบที่ต้องใช้คือ:
+
+```sh
+sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
+```
+
+ส่วนเสริม (เฉพาะส่วนที่คุณทำงานด้วย):
+
+- `rustup target add wasm32-wasip2` — สำหรับ build ปลั๊กอินและ plugin SDK (`plugins/build.sh`)
+- `cargo install cargo-nextest` — ตัวรันเทสต์ที่ CI ใช้ (`cargo test` ก็ใช้งานได้เช่นกัน)
+- language servers, debuggers และ toolchains ของภาษานั้นๆ สำหรับ [smoke tests](/th/contribute/testing/smoke) ของภาษานั้น
+
+คุณไม่จำเป็นต้องติดตั้ง JDK เพื่อ build แอป: Java extension bundles ใน `java/` ถูกคอมมิตไว้เป็นไฟล์ jar และฝังเข้าไปตอน build อยู่แล้ว
+
+## Clone และรัน
+
+<Steps>
+
+<Step title="Clone ซอร์สโค้ด">
+
+```sh
+git clone https://github.com/l0ng-ai/openidea.git
+cd openidea
+```
+
+</Step>
+
+<Step title="ติดตั้ง dependencies ฝั่ง frontend">
+
+```sh
+pnpm install
+```
+
+คำสั่งนี้ยังติดตั้ง pre-commit hook (`simple-git-hooks` + `lint-staged`) ซึ่งจะรัน `oxlint --fix`, `oxfmt` และ `rustfmt` กับไฟล์ที่ stage ไว้ด้วย
+
+</Step>
+
+<Step title="รันแอป">
+
+```sh
+pnpm tauri dev
+```
+
+การรันครั้งแรกจะเป็นการ debug build ทั้ง workspace เต็มรูปแบบและใช้เวลาหลายนาที การรันครั้งถัดไปจะเป็นแบบ incremental และการแก้ไขฝั่ง frontend จะโหลดซ้ำผ่าน Vite โดยไม่ต้อง build ใหม่
+
+</Step>
+
+</Steps>
+
+`pnpm dev:app` ทำงานเหมือน `pnpm tauri dev` แต่เพิ่ม global Tauri API (`window.__TAURI__` จาก `src-tauri/tauri.dev.conf.json`) ซึ่งมีประโยชน์เมื่อคุณสั่งควบคุมแอปผ่านสคริปต์
+
+บน macOS ไฟล์ `.cargo/config.toml` จะตั้งค่าเริ่มต้น `MACOSX_DEPLOYMENT_TARGET` เป็น 11.0 (คุณสามารถ export ค่าของคุณเองเพื่อกำหนดทับได้) เพื่อให้ debug builds เปิดใช้งานบนระบบรุ่นเก่าได้ด้วย เมื่อ WebKit ของระบบเก่ากว่า Safari 15.4 ไฟล์ `src-tauri/src/macos_webview.rs` จะ re-exec หนึ่งครั้งไปใช้ WebKit รุ่นใหม่กว่าที่มากับอัปเดตของ Safari หากต้องการใช้เอนจินของระบบเดิมขณะดีบัก ให้ตั้งค่า `OPENIDEA_DISABLE_STAGED_WEBKIT=1`
+
+คำสั่งอื่นๆ ที่ใช้เป็นประจำ:
+
+| คำสั่ง              | สิ่งที่ทำ                                                                                                         |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `pnpm build`        | ทำ typecheck และ bundle ฝั่ง frontend จากนั้นตรวจสอบ bundle กับเกณฑ์ขั้นต่ำของ WebKit (`scripts/check-webkit.ts`) |
+| `pnpm gen:bindings` | สร้างไฟล์ `src/bindings.ts` ใหม่จาก signature ของคำสั่ง Rust                                                      |
+| `pnpm dev`          | รันเฉพาะ Vite: เปิด UI ในเบราว์เซอร์ปกติด้วย backend จำลองในหน่วยความจำ (ไม่มี Rust)                              |
+
+## ทางเลือก: ใช้ mise
+
+แทนที่จะติดตั้ง Rust, Node.js และ pnpm แยกกัน คุณสามารถ [ติดตั้ง mise](https://mise.jdx.dev/installing-mise.html) ได้ โดยคุณยังต้องติดตั้ง Tauri system dependencies ด้านบนอยู่ จากภายใน worktree ที่ clone มา หลังจากตรวจสอบ `mise.toml` แล้ว ให้รัน:
+
+```sh
+mise trust
+mise install
+mise run setup
+mise run dev
+```
+
+`setup` จะรัน `pnpm install` ใน worktree นี้ ส่วน `dev` และ `dev:app` ใช้ launcher ที่รองรับการแยก worktree เช่นเดียวกับคำสั่งโดยตรง และไม่จำเป็นต้องทำ shell activation สำหรับ `mise run`
+
+รัน `mise tasks` เพื่อดูรายการงานทั้งหมด `mise run build` จะ build เฉพาะฝั่ง frontend (ไม่ใช่ตัวติดตั้งเดสก์ท็อป); `mise run dogfood:local` จะ build และติดตั้งแอป dogfood ไอคอนสีเทาลงในเครื่อง (`--build-only` เพื่อข้ามขั้นตอนการติดตั้ง) ซึ่งใช้การตั้งค่าและข้อมูลร่วมกับแอปเวอร์ชัน release แอปทั้งสองสามารถเปิดพร้อมกันได้เพียงตัวเดียวเนื่องจากใช้ instance เดียวกัน และการตั้งค่าที่เขียนโดย dogfood build ที่ใหม่กว่าอาจทำให้เวอร์ชัน release ที่เก่ากว่ามองข้ามไฟล์ตั้งค่านั้นได้ แอป dogfood จะไม่อัปเดตตัวเอง: ให้รัน `dogfood:local` อีกครั้งเพื่อรับการเปลี่ยนแปลงใหม่ `mise run dogfood:servers [all | x86_64 | aarch64]` จะ cross-build ไบนารี `openidea-server` สำหรับ Linux ในเครื่องด้วย Zig และจัดวางไว้สำหรับ Remote Development; `mise run dogfood:all [all | x86_64 | aarch64]` จะรันการ build แอปในเครื่องและเซิร์ฟเวอร์แบบขนานกันโดยไม่ต้องมีโฮสต์ SSH และ `mise run dogfood:all <remote_name>` จะยังคง build เซิร์ฟเวอร์แบบ native บนโฮสต์ SSH นั้นควบคู่ไปกับตัวแอป งานทั้งสองนี้จะติดตั้ง Zig และ cargo-zigbuild ให้ตัวเอง และการ build ครั้งแรกจะเพิ่ม musl target ที่จำเป็นให้ด้วย ให้เชื่อมต่อหน้าต่าง remote ที่เปิดอยู่ใหม่เพื่ออัปโหลดและเริ่มเซิร์ฟเวอร์ที่จัดวางไว้ซึ่งตรงกันโดยอัตโนมัติ นอกจากนี้ยังสามารถใช้ `mise run dogfood:remote <remote_name>` เพื่อ build และติดตั้งแบบ native บนโฮสต์ SSH ที่ตั้งค่าไว้ใน **Tools › SSH Configurations** ได้ (`--clean` จะลบ override ออก) `mise run test` จะรัน Vitest และ `cargo test --workspace`; `mise run check` จะรันการตรวจสอบ format, lint, type และโค้ดที่ไม่ได้ใช้งาน จากนั้นรันชุดทดสอบทั้งสอง ทั้งสองคำสั่งนี้ไม่จำเป็นต้องมี nextest หรือ plugin WASM target
+
+## การใช้ Worktrees
+
+สามารถพัฒนาและรันหลาย worktree ควบคู่กันไปได้ ให้สร้างหนึ่ง worktree ต่อหนึ่งงาน:
+
+```sh
+git worktree add ../my-task -b my-branch origin/main
+cd ../my-task
+pnpm install
+pnpm tauri dev
+```
+
+ให้เปิดแอปผ่าน `pnpm tauri dev` / `pnpm dev:app` เสมอ อย่าใช้ `pnpm exec tauri dev` โดยตรง ตัว wrapper (`scripts/tauri.ts`) จะทำหน้าที่:
+
+- เริ่ม Vite บนพอร์ตที่คำนวณจากพาธของ worktree (ขยับพอร์ตถัดไปหากถูกใช้งานอยู่) และส่ง URL จริงไปยัง Tauri;
+- ปฏิเสธการเปิด launcher ตัวที่สองสำหรับ worktree เดียวกัน และแสดงข้อมูลเซสชันที่กำลังทำงานอยู่แทน;
+- กำหนด app identity เฉพาะของแต่ละ worktree ให้กับ debug build (`ai.l0ng.openidea.dev.w<hash>`) เพื่อให้ข้อมูล การตั้งค่า ล็อก และ single-instance lock แยกจากกันตาม worktree ทำให้หลาย worktree และแอป release ที่ติดตั้งไว้สามารถรันพร้อมกันได้
+
+การเปิด debug binary ตัวเดิมซ้ำอีกครั้งจะเป็นการโฟกัสหน้าต่างที่กำลังทำงานอยู่และส่งต่อพาธอาร์กิวเมนต์เข้าไป ส่วน `--release` จะใช้ identity ของ release ปกติและข้ามตัว wrapper
+
+เมื่อคุณทำงานกับ worktree เสร็จแล้ว: ให้หยุดแอปและ dev session ของ worktree นั้น ลบผลลัพธ์การ build (`target/`) แล้วรัน `git worktree remove ../my-task`
+
+<Warning>
+  แยกผลลัพธ์ Cargo output ของแต่ละ worktree ออกจากกัน อย่าชี้ `CARGO_TARGET_DIR` หรือ symlink `target`
+  ไปยังไดเรกทอรีที่ใช้ร่วมกัน โฟลเดอร์ `target/` ของหนึ่ง worktree จะโตถึงประมาณ 9 GB หลัง build หนึ่งครั้ง
+  และมากขึ้นเมื่อรันเทสต์และ clippy ดังนั้นหลีกเลี่ยงการรัน build หนักๆ หลายตัวบนเครื่องเดียวกันพร้อมกัน
+</Warning>
+
+## MCP bridge และพอร์ต
+
+Debug builds จะโหลดปลั๊กอิน Tauri MCP bridge (`tauri-plugin-mcp-bridge` ซึ่งผูกกับ `127.0.0.1`) เพื่อให้เครื่องมือและ agent ควบคุมแอปที่กำลังทำงานอยู่ได้ ส่วน Release builds จะไม่รวมปลั๊กอินนี้
+
+พอร์ตของ Bridge จะเป็นแบบไดนามิกในช่วง 9223–9322 หากต้องการค้นหาพอร์ตสำหรับ worktree ของคุณ ให้รัน:
+
+```sh
+pnpm dev:status
+```
+
+คำสั่งจะแสดง worktree, app identifier และ bridges ที่เป็นของ worktree นั้น (`port`, `appIdentifier`) ให้เชื่อมต่อกับพอร์ตนั้นและส่ง `appIdentifier` ไปอย่างชัดเจน อย่าทึกทักว่า MCP session เริ่มต้นเป็นของ worktree ของคุณ หากไม่พบ bridge แสดงว่าแอปยังคอมไพล์อยู่หรือยังไม่ได้ทำงาน
+
+## ปัญหาที่พบบ่อย
+
+- **การรันชุดย่อยของการทดสอบฝั่ง frontend:** ให้ใช้ `pnpm vitest run <path>` เพราะ `pnpm test -- <path>` จะเพิกเฉยต่อตัวกรองและรันชุดทดสอบทั้งหมด ซึ่งใช้เวลาหลายนาที
+- **การรัน Clippy ระหว่างพัฒนา:** ไม่จำเป็นต้องรันระหว่างแก้ไขโค้ด เพราะ `pnpm tauri dev` คอมไพล์ให้อยู่แล้ว ให้รัน `cargo fmt --all` และ `cargo clippy -p <crate> --all-targets -- -D warnings` เพียงครั้งเดียวก่อนคอมมิต การที่ clippy ผ่านไม่ได้ทำให้การเปิดแอปครั้งแรกเร็วขึ้น: `pnpm tauri dev` ยังคงต้องทำ debug build เต็มรูปแบบอยู่ดี
+- **การรันคำสั่งตรวจสอบที่ใช้เวลานานในคำสั่ง shell เดียว:** cold build cache ใช้เวลาประมาณ 5 นาที ให้รันคำสั่งตรวจสอบที่ใช้เวลานานทีละคำสั่งแทนการต่อคำสั่งเป็นลูกโซ่
+- **`src/bindings.ts` เปลี่ยนแปลงเมื่อเปิดแอป:** ทุกครั้งที่เปิดแอปแบบ debug ระบบจะ export bindings ใหม่ (โดยเขียนไฟล์ทับเฉพาะเมื่อเนื้อหาต่างจากเดิม) หากคุณแก้ไข IPC types ให้คอมมิตไฟล์ที่สร้างใหม่ด้วย มิฉะนั้น CI จะล้มเหลวหากไฟล์ไม่เป็นปัจจุบัน
+- **การหยุดโปรเซส:** หยุดเฉพาะโปรเซสที่คุณเริ่มต้นสำหรับ worktree ของคุณเท่านั้น ห้ามใช้คำสั่ง kill แบบเหวี่ยงแห เช่น `pkill openidea` เพราะจะไปหยุด worktree อื่นและแอปที่ติดตั้งไว้ด้วย
+- **Raw Tauri CLI:** `pnpm exec tauri dev` จะข้ามการแยก worktree ข้างต้น ทำให้พอร์ต Vite หรือ app identity อาจชนกับ worktree อื่นได้

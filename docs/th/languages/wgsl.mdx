@@ -1,0 +1,20 @@
+---
+title: "WGSL"
+description: "Code intelligence สำหรับไฟล์ WebGPU Shading Language ด้วย wgsl-analyzer"
+---
+
+OpenIDEA รองรับไฟล์ WGSL (`.wgsl` รวมถึง `.wesl`) และให้บริการ code intelligence ผ่าน [wgsl-analyzer](https://github.com/wgsl-analyzer/wgsl-analyzer) ได้แก่ การไปยังนิยาม (go to definition), การเติมโค้ดอัตโนมัติ (completion), ข้อมูลเมื่อวางเมาส์ (hover) และ diagnostics ทั้งนี้ยังไม่มี tree-sitter grammar รวมมาด้วยในตัว ไฟล์จึงใช้โหมดไฮไลต์แบบภาษาตระกูล C และยังไม่สามารถใช้ outline และการพับโค้ด (folding) ได้ สำหรับภาษาอื่นๆ ดูได้ที่ [ตารางการรองรับภาษา](/th/languages/index)
+
+## Language server
+
+| เซิร์ฟเวอร์     | เงื่อนไขการทำงาน                                                                                         |
+| --------------- | -------------------------------------------------------------------------------------------------------- |
+| `wgsl-analyzer` | ค่าเริ่มต้น Root ของเวิร์กสเปซ: `wesl.toml` หรือตาราง `[package.metadata.wgsl-analyzer]` ใน `Cargo.toml` |
+
+IDE ไม่ได้ติดตั้ง wgsl-analyzer ให้โดยอัตโนมัติ เมื่อไม่พบคำสั่งนี้ใน `PATH` การแจ้งเตือนจะแสดงคำแนะนำการติดตั้งแทน เช่น `brew install wgsl-analyzer` หรือ `cargo xtask install --server` หลังจากโคลน repository แล้ว นอกจากนี้คุณยังสามารถกำหนดไบนารีของคุณเองได้ใน **Settings › Languages & Frameworks › Language Servers**
+
+## การตั้งค่า
+
+ฟีเจอร์ส่วนใหญ่ไม่ต้องตั้งค่าเพิ่มเติม เพียงเปิดไฟล์ `.wgsl` ในโปรเจกต์ที่มี `wesl.toml` หรือตาราง `[package.metadata.wgsl-analyzer]` ใน `Cargo.toml` ที่ระดับ root แล้ว IDE จะเริ่มต้นเซิร์ฟเวอร์โดยใช้โฟลเดอร์นั้นเป็น root ของเวิร์กสเปซ
+
+wgsl-analyzer ยังอยู่ในช่วงเริ่มต้น: การแสดงข้อมูล hover บนชนิดข้อมูลพื้นฐาน (builtin types) เช่น `vec3` และ `f32` ยังมีข้อจำกัด และบางคำตอบอาจเป็นค่า null ส่วน diagnostics และการนำทางโค้ดใช้งานได้ตามปกติกับ struct ฟังก์ชัน และ entry point ของคุณเอง

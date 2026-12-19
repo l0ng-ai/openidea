@@ -1,0 +1,161 @@
+---
+title: "Java และ Kotlin"
+description: "วิธีที่ OpenIDEA ให้บริการวิเคราะห์โค้ด คอมไพล์ รัน ทดสอบ และดีบักโปรเจกต์ Java และ Kotlin ด้วย JDT LS, Kotlin LSP, Maven และ Gradle"
+---
+
+OpenIDEA ใช้ `java-analyzer` เป็นค่าเริ่มต้นสำหรับระบบวิเคราะห์โค้ด Java ส่วน Kotlin ใช้ JetBrains Kotlin LSP โปรเจกต์ Maven และ Gradle จะถูกนำเข้าโดยอัตโนมัติ และการรัน ทดสอบ รวมถึงดีบักทำงานผ่าน run configuration แบบเดียวกันสำหรับทั้งสองภาษา ดู [ตารางสรุปภาษาที่รองรับ](/th/languages/index) เพื่อเปรียบเทียบกับภาษาอื่น ๆ
+
+## Language servers
+
+| ภาษา                   | เซิร์ฟเวอร์                                    | ตัวสำรอง (Fallback)                                                | Debugger                                                                        |
+| ---------------------- | ---------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------- |
+| Java                   | `java-analyzer`                                | Eclipse JDT Language Server (`jdtls`), `kmp-lsp`                   | `java-analyzer dap` เมื่อใช้ java-analyzer, Microsoft java-debug เมื่อใช้ jdtls |
+| Kotlin                 | Kotlin LSP (JetBrains, `kotlin-lsp`)           | Kotlin Language Server (fwcd, `kotlin-language-server`), `kmp-lsp` | Kotlin Debug Adapter (fwcd)                                                     |
+| Groovy, Gradle scripts | `groovy-language-server` (คุณต้องจัดเตรียมเอง) |                                                                    |                                                                                 |
+| JSP                    | ไม่มี (เน้นสีไวยากรณ์เท่านั้น)                 |                                                                    |                                                                                 |
+
+ตัวสำรองจะเริ่มทำงานเฉพาะเมื่อเซิร์ฟเวอร์ที่อยู่ในลำดับก่อนหน้ายังไม่ได้ติดตั้ง หากต้องการเลือกเซิร์ฟเวอร์เอง ให้เปิด **Settings › Languages & Frameworks › Language Servers** เลือกเซิร์ฟเวอร์ใดตัวหนึ่ง แล้วใช้ **Language server for Java** (หรือ Kotlin): **Automatic** จะใช้ตัวแรกที่พร้อมใช้งาน ส่วน **None** จะปิดระบบวิเคราะห์โค้ด การตั้งค่านี้กำหนดได้ทั้งแบบทั้งระบบหรือเฉพาะโปรเจกต์ปัจจุบัน
+
+`java-analyzer` เป็น language server สำหรับ Java แบบเนทีฟที่ไม่ต้องใช้ JVM ในการทำงาน ตัวมันเองสามารถนำเข้าโปรเจกต์ Maven และ Gradle (หรือ `java-analyzer.toml`) และยังให้บริการสำหรับการรันและดีบัก: การตั้งค่า Application จะรับ classpath จากมัน และการดีบักจะใช้ adapter ของตัวมันเอง (`java-analyzer dap`) OpenIDEA จะส่งค่า project JDK และ Maven local repository ให้เมื่อมีการตั้งค่าไว้ มิฉะนั้นตัวมันจะค้นหาเอง นอกจากนี้ยังส่งค่า **Project Encoding** จาก **Settings › Editor › File Encodings** เมื่อไม่ได้ตั้งเป็น UTF-8: โดย java-analyzer จะอ่านไฟล์ต้นฉบับที่ไม่ได้เปิดอยู่ของโมดูลที่ไฟล์ build ไม่ได้ระบุ source encoding ไว้ (java-analyzer 0.3.19 ขึ้นไป)
+
+`kmp-lsp` ให้การวิเคราะห์โค้ด Java ตามไวยากรณ์โดยไม่ต้องรัน JVM แต่ไม่มีการวิเคราะห์ของคอมไพเลอร์ JDT ไม่รองรับ Lombok และไม่มี refactoring ของ JDT สำหรับ run configuration แบบ Application, การค้นหา classpath และการดีบัก ให้ใช้ `java-analyzer` หรือ jdtls
+
+### สิ่งที่รวมมากับ IDE
+
+นอกเหนือจาก jdtls พื้นฐาน OpenIDEA ยังโหลด extension bundle ของตัวเองจากโฟลเดอร์ [`java/`](https://github.com/l0ng-ai/openidea/tree/main/java) ใน repository ด้วย:
+
+- **java-usages**: Find Usages ที่แยกการอ่านออกจากการเขียน และสำหรับฟิลด์ จะรวมถึง getter, setter และ builder ด้วย (รวมถึงของ Lombok) Find Usages จะค้นหาในซอร์สของโปรเจกต์ก่อน (**Project Files**) และค้นหาในไฟล์ jar ของ dependency เฉพาะเมื่อคุณเลือก **Project and Libraries**
+- **การนำทางการตั้งค่า Spring**: ดู [Spring](#spring)
+- **kotlin-bridge**: ในโปรเจกต์ Maven ที่ผสม Java และ Kotlin โค้ด Java จะมองเห็นคลาส Kotlin ได้ ดู [Kotlin ในโปรเจกต์ Maven](#kotlin-ในโปรเจกต์-maven)
+- **Lombok**: Lombok agent ที่แพตช์แล้ว (1.18.48 พร้อมการแก้ไขสำหรับ JDT LS รุ่นปัจจุบัน) ถูกรวมไว้ในแอป จึงไม่ต้องดาวน์โหลดเพิ่ม
+
+คลาสในไลบรารีที่ไม่มีซอร์สโค้ดจะเปิดเป็นเอกสารที่ decompile แล้วในรูปแบบ `jdt://` โดย jdtls จะดาวน์โหลดซอร์สของ Maven และ Eclipse สำหรับ dependency เมื่อมีให้ดาวน์โหลด
+
+## การตั้งค่า
+
+### การติดตั้งเซิร์ฟเวอร์
+
+เมื่อคุณเปิดไฟล์ Java หรือ Kotlin และเซิร์ฟเวอร์ยังไม่ได้ติดตั้ง ระบบจะแจ้งเตือนพร้อมปุ่ม **Install** คุณยังสามารถติดตั้ง ติดตั้งใหม่ หรือถอนการติดตั้งแต่ละเครื่องมือได้ที่ **Settings › Languages & Frameworks › Language Servers** ทุกอย่างจะถูกติดตั้งลงในโฟลเดอร์ tools ของ IDE เอง และไม่จำเป็นต้องใช้สิทธิ์ผู้ดูแลระบบ:
+
+| เครื่องมือ                           | ติดตั้งจาก                                                     |
+| ------------------------------------ | -------------------------------------------------------------- |
+| Eclipse JDT Language Server          | milestone ล่าสุดจาก download.eclipse.org                       |
+| Java Debugger (Microsoft java-debug) | ส่วนขยาย `vscjava.vscode-java-debug` บน Open VSX               |
+| Lombok (jdtls agent)                 | รวมมากับแอปแล้ว                                                |
+| Kotlin LSP (JetBrains)               | GitHub release ของ `Kotlin/kotlin-lsp`                         |
+| Kotlin Language Server (fwcd)        | GitHub release ของ `fwcd/kotlin-language-server`; ต้องใช้ Java |
+| Kotlin Debug Adapter                 | GitHub release ของ `fwcd/kotlin-debug-adapter`; ต้องใช้ Java   |
+| java-analyzer                        | GitHub release ของ `l0ng-ai/java-analyzer`                     |
+| kmp-lsp                              | GitHub release ของ `Hessesian/kmp-lsp`                         |
+
+หากมี `jdtls` อยู่บน `PATH` ของคุณแล้ว (จาก Homebrew, Scoop หรือไฟล์ release archive) ระบบก็สามารถใช้ได้เช่นกัน OpenIDEA จะเริ่ม jdtls บน JVM โดยตรงแทนการผ่านสคริปต์ตัวเรียก Python จึงไม่จำเป็นต้องมี Python เมื่อคุณเริ่มเซสชันดีบักโดยยังไม่มี java-debug IDE จะเสนอให้ติดตั้งและรีสตาร์ท jdtls พร้อม bundle ดังกล่าว
+
+Groovy ไม่มีตัวติดตั้งอัตโนมัติ: ให้คอมไพล์ [groovy-language-server](https://github.com/GroovyLanguageServer/groovy-language-server) ด้วยตัวเองแล้ววางไว้บน `PATH` ในชื่อ `groovy-language-server` หรือกำหนดไฟล์ปฏิบัติการใน **Language Servers**
+
+### การตรวจจับ JDK
+
+OpenIDEA ค้นหา JDK ที่ติดตั้งไว้ใน `JAVA_HOME`, คำสั่ง `java` บน `PATH`, `/Library/Java/JavaVirtualMachines` (ระดับระบบและผู้ใช้), `/usr/lib/jvm`, Homebrew, SDKMAN, mise, asdf, `~/.jdks` และโฟลเดอร์ผู้ให้บริการทั่วไปภายใต้ `Program Files` บน Windows รวมถึง JDK ที่ดาวน์โหลดผ่านตัว IDE เองด้วย คลิก **Detect again** ข้างรายการ JDK เพื่อสแกนใหม่
+
+การตั้งค่า JDK สองรายการอยู่ใน **Settings › Languages & Frameworks › Java**:
+
+- **Project JDK › SDK**: ใช้คอมไพล์และรันโปรเจกต์ เป็น runtime เริ่มต้นของ jdtls, เป็น JDK สำหรับ Run/Debug และเป็น `JAVA_HOME` สำหรับ Maven และ Gradle ค่า **Auto** จะเลือก JDK ที่ติดตั้งไว้ซึ่งตรงกับเวอร์ชัน Java ที่แต่ละโมดูลกำหนดเป้าหมายไว้
+- **Language Server › JDK**: ใช้รัน jdtls เท่านั้น เพื่อให้โปรเจกต์ที่ใช้ Java 8 หรือ 17 ยังสามารถใช้ jdtls รุ่นปัจจุบันได้ ค่า **Auto** จะใช้ project JDK เมื่อเวอร์ชันใหม่พอ มิฉะนั้นจะใช้ JDK ตัวแรกที่ติดตั้งไว้ที่ใหม่พอ หากไม่มีเลย ระบบจะดาวน์โหลด Eclipse Temurin อัตโนมัติลงในโฟลเดอร์ runtime แยกสำหรับ language server
+
+jdtls ต้องใช้ JDK 21 ขึ้นไป และ jdtls บางรุ่นอาจต้องการเวอร์ชันที่ใหม่กว่านั้น OpenIDEA จะอ่านข้อกำหนดจาก jdtls ที่ติดตั้งไว้ JDK ทุกตัวที่ตรวจพบจะถูกลงทะเบียนกับ jdtls เป็น runtime (`JavaSE-17`, `JavaSE-21`…) ดังนั้นโมดูลที่กำหนดเป้าหมายเป็น Java 17 จะคอมไพล์เทียบกับ JDK 17 ไม่ใช่ JDK ที่ jdtls รันอยู่
+
+**Language level** กำหนดระดับซอร์สและ bytecode ของ Java เมื่อไฟล์ build ไม่ได้กำหนดไว้ รายการ JDK ทุกแห่งยังมีปุ่ม **Download JDK…** สำหรับดาวน์โหลด Eclipse Temurin ตามเวอร์ชันที่คุณเลือกลงในโฟลเดอร์ JDK ของ IDE ระบบจะเสนอการดาวน์โหลดเดียวกันนี้เมื่อ jdtls, run configuration หรือการซิงก์ Maven/Gradle ไม่มี JDK ที่ใหม่พอ
+
+Kotlin Language Server (fwcd) รันได้สูงสุดบน Java 21 เมื่อ `JAVA_HOME` ชี้ไปยัง JDK ที่ใหม่กว่า IDE จะเริ่มเซิร์ฟเวอร์บน JDK ที่ติดตั้งไว้ตัวที่ใหม่ที่สุดที่รองรับ
+
+### หน่วยความจำและตัวเลือก JVM
+
+หน้าต่างโปรเจกต์แต่ละหน้าต่างจะเริ่ม jdtls ของตัวเอง พร้อม workspace และดัชนีแยกกัน โดยค่าเริ่มต้น jdtls จะรันด้วยตัวเลือก JVM เหล่านี้:
+
+```text
+-XX:+UseG1GC -XX:G1PeriodicGCInterval=60000 -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=30 -Xmx2G -Xms100m
+```
+
+G1 ที่มีการเก็บขยะเป็นระยะจะคืนหน่วยความจำกลับให้ระบบเมื่อการนำเข้าหรือคอมไพล์เสร็จสิ้น หากต้องการปรับขีดจำกัด ให้ระบุตัวเลือกใน **Settings › Languages & Frameworks › Java › Language Server › JVM options** เช่น `-Xmx1g` หรือ `-Xmx4g` ตัวเลือกที่คุณตั้งจะแทนที่ค่าเริ่มต้นของการตั้งค่านั้น และการเลือกตัวเก็บขยะอื่น (เช่น `-XX:+UseZGC`) จะยกเลิกตัวเลือกตัวเก็บขยะเริ่มต้น การตั้งค่านี้กำหนดได้ทั้งแบบทั้งระบบหรือเฉพาะโปรเจกต์
+
+**Share JDT LS across builds** จะรัน jdtls เพียงตัวเดียวสำหรับทุก build ที่เชื่อมโยงกันภายในหน้าต่างโปรเจกต์เครื่องเดียว แทนที่จะแยกตัวละ build ส่วนหน้าต่างโปรเจกต์ที่แยกกันจะยังคงใช้โปรเซสแยกกัน
+
+workspace ของ jdtls จะถูกเก็บไว้ในไดเรกทอรีข้อมูลของ IDE (`lsp/jdtls/`) ไม่ใช่ในโปรเจกต์ของคุณ โดย jdtls จะไม่เขียนไฟล์ `.project`, `.classpath` หรือ `.settings` ลงในโปรเจกต์ ดู [ไดเรกทอรีข้อมูลและบันทึก](/th/reference/data-directories)
+
+### Lombok
+
+เมื่อโปรเจกต์ใช้ Lombok (ในไฟล์ build, parent POM หรือ Gradle build ที่สืบทอดมา หรือใน import) OpenIDEA จะเพิ่ม Lombok agent ให้กับ jdtls โดยใช้ agent จาก **Language Servers** ซึ่งค่าเริ่มต้นคือตัวที่รวมมากับแอป หากไม่พบ agent ดังกล่าว IDE จะถอยไปใช้ Lombok เวอร์ชันใหม่ที่สุดในแคชของ Maven หรือ Gradle แทน หากคุณใส่ `-javaagent` ใน **JVM options** ค่านั้นจะมีลำดับความสำคัญสูงสุด โดย dependency Lombok ของโปรเจกต์คุณเองจะไม่ถูกเปลี่ยนแปลง
+
+## เครื่องมือ Build
+
+jdtls จะนำเข้าโปรเจกต์ Maven และ Gradle (รวมถึง Gradle wrapper) โดยอัตโนมัติ โฟลเดอร์ที่ไม่มีไฟล์ build จะถูกเปิดเป็นโปรเจกต์ Java ธรรมดา และไฟล์ jar ใต้ `lib/` จะถูกเพิ่มเข้าไปใน classpath OpenIDEA ยังแสดงหน้าต่างเครื่องมือ **Maven** และ **Gradle** สำหรับรัน goal และ task, โหลดใหม่, จัดการโปรไฟล์ และวิเคราะห์ dependency การตั้งค่าอยู่ที่ **Settings › Build, Execution, Deployment › Maven** และ **Gradle**:
+
+- Maven: **Delegate IDE build/run actions to Maven** (ให้การรันและดีบักคอมไพล์ด้วย `javac` ของ Maven แทน jdtls), **JRE**, **Maven home path** (ค่าเริ่มต้น: `mvnw` ของโปรเจกต์ มิฉะนั้นใช้ `mvn` บน `PATH`), **User settings file**, **Toolchains file**, **Local repository**, **Active profiles**, **Thread count** และ **Use Maven Daemon (mvnd)** โปรไฟล์ที่คุณเลือกในหน้าต่าง Maven จะถูกส่งไปยัง jdtls ด้วย เพื่อให้ตัวแก้ไขโค้ดเห็น dependency ตามโปรไฟล์เดียวกัน
+- Gradle: **Build and run using** (Gradle หรือ OpenIDEA), **Gradle JVM**, **Distribution** (wrapper หรือการติดตั้งบนเครื่อง), **Gradle home** และ **Gradle user home**
+
+IDE จะส่งการตั้งค่า proxy ของตัวเองไปยัง jdtls เพื่อให้การดึง dependency ทำงานได้แม้จะอยู่หลัง proxy ดู [เครื่องมือ Build](/th/guide/build-tools) สำหรับรายละเอียดหน้าต่างเครื่องมือ
+
+ระบบคอมไพล์ Java ของ IDE เอง (เมื่อไม่ส่งต่อให้ Maven) ทำงานแบบ incremental แม้ในโมดูลที่มี annotation processor: เมื่อ javac ระบุซอร์สต้นทางของไฟล์ที่สร้างขึ้น (JDK 18+) ไฟล์ที่สร้างจะถูกคอมไพล์ใหม่พร้อมกับซอร์สนั้น แต่ processor ที่เขียนผลลัพธ์โดยไม่ระบุซอร์สต้นทาง (aggregating processor) จะทำให้โมดูลนั้นคอมไพล์ใหม่ทั้งหมด เช่นเดียวกับกรณีที่เปลี่ยนตัวเลือกคอมไพเลอร์หรือ classpath ยกเว้น configuration processor ของ Spring Boot ที่จะผสาน metadata กับ build ก่อนหน้า โมดูลของมันจึงยังคงเป็น incremental
+
+### Kotlin ในโปรเจกต์ Maven
+
+ในโปรเจกต์ Maven ที่มีซอร์สโค้ด Kotlin OpenIDEA จะคอมไพล์โค้ด Kotlin ในพื้นหลังหลังจากที่คุณบันทึกไฟล์ โดยใช้การตั้งค่า Maven ของโปรเจกต์เองและเขียนผลลัพธ์ลงในโฟลเดอร์เอาต์พุตส่วนตัว จากนั้นคลาส Kotlin ที่คอมไพล์แล้วจะถูกเพิ่มเข้า jdtls เป็นไลบรารี ทำให้โค้ด Java เรียกใช้โค้ด Kotlin จากโมดูลเดียวกันหรือโมดูลอื่นได้ ข้อผิดพลาดจากการคอมไพล์นี้จะแสดงใน **Problems** ภายใต้ `kotlin-bridge` ผลลัพธ์ที่คอมไพล์สำเร็จครั้งล่าสุดจะยังถูกใช้งานต่อไปจนกว่าการคอมไพล์ครั้งถัดไปจะสำเร็จ ทั้งนี้ bridge นี้ครอบคลุมเฉพาะ API ของ Kotlin ที่คอมไพล์แล้วเท่านั้น ไม่รวมการนำทางจาก Java ไปยังซอร์ส Kotlin การวิเคราะห์โค้ด Kotlin ที่ยังไม่บันทึก และการ refactoring ข้ามภาษา
+
+## การรันและทดสอบ
+
+| สิ่งที่ต้องการรัน                 | วิธีการรัน                                                                                                                    |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| เมธอด `main`                      | การตั้งค่า **Application** บน runtime หรือ test classpath ของโมดูล รองรับเมธอด instance `main` ของ Java 25 ด้วย               |
+| คลาส `@SpringBootApplication`     | การตั้งค่า **Spring Boot** พร้อมโปรไฟล์ที่ใช้งานและคำสั่งอัปเดต                                                               |
+| ไฟล์ jar ที่รันได้                | การตั้งค่า **JAR Application**                                                                                                |
+| ไฟล์ WAR                          | การตั้งค่า **Tomcat Server** บน Tomcat ที่ติดตั้งบนเครื่อง (IDE จะไม่เขียนข้อมูลลงในนั้น)                                     |
+| เทสต์ JUnit 4, JUnit 5 และ TestNG | การตั้งค่าเทสต์ Maven (Surefire `-Dtest=…`) หรือ Gradle (`--tests …`); JUnit 5 ในโมดูล Maven จะรันบน test classpath ของ jdtls |
+
+ไอคอนที่ขอบด้านซ้าย (gutter) บนเมธอด main, คลาสเทสต์ และเมธอดเทสต์จะสร้างการตั้งค่าเหล่านี้ให้ และการตั้งค่ารันของ Maven และ Gradle จะถูกตรวจจับจากไฟล์ build สำหรับ Gradle ค่า **Build and run using** จะเป็นตัวกำหนดว่า Application จะรันเป็น task `JavaExec` ของ Gradle (ค่าเริ่มต้น) หรือเปิดโดย OpenIDEA บน classpath ที่ jdtls รายงาน
+
+การตั้งค่า Application ยังสามารถใช้โมดูล Maven ที่มี `packaging=pom` เช่น โมดูล distribution หรือ assembly ที่ไม่มีซอร์สโค้ดได้ โดย dependency ของโมดูลนั้นจะถูกใช้เป็น launch classpath รวมถึงโมดูลใน reactor และไลบรารีภายนอก โดยไม่จำเป็นต้องให้ jdtls นำเข้า POM นั้นเป็นโปรเจกต์ Java
+
+คลาสหรือเมธอดเทสต์ JUnit 5 ที่รันจาก gutter ของโมดูล Maven จะเริ่มบน test classpath ของ jdtls ด้วยตัวรัน JUnit Platform ของ OpenIDEA โดยไม่ผ่าน Maven เช่นเดียวกับ IDEA (**Settings › Build, Execution, Deployment › Maven › Run tests using**) ตัวรันจะเพิ่ม `junit-platform-launcher` เวอร์ชันเดียวกับ engine เมื่อโปรเจกต์ไม่มี (จาก local repository มิฉะนั้นดาวน์โหลดครั้งเดียวจาก Maven Central) เช่นเดียวกับ IDEA คือ JVM ของเทสต์จะได้รับค่าการตั้งค่า Surefire ของโมดูล: `argLine` (พร้อมการแทนที่ค่าแบบ late replacement `@{…}`), `systemPropertyVariables`, `environmentVariables`, `workingDirectory`, `additionalClasspathElements` และ `classpathDependencyExcludes` โดยอ่านจาก effective POM ของการซิงก์ Maven ครั้งล่าสุด (ก่อนการซิงก์จะอ่านจาก `pom.xml` ของโมดูลเอง) ส่วน resource filtering และการตั้งค่าอื่นของ Surefire (forking, includes, groups) จะไม่ถูกนำมาใช้ ให้เลือก **Maven** หากต้องการรันผ่าน Surefire
+
+ผลลัพธ์การทดสอบจะอ่านจากรายงาน JUnit XML ที่ Maven และ Gradle สร้างขึ้น จึงแสดงรายการเทสต์ที่ผ่านด้วย และแผนผังการทดสอบรองรับการรันเฉพาะเทสต์ที่ล้มเหลวซ้ำ (Rerun Failed Tests) ค่า VM options ของการตั้งค่ารัน Gradle จะถูกนำไปใช้กับ JVM ที่ Gradle fork ขึ้นมา (`run`, `bootRun`, `test`) เมื่อ classpath ยาวเกินขีดจำกัดของบรรทัดคำสั่ง (พบได้บ่อยบน Windows) ระบบจะย้ายไปยังไฟล์ argument หรือไฟล์ jar ที่มีเฉพาะ manifest แทน
+
+ดู [Run configurations](/th/guide/run) และ [การทดสอบ](/th/guide/testing)
+
+### Show Bytecode
+
+**View › Show Bytecode** จะเปิดผลลัพธ์ของ `javap -c -p -v` สำหรับคลาสที่เคอร์เซอร์วางอยู่ในแท็บแบบอ่านอย่างเดียว คลาสซ้อน (nested class) จะแสดงไฟล์คลาสของตัวเอง (`Outer$Inner`) ส่วนคลาส local หรือ anonymous จะแสดงคลาสที่ครอบมันอยู่ ไฟล์คลาสจะนำมาจากผลลัพธ์ build ของโมดูล และ `javap` มาจาก JDK ของโมดูล เมื่อคลาสยังไม่ได้คอมไพล์ หรือซอร์สถูกแก้ไขหลังจากคอมไพล์แล้ว การแจ้งเตือนจะเสนอ **Build Module** แทนการแสดง bytecode ที่ล้าสมัย
+
+## การดีบัก
+
+การดีบัก Java ใช้ Microsoft java-debug ภายใน jdtls ส่วนการดีบัก Kotlin ใช้ Kotlin Debug Adapter คุณสามารถดีบักได้ทั้ง:
+
+- การตั้งค่า Application, Spring Boot, JAR Application และ Tomcat Server
+- การตั้งค่า Maven และ Gradle ที่เริ่ม JVM (เทสต์, `spring-boot:run`, `bootRun`, `run`): IDE จะเพิ่ม JDWP agent และแนบตัวดีบักเมื่อ JVM พร้อม โดยผลลัพธ์และแผนผังการทดสอบยังคงอยู่ในหน้าต่างเครื่องมือ Run
+- โปรเซสใด ๆ ที่เริ่มทำงานจากภายนอก ด้วยการตั้งค่า **Remote JVM Debug**
+
+**Run › Debugging Actions › Reload Changed Classes** (HotSwap) จะคอมไพล์โค้ดที่คุณแก้ไขและโหลดใหม่เข้าไปในเซสชันที่กำลังรันอยู่ ฟีเจอร์นี้ใช้กับตัวดีบักของ java-analyzer ได้เช่นกัน: เมื่อบันทึกไฟล์ Java ระบบจะเสนอให้โหลดใหม่ และโมดูลจะถูกคอมไพล์ด้วยระบบ build Java ของ IDE เฉพาะเมื่อคุณตอบรับ โดยไฟล์คลาสที่ build รายงานว่าเขียนขึ้นจะถูกโหลดใหม่ การตั้งค่า Spring Boot และ Tomcat ยังมี **Run › Update Application** (`⌘F10` / `Ctrl+F10`) พร้อมตัวเลือก **On 'Update' action**
+
+ดู [การดีบัก](/th/guide/debugging)
+
+## เฟรมเวิร์ก
+
+### Spring
+
+- **Spring Boot run configurations** ถูกสร้างขึ้นจากคลาส `@SpringBootApplication` และแสดงในหน้าต่างเครื่องมือ **Services** โดยค่าเริ่มต้น
+- **การนำทางการตั้งค่า**: การใช้ Go to Definition บนคีย์ใน `application.yml` หรือ `.properties` จะเปิดสมาชิก Java ที่ผูกกับคีย์นั้น (`@ConfigurationProperties`, `@Value`, `Environment.getProperty`) และทำงานในทางกลับกันจาก placeholder `${…}` ใน Java, YAML, properties หรือ Spring XML ด้วย คีย์ที่อธิบายไว้ใน `spring-configuration-metadata.json` ใน dependency จะลิงก์ไปยังคลาสต้นทางของมัน **Find Usages** บนคีย์จะแสดงทั้งตำแหน่งที่ประกาศค่าและตำแหน่งที่ใช้งานใน Java ร่วมกัน
+- **เทมเพลต Thymeleaf**: ไฟล์ `.html` ในโปรเจกต์ที่มี `src/main/resources/templates` จะเน้นสีค่า `th:*` และ `data-th-*` เป็นนิพจน์ Thymeleaf และเติมชื่อแอตทริบิวต์หลัง `th:` ให้อัตโนมัติ การใช้ Go to Declaration บนนิพจน์ fragment (`~{fragments/nav :: menu}` หรือรูปแบบย่อใน `th:replace` / `th:insert`) จะเปิดเทมเพลตหรือ `th:fragment` ของมัน; บนคีย์ข้อความ (`#{home.title}`) จะแสดงรายการคีย์ในแต่ละไฟล์ `messages*.properties` ของ bundle ที่กำหนดโดย `spring.messages.basename` นิพจน์ fragment ที่อ้างถึง fragment ซึ่งไม่ได้นิยามไว้ในเทมเพลต (ไม่มี `th:fragment`, `th:ref` หรืออิลิเมนต์ชื่อนั้น; หากมี `id` ชื่อนั้นก็อนุโลมให้เช่นกัน) จะถูกขีดเส้นใต้เตือน เช่นเดียวกับเทมเพลตที่หาไม่พบในโปรเจกต์แบบโมดูลเดียว ยกเว้นเมื่อ `application.properties` / `.yml` ตั้งค่า `spring.thymeleaf.prefix` หรือ `suffix` หรือเป็น fallback แบบ `~{…} ?: …`
+- **การนำทาง Event** (เมื่อใช้ java-analyzer เวอร์ชันที่รองรับ; jdtls และเวอร์ชันก่อนหน้าจะไม่แสดงไอคอน): การเรียก `publishEvent(…)` จะมีไอคอนที่ gutter ไปยัง listener ที่รับ event นั้น และเมธอด `@EventListener` / `@TransactionalEventListener` รวมถึงคลาส `ApplicationListener` จะมีไอคอนย้อนกลับไปยังจุดที่ publish โดยจับคู่ตามประเภทของ event หากมีปลายทางเดียวจะเปิดทันที หากมีหลายจุดจะเปิดรายการให้เลือก
+- **Spring Web endpoints**: request mapping ในคอนโทรลเลอร์ Java และ Kotlin จะมีไอคอนที่ gutter พร้อมคำสั่ง **Generate Request in HTTP Client** และ **Generate Requests for Controller** ที่เขียนคำขอลงในไฟล์ชั่วคราว `.http` นอกจากนี้ Search Everywhere ยังจับคู่ path ของ request ในแท็บ **All** ด้วย ดู [HTTP Client](/th/guide/http-client)
+- **Facets** ใน **Project Structure** (`⌘;` / `Ctrl+Alt+Shift+S`) บันทึกเฟรมเวิร์กที่โมดูลใช้งาน (Web, Spring, JPA) โดย Web facet จะเพิ่ม `WEB-INF/lib/*.jar` เข้าไปใน classpath ของ jdtls ด้วย
+
+### MyBatis
+
+การนำทางระหว่างอินเทอร์เฟซ mapper ของ MyBatis กับคำสั่ง XML ไม่ได้รวมอยู่ในตัว IDE เอง แต่สามารถเพิ่มได้ผ่านปลั๊กอิน
+
+## ข้อจำกัด
+
+- jdtls รันหนึ่งตัวต่อหนึ่งหน้าต่างโปรเจกต์ เมื่อเปิดโปรเจกต์ขนาดใหญ่หลายหน้าต่างพร้อมกัน การใช้หน่วยความจำจะสะสมเพิ่มขึ้น ให้ลด `-Xmx` ใน **JVM options** หรือปิดหน้าต่างที่ไม่ได้ใช้งาน **Share JDT LS across builds** ช่วยได้เฉพาะภายในหน้าต่างเดียวกันเท่านั้น
+- หากใช้ `kmp-lsp` เพียงอย่างเดียว (ไม่มี jdtls หรือ java-analyzer) จะไม่สามารถใช้การตั้งค่า Application, ฟีเจอร์ที่ต้องใช้ classpath และการดีบัก Java ได้
+- เทสต์ Java รันผ่าน Maven หรือ Gradle โปรเจกต์ที่ไม่มีเครื่องมือ build ทั้งสองนี้จะไม่มีตัวรันเทสต์
+- คอมไพเลอร์ของ jdtls (ECJ) เข้มงวดกว่า javac ในบางกรณี กรณีที่ทราบแล้วคือ: การเรียกเมธอด generic โดยตรงเป็นเงื่อนไขของ `if`, `while`, `for`, `do` หรือ ternary — เช่น `if (getCacheObject(key))` กับเมธอด `<T> T getCacheObject(String key)` — คอมไพล์ผ่านใน javac แต่ ECJ แจ้ง `Type mismatch: cannot convert from Object to boolean` การกำหนดผลลัพธ์ให้ตัวแปร `boolean` ก่อนจะทำให้คอมไพล์ผ่านทั้งคู่ (ดู [#2624](https://github.com/l0ng-ai/openidea/issues/2624))
+- Kotlin bridge รองรับเฉพาะ Maven และเปิดเผยเฉพาะคลาส Kotlin ที่คอมไพล์แล้วให้ Java ใช้งาน ไม่รองรับการนำทางจาก Java ไปยังซอร์สโค้ด Kotlin หรือการ refactoring ข้ามภาษา
+- Groovy ต้องใช้ `groovy-language-server` ที่คุณคอมไพล์เอง และ JSP รองรับเฉพาะการเน้นสีไวยากรณ์เท่านั้น

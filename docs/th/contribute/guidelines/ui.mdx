@@ -1,0 +1,58 @@
+---
+title: "แนวทางการพัฒนา UI"
+description: "กฎสำหรับโค้ด UI ฝั่ง frontend: design tokens, CSS Modules, ไอคอน, UI primitives, การเข้าถึง (accessibility) และความเข้ากันได้กับ WebKit"
+---
+
+รูปแบบภาพของแอปอ้างอิงจาก JetBrains new UI ในรูปแบบ Islands: พื้นที่เนื้อหาขอบมนวางอยู่บนกรอบสีเทา ใช้โทนสีเทาคอนทราสต์ต่ำ และสีเน้นโทนเย็นเพียงหนึ่งสี ธีมเริ่มต้นคือ Islands Light ส่วน Islands Dark, High Contrast และธีม Solarized ต่างก็กำหนดค่า token ชุดเดียวกัน ความสม่ำเสมอเกิดจากกฎไม่กี่ข้อที่ใช้ร่วมกันในทุกคอมโพเนนต์
+
+## Design tokens
+
+[`src/styles/tokens.css`](https://github.com/l0ng-ai/openidea/blob/main/src/styles/tokens.css) คือแหล่งข้อมูลหลักเพียงแห่งเดียว (source of truth) สำหรับสีและค่าขนาดต่างๆ (spacing, sizes, radii, font weights) โดย `:root` จะเก็บค่าของธีมมืด และ `[data-theme="light"]` (ค่าเริ่มต้น) กับ `[data-theme="dark-hc"]` (คอนทราสต์สูง) จะกำหนดค่าทับลงไป ธีมจากปลั๊กอินและการตั้งค่า colour-scheme จะตั้งค่าตัวแปรชุดเดียวกันนี้ขณะรันไทม์
+
+- **ใช้เฉพาะ token ในคอมโพเนนต์** ห้ามใส่ค่าสีแบบ hex, `rgb()` หรือชื่อสีโดยตรงใน CSS หรือ inline style ของคอมโพเนนต์: ให้ใช้ `color: var(--fg-muted)` แทน `color: #8c8c8c`
+- **ต้องการสีหรือค่าขนาดใหม่ใช่ไหม?** ให้เพิ่ม token ลงใน `tokens.css` สำหรับธีมทุกแบบ พร้อมตั้งชื่อที่สื่อถึงหน้าที่การใช้งาน ไม่ใช่ลักษณะที่มองเห็น
+- **Token เป็นส่วนหนึ่งของ Theme API** เอกสารอ้างอิง token ใน `plugins/themes.md` ถูกสร้างขึ้นจาก `tokens.css` (`pnpm gen:theme-docs`) และ `scripts/theme/theme.test.ts` จะล้มเหลวหากเอกสารไม่เป็นปัจจุบัน ให้รันตัวสร้างเอกสารทุกครั้งหลังเพิ่มหรือเปลี่ยนชื่อ token
+
+## CSS Modules
+
+จัดสไตล์คอมโพเนนต์ด้วย CSS Modules: สร้างไฟล์ `Thing.module.css` ข้างๆ `Thing.tsx`, import เป็น `styles` และรวมคลาสด้วย `clsx` ส่วน `src/styles/global.css` มีไว้สำหรับกฎระดับ document เท่านั้น อย่าเพิ่มชื่อคลาสแบบ global จากภายใน feature
+
+## ไอคอน
+
+- ไอคอนใช้แบบ inline SVG จาก [`src/ui/icons.tsx`](https://github.com/l0ng-ai/openidea/blob/main/src/ui/icons.tsx): `<Icon name="folder" />` หรือใช้ prop `icon` ของ `Button` และ actions
+- **ห้ามใช้อีโมจิ** เป็นไอคอนหรือของตกแต่ง ทั้งใน UI และในข้อความที่แสดงต่อผู้ใช้
+- `Icon` ที่ไม่มี `label` ถือเป็นของตกแต่งและจะ render เป็น `aria-hidden` ให้ระบุ `label` เมื่อตัวไอคอนเพียงอย่างเดียวสื่อความหมาย
+- ไฟล์ SVG อยู่ที่ `src/ui/expui/<group>/` (ไอคอนจาก new-UI ที่นำมาใช้ พร้อมเวอร์ชัน `_dark` และ `@20x20`) และ `src/ui/openidea/<group>/` (ไอคอนของโปรเจกต์เองที่วาดในสไตล์เดียวกัน) และลงทะเบียนตามชื่อใน `icons.tsx` ชื่อเหล่านี้เป็นสัญญาที่ใช้โดย `Action.icon` และ contributions ให้เพิ่มไอคอนใหม่ที่นั่น อย่าเขียน inline SVG เฉพาะกิจใน feature ไอคอนสีเดียวจะวาดด้วย `currentColor` เพื่อให้เปลี่ยนสีตามธีมได้
+
+## UI primitives
+
+สร้าง UI จาก primitives ใน `src/ui/` ก่อนจะเขียนขึ้นมาใหม่เอง: `Button`, `BarButton`, `Input`, `Checkbox`, `Select`, `Dialog`, `Popup`, `Menu`, `Tooltip`, `List`, `Tree`, `Tabs`, `Splitter`, `Scrollbar`, `Spinner`, `Kbd` และ `T` สำหรับข้อความที่แปลแล้ว คอมโพเนนต์เหล่านี้จัดการเรื่อง focus, การนำทางด้วยคีย์บอร์ด, ธีม และการแปลป้ายกำกับไว้ให้เรียบร้อยแล้ว ส่วนองค์ประกอบระดับ workbench (tool windows, status items, overlays) ให้สร้างผ่าน [contributions](/th/contribute/architecture/frontend#contributions) ไม่ใช่การวางเลย์เอาต์เอง
+
+ปุ่มไอคอนบนแถบเครื่องมือให้ใช้ `IconButton`: พื้นที่กดทั้งหมดจะใช้ `--bg-toolbar-hover` เมื่อชี้เมาส์ ส่วนสถานะ pressed และ selected จะใช้ toolbar token ที่สอดคล้องกัน ควรคงสีไอคอนที่สื่อความหมายและกรอบ focus ของคีย์บอร์ดไว้ตามเดิม
+
+## การเข้าถึง (Accessibility)
+
+- ใช้ element `<button>` และ `<input>` จริงๆ (หรือ primitives ที่ render element เหล่านั้น) ห้ามใช้ `<div>` ที่คลิกได้
+- ปุ่มที่มีเฉพาะไอคอนทุกปุ่มต้องมี `aria-label` โดย `aria-label` เป็นหนึ่งใน props ที่แค็ตตาล็อกข้อความนำไปแปล ดังนั้นให้เขียนเป็นภาษาอังกฤษเช่นเดียวกับป้ายกำกับอื่นๆ
+- ทุกสิ่งที่ผู้ใช้ทำได้ต้องเป็น [action](/th/contribute/architecture/frontend#actions) ที่มี id คงที่ เพื่อให้เข้าถึงได้จากคีย์บอร์ดและ Find Action ไม่ใช่แค่ด้วยเมาส์
+- รักษา focus ให้มองเห็นได้ชัดเจนและคาดเดาได้: ไดอะล็อกและป๊อปอัปควรคืน focus กลับไปยังตำแหน่งเดิมเมื่อปิด
+
+## ข้อความ
+
+ข้อความที่แสดงต่อผู้ใช้ให้เขียนเป็นภาษาอังกฤษ ณ จุดที่เรียกใช้ และส่งผ่านแค็ตตาล็อกข้อความ โดยต้องมีคำแปลภาษาจีนสำหรับทุกสตริง ดูเพิ่มเติมที่ [การแปลภาษา (Localization)](/th/contribute/guidelines/i18n)
+
+## ความเข้ากันได้กับ WebKit
+
+บน macOS และ Linux แอปจะทำงานบน WebKit โดยเวอร์ชันขั้นต่ำที่รองรับคือ Safari 15.4 ซึ่งเป็นเอนจินของ macOS 12 (เวอร์ชันต่ำสุดที่แอปรองรับ) บน macOS 11 และ macOS 12 รุ่นก่อน 12.3 ไฟล์ `src-tauri/src/macos_webview.rs` จะโหลด WebKit รุ่นใหม่กว่าที่มากับอัปเดตของ Safari หากมีการติดตั้งอัปเดตนั้นไว้ ทั้งนี้ `pnpm build` จะรัน `scripts/check-webkit.ts` กับไฟล์ bundle และ `src/platform/webkitCompatibility.test.ts` จะตรวจสอบ regex ของแอปพลิเคชัน ควรหลีกเลี่ยง:
+
+- regex lookbehind (`(?<=…)`, `(?<!…)`) ซึ่งต้องใช้ Safari 16.4 และ regex flag `v`;
+- import attributes;
+- runtime API รุ่นใหม่ในโค้ดช่วงเริ่มต้นแอป เช่น `Promise.withResolvers`, `Object.groupBy`, `Map.groupBy`, `Array.fromAsync`, `String.prototype.isWellFormed`
+
+## การเลื่อนหน้าจอใน Editor
+
+หากต้องการเลื่อนตำแหน่งที่ต้องการเข้ามาในมุมมอง ให้ dispatch `EditorView.scrollIntoView` ของ CodeMirror; หากต้องการแอนิเมชันขณะเลื่อน ให้ใช้ `smoothScrollIntoView` จาก `src/editor/core/cm/smoothScroll.ts` อย่าคำนวณ `scrollTop` จาก `lineBlockAt` หรือ `coordsAtPos` เพียงครั้งเดียวแล้วสั่งเลื่อนไปตรงๆ: CodeMirror จะประมาณความสูงของบรรทัดที่ยังไม่ได้วาด ดังนั้นบรรทัดที่ตัดคำ (wrapped lines) และช่องว่างจัดแนว diff ที่อยู่ระหว่างตำแหน่งปัจจุบันกับตำแหน่งปลายทางจะทำให้ตำแหน่งเลื่อนคลาดเคลื่อนหลังจากเริ่มเลื่อนไปแล้ว
+
+## การตรวจสอบการเปลี่ยนแปลง UI
+
+รันแอป (`pnpm tauri dev`) และตรวจสอบการเปลี่ยนแปลงทั้งในธีมมืดและธีมสว่าง PR ที่เปลี่ยนสิ่งที่ผู้ใช้มองเห็นต้องแนบภาพหน้าจอก่อน/หลัง และหากเป็นการโต้ตอบหลายขั้นตอนต้องมีวิดีโอบันทึกหน้าจอด้วย ดูรายละเอียดที่ [ขั้นตอนการมีส่วนร่วม](/th/contribute/workflow)

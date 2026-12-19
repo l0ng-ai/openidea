@@ -1,0 +1,330 @@
+---
+title: "การควบคุมเวอร์ชัน"
+description: "คอมมิต สร้างแบรนช์ เมิร์จ รีบเบส เก็บ stash และดูประวัติด้วย Git ในตัว รวมถึงทำงานใน Subversion working copy"
+---
+
+OpenIDEA รองรับ Git ในตัว และทำงานกับ working copy ของ [Subversion](#subversion) รวมถึง client workspace ของ [Perforce](/th/guide/perforce) ได้ด้วยหน้าต่างและคีย์ลัดชุดเดียวกัน เนื้อหาส่วนที่เหลือในหน้านี้จะอธิบายถึง Git เว้นแต่จะระบุไว้เป็นอย่างอื่น
+
+OpenIDEA อ่านสถานะของ repository (status, diffs, blame, log) ภายในโพรเซสของตัวเอง และรันคำสั่ง `git` จริงสำหรับทุกการดำเนินการที่เปลี่ยนแปลง repository ดังนั้น hook, ข้อมูลรับรอง, การลงนาม และการตั้งค่า Git ของคุณจะทำงานเหมือนบนบรรทัดคำสั่งทุกประการ คุณต้องติดตั้ง Git ไว้ในเครื่อง โดย OpenIDEA จะค้นหาจาก `OPENIDEA_GIT`, ตามด้วย `PATH` และตำแหน่งติดตั้งมาตรฐาน คุณสามารถระบุพาธเองได้ที่ **Settings › Version Control › Git › Path to Git executable** แล้วกด **Test** เพื่อตรวจสอบ
+
+## ตำแหน่งของเครื่องมือต่างๆ
+
+| ตำแหน่ง                                                               | สิ่งที่มีอยู่                                                                                                                                      |
+| --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| เมนูหลัก **Git**                                                      | คอมมิต, push, pull, fetch, merge, rebase, แบรนช์, แท็ก, reset, worktree, log, แพตช์, stash และ shelf, แอ็กชันของไฟล์ปัจจุบัน, GitHub, remote, โคลน |
+| หน้าต่างเครื่องมือ **Commit** (ด้านซ้าย)                              | การเปลี่ยนแปลงในเครื่อง, changelist, ข้อความคอมมิต, แท็บ Shelf และ Stash                                                                           |
+| หน้าต่างเครื่องมือ **Git** (ด้านล่าง)                                 | **Log**, แท็บประวัติ, **Console** (คำสั่ง Git ที่ IDE รัน), **Worktrees**                                                                          |
+| วิดเจ็ต Branch (แถบชื่อเรื่อง)                                        | แบรนช์ปัจจุบัน; คลิกเพื่อเปิดป๊อปอัปแบรนช์                                                                                                         |
+| ป๊อปอัป **VCS Operations…**                                           | แอ็กชัน Git ที่ใช้บ่อยรวมอยู่ในรายการเดียว                                                                                                         |
+| เมนูย่อย **Git** ในมุมมอง Project, ตัวแก้ไขโค้ด และเมนูคลิกขวาของแท็บ | แอ็กชันสำหรับไฟล์ที่เลือก                                                                                                                          |
+
+| การทำงาน                       | macOS           | Windows/Linux                |
+| ------------------------------ | --------------- | ---------------------------- |
+| หน้าต่างเครื่องมือ Commit      | `⌘0`            | `Alt+0`                      |
+| หน้าต่างเครื่องมือ Git         | `⌘9`            | `Alt+9`                      |
+| VCS Operations…                | `⌃V`            | ``Alt+` ``                   |
+| Branches…                      | ไม่มี           | ``Ctrl+Shift+` ``            |
+| Commit…                        | `⌘K`            | `Ctrl+K`                     |
+| Commit and Push…               | `⌥⌘K`           | `Ctrl+Alt+K`                 |
+| Push…                          | `⇧⌘K`           | `Ctrl+Shift+K`               |
+| Update Project…                | `⌘T`            | `Ctrl+T`                     |
+| Rollback…                      | `⌥⌘Z`           | `Ctrl+Alt+Z`                 |
+| Show Diff                      | `⌘D`            | `Ctrl+D`                     |
+| Add to VCS                     | `⌥⌘A`           | `Ctrl+Alt+A`                 |
+| New Branch…                    | `⌥⌘N`           | `Ctrl+Alt+N`                 |
+| การเปลี่ยนแปลงถัดไป / ก่อนหน้า | `⌃⌥⇧↓` / `⌃⌥⇧↑` | `Ctrl+Alt+Shift+Down` / `Up` |
+| Recent Changes (local history) | `⌥⇧C`           | `Alt+Shift+C`                |
+
+คำสั่ง **Annotate with Git Blame**, **Show Git Log**, **Show History**, **Pull…**, **Fetch**, **Merge…**, **Rebase…**, **Stash Changes…** และ **Resolve Conflicts…** ไม่มีคีย์ลัดเริ่มต้น คุณสามารถกำหนดเองได้ใน [keymap](/th/guide/keymap) หากใช้งานบ่อย
+
+## การรับ repository
+
+- **Git › Clone…** เปิดหน้าต่าง **Clone Repository** ป้อน **URL:** และ **Directory:** และสามารถเลือก **Shallow clone with a history truncated to** N commits ได้ แหล่งข้อมูล **GitHub** ในแถบด้านข้างจะแสดงรายการ repository GitHub ของคุณ (ดู [GitHub](/th/guide/github))
+- การโคลนจะรวม submodule ที่ซ้อนอยู่ด้วยเป็นค่าเริ่มต้น หากต้องการโคลนเฉพาะ repository หลัก ให้ปิด **Recursively clone submodules** ใน **Settings › Version Control › Git**
+- ใน shallow clone ให้ใช้ **Fetch Full History** ในเมนู **Git** หรือแท็บ **Log** เพื่อดาวน์โหลดคอมมิตที่ขาดอยู่
+- เมื่อสร้างโปรเจกต์ใหม่ สามารถติ๊ก **Create Git repository** ในกล่องโต้ตอบ New Project ได้
+- **Git › Create Git Repository…** จะรัน `git init` ในโฟลเดอร์ที่คุณเลือก (ค่าเริ่มต้นคือ root ของโปรเจกต์) และลงทะเบียน repository ใหม่ทันที ส่วน repository ที่สร้างจากเทอร์มินัลก็จะถูกตรวจพบในลักษณะเดียวกัน
+
+OpenIDEA จะค้นหา repository ที่ครอบคลุมโปรเจกต์และ repository ที่ซ้อนอยู่ลึกลงไปสูงสุดสี่ระดับ (โดยข้ามโฟลเดอร์อย่าง `node_modules`, `target` และ `build`) การดูสถานะ, คอมมิต, fetch และ update จะครอบคลุมทั้งหมด รวมถึงการทำงานกับแบรนช์จากป๊อปอัปแบรนช์ด้วย (ดู [แบรนช์](#branches)) ส่วนแอ็กชันใน log จะทำงานกับ repository ที่เลือกอยู่ Submodule จะแสดงเป็น repository ซ้อน และ Update Project สามารถอัปเดต detached submodule พร้อมกับ repository หลักได้
+
+## คอมมิตการเปลี่ยนแปลง
+
+หน้าต่างเครื่องมือ **Commit** จะจัดกลุ่มการเปลี่ยนแปลงของคุณออกเป็น **Merge Conflicts**, **Changes** (หนึ่งกลุ่มต่อหนึ่ง changelist) และ **Unversioned Files** เมื่อเปิด **View Options › Group By › Staging State** การเปลี่ยนแปลงจะถูกแยกเป็น **Staged Changes** และ **Unstaged Changes**
+
+ปิด **View Options › Show Unversioned Files Separately** เพื่อแสดงไฟล์ที่ยังไม่ถูกติดตาม (untracked) ไว้ใต้ **Changes** (changelist ที่ใช้งานอยู่) หรือ **Unstaged Changes** เมื่อจัดกลุ่มตาม staging state การตั้งค่านี้เปลี่ยนเฉพาะการแสดงผลเท่านั้น ไฟล์ยังคงเป็น untracked และไม่ถูกนำไปคอมมิตเป็นค่าเริ่มต้น ตัวเลือกนี้เปิดไว้เป็นค่าเริ่มต้นและจดจำแยกจาก **Staging State** หากเปิดใช้ Git staging area หน้าต่างเครื่องมือ Commit จะแสดงไฟล์ untracked ไว้ใต้ **Unstaged Changes** เป็นค่าเริ่มต้น และจดจำตัวเลือกนี้แยกกัน
+
+<Steps>
+  <Step title="เลือกสิ่งที่จะคอมมิต">
+    ติ๊กไฟล์ที่ต้องการรวมไว้ ไฟล์ unversioned และไฟล์ที่มี conflict จะไม่ถูกรวมเป็นค่าเริ่มต้น และจะติ๊กเฉพาะ changelist
+    ที่ใช้งานอยู่เท่านั้น กด `Space` เพื่อสลับสถานะรายการที่เลือก ไฟล์ที่ stage ไว้บางส่วนจะรวมเฉพาะ hunk ที่ stage
+    แล้วเท่านั้น
+  </Step>
+  <Step title="เขียนข้อความ">
+    พิมพ์ในช่องข้อความ ปุ่ม **Commit Message History** (หรือ `⌃M` / `Ctrl+M`) จะแสดงข้อความคอมมิต 20 รายการล่าสุดของคุณ
+    ระหว่างการ merge, cherry-pick หรือ revert ข้อความจะถูกเติมให้ล่วงหน้าจาก Git มิฉะนั้นจะใช้จาก `commit.template`
+  </Step>
+  <Step title="คอมมิต">
+    คลิก **Commit** หรือกด `⌘Enter` / `Ctrl+Enter` ในช่องข้อความ ปุ่ม **Commit and Push…** (`⌥⌘Enter` / `Ctrl+Alt+Enter`
+    ในช่องข้อความ) จะคอมมิตแล้ว push ต่อทันที
+  </Step>
+</Steps>
+
+ติ๊ก **Amend** (`⌃⌥M` / `Alt+M`) เพื่อแก้ไขคอมมิตล่าสุด ปุ่มจะเปลี่ยนเป็น **Amend Commit**
+
+ดับเบิลคลิกที่ไฟล์ (หรือกด `Enter`) เพื่อดู diff ส่วน **Preview Diff** จะแสดง diff ข้างๆ โครงสร้างต้นไม้ เมนูคลิกขวาของไฟล์ประกอบด้วย **Show Diff**, **Jump to Source**, **Rollback…**, **Add to VCS**, **Add to .gitignore**, **Stage**, **Unstage**, **Move to Another Changelist…**, **Shelve Changes…**, **Create Patch…**, **Copy as Patch to Clipboard**, **Show History**, **Show Local History** และ **Annotate with Git Blame**
+
+### คอมมิตบางส่วน
+
+หากต้องการคอมมิตเพียงบางส่วนของไฟล์ ให้เปิด diff ของไฟล์นั้นจากหน้าต่างเครื่องมือ Commit ใช้ช่องทำเครื่องหมาย **Include in commit** ใน gutter เพื่อรวมหรือไม่รวมทั้งบล็อก สำหรับการเลือกทีละบรรทัด ให้เลือกบรรทัดในมุมมอง side-by-side หรือ unified แล้วใช้ **Include Selected Lines in Commit** หรือ **Exclude Selected Lines from Commit** จากเมนูคลิกขวา ในมุมมอง unified คุณสามารถลากครอบทั้งบรรทัดที่ถูกลบและเพิ่มเพื่อเลือกพร้อมกันได้ ช่องทำเครื่องหมายของไฟล์ในโครงสร้างต้นไม้จะแสดงสถานะการเลือกบางส่วน OpenIDEA จะคอมมิตส่วนที่เลือกผ่าน index ชั่วคราว โดยยังคงไฟล์ที่กำลังทำงานอยู่และการเปลี่ยนแปลงที่ stage ไว้ที่ไม่เกี่ยวข้องตามเดิม
+
+แถบเครื่องมือของ diff ยังมีปุ่ม **Stage Change (git add hunk)** หากคุณชอบใช้ staging area
+
+### Changelists
+
+Changelists ใช้จัดกลุ่มการเปลี่ยนแปลงในเครื่องโดยไม่ยุ่งเกี่ยวกับ Git รายการเริ่มต้นชื่อว่า **Changes** และความเปลี่ยนแปลงใหม่ๆ จะเข้าไปอยู่ในรายการที่ใช้งานอยู่ Changelists จะถูกบันทึกแยกตามโปรเจกต์ใน `.openidea/changelists.json`
+
+- **New Changelist…**, **Edit Changelist…** (`F2` หรือ `⇧F6` / `Shift+F6`), **Delete Changelist**, **Set Active Changelist**
+- **Move to Another Changelist…** (`⇧⌘M` / `Alt+Shift+M`) หรือลากไฟล์ข้ามระหว่างรายการ
+- คลิกขวาที่ changelist แล้วเลือก **Commit…** เพื่อคอมมิตเฉพาะรายการนั้น
+
+### ตัวเลือกและการตรวจสอบก่อนคอมมิต
+
+ปุ่มรูปเฟือง (**Commit Options**) ข้างปุ่ม **Commit** ประกอบด้วย:
+
+- **Author:** สำหรับคอมมิตในชื่อผู้อื่น (`Name <email>`) และ **Sign-off commit**
+- **Commit Checks**: **Reformat code**, **Optimize imports**, **Cleanup** (ใช้ fix-all code actions), **Fix Ruff safe lint issues** (`ruff check --fix-only` บนไฟล์ Python ก่อนประกอบคอมมิต แยกจากการจัดรูปแบบ) และ **Run Git hooks** (หากปิดจะเพิ่ม `--no-verify`)
+- **Advanced Commit Checks**: **Analyze code** (ข้อผิดพลาดและคำเตือนจาก language server) และ **Check TODO** (รายการที่ตรงกับ **Settings › Editor › TODO** ในบรรทัดที่เปลี่ยนแปลง)
+
+สร้างตัวกรอง TODO แบบมีชื่อได้ใน **Settings › Editor › TODO** แล้วเลือกตัวกรองจาก **Configure** ข้าง **Check TODO** เพื่อตรวจสอบเฉพาะรูปแบบของตัวกรองนั้น หน้าต่างเครื่องมือ Commit และหน้าต่างเครื่องมือ TODO จะบันทึกตัวเลือกแยกกันสำหรับแต่ละโปรเจกต์ ปุ่ม **Review TODOs** จะเปิดแท็บในหน้าต่างเครื่องมือ TODO พร้อมรายการที่พบทั้งหมดและตัวอย่างเนื้อหาที่ตรวจสอบ เมื่อเปิดรายการที่พบจะกระโดดไปยังซอร์สโค้ดหรือ diff หากไฟล์ที่เลือกไม่สามารถตรวจสอบได้ ผลลัพธ์จะระบุชื่อไฟล์และสาเหตุเพื่อให้คุณแก้ไขก่อนลองใหม่
+
+ในหน้าต่างเครื่องมือ Commit คุณสามารถเลือก run configuration แล้วเปิด **Run Tests** เพื่อเพิ่มเข้าในการตรวจสอบขั้นสูงได้ OpenIDEA จะบันทึกการเลือกนี้ไว้เฉพาะในเครื่องสำหรับโปรเจกต์นั้น เทสต์จะรันกับ working tree ปัจจุบัน ซึ่งอาจรวมการเปลี่ยนแปลงที่อยู่นอกชุดที่เลือกคอมมิตไว้ด้วย คลิก **Review Run Output** เพื่อเปิดดูการรันที่ล้มเหลว
+
+**Run advanced checks after commit** จะช่วยให้การคอมมิตในเครื่องเสร็จสิ้นก่อน แล้วจึงรันการวิเคราะห์โค้ด การตรวจสอบ TODO และเทสต์ในเบื้องหลัง หน้าต่าง Push จะแสดงสถานะของการตรวจสอบเหล่านี้สำหรับคอมมิตที่รอส่งออก ส่วน **Commit and Push** และ **Run Commit Checks** จะรอให้การตรวจสอบที่เปิดไว้ทำงานเสร็จสิ้นก่อน
+
+ก่อนทำการคอมมิต OpenIDEA ยังเตือนเกี่ยวกับการคอมมิตในสถานะ detached HEAD หรือระหว่างทำ rebase ชื่อไฟล์ที่อาจมีปัญหาในระบบอื่น ไฟล์ขนาดใหญ่เกิน 50 MB และการใช้ขึ้นบรรทัดใหม่แบบ CRLF คำเตือนจะหยุดการคอมมิตไว้หนึ่งครั้ง ให้คลิก **Commit Anyway** เพื่อดำเนินการต่อ
+
+### ลงนามคอมมิตด้วย GPG หรือ SSH
+
+เปิด **Settings › Version Control › Git › Configure GPG Signature** ในโปรเจกต์ที่เชื่อถือได้ เลือก repository และ **Signing format** เปิดใช้งานการลงนาม แล้วเลือกคีย์ OpenIDEA จะบันทึกการตั้งค่าลงใน Git config ของ repository นั้น (`gpg.format`, `commit.gpgsign`, `user.signingkey`) คอมมิตต่อๆ ไปจะใช้ตัวลงนามที่ตั้งค่าไว้สำหรับ repository นั้น
+
+สำหรับ SSH รายการจะแสดงคีย์ที่ ssh-agent ถืออยู่ ตามด้วยคีย์สาธารณะใน `~/.ssh` คีย์ที่มีรหัสผ่าน (passphrase) ต้องถูกเพิ่มไว้ใน ssh-agent (`ssh-add`) เนื่องจาก IDE ไม่สามารถถามรหัสผ่านระหว่างคอมมิตได้ การลงนามด้วย SSH ต้องใช้ Git 2.34 ขึ้นไป หากต้องการให้คอมมิตที่ลงนามด้วย SSH แสดงสถานะ verified ใน log ให้ใส่คีย์ของคุณไว้ในไฟล์ที่ `gpg.ssh.allowedSignersFile` ระบุไว้ เช่นเดียวกับบนบรรทัดคำสั่ง
+
+### โหมดคอมมิตแบบ Modal
+
+เมื่อปิด **Use non-modal commit interface** (**Settings › Version Control › Commit**) หน้าต่างเครื่องมือ Commit จะหายไป แต่ **Local Changes**, **Shelf** และ **Stash** จะไปเป็นแท็บในหน้าต่างเครื่องมือ Git แทน และคำสั่ง **Commit…** จะเปิดกล่องโต้ตอบ **Commit Changes** ขึ้นมา โดยกล่องโต้ตอบจะแสดง diff ของไฟล์ที่เลือกไว้ใต้กล่องข้อความ และปุ่ม **Preview Diff** บนแถบเครื่องมือใช้ซ่อนหรือแสดงส่วนนี้
+
+## การเปลี่ยนแปลงในตัวแก้ไขโค้ด
+
+Gutter ของตัวแก้ไขโค้ดจะทำเครื่องหมายบรรทัดที่ถูกเพิ่ม แก้ไข และลบเทียบกับ HEAD คลิกที่เครื่องหมายเพื่อเปิดป๊อปอัปที่มี **Previous Change**, **Next Change**, **Rollback**, **Show Diff** และ **Copy Original Text** การสั่ง **Rollback…** ขณะเคอร์เซอร์อยู่บนบรรทัดที่เปลี่ยนแปลงจะย้อนกลับเฉพาะบรรทัดเหล่านั้น
+
+## ย้อนกลับ เพิ่ม และละเว้นไฟล์
+
+- **Rollback…** เปิด **Rollback Changes**: เลือกไฟล์ที่ต้องการ และเลือกได้ว่าจะ **Delete local copies of added files** หรือไม่
+- **Add to VCS** เพิ่มไฟล์ที่ยังไม่ถูกติดตาม เมื่อคุณสร้างหรือลบไฟล์ OpenIDEA จะถามว่าต้องการเพิ่มหรือลบใน Git ด้วยหรือไม่ คุณสามารถเปลี่ยนพฤติกรรมนี้ได้ใน **Settings › Version Control › Confirmation**
+- **Add to .gitignore** เขียนกฎลงในไฟล์ `.gitignore` ที่ใกล้ที่สุดหรือใน `.git/info/exclude`
+
+## ตัวแสดง Diff
+
+Diff จะเปิดขึ้นในแท็บของตัวแก้ไขโค้ด
+
+| การทำงาน                | macOS          | Windows/Linux              |
+| ----------------------- | -------------- | -------------------------- |
+| จุดต่างถัดไป / ก่อนหน้า | `F7` / `⇧F7`   | `F7` / `Shift+F7`          |
+| ไฟล์ถัดไป / ก่อนหน้า    | `⌃⇧→` / `⌃⇧←`  | `Alt+Shift+Right` / `Left` |
+| ยอมรับฝั่งซ้าย          | `⌃⌘→`          | `Ctrl+Alt+R`               |
+| ยอมรับฝั่งขวา           | `⌃⌘←`          | `Ctrl+Alt+A`               |
+| กระโดดไปยังซอร์สโค้ด    | `F4` หรือ `⌘↓` | `F4`                       |
+| การตั้งค่า Diff         | `⇧⌘D`          | `Ctrl+Shift+D`             |
+
+แถบเครื่องมือใช้สลับระหว่าง **Side-by-side Viewer** และ **Unified Viewer** รวมถึงตั้งค่าการจัดการช่องว่าง (**Do not ignore**, **Trim whitespaces**, **Ignore whitespaces**, **Ignore whitespaces and empty lines**), การไฮไลต์ (คำ บรรทัด หรือไม่ไฮไลต์), **Collapse Unchanged Fragments**, **Synchronize Scrolling** และ **Align Changes** เมื่อฝั่งขวาเป็นไฟล์ที่คุณกำลังทำงานอยู่ คุณสามารถแก้ไขไฟล์ได้โดยตรง ใช้ **Revert Change** หรือ **Stage Change (git add hunk)** ลูกศรใน gutter ใช้คัดลอกการเปลี่ยนแปลงจากฝั่งหนึ่งไปยังอีกฝั่งหนึ่ง
+
+วิธีเปรียบเทียบแบบอื่นๆ:
+
+- **Compare with Branch or Revision…** และ **Compare with Revision…** สำหรับไฟล์ปัจจุบัน หรือสำหรับโฟลเดอร์ (แสดงรายการไฟล์ที่เปลี่ยนแปลง)
+- **Compare With…** (`⌘D` / `Ctrl+D` ในมุมมอง Project), **Compare Files**, **Compare File with Editor** (เปรียบเทียบไฟล์ที่เลือกกับไฟล์ในตัวแก้ไขโค้ดที่เปิดอยู่ ณ ตำแหน่งเคอร์เซอร์), **Compare Directories** (พร้อมคัดลอกซ้าย/ขวา) และ **View › Compare with Clipboard**
+
+## แบรนช์ {#branches}
+
+คลิกวิดเจ็ตแบรนช์ในแถบชื่อเรื่อง (หรือ **Git › Branches…**) เพื่อเปิดป๊อปอัปแบรนช์ พิมพ์เพื่อค้นหาแบรนช์และแอ็กชัน ป๊อปอัปจะแสดง **Recent**, **Local**, **Remote** และ **Tags** และด้านบนมี **Update Project…**, **Commit…**, **Push…**, **New Branch…** และ **Checkout Tag or Revision…** ปุ่มรูปเฟืองใช้สลับการจัดกลุ่มตาม prefix แบรนช์ล่าสุด และแท็ก
+
+**Checkout Tag or Revision…** จะแนะนำแบรนช์และแท็กที่มีร่วมกันใน repository ที่เกี่ยวข้อง หรือคุณสามารถป้อน commit hash หรือ revision expression ได้ เมื่อเปิดการซิงโครไนซ์แบรนช์ แอ็กชันระดับบนสุดจะ detach HEAD ไปยัง revision ที่เลือกในทุก repository หากต้องการทำเฉพาะ repository เดียว ให้เปิดแอ็กชันจากเมนูย่อยของ repository นั้น
+
+คลิกเครื่องหมายขาเข้าหรือขาออกข้างชื่อแบรนช์ในแถบชื่อเรื่อง (หรือ **Incoming and Outgoing Commits…** ในป๊อปอัปแบรนช์) เพื่อดูรายการคอมมิตที่จะ pull หรือ push เรียงจากใหม่สุดไปเก่าสุด คลิกที่คอมมิตเพื่อดู diff หรือ **Open in Git Log** เพื่อแสดงใน Git log
+
+เลือกแบรนช์ (`→` หรือ `Enter`) เพื่อดูแอ็กชันสำหรับแบรนช์นั้น:
+
+- **Checkout**, **New Branch from '…'…**, **Checkout and Rebase onto '…'**
+  (การแก้ไขในเครื่องจะถูกกู้คืนหลังจาก rebase เสร็จสิ้นหรือถูกยกเลิก)
+- **Compare with '…'** เปิดแท็บตัวแก้ไขโค้ดที่มี Git Log สำหรับแต่ละทิศทาง โดยแต่ละแผงมีตัวกรองและรายละเอียดคอมมิตของตัวเอง **Show Branch Diff** จะเปิดดูความแตกต่างระดับไฟล์ของการเปรียบเทียบ นอกจากนี้ยังมี **Show Diff with Working Tree** และ **Show History** ให้ใช้ด้วย
+- **Rebase '…' onto '…'**, **Merge '…' into '…'** และสำหรับ remote branch จะมี **Pull into '…' Using Rebase** / **Using Merge**
+- **Update**, **Push…**, **Rename…**, **Add to Favorites**, **Delete**
+
+หากการเปลี่ยนแปลงในเครื่องขัดขวางการ checkout คุณสามารถเลือก **Smart Checkout** (stash, checkout, unstash), **Force Checkout** หรือ **Don't Checkout** แบรนช์ที่ถูกลบไปสามารถนำกลับมาได้ด้วยปุ่ม **Restore** ในการแจ้งเตือน
+
+เมื่อมีหลาย repository ป๊อปอัปจะแสดงแบรนช์ที่มีร่วมกันในทุก repository พร้อมเมนูย่อยแยกแต่ละ repository การดำเนินการกับแบรนช์ร่วม (Checkout, Checkout and Rebase, Rebase, Merge, Update, Rename, Delete…) จะรันในทุก repository และหากล้มเหลวใน repository ใด repository หนึ่ง OpenIDEA จะเสนอให้ย้อนกลับตัวอื่นๆ เมื่อ repository ต่างๆ อยู่คนละแบรนช์ ป๊อปอัปจะแสดงข้อความ **Branches have diverged** แต่ยังคงแสดงรายการแบรนช์ร่วม เพื่อให้การ checkout แบรนช์ร่วมดึงทั้งหมดกลับมาตรงกันได้ ปิด **Execute branch operations on all repositories** ในการตั้งค่า Git หากต้องการแสดงรายการและทำงานกับ repository ที่เลือกเท่านั้น
+
+## ซิงค์กับ remotes
+
+- **Fetch** ดึงข้อมูลจากทุก repository OpenIDEA ยังตรวจสอบคอมมิตขาเข้าในเบื้องหลังโดย fetch ทุก repository ที่แบรนช์มี upstream ทีละตัว (หลังเปิดโปรเจกต์ 20 วินาที และทุกๆ 15 นาทีเป็นค่าเริ่มต้น) ดู **Explicitly check for incoming commits on remotes** และ **Check for incoming commits every** ในการตั้งค่า Git
+- **Update Project…** (`⌘T` / `Ctrl+T`) อัปเดตทุก repository ด้วยวิธี merge หรือ rebase การเปลี่ยนแปลงที่ยังไม่คอมมิตจะถูก stash และกู้คืนให้ กล่องโต้ตอบ **Update Project** จะแสดงขึ้นเฉพาะเมื่อเปิด **Show options before Update**
+- **Pull…** ดึง remote branch ที่เลือกเข้ามายังแบรนช์ปัจจุบัน พร้อมตัวเลือก `--rebase`, `--ff-only`, `--no-ff`, `--squash` และอื่นๆ
+- **Push…** (`⇧⌘K` / `Ctrl+Shift+K`) แสดงรายการคอมมิตขาออกและไฟล์ในคอมมิตเหล่านั้น แก้ไข target branch เลือก remote และเลือก **Force (with lease)**, **Set upstream** หรือ push แท็ก ไม่อนุญาตให้ force push ไปยังแบรนช์ที่ได้รับการป้องกัน (`master; main` เป็นค่าเริ่มต้น) หาก push ถูกปฏิเสธ OpenIDEA จะเสนอให้ merge หรือ rebase แล้ว push ใหม่อีกครั้ง
+- **Manage Remotes…** ใช้เพิ่ม แก้ไข และลบ remote
+
+รหัสผ่าน HTTPS และ SSH passphrase จะถูกถามผ่านกล่องโต้ตอบและสามารถจดจำไว้ได้ ข้อมูลรับรอง HTTPS ที่บันทึกไว้จะแสดงอยู่ใน **Settings › Version Control › Git › Passwords**
+
+## Merge, rebase และ conflicts
+
+**Git › Merge…** และ **Git › Rebase…** เปิดกล่องโต้ตอบพร้อมตัวเลือก Git ที่ใช้บ่อย (`--no-ff`, `--ff-only`, `--squash`, `--no-commit`; `--onto`, `--rebase-merges`, `--keep-empty`) ขณะที่การ merge, rebase, cherry-pick หรือ revert กำลังดำเนินอยู่ แถบชื่อเรื่องจะแสดงวิดเจ็ตพร้อมปุ่ม **Resolve Conflicts…** และ **Continue** / **Abort** และเมนู Git จะเปิดใช้งาน **Abort Merge**, **Continue Rebase**, **Skip Commit**, **Abort Rebase** รวมถึงคำสั่งคู่ขนานสำหรับ cherry-pick และ revert การ merge จะเสร็จสมบูรณ์เมื่อคุณคอมมิต
+
+ใน **Git › Rebase…** ให้เปิดใช้งาน `--interactive` ภายใต้ **Modify options** เพื่อแก้ไขแผนการเล่นซ้ำ (replay plan) สำหรับแผนแบบเชิงเส้น ให้เลือก **Reword** เพื่อแก้ไขข้อความคอมมิตในแผงรายละเอียดก่อนเริ่ม rebase OpenIDEA จะนำข้อความที่แก้ไขไปใช้เมื่อ Git ดำเนินมาถึงคอมมิตนั้น รวมถึงเมื่อคุณสั่งทำต่อใน IDE หลังจากแก้ conflict ส่วนแผนที่มีคำสั่ง merge จะเปิดในตัวแก้ไขข้อความ
+
+เมื่อเกิด conflict จะมีข้อความแจ้งเตือนและกล่องโต้ตอบ **Conflicts** แสดงรายการไฟล์ที่มีปัญหา สำหรับแต่ละไฟล์ให้เลือก **Accept Yours**, **Accept Theirs** หรือ **Merge…**
+
+ระหว่างที่การดำเนินการ Git หยุดชั่วคราว กล่องโต้ตอบจะเก็บทั้งไฟล์ที่ยังไม่แก้ไขและไฟล์ที่แก้ไขแล้วไว้ เลือก **Revert Resolved** ในกล่องโต้ตอบหรือมุมมอง Commit เพื่อเปิดไฟล์ที่เลือกขึ้นมาแก้ไขใหม่ ควรตรวจสอบการแก้ไขของคุณก่อนสั่งดำเนินการต่อหรือคอมมิต merge
+
+**Merge…** จะเปิดตัวแก้ไข merge แบบสามทาง ได้แก่ ฝั่งของคุณ (your side), ผลลัพธ์ (result) และฝั่งของเขา (their side)
+
+- คลิกที่ลูกศรใน gutter เพื่อยอมรับการเปลี่ยนแปลง หรือคลิกเครื่องหมายกากบาทเพื่อละทิ้ง กดปุ่มตัวปรับแต่งค้างไว้เพื่อตัดสินใจทั้ง conflict ด้วยฝั่งเดียว
+- แถบเครื่องมือมีคำสั่งสำหรับใช้การเปลี่ยนแปลงทั้งหมดที่ไม่มี conflict (จากซ้าย ขวา หรือทั้งสองฝั่ง), **Resolve Simple Conflicts**, เปรียบเทียบเวอร์ชันใดก็ได้สองเวอร์ชัน และแสดงจำนวนการเปลี่ยนแปลงกับ conflict ที่เหลืออยู่
+- คลิก **Apply** เพื่อบันทึกผลลัพธ์ข้อความที่แก้ไขแล้วและทำเครื่องหมายว่าแก้ไขแล้ว ปุ่ม **Accept Yours** และ **Accept Theirs** จะรับเวอร์ชันที่เลือกมาทั้งไฟล์ รวมถึงไฟล์ไบนารี, file mode และการลบไฟล์ มุมมอง binary merge ก็มีตัวเลือกแบบทั้งไฟล์เหล่านี้เช่นกัน
+
+ไฟล์ที่มีเครื่องหมาย conflict จะแสดงแบนเนอร์พร้อมปุ่ม **Resolve conflicts…** และเครื่องหมายเหล่านั้นจะถูกรายงานเป็นข้อผิดพลาด คำสั่ง **Accept Yours / Theirs / Both (Conflict at Caret)** ใช้แก้ conflict เฉพาะจุดในตัวแก้ไขข้อความ
+
+## Git log
+
+แท็บ **Log** ของหน้าต่างเครื่องมือ Git แสดงกราฟของคอมมิต
+
+- **Filters**: ข้อความหรือ hash (รองรับ regex และ match case), แบรนช์, ผู้ใช้, วันที่ และพาธ; **Recent Filters** นำตัวกรองที่เคยใช้กลับมา
+- **Go to Hash/Branch/Tag** (`⌘F` / `Ctrl+F` ใน log)
+- **Graph Options**: เรียงตามวันที่, ตามโครงสร้าง (topologically) หรือขาเข้าก่อน; เฉพาะ parent แรก; ไม่แสดง merge
+- **View Options**: การแสดง reference, แผงรายละเอียด และคอลัมน์ (**Author**, **Date**, **Hash**, **Signature**, **GitHub Commit Checks**)
+- **View Options › Highlight › Not Cherry-Picked Commits**: เลือกแบรนช์ต้นทางหรือใช้ตัวกรองแบรนช์ปัจจุบันของ log โดย log จะหรี่สีคอมมิตที่มีอยู่แล้วในแบรนช์ที่ checkout อยู่ เพื่อให้เห็นคอมมิตที่ยังไม่ได้นำเข้ามาได้ง่าย ใน **Compare with** แต่ละแผงจะเปรียบเทียบแบรนช์ของตัวเองกับอีกแบรนช์หนึ่ง
+- แผงแบรนช์ทางด้านซ้ายใช้กรอง log ตามแบรนช์และมีแอ็กชันสำหรับแบรนช์ เลือก local branch หลายรายการแล้วเลือก **Update Selected** เพื่อ fast-forward แต่ละแบรนช์ไปยังแบรนช์ที่ติดตามอยู่ โดย fetch แต่ละ remote เพียงครั้งเดียว การแจ้งเตือนเดียวจะสรุปรายชื่อแบรนช์ที่อัปเดตสำเร็จและแบรนช์ที่ไม่สามารถ fast-forward ได้หรือไม่มี tracked branch
+- เมื่อมีหลาย repository แผงแบรนช์จะแสดงแต่ละแบรนช์เพียงครั้งเดียว แบรนช์ที่มีอยู่เฉพาะบาง repository จะแสดงชื่อ repository เหล่านั้นต่อท้ายเป็นสีเทา และแอ็กชันของแบรนช์นั้นจะทำงานเฉพาะใน repository เหล่านั้น ปุ่ม **Group by Repository** ในแถบเครื่องมือของแผงจะแยกแสดงเป็นหนึ่งโครงสร้างต้นไม้ย่อยต่อหนึ่ง repository แทน
+- แผงรายละเอียดแสดงไฟล์ที่เปลี่ยนแปลง ข้อความคอมมิต ผู้คอมมิต แบรนช์ที่มีคอมมิตนี้อยู่ และลายเซ็น
+- ในคอลัมน์ **Signature** ให้ชี้เมาส์เหนือป้ายสถานะเพื่อดูผลการตรวจสอบ ผู้ลงนาม และ key fingerprint (เมื่อมีข้อมูล) หลังจากเปลี่ยนคีย์ตรวจสอบหรือการตั้งค่าความเชื่อถือ ให้คลิก **Refresh** ในแถบเครื่องมือของ log เพื่อตรวจสอบใหม่
+
+คลิกขวาที่คอมมิตเพื่อใช้ **Copy Revision Number** (`⌥⇧⌘C` / `Ctrl+Alt+Shift+C`), **Create Patch…**, **Cherry-Pick**, **Checkout Revision**, **Show Repository at Revision**, **Compare with Local**, **Reset Current Branch to Here…**, **Revert Commit**, **Undo Commit…**, **New Branch…**, **New Tag…**, **View in Browser** และอื่นๆ เมื่อเลือกสองคอมมิตคำสั่ง **Compare Versions** จะแสดง diff ระหว่างกัน ขณะโฟกัสอยู่ที่รายการคอมมิต กด `F2` เพื่อแก้ไขข้อความคอมมิต, `⌥⌘N` / `Ctrl+Alt+N` เพื่อสร้างแบรนช์, `←` / `→` เพื่อไปยังคอมมิตลูกหรือแม่ และ `F3` / `F11` เพื่อสลับบุ๊กมาร์กคอมมิต (`⌥F3` / `Ctrl+F11` แบบมีรหัสจำ) คำสั่ง **Copy Commit Subject** ซึ่งรันจาก **Find Action** หรือคีย์ลัดที่คุณตั้งใน **Settings › Keymap** จะคัดลอกบรรทัดหัวเรื่องของคอมมิตที่เลือก บรรทัดละหนึ่งรายการ
+
+ในแผงไฟล์ที่เปลี่ยนแปลง ใช้ **Apply Selected Changes** เพื่อนำเฉพาะการเปลี่ยนแปลงของไฟล์ที่เลือกเข้ามายัง working tree
+ใช้ **Extract Selected Changes** กับบางส่วนของคอมมิตเพื่อย้ายการเปลี่ยนแปลงของไฟล์เหล่านั้นไปยังคอมมิตใหม่ต่อจากคอมมิตนั้นทันที การดำเนินการนี้จะรักษาต้นไม้ไฟล์ปลายทาง การแก้ไขในเครื่อง และการเปลี่ยนแปลงที่ stage ไว้ การแจ้งเตือนเมื่อสำเร็จจะมีปุ่ม **Undo** ให้ใช้ตราบใดที่ HEAD ยังชี้ไปยังปลายทางที่เขียนใหม่
+ใช้ **Drop Selected Changes** เพื่อลบการเปลี่ยนแปลงของไฟล์เหล่านั้นออกจากคอมมิตนั้นแล้วเล่นซ้ำ (replay) คอมมิตถัดมา หากการเล่นซ้ำหยุดเพราะ conflict ให้แก้ไขแล้วสั่ง continue rebase หรือ abort เพื่อคืนค่าประวัติเดิม หากการลบเสร็จสมบูรณ์โดยตรงจะมีปุ่ม **Undo** ให้เลือก
+
+### เขียนประวัติใหม่ (Rewrite history)
+
+จากใน log คุณสามารถใช้ **Edit Commit Message…**, **Fixup…**, **Squash Into…**, **Drop Commit**, **Squash Commits…** และ **Interactively Rebase from Here…** กล่องโต้ตอบ interactive rebase ให้คุณเลือก pick, reword, edit, squash, fixup, drop และจัดลำดับคอมมิตใหม่ได้ แอ็กชันเหล่านี้ใช้กับคอมมิตที่ push ไปแล้วได้เช่นกัน โดยจะมีหน้าต่างยืนยันก่อนเขียนประวัติใหม่ และหลังจากนั้นต้องทำการ force push แต่คอมมิตที่ push จากแบรนช์ที่ได้รับการป้องกันแล้วจะไม่สามารถเขียนประวัติใหม่ได้
+
+**Interactively Rebase from Here…** ใน log ต้องใช้กับช่วงคอมมิตที่เป็นเส้นตรง ส่วน **Undo Commit…** ใช้ได้กับคอมมิตล่าสุดและจะนำการเปลี่ยนแปลงกลับไปไว้ใน changelist
+
+### แท็ก, reset และ worktrees
+
+- **Git › New Tag…** สร้างแท็กบนคอมมิต (เป็น annotated tag เมื่อคุณกรอกข้อความ) ส่วน **New Tag…** ใน log จะสร้าง lightweight tag
+- เมนูของแท็กมี **Push to** สำหรับทุก remote ที่ตั้งค่าไว้ รวมถึง remote ใหม่ที่ยังไม่มี tracking branch หลังจากลบในเครื่อง สามารถกด **Restore** เพื่อสร้างแท็กเดิมขึ้นมาใหม่ได้ ส่วน **Delete on Remote** จะลบแท็กบน remote เฉพาะเมื่อแท็กนั้นยังชี้ไปยังคอมมิตหรือ annotated tag object เดิมอยู่
+- **Git › Reset HEAD…** และ **Reset Current Branch to Here…** ทำการ reset แบบ **Soft**, **Mixed** (ค่าเริ่มต้น), **Hard** หรือ **Keep**
+- ใช้ **Git › New Worktree…** หรือเมนูของแบรนช์หรือแท็กเพื่อสร้าง worktree ปุ่ม **Create and Open** จะเปิด worktree นั้นในหน้าต่างแยก
+- ใช้ **Create .worktreeinclude…** หรือ **Edit .worktreeinclude…** ใน **New Worktree** เพื่อเปิดไฟล์ include ของ repository ที่เลือก ระบุแพตเทิร์นแบบ Git ignore บรรทัดละหนึ่งรายการ แบนเนอร์ในตัวแก้ไขโค้ดสามารถเพิ่มการตั้งค่าโปรเจกต์ OpenIDEA และ run configuration ลงในไฟล์ที่มีอยู่ได้ เลือก **Return to New Worktree** เพื่อบันทึกไฟล์และกลับไปพร้อมค่าแบรนช์และพาธที่คุณเลือกไว้ เมื่อเลือก **Copy local files listed in .worktreeinclude** ไฟล์ในเครื่องที่ตรงกันจะถูกคัดลอกไปโดยยังคงรักษาไฟล์ที่มีอยู่แล้วใน checkout ใหม่
+- เลือก **Run setup script** และเลือกสคริปต์ที่รันได้บนโฮสต์ของโปรเจกต์เพื่อเตรียม worktree สคริปต์จะทำงานหลังจากคัดลอกการตั้งค่าเสร็จแล้ว และได้รับพาธของ worktree ใหม่เป็นอาร์กิวเมนต์แรกและเป็น working directory **Skip Setup** จะหยุดสคริปต์และเก็บ checkout ไว้ หากสคริปต์ล้มเหลวหรือหมดเวลา worktree ก็จะยังคงอยู่ให้ใช้งานได้
+- **Git › Worktrees…** เปิดแท็บ **Worktrees** จากตรงนี้คุณสามารถเปิด ล็อก ปลดล็อก ย้าย หรือลบ worktree ได้ เลือกหลาย worktree ของหนึ่ง repository เพื่อลบพร้อมกัน หรือใช้ **Prune Worktrees…** เพื่อล้างข้อมูล Git ของไดเรกทอรีที่ถูกลบไปแล้ว
+
+## Stash, shelf และแพตช์
+
+**Stash** ใช้คำสั่ง `git stash`:
+
+- **Stash Changes…**: ใส่ข้อความ, **Keep index** และ **Include untracked files** โดยจะ stash ทั้ง working tree ส่วน **Stash Selected Files…** ในเมนูคลิกขวาของโครงสร้างต้นไม้การเปลี่ยนแปลงจะ stash เฉพาะไฟล์ที่เลือก
+- **Unstash Changes…**: apply หรือ pop stash กู้คืน index หรือสร้างแบรนช์จาก stash นั้น
+- **Git › Uncommitted Changes › Show Stash** เปิดรายการ stash คลิกขวาที่ stash เพื่อ apply, pop หรือ drop ใช้ **Unstash As…** เพื่อกำหนดตัวเลือกสำหรับ stash นั้น หรือใช้ **Clear Stashes…** เพื่อล้าง stash ทั้งหมดของ repository นั้น
+- เลือก stash เพื่อดูการเปลี่ยนแปลง รวมถึงไฟล์ untracked ในแผงไฟล์ที่อยู่ติดกัน เลือกหนึ่งไฟล์หรือหลายไฟล์เพื่อดู diff เปรียบเทียบกับไฟล์ในเครื่อง หรือใช้ **Apply Selected Changes** เพื่อกู้คืนเฉพาะการเปลี่ยนแปลงเหล่านั้นโดยยังคงเก็บ stash ไว้
+
+**Shelf** จัดการโดย IDE และจัดเก็บเป็นไฟล์แพตช์ใน `.openidea/shelf`:
+
+- **Shelve Changes…** ให้คุณเลือกไฟล์และตั้งชื่อ จากนั้นการเปลี่ยนแปลงเหล่านั้นจะถูกย้อนกลับไป
+- **Unshelve…** นำ shelf (หรือหนึ่งไฟล์จาก shelf) มาใช้ด้วยการ merge แบบสามทาง เข้าไปยัง changelist ที่คุณเลือก
+- **Shelve Silently** (`⇧⌘H` / `Ctrl+Shift+H` และบนแถบเครื่องมือ Changes) จะเก็บการเปลี่ยนแปลงที่เลือก หรือ changelist ที่ใช้งานอยู่โดยไม่เปิดกล่องโต้ตอบ: หนึ่ง shelf ต่อหนึ่ง changelist โดยตั้งชื่อตาม changelist นั้น ส่วน **Unshelve Silently** (`⌥⌘U` / `Ctrl+Alt+U` ใน Shelf) จะนำ shelf หรือไฟล์ที่เลือกไปใส่ใน changelist ที่ชื่อตรงกัน หรือไม่ก็ changelist ที่ใช้งานอยู่
+- แท็บ **Shelf** แสดงรายการ shelf พร้อมฟังก์ชันดู diff เปรียบเทียบกับไฟล์ในเครื่อง ส่งออกเป็นแพตช์ เปลี่ยนชื่อ และลบ
+
+เปิด **Combine stashes and shelves in one tab** ในการตั้งค่า Git เพื่อแสดงทั้งสองอย่างรวมกันในแท็บเดียว
+
+**Git › Patch** มีคำสั่ง **Create Patch…**, **Apply Patch…** และ **Apply Patch from Clipboard…**
+
+## Blame และประวัติ
+
+- **Annotate with Git Blame** แสดงชื่อผู้เขียนและวันที่ต่อบรรทัดใน gutter (เรียกใช้จากเมนูคลิกขวาของ gutter ได้เช่นกัน) คลิกที่รายการเพื่อเปิดคอมมิตใน log ตัวเลือก **Show inline blame for the current line** ในการตั้งค่า Git จะแสดงชื่อผู้เขียนท้ายบรรทัดที่เคอร์เซอร์อยู่ และการคลิกที่ข้อความนั้นจะเปิดดูคอมมิต เว้นแต่จะปิด **Open the commit when the inline blame is clicked**
+- **Options › Colors** ในเมนูคลิกขวาของ gutter จะลงสี gutter ตาม **Author**, ตามลำดับการเปลี่ยนแปลง (**Order** ซึ่งเป็นค่าเริ่มต้น) หรือไม่ลงสีเลย (**Hide**) ในทุกตัวแก้ไขโค้ดที่เปิด annotate
+- **Options › Names** ในเมนูคลิกขวาของ gutter จะแสดงชื่อผู้เขียนเป็น **Initials**, **Last Name** (ค่าเริ่มต้น), **First Name** หรือ **Full Name** ในทุกตัวแก้ไขโค้ดที่เปิด annotate
+- **Annotate Revision** ในเมนูของบรรทัดที่เปิด annotate จะเปิดไฟล์ตามสภาพ ณ คอมมิตนั้นพร้อมคำอธิบายประกอบข้างๆ working copy ไฟล์ที่ถูกเปลี่ยนชื่อในภายหลังจะถูกอ่านภายใต้ชื่อเดิม ณ คอมมิตนั้น
+- **Annotate Previous Revision** ในเมนูของบรรทัดที่เปิด annotate จะเปิดไฟล์ตามสภาพก่อนหน้าคอมมิตนั้นพร้อมคำอธิบายประกอบข้างๆ เวอร์ชันของคอมมิต
+- **Annotate at Revision…** เลือก revision ใดก็ได้ของไฟล์นั้นแล้วแสดงพร้อมคำอธิบายประกอบข้างๆ working copy
+- **Show History** เปิดประวัติของไฟล์ในแท็บของหน้าต่างเครื่องมือ Git
+- **Show History for Selection** แสดงคอมมิตที่แก้ไขบรรทัดที่เลือกไว้
+- **Show Current Revision** แสดงคอมมิตของบรรทัดที่เคอร์เซอร์อยู่ให้เห็นใน log
+
+Annotate จะข้ามคอมมิตที่ระบุไว้ในไฟล์ที่ `blame.ignoreRevsFile` ชี้ไป — ตามธรรมเนียมของ git คือ `.git-blame-ignore-revs` ที่ root ของ repository — เพื่อให้คอมมิตที่จัดรูปแบบโค้ดใหม่หรือเปลี่ยนชื่อไฟล์จำนวนมากไม่ไปกลบชื่อเจ้าของโค้ดเดิมทุกบรรทัด คำสั่ง **Ignore This Commit** ในเมนูของบรรทัดที่เปิด annotate จะเพิ่มคอมมิตของบรรทัดปัจจุบันลงในไฟล์นั้นและรีเฟรชคำอธิบายประกอบให้ใหม่
+
+### ประวัติในเครื่อง (Local history)
+
+Local history เก็บ snapshot ของไฟล์คุณแยกจาก Git รวมถึงไฟล์ที่ถูกลบไปแล้วและสถานะที่มีการติดป้ายกำกับไว้ เช่น ก่อนการรีแฟกเตอร์
+
+- **Git › Current File › Local History** (หรือ **Local History › Show History** ในมุมมอง Project) เปิดประวัติของไฟล์หรือโฟลเดอร์ เลือก revision แล้วคลิก **Revert** (หรือ **Restore** สำหรับไฟล์ที่ถูกลบ)
+- **Put Label…** ติดป้ายกำกับให้กับสถานะปัจจุบัน
+- **Recent Changes** (`⌥⇧C` / `Alt+Shift+C`) แสดงรายการแก้ไขล่าสุดทั่วทั้งโปรเจกต์
+
+ระยะเวลาการเก็บรักษาตั้งค่าได้ในส่วน **Local History** ของ **Settings › Appearance & Behavior › System Settings**: ค่าเริ่มต้นคือ 5 วันทำการ และสูงสุด 512 MB ต่อโปรเจกต์ ไฟล์ที่มีขนาดเกิน 2 MB จะไม่ถูกสร้าง snapshot อัตโนมัติ
+
+## การตั้งค่า
+
+**Settings › Version Control** มีหน้าต่างๆ ดังนี้:
+
+| หน้า                   | ตัวเลือกหลัก                                                                                                                                                                                                                                         |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Commit**             | อินเทอร์เฟซคอมมิตแบบ non-modal, การล้างข้อความหลังคอมมิต, การตรวจสอบข้อความ (เว้นบรรทัดว่างหลังหัวเรื่อง ความยาวหัวเรื่องและเนื้อหา ขอบขวา), การตรวจสอบก่อนคอมมิตเริ่มต้น                                                                            |
+| **Confirmation**       | สิ่งที่จะทำเมื่อไฟล์ถูกสร้างหรือลบ, **Show options before Update**, ยืนยันก่อนลบคอมมิต, ไฮไลต์โฟลเดอร์ที่แก้ไขในมุมมอง Project, จำนวนแถวสูงสุดของประวัติ                                                                                             |
+| **Directory Mappings** | เพิ่มและลบการแมป Git repository และยกเว้น repository ที่ตรวจพบอัตโนมัติออกจากการเชื่อมต่อ Git repository ที่แมปไว้แต่เข้าถึงไม่ได้จะถูกทำเครื่องหมายว่าไม่พร้อมใช้งานในขณะที่ตัวอื่นยังคงทำงานต่อได้                                                 |
+| **Issue Navigation**   | รูปแบบ Regex ที่เปลี่ยนรหัส issue ในข้อความคอมมิตให้เป็นลิงก์ (มีพรีเซ็ตสำหรับ JIRA, YouTrack และ GitHub)                                                                                                                                            |
+| **Log**                | การแสดง reference และเวลา, คอลัมน์ที่มองเห็นได้                                                                                                                                                                                                      |
+| **Shelf**              | ลบไฟล์ที่นำมาใช้งานแล้วออกจาก shelf                                                                                                                                                                                                                  |
+| **Git**                | ไฟล์โปรแกรม Git, inline blame, คำเตือนก่อนคอมมิต, ค่าเริ่มต้น sign-off, ตัวเลือก push และ protected branches, วิธีอัปเดต (merge หรือ rebase), การตรวจสอบคอมมิตขาเข้า, รหัสผ่านที่บันทึกไว้, การรวม stash และ shelf, การจัดการแบรนช์กับทุก repository |
+| **GitHub**             | ดู [GitHub](/th/guide/github)                                                                                                                                                                                                                        |
+| **Subversion**         | ไฟล์โปรแกรม svn, โหมด interactive, ไดเรกทอรีการตั้งค่าแบบกำหนดเอง ดู [Subversion](#subversion)                                                                                                                                                       |
+
+## Subversion {#subversion}
+
+โปรเจกต์ที่อยู่ใน working copy ของ Subversion จะใช้หน้าต่างเครื่องมือ Commit, log, annotate, ตัวแสดง diff, วิดเจ็ตแบรนช์ และคีย์ลัดชุดเดียวกับโปรเจกต์ Git ส่วนฟีเจอร์ที่มีเฉพาะใน Git (push, pull, fetch, stash, rebase, cherry-pick, tags, worktrees, remotes, submodules, amend) จะถูกซ่อนไว้
+
+OpenIDEA จะรัน `svn` ที่ติดตั้งในเครื่องของคุณ (เวอร์ชัน 1.8 ขึ้นไป) ดังนั้นการตั้งค่าและการเข้าสู่ระบบที่บันทึกไว้จะเป็นชุดเดียวกับที่บรรทัดคำสั่งใช้ ระบบจะตรวจพบ working copy เฉพาะในโปรเจกต์ที่เชื่อถือได้เท่านั้น และการเปิดโฟลเดอร์ที่อยู่ข้างใน checkout จะทำงานเฉพาะกับโฟลเดอร์นั้น ไม่ใช่ทั้ง checkout
+
+โฟลเดอร์ใหม่จะแสดงอยู่ใน **Unversioned Files** พร้อมทุกไฟล์ข้างในแบบเดียวกับที่ IntelliJ แสดง โดยเว้นสิ่งที่ตรงกับ `global-ignores` และ `svn:global-ignores` รวมถึง checkout อื่นที่ซ้อนอยู่ข้างใน การติ๊กไฟล์บางส่วนเหล่านั้นแล้วคอมมิตจะเป็นการเพิ่มโฟลเดอร์ของไฟล์เหล่านั้นเข้าไปด้วย โฟลเดอร์ใหม่ที่มีไฟล์มากกว่า 20,000 ไฟล์จะถูกยุบแสดงเป็นแถวเดียว
+
+| Git                         | ใน Subversion working copy                                                                                                           |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Commit (`⌘K` / `Ctrl+K`)    | คอมมิตไฟล์ที่ติ๊กไว้ไปยังเซิร์ฟเวอร์ ไม่มี staging area และไม่มี **Commit and Push** ไฟล์ unversioned ที่คุณติ๊กจะถูกเพิ่มเข้าไปด้วย |
+| Update Project (`⌘T`)       | `svn update` หากเกิด conflict จะเปิดกล่องโต้ตอบ conflicts ขึ้นมา                                                                     |
+| Branch widget               | แสดง `trunk`, `branches/x` หรือ `tags/x` ป๊อปอัปจะแสดงรายการเหล่านี้ และการคลิกจะสลับ working copy (`svn switch`)                    |
+| **New Branch…**             | **Create Branch or Tag**: คัดลอกสายปัจจุบันบนเซิร์ฟเวอร์ไปยัง `branches/<name>` (หรือ `tags/<name>` ตามที่พิมพ์) แล้วสลับไปใช้งาน    |
+| Log, annotate, file history | ใช้มุมมองเดียวกัน โดยอ่านข้อมูลด้วย `svn log` และ `svn blame` หมายเลข revision จะเป็นตัวเลข                                          |
+| Rollback, **Add to VCS**    | `svn revert`, `svn add` ไฟล์ที่คุณสร้าง ลบ ย้าย หรือเปลี่ยนชื่อใน IDE จะถูกเพิ่ม ลบ และย้ายใน Subversion ด้วยเช่นกัน                 |
+| Changelists                 | รายการในหน้าต่าง Commit คือ `svn changelist`: รายการที่สร้างบนบรรทัดคำสั่งจะปรากฏขึ้น และการย้ายไฟล์ใน IDE ก็จะย้ายไฟล์ในนั้นด้วย    |
+| Shelf                       | ไม่รองรับ: shelf เป็นแพตช์ของ Git หากในโปรเจกต์มี Git repository อยู่ด้วย ไฟล์ของ Git repository ยังคงสามารถ shelve ได้ตามปกติ       |
+
+**Conflicts** ใช้กล่องโต้ตอบ conflicts และตัวแก้ไข merge แบบสามทางชุดเดียวกัน การกด Apply ผลลัพธ์การ merge จะทำเครื่องหมายว่าไฟล์แก้ไขแล้ว (`svn resolve --accept working`); **Accept Yours** และ **Accept Theirs** จะเลือกฝั่งใดฝั่งหนึ่งทั้งไฟล์ สำหรับ property conflicts จะแสดงทั้งสองค่า และ tree conflicts จะแสดงสิ่งที่เกิดขึ้น (เช่น "local file edit, incoming file delete upon update") พร้อมปุ่ม **Mark Resolved**, **Accept Deletion** และ **Show Incoming Change**
+
+เมนูย่อย **Subversion** (ในเมนูหลัก **Git** และเมนูคลิกขวาของไฟล์) มีคำสั่งเฉพาะของ Subversion ได้แก่ **Cleanup**, **Lock…** และ **Unlock**, **Relocate…** และ **Properties…** ไฟล์ที่มี `svn:needs-lock` จะถูกล็อกโดยอัตโนมัติเมื่อคุณเริ่มแก้ไข
+
+**Merge From…** (ลิงก์ใน **Subversion Working Copies Information** และเมนูย่อย **Subversion**) ใช้ merge อีกแบรนช์หนึ่งเข้ามายัง working copy เหมือน Quick Merge ของ IntelliJ เลือก trunk หรือแบรนช์จากป๊อปอัป **Select Branch** (`branches…` และ `tags…` ใช้เปิดรายการของแต่ละส่วน; **Configure Branches…** ใช้ตั้งค่าตำแหน่งที่เก็บ) จากนั้นเลือกวิธีเลือก revision: **Merge All** (ทุก revision ที่ `svn:mergeinfo` ยังไม่ได้ระบุว่า merge แล้ว), **Quick Manual Select** (100 revision ล่าสุดของแบรนช์ โดยแสดงเครื่องหมายที่รายการที่ merge แล้ว พร้อมปุ่ม **Load +100** และ **Load +500** สำหรับรายการที่เก่ากว่า) หรือ **Select With Pre-Filter** (เฉพาะ revision ที่ยังไม่ถูก merge และติ๊กไว้ให้ทั้งหมด) Working copy ของโฟลเดอร์จะ merge จากโฟลเดอร์เดียวกันในแบรนช์ปลายทาง หากมีการเปลี่ยนแปลงในเครื่องไปทับกับส่วนที่การ merge จะเปลี่ยน คุณสามารถเลือก shelve เก็บไว้ ตรวจสอบไฟล์ ฝืน merge ต่อไป หรือยกเลิกได้ ผลลัพธ์การ merge จะมาอยู่ใน local changes ของคุณ และกล่องโต้ตอบ **Commit Changes** จะเปิดขึ้นมาพร้อมข้อความ `Merged from <branch>` ตามด้วยข้อความและหมายเลขของแต่ละ revision ที่ merge เข้ามา หากเกิด conflict จะเปิดกล่องโต้ตอบ conflicts แทน
+
+ในการดึงโปรเจกต์ใหม่ ให้เลือก **Subversion** ภายใต้ **Version control** ใน **File › Project from Version Control…** แล้วกรอก URL ที่ต้องการ checkout
+
+**Settings › Version Control › Subversion** ประกอบด้วย:
+
+- **Path to Subversion executable**: หากเว้นว่างไว้จะค้นหาจาก `PATH` หรือตำแหน่งติดตั้งมาตรฐาน ปุ่ม **Test** จะแสดงหมายเลขเวอร์ชัน
+- **Enable interactive mode** (เปิดเป็นค่าเริ่มต้น; ไม่รองรับบน Windows ซึ่ง svn จะถามบนคอนโซลที่ IDE ไม่สามารถแสดงได้ ดังนั้นบน Windows จึงรันแบบ non-interactive เสมอ): รัน svn เหมือนในเทอร์มินัล และคำถามต่างๆ (ชื่อผู้ใช้ รหัสผ่าน passphrase ของ client certificate การเชื่อถือ server certificate) จะเปิดเป็นกล่องโต้ตอบขึ้นมา หากปิดไว้ svn จะไม่ถาม แต่เมื่อการเข้าสู่ระบบถูกปฏิเสธ OpenIDEA จะถามชื่อผู้ใช้และรหัสผ่านหนึ่งครั้งแล้วลองใหม่ ส่วน passphrase ของ `svn+ssh://` ใช้พรอมต์เดียวกับ Git ผ่าน SSH
+- **Use custom configuration directory**: ส่งค่า `--config-dir` ให้ทุกคำสั่ง svn แทนที่จะใช้ `~/.subversion`
+
+Directory externals และ checkout ที่ซ้อนอยู่ในโปรเจกต์จะนับเป็น working copy แยกของตัวเอง โดยแสดงรายการความเปลี่ยนแปลงเหมือน Git repository ที่ซ้อนอยู่ ในโปรเจกต์ที่มีทั้ง Git repository และ Subversion working copy เมนูของไฟล์หรือคอมมิตจะแสดงเฉพาะแอ็กชันของระบบตัวเอง และหน้าต่าง Commit จะแสดงตัวเลือกของ Git (Amend, Commit and Push, author, sign-off, hooks) สำหรับไฟล์ Git ที่ถูกติ๊กไว้ เมื่อเปิดใช้ staging area ไฟล์ Git จะถูก stage ตามปกติ ส่วนไฟล์ของ working copy จะยังคงมีช่องทำเครื่องหมายอยู่ใต้ Changes ทั้งสองระบบไม่กระทบวิธีการคอมมิตของกันและกัน
+
+ฟีเจอร์ที่ยังไม่รองรับสำหรับ Subversion ในขณะนี้: History for Selection, การคอมมิตเพียงบางส่วนของไฟล์, การ merge แบรนช์จาก IDE และการ shelve
+
+## สิ่งที่ยังไม่รองรับ
+
+- Mercurial และระบบควบคุมเวอร์ชันอื่นๆ
+- Git LFS นอกเหนือจากคำเตือนไฟล์ขนาดใหญ่

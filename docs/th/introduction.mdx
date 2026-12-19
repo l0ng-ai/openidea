@@ -1,0 +1,58 @@
+---
+title: "บทนำ"
+description: "OpenIDEA คือ IDE โอเพนซอร์สที่มีแนวทางการทำงานแบบ IntelliJ IDEA สร้างเป็นแอป Native ด้วยแกนหลักภาษา Rust"
+---
+
+OpenIDEA นำแนวทางการทำงานแบบ IntelliJ IDEA (ทั้ง Keymap หน้าต่างเครื่องมือ และความเคยชินในการค้นหาทุกอย่าง) มาสู่แอปเดสก์ท็อปแบบ Native ที่มีแกนหลักเขียนด้วย Rust รองรับ macOS, Windows และ Linux ภายใต้สัญญาอนุญาต Apache 2.0
+
+หากคุณเคยใช้งาน IntelliJ IDEA, PyCharm หรือ IDE อื่นๆ ของ JetBrains สิ่งที่คุณรู้อยู่แล้วส่วนใหญ่สามารถนำมาใช้ต่อได้ทันที: กด <kbd>Shift</kbd> สองครั้งเพื่อเปิด Search Everywhere, กด `⌥↵` / `Alt+Enter` เพื่อแสดง Context Actions และ Keymap เริ่มต้นตรงกับของ IDEA หรือหากย้ายมาจาก VS Code หรือ Eclipse ก็มี Keymap เหล่านั้นให้ใช้งานในตัวเช่นกัน
+
+## จุดเด่น
+
+- **IDE เดียวสำหรับหลากหลายภาษา**: เอดิเตอร์และระบบวิเคราะห์โค้ดอัจฉริยะสำหรับกว่า 60 ภาษา พร้อมติดตั้ง Language Server ที่โปรเจกต์ต้องการได้ในคลิกเดียว ดูรายละเอียดที่ [ภาษาที่รองรับ](/th/languages/index)
+- **เครื่องมือครบครันตามที่คาดหวัง**: ดีบักเกอร์, Git, เทอร์มินัล, ตัวเชื่อมต่อฐานข้อมูล, HTTP Client, Test Runner, Coverage และ Profiler แยกแต่ละส่วนในหน้าต่างเครื่องมือของตัวเอง
+- **ค้นหาทุกอย่าง**: Search Everywhere, Find Action, Go to Class / File / Symbol และ Find in Files ทั่วทั้งโปรเจกต์ที่จัดทำ Index แล้ว
+- **การ Refactor และการตรวจสอบโค้ด**: Rename, Extract, Inline, Change Signature, Safe Delete, Quick Fixes และ Inspect Code
+- **การพัฒนาแบบรีโมต**: ทำงานบนเครื่องปลายทางผ่าน SSH หรือใน Dev Container ด้วย Backend `openidea-server`
+- **AI Agents**: รัน Coding Agent ในหน้าต่างเครื่องมือ และเปิดให้เรียกใช้เครื่องมือของ IDE เองผ่าน MCP Server ในตัว
+- **ปลั๊กอิน**: ปลั๊กอินช่วยเพิ่ม Action, การเติมโค้ดอัตโนมัติ, Quick Fixes, หน้าต่างเครื่องมือ, เอดิเตอร์แบบกำหนดเอง, ธีม, ไอคอนไฟล์ และภาษาต่างๆ โดยทำงานเป็นคอมโพเนนต์ WebAssembly ใน Sandbox ส่วนธีม ไอคอนธีม และภาษาไม่จำเป็นต้องเขียนโค้ด ทั้งนี้ Plugin API ยังอยู่ในสถานะพรีวิว
+
+## ผลทดสอบประสิทธิภาพ
+
+เปิดโปรเจกต์ [freqtrade](https://github.com/freqtrade/freqtrade) (Python ประมาณ 770 ไฟล์) ด้วยแคชพร้อมใช้งาน ค่ามัธยฐานจากการรัน 5 ครั้ง:
+
+|                              | OpenIDEA             | IntelliJ IDEA 2026.2.3 |
+| ---------------------------- | -------------------- | ---------------------- |
+| หน้าต่างพร้อมโปรเจกต์        | **0.9 s**            | 3.1 s                  |
+| พร้อมใช้งาน (CPU นิ่ง)       | **1.1 s**            | 13.2 s                 |
+| หน่วยความจำ (USS ทุกโปรเซส)  | **169 MB**           | 2011 MB                |
+| เวลา CPU จนกว่าจะพร้อมใช้งาน | **2.4 s**            | 47.9 s                 |
+| CPU ขณะว่าง                  | **4 %** ของหนึ่งคอร์ | 7 % ของหนึ่งคอร์       |
+| ปิดโปรแกรม                   | **0.3 s**            | 5.9 s                  |
+
+วัดผลด้วย OpenIDEA บิลด์ Release จาก `main` เทียบกับ IDEA ที่ใช้การตั้งค่าและปลั๊กอินเริ่มต้น บน Windows 11, CPU AMD 32-core, RAM 62 GB ทั้งนี้ IDEA วิเคราะห์ภาษา Python เชิงลึกกว่า คำว่า "พร้อมใช้งาน" จึงไม่ได้หมายถึงปริมาณงานที่เท่ากันทั้งสองฝั่ง แต่ทั้งคู่ถูกวัดผลจากภายนอกด้วยวิธีเดียวกัน: ดูได้ที่ [`perf/compare`](https://github.com/l0ng-ai/openidea/blob/main/perf/compare) เพื่อรันการเปรียบเทียบบนเครื่องและโปรเจกต์ของคุณเอง
+
+## ขั้นตอนถัดไป
+
+<CardGroup cols={2}>
+  <Card title="ติดตั้ง" icon="download" href="/th/guide/install">
+    ดาวน์โหลด OpenIDEA สำหรับ macOS, Windows หรือ Linux
+  </Card>
+  <Card title="เริ่มต้นใช้งานอย่างรวดเร็ว" icon="rocket" href="/th/guide/quickstart">
+    เปิดโปรเจกต์ ทำความคุ้นเคยกับหน้าตา รัน และดีบัก
+  </Card>
+  <Card title="ย้ายมาจาก IDE อื่น" icon="right-left" href="/th/guide/migrate">
+    Keymap การนำเข้าการตั้งค่า และแนวคิดสำหรับผู้ใช้ IntelliJ IDEA, VS Code และ Eclipse
+  </Card>
+  <Card title="ภาษาที่รองรับ" icon="code" href="/th/languages/index">
+    ดูว่าแต่ละภาษารองรับอะไรบ้างและต้องติดตั้งอะไรเพิ่มเติม
+  </Card>
+  <Card title="ปลั๊กอิน" icon="puzzle-piece" href="/th/plugins/index">
+    เขียนธีม ภาษา และปลั๊กอิน WebAssembly
+  </Card>
+  <Card title="ร่วมพัฒนา" icon="code-branch" href="/th/contribute/setup">
+    บิลด์ OpenIDEA จากซอร์สโค้ดและส่ง Pull Request
+  </Card>
+</CardGroup>
+
+<Note>OpenIDEA ไม่มีส่วนเกี่ยวข้องกับ JetBrains และ IntelliJ IDEA เป็นเครื่องหมายการค้าของ JetBrains s.r.o.</Note>

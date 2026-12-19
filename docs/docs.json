@@ -490,14 +490,251 @@
             ]
           }
         ]
+      },
+      {
+        "language": "th",
+        "navbar": {
+          "links": [
+            {
+              "label": "ตลาดปลั๊กอิน",
+              "href": "/th/plugins"
+            },
+            {
+              "label": "GitHub",
+              "href": "https://github.com/l0ng-ai/openidea"
+            }
+          ],
+          "primary": {
+            "type": "button",
+            "label": "ดาวน์โหลด",
+            "href": "https://github.com/l0ng-ai/openidea/releases/latest"
+          }
+        },
+        "tabs": [
+          {
+            "tab": "คู่มือ",
+            "groups": [
+              {
+                "group": "เริ่มต้นใช้งาน",
+                "pages": [
+                  "th/index",
+                  "th/introduction",
+                  "th/guide/install",
+                  "th/guide/quickstart",
+                  "th/guide/migrate",
+                  "th/roadmap"
+                ]
+              },
+              {
+                "group": "การแก้ไขโค้ด",
+                "pages": [
+                  "th/guide/editor",
+                  "th/guide/code-intelligence",
+                  "th/guide/refactoring",
+                  "th/guide/inspections",
+                  "th/guide/search",
+                  "th/guide/templates",
+                  "th/guide/vim",
+                  "th/guide/scratch-todo"
+                ]
+              },
+              {
+                "group": "การรันและดีบัก",
+                "pages": [
+                  "th/guide/run",
+                  "th/guide/build-tools",
+                  "th/guide/testing",
+                  "th/guide/debugging",
+                  "th/guide/coverage",
+                  "th/guide/profiler"
+                ]
+              },
+              {
+                "group": "เครื่องมือ",
+                "pages": [
+                  "th/guide/vcs",
+                  "th/guide/perforce",
+                  "th/guide/github",
+                  "th/guide/terminal",
+                  "th/guide/database",
+                  "th/guide/http-client",
+                  "th/guide/services",
+                  "th/guide/notebook",
+                  "th/guide/android"
+                ]
+              },
+              {
+                "group": "AI",
+                "pages": ["th/guide/agents", "th/guide/mcp", "th/guide/agent-resources"]
+              },
+              {
+                "group": "การพัฒนาระยะไกล",
+                "pages": [
+                  "th/guide/remote/ssh",
+                  "th/guide/remote/p2p",
+                  "th/guide/remote/server",
+                  "th/guide/remote/containers",
+                  "th/guide/web-server"
+                ]
+              },
+              {
+                "group": "ปรับแต่ง",
+                "pages": ["th/guide/settings", "th/guide/keymap", "th/guide/themes", "th/guide/locale"]
+              },
+              {
+                "group": "เอกสารอ้างอิง",
+                "pages": [
+                  "th/reference/cli",
+                  "th/reference/shortcuts",
+                  "th/reference/settings",
+                  "th/reference/data-directories",
+                  "th/reference/troubleshooting"
+                ]
+              }
+            ]
+          },
+          {
+            "tab": "ภาษา",
+            "groups": [
+              {
+                "group": "ภาพรวม",
+                "pages": ["th/languages/index"]
+              },
+              {
+                "group": "ภาษาหลัก",
+                "pages": [
+                  "th/languages/java",
+                  "th/languages/python",
+                  "th/languages/go",
+                  "th/languages/javascript",
+                  "th/languages/php",
+                  "th/languages/ruby",
+                  "th/languages/cpp",
+                  "th/languages/csharp",
+                  "th/languages/rust",
+                  "th/languages/swift",
+                  "th/languages/android",
+                  "th/languages/sql",
+                  "th/languages/wgsl",
+                  "th/languages/asm"
+                ]
+              },
+              {
+                "group": "เอนจินเกม",
+                "pages": ["th/languages/unity", "th/languages/godot"]
+              },
+              {
+                "group": "ส่วนขยาย",
+                "pages": ["th/languages/adding"]
+              }
+            ]
+          },
+          {
+            "tab": "ปลั๊กอิน",
+            "groups": [
+              {
+                "group": "เริ่มต้นใช้งาน",
+                "pages": ["th/plugins/index", "th/plugins/quickstart"]
+              },
+              {
+                "group": "แนวคิด",
+                "pages": [
+                  "th/plugins/architecture",
+                  "th/plugins/manifest",
+                  "th/plugins/capabilities",
+                  "th/plugins/lifecycle",
+                  "th/plugins/versioning"
+                ]
+              },
+              {
+                "group": "จุดเชื่อมต่อส่วนขยาย",
+                "pages": [
+                  "th/plugins/guides/commands",
+                  "th/plugins/guides/language-features",
+                  "th/plugins/guides/diagnostics",
+                  "th/plugins/guides/views",
+                  "th/plugins/guides/file-actions",
+                  "th/plugins/guides/run-targets",
+                  "th/plugins/guides/indexing",
+                  "th/plugins/guides/database",
+                  "th/plugins/guides/mcp",
+                  "th/plugins/guides/themes",
+                  "th/plugins/guides/icon-themes"
+                ]
+              },
+              {
+                "group": "การพัฒนา",
+                "pages": ["th/plugins/testing"]
+              },
+              {
+                "group": "การเผยแพร่",
+                "pages": [
+                  "th/plugins/publishing/packaging",
+                  "th/plugins/publishing/marketplace",
+                  "th/plugins/publishing/self-hosted",
+                  "th/plugins/publishing/policy"
+                ]
+              },
+              {
+                "group": "เอกสารอ้างอิง",
+                "pages": ["th/plugins/api/index"]
+              }
+            ]
+          },
+          {
+            "tab": "ร่วมพัฒนา",
+            "groups": [
+              {
+                "group": "เริ่มต้นใช้งาน",
+                "pages": ["th/contribute/setup", "th/contribute/workflow", "th/contribute/security"]
+              },
+              {
+                "group": "สถาปัตยกรรม",
+                "pages": [
+                  "th/contribute/architecture/overview",
+                  "th/contribute/architecture/boundaries",
+                  "th/contribute/architecture/ipc",
+                  "th/contribute/architecture/crates",
+                  "th/contribute/architecture/frontend",
+                  "th/contribute/architecture/code-intelligence",
+                  "th/contribute/architecture/plugin-host",
+                  "th/contribute/architecture/remote"
+                ]
+              },
+              {
+                "group": "แนวทางปฏิบัติ",
+                "pages": [
+                  "th/contribute/guidelines/ui",
+                  "th/contribute/guidelines/i18n",
+                  "th/contribute/guidelines/code-style"
+                ]
+              },
+              {
+                "group": "การทดสอบ",
+                "pages": ["th/contribute/testing/unit-e2e", "th/contribute/testing/smoke", "th/contribute/testing/perf"]
+              }
+            ]
+          },
+          {
+            "tab": "บันทึกการเปลี่ยนแปลง",
+            "groups": [
+              {
+                "group": "บันทึกการเปลี่ยนแปลง",
+                "pages": ["th/changelog"]
+              }
+            ]
+          }
+        ]
       }
     ]
   },
   "redirects": [
     { "source": "/en/plugins", "destination": "/plugins" },
     { "source": "/zh/home", "destination": "/zh" },
+    { "source": "/th/home", "destination": "/th" },
     { "source": "/en/plugins/examples", "destination": "/en/plugins/index" },
-    { "source": "/zh/plugins/examples", "destination": "/zh/plugins/index" }
+    { "source": "/zh/plugins/examples", "destination": "/zh/plugins/index" },
+    { "source": "/th/plugins/examples", "destination": "/th/plugins/index" }
   ],
   "footer": {
     "socials": {
