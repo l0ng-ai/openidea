@@ -141,10 +141,9 @@ fn repository(host: &Host, prompts: bool) -> IdeResult<Option<(Backend, Vec<&'st
             if url.is_empty() {
                 return Ok(None);
             }
-            (
-                Backend::Git(SettingsRepo::open(&host.data_dir.join("settings-sync"), url, prompts)?),
-                format!("git {url}"),
-            )
+            let folder = ide_vcs::settings_repo::settings_folder(&config.repository_folder)?;
+            let repo = SettingsRepo::open(&host.data_dir.join("settings-sync"), url, &folder, prompts)?;
+            (Backend::Git(repo), format!("git {url}\n{folder}"))
         }
         SettingsSyncBackend::Webdav => {
             let url = config.webdav_url.trim();

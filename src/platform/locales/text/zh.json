@@ -10777,6 +10777,7 @@
   "Settings Sync": "设置同步",
   "Settings Sync is waiting for you": "设置同步在等你确认",
   "The settings repository changed since you were asked. Sync again to answer for this one.": "设置仓库在询问之后已更改。请重新同步，为当前仓库作答。",
+  "The folder of the repository the settings are kept in, such as openidea. Leave empty for the repository root, and for a Gist, which has no folders. Settings outside the folder are left as they are.": "设置保存在仓库中的这个文件夹，例如 openidea。留空则使用仓库根目录；Gist 不支持文件夹，也须留空。文件夹以外的设置保持不变。",
   "Settings exported": "设置已导出",
   "Settings for New Projects": "新项目的设置",
   "Settings for New Projects…": "新项目的设置…",
