@@ -854,6 +854,19 @@ function OpenProjectInRow() {
   );
 }
 
+/** Desktops (Spaces) are a macOS feature; the backend ignores the setting elsewhere. */
+function CycleWindowsOption() {
+  const mac = usePlatform((s) => s.os === "macos");
+  if (!mac) return null;
+  return (
+    <SettingToggle
+      k="general.cycleWindowsOnCurrentDesktop"
+      label="Switch only between windows on the current desktop"
+      hint="Next Project Window and Previous Project Window skip minimized windows and windows on other desktops. A full-screen window is a desktop of its own."
+    />
+  );
+}
+
 function DefaultDirectoryRow() {
   const [dir, setDir] = useSetting<string>("general.defaultProjectDirectory");
   const id = useId();
@@ -1399,6 +1412,11 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             label: "Open project in",
             keywords: ["New window", "Current window", "Ask"],
             component: OpenProjectInRow,
+          },
+          {
+            kind: "custom",
+            label: "Switch only between windows on the current desktop",
+            component: CycleWindowsOption,
           },
           { kind: "custom", label: "Default directory", component: DefaultDirectoryRow },
         ],

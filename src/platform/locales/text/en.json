@@ -8093,5 +8093,7 @@
   "Choose an SVG file of at most 16 KB or a PNG file of at most 47 KB.": "Choose an SVG file of at most 16 KB or a PNG file of at most 47 KB.",
   "Default icon": "Default icon",
   "Gear plain": "Gear plain",
-  "List files": "List files"
+  "List files": "List files",
+  "Switch only between windows on the current desktop": "Switch only between windows on the current desktop",
+  "Next Project Window and Previous Project Window skip minimized windows and windows on other desktops. A full-screen window is a desktop of its own.": "Next Project Window and Previous Project Window skip minimized windows and windows on other desktops. A full-screen window is a desktop of its own."
 }

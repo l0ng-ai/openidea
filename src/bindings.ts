@@ -12377,6 +12377,8 @@ export type GeneralSettings = {
 	closeTabsWithWindow?: boolean,
 	/**  Where Open… puts a project while one is open: `ask` | `new` | `same` | `attach`. */
 	openProjectIn?: string,
+	/**  macOS: Next / Previous Window skip windows on other desktops (Spaces). */
+	cycleWindowsOnCurrentDesktop?: boolean,
 	/**  What closing a remote development window does with its backend: `ask` | `keep` | `stop`. */
 	closeRemoteWindow?: string,
 	/**  Initial folder of the Open / Clone dialogs; empty = the OS default. */
