@@ -3,16 +3,22 @@
  * title bar shows on each side, in which order. Stored in
  * `appearance.mainToolbar` (global settings); unset = the default toolbar.
  */
+import { useEffect, useSyncExternalStore } from "react";
 import type { MainToolbarSettings } from "@/bindings";
 import { getAction } from "@/platform/actions";
-import { call, commands, isTauri } from "@/platform/ipc";
+import { call, callDesktop, commands, isTauri } from "@/platform/ipc";
+import { isAbsolutePath } from "@/platform/paths";
+import { isRemoteWindow } from "@/platform/remote";
 import { useProject } from "@/platform/project";
+import { hasIcon, isImageIcon, markupKey, registerExternalIcons, standaloneSvg } from "@/ui";
 import type { TitleItemContribution } from "./contributions";
 
 export const PROJECT_WIDGET = "project";
 /** Shown as "Version Control ▾" while the project has no repository. */
 export const VCS_WIDGET = "vcs.branch";
 export const ACTION_PREFIX = "action:";
+/** What an action without an icon of its own shows (IDEA's `Toolbar.Unknown`). */
+export const NO_ICON = "toolbar-unknown";
 export const SEARCH_ENTRY = `${ACTION_PREFIX}navigate.searchEverywhere`;
 
 export interface ToolbarLayout {
@@ -130,9 +136,92 @@ export function useMainToolbarSettings(): MainToolbarSettings | null | undefined
   return useProject((s) => s.settings?.appearance?.mainToolbar);
 }
 
-/** Saves `layout`; `null` restores the default toolbar. */
-export async function saveToolbar(layout: ToolbarLayout | null): Promise<void> {
+export type ToolbarIcons = Record<string, string>;
+
+const savedIcons = (): ToolbarIcons => ({ ...useProject.getState().settings?.appearance?.mainToolbar?.icons });
+
+/** Saves `layout` with the entries' chosen icons (the saved ones unless given); `null` restores the default toolbar. */
+export async function saveToolbar(layout: ToolbarLayout | null, icons: ToolbarIcons = savedIcons()): Promise<void> {
   if (!isTauri()) return;
-  const settings = await call(commands.settingsSet("global", "appearance.mainToolbar", JSON.stringify(layout)));
+  const value = layout && { ...layout, icons };
+  const settings = await call(commands.settingsSet("global", "appearance.mainToolbar", JSON.stringify(value)));
   useProject.setState({ settings });
+}
+
+/** SVG and PNG files chosen as icons, by path: their icon name, or null when they can't be shown. */
+const iconFiles = new Map<string, string | null>();
+const reading = new Map<string, Promise<string | null>>();
+const iconListeners = new Set<() => void>();
+let iconVersion = 0;
+
+const subscribeIcons = (listener: () => void) => {
+  iconListeners.add(listener);
+  return () => iconListeners.delete(listener);
+};
+
+// The file dialog is the desktop's, so a remote window reads the file there too.
+const readDesktop = <T>(command: "fs_read_svg_icon" | "fs_read_image", path: string): Promise<T> =>
+  isRemoteWindow()
+    ? callDesktop<T>(command, { path })
+    : (call(command === "fs_read_svg_icon" ? commands.fsReadSvgIcon(path) : commands.fsReadImage(path)) as Promise<T>);
+
+async function iconOfFile(path: string): Promise<string | null> {
+  try {
+    if (/\.svg$/i.test(path)) {
+      // As in IDEA, `<name>_dark.svg` beside the file is the icon in dark themes.
+      const [svg, dark] = await Promise.all([
+        readDesktop<string>("fs_read_svg_icon", path),
+        readDesktop<string>("fs_read_svg_icon", path.replace(/\.svg$/i, "_dark.svg")).catch(() => null),
+      ]);
+      const name = `ext:mainToolbar/${markupKey(`${svg}\n${dark ?? ""}`)}`;
+      if (!hasIcon(name))
+        registerExternalIcons([
+          [name, standaloneSvg(svg)],
+          ...(dark === null ? [] : [[`${name}_dark`, standaloneSvg(dark)] as const]),
+        ]);
+      return name;
+    }
+    const url = await readDesktop<string>("fs_read_image", path);
+    if (!isImageIcon(url)) return null;
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * An SVG or PNG file as an icon name; null when it can't be read, is too large, isn't a safe SVG
+ * or doesn't decode. `fresh` reads the file again (a file picked anew may have changed).
+ */
+export function readIconFile(path: string, fresh = false): Promise<string | null> {
+  if (!fresh) {
+    if (iconFiles.has(path)) return Promise.resolve(iconFiles.get(path) ?? null);
+    const pending = reading.get(path);
+    if (pending) return pending;
+  }
+  const read = iconOfFile(path);
+  reading.set(path, read);
+  void read.then((name) => {
+    if (reading.get(path) !== read) return;
+    reading.delete(path);
+    iconFiles.set(path, name);
+    iconVersion++;
+    for (const listener of iconListeners) listener();
+  });
+  return read;
+}
+
+/** The icon an entry shows: `choice` (a built-in icon name or a file path), else `fallback`, also while a file loads or when it can't be shown. */
+export function useEntryIcon(choice: string | undefined, fallback: string): string {
+  const file = choice !== undefined && isAbsolutePath(choice) ? choice : undefined;
+  useSyncExternalStore(subscribeIcons, () => iconVersion);
+  useEffect(() => {
+    if (file !== undefined && !iconFiles.has(file)) void readIconFile(file);
+  }, [file]);
+  // A built-in name can be gone too, e.g. a disabled plugin's.
+  if (file === undefined) return choice !== undefined && hasIcon(choice) ? choice : fallback;
+  return iconFiles.get(file) ?? fallback;
 }

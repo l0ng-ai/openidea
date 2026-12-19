@@ -827,6 +827,8 @@ export function SourceDialog({
           duckLake: lakeMode ? { kind: lake.kind, value: lakeValue ?? "", dataPath: lakeDataPath } : null,
           ...(lakeMode && { readOnly: true, user: "", savePassword: false, properties: [], externalTunnel: null }),
           ssh: null,
+          // DuckLake has no Advanced tab, so a hidden JDK home must not stick.
+          jdkHome: lakeMode ? "" : (s.jdkHome ?? "").trim(),
           options: {
             ...options,
             transaction: "auto" as const,
@@ -2276,6 +2278,28 @@ export function SourceDialog({
       <span className={styles.formHint}>
         <T>{props.hint}</T>
       </span>
+      {jdbc && (
+        // The panel around `.formWide` already pads, so the grid must not pad again.
+        <div className={`${styles.form} ${styles.formFlush}`}>
+          <FileField
+            id="db-jdk-home"
+            label="JDK home:"
+            title="Choose JDK Home"
+            browseLabel="Browse for JDK home"
+            placeholder={tx("Detect automatically")}
+            value={s.jdkHome ?? ""}
+            directory
+            onChange={(jdkHome) => set({ jdkHome })}
+          />
+          <span />
+          <span className={styles.formHint}>
+            <T>
+              Runs the JDBC driver on Java 17 or newer. Empty: the project JDK, then the language server JDK, then an
+              installed one.
+            </T>
+          </span>
+        </div>
+      )}
     </div>
   );
 
