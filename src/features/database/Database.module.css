@@ -1371,19 +1371,6 @@
   padding: 8px;
   box-sizing: border-box;
 }
-.valueText {
-  flex: 1;
-  min-height: 120px;
-  resize: none;
-  padding: 6px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-control);
-  background: var(--bg-input);
-  color: var(--fg-strong);
-  font-family: var(--openidea-editor-font, var(--font-mono));
-  font-size: var(--fs-code);
-}
-.valueText:focus,
 .recordText:focus {
   outline: none;
   border-color: var(--focus-ring);
@@ -1392,13 +1379,20 @@
 .valueEditor {
   flex: 1;
   min-height: 120px;
+  display: flex;
+  flex-direction: column;
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
   background: var(--bg-input);
   color: var(--fg-strong);
   overflow: hidden;
 }
-.valueEditor > :global(.cm-editor) {
+/* The editor's find bar sits above the text. */
+.valueEditorView {
+  flex: 1;
+  min-height: 0;
+}
+.valueEditorView > :global(.cm-editor) {
   height: 100%;
   font-size: var(--fs-code);
 }
