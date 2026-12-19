@@ -400,14 +400,15 @@ fn git_diff() -> Tool {
 fn set_git_log_filter() -> Tool {
     Tool::new(
         "set_git_log_filter",
-        "Sets the Git Log's Branch and Paths filters of the project's Log view: it changes which commits the Log panel shows (its Branch / Paths chips) and remembers the choice with the project. It does not return history. \
-         Use it whenever the user wants to change, narrow or clear what the Git Log shows — \"filter the git log to these branches\", \"只看这几个分支\", \"筛选分支\", \"把 log 筛成 ...\", \"remove a repository from the paths filter\". \
-         To read, print, analyse or export history, keep using shell git (`git log`, `git branch`) or the read tools: this tool only sets the view filter and answers with the value it applied. Running git while the user asked to change the filter leaves the panel unchanged — that is the mismatch this description guards against. \
-         `branches` replaces the Branch filter and `paths` replaces the Paths filter (repository roots or file and directory paths); each argument is a full value — omitted keeps it, an empty list clears it; pass at least one. Needs the project open in a window.",
+        "Sets the Branch and Paths filters of the project's Git Log view, changing which commits the Log panel shows; the choice is remembered with the project. \
+         Use it when the user asks to change, narrow or clear what the Git Log shows. It returns no history: to read history, use `git log`. \
+         Each argument replaces that filter: omitted keeps it, an empty list clears it; pass at least one.",
         |call| async move {
             call.needs_window()?;
             let branches = list_arg(&call, "branches")?;
-            let paths = list_arg(&call, "paths")?;
+            let paths = list_arg(&call, "paths")?
+                .map(|paths| paths.iter().map(|p| log_filter_path(&call, p)).collect::<IdeResult<Vec<_>>>())
+                .transpose()?;
             if branches.is_none() && paths.is_none() {
                 return Err(IdeError::invalid("pass `branches`, `paths`, or both"));
             }
@@ -416,12 +417,32 @@ fn set_git_log_filter() -> Tool {
                 branches: branches.clone(),
                 paths: paths.clone(),
             });
+            let paths = paths.map(|paths| paths.iter().map(|p| relative_to_project(&call, p)).collect::<Vec<_>>());
             Output::json(json!({ "branches": branches, "paths": paths }))
         },
     )
     .write()
     .param(Param::optional("branches", ParamType::StringList, "Branch names to show; an empty list shows every branch"))
-    .param(Param::optional("paths", ParamType::StringList, "Repository roots or file/directory paths to show; an empty list clears the Paths filter"))
+    .param(Param::optional(
+        "paths",
+        ParamType::StringList,
+        "Repository roots, files or directories to show history of, relative to the project root or absolute; an empty list clears the filter",
+    ))
+}
+
+/// A Paths filter entry: inside the project (or a trusted attached one), spelled from the
+/// project root as the Log view spells its own paths.
+fn log_filter_path(call: &Call, raw: &str) -> IdeResult<ide_core::IpcPath> {
+    let real = call.resolve_inside(raw)?;
+    let rel = relative_to_project(call, &real);
+    let path = if Path::new(&rel).is_absolute() {
+        real
+    } else if rel.is_empty() {
+        call.root().to_path_buf()
+    } else {
+        call.root().join(rel)
+    };
+    Ok(path.into())
 }
 
 /// The list argument `name`: `None` when it was not passed, `Some` (possibly empty) when it was.

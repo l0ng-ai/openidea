@@ -303,7 +303,7 @@ pub enum IdeEvent {
         /// Repository roots or file/directory paths of the Paths filter; an empty list clears it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[specta(optional)]
-        paths: Option<Vec<String>>,
+        paths: Option<Vec<crate::IpcPath>>,
     },
     LanguageServer {
         server: ServerId,
