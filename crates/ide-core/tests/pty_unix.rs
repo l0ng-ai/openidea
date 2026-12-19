@@ -50,14 +50,20 @@ fn enable_post_fork_alloc_guard() {
     GUARD_PARENT_PID.store(unsafe { libc::getpid() }, Ordering::Release);
 }
 
-fn read_all_with_timeout(mut reader: Box<dyn Read + Send>, timeout: Duration) -> String {
+/// Reads the PTY until it closes, starting before the child runs: on macOS a child's exit
+/// waits for its output to drain, so nobody reading would leave it stuck exiting.
+fn read_in_background(mut reader: Box<dyn Read + Send>) -> std::sync::mpsc::Receiver<Vec<u8>> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = reader.read_to_end(&mut buf);
         let _ = tx.send(buf);
     });
-    let bytes = rx.recv_timeout(timeout).expect("timed out reading PTY output");
+    rx
+}
+
+fn output_within(output: std::sync::mpsc::Receiver<Vec<u8>>, timeout: Duration) -> String {
+    let bytes = output.recv_timeout(timeout).expect("timed out reading PTY output");
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
@@ -66,7 +72,7 @@ fn spawn_does_not_allocate_between_fork_and_exec() {
     enable_post_fork_alloc_guard();
 
     let pair = native_pty_system().openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 }).unwrap();
-    let reader = pair.master.try_clone_reader().unwrap();
+    let output = read_in_background(pair.master.try_clone_reader().unwrap());
 
     let mut cmd = CommandBuilder::new("/bin/sh");
     cmd.args(["-c", "printf PTY_OK"]);
@@ -81,7 +87,7 @@ fn spawn_does_not_allocate_between_fork_and_exec() {
     );
     assert!(status.success(), "unexpected child status: {status}");
 
-    let output = read_all_with_timeout(reader, Duration::from_secs(5));
+    let output = output_within(output, Duration::from_secs(5));
     assert!(output.contains("PTY_OK"), "unexpected PTY output: {output:?}");
 }
 
@@ -106,7 +112,6 @@ fn spawn_reports_exec_failure_instead_of_closing_error_pipe() {
     );
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn spawn_marks_leaked_non_cloexec_fds_close_on_exec() {
     enable_post_fork_alloc_guard();
@@ -118,7 +123,7 @@ fn spawn_marks_leaked_non_cloexec_fds_close_on_exec() {
 
     let pair = native_pty_system().openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 }).unwrap();
     let mut cmd = CommandBuilder::new("/bin/sh");
-    cmd.args(["-c", &format!("test ! -e /proc/$$/fd/{leaked_fd}")]);
+    cmd.args(["-c", &format!("test ! -e /dev/fd/{leaked_fd}")]);
     let mut child = pair.slave.spawn_command(cmd).unwrap();
     drop(pair.slave);
 
@@ -145,7 +150,7 @@ fn pty_sets_controlling_terminal_size_and_roundtrips_io() {
     let resized = pair.master.get_size().unwrap();
     assert_eq!((resized.rows, resized.cols), (40, 120));
 
-    let reader = pair.master.try_clone_reader().unwrap();
+    let output = read_in_background(pair.master.try_clone_reader().unwrap());
     let mut writer = pair.master.take_writer().unwrap();
     assert!(pair.master.take_writer().is_err(), "take_writer must fail on second call");
 
@@ -168,7 +173,7 @@ fn pty_sets_controlling_terminal_size_and_roundtrips_io() {
     assert!(status.success(), "unexpected child status: {status}");
 
     drop(writer);
-    let output = read_all_with_timeout(reader, Duration::from_secs(5));
+    let output = output_within(output, Duration::from_secs(5));
     assert!(output.contains("40 120"), "expected resized dimensions in output: {output:?}");
     assert!(output.contains("/dev/"), "expected controlling tty path in output: {output:?}");
     assert!(output.contains("ECHO:hello-pty"), "expected echoed input in output: {output:?}");

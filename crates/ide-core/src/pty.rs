@@ -180,6 +180,7 @@ mod unix {
             let stdout = self.fd.try_clone()?;
             let stderr = self.fd.try_clone()?;
             cmd.stdin(Stdio::from(stdin)).stdout(Stdio::from(stdout)).stderr(Stdio::from(stderr));
+            let fd_limit = cloexec_scan_limit();
 
             // SAFETY: every call inside `pre_exec` is strictly POSIX async-signal-safe
             // (no heap allocation, no locks, no `opendir`/stdio/Rust `std::fs`).
@@ -204,17 +205,26 @@ mod unix {
                         return Err(io::Error::last_os_error());
                     }
 
-                    // Mark leaked non-CLOEXEC descriptors >= 3 close-on-exec via a single
-                    // async-signal-safe syscall without closing them before `execve`, keeping
-                    // Rust `std::process::Command`'s internal O_CLOEXEC exec-error pipe intact.
+                    // Mark leaked non-CLOEXEC descriptors >= 3 close-on-exec instead of closing
+                    // them before `execve`, keeping Rust `std::process::Command`'s internal
+                    // O_CLOEXEC exec-error pipe intact. One syscall on Linux 5.11+; elsewhere
+                    // (macOS, older kernels) `fcntl` on each descriptor below the limit.
                     #[cfg(target_os = "linux")]
-                    {
-                        let _ = libc::syscall(
-                            libc::SYS_close_range,
-                            3 as libc::c_uint,
-                            libc::c_uint::MAX,
-                            libc::CLOSE_RANGE_CLOEXEC as libc::c_uint,
-                        );
+                    let marked = libc::syscall(
+                        libc::SYS_close_range,
+                        3 as libc::c_uint,
+                        libc::c_uint::MAX,
+                        libc::CLOSE_RANGE_CLOEXEC as libc::c_uint,
+                    ) == 0;
+                    #[cfg(not(target_os = "linux"))]
+                    let marked = false;
+                    if !marked {
+                        for fd in 3..fd_limit {
+                            let flags = libc::fcntl(fd, libc::F_GETFD);
+                            if flags != -1 && flags & libc::FD_CLOEXEC == 0 {
+                                libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+                            }
+                        }
                     }
 
                     Ok(())
@@ -226,6 +236,24 @@ mod unix {
             child.stdout.take();
             child.stderr.take();
             Ok(Box::new(child))
+        }
+    }
+
+    /// Descriptors the child's `pre_exec` checks when `close_range` is unavailable: the open
+    /// file limit, read before `fork` (bounded so a huge or unlimited limit stays cheap).
+    fn cloexec_scan_limit() -> RawFd {
+        const MAX_SCAN: RawFd = 65_536;
+        let mut limit = std::mem::MaybeUninit::<libc::rlimit>::uninit();
+        // SAFETY: `limit` is valid writable storage for `getrlimit`.
+        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()) } != 0 {
+            return MAX_SCAN;
+        }
+        // SAFETY: initialized by `getrlimit` returning 0.
+        let current = unsafe { limit.assume_init() }.rlim_cur;
+        if current == libc::RLIM_INFINITY {
+            MAX_SCAN
+        } else {
+            RawFd::try_from(current).unwrap_or(MAX_SCAN).min(MAX_SCAN)
         }
     }
 
