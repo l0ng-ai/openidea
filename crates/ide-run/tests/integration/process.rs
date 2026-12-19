@@ -111,6 +111,17 @@ fn wait_for(chunks: &Chunks, needle: &str) -> String {
 }
 
 #[test]
+fn descendant_output_after_exit_does_not_hold_run_open() {
+    let h = harness();
+    let config = cfg("t:yes-bg", "/bin/sh", &["-c", "(yes) & exit 0"]);
+    let (id, _chunks) = start_short(&h, &config);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let code = wait_exit(&h, id, deadline.saturating_duration_since(Instant::now()));
+    assert_eq!(code, Some(0));
+    assert!(Instant::now() < deadline, "RunExited arrived only after the drain deadline window");
+}
+
+#[test]
 fn output_streams_and_exit_code() {
     let h = harness();
     let config = cfg("t:out", "/bin/sh", &["-c", "printf 'out \\344\\270\\255'; printf 'err' >&2; exit 7"]);
