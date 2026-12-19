@@ -135,6 +135,16 @@ export async function setInEditorResults(on: boolean): Promise<void> {
   useProject.setState({ settings });
 }
 
+/** Database › Alternate row colors: data grids shade every second row. */
+export function alternateRowColors(settings: unknown = useProject.getState().settings): boolean {
+  return (settings as { database?: { alternateRowColors?: unknown } } | null)?.database?.alternateRowColors === true;
+}
+
+export async function setAlternateRowColors(on: boolean): Promise<void> {
+  const settings = await call(commands.settingsSet("global", "database.alternateRowColors", JSON.stringify(on)));
+  useProject.setState({ settings });
+}
+
 /** One line of the consoles' Output log (IDEA's Database Console output). */
 export interface OutputLine {
   id: number;
