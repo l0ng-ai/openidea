@@ -136,6 +136,9 @@
   margin-top: var(--space-0-5);
   font-size: var(--fs-small);
 }
+.compact .avatar {
+  margin-top: 0;
+}
 .avatar > [data-remote-kind] {
   width: 14px;
   height: 14px;
@@ -175,14 +178,21 @@
 }
 .routeTag {
   flex: 0 1 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   min-width: 0;
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   font-size: calc(var(--fs-small) - 0.5px);
   font-weight: 400;
   color: var(--fg-secondary);
+}
+.hopIcon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  color: var(--fg-muted);
+  --icon-color: currentColor;
 }
 .projectName {
   display: -webkit-box;
@@ -422,9 +432,9 @@
   scroll-margin-top: calc(56px + var(--space-3));
 }
 .children .avatar {
-  width: 28px;
-  height: 28px;
-  font-size: 12.5px;
+  width: 32px;
+  height: 32px;
+  font-size: var(--fs-small);
 }
 @media (prefers-reduced-motion: reduce) {
   .stickyHost,

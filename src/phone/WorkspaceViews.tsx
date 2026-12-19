@@ -295,6 +295,11 @@ export function badgeLocation(w: Workspace) {
       );
 }
 
+/** First-hop transport when a workspace is bridged through a paired computer (`via`, always P2P/iroh). */
+export function badgeVia(w: Workspace): RemoteTarget["kind"] | undefined {
+  return w.via && parseRemoteLocation(w.path) ? "iroh" : undefined;
+}
+
 function ProjectButton({
   workspace: w,
   onOpen,
@@ -317,6 +322,7 @@ function ProjectButton({
 }) {
   const t = useTx();
   const kind = transportOf(w);
+  const viaTransport = badgeVia(w);
   const path = `${location}:${w.displayPath}`;
   const status = w.missing ? t("Unavailable") : detail;
   const branch = mode === "picker" || w.via ? null : w.branch;
@@ -333,7 +339,7 @@ function ProjectButton({
       disabled={disabled || w.missing}
       onClick={onOpen}
     >
-      <ProjectBadge name={w.name} path={badgeLocation(w)} className={mode === "home" ? styles.avatar : undefined} />
+      <ProjectBadge name={w.name} path={badgeLocation(w)} viaTransport={viaTransport} className={styles.avatar} />
       <span className={styles.text}>
         <span className={styles.line}>
           {mode === "host" ? (
@@ -346,7 +352,12 @@ function ProjectButton({
               </span>
               {routeTag && (
                 <span className={styles.routeTag} title={routeTag}>
-                  {routeTag}
+                  {viaTransport && (
+                    <span className={styles.hopIcon} data-remote-hop="" aria-hidden="true">
+                      <Icon name="remote-hop" size={12} />
+                    </span>
+                  )}
+                  <span className={styles.ellipsis}>{routeTag}</span>
                 </span>
               )}
             </>
@@ -358,6 +369,11 @@ function ProjectButton({
         </span>
         {mode !== "host" && (
           <span className={styles.location} title={routeLabel}>
+            {viaTransport && (
+              <span className={styles.hopIcon} data-remote-hop="" aria-hidden="true">
+                <Icon name="remote-hop" size={12} />
+              </span>
+            )}
             <span className={styles.ellipsis}>{routeLabel}</span>
           </span>
         )}

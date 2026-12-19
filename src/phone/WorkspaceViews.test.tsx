@@ -94,13 +94,36 @@ it("offers projects for a live desktop and Connect for a disconnected host", () 
 });
 
 it("shows saved local, bridged remote and direct projects inline under collapsible hosts", () => {
-  const { onConnect, onOpen, onAllow } = home();
+  const viaP2p: Workspace = {
+    ...studio,
+    key: "thinkpad-app",
+    hostName: "ThinkPad",
+    via: desktop.name,
+    transport: "iroh",
+    path: "iroh://thinkpad/work/app",
+    displayPath: "/work/app",
+    open: false,
+  };
+  const { onConnect, onOpen, onAllow } = home({ workspaces: [studio, orbit, via, viaP2p] });
   const localRow = screen.getByRole("button", { name: /Open app on Studio/ });
   const bridgedRow = screen.getByRole("button", { name: /Open app on Lab via Studio/ });
+  const bridgedP2pRow = screen.getByRole("button", { name: /Open app on ThinkPad via Studio/ });
   const directRow = screen.getByRole("button", { name: /Open app on Orbit/ });
   expect(localRow).toHaveTextContent("Local");
   expect(bridgedRow).toHaveTextContent("SSH · Lab");
+  expect(bridgedP2pRow).toHaveTextContent("P2P · ThinkPad");
   expect(directRow).toHaveTextContent("Direct");
+
+  // 1-hop rows show a single corner badge without a bridged hop icon;
+  // 2-hop bridged rows show a connected twin-badge chain (P2P -> target) plus the hop icon.
+  expect(localRow.querySelector("[data-remote-hops]")).toBeNull();
+  expect(localRow.querySelector("[data-remote-hop]")).toBeNull();
+  expect(directRow.querySelector("[data-remote-hops]")).toBeNull();
+  expect(directRow.querySelector("[data-remote-hop]")).toBeNull();
+  expect(bridgedRow.querySelector('[data-remote-hops="iroh->ssh"]')).not.toBeNull();
+  expect(bridgedRow.querySelector("[data-remote-hop]")).not.toBeNull();
+  expect(bridgedP2pRow.querySelector('[data-remote-hops="iroh->iroh"]')).not.toBeNull();
+  expect(bridgedP2pRow.querySelector("[data-remote-hop]")).not.toBeNull();
 
   fireEvent.click(bridgedRow);
   expect(onOpen).toHaveBeenCalledExactlyOnceWith(via);
@@ -249,6 +272,9 @@ it("distinguishes unnamed destinations and only shows paths for same-named check
     />,
   );
   const sheet = within(screen.getByRole("dialog"));
+  const directRow = sheet.getByRole("button", { name: /Open app on Studio/ });
+  expect(directRow.querySelector("[data-remote-hops]")).toBeNull();
+  expect(directRow.querySelector("[data-remote-hop]")).toBeNull();
   expect(sheet.getByText("/work/app")).toBeVisible();
   expect(sheet.getByText("/other/app")).toBeVisible();
   fireEvent.change(sheet.getByRole("textbox", { name: "Search projects" }), {
@@ -257,6 +283,8 @@ it("distinguishes unnamed destinations and only shows paths for same-named check
   expect(sheet.queryByText("/work/app")).toBeNull();
   const row = sheet.getByRole("button", { name: /Open app on Remote Server \(2\) via Studio/ });
   expect(row).toHaveTextContent("SSH · Remote Server (2)");
+  expect(row.querySelector('[data-remote-hops="iroh->ssh"]')).not.toBeNull();
+  expect(row.querySelector("[data-remote-hop]")).not.toBeNull();
   fireEvent.click(row);
   expect(onSelect).toHaveBeenCalledExactlyOnceWith(second);
 });
