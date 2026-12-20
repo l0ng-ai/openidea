@@ -1157,6 +1157,35 @@ fn outline_more_languages() {
         Function add
         ",
     );
+    let gleam = concat!(
+        "import gleam/io\n",
+        "pub type Shape {\n  Circle(radius: Float)\n  Square\n}\n",
+        "pub type Point =\n  #(Int, Int)\n",
+        "pub opaque type Id {\n  Id(Int)\n}\n",
+        "const max = 10\n",
+        "@external(erlang, \"math\", \"pi\")\n",
+        "pub fn pi() -> Float\n",
+        "pub fn area(shape: Shape) -> Float {\n  case shape {\n    Circle(r) -> pi() *. r *. r\n    Square -> 1.0\n  }\n}\n",
+    );
+    check_outline(
+        "gleam",
+        gleam,
+        "
+        Enum Shape
+          EnumMember Circle
+            Field radius
+          EnumMember Square
+        TypeAlias Point
+        Enum Id
+          EnumMember Id
+        Constant max
+        Function pi
+        Function area
+        ",
+    );
+    let outline = syntax().outline(&lang("gleam"), gleam);
+    let area = outline.iter().find(|i| i.name == "area").expect("area");
+    assert_eq!(area.detail.as_deref(), Some("(shape: Shape)"));
     check_outline(
         "elixir",
         "defmodule Foo.Bar do\n  def go(a), do: a\n  defp priv(b) do\n    b\n  end\n  defmacro m(x), do: x\nend\n",
@@ -1862,6 +1891,31 @@ fn outline_visibility_rust() {
     assert_eq!(vis_of(&v, "impl T for S"), None);
     // Trait members and trait impl members follow the trait.
     assert!(v.iter().filter(|(n, _)| n == "req").all(|(_, vis)| vis.is_none()));
+}
+
+#[test]
+fn outline_visibility_gleam() {
+    let src = "pub type Shape {\n  Circle(radius: Float)\n  Square\n}\n\
+               type Hidden {\n  Hidden(label: Int)\n}\n\
+               pub opaque type Id {\n  Id(Int)\n}\n\
+               type Pair =\n  #(Int, Int)\n\
+               const max = 10\n\
+               pub const min = 0\n\
+               pub fn area(s: Shape) -> Float {\n  1.0\n}\n\
+               fn helper() {\n  Nil\n}\n";
+    let v = visibilities("gleam", src);
+    assert_eq!(vis_of(&v, "Shape"), Some(Visibility::Public));
+    assert_eq!(vis_of(&v, "Hidden"), Some(Visibility::Private));
+    assert_eq!(vis_of(&v, "Id"), Some(Visibility::Public));
+    assert_eq!(vis_of(&v, "Pair"), Some(Visibility::Private));
+    assert_eq!(vis_of(&v, "max"), Some(Visibility::Private));
+    assert_eq!(vis_of(&v, "min"), Some(Visibility::Public));
+    assert_eq!(vis_of(&v, "area"), Some(Visibility::Public));
+    assert_eq!(vis_of(&v, "helper"), Some(Visibility::Private));
+    // Constructors and labelled fields carry no visibility of their own.
+    for name in ["Circle", "Square", "radius", "label"] {
+        assert_eq!(vis_of(&v, name), None, "{name}");
+    }
 }
 
 #[test]
