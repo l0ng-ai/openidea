@@ -921,14 +921,31 @@ mod imp {
         r.close()
     }
 
+    fn http_response(r: wit::net::Response) -> HttpResponse {
+        HttpResponse {
+            status: r.status,
+            headers: r.headers.into_iter().map(|h| (h.name, h.value)).collect(),
+            body: r.body,
+        }
+    }
+
     pub fn fetch(req: &HttpRequest) -> Result<HttpResponse, Error> {
-        wit::net::fetch(&net_request(req))
-            .map(|r| HttpResponse {
-                status: r.status,
-                headers: r.headers.into_iter().map(|h| (h.name, h.value)).collect(),
-                body: r.body,
-            })
-            .map_err(error)
+        wit::net::fetch(&net_request(req)).map(http_response).map_err(error)
+    }
+
+    pub type PendingResponseRes = wit::net::PendingResponse;
+
+    pub fn start_fetch(req: &HttpRequest, timer: Option<&str>) -> Result<PendingResponseRes, Error> {
+        wit::net::start(&net_request(req), timer).map_err(error)
+    }
+    pub fn pending_response_id(p: &PendingResponseRes) -> u64 {
+        p.id()
+    }
+    pub fn pending_response_poll(p: &PendingResponseRes) -> Option<Result<HttpResponse, Error>> {
+        p.poll().map(|r| r.map(http_response).map_err(error))
+    }
+    pub fn pending_response_cancel(p: &PendingResponseRes) {
+        p.cancel()
     }
 
     pub type WebSocketRes = wit::net::Websocket;
@@ -2276,6 +2293,56 @@ pub fn fetch(request: &HttpRequest) -> Result<HttpResponse, Error> {
 /// the headers. At most eight streams may be open at once.
 pub fn fetch_stream(request: &HttpRequest) -> Result<ResponseStream, Error> {
     imp::fetch_stream(request).map(|inner| ResponseStream { inner })
+}
+
+/// As [`fetch`], with the same grants, secrets, redirects and response limit,
+/// but returns without waiting for the response (API 1.25), so the plugin keeps
+/// serving commands, views and events while it is in flight; take the outcome
+/// with [`PendingResponse::poll`]. A request the grants or secrets refuse fails
+/// here, before anything connects. `timeout_ms` bounds the whole request (default
+/// 30 s, at most 120 s) instead of the call's budget.
+///
+/// With `timer`, the IDE fires that [`schedule`] timer ([`crate::Event::Timer`], in the
+/// window of the call that started the request) once the request finishes: poll
+/// there instead of on a schedule. At most eight requests are pending per plugin,
+/// counting finished ones not yet polled; keep the [`PendingResponse`] (in the
+/// plugin's state) until then, as dropping it cancels the request.
+///
+/// ```no_run
+/// # use openidea_plugin::{host, HttpRequest};
+/// let pending = host::start_fetch(&HttpRequest::get("https://example.com/api/items"), Some("items-ready"))?;
+/// // Later, in `handle_events` for `Event::Timer("items-ready")`:
+/// if let Some(outcome) = pending.poll() {
+///     let response = outcome?;
+/// }
+/// # Ok::<(), openidea_plugin::Error>(())
+/// ```
+pub fn start_fetch(request: &HttpRequest, timer: Option<&str>) -> Result<PendingResponse, Error> {
+    imp::start_fetch(request, timer).map(|inner| PendingResponse { inner })
+}
+
+/// A request started with [`start_fetch`] (API 1.25). Dropping it cancels the
+/// request if it is still in flight.
+pub struct PendingResponse {
+    inner: imp::PendingResponseRes,
+}
+
+impl PendingResponse {
+    /// Unique among this plugin's pending requests.
+    pub fn id(&self) -> u64 {
+        imp::pending_response_id(&self.inner)
+    }
+    /// Never waits: `None` while the request is in flight, then its outcome as
+    /// [`fetch`] would have returned it. The outcome is returned once; a later
+    /// poll returns [`Error::Invalid`], and one after [`cancel`](Self::cancel)
+    /// [`Error::Cancelled`].
+    pub fn poll(&self) -> Option<Result<HttpResponse, Error>> {
+        imp::pending_response_poll(&self.inner)
+    }
+    /// Stops the request and drops its outcome.
+    pub fn cancel(&self) {
+        imp::pending_response_cancel(&self.inner)
+    }
 }
 
 /// A response whose body is still arriving (API 1.19). Dropping it closes the

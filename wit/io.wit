@@ -137,6 +137,33 @@ interface net {
     /// once the response headers arrive (API 1.19). `timeout-ms` bounds the
     /// wait for the headers; the body has no overall limit.
     fetch-stream: func(req: request) -> result<response-stream, error>;
+
+    /// A request started with `start` (API 1.25). It runs on the host while
+    /// the plugin serves other calls. Dropping this resource cancels it if it
+    /// is still in flight, as does stopping the plugin.
+    resource pending-response {
+        /// Unique among this plugin's pending requests.
+        id: func() -> u64;
+        /// Never waits: none while the request is in flight, then its outcome
+        /// as `fetch` would have returned it. The outcome is returned once; a
+        /// later poll fails with `invalid`, and one after `cancel` with `cancelled`.
+        poll: func() -> option<result<response, error>>;
+        /// Stops the request and drops its outcome.
+        cancel: func();
+    }
+
+    /// As `fetch`, with the same grants (and `net:ask` question), secrets,
+    /// redirects and response limit, but returns as soon as the request is
+    /// checked, without waiting for the response (API 1.25): the plugin keeps
+    /// serving commands, views and events while it is in flight, and takes
+    /// the outcome with `poll`. A request the grants or secrets refuse fails
+    /// here, before anything connects. `timeout-ms` bounds the whole request
+    /// (default 30 s, at most 120 s) rather than the call's budget.
+    /// With `timer`, the host fires this plugin's `events.schedule` timer of
+    /// that id (a `timer` event in the window of the starting call) once the
+    /// request finishes, so the plugin polls then. At most eight requests
+    /// are pending per plugin, including finished ones not yet polled.
+    start: func(req: request, timer: option<string>) -> result<pending-response, error>;
 }
 
 /// Secrets the user stored for the plugin (Settings › Plugins, kept in the

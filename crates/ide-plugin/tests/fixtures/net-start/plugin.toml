@@ -1,0 +1,33 @@
+id = "net-start"
+name = "Non-blocking HTTP requests"
+version = "0.1.0"
+engines.openidea = "^1.25"
+wasm = "dist/plugin.wasm"
+activation = ["on-command:*"]
+
+[capabilities]
+optional = ["secrets", "net:127.0.0.1", "net:ask"]
+
+[[contributes.secrets]]
+name = "token"
+label = "Token"
+
+[[contributes.commands]]
+id = "start"
+title = "Start a GET of the URL given (`<url>` or `secret <url>`) and return its id"
+
+[[contributes.commands]]
+id = "ping"
+title = "Answer at once"
+
+[[contributes.commands]]
+id = "poll"
+title = "Poll the request with the id given"
+
+[[contributes.commands]]
+id = "cancel"
+title = "Cancel the request with the id given"
+
+[[contributes.commands]]
+id = "finished"
+title = "The outcomes collected when completion timers fired"

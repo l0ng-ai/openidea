@@ -121,6 +121,18 @@ struct Editor {
 
 type DatabaseSchemaKey = (String, String, Option<String>, String, String);
 
+/// A [`crate::host::start_fetch`] request in the mock.
+enum StartedFetch {
+    /// Answered at start; the outcome waits for [`MockHost::finish_fetches`].
+    Running {
+        outcome: Result<HttpResponse, Error>,
+        timer: Option<String>,
+    },
+    Finished(Result<HttpResponse, Error>),
+    /// Taken or cancelled: what later polls return.
+    Gone(Error),
+}
+
 #[derive(Default)]
 struct State {
     capabilities: Vec<String>,
@@ -154,6 +166,9 @@ struct State {
     /// Open `fetch_stream` bodies, read in pieces of at most the asked size.
     streams: BTreeMap<u64, VecDeque<u8>>,
     next_stream: u64,
+    /// [`crate::host::start_fetch`] requests by id, until their handle is dropped.
+    started: BTreeMap<u64, StartedFetch>,
+    next_started: u64,
     loopbacks: BTreeSet<u64>,
     next_loopback: u64,
     output: BTreeMap<String, String>,
@@ -760,6 +775,21 @@ impl MockHost {
     /// The pending [`crate::host::schedule`] timers: id → the delay they were set with.
     pub fn timers(&self) -> BTreeMap<String, u32> {
         self.state.borrow().timers.clone()
+    }
+
+    /// Finishes every request started with [`crate::host::start_fetch`] (the `on_fetch`
+    /// handler answered it when it started) and returns the completion timer events to
+    /// hand to the plugin's handler, as the IDE fires them.
+    pub fn finish_fetches(&self) -> Vec<crate::Event> {
+        let mut s = self.state.borrow_mut();
+        let mut events = Vec::new();
+        for started in s.started.values_mut() {
+            if let StartedFetch::Running { outcome, timer } = started {
+                events.extend(timer.take().map(crate::Event::Timer));
+                *started = StartedFetch::Finished(outcome.clone());
+            }
+        }
+        events
     }
 
     /// Fires timer `id` as the IDE would: it is no longer pending, and the event to hand
@@ -3161,6 +3191,71 @@ pub mod current {
             }
             Ok(response)
         })
+    }
+
+    pub struct PendingResponseRes {
+        id: u64,
+        owner: Rc<RefCell<State>>,
+    }
+    impl Drop for PendingResponseRes {
+        fn drop(&mut self) {
+            self.owner.borrow_mut().started.remove(&self.id);
+        }
+    }
+    /// Checked and answered like `fetch` when it starts; the outcome waits for
+    /// `MockHost::finish_fetches`.
+    pub fn start_fetch(req: &HttpRequest, timer: Option<&str>) -> Result<PendingResponseRes, Error> {
+        let pending = with(|s| s.started.values().filter(|f| !matches!(f, StartedFetch::Gone(_))).count());
+        if pending >= 8 {
+            return Err(Error::Invalid(
+                "at most eight started requests may be pending per plugin: poll or cancel one first".into(),
+            ));
+        }
+        if timer.is_some_and(|id| id.is_empty() || id.len() > 128 || id.chars().any(char::is_control)) {
+            return Err(Error::Invalid("timer id must be 1-128 bytes without control characters".into()));
+        }
+        let sent = with(|s| s.requests.len());
+        let outcome = fetch(req);
+        // Refused before anything was sent: fails at start, like the IDE.
+        if with(|s| s.requests.len()) == sent
+            && let Err(error) = outcome
+        {
+            return Err(error);
+        }
+        with(|s| {
+            s.next_started += 1;
+            let id = s.next_started;
+            s.started.insert(id, StartedFetch::Running { outcome, timer: timer.map(str::to_owned) });
+            let owner = CURRENT.with(|c| c.borrow().as_ref().unwrap().clone());
+            Ok(PendingResponseRes { id, owner })
+        })
+    }
+    pub fn pending_response_id(p: &PendingResponseRes) -> u64 {
+        p.id
+    }
+    pub fn pending_response_poll(p: &PendingResponseRes) -> Option<Result<HttpResponse, Error>> {
+        let mut s = p.owner.borrow_mut();
+        let started = s.started.get_mut(&p.id)?;
+        match started {
+            StartedFetch::Running { .. } => None,
+            StartedFetch::Finished(_) => {
+                let StartedFetch::Finished(outcome) = std::mem::replace(
+                    started,
+                    StartedFetch::Gone(Error::Invalid("the outcome of this request was already taken".into())),
+                ) else {
+                    unreachable!()
+                };
+                Some(outcome)
+            }
+            StartedFetch::Gone(error) => Some(Err(error.clone())),
+        }
+    }
+    pub fn pending_response_cancel(p: &PendingResponseRes) {
+        if let Some(started @ (StartedFetch::Running { .. } | StartedFetch::Finished(_))) =
+            p.owner.borrow_mut().started.get_mut(&p.id)
+        {
+            *started = StartedFetch::Gone(Error::Cancelled);
+        }
     }
 
     pub struct ResponseStreamRes {
