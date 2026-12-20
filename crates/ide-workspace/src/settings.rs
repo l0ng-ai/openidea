@@ -88,6 +88,9 @@ const USER_ONLY: &[&[&str]] = &[
     &["agents", "resumeInterrupted"],
     &["agents", "confirmTerminateOnClose"],
     &["agents", "idleReleaseMinutes"],
+    // Only the user can allow the host to run the command from Claude Code settings.
+    // Projects cannot override that permission.
+    &["agents", "showClaudeStatusLine"],
     // OS notification centre: machine-local; projects must not enable/disable.
     &["notifications", "systemNotifications"],
     &["notifications", "flashTaskbarOnAgentRequest"],
@@ -2778,6 +2781,24 @@ mod tests {
         assert!(!s.agents.confirm_terminate_on_close);
         let s = settings.set(SettingsScope::Project, "agents.networkRetryWindow", json!("15m")).unwrap();
         assert_eq!(s.agents.network_retry_window, NetworkRetryWindow::Minutes15);
+    }
+
+    #[test]
+    fn claude_status_line_is_user_only_and_persists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        let settings = SettingsStore::load(&config, Some(&project));
+        let key = "agents.showClaudeStatusLine";
+        let updated = settings.set(SettingsScope::Global, key, json!(false)).unwrap();
+        assert!(!updated.agents.show_claude_status_line);
+        assert!(settings.set(SettingsScope::Project, key, json!(true)).is_err());
+
+        std::fs::write(project.join(".openidea/settings.toml"), "[agents]\nshowClaudeStatusLine = true\n").unwrap();
+        let reloaded = SettingsStore::load(&config, Some(&project));
+        assert!(!reloaded.effective().agents.show_claude_status_line);
     }
 
     #[test]

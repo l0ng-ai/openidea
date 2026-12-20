@@ -14,6 +14,7 @@ export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
   showWorkTime: true,
   showUsageLimits: true,
   showCost: false,
+  showClaudeStatusLine: true,
   smoothText: true,
   fitWindowWidth: false,
   optimizePromptButton: true,
