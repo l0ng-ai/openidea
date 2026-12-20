@@ -144,6 +144,15 @@ it("lists only the commits no remote branch has for a branch without upstream", 
   expect(mocks.log).not.toHaveBeenCalledWith("/p", expect.objectContaining({ range: null, limit: 50 }));
 });
 
+it("focuses Push once its destination resolves, not the first footer checkbox", async () => {
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog());
+
+  const push = await screen.findByRole("button", { name: "Push" });
+  await waitFor(() => expect(push).toBeEnabled());
+  expect(document.activeElement).toBe(push);
+});
+
 it("reviews a named source by its local branch ref even when it is checked out", async () => {
   render(<VcsDialogHost />);
   await act(() => showPushDialog({ repo: "/p", branch: "feature" }));

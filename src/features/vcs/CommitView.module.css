@@ -222,16 +222,11 @@
   color: var(--fg-editor);
   line-height: var(--lh-code);
   /* Right margin guide at the subject length limit; the editor's content
-     carries the same 6px / var(--pad) padding (src/editor/TextField.tsx). */
+     carries the same 6px / var(--pad) padding (src/editor/TextField.tsx).
+     A 1px layer placed by position, not hard colour stops: WebKit paints a
+     band's colour over the whole box once the band ends past its right edge. */
   background:
-    linear-gradient(
-        to right,
-        transparent calc(var(--pad) + var(--guide)),
-        var(--border) calc(var(--pad) + var(--guide)),
-        var(--border) calc(var(--pad) + var(--guide) + 1px),
-        transparent calc(var(--pad) + var(--guide) + 1px)
-      )
-      no-repeat,
+    linear-gradient(var(--border), var(--border)) calc(var(--pad) + var(--guide)) 0 / 1px 100% no-repeat,
     var(--bg-editor);
 }
 .message > :global(.cm-editor.cm-focused) {
@@ -387,7 +382,7 @@
   content: "";
   flex: 1;
   height: 1px;
-  background: var(--border);
+  background: var(--border-popup);
 }
 .optBody {
   display: flex;
@@ -515,11 +510,12 @@
   text-align: start;
   border: 0;
   background: none;
-  color: var(--accent);
+  color: var(--link);
   font: inherit;
   cursor: pointer;
 }
 .checkProblemLink:hover {
+  color: var(--link-hover);
   text-decoration: underline;
 }
 .stageButton {
@@ -541,6 +537,7 @@
   cursor: pointer;
 }
 .inspectionFix:hover {
+  color: var(--link-hover);
   text-decoration: underline;
 }
 .trailerPopup {

@@ -159,8 +159,6 @@ export interface TreeProps<T> {
   jumpToSourceAction?: string;
   /** Nodes Next / Previous Occurrence stops at (`TreeHandle.selectOccurrence`); default: leaves. */
   isOccurrence?: (node: T) => boolean;
-  /** Rows with a visible alternative to long press on phones. */
-  showPhoneMenu?: (node: T) => boolean;
   onContextMenu?: (node: T | null, selection: Set<string>, e: MouseEvent) => void;
 
   speedSearch?: boolean;
@@ -1152,7 +1150,7 @@ export function Tree<T>(props: TreeProps<T>) {
           {virtualizer.getVirtualItems().map((v) => {
             const row = rows[v.index]!;
             const pad = (extra = 0) => treeRowInset(row.depth, indent, props.maxRowInset, extra);
-            const style = { transform: `translateY(${v.start}px)`, height: v.size, paddingLeft: pad() };
+            const style = { top: v.start, height: v.size, paddingLeft: pad() };
             if (row.loading) {
               return (
                 <div

@@ -5062,6 +5062,17 @@ fn interactive_actions_fixture() -> (Fixture, ide_plugin::ProviderDocument) {
     (f, doc)
 }
 
+/// The fixture's code actions, once the provider answers within its 500 ms budget (a slow
+/// runner can miss it on the first request).
+fn interactive_actions(f: &Fixture, doc: &ide_plugin::ProviderDocument) -> Vec<(String, ide_plugin::CodeAction)> {
+    let mut actions = Vec::new();
+    assert!(eventually(|| {
+        actions = f.host.provide_code_actions(doc, ide_core::Range::default());
+        !actions.is_empty()
+    }));
+    actions
+}
+
 fn prompt_in_window(f: &Fixture, window: &str) -> (String, ide_plugin::Prompt) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -5089,7 +5100,7 @@ fn action_invocation() -> Invocation {
 fn code_action_resolution_prompts_in_the_editor_window_under_the_command_budget() {
     use ide_plugin::{NotificationLevel, Prompt};
     let (f, doc) = interactive_actions_fixture();
-    let actions = f.host.provide_code_actions(&doc, ide_core::Range::default());
+    let actions = interactive_actions(&f, &doc);
     assert_eq!(actions.len(), 13);
     for (kind, answer, expected) in [
         ("pick", Some(vec!["b"]), "b"),
@@ -5148,13 +5159,8 @@ fn code_action_resolution_prompts_in_the_editor_window_under_the_command_budget(
 #[test]
 fn a_command_from_another_window_is_refused_while_the_plugin_waits_for_an_answer() {
     let (f, doc) = interactive_actions_fixture();
-    let action = f
-        .host
-        .provide_code_actions(&doc, ide_core::Range::default())
-        .into_iter()
-        .find(|(_, action)| action.data.as_deref() == Some("pick"))
-        .unwrap()
-        .1;
+    let action =
+        interactive_actions(&f, &doc).into_iter().find(|(_, action)| action.data.as_deref() == Some("pick")).unwrap().1;
     std::thread::scope(|scope| {
         let running = scope.spawn(|| f.host.resolve_code_action("misbehave", &doc, action, action_invocation()));
         let (id, _) = action_prompt(&f);
@@ -5187,9 +5193,7 @@ fn code_action_prompts_dismiss_cancel_and_close_without_edits_or_hanging() {
         ("no-window", "pick"),
     ] {
         let (f, doc) = interactive_actions_fixture();
-        let action = f
-            .host
-            .provide_code_actions(&doc, ide_core::Range::default())
+        let action = interactive_actions(&f, &doc)
             .into_iter()
             .find(|(_, action)| action.data.as_deref() == Some(kind))
             .unwrap()
@@ -5239,7 +5243,7 @@ fn code_action_prompts_dismiss_cancel_and_close_without_edits_or_hanging() {
 fn file_action_resolution_can_ask_before_returning_resource_operations() {
     let (f, doc) = interactive_actions_fixture();
     let doc = ide_plugin::ProviderDocument { text: "prompt-files".into(), ..doc };
-    let action = f.host.provide_code_actions(&doc, ide_core::Range::default()).remove(0).1;
+    let action = interactive_actions(&f, &doc).remove(0).1;
     assert!(action.file_action && action.operations.is_empty());
     std::thread::scope(|scope| {
         let running = scope.spawn(|| f.host.resolve_code_action("misbehave", &doc, action, action_invocation()));
@@ -8028,11 +8032,42 @@ async fn a_review_diff_routes_only_valid_actions_to_its_owner() {
     assert!(f.host.diff_review_action("main", &session, comment(0)).await.is_err());
     assert!(f.host.wait_events(Duration::from_secs(3)));
     f.run("execution", "review", None).unwrap();
-    assert!(
-        f.take_events()
-            .into_iter()
-            .any(|(_, e)| { matches!(e, PluginEvent::OpenReviewDiff { review, .. } if review.threads.len() == 1) })
-    );
+    assert!(f.take_events().into_iter().any(|(_, e)| {
+        matches!(e, PluginEvent::OpenReviewDiff { review, at: None, .. } if review.threads.len() == 1)
+    }));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_review_diff_can_open_at_a_line_and_requires_api_1_25() {
+    let f = execution_fixture();
+    f.take_events();
+    f.run("execution", "review-at", None).unwrap();
+    assert!(f.take_events().into_iter().any(|(client, event)| {
+        client.as_deref() == Some("main")
+            && matches!(
+                event,
+                PluginEvent::OpenReviewDiff {
+                    plugin_id,
+                    path,
+                    at: Some(ide_plugin::DiffPosition { line: 1, side: ide_plugin::ReviewSide::Left }),
+                    ..
+                } if plugin_id == "execution" && path == "src/review.rs"
+            )
+    }));
+
+    // A plugin declaring API 1.24 is rejected on `views.open-review-diff-at`, while `open-review-diff` still works.
+    let old = fixture(Limits::default());
+    let copy = old._tmp.path().join("execution-124");
+    copy_dir(&sample("execution"), &copy);
+    let manifest_path = copy.join("plugin.toml");
+    let manifest = std::fs::read_to_string(&manifest_path).unwrap().replace("^1.25", "^1.24");
+    std::fs::write(&manifest_path, manifest).unwrap();
+    let info = old.install(&copy);
+    assert!(info.error.is_none(), "{:?}", info.error);
+    let err = old.run("execution", "review-at", None).unwrap_err();
+    assert!(err.contains("views.open-review-diff-at") && err.contains("1.25"), "{err}");
+    old.run("execution", "review", None).unwrap();
 }
 
 #[cfg(unix)]

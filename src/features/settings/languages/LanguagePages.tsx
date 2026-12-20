@@ -844,6 +844,13 @@ export function TypeScriptPage() {
   const workspace = list.find((s) => s.source === "workspace");
   const options = useMemo<SelectOption[]>(() => {
     const out: SelectOption[] = [
+      {
+        value: "auto",
+        label: "Auto",
+        detail: workspace
+          ? tx`uses ${workspace.name} in trusted projects, else bundled`
+          : "uses node_modules/typescript in trusted projects, else bundled",
+      },
       { value: "bundled", label: "Bundled", detail: "the language server's own TypeScript" },
       {
         value: "workspace",
@@ -873,7 +880,7 @@ export function TypeScriptPage() {
         >
           <SdkField
             kind="typeScript"
-            value={version}
+            value={version || "auto"}
             onChange={setVersion}
             extra={options}
             exclude={workspace ? [workspace.path] : []}

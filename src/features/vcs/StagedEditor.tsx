@@ -34,7 +34,7 @@ import {
 } from "./stagedDocument";
 import styles from "./StagedEditor.module.css";
 import diffStyles from "./DiffEditor.module.css";
-import { editorIn, usePaneFind } from "./paneFind";
+import { editorIn, usePaneFind } from "@/editor/core/view/paneFind";
 
 const KIND = "git-staged";
 const LOCAL_ACTION = "vcs.showLocalVersion";

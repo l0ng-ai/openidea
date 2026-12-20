@@ -1,6 +1,7 @@
 //! Values of the user's MCP servers' environment variables and HTTP headers live in the
 //! credential store; `settings.toml` keeps only their names. A project's own servers keep
-//! their values in the project's file, where the project shares them.
+//! their values in the project's file, where the project shares them; Local History keeps
+//! that file's revisions like any other project file's.
 
 use crate::common;
 
@@ -10,6 +11,7 @@ use ide_host::Host;
 use ide_ssh::secrets::testing::{files_containing, use_memory_store};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 const VALUE: &str = "mcp-value-0f3c9a";
 
@@ -51,6 +53,34 @@ fn input(name: &str, scope: McpScope) -> McpServerInput {
     }
 }
 
+/// Waits until Local History has recorded `file` as it is on disk, and returns the names of the
+/// blobs holding its revisions: the only copies of a project's values allowed outside the project.
+async fn recorded_revisions(host: &Host, file: &Path) -> Vec<String> {
+    let history = host.project("main").unwrap().history.clone();
+    let text = std::fs::read_to_string(file).unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let entries = history.list(file).unwrap();
+            if entries.iter().any(|e| history.content(&e.id).is_ok_and(|content| content == text)) {
+                return entries.into_iter().map(|e| e.id).collect();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("Local History records the project's settings file")
+}
+
+/// The files under `dir`, which has the app's config and data and the project, that hold the
+/// value, other than the Local History blobs in `revisions`.
+fn files_with_value(dir: &Path, revisions: &[String]) -> Vec<PathBuf> {
+    let is_revision = |path: &Path| {
+        path.starts_with(dir.join("data/history"))
+            && revisions.iter().any(|id| path.file_name().unwrap() == id.as_str())
+    };
+    files_containing(dir, VALUE).into_iter().filter(|path| !is_revision(path)).collect()
+}
+
 const SERVER_WITH_VALUE: &str = r#"
 [agents.mcpServers.remote]
 transport = "http"
@@ -67,17 +97,19 @@ async fn user_server_values_stay_out_of_the_user_settings() {
     let host = host(tmp.path());
     open(&host, &root);
     for (name, scope) in [("user-server", McpScope::User), ("repo-server", McpScope::Workspace)] {
-        ide_host::ops::agent::agent_mcp_save(&host, "main", input(name, scope)).unwrap();
+        ide_host::ops::agent::agent_mcp_save(&host, "main", input(name, scope)).await.unwrap();
     }
+    let revisions = recorded_revisions(&host, &root.join(".openidea/settings.toml")).await;
     host.close_project("main");
 
-    // Only the project's own file holds a value; nothing in the user's config or data does.
-    let found = files_containing(tmp.path(), VALUE);
+    // Only the project's own file and its Local History hold a value; nothing else in the
+    // user's config or data does.
+    let found = files_with_value(tmp.path(), &revisions);
     assert!(found.len() == 1 && found[0].ends_with(Path::new(".openidea/settings.toml")), "{found:?}");
 
     let host = self::host(tmp.path());
     open(&host, &root);
-    let servers = ide_host::ops::agent::agent_mcp_list(&host, "main").unwrap();
+    let servers = ide_host::ops::agent::agent_mcp_list(&host, "main").await.unwrap();
     assert_eq!(header(&servers, "user::user-server"), format!("Bearer {VALUE}"));
     assert_eq!(header(&servers, "workspace::repo-server"), format!("Bearer {VALUE}"));
     host.close_project("main");
@@ -97,7 +129,7 @@ async fn values_in_user_settings_move_to_the_credential_store() {
     let host = host(tmp.path());
     assert_eq!(files_containing(tmp.path(), VALUE), Vec::<PathBuf>::new());
     open(&host, &root);
-    let servers = ide_host::ops::agent::agent_mcp_list(&host, "main").unwrap();
+    let servers = ide_host::ops::agent::agent_mcp_list(&host, "main").await.unwrap();
     assert_eq!(header(&servers, "user::remote"), format!("Bearer {VALUE}"));
     let remote = servers.iter().find(|s| s.id == "user::remote").unwrap();
     assert!(remote.headers.iter().any(|h| h.name == "X-Saved" && h.value == "saved-earlier"), "{remote:?}");
@@ -113,15 +145,17 @@ async fn a_projects_own_values_stay_in_its_file() {
     std::fs::write(&file, SERVER_WITH_VALUE).unwrap();
     let host = host(tmp.path());
     open(&host, &root);
-    let servers = ide_host::ops::agent::agent_mcp_list(&host, "main").unwrap();
+    let servers = ide_host::ops::agent::agent_mcp_list(&host, "main").await.unwrap();
     assert_eq!(header(&servers, "workspace::remote"), format!("Bearer {VALUE}"));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), SERVER_WITH_VALUE, "reading leaves the project file alone");
 
     // Saving the servers keeps the project's values in the project's file for everyone else.
     let servers =
-        ide_host::ops::agent::agent_mcp_set_enabled(&host, "main", "workspace::remote".into(), false).unwrap();
+        ide_host::ops::agent::agent_mcp_set_enabled(&host, "main", "workspace::remote".into(), false).await.unwrap();
     assert_eq!(header(&servers, "workspace::remote"), format!("Bearer {VALUE}"));
     assert!(std::fs::read_to_string(&file).unwrap().contains(VALUE));
-    assert_eq!(files_containing(&tmp.path().join("data"), VALUE), Vec::<PathBuf>::new());
+    let revisions = recorded_revisions(&host, &file).await;
+    let found = files_with_value(tmp.path(), &revisions);
+    assert!(found.len() == 1 && found[0].ends_with(Path::new(".openidea/settings.toml")), "{found:?}");
     host.close_project("main");
 }

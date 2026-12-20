@@ -7,7 +7,7 @@
  */
 import { useEffect, useState } from "react";
 import { useVcs } from "@/features/vcs/store";
-import { call, commands } from "@/platform/ipc";
+import { call, commands, nextRequestId } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import type { GHPullRequest, GHPullRequestReviewThread } from "../../api/types";
 import { withBusy } from "../../data/local";
@@ -51,13 +51,18 @@ export async function applySuggestion(
         .map(({ start, lines, oldStart, oldLines }) => ({ start, lines, oldStart, oldLines }));
       if (!hunks.length) throw new Error(tx`${target.path}: nothing to commit`);
       await call(
-        commands.vcsCommit(connectedRoot(), commitMessage, {
-          amend: false,
-          signOff: false,
-          author: null,
-          runHooks: true,
-          partial: [{ path: abs, hunks }],
-        }),
+        commands.vcsCommit(
+          connectedRoot(),
+          commitMessage,
+          {
+            amend: false,
+            signOff: false,
+            author: null,
+            runHooks: true,
+            partial: [{ path: abs, hunks }],
+          },
+          nextRequestId(),
+        ),
       );
     }
     return true;

@@ -17,7 +17,7 @@ import { diffDocument, exposeHunkButtons, HunkButtons, type HunkButton } from ".
 import { ideaDiffConfig } from "./diffOptions";
 import { syncMergeScroll } from "./mergeScroll";
 import { diffRangeView, setDiffRange } from "./diffRangeView";
-import { usePaneFind } from "./paneFind";
+import { usePaneFind } from "@/editor/core/view/paneFind";
 import type { DiffRange } from "./stagingRange";
 import type { StagedDocument } from "./stagedDocument";
 import { baseName } from "./model";

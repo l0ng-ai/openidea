@@ -1,5 +1,5 @@
 /** IDE-rendered plugin settings; every control edits the dialog's staged form. */
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { create } from "zustand";
 import { tx, VerbatimTextContext } from "@/platform/i18n";
 import { executeAction } from "@/platform/actions";
@@ -409,6 +409,9 @@ function shownSettings(properties: SettingSchema[], values: Record<string, unkno
   return new Set(properties.filter((s) => shown(s, 0)).map((s) => s.key));
 }
 
+/** How long a host field waits after the last keystroke before it says the text is not a host. */
+const HOST_ERROR_DELAY_MS = 500;
+
 function SettingControl({ pluginId, s, iconOf }: { pluginId: string; s: SettingSchema; iconOf: IconOf }) {
   const [invalid, setInvalid] = useState(false);
   const [hostInvalid, setHostInvalid] = useState(false);
@@ -424,10 +427,33 @@ function SettingControl({ pluginId, s, iconOf }: { pluginId: string; s: SettingS
   const applied = form.useExternal(`net-setting:${s.key}`, initialRaw, (raw) =>
     applyNetSettingValue(pluginId, s.key, transports, raw),
   );
+  // What is typed into a host field until it is a host: `https:` on the way to
+  // `https://…` is not one, and the field must not fall back to the staged value.
+  const [draft, setDraft] = useState<string | null>(null);
+  const [shownValue, setShownValue] = useState(value);
+  if (transports.length && shownValue !== value) {
+    // Staged (the draft became valid) or changed elsewhere, e.g. Reset.
+    setShownValue(value);
+    setDraft(null);
+    setHostInvalid(false);
+  }
+  const hostCheck = useRef(0);
+  // The check whose "not a host" answer is not shown yet, and its timer.
+  const hostError = useRef<{ check: number; timer: ReturnType<typeof setTimeout> } | null>(null);
+  const cancelHostError = () => {
+    if (hostError.current) clearTimeout(hostError.current.timer);
+    hostError.current = null;
+  };
+  const showHostError = () => {
+    const check = hostError.current?.check;
+    cancelHostError();
+    if (check === hostCheck.current) setHostInvalid(true);
+  };
+  useEffect(() => cancelHostError, []);
   const control = (
     <ValueControl
       s={s}
-      value={value}
+      value={draft ?? value}
       iconOf={iconOf}
       set={(v) => {
         const valid = accepts(s, v);
@@ -435,27 +461,38 @@ function SettingControl({ pluginId, s, iconOf }: { pluginId: string; s: SettingS
         // Keep the chosen value even when it equals the default: false and ""
         // are real plugin settings, not "remove the override".
         if (!valid) return;
+        const check = ++hostCheck.current;
+        cancelHostError();
         if (!transports.length || typeof v !== "string") {
           setHostInvalid(false);
           form.setMapEntry("plugins", [pluginId, s.key], v);
           if (transports.length && v === null) applied.set(""); // cleared: forget on apply
           return;
         }
+        setDraft(v);
         if (v.trim() === "") {
           setHostInvalid(false);
           form.setMapEntry("plugins", [pluginId, s.key], v);
           applied.set(v); // cleared: forget on apply
           return;
         }
-        // A host value is refused before it is staged.
+        // A host value is refused before it is staged; only the answer about
+        // the latest text counts. The error waits for a pause in typing.
         void pluginsBackend()
           .netSettingHost(pluginId, s.key, v.trim())
-          .then(() => {
-            setHostInvalid(false);
-            form.setMapEntry("plugins", [pluginId, s.key], v);
-            applied.set(v);
-          })
-          .catch(() => setHostInvalid(true));
+          .then(
+            () => {
+              if (check !== hostCheck.current) return;
+              setHostInvalid(false);
+              form.setMapEntry("plugins", [pluginId, s.key], v);
+              applied.set(v);
+            },
+            () => {
+              if (check !== hostCheck.current) return;
+              cancelHostError();
+              hostError.current = { check, timer: setTimeout(showHostError, HOST_ERROR_DELAY_MS) };
+            },
+          );
       }}
     />
   );
@@ -465,7 +502,13 @@ function SettingControl({ pluginId, s, iconOf }: { pluginId: string; s: SettingS
     </span>
   ) : null;
   return (
-    <div className={styles.field}>
+    <div
+      className={styles.field}
+      // Leaving the field shows a pending host error at once.
+      onBlur={() => {
+        if (hostError.current) showHostError();
+      }}
+    >
       {s.type !== "boolean" && <span>{s.title}</span>}
       {/* A sample sits in a second column, one row per setting, the way PyCharm previews a severity. */}
       {example ? (

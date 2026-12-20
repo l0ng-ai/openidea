@@ -179,6 +179,11 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "agent_defaults")]
     #[specta(type = BTreeMap<String, BTreeMap<String, String>>)]
     pub defaults: BTreeMap<String, BTreeMap<String, String>>,
+    /// Model IDs typed in for an agent that doesn't list them (relay services): agent id → IDs.
+    /// User settings only.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = BTreeMap<String, Vec<String>>)]
+    pub custom_models: BTreeMap<String, Vec<String>>,
     /// MCP servers passed to coding agents in `session/new`, `session/load` and `session/fork`,
     /// keyed by server name (`[agents.mcpServers.<name>]`).
     #[serde(deserialize_with = "or_default")]
@@ -249,6 +254,7 @@ impl Default for AgentSettings {
             confirm_terminate_on_close: true,
             idle_release_minutes: DEFAULT_AGENT_IDLE_RELEASE_MINUTES,
             defaults: BTreeMap::new(),
+            custom_models: BTreeMap::new(),
             mcp_servers: BTreeMap::new(),
             mcp_registry_url: String::new(),
             skills: BTreeMap::new(),
@@ -915,6 +921,8 @@ pub struct SettingsSyncSettings {
     /// Clone URL (a secret GitHub Gist's works too, though anyone with its link can read it);
     /// empty = sync off.
     pub repository: String,
+    /// Folder of the Git repository the settings files live in; empty = its root.
+    pub repository_folder: String,
     /// WebDAV collection URL (Jianguoyun, Nextcloud, Alist…); empty = sync off.
     pub webdav_url: String,
     /// WebDAV user; the password lives in the OS credential store, never here.
@@ -944,6 +952,7 @@ impl Default for SettingsSyncSettings {
         Self {
             backend: SettingsSyncBackend::Git,
             repository: String::new(),
+            repository_folder: String::new(),
             webdav_url: String::new(),
             webdav_username: String::new(),
             webdav_password: String::new(),
@@ -1640,6 +1649,8 @@ pub struct MainToolbarSettings {
     pub right: Vec<String>,
     /// Widgets the user removed.
     pub hidden: Vec<String>,
+    /// Icons the user chose, by entry: a built-in icon name or the path of an SVG or PNG file.
+    pub icons: BTreeMap<String, String>,
 }
 
 /// IDEA's antialiasing default: Subpixel (ClearType) on Windows, Greyscale elsewhere.
@@ -2619,6 +2630,8 @@ impl MavenSettings {
     pub fn profiles(&self, choices: &[String]) -> Vec<String> {
         let mut profiles = Vec::new();
         for profile in self.active_profiles.split(',').chain(choices.iter().map(String::as_str)).map(str::trim) {
+            // Maven's explicit activation marker is not part of the profile ID in settings.xml.
+            let profile = profile.strip_prefix('+').unwrap_or(profile);
             if !profile.is_empty() && !profiles.iter().any(|p| p == profile) {
                 profiles.push(profile.to_owned());
             }
@@ -2646,6 +2659,7 @@ impl MavenSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TypeScriptSettings {
+    /// `auto` (`node_modules/typescript` in trusted projects, else bundled),
     /// `bundled` (the server's own TypeScript), `workspace` (`node_modules/typescript`),
     /// or a path to a TypeScript `lib` directory.
     pub version: String,
@@ -2664,12 +2678,7 @@ pub struct TypeScriptSettings {
 
 impl Default for TypeScriptSettings {
     fn default() -> Self {
-        Self {
-            version: "bundled".into(),
-            tsserver_max_memory: 0,
-            tsserver_log: TsServerLog::Off,
-            watch_problems: false,
-        }
+        Self { version: "auto".into(), tsserver_max_memory: 0, tsserver_log: TsServerLog::Off, watch_problems: false }
     }
 }
 
@@ -3030,6 +3039,17 @@ mod tests {
     }
 
     #[test]
+    fn alternate_row_colors_is_off_in_older_settings_and_round_trips() {
+        let old: Settings = serde_json::from_str(r#"{"database":{"inEditorResults":true}}"#).unwrap();
+        assert!(!old.database.alternate_row_colors);
+
+        let on: Settings = serde_json::from_str(r#"{"database":{"alternateRowColors":true}}"#).unwrap();
+        assert!(on.database.alternate_row_colors);
+        let saved = serde_json::to_value(&on).unwrap();
+        assert_eq!(saved["database"]["alternateRowColors"], true);
+    }
+
+    #[test]
     fn database_output_destination_defaults_and_round_trips() {
         let old: Settings = serde_json::from_str(r#"{"database":{"inEditorResults":true}}"#).unwrap();
         assert_eq!(old.database.output_destination, DatabaseOutputDestination::DatabaseOutput);
@@ -3344,7 +3364,8 @@ mod tests {
     fn hand_edited_agent_values_it_does_not_know_keep_the_rest() {
         let settings: Settings = serde_json::from_str(
             r#"{"editor":{"fontSize":17},"agents":{"thinking":"open","sendWith":"modEnter",
-                "defaults":{"claude":{"model":"opus","effort":3},"codex":"x"}}}"#,
+                "defaults":{"claude":{"model":"opus","effort":3},"codex":"x"},
+                "customModels":{"codex":["relay/glm-6"]}}}"#,
         )
         .unwrap();
         assert_eq!(settings.editor.font_size, 17.0);
@@ -3354,6 +3375,7 @@ mod tests {
             settings.agents.defaults,
             BTreeMap::from([("claude".into(), BTreeMap::from([("model".into(), "opus".into())]))])
         );
+        assert_eq!(settings.agents.custom_models, BTreeMap::from([("codex".into(), vec!["relay/glm-6".into()])]));
     }
 
     #[test]
@@ -3669,6 +3691,8 @@ mod maven_linkage_tests {
         assert_eq!(settings.profiles(&["!b".into(), "c".into(), "a".into()]), ["a", "!b", "c"]);
         let settings = MavenSettings { active_profiles: "!a".into(), ..Default::default() };
         assert_eq!(settings.profiles(&["a".into()]), ["!a"]);
+        let settings = MavenSettings { active_profiles: "+ci,+slow,+native".into(), ..Default::default() };
+        assert_eq!(settings.profiles(&["ci".into(), "!slow".into(), "-native".into()]), ["ci", "!slow", "-native"]);
     }
 
     #[test]

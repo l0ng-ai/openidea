@@ -64,12 +64,15 @@ import {
   retryParts,
   untilReset,
   type ComposerDraft,
+  UNREPORTED_MODEL,
+  withCustomModels,
 } from "../composerModel";
 import { formatDuration } from "../conversation";
 import { useEffortFocus } from "../effortFocus";
-import { age, interruptionBannerText, isBusy, isInterrupted, isWaitingForNetwork, providerIcon } from "../model";
+import { age, interruptionBannerText, isBusy, isInterrupted, isWaitingForNetwork, providerLogo } from "../model";
 import { asksInCard, type PermissionEntry } from "../permission";
 import {
+  agentIcon,
   cancelQueuedEdit,
   clearQueuedEdit,
   dismissInterruptedTask,
@@ -79,6 +82,7 @@ import {
   replySettings,
   promptOf,
   NO_COMMANDS,
+  customModels,
   draftConfig,
   refreshModelsForProvider,
   removeQueued,
@@ -413,6 +417,39 @@ function ActivityBar({
           </div>
           {hasEdits && (
             <div className={styles.activityStripActions}>
+              {changes && changes.length > 0 && (
+                <>
+                  {task.isolation === "worktree" && (
+                    <IconButton
+                      size="small"
+                      icon="check"
+                      title="Accept All Changes…"
+                      onClick={() =>
+                        void acceptTaskFile(
+                          task,
+                          changes.map((c) => c.relPath),
+                        )
+                      }
+                    />
+                  )}
+                  <IconButton
+                    size="small"
+                    icon="revert"
+                    title={
+                      task.expiredCheckpoints?.baseline
+                        ? "File rollback is unavailable because this checkpoint expired."
+                        : "Rollback All Changes…"
+                    }
+                    disabled={task.expiredCheckpoints?.baseline}
+                    onClick={() =>
+                      void rollbackTaskFile(
+                        task,
+                        changes.map((c) => c.relPath),
+                      )
+                    }
+                  />
+                </>
+              )}
               <button type="button" className={styles.activityAction} onClick={onOpenChanges}>
                 <T>Review</T>
               </button>
@@ -571,18 +608,19 @@ export function SessionComposer({
     .map((p) => ({
       value: p.id,
       label: p.name,
-      icon: providerIcon(p.id, p.base),
+      icon: providerLogo(p),
       verbatim: true,
       disabled: !p.installed,
     }));
   const catalog = useAgents((s) => s.modelCatalogs.get(replyProvider));
   const requestingModels = useAgents((s) => s.modelRequests.has(replyProvider));
   const model = task.config.find((o) => o.category === "model");
+  const typedModels = useProject((s) => customModels(provider, s.settings));
   const catalogModel = (catalog?.config ?? provider?.config)?.find((o) => o.category === "model");
   const canRefreshModels =
     !changingAgent &&
     task.status !== "archived" &&
-    (!!model || !!task.model || !!catalogModel) &&
+    (!!model || !!task.model || !!catalogModel || !!typedModels) &&
     !!provider?.installed &&
     project?.trusted !== false;
   const pickerConfig = useMemo(() => {
@@ -590,27 +628,20 @@ export function SessionComposer({
     if (!model) {
       const recovered: AgentConfigOption =
         catalogModel === undefined
-          ? {
-              id: "model",
-              name: "Model",
-              description: null,
-              category: "model",
-              current: task.model,
-              values: [],
-              via: "option",
-            }
+          ? { ...UNREPORTED_MODEL, current: task.model }
           : { ...catalogModel, current: task.model ?? catalogModel.current };
-      return [...task.config, recovered];
+      return [...task.config, ...withCustomModels([recovered], typedModels)];
     }
     // The agent's current catalog is what a chat can switch to. The session's own list only
     // keeps the model it runs selectable when the catalog no longer offers it.
     const offered = catalogModel?.values;
-    if (!offered?.length) return task.config;
+    if (!offered?.length) return [...withCustomModels(task.config, typedModels)];
     const kept = model.values.filter(
       (v) => (v.value === model.current || v.value === task.model) && !offered.some((o) => o.value === v.value),
     );
-    return task.config.map((o) => (o === model ? { ...model, values: [...offered, ...kept] } : o));
-  }, [task.config, task.model, model, model?.current, catalogModel, canRefreshModels]);
+    const config = task.config.map((o) => (o === model ? { ...model, values: [...offered, ...kept] } : o));
+    return [...withCustomModels(config, typedModels)];
+  }, [task.config, task.model, model, model?.current, catalogModel, canRefreshModels, typedModels]);
   const config = changingAgent ? draftConfig(provider, choices) : pickerConfig;
   const handoffModel = changingAgent ? config.find((o) => o.category === "model") : undefined;
   const selectedModel = handoffModel?.current ?? null;
@@ -988,7 +1019,7 @@ export function SessionComposer({
                       phone ? (
                         (option?.label ?? replyProvider)
                       ) : (
-                        <Icon name={option?.icon ?? providerIcon(replyProvider)} size={14} />
+                        <Icon name={option?.icon ?? agentIcon(replyProvider, providers)} size={14} />
                       )
                     }
                     onChange={(id) => void executeAction("agents.chooseReplyAgent", { task: task.id, provider: id })}
@@ -1179,7 +1210,12 @@ function BackgroundTasks({ task, running }: { task: AgentTask; running: AgentBac
         )}
       </div>
     ));
-  if (!grouped) return <div aria-label={tx("Running in the background")}>{rows}</div>;
+  if (!grouped)
+    return (
+      <div className={styles.backgroundList} aria-label={tx("Running in the background")}>
+        {rows}
+      </div>
+    );
 
   const label = tx("Background tasks · {count} running").replace("{count}", String(running.length));
   return (
@@ -1214,9 +1250,16 @@ function Queue({ task, sendKey }: { task: AgentTask; sendKey?: string }) {
     members: project?.workspace?.projects,
   };
   const waiting = task.steering ?? [];
+  let currentProvider = task.provider;
+  const rows = [...waiting, ...task.queue].map((q, i) => {
+    const target = q.prompt.targetProvider;
+    const showTarget = !!target && target !== currentProvider;
+    if (target) currentProvider = target;
+    return { q, i, showTarget };
+  });
   return (
     <div className={styles.queue} aria-label={tx("Queued messages")}>
-      {[...waiting, ...task.queue].map((q, i) => (
+      {rows.map(({ q, i, showTarget }) => (
         <QueueRow
           key={q.id}
           task={task.id}
@@ -1224,6 +1267,7 @@ function Queue({ task, sendKey }: { task: AgentTask; sendKey?: string }) {
           text={queuedPromptText(q.prompt, roots)}
           sendKey={i === 0 ? sendKey : undefined}
           waiting={i < waiting.length}
+          showTarget={showTarget}
         />
       ))}
     </div>
@@ -1275,18 +1319,22 @@ function QueueRow({
   text,
   sendKey,
   waiting,
+  showTarget,
 }: {
   task: string;
   item: AgentQueued;
   text: string;
   sendKey?: string;
   waiting: boolean;
+  showTarget: boolean;
 }) {
   const t = useTx();
   const [pending, setPending] = useState(false);
   const phone = useContext(PhoneSession);
-  const target = useAgents(
-    (s) => s.providers.find((p) => p.id === item.prompt.targetProvider)?.name ?? item.prompt.targetProvider,
+  const target = useAgents((s) =>
+    showTarget
+      ? (s.providers.find((p) => p.id === item.prompt.targetProvider)?.name ?? item.prompt.targetProvider)
+      : null,
   );
   const prefix = [target, item.prompt.swarm ? t("Swarm") : null].filter(Boolean).join(" · ");
   const waitingLabel = t("Waiting for the agent to pick it up");
@@ -1316,7 +1364,7 @@ function QueueRow({
         </small>
       )}
       <span className={styles.queuedText} title={text || undefined}>
-        {prefix && <strong>{text ? `${prefix} · ` : prefix}</strong>}
+        {prefix && <span className={styles.queuedPrefix}>{text ? `${prefix} · ` : prefix}</span>}
         {text || (!prefix && <T>Queued</T>)}
       </span>
       {phone ? (
@@ -1337,6 +1385,7 @@ function QueueRow({
       ) : (
         <span className={styles.queuedActions}>
           <IconButton
+            size="small"
             icon="arrow-up"
             title="Send now"
             shortcut={sendKey}
@@ -1345,8 +1394,20 @@ function QueueRow({
           />
           {!waiting && (
             <>
-              <IconButton icon="edit" title="Edit" disabled={pending} onClick={() => void run(editQueued)} />
-              <IconButton icon="close" title="Remove" disabled={pending} onClick={() => void run(removeQueued)} />
+              <IconButton
+                size="small"
+                icon="edit"
+                title="Edit"
+                disabled={pending}
+                onClick={() => void run(editQueued)}
+              />
+              <IconButton
+                size="small"
+                icon="close"
+                title="Remove"
+                disabled={pending}
+                onClick={() => void run(removeQueued)}
+              />
             </>
           )}
         </span>

@@ -187,7 +187,7 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
       if (swipedIdRef.current && swipedIdRef.current !== id) setSwipedId(null);
       const task = id ? useAgents.getState().tasks.get(id) : undefined;
       const content = row?.querySelector<HTMLElement>("[data-swipe-content]");
-      if (!row || !id || !task || !canArchive(task) || !content || el.closest('button[title="Swarm members"]')) {
+      if (!row || !id || !task || !canArchive(task) || !content || el.closest("[data-no-swipe]")) {
         start = null;
         return;
       }
@@ -447,7 +447,7 @@ function TaskRow({
   );
   const swarm = useSwarm(task.swarm?.swarmId);
   const { branch, host, remote } = execution(task, swarm, workspace, head);
-  const icon = team ? "swarm" : agentIcon(task.provider);
+  const icon = useAgents((s) => (team ? "swarm" : agentIcon(task.provider, s.providers)));
   const currentBranch = head ?? workspace?.branch ?? null;
   const effectiveStatus = task.swarmStatus ?? task.status;
   const status = effectiveStatus === "stopped" ? "Stopped" : taskStatusLabel({ ...task, status: effectiveStatus });
@@ -562,6 +562,7 @@ function TaskRow({
             icon={team.expanded ? "chevron-down" : "chevron-right"}
             className={styles.hit}
             title="Swarm members"
+            data-no-swipe=""
             aria-description={task.title}
             aria-expanded={team.expanded}
             onClick={team.toggle}

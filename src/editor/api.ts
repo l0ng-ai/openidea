@@ -417,6 +417,40 @@ export const documentSynced = Facet.define<() => Promise<void>, (() => Promise<v
 });
 
 /**
+ * Marks the follow-up transaction that reformats a multi-line block when typing
+ * its closing `}`, so CodeMirror's undo history merges it into the `}` keystroke.
+ */
+export const reformatOnBraceAnnotation = Annotation.define<boolean>();
+
+/**
+ * Context passed to {@link BlockRangeFormatter} when a typed `}` closes a
+ * multi-line block. Callers must check {@link isCurrent} after every `await`
+ * before dispatching edits.
+ */
+export interface BlockFormatContext {
+  /** Start of the opening `{` line. */
+  from: number;
+  /** End of the typed `}` (`head`). */
+  to: number;
+  /** Timestamp of the `}` typing transaction, for merging into its undo step. */
+  typedTime?: number;
+  /** False once the view is destroyed, a newer brace edit started, or doc/selection/readOnly changed. */
+  isCurrent(): boolean;
+}
+
+/**
+ * Optional range formatter (contributed by LSP) tried before syntax-tree
+ * re-indentation when a typed `}` closes a multi-line block. Resolves `true`
+ * when handled (even with zero edits, or when {@link BlockFormatContext.isCurrent}
+ * became false while waiting), and `false` to fall back to syntax-tree re-indentation.
+ */
+export type BlockRangeFormatter = (view: EditorView, ctx: BlockFormatContext) => Promise<boolean>;
+
+export const blockRangeFormatter = Facet.define<BlockRangeFormatter, BlockRangeFormatter | null>({
+  combine: (values) => values[0] ?? null,
+});
+
+/**
  * Undo / Redo of an editor whose history is kept outside CodeMirror (notebook cells share
  * the notebook's backend history). Commands that would call CodeMirror's history (Vim's
  * `u` / `Ctrl-R`) go through it instead.
@@ -1010,7 +1044,8 @@ export function packageLibraryRoots(): string[] {
 export function isLibraryPath(path: string): boolean {
   if (navigatedLibraryFiles.has(path)) return true;
   for (const { roots } of libraryRoots.values())
-    for (const r of roots) if (path === r || path.startsWith(r.endsWith("/") ? r : `${r}/`)) return true;
+    for (const r of roots)
+      if (path === r || (path.startsWith(r) && (r.endsWith("/") || path.charCodeAt(r.length) === 47))) return true;
   return false;
 }
 
@@ -1024,6 +1059,20 @@ function outsideProject(path: string): boolean {
 
 /** Files outside the project that code navigation opened: library sources, shown read-only. */
 const navigatedLibraryFiles = new Set<string>();
+
+/** Per library file: the project file the navigation that last opened it started from. */
+const libraryNavigationOrigins = new Map<string, string>();
+/** The project the origins belong to: another project's open starts them afresh. */
+let originsRoot: string | null = null;
+const currentRoot = () => useProject.getState().project?.root ?? null;
+
+/**
+ * The project file the navigation that last opened library file `path` started from: through
+ * other library files, the one it began in (Select In then picks that file's .NET project).
+ */
+export function libraryNavigationOrigin(path: string): string | null {
+  return (originsRoot === currentRoot() && libraryNavigationOrigins.get(path)) || null;
+}
 
 /** Marks `path` as a library source again, for a tab restored from a saved session. */
 export function markLibraryFile(path: string): void {
@@ -1041,7 +1090,20 @@ export async function openCodeLocation(
   selection?: { line: number; col: number; endLine?: number; endCol?: number },
   options: { focus?: boolean; scroll?: "center" | "visible" } = {},
 ): Promise<void> {
-  if (!isVirtualUri(path) && outsideProject(path)) navigatedLibraryFiles.add(path);
+  if (!isVirtualUri(path) && outsideProject(path)) {
+    if (originsRoot !== currentRoot()) {
+      libraryNavigationOrigins.clear();
+      originsRoot = currentRoot();
+    }
+    const from = maybeEditorService()?.activePath() ?? null;
+    // A csharp: or other virtual document is no project file: its navigation keeps no origin.
+    const origin =
+      from &&
+      !isVirtualUri(from) &&
+      (libraryNavigationOrigins.get(from) ?? (navigatedLibraryFiles.has(from) ? null : from));
+    if (origin && origin !== path) libraryNavigationOrigins.set(path, origin);
+    navigatedLibraryFiles.add(path);
+  }
   await maybeEditorService()?.openFile(path, { selection, scroll: options.scroll, focus: options.focus ?? true });
 }
 

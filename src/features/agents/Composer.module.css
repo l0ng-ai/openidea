@@ -161,6 +161,16 @@
   padding: 4px 8px 8px;
   cursor: default;
 }
+/* Keep fixed-height composer controls on the IDE interface font scale when a custom chat font is
+   chosen, so toolbar pickers and attachments fit their controls and match portaled popups. */
+:global([data-agent-custom-chat]) .bar,
+:global([data-agent-custom-chat]) .attachments {
+  --fs-ui: var(--agent-ui-fs);
+  --fs-small: var(--agent-ui-fs-small);
+  --fs-tiny: var(--agent-ui-fs-tiny);
+  font-family: var(--font-ui);
+  font-size: var(--fs-ui);
+}
 .leading {
   display: flex;
   flex: none;

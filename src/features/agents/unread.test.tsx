@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import type { AgentEntry, AgentEvent, AgentTask } from "@/bindings";
+import type { AgentEntry, AgentEvent, AgentProvider_Serialize, AgentTask } from "@/bindings";
 import {
   dropOnEditor,
   menuGroupItems,
@@ -31,6 +31,7 @@ import {
   openHome,
   openTask,
   refreshChanges,
+  refreshProviders,
   runQuietly,
   setSessionLocation,
   undockTask,
@@ -55,6 +56,9 @@ vi.mock("@tauri-apps/api/core", async (original) => ({
   Channel: class {
     onmessage = () => {};
   },
+}));
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+  getCurrentWebviewWindow: () => ({ listen: async () => () => {} }),
 }));
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
@@ -242,6 +246,22 @@ describe("agent tab titles", () => {
     await connect();
     expect(useAgents.getState().tasks.get("one")?.title).toBe("Saved rename");
     expect(useEditorTabTitles.getState().revision).toBe(revision + 1);
+  });
+
+  it("refreshes tabs when the agent list changes their logo, and only then", async () => {
+    useAgents.setState({ tasks: new Map([["one", { ...task("one"), provider: "mine" }]]), providers: [] });
+    const list = vi.spyOn(commands, "agentProviders");
+    const provide = async (url: string | null) => {
+      const icon = { file: "/mine.svg", fileDark: null, url, urlDark: null, registryUrl: null };
+      list.mockResolvedValueOnce({ status: "ok", data: [{ id: "mine", icon } as AgentProvider_Serialize] });
+      const revision = useEditorTabTitles.getState().revision;
+      await refreshProviders();
+      return useEditorTabTitles.getState().revision - revision;
+    };
+    expect(await provide("data:image/png;base64,AAAA")).toBe(1);
+    expect(await provide("data:image/png;base64,AAAA")).toBe(0);
+    expect(await provide(null)).toBe(1);
+    list.mockRestore();
   });
 
   it("refreshes titles for user and provider renames, but not unchanged task updates", () => {

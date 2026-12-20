@@ -400,7 +400,7 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
     buildTags: DEFAULT_GO_BUILD_TAGS,
     modules: { env: {}, autoVendor: true },
   },
-  typescript: { version: "bundled" },
+  typescript: { version: "auto" },
   prettier: DEFAULT_FORMATTER,
   oxfmt: DEFAULT_FORMATTER,
   biome: DEFAULT_BIOME_FORMATTER,
@@ -946,7 +946,8 @@ export function rootRole(roots: readonly RootFolder[], rel: string): FolderRole 
   return roots.find((x) => x.path === r)?.kind ?? null;
 }
 
-const inside = (rel: string, root: string) => !root || rel === root || rel.startsWith(`${root}/`);
+const inside = (rel: string, root: string) =>
+  !root || rel === root || (rel.length > root.length && rel.charCodeAt(root.length) === 47 && rel.startsWith(root));
 
 /** The innermost root containing the project-relative path `rel`. */
 export function rootFor(roots: readonly RootFolder[], rel: string): RootFolder | null {

@@ -435,7 +435,9 @@ fn browser_launches_become_javascript_debug_configurations() {
             { "name": "Edge", "type": "pwa-msedge", "request": "launch", "url": "http://localhost:5173/app",
               "webRoot": "${workspaceFolder}/web", "sourceMaps": true, "userDataDir": false },
             { "name": "Root", "type": "chrome", "request": "launch", "url": "http://localhost:8080",
-              "webRoot": "${workspaceFolder}" },
+              "webRoot": "${workspaceFolder}", "runtimeExecutable": "${workspaceFolder}/chromium/chrome" },
+            { "name": "Canary", "type": "chrome", "request": "launch", "url": "http://localhost:8080",
+              "runtimeExecutable": "canary" },
             { "name": "Page file", "type": "chrome", "request": "launch", "file": "${workspaceFolder}/index.html" },
             { "name": "Running browser", "type": "chrome", "request": "attach", "port": 9222 }
         ]
@@ -454,6 +456,10 @@ fn browser_launches_become_javascript_debug_configurations() {
 
     // The project root is the default web root.
     assert!(!get(&r, "Root").extras.params.contains_key("webRoot"));
+    // A browser program is kept as a path; js-debug's channel names are its default search.
+    let exe = &get(&r, "Root").extras.params["runtimeExecutable"];
+    assert!(exe.ends_with("/chromium/chrome") && std::path::Path::new(exe).is_absolute(), "{exe}");
+    assert!(!get(&r, "Canary").extras.params.contains_key("runtimeExecutable"));
 
     assert_eq!(reason(&r, "Page file"), &SkipReason::NothingToRun);
     assert_eq!(reason(&r, "Running browser"), &SkipReason::UnsupportedRequest { request: "attach".into() });

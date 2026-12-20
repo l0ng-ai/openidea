@@ -215,6 +215,86 @@ it("refuses a host value that is not a host when it is staged", async () => {
   });
 });
 
+async function grantServerHost() {
+  const { usePlugins } = await import("../store");
+  act(() => {
+    usePlugins.setState({
+      plugins: [
+        {
+          id: "example.helper",
+          name: "Helper",
+          netSettings: [],
+          capabilities: [
+            { id: "net:setting:server", risk: "medium", description: "Connect", optional: true, granted: true },
+          ],
+        } as never,
+      ],
+    });
+  });
+}
+
+it("keeps a URL typed into a host field character by character, staging it once it is a host (#11648)", async () => {
+  const user = userEvent.setup();
+  await grantServerHost();
+  render(<Harness page="server" />);
+  const field = screen.getByRole("textbox", { name: "Server" });
+  await user.type(field, "https://gitlab.example.com");
+  expect(field).toHaveValue("https://gitlab.example.com");
+  await waitFor(() =>
+    expect(stagedValue(useSettingsDialog.getState(), "global", "plugins")).toMatchObject({
+      "example.helper": { server: "https://gitlab.example.com" },
+    }),
+  );
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("shows a host error without reverting the text, and clears it once the text is a host", async () => {
+  const user = userEvent.setup();
+  await grantServerHost();
+  render(<Harness page="server" />);
+  const field = screen.getByRole("textbox", { name: "Server" });
+  await user.type(field, "https:/");
+  expect(await screen.findByRole("alert")).toHaveTextContent(/Enter a host/);
+  expect(field).toHaveValue("https:/");
+  await user.type(field, "/gitlab.example.com");
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  expect(field).toHaveValue("https://gitlab.example.com");
+  expect(stagedValue(useSettingsDialog.getState(), "global", "plugins")).toMatchObject({
+    "example.helper": { server: "https://gitlab.example.com" },
+  });
+  // Clearing still stages the empty value.
+  await user.clear(field);
+  await waitFor(() =>
+    expect(stagedValue(useSettingsDialog.getState(), "global", "plugins")).toMatchObject({
+      "example.helper": { server: "" },
+    }),
+  );
+  expect(field).toHaveValue("");
+});
+
+it("stages the latest text of a host field when the answers about it arrive out of order", async () => {
+  const answers = new Map<string, { resolve(host: string): void; reject(error: Error): void }>();
+  const memory = createMemoryPluginsBackend([]);
+  setPluginsBackend({
+    ...memory,
+    netSettingHost: (_id, _setting, value) =>
+      new Promise<string>((resolve, reject) => answers.set(value, { resolve, reject })),
+  });
+  await grantServerHost();
+  render(<Harness page="server" />);
+  const field = screen.getByRole("textbox", { name: "Server" });
+  fireEvent.change(field, { target: { value: "gitlab.example.co" } });
+  fireEvent.change(field, { target: { value: "gitlab.example.com" } });
+  fireEvent.change(field, { target: { value: "gitlab.example.com:" } });
+  await act(async () => answers.get("gitlab.example.com:")!.reject(new Error("not a host")));
+  await act(async () => answers.get("gitlab.example.com")!.resolve("gitlab.example.com"));
+  await act(async () => answers.get("gitlab.example.co")!.resolve("gitlab.example.co"));
+  expect(stagedValue(useSettingsDialog.getState(), "global", "plugins")).toEqual({});
+  expect(field).toHaveValue("gitlab.example.com:");
+  fireEvent.blur(field);
+  expect(screen.getByRole("alert")).toHaveTextContent(/Enter a host/);
+});
+
 it("asks about the host when a net:setting value is applied; deny leaves it unapproved", async () => {
   const user = userEvent.setup();
   const approveNetSetting = vi.fn(async () => ({}) as never);

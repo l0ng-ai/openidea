@@ -60,6 +60,12 @@
   color: var(--fg-subtle);
   font-size: var(--fs-small);
 }
+:global([data-agent-custom-chat]) .where {
+  --fs-ui: var(--agent-ui-fs);
+  --fs-small: var(--agent-ui-fs-small);
+  --fs-tiny: var(--agent-ui-fs-tiny);
+  font-family: var(--font-ui);
+}
 .where > button {
   flex: 0 1 auto;
   min-width: 0;

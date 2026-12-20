@@ -166,9 +166,11 @@ pub(crate) fn run(req: Request<'_>) -> IdeResult<SearchSummary> {
     }
 
     if !ctx.ctl.should_stop() {
+        let read_parent_ignore_files = reads_parent_ignore_files(req.scope, &on_disk);
         walk_files(
             &on_disk,
             req.ignore_rules,
+            read_parent_ignore_files,
             &|path| ctx.mask.has_directory_exclusions() && ctx.mask.excludes_dir(&rel_path(ctx.root, path)),
             || {
                 let mut searcher = searcher_builder.build();
@@ -195,6 +197,28 @@ pub(crate) fn run(req: Request<'_>) -> IdeResult<SearchSummary> {
     })
 }
 
+/// Whether a walk of `roots` applies the ignore files above them. A directory scope on a
+/// folder those files exclude (Find in Files on `venv/pkg` with `venv/` ignored) searches all
+/// of it, minding only the ignore files inside it; any other folder keeps the project's rules.
+pub(crate) fn reads_parent_ignore_files(scope: &SearchScope, roots: &[PathBuf]) -> bool {
+    !(matches!(scope, SearchScope::Directory { .. }) && roots.iter().any(|root| ignored_by_ancestors(root)))
+}
+
+/// Whether the ignore files above `dir` exclude it: listing its parent with them leaves it out.
+fn ignored_by_ancestors(dir: &Path) -> bool {
+    let Some(parent) = dir.parent() else { return false };
+    if !dir.is_dir() {
+        return false;
+    }
+    !WalkBuilder::new(parent)
+        .hidden(false)
+        .max_depth(Some(1))
+        .require_git(ide_core::ignored::inside_git_repo(parent))
+        .build()
+        .flatten()
+        .any(|entry| entry.path() == dir)
+}
+
 /// A per-thread file visitor of [`walk_files`].
 pub(crate) type VisitFile<'s> = Box<dyn FnMut(&Path) -> WalkState + Send + 's>;
 
@@ -208,6 +232,7 @@ pub(crate) type VisitFile<'s> = Box<dyn FnMut(&Path) -> WalkState + Send + 's>;
 pub(crate) fn walk_files<'s>(
     roots: &[PathBuf],
     ignore_rules: bool,
+    read_parent_ignore_files: bool,
     skip_dir: &'s (dyn Fn(&Path) -> bool + Sync),
     mut visitor: impl FnMut() -> VisitFile<'s> + Send,
 ) {
@@ -221,7 +246,7 @@ pub(crate) fn walk_files<'s>(
         .git_ignore(ignore_rules)
         .git_global(ignore_rules)
         .git_exclude(ignore_rules)
-        .parents(ignore_rules)
+        .parents(ignore_rules && read_parent_ignore_files)
         .require_git(ide_core::ignored::inside_git_repo(first))
         .follow_links(false)
         .threads(std::thread::available_parallelism().map_or(4, |n| n.get()).min(12))
@@ -717,7 +742,7 @@ mod walk_tests {
         std::fs::write(root.join("edge/device/src/main.go"), "hit").unwrap();
         let mask = FileMask::new(&[], &["**/build/**".into()]).unwrap();
         let seen = Mutex::new(Vec::new());
-        walk_files(&[root.to_path_buf()], true, &|path| mask.excludes_dir(&rel_path(root, path)), || {
+        walk_files(&[root.to_path_buf()], true, true, &|path| mask.excludes_dir(&rel_path(root, path)), || {
             let seen = &seen;
             Box::new(move |path| {
                 // No file-level mask here: a visit means the walker entered the subtree.
@@ -730,6 +755,7 @@ mod walk_tests {
         walk_files(
             &[root.join("edge/device/build/deep")],
             true,
+            false,
             &|path| mask.excludes_dir(&rel_path(root, path)),
             || {
                 let seen = &seen;

@@ -80,8 +80,15 @@ async function handOff(parent: string, models: DocModel[]) {
     await emitTo(parent, ADOPT, request);
     const { docs, error } = await result;
     if (error) throw new Error(error);
-    if (!models.every((model, i) => docs?.[i] === model.doc)) {
-      throw new Error(`${tx("File is read-only")}: ${paths.join(", ")}`);
+    const refused = models.filter((model, i) => docs?.[i] !== model.doc);
+    if (refused.length) {
+      const readOnly = refused.filter((model) => model.getMeta().readOnly).map((model) => model.path);
+      const changed = refused
+        .filter((model) => !model.getMeta().readOnly)
+        .map((model) => tx`${model.path} changed on disk`);
+      throw new Error(
+        [...(readOnly.length ? [`${tx("File is read-only")}: ${readOnly.join(", ")}`] : []), ...changed].join("\n"),
+      );
     }
   } finally {
     clearTimeout(timer);
@@ -107,17 +114,29 @@ export function activateEmbeddedDocuments() {
     savePaths: (paths: readonly string[]) =>
       Promise.all(paths.map((path) => manager.get(path)?.save("explicit"))).then(() => {}),
     /**
-     * The save before this window releases its documents. `save` skips a document made read-only on
-     * disk, so the project window then takes a reference to those with changes, which stay unsaved
+     * The save before this window releases its documents, after `before`. It skips a document made
+     * read-only on disk and, with `keepDiskChanges` (autosave on, as when a tab closes), one changed on
+     * disk since it was edited here; the project window then takes a reference to those with changes, which stay unsaved
      * there. Each handoff is followed by a save, and so is each save this window's text changed during,
      * which keeps text typed while they ran.
      */
-    async saveAndHandOff(parent: string, save: () => Promise<void>) {
+    async saveAndHandOff(parent: string, keepDiskChanges: boolean, before: () => Promise<void> = async () => {}) {
+      const refused = new Set<DocModel>();
+      const save = async () => {
+        await before();
+        await manager.saveAll("explicit", false, keepDiskChanges ? refused : undefined);
+      };
+      const saveModel = async (model: DocModel) => {
+        if (!keepDiskChanges) return model.save("explicit");
+        if (!(await model.save("explicit", { keepDiskChanges: true }))) refused.add(model);
+      };
       const handed = new Set<DocModel>();
       const handOffNew = async () => {
         const models = [...manager.byId.values()];
         await Promise.all(models.map((model) => model.sync.whenIdle()));
-        const unsaved = models.filter((m) => !handed.has(m) && m.getMeta().readOnly && m.getMeta().dirty);
+        const unsaved = models.filter(
+          (m) => !handed.has(m) && m.getMeta().dirty && (m.getMeta().readOnly || refused.has(m)),
+        );
         if (!unsaved.length) return false;
         await handOff(parent, unsaved);
         for (const model of unsaved) handed.add(model);
@@ -145,7 +164,7 @@ export function activateEmbeddedDocuments() {
         if (!edited.length) return;
         mark();
         // oxlint-disable-next-line no-await-in-loop -- writes what was typed during the save before
-        await Promise.all(edited.map((model) => model.save("explicit")));
+        await Promise.all(edited.map(saveModel));
       }
     },
     async dispose() {

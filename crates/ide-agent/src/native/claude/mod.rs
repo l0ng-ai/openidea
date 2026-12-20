@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 use translate::{Translator, Update};
 
@@ -119,20 +119,23 @@ pub(crate) async fn discover(spec: ProviderSpec, cwd: PathBuf) -> Result<Discove
         args.extend(["--strict-mcp-config".into(), "--mcp-config".into(), "{\"mcpServers\":{}}".into()]);
         let mut launch = Launch { program: spec.command, args, cwd, env: spec.env };
         let mut no_bypass = false;
-        let (init, mut stdin, _stop, mut lines) = loop {
+        let (init, mut stdin, _stop, mut reader, mut line_buf) = loop {
             let output = Arc::new(Mutex::new(VecDeque::new()));
             let on_stderr: OnStderr = {
                 let output = output.clone();
                 Arc::new(move |line: String| keep_output(&output, &line))
             };
-            let mut io = cli::Process.launch(&launch, on_stderr).map_err(|e| e.to_string())?;
+            let mut io = cli::Process.launch(&launch, on_stderr.clone()).map_err(|e| e.to_string())?;
             let stop = io.kill.clone().drop_guard();
-            let mut lines = BufReader::new(io.stdout).lines();
+            let mut reader = BufReader::new(io.stdout);
+            let mut line_buf = Vec::new();
             let init = control(
                 &mut io.stdin,
-                &mut lines,
+                &mut reader,
+                &mut line_buf,
                 "commands",
                 json!({ "subtype": "initialize", "perTaskStopAffordance": true }),
+                Some(&on_stderr),
             )
             .await;
             match init {
@@ -142,14 +145,14 @@ pub(crate) async fn discover(spec: ProviderSpec, cwd: PathBuf) -> Result<Discove
                 }
                 init => {
                     let init = init?.ok_or("Claude Code did not initialize")?;
-                    break (init, io.stdin, stop, lines);
+                    break (init, io.stdin, stop, reader, line_buf);
                 }
             }
         };
         // The effort and model the user configured; without them the options show the defaults.
         let applied = tokio::time::timeout(
             Duration::from_secs(2),
-            control(&mut stdin, &mut lines, "settings", json!({ "subtype": "get_settings" })),
+            control(&mut stdin, &mut reader, &mut line_buf, "settings", json!({ "subtype": "get_settings" }), None),
         )
         .await
         .ok()
@@ -169,17 +172,24 @@ pub(crate) async fn discover(spec: ProviderSpec, cwd: PathBuf) -> Result<Discove
 }
 
 /// Sends one control request and waits for its response; `None` when the CLI answered with an error.
-async fn control(
+async fn control<R: AsyncRead + Unpin>(
     stdin: &mut (impl AsyncWriteExt + Unpin),
-    lines: &mut tokio::io::Lines<impl AsyncBufReadExt + Unpin>,
+    reader: &mut BufReader<R>,
+    line_buf: &mut Vec<u8>,
     id: &str,
     request: Value,
+    log: Option<&OnStderr>,
 ) -> Result<Option<Value>, String> {
     let line = json!({ "type": "control_request", "request_id": id, "request": request });
     stdin.write_all(format!("{line}\n").as_bytes()).await.map_err(|e| e.to_string())?;
     stdin.flush().await.map_err(|e| e.to_string())?;
-    while let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? {
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+    while read_stdout_line(reader, line_buf).await {
+        let Ok(msg) = serde_json::from_slice::<Value>(line_buf) else {
+            if let Some(on_stderr) = log {
+                emit_stdout_diagnostic(line_buf, on_stderr);
+            }
+            continue;
+        };
         if msg["type"] == "control_response" && msg["response"]["request_id"] == id {
             let response = &msg["response"];
             return Ok((response["subtype"] == "success").then(|| response["response"].clone()));
@@ -345,6 +355,27 @@ fn keep_output(output: &Mutex<VecDeque<String>>, line: &str) {
         output.pop_front();
     }
     output.push_back(line.trim_end().to_owned());
+}
+
+/// One stdout line as raw bytes. `false` on EOF or I/O error (not on invalid UTF-8).
+async fn read_stdout_line<R: AsyncRead + Unpin>(reader: &mut BufReader<R>, buf: &mut Vec<u8>) -> bool {
+    buf.clear();
+    match reader.read_until(b'\n', buf).await {
+        Ok(0) => false,
+        Ok(_) => true,
+        Err(_) => false,
+    }
+}
+
+fn stdout_diagnostic(line: &[u8]) -> Option<String> {
+    let text = ide_jsonrpc::output::decode(ide_jsonrpc::output::trim_line_end(line));
+    if text.trim().is_empty() { None } else { Some(text) }
+}
+
+fn emit_stdout_diagnostic(line: &[u8], on_stderr: &OnStderr) {
+    if let Some(text) = stdout_diagnostic(line) {
+        on_stderr(text);
+    }
 }
 
 /// Whether the exited process said it refuses bypass mode as root. Its stderr is read apart from
@@ -755,7 +786,8 @@ impl Shim {
                     Some(Value::String(s)) => s.clone(),
                     _ => return Err(invalid("no value")),
                 };
-                rt.block_on(session.set(&option, &value)).map_err(internal)?;
+                let unlisted_model = crate::config::asks_for_unlisted_model(&params);
+                rt.block_on(session.set(&option, &value, unlisted_model)).map_err(internal)?;
                 Ok(match method {
                     "session/set_mode" => json!({}),
                     _ => json!({ "configOptions": session.st.lock().settings.options() }),
@@ -1059,18 +1091,21 @@ impl Session {
         let stdout = io.stdout;
         let kill = io.kill.clone();
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
+            let mut reader = BufReader::new(stdout);
+            let mut line_buf = Vec::new();
             loop {
-                let line = tokio::select! {
-                    l = lines.next_line() => l.ok().flatten(),
-                    _ = kill.cancelled() => None,
+                let read = tokio::select! {
+                    r = read_stdout_line(&mut reader, &mut line_buf) => r,
+                    _ = kill.cancelled() => false,
                 };
-                let Some(line) = line else { break };
-                let Ok(msg) = serde_json::from_str::<Value>(&line) else {
-                    if !line.trim().is_empty() {
-                        keep_output(&reader_proc.output, &line);
+                if !read {
+                    break;
+                }
+                let Ok(msg) = serde_json::from_slice::<Value>(&line_buf) else {
+                    if let Some(text) = stdout_diagnostic(&line_buf) {
+                        keep_output(&reader_proc.output, &text);
                         if let Some(s) = weak.upgrade().and_then(|s| s.shim()) {
-                            (s.on_stderr)(line);
+                            (s.on_stderr)(text);
                         }
                     }
                     continue;
@@ -1142,9 +1177,10 @@ impl Session {
         Ok(())
     }
 
-    async fn set(self: &Arc<Self>, option: &str, value: &str) -> Result<(), String> {
+    async fn set(self: &Arc<Self>, option: &str, value: &str, unlisted_model: bool) -> Result<(), String> {
         let proc = self.ensure().await?;
-        if !self.st.lock().settings.valid(option, value) {
+        // Claude Code also runs models it doesn't list, and answers for itself when it can't.
+        if !(unlisted_model && option == settings::MODEL) && !self.st.lock().settings.valid(option, value) {
             return Err(format!("{option} has no value {value}"));
         }
         self.apply(&proc, option, value).await?;

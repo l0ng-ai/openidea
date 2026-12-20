@@ -719,6 +719,58 @@ async fn the_ultracode_switch_follows_the_cli() {
     );
 }
 
+/// Claude Code answers for a model it doesn't list: it runs and stays listed, or its refusal is
+/// returned and the session keeps the model it had.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_claude_code_does_not_list_is_sent_as_typed() {
+    let mut process = load_fixture("simple").remove(0);
+    process.truncate(5);
+    let request = |id: &str, model: &str| {
+        Frame::Shim(json!({"type": "control_request", "request_id": id,
+            "request": {"subtype": "set_model", "model": model}}))
+    };
+    process.extend([
+        request("req_3", "relay/glm-6"),
+        Frame::Cli(json!({"type": "control_response", "response": {
+            "subtype": "success", "request_id": "req_3", "response": {}}})),
+        request("req_4", "typo"),
+        Frame::Cli(json!({"type": "control_response", "response": {
+            "subtype": "error", "request_id": "req_4", "error": "model typo not found"}})),
+        request("req_5", "relay/glm-6"),
+        Frame::Cli(json!({"type": "control_response", "response": {
+            "subtype": "success", "request_id": "req_5", "response": {}}})),
+    ]);
+    let cli = replay_cli(vec![process]);
+    let (dir, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let h = Harness::connect(cli.clone(), dir.path().into(), dir.path().join("p"), cwd.path().into(), Vec::new()).await;
+    let r = h.request("session/new", json!({ "cwd": h.cwd, "mcpServers": [] })).await.unwrap();
+    let session = r["sessionId"].as_str().unwrap().to_owned();
+    let set = |model: &'static str| {
+        h.request("session/set_config_option", {
+            let mut params = json!({ "sessionId": session, "configId": "model", "value": model });
+            params["_meta"] = json!({ "openidea": { "unlistedModel": true } });
+            params
+        })
+    };
+    for _ in 0..2 {
+        let r = set("relay/glm-6").await.unwrap();
+        let options = r["configOptions"].as_array().unwrap();
+        let model = options.iter().find(|o| o["id"] == "model").unwrap();
+        assert_eq!(model["currentValue"], "relay/glm-6");
+        let listed = model["options"].as_array().unwrap().iter().filter(|v| v["value"] == "relay/glm-6").count();
+        assert_eq!(listed, 1);
+        assert!(!options.iter().any(|o| o["id"] == "effort"), "no effort is made up for it");
+        if cli.sent.lock()[0].len() < 5 {
+            let refused = set("typo").await;
+            assert!(
+                matches!(&refused, Err(RpcError::Server { message, .. }) if message.contains("model typo not found")),
+                "{refused:?}"
+            );
+        }
+    }
+    assert!(cli.errors.lock().is_empty(), "{:?}", cli.errors.lock());
+}
+
 /// A Claude Code that doesn't offer ultracode for the session lists no switch and refuses the choice.
 #[tokio::test(flavor = "multi_thread")]
 async fn without_ultracode_the_switch_is_not_listed() {
@@ -2149,6 +2201,151 @@ impl Cli for InitHandshakeFails {
     }
 }
 
+/// Emits a non-UTF-8 stdout line before answering control requests.
+struct NonUtf8Stdout {
+    kills: Mutex<Vec<CancellationToken>>,
+}
+
+impl Cli for NonUtf8Stdout {
+    fn launch(&self, _: &Launch, _: OnStderr) -> std::io::Result<cli::CliIo> {
+        let (shim_in, cli_in) = tokio::io::duplex(1 << 16);
+        let (mut cli_out, shim_out) = tokio::io::duplex(1 << 16);
+        let kill = CancellationToken::new();
+        self.kills.lock().push(kill.clone());
+        let token = kill.clone();
+        tokio::spawn(async move {
+            if cli_out.write_all(b"\xff\xfe junk\n").await.is_err() {
+                return;
+            }
+            let mut lines = BufReader::new(cli_in).lines();
+            loop {
+                let line = tokio::select! {
+                    l = lines.next_line() => l,
+                    _ = token.cancelled() => break,
+                };
+                let Ok(Some(line)) = line else { break };
+                let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+                if msg["type"] != "control_request" {
+                    continue;
+                }
+                let response = match msg["request"]["subtype"].as_str() {
+                    Some("initialize") => json!({ "commands": [], "models": [] }),
+                    _ => json!({}),
+                };
+                let reply = json!({ "type": "control_response",
+                    "response": { "subtype": "success", "request_id": msg["request_id"], "response": response } });
+                if cli_out.write_all(format!("{reply}\n").as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn non_utf8_stdout_does_not_end_session() {
+    let cli = Arc::new(NonUtf8Stdout { kills: Mutex::new(Vec::new()) });
+    let config = tempfile::tempdir().unwrap();
+    let pending = tempfile::tempdir().unwrap();
+    let h = Harness::connect(
+        cli.clone(),
+        config.path().to_path_buf(),
+        pending.path().to_path_buf(),
+        std::env::temp_dir(),
+        Vec::new(),
+    )
+    .await;
+    let result = h.request("session/new", json!({ "cwd": h.cwd, "mcpServers": [] })).await;
+    assert!(result.is_ok(), "session should survive non-UTF-8 stdout: {result:?}");
+    let session = result.unwrap()["sessionId"].as_str().unwrap().to_owned();
+    let later = h
+        .request("session/set_config_option", json!({ "sessionId": session, "configId": "mode", "value": "plan" }))
+        .await;
+    assert!(later.is_ok(), "stdout reader should still deliver control responses: {later:?}");
+    let kills = cli.kills.lock().clone();
+    assert_eq!(kills.len(), 1);
+    assert!(!kills[0].is_cancelled(), "the CLI process should stay running");
+}
+
+#[tokio::test]
+async fn stdout_reader_parses_json_after_a_non_utf8_line() {
+    let mut input = b"\xff\xfe junk\n".to_vec();
+    input.extend_from_slice(br#"{"type":"control_response","pad":""#);
+    input.extend(std::iter::repeat_n(b'x', ide_jsonrpc::output::MAX_LINE + 64));
+    input.extend_from_slice(b"\"}\n");
+    let mut reader = BufReader::new(&input[..]);
+    let mut buf = Vec::new();
+    assert!(read_stdout_line(&mut reader, &mut buf).await);
+    assert!(serde_json::from_slice::<Value>(&buf).is_err());
+    let text = stdout_diagnostic(&buf).expect("non-empty diagnostic");
+    assert!(text.contains("junk"), "{text}");
+    assert!(read_stdout_line(&mut reader, &mut buf).await);
+    let msg: Value = serde_json::from_slice(&buf).expect("JSON longer than the stderr line cap");
+    assert_eq!(msg["type"], "control_response");
+    assert_eq!(msg["pad"].as_str().unwrap().len(), ide_jsonrpc::output::MAX_LINE + 64);
+    assert!(!read_stdout_line(&mut reader, &mut buf).await);
+}
+
+#[test]
+fn discover_records_a_stdout_diagnostic_once() {
+    let output = Arc::new(Mutex::new(VecDeque::new()));
+    let on_stderr: OnStderr = {
+        let output = output.clone();
+        Arc::new(move |line: String| keep_output(&output, &line))
+    };
+    emit_stdout_diagnostic(b"\xff\xfe junk\n", &on_stderr);
+    let kept = output.lock();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(kept[0].contains("junk"), "{kept:?}");
+}
+
+/// Discovery uses the same stdout reader as a session, and talks to a real process.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn discovery_survives_non_utf8_stdout() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let script = tmp.path().join("fake-claude");
+    std::fs::write(
+        &script,
+        r#"#!/usr/bin/env python3
+import json, sys
+sys.stdout.buffer.write(b"\xff\xfe junk\n")
+sys.stdout.buffer.flush()
+for line in sys.stdin:
+    request = json.loads(line)
+    subtype = request['request']['subtype']
+    if subtype == 'initialize':
+        response = {'commands': [{'name': 'review', 'description': 'Review', 'argumentHint': ''}],
+            'models': [{'value': 'default', 'displayName': 'Default', 'resolvedModel': 'opus'}]}
+    else:
+        response = {}
+    print(json.dumps({'type': 'control_response', 'response': {'subtype': 'success',
+        'request_id': request['request_id'], 'response': response}}), flush=True)
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let spec = crate::provider::ProviderSpec {
+        id: "claude".into(),
+        name: "Claude Code".into(),
+        driver: crate::provider::Driver::Claude,
+        command: script.to_string_lossy().into_owned(),
+        managed_cli: None,
+        args: Vec::new(),
+        additional_args_len: 0,
+        service: None,
+        env: Vec::new(),
+        login_hint: String::new(),
+        source: crate::AgentSource::Builtin,
+        base: None,
+        icon: Default::default(),
+    };
+    let found = discover(spec, tmp.path().to_path_buf()).await.unwrap();
+    assert_eq!(found.commands.len(), 1, "{:?}", found.commands);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_initialize_cancels_the_process() {
     let cli = Arc::new(InitHandshakeFails { kills: Mutex::new(Vec::new()) });
@@ -2259,6 +2456,7 @@ for line in sys.stdin:
         login_hint: String::new(),
         source: crate::AgentSource::Builtin,
         base: None,
+        icon: Default::default(),
     };
     let found = discover(spec, tmp.path().to_path_buf()).await.unwrap();
     assert_eq!(found.commands.len(), 1, "{:?}", found.commands);

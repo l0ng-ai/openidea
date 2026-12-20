@@ -135,6 +135,16 @@ export async function setInEditorResults(on: boolean): Promise<void> {
   useProject.setState({ settings });
 }
 
+/** Database › Alternate row colors: data grids shade every second row. */
+export function alternateRowColors(settings: unknown = useProject.getState().settings): boolean {
+  return (settings as { database?: { alternateRowColors?: unknown } } | null)?.database?.alternateRowColors === true;
+}
+
+export async function setAlternateRowColors(on: boolean): Promise<void> {
+  const settings = await call(commands.settingsSet("global", "database.alternateRowColors", JSON.stringify(on)));
+  useProject.setState({ settings });
+}
+
 /** One line of the consoles' Output log (IDEA's Database Console output). */
 export interface OutputLine {
   id: number;
@@ -2152,7 +2162,7 @@ export async function runScriptFileOn(
       ? await readDesktopText(filePath)
       : await call(commands.fsReadText(filePath));
     ensureNotCancelled();
-    const parsed = await call(commands.dbStatements(id, text, 0, text.length));
+    const parsed = await call(commands.dbStatements(id, text, 0, text.length, null));
     ensureNotCancelled();
     prepared = true;
     totalStatements = parsed.length;
@@ -2673,7 +2683,7 @@ async function consoleStatements(
   to: number,
   confirmUnsafe?: ConfirmUnsafe,
 ): Promise<SqlStatement[]> {
-  const statements: SqlStatement[] = await call(commands.dbStatements(id, text, from, to));
+  const statements: SqlStatement[] = await call(commands.dbStatements(id, text, from, to, null));
   if (!statements.length) return [];
   const driver = sourceById(id)?.driver ?? "sqlite";
   const bound = await withParams(statements, driver);

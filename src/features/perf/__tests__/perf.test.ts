@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ProcessMemory } from "@/platform/ipc";
+import { provideEditorService, type EditorService } from "@/workbench/contributions";
 import { formatBytes, formatCount, formatMs, formatSize, formatUptime } from "../format";
 import { indicatorLabel, indicatorTooltip, memorySections, summarizeMemory } from "../memory";
 import { RollingWindow, percentile } from "../stats";
 import { isEditorTypingEntry, keystrokeLatencies, supportsEntryType } from "../events";
 import { startPolling } from "../poll";
+import { clearCaches } from "../store";
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
@@ -196,5 +198,18 @@ describe("memory breakdown", () => {
     expect(sections[0]!.cpu).toBe("–");
     expect(sections[0]!.rows.every((r) => !r.endable)).toBe(true);
     expect(memorySections([])).toEqual([]);
+  });
+});
+
+describe("clearCaches", () => {
+  it("releases frontend editor caches even outside Tauri", async () => {
+    const releaseCaches = vi.fn();
+    provideEditorService({ releaseCaches } as unknown as EditorService);
+    try {
+      await clearCaches();
+      expect(releaseCaches).toHaveBeenCalledOnce();
+    } finally {
+      provideEditorService(undefined);
+    }
   });
 });

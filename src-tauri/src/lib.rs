@@ -6,6 +6,7 @@
 // `commands::catalogue!` recurses once per command, so the limit grows with the command count.
 #![recursion_limit = "1024"]
 
+mod app_icon;
 mod application_focus;
 mod built_in_server;
 mod cli;
@@ -158,7 +159,8 @@ pub fn run() {
     let app = app
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_dialog::init());
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(app_icon::init());
     #[cfg(windows)]
     let app = app.plugin(windows_webview_keys::init());
     #[cfg(windows)]
@@ -334,10 +336,13 @@ pub fn run() {
         }
         tauri::WindowEvent::Destroyed => {
             // Also release a view that failed during startup, before the parent could watch it.
-            if let Some(state) = window.try_state::<AppState>()
-                && let Ok(project) = state.host.project(window.label())
-            {
-                project.agents.unsubscribe(window.label());
+            if let Some(state) = window.try_state::<AppState>() {
+                if let Ok(project) = state.host.project(window.label()) {
+                    project.agents.unsubscribe(window.label());
+                }
+                // Any window can be the one a plugin is asking, an auxiliary one included:
+                // without this its prompt survives the window and the plugin waits forever.
+                state.plugins.forget_client(window.label());
             }
             window_zoom::forget(window.label());
             if let Some(menu_state) = window.try_state::<menu::MenuState>() {
@@ -354,12 +359,18 @@ pub fn run() {
                 windows::close_auxiliary_windows(window.app_handle(), window.label());
                 if let Some(state) = window.try_state::<AppState>() {
                     if let Some(w) = window.try_state::<WindowsState>() {
-                        let settings = ide_host::ops::project::settings_get(&state.host, window.label());
                         let keep_for_automations = state.host.automations.keeps_local_host_alive(&state.host);
                         let keep_for_web = state.web_server.is_running();
                         let keep_for_update = state.updates.is_installing();
                         // Only macOS apps live on without windows by `closeWithoutWelcome` (the Dock).
-                        let keep_for_dock = cfg!(target_os = "macos") && settings.general.close_without_welcome;
+                        // Read that flag alone: `settings_get` would also query the credential store.
+                        let keep_for_dock = cfg!(target_os = "macos")
+                            && match state.host.project(window.label()) {
+                                Ok(project) => project.settings.read_effective(|s| s.general.close_without_welcome),
+                                Err(_) => {
+                                    state.host.global_settings.read_effective(|s| s.general.close_without_welcome)
+                                }
+                            };
                         w.keep_alive.store(
                             keep_for_dock || keep_for_automations || keep_for_web || keep_for_update,
                             std::sync::atomic::Ordering::SeqCst,
@@ -372,7 +383,6 @@ pub fn run() {
                     };
                     crate::updates::forget_window(window.app_handle(), window.label());
                     state.close_project_with(window.label(), reason);
-                    state.plugins.forget_client(window.label());
                 }
                 tray::sync(window.app_handle());
             }
