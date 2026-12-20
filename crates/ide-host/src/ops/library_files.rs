@@ -36,7 +36,7 @@ pub(crate) fn find(cache: &Cache, roots: &[PathBuf], query: &str, limit: usize) 
     found
 }
 
-/// Archives share entry names (`META-INF/MANIFEST.MF`): such entries keep the order of their archives.
+/// Archives share entry names (`META-INF/MANIFEST.MF`): those found keep the order of their archives.
 fn ordered(mut found: Vec<FileMatch>) -> Vec<FileMatch> {
     found.sort_by(|a, b| {
         b.score

@@ -41,6 +41,7 @@ import {
 } from "@/ui";
 import { useFileDecoration } from "@/workbench/contributions";
 import { onLibraryRootsChanged } from "@/editor/api";
+import { isClassFile } from "@/platform/classFiles";
 import { highlightTokens, languageForPath, type CodeToken } from "@/editor/lsp/markdown";
 import { badgeKind, basename, openInListOrder, openLocation, projectRoot, relDir, relPath } from "../common/open";
 import { parseLocationQuery } from "../common/query";
@@ -936,7 +937,10 @@ function describe(row: SeRow | undefined): string {
 function previewOf(row: SeRow | undefined): { path: string; line: number; highlights: PreviewHighlight[] } | null {
   switch (row?.kind) {
     case "file":
-      return row.folder ? null : { path: row.path, line: row.line ?? 0, highlights: [] };
+      // A library `.class` is binary until its source is resolved, which opening it does.
+      return row.folder || (row.archive && isClassFile(row.path))
+        ? null
+        : { path: row.path, line: row.line ?? 0, highlights: [] };
     case "symbol":
       return {
         path: row.path,
@@ -1193,7 +1197,7 @@ function FileRow({
 }) {
   const deco = useFileDecoration(path);
   const { icon } = useFilePresentation(path);
-  const origin = useLibrarySourceOrigin(path, !folder);
+  const origin = useLibrarySourceOrigin(path, !folder && !archive);
   const displayDir = origin ? sourceOriginContainer(origin) : dir;
   return (
     <>
