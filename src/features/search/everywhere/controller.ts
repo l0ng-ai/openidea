@@ -23,7 +23,7 @@ import type {
   SettingsSearchEntry,
 } from "@/workbench/contributions";
 import { isClassFile } from "@/platform/classFiles";
-import { archiveContainerPath } from "@/platform/fileManager";
+import { archiveDiskPath } from "@/platform/fileManager";
 import { basename } from "../common/open";
 import { parseLocationQuery } from "../common/query";
 import { matchRoutes } from "./routes";
@@ -412,7 +412,7 @@ export class SeController {
             const library: Match[] = (keep ? found.filter((m) => keep(m.path)) : found).map((m) => ({
               m,
               folder: false,
-              archive: basename(archiveContainerPath(m.path) ?? m.path),
+              archive: basename(archiveDiskPath(m.path)),
             }));
             // Ranked with the project's files (theirs first on equal scores); `.class` entries after every other file.
             const isClass = (e: Match) => isClassFile(e.m.path);

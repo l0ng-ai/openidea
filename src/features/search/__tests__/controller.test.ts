@@ -111,6 +111,16 @@ describe("SeController", () => {
       ).toEqual(["f:/m2/demo-1.0.jar!/config", "d:/p/config"]);
     });
 
+    it("names the archive when a folder above it has a ! in its name", async () => {
+      const { c, last } = setup({
+        findLibraryFiles: async () => [{ ...lib("app.properties", 1), path: "/m2!old/demo-1.0.jar!/app.properties" }],
+      });
+      c.run({ query: "app", tab: "files", includeNonProject: true, extra: {} });
+      await flush();
+      const item = last().sections.get("files")?.items[0];
+      expect(item?.kind === "file" ? item.archive : undefined).toBe("demo-1.0.jar");
+    });
+
     it("ranks .class entries in any letter case after the other files", async () => {
       const { c, last } = setup({
         findLibraryFiles: async () => [lib("com/demo/App.CLASS", 90), lib("app.properties", 1)],

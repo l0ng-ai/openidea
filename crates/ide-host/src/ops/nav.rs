@@ -110,8 +110,8 @@ pub async fn find_files(host: &Host, window: &str, query: String, limit: u32) ->
 }
 
 /// Entries of the library archives among `roots` (`<archive>!`, or a folder inside one such as the
-/// JDK's `src.zip!/java.base`) matching a Files query, scored like project files; `.class` entries
-/// come after every other file, as in IDEA's Go to File.
+/// JDK's `src.zip!/java.base`) matching a Files query, scored like project files: up to `limit` other
+/// files, then up to `limit` `.class` entries.
 #[command(trust = always)]
 pub async fn find_library_files(
     host: &Host,

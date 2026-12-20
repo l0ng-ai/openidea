@@ -237,11 +237,13 @@ function SearchEverywhereDialog() {
   );
   useEffect(
     () =>
-      onLibraryRootsChanged(() => {
-        controller.invalidateLibraryFiles();
-        setFilesVersion((v) => v + 1);
-      }),
-    [controller],
+      includeNonProject
+        ? onLibraryRootsChanged(() => {
+            controller.invalidateLibraryFiles();
+            setFilesVersion((v) => v + 1);
+          })
+        : undefined,
+    [controller, includeNonProject],
   );
   useEffect(
     () =>

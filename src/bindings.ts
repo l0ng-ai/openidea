@@ -1138,8 +1138,8 @@ export const commands = {
 	findFilesNamed: (name: string) => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("find_files_named", { name })),
 	/**
 	 *  Entries of the library archives among `roots` (`<archive>!`, or a folder inside one such as the
-	 *  JDK's `src.zip!/java.base`) matching a Files query, scored like project files; `.class` entries
-	 *  come after every other file, as in IDEA's Go to File.
+	 *  JDK's `src.zip!/java.base`) matching a Files query, scored like project files: up to `limit` other
+	 *  files, then up to `limit` `.class` entries.
 	 */
 	findLibraryFiles: (roots: IpcPath[], query: string, limit: number) => typedError<FileMatch[], IdeError>(__TAURI_INVOKE("find_library_files", { roots, query, limit })),
 	findSymbols: (query: string, filter: SymbolFilter, limit: number) => typedError<SymbolMatch[], IdeError>(__TAURI_INVOKE("find_symbols", { query, filter, limit })),
