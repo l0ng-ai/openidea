@@ -1473,7 +1473,7 @@ function loadPage(replace: boolean, id: string, before = false): Promise<void> {
       const needsHydration = new Set<string>();
       const results = await Promise.allSettled(
         roots.map(async (repo) => {
-          const branches = f.branchTargets?.length
+          const branches: string[] = f.branchTargets?.length
             ? [
                 ...new Set(
                   f.branchTargets
@@ -1481,9 +1481,7 @@ function loadPage(replace: boolean, id: string, before = false): Promise<void> {
                     .map((target) => target.fullRef ?? target.ref),
                 ),
               ]
-            : repo
-              ? (routedByRepo.get(repo) ?? activeBranches)
-              : activeBranches;
+            : [...(repo ? (routedByRepo.get(repo) ?? activeBranches) : activeBranches)];
           if (activeBranches.length && !branches.length) return [];
           const config = (key: string) => call(commands.vcsConfigGet(repo, key)).catch(() => null);
           const [userEmail, userName] = await Promise.all([config("user.email"), config("user.name")]);
