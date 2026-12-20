@@ -722,6 +722,27 @@ impl ProjectIndex {
     }
 }
 
+/// Files outside the project index, such as the entries of library archives, matched and scored
+/// like the index's own files.
+pub struct FileList {
+    data: data::IndexData,
+}
+
+impl FileList {
+    /// `files` as (path, the path matched and shown); their order breaks ties between equal matches.
+    pub fn new(files: impl IntoIterator<Item = (PathBuf, String)>) -> Self {
+        let mut data = data::IndexData::default();
+        for (path, rel) in files {
+            data.insert(data::FileEntry::new(path, rel, data::FileRecord::default()).0, Vec::new());
+        }
+        Self { data }
+    }
+
+    pub fn find_files(&self, query: &str, limit: usize) -> Vec<FileMatch> {
+        matching::find_files(&self.data, &matching::Recents::new(&[]), query, None, limit)
+    }
+}
+
 impl Drop for ProjectIndex {
     fn drop(&mut self) {
         self.shared.cancel();

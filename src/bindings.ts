@@ -1138,6 +1138,12 @@ export const commands = {
 	findDirs: (query: string, limit: number) => typedError<FileMatch[], IdeError>(__TAURI_INVOKE("find_dirs", { query, limit })),
 	findFiles: (query: string, limit: number) => typedError<FileMatch[], IdeError>(__TAURI_INVOKE("find_files", { query, limit })),
 	findFilesNamed: (name: string) => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("find_files_named", { name })),
+	/**
+	 *  Entries of the library archives among `roots` (`<archive>!`, or a folder inside one such as the
+	 *  JDK's `src.zip!/java.base`) matching a Files query, scored like project files: up to `limit` other
+	 *  files, then up to `limit` `.class` entries.
+	 */
+	findLibraryFiles: (roots: IpcPath[], query: string, limit: number) => typedError<FileMatch[], IdeError>(__TAURI_INVOKE("find_library_files", { roots, query, limit })),
 	findSymbols: (query: string, filter: SymbolFilter, limit: number) => typedError<SymbolMatch[], IdeError>(__TAURI_INVOKE("find_symbols", { query, filter, limit })),
 	/**  Index symbols named exactly one of `names` inside `within` (an agent task's folder). */
 	findSymbolsNamed: (names: string[], within: IpcPath) => typedError<SymbolMatch[], IdeError>(__TAURI_INVOKE("find_symbols_named", { names, within })),
@@ -1202,6 +1208,11 @@ export const commands = {
 	fsFindPackageDir: (roots: string[], name: string, within: string | null) => typedError<string | null, IdeError>(__TAURI_INVOKE("fs_find_package_dir", { roots, name, within })),
 	/**  Whether this host, where the window's file commands run, has a Trash for [`fs_delete`]. */
 	fsHasTrash: () => __TAURI_INVOKE<boolean>("fs_has_trash"),
+	/**
+	 *  Width and height an image file is shown at, from the file's head only; null when the head
+	 *  doesn't tell (SVG, formats not decoded here, damaged files).
+	 */
+	fsImageSize: (path: string) => typedError<[number, number] | null, IdeError>(__TAURI_INVOKE("fs_image_size", { path })),
 	/**
 	 *  Opens a project file with its default application (Office, PDF readers). The checks run here,
 	 *  in the backend, instead of widening the webview's opener permissions: the window must be a
@@ -3211,6 +3222,8 @@ export const commands = {
 	 *  already registered to another app. Empty everywhere but Windows.
 	 */
 	systemProbeHotkeys: (combos: string[]) => typedError<string[], IdeError>(__TAURI_INVOKE("system_probe_hotkeys", { combos })),
+	/**  The agent CLIs (`claude`, `codex`, …) reading input in this window's terminals right now. */
+	termAgents: () => typedError<TerminalAgent[], IdeError>(__TAURI_INVOKE("term_agents")),
 	/**
 	 *  Reattaches to an existing terminal session `id`, returning its buffered output
 	 *  and streaming subsequent chunks to `on_output`.
@@ -12470,6 +12483,8 @@ export type GeneralSettings = {
 	closeTabsWithWindow?: boolean,
 	/**  Where Open… puts a project while one is open: `ask` | `new` | `same` | `attach`. */
 	openProjectIn?: string,
+	/**  macOS: Next / Previous Window skip windows on other desktops (Spaces). */
+	cycleWindowsOnCurrentDesktop?: boolean,
 	/**  What closing a remote development window does with its backend: `ask` | `keep` | `stop`. */
 	closeRemoteWindow?: string,
 	/**  Initial folder of the Open / Clone dialogs; empty = the OS default. */
@@ -22093,6 +22108,14 @@ export type TaskRemote = {
 	/**  The machine's name, as the user knows it. */
 	label: string,
 	/**  The agent's folder there. */
+	cwd: string,
+};
+
+export type TerminalAgent = {
+	id: TerminalId,
+	/**  The CLI's command name (`claude`). */
+	agent: string,
+	/**  The directory it works in, else the one its shell reported. */
 	cwd: string,
 };
 

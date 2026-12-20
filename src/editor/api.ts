@@ -662,9 +662,12 @@ export type ContributedFormatter = (
 /** Go to Declaration / ⌘-click: `true` when it handled `pos`. May be async when
  * the answer needs a lookup; `false` hands the position back to the language server. */
 export interface ContributedDefinition {
-  (view: EditorView, pos: number): boolean | Promise<boolean>;
+  /** `superseded`: true once a later gesture or an edit outdated this one (check it after a lookup). */
+  (view: EditorView, pos: number, superseded?: () => boolean): boolean | Promise<boolean>;
   /** Cheap, side-effect-free eligibility for hover underline and navigation probing. */
   canHandle?(state: EditorState, pos: number): boolean;
+  /** The reference at `pos` it reads, which ⌘-hover underlines instead of guessing a link there. */
+  referenceAt?(state: EditorState, pos: number): { from: number; to: number } | null;
 }
 /** Hover and Quick Documentation: Markdown about the symbol at `pos`. */
 export type ContributedHover = (
@@ -1034,6 +1037,11 @@ export function setLibraryRoots(owner: string, roots: readonly string[], package
     libraryRoots.delete(owner);
     notifyEach(libraryRootListeners, (l) => l(), "library roots");
   };
+}
+
+/** Every library root ("External Libraries"), folders and archives (`<archive>!`). */
+export function libraryRootPaths(): string[] {
+  return [...libraryRoots.values()].flatMap((entry) => entry.roots);
 }
 
 /** The library roots that hold Java packages: the JDK's sources, then the dependencies. */

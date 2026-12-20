@@ -858,13 +858,20 @@ async fn start_inner(
         encoding: Some(encoding).filter(|e| !e.trim().is_empty()),
         python_paths,
         ruby_reporter: ruby_reporter_dir(host, &config),
-        plots: if is_python { super::plots::prepare(host, &project).await } else { None },
+        plots: if is_python || config.kind == "r" { super::plots::prepare(host, &project).await } else { None },
         junit_report_snapshot,
         conda,
         direct_stop,
         plugin_authorized,
     };
     project.require_trust()?;
+    if config.kind == "r"
+        && let Some(plots) = &options.plots
+    {
+        let prefix = format!("r-{}-", uuid::Uuid::new_v4().simple());
+        config.env.insert("OPENIDEA_R_PLOT_PREFIX".into(), prefix.clone());
+        sink = super::plots::on_r_exit(plots.dir.clone(), prefix, project.sink.clone(), sink);
+    }
     if config.kind == "go" && matches!(config.args.first().map(String::as_str), Some("mod" | "work")) {
         let previous = sink;
         let root = project.root.clone();

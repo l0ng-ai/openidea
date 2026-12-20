@@ -411,6 +411,7 @@ file_dialog_needs_gtk                        always             desktop      bin
 find_dirs                                    always             project_host bindings async
 find_files                                   always             project_host bindings async
 find_files_named                             always             project_host bindings async
+find_library_files                           always             project_host bindings async
 find_symbols                                 always             project_host bindings async
 find_symbols_named                           always             project_host bindings async
 flutter_daemon_restart                       trusted            project_host bindings sync
@@ -431,6 +432,7 @@ fs_delete_with_undo                          always             project_host bin
 fs_entry_kind                                always             project_host bindings async
 fs_find_package_dir                          always             project_host bindings async
 fs_has_trash                                 always             project_host bindings sync
+fs_image_size                                always             project_host bindings async
 fs_open_with_system                          always             desktop      bindings async
 fs_probe                                     always             project_host bindings async
 fs_read_dir                                  always             project_host bindings async
@@ -993,6 +995,7 @@ syntax_structural_ranges                     always             project_host bin
 syntax_support                               always             project_host bindings sync
 system_font_families                         always             desktop      bindings async
 system_probe_hotkeys                         always             desktop      bindings sync
+term_agents                                  always             project_host bindings async
 term_attach                                  always             project_host bindings async
 term_available_shells                        always             project_host bindings sync
 term_default_shell                           always             project_host bindings sync

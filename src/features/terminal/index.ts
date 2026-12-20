@@ -16,6 +16,7 @@ import {
   maybeEditorService,
   notifyTabTitlesChanged,
   provideEmbeddedTerminal,
+  provideTerminalAgents,
   registerAgentContextSource,
   registerEditorDropHandler,
   registerEditorKind,
@@ -24,6 +25,7 @@ import {
   toolWindowService,
 } from "@/workbench/contributions";
 import { lazyComponent } from "@/ui";
+import { terminalAgentService } from "./agentSessions";
 import {
   CLI_KIND,
   CliDoneMark,
@@ -582,6 +584,8 @@ export function activate(): () => void {
 
   provideEmbeddedTerminal(async (host, options) => (await loadTerminalRuntime()).createEmbeddedTerminal(host, options));
   disposers.push(() => provideEmbeddedTerminal(undefined));
+  provideTerminalAgents(terminalAgentService);
+  disposers.push(() => provideTerminalAgents(undefined));
 
   return () => {
     disposers.reverse().forEach((d) => d());

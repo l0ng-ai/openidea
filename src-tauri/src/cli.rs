@@ -65,6 +65,7 @@ fn client(identifier: &str, args: &[String]) -> Result<(), String> {
     let cwd = std::env::current_dir().map_err(|e| format!("no working directory: {e}"))?;
     let command = args::parse(args, &cwd)?;
     let diff = matches!(command, Command::Diff(_));
+    let new_window = matches!(command, Command::OpenInNewWindow(_));
     let targets = match command {
         Command::Help => {
             print!("{}", args::USAGE);
@@ -75,10 +76,10 @@ fn client(identifier: &str, args: &[String]) -> Result<(), String> {
             println!("Build #{}", option_env!("OPENIDEA_BUILD").unwrap_or("dev"));
             return Ok(());
         }
-        Command::Open(targets) | Command::Diff(targets) => targets,
+        Command::Open(targets) | Command::OpenInNewWindow(targets) | Command::Diff(targets) => targets,
     };
     let socket = socket::socket_path(identifier).ok_or("no cache directory for the OpenIDEA socket")?;
-    let request = Request { diff, ..Request::open(targets) };
+    let request = Request { diff, new_window, ..Request::open(targets) };
     let response = match socket::send(&socket, &request) {
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {
             start_app()?;
@@ -153,7 +154,7 @@ pub fn serve(app: &AppHandle, identifier: &str) {
                     );
                 }
             } else {
-                crate::windows::open_targets(&handle, request.targets);
+                crate::windows::open_targets(&handle, request.targets, request.new_window);
             }
         }) {
             Ok(()) => Response::Ok,
