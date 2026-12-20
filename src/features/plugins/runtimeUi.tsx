@@ -103,6 +103,7 @@ import { revealCustomEditorTab, selectTextBottomTabForPath } from "./views/edito
 import { revealWindowView } from "./views/viewWindows";
 import { deferPluginDialog, openPluginDialog } from "./views/dialog";
 import { openPluginSettings } from "./settings";
+import { pluginIconName } from "./pluginIcon";
 import { isLive, runPluginCommand, usePlugins } from "./store";
 import { gutterButtonRect } from "./gutterAnchor";
 
@@ -1181,16 +1182,6 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       if (isRemoteWindow()) void openRemoteUrl(e.pluginId, e.url);
       else void openExternalUrl(e.url);
       return true;
-    case "promptRequested":
-      void answerPrompt(e.promptId, e.prompt, e.pluginId);
-      return true;
-    case "promptClosed":
-      openPrompts.get(e.promptId)?.abort();
-      openPrompts.delete(e.promptId);
-      return true;
-    case "promptWaiting":
-      bringWindowToFront();
-      return true;
     case "commitRequested":
       void answerCommit(e.requestId, e.request);
       return true;
@@ -1211,6 +1202,46 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       return true;
     case "openSettings":
       openPluginSettings(e.pluginId, e.page ?? null, e.permissions);
+      return true;
+    default:
+      return handlePluginRequest(e);
+  }
+}
+
+/**
+ * What a plugin asks of the window that ran its command: the balloon it reports with, or an
+ * answer to its question. The Settings window mounts only this (`settingsPages.ts`) — a
+ * settings-page action needs it and nothing else of the workbench runtime.
+ */
+export function handlePluginRequest(e: PluginEvent): boolean {
+  switch (e.type) {
+    case "notification": {
+      const plugin = usePlugins.getState().plugins.find((p) => p.id === e.pluginId);
+      const name = plugin?.name ?? e.pluginId;
+      const icon = e.level === "info" && plugin?.icon ? pluginIconName(e.pluginId, plugin.icon) : undefined;
+      notifications().notify({
+        group: "plugins",
+        level: e.level,
+        ...(icon ? { icon } : {}),
+        title: e.title || name,
+        body: e.body || undefined,
+        verbatim: true,
+        actions: e.actions.map((a) => ({
+          label: a.label,
+          run: () => void runPluginCommand(e.pluginId, a.command, a.argument),
+        })),
+      });
+      return true;
+    }
+    case "promptRequested":
+      void answerPrompt(e.promptId, e.prompt, e.pluginId);
+      return true;
+    case "promptClosed":
+      openPrompts.get(e.promptId)?.abort();
+      openPrompts.delete(e.promptId);
+      return true;
+    case "promptWaiting":
+      bringWindowToFront();
       return true;
     default:
       return false;

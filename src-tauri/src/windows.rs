@@ -2613,6 +2613,11 @@ pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWi
     let parent = app.get_webview_window(&parent_label).ok_or_else(|| IdeError::not_found("no parent window"))?;
     let mut config = window_config(app)?;
     config.label = label.clone();
+    // Labels are reused (`settings-<parent>`): a window closed here released its pending prompt,
+    // and the next one opening under the same label must be able to ask again.
+    if let Some(state) = app.try_state::<AppState>() {
+        state.plugins.reopen_client(&label);
+    }
     config.title = aux.title.into();
     // Frameless on Windows and Linux like project windows (tauri.<os>.conf.json): the page draws
     // the title bar in the app theme instead of a system caption that follows the OS theme.
