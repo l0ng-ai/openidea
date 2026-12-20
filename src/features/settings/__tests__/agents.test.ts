@@ -8,6 +8,7 @@ describe("agent chat settings", () => {
       showWorkTime: true,
       showUsageLimits: true,
       showCost: false,
+      showClaudeStatusLine: true,
       smoothText: true,
       fitWindowWidth: false,
       optimizePromptButton: true,
@@ -71,6 +72,7 @@ describe("agent chat settings", () => {
       showWorkTime: true,
       showUsageLimits: false,
       showCost: true,
+      showClaudeStatusLine: true,
       fitWindowWidth: true,
     });
     expect(validateSettings({ agents: { fitWindowWidth: "yes" } }).agents.fitWindowWidth).toBe(false);
@@ -79,6 +81,13 @@ describe("agent chat settings", () => {
     }).agents;
     expect(fonts).toMatchObject({ chatUseUiFont: false, chatFontFamily: "Maple Mono NF CN", chatFontSize: 16 });
     expect(fonts.codeFontSize).toBe(72);
+  });
+
+  it("keeps the Claude status line disabled and falls back to the default for invalid values", () => {
+    expect(validateSettings({ agents: { showClaudeStatusLine: false } }).agents.showClaudeStatusLine).toBe(false);
+    for (const showClaudeStatusLine of ["false", 0, null]) {
+      expect(validateSettings({ agents: { showClaudeStatusLine } }).agents.showClaudeStatusLine).toBe(true);
+    }
   });
 
   it("keeps the voice choices and drops invalid ones", () => {
