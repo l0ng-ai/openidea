@@ -212,6 +212,7 @@ coverage_collect                             trusted            project_host bin
 coverage_import                              always             project_host bindings async
 coverage_prepare                             trusted            project_host bindings async
 cucumber_sources                             trusted            desktop      bindings async
+cucumber_sources_for                         trusted            desktop      bindings async
 db_apply_edits                               trusted            project_host bindings async
 db_approve_ducklake_source                   trusted            project_host bindings sync
 db_approve_external_tunnel                   trusted            desktop      bindings async

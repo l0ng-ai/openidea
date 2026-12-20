@@ -412,7 +412,7 @@ function ServiceEditor({
         />
         {baseUrl && !valid && (
           <span role="alert" className={styles.hint}>
-            <T>Use HTTPS or local HTTP. Omit credentials, query and fragment.</T>
+            <T>Use HTTPS or local/LAN HTTP. Omit credentials, query and fragment.</T>
           </span>
         )}
         <label htmlFor="service-key">
