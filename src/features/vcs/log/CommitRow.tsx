@@ -33,6 +33,7 @@ function CommitRowView({
   outsideUnpicked,
   opts,
   remoteNames,
+  currentBranch,
   onPick,
   hoverColor,
   highlighted,
@@ -60,6 +61,8 @@ function CommitRowView({
   outsideUnpicked: boolean;
   opts: LogOptions;
   remoteNames: ReadonlySet<string>;
+  /** The checked-out branch of the commit's repository, `null` when HEAD is detached. */
+  currentBranch: string | null;
   onPick: (id: string, e: ReactMouseEvent) => void;
   hoverColor: string | null;
   highlighted: ReadonlySet<string>;
@@ -111,6 +114,7 @@ function CommitRowView({
       compact={opts.compactRefs}
       tagNames={opts.tagNames}
       remoteNames={remoteNames}
+      current={currentBranch}
       left={opts.refsOnLeft}
     />
   );

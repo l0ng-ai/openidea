@@ -7,8 +7,6 @@
 import { call, commands, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
 import { ipcPath, isSameOrInside } from "@/platform/paths";
 import { projectFolder, relativePath, useProject } from "@/platform/project";
-import { isRemoteWindow } from "@/platform/remote";
-import { isWebMode } from "@/platform/webBridge";
 import { endpointsChanged, registerEndpointProvider, type EndpointEntry } from "@/workbench/contributions";
 import {
   isRelativeImportTarget,
@@ -85,7 +83,6 @@ function reset() {
 }
 
 export async function nodeRouteIndex(root: string): Promise<EndpointEntry[]> {
-  if (isRemoteWindow() || isWebMode()) return [];
   const project = projectOf(root);
   if (project && !project.trusted) return [];
   const index = current(root);
@@ -105,7 +102,6 @@ export async function nodeRouteIndex(root: string): Promise<EndpointEntry[]> {
  * gutter while the file is being edited.
  */
 export async function nodeEndpointsOf(root: string, path: string, text: string): Promise<EndpointEntry[]> {
-  if (isRemoteWindow() || isWebMode()) return [];
   const project = projectOf(root);
   if (project && !project.trusted) return [];
   const normPath = ipcPath(path);

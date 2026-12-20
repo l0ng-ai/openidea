@@ -91,7 +91,7 @@ test("changes left out of a commit stay unchecked (#1539)", async ({ workbench: 
 
 test.describe("phone changes", () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 320, height: 568 } });
-  test("tapping a checkbox or the file menu keeps the commit page open", async ({ page }) => {
+  test("tapping a checkbox or opening the file menu keeps the commit page open", async ({ page }) => {
     await page.goto("/");
     await page.locator("[data-mobile-shell]").waitFor();
     await stubTwentyChanges(page);
@@ -104,9 +104,8 @@ test.describe("phone changes", () => {
     const row = changes
       .getByRole("treeitem")
       .filter({ has: page.getByRole("checkbox", { name: "Include f0.ts in commit" }) });
-    const menu = row.getByRole("button", { name: /Actions for/ });
-    await expect(menu).toBeInViewport({ ratio: 1 });
-    await menu.tap();
+    await expect(row.getByRole("button", { name: /Actions for/ })).toHaveCount(0);
+    await row.click({ button: "right" });
     await expect(page.getByRole("menu", { name: "Context menu" })).toBeVisible();
     await expect(changes).toBeVisible();
   });

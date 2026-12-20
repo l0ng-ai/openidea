@@ -40,6 +40,133 @@ function setup(overrides: Partial<SeDeps> = {}) {
 const fm = (rel: string) => ({ path: `/p/${rel}`, relPath: rel, score: 1, indices: [] });
 
 describe("SeController", () => {
+  describe("library archive files", () => {
+    const lib = (entry: string, score: number) => ({
+      path: `/m2/demo-1.0.jar!/${entry}`,
+      relPath: entry,
+      score,
+      indices: [],
+    });
+
+    it("lists them only with non-project items, by score with the project's files and .class entries last", async () => {
+      const findLibraryFiles = vi.fn(async () => [lib("app.properties", 10), lib("com/demo/App.class", 50)]);
+      const { c, last } = setup({
+        findFiles: async () => [
+          { ...fm("src/app.yml"), score: 10 },
+          { ...fm("src/App.kt"), score: 5 },
+        ],
+        findLibraryFiles,
+      });
+      c.run({ query: "app", tab: "files", includeNonProject: false, extra: {} });
+      await flush();
+      expect(findLibraryFiles).not.toHaveBeenCalled();
+      expect(
+        last()
+          .sections.get("files")
+          ?.items.map((i) => i.key),
+      ).toEqual(["f:/p/src/app.yml", "f:/p/src/App.kt"]);
+
+      c.run({ query: "app", tab: "files", includeNonProject: true, extra: {} });
+      await flush();
+      const items = last().sections.get("files")?.items ?? [];
+      expect(items.map((i) => i.key)).toEqual([
+        "f:/p/src/app.yml",
+        "f:/m2/demo-1.0.jar!/app.properties",
+        "f:/p/src/App.kt",
+        "f:/m2/demo-1.0.jar!/com/demo/App.class",
+      ]);
+      expect(items.map((i) => (i.kind === "file" ? i.archive : undefined))).toEqual([
+        undefined,
+        "demo-1.0.jar",
+        undefined,
+        "demo-1.0.jar",
+      ]);
+    });
+
+    it("matches the query as typed in the archives before dropping its wildcards", async () => {
+      const { c, last } = setup({
+        findFiles: async (q) => (q === "foo.txt" ? [fm("foo.txt")] : []),
+        findLibraryFiles: async (q) => (q === "foo*.txt" ? [lib("foo*.txt", 1)] : []),
+      });
+      c.run({ query: "foo*.txt", tab: "files", includeNonProject: true, extra: {} });
+      await flush();
+      expect(
+        last()
+          .sections.get("files")
+          ?.items.map((i) => i.key),
+      ).toEqual(["f:/m2/demo-1.0.jar!/foo*.txt"]);
+    });
+
+    it("lists a file of an archive before a project folder of the same score", async () => {
+      const { c, last } = setup({
+        findDirs: async () => [{ ...fm("config"), relPath: "config/", score: 5 }],
+        findLibraryFiles: async () => [lib("config", 5)],
+      });
+      c.run({ query: "config", tab: "files", includeNonProject: true, extra: {} });
+      await flush();
+      expect(
+        last()
+          .sections.get("files")
+          ?.items.map((i) => i.key),
+      ).toEqual(["f:/m2/demo-1.0.jar!/config", "d:/p/config"]);
+    });
+
+    it("names the archive when a folder above it has a ! in its name", async () => {
+      const { c, last } = setup({
+        findLibraryFiles: async () => [{ ...lib("app.properties", 1), path: "/m2!old/demo-1.0.jar!/app.properties" }],
+      });
+      c.run({ query: "app", tab: "files", includeNonProject: true, extra: {} });
+      await flush();
+      const item = last().sections.get("files")?.items[0];
+      expect(item?.kind === "file" ? item.archive : undefined).toBe("demo-1.0.jar");
+    });
+
+    it("ranks .class entries in any letter case after the other files", async () => {
+      const { c, last } = setup({
+        findLibraryFiles: async () => [lib("com/demo/App.CLASS", 90), lib("app.properties", 1)],
+      });
+      c.run({ query: "app", tab: "files", includeNonProject: true, extra: {} });
+      await flush();
+      expect(
+        last()
+          .sections.get("files")
+          ?.items.map((i) => i.key),
+      ).toEqual(["f:/m2/demo-1.0.jar!/app.properties", "f:/m2/demo-1.0.jar!/com/demo/App.CLASS"]);
+    });
+
+    it("doesn't ask the archives for a query that was superseded", async () => {
+      const first = deferred<ReturnType<typeof fm>[]>();
+      const findLibraryFiles = vi.fn(async (_query: string, _limit: number) => []);
+      const { c } = setup({
+        findFiles: vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue([]),
+        findLibraryFiles,
+      });
+      c.run({ query: "a", tab: "files", includeNonProject: true, extra: {} });
+      c.run({ query: "app", tab: "files", includeNonProject: true, extra: {} });
+      await flush();
+      first.resolve([fm("a.txt")]);
+      await flush();
+      expect(findLibraryFiles.mock.calls.map(([q]) => q)).toEqual(["app"]);
+    });
+
+    it("shows the project's files before the archives have been read", async () => {
+      const pending = deferred<ReturnType<typeof lib>[]>();
+      const { c, last } = setup({
+        findFiles: async () => [fm("src/app.yml")],
+        findLibraryFiles: () => pending.promise,
+      });
+      c.run({ query: "app", tab: "all", includeNonProject: true, extra: {} });
+      await flush();
+      expect(last().sections.get("files")).toMatchObject({ loading: true, items: [{ key: "f:/p/src/app.yml" }] });
+      pending.resolve([lib("app.properties", 1)]);
+      await flush();
+      expect(last().sections.get("files")).toMatchObject({
+        loading: false,
+        items: [{ key: "f:/p/src/app.yml" }, { key: "f:/m2/demo-1.0.jar!/app.properties" }],
+      });
+    });
+  });
+
   it.each(["all", "symbols"] as const)("finds database tables from the editor in %s", async (tab) => {
     const open = vi.fn();
     const { c, last } = setup({

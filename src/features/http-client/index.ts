@@ -232,10 +232,10 @@ export function activate(): () => void {
       },
       {
         id: FIND_FEIGN_CLIENTS,
-        title: "Find Feign Clients",
+        title: "Find Clients",
         category: "Navigate",
         icon: "search",
-        keywords: ["spring", "feign", "client", "endpoint", "caller"],
+        keywords: ["spring", "feign", "client", "endpoint", "caller", "resttemplate", "webclient", "restclient"],
         when: SPRING_WHEN,
         run: ({ arg }) => navigateFeign("clients", arg),
       },

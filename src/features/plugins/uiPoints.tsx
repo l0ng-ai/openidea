@@ -164,6 +164,9 @@ const CONTEXT_MENUS: Record<string, ContextMenuId> = {
   "renderedDoc.context": "renderedDoc",
 };
 
+/** Menus whose entry is tied to a file, so their `when` can test the resource keys. */
+const RESOURCE_MENUS: ReadonlySet<ContextMenuId> = new Set(["projectView", "editorTab", "openIn", "editor"]);
+
 const contextItems = new Map<string, { pluginId: string; decl: MenuDecl }>();
 let menuSeq = 0;
 
@@ -232,8 +235,7 @@ export function pluginMenuItems(
 ): MenuItem[] {
   const out: MenuItem[] = [];
   const groups = new Map<string, MenuItem[]>();
-  const resource =
-    menu === "projectView" || menu === "editorTab" || menu === "openIn" ? resourceWhenContext(paths, dirs) : undefined;
+  const resource = RESOURCE_MENUS.has(menu) ? resourceWhenContext(paths, dirs) : undefined;
   const evalCtx =
     resource || projectView || renderedDoc
       ? {

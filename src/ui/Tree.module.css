@@ -300,10 +300,3 @@
 .noMatch .speedQuery {
   color: var(--danger);
 }
-
-.row > .rowMenu {
-  flex: none;
-  margin-inline-start: auto;
-  width: var(--h-list-row);
-  height: var(--h-list-row);
-}
