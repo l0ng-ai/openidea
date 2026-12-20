@@ -1071,6 +1071,7 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
   const [history, setHistory] = useState(() => readHistory("evaluate"));
   const [historyMenu, setHistoryMenu] = useState(false);
   const historyPos = useRef(-1);
+  const selected = useRef(false);
   const expressionRow = useRef<HTMLDivElement>(null);
   const field = useRef<TextFieldHandle>(null);
   const resultTitleId = useId();
@@ -1180,11 +1181,22 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
                 historyPos.current = -1;
                 completion.onInput();
               }}
-              onKeyDownFirst={(e) => completion.onKeyDown(e)}
+              onKeyDownFirst={(e, view) => {
+                // An IME's keys (Esc cancelling a composition) stay in the field, as a textarea's do.
+                if (isImeKey(e) || view.composing) {
+                  e.stopPropagation();
+                  return false;
+                }
+                return completion.onKeyDown(e);
+              }}
+              onSelectionChange={completion.close}
               onKeyDown={onKeyDown}
               onBlur={completion.close}
               onFocus={() => {
                 setHistoryMenu(false);
+                // First focus only: coming back (from a Vim search, say) keeps the selection.
+                if (selected.current) return;
+                selected.current = true;
                 const view = field.current?.view();
                 view?.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
               }}

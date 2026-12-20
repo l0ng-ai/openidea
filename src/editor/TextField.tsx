@@ -114,6 +114,7 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
   const view = useRef<EditorView | null>(null);
   const wrapCompartment = useRef(new Compartment());
   const readOnlyCompartment = useRef(new Compartment());
+  const placeholderCompartment = useRef(new Compartment());
   // The handlers change every render; the view is built once and reads them through refs.
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
@@ -147,7 +148,7 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
               keydown: (event, current) => onKeyDownFirstRef.current?.(event, current) === true,
             }),
           ),
-          ...(placeholder ? [cmPlaceholder(placeholder)] : []),
+          placeholderCompartment.current.of(placeholder ? cmPlaceholder(placeholder) : []),
           embeddedEditorExtensions(path),
           EditorView.updateListener.of((update) => {
             if (!update.docChanged) {
@@ -215,11 +216,20 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
   }, [readOnly]);
 
   useLayoutEffect(() => {
+    view.current?.dispatch({
+      effects: placeholderCompartment.current.reconfigure(placeholder ? cmPlaceholder(placeholder) : []),
+    });
+  }, [placeholder]);
+
+  useLayoutEffect(() => {
     const editor = view.current;
-    if (!editor || editor.state.doc.toString() === value) return;
+    if (!editor) return;
+    // The document splits lines on CRLF too, so compare and place the caret in its own terms.
+    const text = editor.state.toText(value);
+    if (editor.state.doc.eq(text)) return;
     editor.dispatch({
-      changes: { from: 0, to: editor.state.doc.length, insert: value },
-      selection: { anchor: value.length },
+      changes: { from: 0, to: editor.state.doc.length, insert: text },
+      selection: { anchor: text.length },
       annotations: fieldEcho.of(true),
     });
   }, [value]);

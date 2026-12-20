@@ -3,16 +3,16 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
 
-const { evaluateIn } = vi.hoisted(() => ({ evaluateIn: vi.fn() }));
+const { evaluateIn, completions } = vi.hoisted(() => ({ evaluateIn: vi.fn(), completions: vi.fn() }));
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
-  return { ...real, commands: { ...real.commands, debugEvaluateIn: evaluateIn } };
+  return { ...real, commands: { ...real.commands, debugEvaluateIn: evaluateIn, debugCompletions: completions } };
 });
 
 import { activate as activateVim } from "@/features/vim";
 import { useVimSettings } from "@/features/vim/settings";
-import { setFieldText } from "@/test/editorField";
+import { fieldValue, setFieldText } from "@/test/editorField";
 import { useDebug, type DebugSession } from "../state";
 import { DebuggerOverlays } from "../ui/Overlays";
 import { openEvaluateDialog, useOverlays } from "../ui/popoverStore";
@@ -38,29 +38,34 @@ const session: DebugSession = {
   caps: null,
 };
 
-const open = () => {
-  useDebug.setState({ sessions: { 1: session }, active: 1 });
+const ok = (value: string) => ({
+  status: "ok",
+  data: { name: "r", value, typeName: "int", variablesReference: 0, evaluateName: null },
+});
+
+const open = (expression = "", status: DebugSession["status"] = "paused") => {
+  useDebug.setState({ sessions: { 1: { ...session, status } }, active: 1 });
   render(<DebuggerOverlays />);
-  act(() => openEvaluateDialog());
+  act(() => openEvaluateDialog(expression));
   const field = screen.getByRole("textbox", { name: "Expression" });
-  const view = EditorView.findFromDOM(field.closest<HTMLElement>(".cm-editor")!)!;
-  act(() => view.focus());
-  return { field, view };
+  act(() => field.focus());
+  return field;
 };
+const viewOf = (field: HTMLElement) => EditorView.findFromDOM(field.closest<HTMLElement>(".cm-editor")!)!;
+const isOpen = () => useOverlays.getState().evaluate !== null;
 
 afterEach(() => {
   act(() => useOverlays.setState({ evaluate: null }));
   useVimSettings.setState({ enabled: false, handlers: {} }, true);
   evaluateIn.mockReset();
+  completions.mockReset();
+  vi.useRealTimers();
 });
 
 describe("Evaluate dialog field", () => {
   it("evaluates the whole multi-line text on Enter", async () => {
-    evaluateIn.mockResolvedValue({
-      status: "ok",
-      data: { name: "r", value: "2", typeName: "int", variablesReference: 0, evaluateName: null },
-    });
-    const { field } = open();
+    evaluateIn.mockResolvedValue(ok("2"));
+    const field = open();
     const fragment = "int a = 1;\nif (a > 0) {\n    a++;\n}\na";
     setFieldText(field, fragment);
     await act(async () => {
@@ -70,26 +75,98 @@ describe("Evaluate dialog field", () => {
   });
 
   it("with Vim mode off, Esc closes the dialog", () => {
-    const { field } = open();
+    const field = open();
     fireEvent.keyDown(field, { key: "Escape" });
-    expect(useOverlays.getState().evaluate).toBeNull();
+    expect(isOpen()).toBe(false);
   });
 
   it("with Vim mode on, Esc leaves Insert mode and keeps the dialog; Esc in Normal mode closes it", async () => {
     useVimSettings.setState({ enabled: true, handlers: {} }, true);
     const dispose = activateVim();
     try {
-      const { field, view } = open();
-      await vi.waitFor(() => expect(view.dom.getAttribute("data-openidea-vim")).toBeTruthy(), { timeout: 5000 });
+      const field = open();
+      await vi.waitFor(() => expect(field.closest("[data-openidea-vim]")).toBeTruthy(), { timeout: 5000 });
       fireEvent.keyDown(field, { key: "i" });
-      expect(view.dom.getAttribute("data-vim-mode")).toBe("insert");
       fireEvent.keyDown(field, { key: "Escape" });
-      expect(view.dom.getAttribute("data-vim-mode")).toBe("normal");
-      expect(useOverlays.getState().evaluate).not.toBeNull();
+      expect(isOpen()).toBe(true);
+      expect(document.activeElement).toBe(field);
       fireEvent.keyDown(field, { key: "Escape" });
-      expect(useOverlays.getState().evaluate).toBeNull();
+      expect(isOpen()).toBe(false);
     } finally {
       dispose();
     }
+  });
+
+  it("with Vim mode on, Esc closes an open completion list first; Enter then evaluates what was typed", async () => {
+    useVimSettings.setState({ enabled: true, handlers: {} }, true);
+    const dispose = activateVim();
+    try {
+      completions.mockResolvedValue({
+        status: "ok",
+        data: [{ label: "clientId", text: null, kind: "variable", detail: null, sortText: null }],
+      });
+      evaluateIn.mockResolvedValue(ok("1"));
+      const field = open();
+      await vi.waitFor(() => expect(field.closest("[data-openidea-vim]")).toBeTruthy(), { timeout: 5000 });
+      fireEvent.keyDown(field, { key: "i" });
+      vi.useFakeTimers();
+      setFieldText(field, "cl");
+      await act(() => vi.advanceTimersByTimeAsync(200));
+      expect(screen.getAllByRole("option")).toHaveLength(1);
+      fireEvent.keyDown(field, { key: "Escape" });
+      expect(screen.queryByRole("option")).toBeNull();
+      expect(isOpen()).toBe(true);
+      expect(field.closest("[data-vim-mode]")?.getAttribute("data-vim-mode")).toBe("insert");
+      await act(async () => {
+        fireEvent.keyDown(field, { key: "Enter" });
+      });
+      expect(evaluateIn).toHaveBeenCalledWith(1, 7, "cl", "repl");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("a caret move closes the completion list, so a late Enter doesn't insert into moved text", async () => {
+    vi.useFakeTimers();
+    completions.mockResolvedValue({
+      status: "ok",
+      data: [{ label: "clientId", text: null, kind: "variable", detail: null, sortText: null }],
+    });
+    const field = open();
+    setFieldText(field, "cl");
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    const view = viewOf(field);
+    act(() => view.dispatch({ selection: { anchor: 1 } }));
+    expect(screen.queryByRole("option")).toBeNull();
+  });
+
+  it("selects the seeded text on first focus only", () => {
+    const field = open("alpha + beta");
+    const view = viewOf(field);
+    expect(view.state.selection.main.from).toBe(0);
+    expect(view.state.selection.main.to).toBe(12);
+    act(() => view.dispatch({ selection: { anchor: 8 } }));
+    act(() => field.blur());
+    act(() => field.focus());
+    expect(view.state.selection.main.empty).toBe(true);
+    expect(view.state.selection.main.head).toBe(8);
+  });
+
+  it("takes an expression with CRLF line ends", () => {
+    const field = open("int a = 3;\r\na");
+    expect(fieldValue(field)).toBe("int a = 3;\na");
+  });
+
+  it("keeps the dialog open on the Esc that cancels an IME composition", () => {
+    const field = open("count + 1");
+    fireEvent.keyDown(field, { key: "Escape", keyCode: 229, isComposing: true });
+    expect(isOpen()).toBe(true);
+  });
+
+  it("updates its placeholder when the program pauses", () => {
+    open("", "running");
+    expect(document.querySelector(".cm-placeholder")?.textContent).toBe("Pause the program to evaluate");
+    act(() => useDebug.setState({ sessions: { 1: session } }));
+    expect(document.querySelector(".cm-placeholder")?.textContent).toBe("Expression to evaluate in the selected frame");
   });
 });

@@ -24,6 +24,8 @@ const textOf = (el: Field) => ("view" in el ? (el.view()?.state.doc.toString() ?
 const caretOf = (el: Field) =>
   "view" in el ? (el.view()?.state.selection.main.head ?? 0) : (el.selectionStart ?? el.value.length);
 const domOf = (el: Field | null) => (el && "view" in el ? (el.view()?.contentDOM ?? null) : el);
+/** The visible box: an editor's content element is as tall as its whole, scrolled text. */
+const anchorOf = (el: Field | null) => (el && "view" in el ? (el.view()?.dom ?? null) : el);
 
 function placeCaret(el: Field, at: number) {
   if (!("view" in el)) {
@@ -195,15 +197,21 @@ export function useExpressionCompletion(
         accept(shown[Math.min(index, shown.length - 1)]!);
         return true;
       }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        close();
+        return true;
+      }
       if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End") close();
       return false;
     },
     close,
     popup:
-      open && domOf(field.current) ? (
+      open && anchorOf(field.current) ? (
         <Popup
           open
-          anchor={domOf(field.current)!}
+          anchor={anchorOf(field.current)!}
           placement="bottom-start"
           autoFocus={false}
           restoreFocus={false}
