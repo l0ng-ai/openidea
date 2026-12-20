@@ -186,6 +186,23 @@ describe("showCachedListings", () => {
     expect(s.cached).toBeNull();
   });
 
+  it("keeps the tree cached and read-only when a folder cannot be re-read", async () => {
+    // A disconnect mid-reload: the read fails with something other than notFound, so the
+    // cached entry stays and the refresh counts as failed.
+    const fs = {
+      readDir: async (_path: string): Promise<FileEntry[]> => {
+        throw new IpcError({ kind: "unavailable", message: "connection lost" });
+      },
+    } as ProjectFs;
+    setProjectFsForTests(fs, ROOT);
+    initProjectTree(ROOT, "app");
+    await showCachedListings(ROOT, new Map([[ROOT, [entry(`${ROOT}/a.txt`)]]]), new Set(), 1);
+    const s = useProjectTree.getState();
+    expect(s.cached).toEqual({ savedAtMs: 1 });
+    expect(names(ROOT)).toEqual(["a.txt"]);
+    expect(isReadOnlyPath(`${ROOT}/a.txt`)).toBe(true);
+  });
+
   it("ignores a cache of another root", async () => {
     fakeFs({}).release();
     initProjectTree(ROOT, "app");

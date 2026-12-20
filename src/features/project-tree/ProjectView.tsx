@@ -1092,9 +1092,9 @@ export function ProjectView() {
       n.member || n.virtualFolder
         ? Promise.resolve()
         : n.dir
-          ? loadDir(n.path)
+          ? loadDir(n.path).then(() => {})
           : isArchiveNode(n)
-            ? loadDir(archiveRoot(n.path))
+            ? loadDir(archiveRoot(n.path)).then(() => {})
             : loadOutline(n.path),
     [],
   );
