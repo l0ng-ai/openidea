@@ -1428,7 +1428,6 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
         <Tree<ChangeNode>
           handleRef={treeRef}
           horizontalScroll={!phone}
-          showPhoneMenu={() => true}
           roots={roots}
           getKey={(n) => n.key}
           getLabel={nodeText}

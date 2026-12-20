@@ -52,6 +52,11 @@ pub(super) fn requests_new_window(args: &[String]) -> bool {
     matches!(args, [_, flag] if flag == "--new-window")
 }
 
+/// `--new-window <file>`: the file opens in a window of its own.
+pub(super) fn opens_in_new_window(args: &[String]) -> bool {
+    args.get(1).is_some_and(|flag| flag == "--new-window")
+}
+
 /// Preserve the application's `diff` subcommand; a non-leading `diff` remains a path.
 pub fn diff_paths(args: &[String], cwd: &Path) -> Option<Vec<PathBuf>> {
     if args.get(1).map(String::as_str) != Some("diff") {
@@ -163,6 +168,13 @@ mod tests {
         assert!(!requests_new_window_for(&["--", "--new-window"]));
         assert!(!requests_new_window_for(&["--new-window", "project"]));
         assert!(!requests_new_window_for(&["--file", "--new-window"]));
+        let opens_in_new_window_for = |tail: &[&str]| {
+            let args: Vec<_> = std::iter::once("openidea").chain(tail.iter().copied()).map(str::to_owned).collect();
+            opens_in_new_window(&args)
+        };
+        assert!(opens_in_new_window_for(&["--new-window", "notes.md"]));
+        assert!(!opens_in_new_window_for(&["notes.md"]));
+        assert!(!opens_in_new_window_for(&["--", "--new-window"]));
     }
 
     #[test]

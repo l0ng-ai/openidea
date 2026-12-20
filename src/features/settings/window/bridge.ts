@@ -24,6 +24,7 @@ import {
   type EditorService,
   type OpenOptions,
 } from "@/workbench/contributions";
+import { recordNotification, useNotifications, type NotificationLevel } from "@/workbench/notificationStore";
 
 const SETTINGS_PREFIX = "settings-";
 const REQUEST_ACTIONS = "openidea://settings/request-actions";
@@ -31,6 +32,7 @@ const ACTIONS = "openidea://settings/actions";
 const EXEC = "openidea://settings/exec";
 const OPEN_FILE = "openidea://settings/open-file";
 const OPEN_INPUT = "openidea://settings/open-input";
+const NOTIFY = "openidea://settings/notify";
 
 export type ActionInfo = Pick<
   Action,
@@ -46,6 +48,23 @@ export type ActionInfo = Pick<
   | "hidden"
   | "keymap"
 >;
+
+/**
+ * What a notification carries across the window boundary: its text and where it
+ * belongs. A React body and the buttons that run in the showing window cannot
+ * cross, so a notification with a rich body is not forwarded at all.
+ */
+export interface ForwardedNotification {
+  level: NotificationLevel;
+  title: string;
+  body?: string;
+  group: string;
+  key?: string;
+  icon?: string;
+  verbatim?: boolean;
+  suppressGroupAction?: boolean;
+  time: number;
+}
 
 function currentLabel(): string | null {
   if (!isTauri()) return null;
@@ -148,6 +167,8 @@ export function installSettingsHost(): () => void {
   const disposers = [
     listen<null>(REQUEST_ACTIONS, send),
     listen<{ id: string; arg?: unknown }>(EXEC, ({ id, arg }) => void executeAction(id, arg)),
+    // The settings window has no Notifications tool window, so its balloons belong to this history.
+    listen<ForwardedNotification>(NOTIFY, (n) => void recordNotification(n)),
     listen<{ path: string; options?: OpenOptions }>(OPEN_FILE, ({ path, options }) => {
       openFileFromSettings(path, options);
     }),
@@ -219,4 +240,35 @@ export function installActionProxies(parent: string): () => void {
     off();
     disposeProxies();
   };
+}
+
+/**
+ * Settings window side: the parent keeps the notification history, so every
+ * notification listed here is recorded there once, oldest first.
+ */
+export function installNotificationForwarder(parent: string): () => void {
+  const sent = new Set<number>();
+  const flush = () => {
+    for (const n of [...useNotifications.getState().items].reverse()) {
+      if (sent.has(n.id) || !n.logged || typeof n.body !== "string") continue;
+      sent.add(n.id);
+      const forwarded: ForwardedNotification = {
+        level: n.level,
+        title: n.title,
+        body: n.body,
+        group: n.group,
+        key: n.key,
+        icon: n.icon,
+        verbatim: n.verbatim,
+        suppressGroupAction: n.suppressGroupAction,
+        time: n.time,
+      };
+      void emitTo(parent, NOTIFY, forwarded).catch(() => {});
+    }
+  };
+  const off = useNotifications.subscribe((s, prev) => {
+    if (s.items !== prev.items) flush();
+  });
+  flush();
+  return off;
 }

@@ -29,6 +29,7 @@ pub mod http;
 pub mod ios;
 pub mod java;
 pub mod jvm_icons;
+pub(crate) mod library_files;
 pub mod lsp;
 pub mod maven_placeholder;
 pub mod nav;
@@ -96,6 +97,7 @@ ide_command::domains!(
     analysis: crate::ops::analysis,
     android_preview: crate::ops::android_preview,
     assembly: crate::ops::assembly,
+    bdd: crate::ops::bdd,
     build: crate::ops::build,
     bytes: crate::ops::bytes,
     coverage: crate::ops::coverage,
@@ -132,6 +134,7 @@ ide_command::domains!(
     plugins_views: crate::plugins::views,
     project: crate::ops::project,
     refactor: crate::ops::refactor,
+    routes: crate::ops::routes,
     rst: crate::ops::rst,
     run: crate::ops::run,
     run_commands: crate::ops::run::commands,

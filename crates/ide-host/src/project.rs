@@ -77,6 +77,8 @@ pub struct Project {
     pub history: Arc<LocalHistory>,
     /// Android resource files parsed by earlier queries; empty without Android modules.
     pub(crate) android_resources: Mutex<ide_build::android_resources::ResourceIndex>,
+    /// Entries of the External Libraries archives, for Files with non-project items.
+    pub(crate) library_files: crate::ops::library_files::Cache,
     /// Undo stack of file move / rename refactorings.
     pub moves: FileMoves,
     /// Per refactoring in [`Self::moves`], where it put Git index entries: its undo moves only these back.
@@ -1302,6 +1304,7 @@ impl Host {
             documents,
             history,
             android_resources: Mutex::default(),
+            library_files: Mutex::default(),
             moves: FileMoves::new(),
             index_moves: Default::default(),
             index,
@@ -1828,6 +1831,7 @@ impl Host {
             documents,
             history,
             android_resources: Mutex::default(),
+            library_files: Mutex::default(),
             moves: FileMoves::new(),
             index_moves: Default::default(),
             index,

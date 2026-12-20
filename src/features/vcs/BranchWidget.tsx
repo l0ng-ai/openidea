@@ -405,6 +405,7 @@ export function operationActions(op: InProgress | null, conflicts: number): Popu
 const NO_BRANCHES: readonly Branch[] = [];
 const INDENT = 16;
 const ROW_HEIGHT = 24;
+const PHONE_SECTION_HEIGHT = 28;
 const SEPARATOR_HEIGHT = 9;
 const listHeight = (rows: readonly { type: string; key: string }[], rowHeight: number) =>
   Math.min(
@@ -520,7 +521,7 @@ function useBranchSubmenu() {
 /** Search, actions and the branches of one repository (the selected one, or `root`). */
 function BranchesPanel({ onClose, actions: baseActions, worktreeFor, root, fallback, onBack }: BranchesPanelProps) {
   const phone = useFormFactor((s) => s.formFactor === "phone");
-  const rowHeight = useRowHeight(phone ? 32 : ROW_HEIGHT);
+  const rowHeight = useRowHeight(ROW_HEIGHT);
   const selected = useVcs((s) => s.repo);
   const live = root === undefined || selected === root;
   const storeBranches = useVcs((s) => s.branches);
@@ -534,7 +535,7 @@ function BranchesPanel({ onClose, actions: baseActions, worktreeFor, root, fallb
   );
   const [query, setQuery] = useState("");
   const recent = useMemo(() => recentBranches(root ?? selected), [root, selected]);
-  const [active, setActive] = useState(0);
+  const [active, setActive] = useState(phone ? -1 : 0);
   const { menuFor, setMenuFor, openTagMenu } = useBranchSubmenu();
   const listRef = useRef<HTMLDivElement>(null);
   const favoritesOf = useFavoriteBranchesOf();
@@ -582,7 +583,8 @@ function BranchesPanel({ onClose, actions: baseActions, worktreeFor, root, fallb
     [branches, recent, query, actions, favorites, visibleTags, options, expanded],
   );
   const isSection = (r: BranchRow) => r.type === "section";
-  const activeIndex = pickActive(rows, active, isSection, () => preferredBranchRow(rows, query));
+  const activeIndex =
+    phone && active < 0 ? -1 : pickActive(rows, active, isSection, () => preferredBranchRow(rows, query));
   const scoped = (items: MenuItem[]) => (root ? inRepo(root, items) : items);
 
   const closeAll = () => {
@@ -695,6 +697,7 @@ function BranchesPanel({ onClose, actions: baseActions, worktreeFor, root, fallb
           items={rows}
           getKey={(r) => r.key}
           isSection={isSection}
+          sectionHeight={phone ? PHONE_SECTION_HEIGHT : undefined}
           sectionHeightOf={(r) => (r.type === "section" && !r.label ? SEPARATOR_HEIGHT : undefined)}
           renderSection={(r) =>
             r.type === "section" && r.label ? (
@@ -767,7 +770,7 @@ function MultiRepoPanel({
   current: string | null;
 }) {
   const phone = useFormFactor((s) => s.formFactor === "phone");
-  const rowHeight = useRowHeight(phone ? 32 : ROW_HEIGHT);
+  const rowHeight = useRowHeight(ROW_HEIGHT);
   const branchRoots = useVcs((s) => s.branchRoots);
   const heads = useVcs((s) => s.heads);
   const operations = useVcs((s) => s.operations);
@@ -777,7 +780,7 @@ function MultiRepoPanel({
   const recent = useMemo(() => recentBranches(current), [current]);
   const [tags, setTags] = useState<string[]>([]);
   const [query, setQuery] = useState("");
-  const [active, setActive] = useState(0);
+  const [active, setActive] = useState(phone ? -1 : 0);
   const [expanded, setOpen] = useExpanded("multi");
   const options = usePopupOptions();
   const sync = useWorkflowSettings((s) => s.vcs.git.syncBranchOperations);
@@ -877,7 +880,8 @@ function MultiRepoPanel({
     [repos, all, query, actions, expanded, favorites, current, recent, visibleTags, options, sync],
   );
   const isSection = (r: RepoRow) => r.type === "section" || r.type === "notice";
-  const activeIndex = pickActive(rows, active, isSection, () => preferredRepoRow(rows, query));
+  const activeIndex =
+    phone && active < 0 ? -1 : pickActive(rows, active, isSection, () => preferredRepoRow(rows, query));
 
   const closeAll = () => {
     setMenuFor(null);
@@ -1082,6 +1086,7 @@ function MultiRepoPanel({
           items={rows}
           getKey={(r) => r.key}
           isSection={isSection}
+          sectionHeight={phone ? PHONE_SECTION_HEIGHT : undefined}
           sectionHeightOf={(r) => (r.type === "section" && !r.label ? SEPARATOR_HEIGHT : undefined)}
           renderSection={(r) =>
             r.type === "notice" ? (
