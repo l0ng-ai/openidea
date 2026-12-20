@@ -24,7 +24,7 @@ pub(in crate::ops) fn scope_for(project: &Project, path: &Path) -> IdeResult<Sco
     })
 }
 
-pub(super) fn cache_at(window_root: &Path, cache: &Path, root: &Path) -> PathBuf {
+pub(in crate::ops) fn cache_at(window_root: &Path, cache: &Path, root: &Path) -> PathBuf {
     if root == window_root { cache.to_owned() } else { cache.join(crate::project::project_key(root)) }
 }
 
@@ -175,7 +175,7 @@ pub(super) fn load_scopes_with(root: &Path, scopes: &[Scope], load: impl Fn(&Sco
     combined
 }
 
-pub(super) fn load_project(project: &Project, config: &Path) -> IdeResult<BuildModel> {
+pub(in crate::ops) fn load_project(project: &Project, config: &Path) -> IdeResult<BuildModel> {
     Ok(load_scopes(&project.root, &scopes(project, config)?))
 }
 

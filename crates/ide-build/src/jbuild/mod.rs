@@ -541,6 +541,24 @@ enum Reactor<'a> {
     Gradle(&'a crate::GradleModel),
 }
 
+/// Converts an absolute linked-workspace reactor directory back to the path used inside its
+/// member's build cache. Workspace aggregation stores linked Maven projects as absolute paths,
+/// while each member's Java build records the reactor relative to that member root.
+fn maven_reactor_cache_key(top: &maven::MavenProject) -> String {
+    let dir = Path::new(&top.dir);
+    let Some(owner) = top.project_root.as_deref().map(Path::new) else {
+        return top.dir.clone();
+    };
+    if let Ok(relative) = dir.strip_prefix(owner) {
+        return relative.to_string_lossy().replace('\\', "/");
+    }
+    let owner = dunce::canonicalize(owner).unwrap_or_else(|_| owner.to_path_buf());
+    let dir = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    dir.strip_prefix(&owner)
+        .map(|relative| relative.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| top.dir.clone())
+}
+
 impl Reactor<'_> {
     /// Project-relative folder of the reactor.
     fn rel_dir(&self) -> &str {
@@ -553,7 +571,7 @@ impl Reactor<'_> {
     /// Where its state and outputs live under the cache (`java-build/<key>`).
     fn key(&self) -> String {
         match self {
-            Reactor::Maven(top) => top.dir.clone(),
+            Reactor::Maven(top) => maven_reactor_cache_key(top),
             Reactor::Gradle(g) if g.dir.is_empty() => "_gradle".into(),
             Reactor::Gradle(g) => format!("{}/_gradle", g.dir),
         }
@@ -1013,10 +1031,17 @@ pub enum Target<'p> {
 
 fn module_reactor<'a>(root: &Path, model: &'a BuildModel, module: &Path) -> Option<Reactor<'a>> {
     let rel = module.strip_prefix(root).unwrap_or(module).to_string_lossy().replace('\\', "/");
-    if let Some(m) = &model.maven
-        && let Some(top) = maven_reactor_dir(m, &rel)
-    {
-        return Some(Reactor::Maven(top));
+    if let Some(m) = &model.maven {
+        if let Some(top) = maven_reactor_dir(m, &rel) {
+            return Some(Reactor::Maven(top));
+        }
+        // Workspace aggregation stores linked project directories as absolute paths so
+        // independent reactors remain distinguishable from the window's own reactor.
+        if let Some(project) = m.projects.iter().find(|p| subdir(root, &p.dir) == module)
+            && let Some(top) = maven_reactor_dir(m, &project.dir)
+        {
+            return Some(Reactor::Maven(top));
+        }
     }
     model.gradle_for_module(root, module).map(Reactor::Gradle)
 }

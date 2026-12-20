@@ -140,14 +140,17 @@ pub(crate) async fn resolve_launch(
     let build = policy != BuildPolicy::NoBuild;
     let full = policy == BuildPolicy::Rebuild;
     let build_kind = if full { compile::BuildKind::Rebuild } else { compile::BuildKind::Build };
-    let (model, external, mut delegated, is_maven, non_java, served, needs_cleanup) = {
+    let (model, workspace_model, external, mut delegated, is_maven, non_java, served, needs_cleanup) = {
         let scope = scope.clone();
         let launches = launches.clone();
         let module = module.clone();
+        let project = project.clone();
+        let config = host.config_dir.clone();
         tokio::task::spawn_blocking(move || {
             launches.snapshots.lock().initialize();
             let root = &scope.root;
             let model = load_launch_model(&scope);
+            let workspace_model = workspace::load_project(&project, &config).ok();
             let non_java = build && compile::launch_has_non_java_sources(root, &model, &module, test);
             let is_maven = is_maven_module(root, &model, &module);
             let served = served_by_service(root, &model, &scope.settings, &module);
@@ -155,7 +158,16 @@ pub(crate) async fn resolve_launch(
             let delegated =
                 build && delegates_to_external_build(is_maven, policy, non_java, needs_cleanup, prefer_maven);
             let external = non_java || delegated;
-            (std::sync::Arc::new(model), external, delegated, is_maven, non_java, served, needs_cleanup)
+            (
+                std::sync::Arc::new(model),
+                workspace_model,
+                external,
+                delegated,
+                is_maven,
+                non_java,
+                served,
+                needs_cleanup,
+            )
         })
         .await
         .map_err(|e| IdeError::internal(e.to_string()))?
@@ -274,6 +286,8 @@ pub(crate) async fn resolve_launch(
     };
     let lsp_ms = started.elapsed().as_millis();
     let data_dir = host.local_data_dir.clone();
+    let workspace_root = project.root.clone();
+    let workspace_cache = project.build_cache_dir();
     let cancel = cancel.clone();
     tokio::task::spawn_blocking(move || {
         let _external_build = external_build;
@@ -326,6 +340,11 @@ pub(crate) async fn resolve_launch(
             let maven_cp =
                 compile::module_classpaths(root, &model, &probed, test, include_provided, local_repo, cache, &cancel);
             merge_maven_launch_classpath(&mut class_paths, &mut info, maven_cp, &snapshotted)?;
+            if let Some(workspace_model) = workspace_model.as_ref() {
+                let artifacts =
+                    workspace_maven_artifacts(&workspace_root, &workspace_cache, workspace_model, &module, test);
+                replace_workspace_maven_classpath(&mut class_paths, &artifacts);
+            }
         } else {
             append_unique_class_paths(&mut class_paths, std::mem::take(&mut info.class_paths));
         }
@@ -555,12 +574,14 @@ async fn resolve_launch_without_jdtls(
 ) -> IdeResult<JavaLaunchInfo> {
     let started = std::time::Instant::now();
     let kind = if policy == BuildPolicy::Rebuild { compile::BuildKind::Rebuild } else { compile::BuildKind::Build };
-    let (model, built, by_service) = {
+    let config = host.config_dir.clone();
+    let (model, workspace_model, built, by_service) = {
         let (scope, module, cancel, events) = (scope.clone(), module.clone(), cancel.clone(), events.clone());
         let (service, data_dir) = (host.java_build.clone(), host.local_data_dir.clone());
         let structure_project = project.clone();
         tokio::task::spawn_blocking(move || {
             let model = load_launch_model(&scope);
+            let workspace_model = workspace::load_project(&structure_project, &config).ok();
             let aggregator = is_maven_aggregator(&scope.root, &model, &module);
             let on_event = |event: BuildEvent| {
                 if let Some(events) = &events {
@@ -568,7 +589,7 @@ async fn resolve_launch_without_jdtls(
                 }
             };
             if policy == BuildPolicy::NoBuild && !aggregator {
-                return (model, None, false);
+                return (model, workspace_model, None, false);
             }
             if served_by_service(&scope.root, &model, &scope.settings, &module)
                 && !compile::launch_has_non_java_sources(&scope.root, &model, &module, test)
@@ -591,14 +612,14 @@ async fn resolve_launch_without_jdtls(
                             failure: outputs.failure,
                             written_classes: outputs.written_classes,
                         };
-                        return (model, Some(Ok(built)), true);
+                        return (model, workspace_model, Some(Ok(built)), true);
                     }
                     Ok(None) => {}
-                    Err(e) => return (model, Some(Err(e)), false),
+                    Err(e) => return (model, workspace_model, Some(Err(e)), false),
                 }
             }
             if policy == BuildPolicy::NoBuild {
-                return (model, None, false);
+                return (model, workspace_model, None, false);
             }
             let (root, cache_dir) = (&scope.root, &scope.cache);
             let local_repo = ide_sdk::apply::maven_local_repository(root, &scope.settings);
@@ -610,7 +631,7 @@ async fn resolve_launch_without_jdtls(
             {
                 tracing::info!(module = %module.display(), "Maven launch build is up to date");
                 let built = compile::LaunchBuild { class_dirs, failure: None, written_classes: Vec::new() };
-                return (model, Some(Ok(built)), false);
+                return (model, workspace_model, Some(Ok(built)), false);
             }
             let built = match compile::build_for_launch(root, &model, &module, test, kind, &cancel, &on_event) {
                 // No build tool: a Java project builds from its Project Structure.
@@ -633,7 +654,7 @@ async fn resolve_launch_without_jdtls(
                         &on_event,
                     );
                     match built {
-                        Some(built) => return (model, Some(built), false),
+                        Some(built) => return (model, workspace_model, Some(built), false),
                         None => Err(e),
                     }
                 }
@@ -643,7 +664,7 @@ async fn resolve_launch_without_jdtls(
             let unchanged = succeeded.and(before).filter(|before| inputs().as_ref() == Some(before));
             let class_dirs = succeeded.map(|b| b.class_dirs.clone()).unwrap_or_default();
             cache::record_build(root, cache_dir, &module, test, unchanged, &class_dirs);
-            (model, Some(built), false)
+            (model, workspace_model, Some(built), false)
         })
         .await
         .map_err(|e| IdeError::internal(e.to_string()))?
@@ -684,6 +705,8 @@ async fn resolve_launch_without_jdtls(
     let aggregator = is_maven_aggregator(&scope.root, &model, &module);
     let from_server = if aggregator { None } else { project.lsp.java_server_classpath(&module, test, cancel).await? };
     let data_dir = host.local_data_dir.clone();
+    let workspace_root = project.root.clone();
+    let workspace_cache = project.build_cache_dir();
     let cancel = cancel.clone();
     tokio::task::spawn_blocking(move || {
         let (root, cache, settings) = (&scope.root, &scope.cache, &scope.settings);
@@ -713,6 +736,13 @@ async fn resolve_launch_without_jdtls(
                 }
             },
         )?;
+        if delegated_maven {
+            if let Some(workspace_model) = workspace_model.as_ref() {
+                let artifacts =
+                    workspace_maven_artifacts(&workspace_root, &workspace_cache, workspace_model, &module, test);
+                replace_workspace_maven_classpath(&mut class_paths, &artifacts);
+            }
+        }
         info.class_paths = class_paths;
         if !by_service {
             apply_maven_system_classpath(&mut info, root, &model, &module);
@@ -970,6 +1000,148 @@ fn delegates_to_external_build(
     prefer_maven: bool,
 ) -> bool {
     is_maven && (prefer_maven || policy == BuildPolicy::Rebuild || non_java || needs_cleanup)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WorkspaceMavenArtifact {
+    group_id: String,
+    artifact_id: String,
+    version: String,
+    outputs: Vec<PathBuf>,
+}
+
+fn workspace_maven_project_dir(root: &Path, project: &ide_build::MavenProject) -> PathBuf {
+    let dir = PathBuf::from(&project.dir);
+    if dir.is_absolute() { dir } else { root.join(dir) }
+}
+
+fn workspace_maven_projects(
+    root: &Path,
+    model: &BuildModel,
+    module: &Path,
+    test: bool,
+) -> Vec<ide_build::MavenProject> {
+    let Some(maven) = &model.maven else { return Vec::new() };
+    let Some(current) =
+        maven.projects.iter().find(|project| workspace_maven_project_dir(root, project) == module).cloned()
+    else {
+        return Vec::new();
+    };
+
+    let mut pending = vec![current];
+    let mut visited = std::collections::HashSet::new();
+    let mut selected = std::collections::HashSet::new();
+    let mut linked = Vec::new();
+    while let Some(project) = pending.pop() {
+        let project_dir = workspace_maven_project_dir(root, &project);
+        if !visited.insert(project_dir.clone()) {
+            continue;
+        }
+        if project.project_root.is_some() && project.packaging != "pom" && project_dir != module {
+            if selected.insert(project_dir) {
+                linked.push(project.clone());
+            }
+        }
+        for dependency in &project.dependencies {
+            if !dependency.resolved()
+                || dependency.scope == "system"
+                || (!test && matches!(dependency.scope.as_str(), "provided" | "test"))
+            {
+                continue;
+            }
+            let Some(upstream) = maven.projects.iter().find(|candidate| {
+                candidate.group_id == dependency.group_id
+                    && candidate.artifact_id == dependency.artifact_id
+                    && dependency.version.as_ref().is_none_or(|version| version == &candidate.version)
+            }) else {
+                continue;
+            };
+            pending.push(upstream.clone());
+        }
+    }
+    linked
+}
+
+fn workspace_maven_artifacts(
+    root: &Path,
+    cache: &Path,
+    model: &BuildModel,
+    module: &Path,
+    test: bool,
+) -> Vec<WorkspaceMavenArtifact> {
+    workspace_maven_projects(root, model, module, test)
+        .into_iter()
+        .filter_map(|project| {
+            let project_dir = workspace_maven_project_dir(root, &project);
+            let project_root = project.project_root.as_deref().map(Path::new).unwrap_or(root);
+            let project_cache = workspace::cache_at(root, cache, project_root);
+            let mut outputs = Vec::new();
+            if test {
+                let test_output = project_dir.join("target/test-classes");
+                if test_output.is_dir() {
+                    outputs.push(test_output);
+                }
+            }
+            if let Some(output) =
+                ide_build::jbuild::recorded_main_output(project_root, &project_cache, model, &project_dir)
+                    .filter(|output| output.is_dir())
+            {
+                outputs.push(output);
+            } else {
+                let main_output = project_dir.join("target/classes");
+                if main_output.is_dir() {
+                    outputs.push(main_output);
+                }
+            }
+            outputs.dedup();
+            (!outputs.is_empty()).then_some(WorkspaceMavenArtifact {
+                group_id: project.group_id,
+                artifact_id: project.artifact_id,
+                version: project.version,
+                outputs,
+            })
+        })
+        .collect()
+}
+
+fn is_workspace_maven_jar(entry: &str, artifact: &WorkspaceMavenArtifact) -> bool {
+    let normalized = entry.replace('\\', "/");
+    let coordinate_dir =
+        format!("/{}/{}/{}", artifact.group_id.replace('.', "/"), artifact.artifact_id, artifact.version);
+    let file = normalized.rsplit('/').next().unwrap_or_default();
+    normalized.contains(&coordinate_dir)
+        && file.starts_with(&format!("{}-{}", artifact.artifact_id, artifact.version))
+        && file.ends_with(".jar")
+}
+
+fn replace_workspace_maven_classpath(class_paths: &mut Vec<String>, artifacts: &[WorkspaceMavenArtifact]) {
+    if artifacts.is_empty() {
+        return;
+    }
+    let mut replaced = vec![false; artifacts.len()];
+    let mut merged = Vec::with_capacity(class_paths.len());
+    for entry in class_paths.drain(..) {
+        let Some(index) = artifacts.iter().position(|artifact| is_workspace_maven_jar(&entry, artifact)) else {
+            merged.push(entry);
+            continue;
+        };
+        if !replaced[index] {
+            replaced[index] = true;
+            append_unique_class_paths(
+                &mut merged,
+                artifacts[index].outputs.iter().map(|path| path.to_string_lossy().into_owned()),
+            );
+        }
+    }
+    for (index, artifact) in artifacts.iter().enumerate() {
+        if !replaced[index] {
+            append_unique_class_paths(
+                &mut merged,
+                artifact.outputs.iter().map(|path| path.to_string_lossy().into_owned()),
+            );
+        }
+    }
+    *class_paths = merged;
 }
 
 fn same_entry(a: &str, b: &str, windows: bool) -> bool {
@@ -1648,6 +1820,70 @@ mod tests {
         assert!(!rebuild_on_jdt_errors(BuildPolicy::Make, true, 0));
         assert!(!rebuild_on_jdt_errors(BuildPolicy::Make, false, 1));
         assert!(!rebuild_on_jdt_errors(BuildPolicy::MakeAndContinueOnErrors, true, 1));
+    }
+
+    #[test]
+    fn delegated_maven_replaces_a_workspace_snapshot_with_its_output() {
+        let artifact = WorkspaceMavenArtifact {
+            group_id: "t".into(),
+            artifact_id: "core".into(),
+            version: "1.0-SNAPSHOT".into(),
+            outputs: vec![PathBuf::from("/workspace/core/target/classes")],
+        };
+        let mut class_paths = vec![
+            "/workspace/app/target/classes".into(),
+            "/repo/t/core/1.0-SNAPSHOT/core-1.0-SNAPSHOT.jar".into(),
+            "/m2/logback.jar".into(),
+        ];
+        replace_workspace_maven_classpath(&mut class_paths, &[artifact]);
+        assert_eq!(class_paths, ["/workspace/app/target/classes", "/workspace/core/target/classes", "/m2/logback.jar"]);
+    }
+
+    #[test]
+    fn delegated_maven_finds_linked_workspace_dependency_output() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let app = root.join("app");
+        let core = root.join("core");
+        std::fs::create_dir_all(core.join("target/classes")).unwrap();
+        std::fs::create_dir_all(app.join("src/main/java")).unwrap();
+        std::fs::create_dir_all(core.join("src/main/java")).unwrap();
+        std::fs::write(
+            root.join("pom.xml"),
+            "<project><groupId>t</groupId><artifactId>root</artifactId><version>1</version>             <packaging>pom</packaging><modules><module>app</module><module>core</module></modules></project>",
+        )
+        .unwrap();
+        std::fs::write(
+            app.join("pom.xml"),
+            "<project><groupId>t</groupId><artifactId>app</artifactId><version>1</version>             <dependencies><dependency><groupId>t</groupId><artifactId>core</artifactId>             <version>1.0-SNAPSHOT</version></dependency></dependencies></project>",
+        )
+        .unwrap();
+        std::fs::write(
+            core.join("pom.xml"),
+            "<project><groupId>t</groupId><artifactId>core</artifactId><version>1.0-SNAPSHOT</version></project>",
+        )
+        .unwrap();
+
+        let mut model = ide_build::load(root, &root.join("cache"), None);
+        let core_project =
+            model.maven.as_mut().unwrap().projects.iter_mut().find(|project| project.artifact_id == "core").unwrap();
+        core_project.project_root = Some(root.to_string_lossy().into_owned());
+        core_project.dir = core.to_string_lossy().into_owned();
+
+        let artifacts = workspace_maven_artifacts(root, &root.join("cache"), &model, &app, false);
+        assert_eq!(artifacts.len(), 1);
+        let mut class_paths = vec![
+            app.join("target/classes").to_string_lossy().into_owned(),
+            "/repo/t/core/1.0-SNAPSHOT/core-1.0-SNAPSHOT.jar".into(),
+        ];
+        replace_workspace_maven_classpath(&mut class_paths, &artifacts);
+        assert_eq!(
+            class_paths,
+            [
+                app.join("target/classes").to_string_lossy().into_owned(),
+                core.join("target/classes").to_string_lossy().into_owned(),
+            ]
+        );
     }
 
     #[test]
