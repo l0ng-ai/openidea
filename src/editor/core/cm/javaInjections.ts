@@ -19,7 +19,7 @@ import {
   type StringStream,
 } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
-import { java } from "@codemirror/lang-java";
+import { java, javaLanguage } from "@codemirror/lang-java";
 import {
   parseMixed,
   type Input,
@@ -367,6 +367,9 @@ const JAVA_COMMENTS: CommentHost = {
   own: (id) => (OWN_IDS[id] ? embeddedParsers()[OWN_IDS[id]] : null),
 };
 
+/** `$` is a Java identifier character (`Outer$Inner`, generated names); `@codemirror/lang-java` doesn't declare it. */
+export const javaWordChars = javaLanguage.data.of({ wordChars: "$" });
+
 /** `java()` that also parses the embedded languages of Spring annotation strings and `language=` comments. */
 export function javaWithInjections(resolve: LanguageResolver = () => null): LanguageSupport {
   const base = java();
@@ -377,6 +380,7 @@ export function javaWithInjections(resolve: LanguageResolver = () => null): Lang
   });
   return new LanguageSupport(language, [
     base.support,
+    javaWordChars,
     language.data.of({ openideaCompletion: languageIdCompletion([...LANGUAGE_IDS, "JPAQL", "HQL", "SpEL"]) }),
   ]);
 }
