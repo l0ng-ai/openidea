@@ -13,10 +13,22 @@ const MAX_TIMEOUT_MS = 2_147_483_647;
 // Splits share a request. Only the start time survives the last pane closing.
 const polls = new Map<string, StatuslinePoll>();
 const lastStarts = new Map<string, number>();
+// The last line survives the composer unmounting (tab switch), so a remount does not blank
+// the strip while the 5 s minimum between runs holds the next request back. One entry per
+// task; it is valid only for the project, host and provider it was produced for.
+const lastTexts = new Map<string, { key: string; text: string }>();
+
+function cachedText(id: string, key: string | null): string | null {
+  const entry = lastTexts.get(id);
+  if (!entry) return null;
+  if (entry.key === key) return entry.text;
+  lastTexts.delete(id);
+  return null;
+}
 
 class StatuslinePoll {
   readonly views = new Map<string, { notify: () => void; active: boolean }>();
-  text: string | null = null;
+  text: string | null;
   private request: RequestId | null = null;
   private timer?: ReturnType<typeof setTimeout>;
   private pending = true;
@@ -26,7 +38,10 @@ class StatuslinePoll {
   constructor(
     private readonly taskId: string,
     private readonly taskKey: string,
-  ) {}
+    private readonly key: string,
+  ) {
+    this.text = cachedText(taskId, key);
+  }
 
   update(busy: boolean, model: string | null, effort: string | null) {
     const prev = this.previous;
@@ -72,6 +87,8 @@ class StatuslinePoll {
     if (this.request !== id) return;
     this.request = null;
     this.text = result?.text ?? null;
+    if (this.text === null) lastTexts.delete(this.taskId);
+    else lastTexts.set(this.taskId, { key: this.key, text: this.text });
     if (result?.refreshIntervalSeconds) this.refreshAt = started + result.refreshIntervalSeconds * 1000;
     for (const view of this.views.values()) view.notify();
     this.schedule();
@@ -94,10 +111,11 @@ export function useClaudeStatusline(task: AgentTask) {
     config.find((o) => o.category === "thought_level" || o.id === "effort" || o.id === "reasoning_effort")?.current ??
     null;
   const viewId = useId();
+  const cached = cachedText(id, key);
   const subscribe = useCallback(
     (notify: () => void) => {
       if (!key) return () => {};
-      const poll = polls.get(key) ?? new StatuslinePoll(id, taskKey);
+      const poll = polls.get(key) ?? new StatuslinePoll(id, taskKey, key);
       polls.set(key, poll);
       poll.views.set(viewId, { notify, active: false });
       return () => {
@@ -111,7 +129,7 @@ export function useClaudeStatusline(task: AgentTask) {
     },
     [key, id, taskKey, viewId],
   );
-  const text = useSyncExternalStore(subscribe, () => (key ? (polls.get(key)?.text ?? null) : null));
+  const text = useSyncExternalStore(subscribe, () => (key ? (polls.get(key)?.text ?? cached) : null));
 
   useEffect(() => {
     if (!key) return;

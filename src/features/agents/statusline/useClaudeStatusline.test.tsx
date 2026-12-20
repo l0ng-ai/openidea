@@ -184,7 +184,7 @@ describe.each(["claude", "claude-acp"])("useClaudeStatusline for %s", (provider)
     second.unmount();
     const reopened = mount();
     await advance(3999);
-    expect(reopened.result.current.text).toBeNull();
+    expect(reopened.result.current.text).toBe("ready");
     await advance(1);
     expect(commands.agentStatusline).toHaveBeenCalledTimes(2);
   });
@@ -229,6 +229,20 @@ describe.each(["claude", "claude-acp"])("useClaudeStatusline for %s", (provider)
     expect(commands.agentStatusline).toHaveBeenCalledTimes(1);
     await advance(1);
     expect(commands.agentStatusline).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows the last text at once after the composer remounts and drops it when the project changes", async () => {
+    const first = mount();
+    await advance();
+    expect(first.result.current.text).toBe("ready");
+    first.unmount();
+    const second = mount();
+    expect(second.result.current.text).toBe("ready");
+    expect(commands.agentStatusline).toHaveBeenCalledTimes(1);
+    second.unmount();
+    project(true, true, "/other");
+    const third = mount();
+    expect(third.result.current.text).toBeNull();
   });
 
   it("cancels a replaced request and ignores its late reply for the same task", async () => {
