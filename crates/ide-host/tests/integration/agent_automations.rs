@@ -2744,12 +2744,31 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let confirm_id = confirm_id.expect("interactive turn must trigger McpRequest confirm dialog");
+    tokio::time::sleep(Duration::from_millis(30)).await;
     host.mcp_requests.answer("main", confirm_id, true, None).unwrap();
 
     wait_until("interactive turn finishes creating second automation", || {
         host.automations.list(Some(&root)).len() == 2
+            && host
+                .project("main")
+                .unwrap()
+                .agents
+                .task_snapshot(&tid)
+                .is_some_and(|t| t.status == ide_agent::AgentStatus::Ready)
     })
     .await;
+
+    let snap = project.agents.task_observability_snapshot(&tid).unwrap();
+    let save_inv = snap
+        .ide_mcp_invocations
+        .iter()
+        .find(|inv| inv.tool_name == "save_automation" && inv.ok)
+        .expect("server-side ledger must record save_automation invocation");
+    assert!(
+        save_inv.confirm_wait_ms >= 20,
+        "built-in save_automation must record confirm_wait_ms >= 20ms, got {}",
+        save_inv.confirm_wait_ms
+    );
 
     // 3. Recurring `Daily` automation (`allow_agent_schedule: true`):
     //    - `schedule_next_run` stores a ONE-TIME override (`nextRunOverrideMs` + `nextPromptOverride`)
