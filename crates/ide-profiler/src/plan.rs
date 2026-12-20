@@ -417,7 +417,10 @@ fn jfr(root: &Path, config: &RunConfig, out: &Path, mode: ProfileMode) -> Profil
     }
     let mut launch = config.clone();
     let options = [
-        format!("-XX:StartFlightRecording=settings=profile,dumponexit=true,filename={file_name}"),
+        format!(
+            "-XX:StartFlightRecording=name={},settings=profile,dumponexit=true,filename={file_name}",
+            crate::jfr_dump::RECORDING_NAME
+        ),
         // The default 64 frames cut deep stacks short, and a cut stack has no root.
         s("-XX:FlightRecorderOptions=stackdepth=512"),
     ];
@@ -746,7 +749,7 @@ mod tests {
                     assert_eq!(profiler, "JFR");
                     let file = dir.path().join("recording.jfr");
                     let recording = format!(
-                        "-XX:StartFlightRecording=settings=profile,dumponexit=true,filename={}",
+                        "-XX:StartFlightRecording=name=openidea,settings=profile,dumponexit=true,filename={}",
                         file.display()
                     );
                     // VM options, then the program's own: the recording goes before the main class.

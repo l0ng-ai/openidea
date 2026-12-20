@@ -133,12 +133,17 @@ async function prepare(config: RunConfig, mode: ProfileMode): Promise<ExecutorLa
       })();
     },
     // The profile lists the objects alive when the JVM exits, so collect first (a stopped program is not collected).
+    // Stop on Windows ends a JFR-recording JVM before it writes the recording, so it writes it first.
     beforeStop:
       mode === "liveObjects"
         ? async (runId) => {
             collected = await call(commands.profilerGcBeforeStop(runId)).catch(() => 0);
           }
-        : undefined,
+        : spec.kind === "jfr"
+          ? async (runId) => {
+              await call(commands.profilerJfrDumpBeforeStop(runId, spec)).catch(() => false);
+            }
+          : undefined,
   };
 }
 
