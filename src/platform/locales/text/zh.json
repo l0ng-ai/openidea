@@ -13006,7 +13006,7 @@
   "Use Find Usages (⌥F7) on a symbol to see its usages here": "对符号使用查找用法 (⌥F7)，即可在此查看其用法",
   "Use Find in Files ({key}) and choose “Open in Find Window”.": "使用“在文件中查找”（{key}），然后选择“在查找窗口中打开”。",
   "Use Flutter Device": "使用 Flutter 设备",
-  "Use HTTPS or local HTTP. Omit credentials, query and fragment.": "使用 HTTPS 或本机 HTTP 地址，不含凭据、查询参数或片段。",
+  "Use HTTPS or local/LAN HTTP. Omit credentials, query and fragment.": "使用 HTTPS 或本机/局域网 HTTP 地址，不含凭据、查询参数或片段。",
   "Use IF EXISTS syntax": "使用 IF EXISTS 语法",
   "Use Local Branch": "使用本地分支",
   "Use Maven Daemon (mvnd)": "使用 Maven Daemon (mvnd)",
