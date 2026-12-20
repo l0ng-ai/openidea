@@ -18,6 +18,8 @@ pub(crate) struct Timeline {
     plan: Option<usize>,
     /// Subagent cards, by the subagent's session id.
     cards: HashMap<String, usize>,
+    /// Cursor can replay a launch tool before or after the card that replaces it.
+    launch_tools: HashMap<String, usize>,
     /// Session messages, by message id.
     messages: HashMap<String, usize>,
     /// The next agent text starts an entry of its own (see [`Timeline::seal`]).
@@ -53,8 +55,23 @@ impl Timeline {
     pub(crate) fn isolate_session(&mut self, start: usize) {
         self.tools.retain(|_, index| *index >= start);
         self.cards.retain(|_, index| *index >= start);
+        self.launch_tools.retain(|_, index| *index >= start);
         self.messages.retain(|_, index| *index >= start);
         self.plan = self.plan.filter(|index| *index >= start);
+    }
+
+    pub fn archive_cards(&mut self) {
+        self.cards.clear();
+        self.launch_tools.clear();
+    }
+
+    pub fn truncate(&mut self, len: usize) {
+        self.entries.truncate(len);
+        self.launch_tools.retain(|_, index| *index < len);
+        *self = Self {
+            launch_tools: std::mem::take(&mut self.launch_tools),
+            ..Self::from_entries(std::mem::take(&mut self.entries))
+        };
     }
 
     pub fn push(&mut self, entry: AgentEntry) -> usize {
@@ -90,6 +107,9 @@ impl Timeline {
             }
             "tool_call" => {
                 let id = str_field(update, "toolCallId");
+                if self.launch_tools.contains_key(&id) {
+                    return out;
+                }
                 let entry = AgentEntry::Tool {
                     id: id.clone(),
                     title: str_field(update, "title"),
@@ -239,10 +259,12 @@ impl Timeline {
     /// Adds or updates the card of subagent `id` from its `subagent_update`; returns the
     /// card's index and whether the subagent just stopped working.
     pub fn subagent(&mut self, id: &str, update: &Value, now: f64) -> (usize, bool) {
-        let index = match self.cards.get(id) {
-            Some(&i) => i,
+        let existing = self.cards.get(id).copied();
+        let announce = is_announcement(update);
+        let index = match existing {
+            Some(i) => i,
             None => {
-                let i = self.push(AgentEntry::Subagent {
+                let card = AgentEntry::Subagent {
                     id: id.to_owned(),
                     title: None,
                     description: None,
@@ -255,7 +277,21 @@ impl Timeline {
                     started_ms: now,
                     ended_ms: None,
                     cancellable: false,
-                });
+                };
+                let launch = update
+                    .pointer("/_meta/cursor/toolCallId")
+                    .and_then(Value::as_str)
+                    .filter(|call| announce && !call.trim().is_empty());
+                // Windows already address later entries by index.
+                let i = if let Some(index) = launch.and_then(|call| self.tools.remove(call)) {
+                    self.entries[index] = card;
+                    index
+                } else {
+                    self.push(card)
+                };
+                if let Some(call) = launch {
+                    self.launch_tools.insert(call.to_owned(), i);
+                }
                 self.cards.insert(id.to_owned(), i);
                 i
             }
@@ -265,6 +301,17 @@ impl Timeline {
         else {
             return (index, false);
         };
+        // A replayed announcement may supply missing details after the child has stopped.
+        if announce && existing.is_some() {
+            for (field, key) in [(title, "title"), (description, "description")] {
+                if field.as_deref().is_none_or(str::is_empty)
+                    && let Some(value) = update[key].as_str().filter(|v| !v.is_empty())
+                {
+                    *field = Some(value.to_owned());
+                }
+            }
+            return (index, false);
+        }
         // Patch semantics: an omitted field is unchanged, `null` clears it.
         if let Some(v) = update.get("title") {
             *title = v.as_str().map(str::to_owned);
@@ -380,6 +427,10 @@ impl Timeline {
 
 fn str_field(v: &Value, key: &str) -> String {
     v.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
+}
+
+pub(crate) fn is_announcement(update: &Value) -> bool {
+    update.pointer("/_meta/openidea/announce").and_then(Value::as_bool) == Some(true)
 }
 
 /// The status a subagent `state` reports, with its error message; `None` for an unknown state.
