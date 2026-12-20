@@ -355,7 +355,6 @@
   font: inherit;
   color: inherit;
   text-align: left;
-  cursor: pointer;
   border-radius: var(--radius-small);
 }
 
