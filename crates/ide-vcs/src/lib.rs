@@ -1292,6 +1292,11 @@ impl Repo {
         let _scope = self.execution_scope();
         status::status(self)
     }
+    /// Like [`Self::status`], stopping promptly when `cancel` is cancelled.
+    pub fn status_cancellable(&self, cancel: &CancellationToken) -> IdeResult<Vec<FileStatus>> {
+        let _scope = self.execution_scope();
+        status::status_cancellable(self, Some(cancel))
+    }
     pub fn ignored_files(&self) -> IdeResult<Vec<FileStatus>> {
         let _scope = self.execution_scope();
         status::ignored_files(self)
@@ -1311,6 +1316,26 @@ impl Repo {
         }
         self.include_index_spellings(&mut rel);
         status::status_paths(self, &rel)
+    }
+    /// Like [`Self::status_paths`], stopping promptly when `cancel` is cancelled.
+    pub fn status_paths_cancellable(
+        &self,
+        paths: &[PathBuf],
+        cancel: &CancellationToken,
+    ) -> IdeResult<Vec<FileStatus>> {
+        let _scope = self.execution_scope();
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        if paths.is_empty() {
+            return status::status_paths_cancellable(self, &[], Some(cancel));
+        }
+        let mut rel: Vec<String> = paths.iter().filter_map(|p| self.given_rel_path(p).ok()).collect();
+        if rel.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.include_index_spellings(&mut rel);
+        status::status_paths_cancellable(self, &rel, Some(cancel))
     }
     pub fn branch_info(&self) -> IdeResult<BranchInfo> {
         let _scope = self.execution_scope();

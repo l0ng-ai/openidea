@@ -6597,6 +6597,12 @@ impl Task {
             let previous: Vec<_> = turn_diffs.iter().map(|diff| diff.path.0.clone()).collect();
             (index, reported, anchor.cloned(), previous, unreported_writes(&entries[index..], *sent_ms))
         };
+        // Dropping `refresh_turn_previews` (e.g. when `tokio::select!` ends `stream_turn_previews`
+        // at turn completion) cancels any in-flight `gix` walk instead of letting it run on top of
+        // `record_turn_changes`.
+        let cancel = ide_core::CancellationToken::new();
+        let _cancel_guard = cancel.clone().drop_guard();
+        let cancel_worker = cancel.clone();
         let read = read_changes(&self.shared, cwd.clone(), move |wc| {
             let live;
             let changed = if let Some(changed) = &start.changed {
@@ -6604,10 +6610,13 @@ impl Task {
             } else {
                 live = match wc {
                     Some(wc) => backend_changes::changed_in_turn(wc, &start)?.1,
-                    None => worktree::changed_in_turn(&cwd, &start)?.1,
+                    None => worktree::changed_in_turn_cancellable(&cwd, &start, Some(&cancel_worker))?.1,
                 };
                 &live
             };
+            if cancel_worker.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
             worktree::turn_previews(&cwd, wc, &start, &dir, changed, &reported, &previous, writes.as_ref())
         })
         .await;

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -1418,9 +1418,19 @@ struct RepoSnapshotRow {
     renamed_from: Option<String>,
 }
 
-fn snapshot_one_repo(base: &Path, nested: bool, roots: &[PathBuf], repo: &Repo) -> IdeResult<Vec<RepoSnapshotRow>> {
+fn snapshot_one_repo(
+    base: &Path,
+    nested: bool,
+    roots: &[PathBuf],
+    repo: &Repo,
+    cancel: Option<&CancellationToken>,
+) -> IdeResult<Vec<RepoSnapshotRow>> {
+    let entries = match cancel {
+        Some(cancel) => repo.status_cancellable(cancel)?,
+        None => repo.status()?,
+    };
     let mut rows = Vec::new();
-    for status in repo.status()? {
+    for status in entries {
         let rel = if nested { nested_rel(base, repo, roots, &status.path) } else { Some(status.rel_path) };
         let rel_entry = rel.map(|rel| {
             let is_untracked = status.staged.is_none() && status.unstaged == Some(ChangeKind::Untracked);
@@ -1443,12 +1453,12 @@ fn snapshot_files(at: &TurnRepos, cancel: Option<&CancellationToken>) -> IdeResu
     let per_repo: Vec<Vec<RepoSnapshotRow>> = if at.repos.len() <= 1 {
         let mut out = Vec::with_capacity(at.repos.len());
         for repo in &at.repos {
-            out.push(snapshot_one_repo(&at.base, at.nested, &roots, repo)?);
+            out.push(snapshot_one_repo(&at.base, at.nested, &roots, repo, cancel)?);
         }
         out
     } else {
         let next = AtomicUsize::new(0);
-        let aborted = AtomicBool::new(false);
+        let work_cancel = cancel.map_or_else(CancellationToken::new, CancellationToken::child_token);
         let slots: Vec<Mutex<Option<IdeResult<Vec<RepoSnapshotRow>>>>> =
             (0..at.repos.len()).map(|_| Mutex::new(None)).collect();
         let workers = at.repos.len().min(MAX_STATUS_WORKERS);
@@ -1456,17 +1466,16 @@ fn snapshot_files(at: &TurnRepos, cancel: Option<&CancellationToken>) -> IdeResu
             for _ in 0..workers {
                 scope.spawn(|| {
                     loop {
-                        if aborted.load(Ordering::Acquire) || cancel.is_some_and(CancellationToken::is_cancelled) {
-                            aborted.store(true, Ordering::Release);
+                        if work_cancel.is_cancelled() {
                             break;
                         }
                         let index = next.fetch_add(1, Ordering::Relaxed);
                         if index >= at.repos.len() {
                             break;
                         }
-                        let res = snapshot_one_repo(&at.base, at.nested, &roots, &at.repos[index]);
+                        let res = snapshot_one_repo(&at.base, at.nested, &roots, &at.repos[index], Some(&work_cancel));
                         if res.is_err() {
-                            aborted.store(true, Ordering::Release);
+                            work_cancel.cancel();
                         }
                         *slots[index].lock() = Some(res);
                     }
@@ -2581,15 +2590,29 @@ pub(crate) fn put_back(
 /// The files that changed in `cwd` since the turn `start` began: in the working tree (as
 /// `changed_between` sees them), and in the commits made since.
 pub(crate) fn changed_in_turn(cwd: &Path, start: &TurnStart) -> IdeResult<(Vec<String>, BTreeSet<String>)> {
+    changed_in_turn_cancellable(cwd, start, None)
+}
+
+pub(crate) fn changed_in_turn_cancellable(
+    cwd: &Path,
+    start: &TurnStart,
+    cancel: Option<&CancellationToken>,
+) -> IdeResult<(Vec<String>, BTreeSet<String>)> {
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
+        return Err(IdeError::cancelled());
+    }
     let Some(at) = TurnRepos::of(cwd)? else {
         let worktree = changed_between(&start.before, &BTreeMap::new());
         let all = worktree.iter().cloned().collect();
         return Ok((worktree, all));
     };
-    let end = snapshot_files(&at, None)?.before;
+    let end = snapshot_files(&at, cancel)?.before;
     let worktree = changed_between(&start.before, &end);
     let mut all: BTreeSet<String> = worktree.iter().cloned().collect();
     for repo in &at.repos {
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err(IdeError::cancelled());
+        }
         let (Some(from), Some(to)) = (at.head_then(start, repo), repo.head()?.1) else { continue };
         if from == to {
             continue;
@@ -4614,5 +4637,31 @@ mod tests {
             restore(&f.repo, rev.as_deref(), file, &before, None).unwrap_err();
             assert_eq!(std::fs::read_to_string(f.outside.join("c.txt")).unwrap(), "theirs\n");
         }
+    }
+
+    #[test]
+    fn changed_in_turn_cancellable_honours_token_and_matches_uncancelled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = dunce::canonicalize(tmp.path()).unwrap().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+
+        let dir = repo.parent().unwrap().join("turn");
+        let start = start_turn(&repo, &dir).unwrap();
+        std::fs::write(repo.join("a.txt"), "two\n").unwrap();
+
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        let err = changed_in_turn_cancellable(&repo, &start, Some(&cancelled)).unwrap_err();
+        assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled);
+
+        let live = CancellationToken::new();
+        assert_eq!(
+            changed_in_turn_cancellable(&repo, &start, Some(&live)).unwrap(),
+            changed_in_turn(&repo, &start).unwrap()
+        );
     }
 }
