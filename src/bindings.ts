@@ -3217,6 +3217,8 @@ export const commands = {
 	 *  already registered to another app. Empty everywhere but Windows.
 	 */
 	systemProbeHotkeys: (combos: string[]) => typedError<string[], IdeError>(__TAURI_INVOKE("system_probe_hotkeys", { combos })),
+	/**  The agent CLIs (`claude`, `codex`, …) reading input in this window's terminals right now. */
+	termAgents: () => typedError<TerminalAgent[], IdeError>(__TAURI_INVOKE("term_agents")),
 	/**
 	 *  Reattaches to an existing terminal session `id`, returning its buffered output
 	 *  and streaming subsequent chunks to `on_output`.
@@ -22048,6 +22050,14 @@ export type TaskRemote = {
 	/**  The machine's name, as the user knows it. */
 	label: string,
 	/**  The agent's folder there. */
+	cwd: string,
+};
+
+export type TerminalAgent = {
+	id: TerminalId,
+	/**  The CLI's command name (`claude`). */
+	agent: string,
+	/**  The directory it works in, else the one its shell reported. */
 	cwd: string,
 };
 

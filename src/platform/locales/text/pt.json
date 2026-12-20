@@ -3627,7 +3627,6 @@
   "Agent": "Agente",
   "Isolation": "Isolamento",
   "Opens the New Task page; a string `arg` pre-fills the task description.": "Abre a página Nova tarefa; um `arg` de string preenche previamente a descrição da tarefa.",
-  "Adds the editor selection (or the file) as an @ reference to the agent message typed last; a string[] `arg` sends those paths.": "Adiciona a seleção do editor (ou o arquivo) como referência @ à última mensagem digitada para o agente; um `arg` string[] envia esses caminhos.",
   "Files are checked by their language servers; files without one are skipped.": "Os arquivos são verificados por seus servidores de linguagem; arquivos sem um são ignorados.",
   "Files are cleaned up by their language servers and saved; files without one are skipped.": "Os arquivos são limpos por seus servidores de linguagem e salvos; arquivos sem um são ignorados.",
   "Code Cleanup cancelled after {done} of {length} files": "Limpeza de código cancelada após {done} de {length} arquivos",
