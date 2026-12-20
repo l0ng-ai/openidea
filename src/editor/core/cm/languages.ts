@@ -477,13 +477,22 @@ export async function languageDescriptionFor(
   firstLine?: string,
   backend: DocBackend | null = infosBackend,
 ): Promise<LanguageDescription | null> {
+  return (await languageAndModeFor(path, firstLine, backend)).desc;
+}
+
+/** `languageDescriptionFor` with the backend language id it went by (`null` when not detected). */
+export async function languageAndModeFor(
+  path: string,
+  firstLine?: string,
+  backend: DocBackend | null = infosBackend,
+): Promise<{ language: string | null; desc: LanguageDescription | null }> {
   const open = editorsFor(path)[0]?.ctx;
-  if (open) return findLanguageDescription(open.uiMode, path);
+  if (open) return { language: open.language, desc: findLanguageDescription(open.uiMode, path) };
   const detected = await backend?.languageOf?.(path, firstLine).catch(() => null);
   const uiMode = detected
     ? (detected.uiMode ?? languageInfo(detected.language)?.uiMode ?? null)
     : (uiModeForPath(path) ?? null);
-  return findLanguageDescription(uiMode, path);
+  return { language: detected?.language ?? null, desc: findLanguageDescription(uiMode, path) };
 }
 
 /** Supports `patchSupport` produced; `desc.support` is the unpatched one when its `load()` ran elsewhere. */
@@ -879,7 +888,7 @@ export function fallbackIndent(language?: string): Extension {
     for (let n = curLine.number - 1; n >= 1; n--) {
       const prev = cx.state.doc.line(n);
       if (!/\S/.test(prev.text)) continue;
-      const base = cx.countColumn(prev.text, prev.text.search(/\S|$/));
+      const base = cx.lineIndent(prev.from);
       const code = stripComment(prev.text);
       if (closingBracket) return /[{([]$/.test(code) ? base : Math.max(0, base - cx.unit);
       if (opensBlock(code, language)) return base + cx.unit;

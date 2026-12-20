@@ -59,8 +59,18 @@ pub enum ReviewReply {
     Model(ReviewModel),
     Message(String),
     Diff(FileDiff),
-    Opened { diff: FileDiff, name: Option<String> },
-    Discussion { session: String, diff: FileDiff, path: String, review: crate::DiffReview },
+    Opened {
+        diff: FileDiff,
+        name: Option<String>,
+    },
+    Discussion {
+        session: String,
+        diff: FileDiff,
+        path: String,
+        review: crate::DiffReview,
+        #[specta(optional)]
+        at: Option<crate::DiffPosition>,
+    },
     Done,
 }
 
@@ -219,6 +229,7 @@ impl StoreData {
         key: String,
         path: String,
         review: crate::DiffReview,
+        at: Option<crate::DiffPosition>,
     ) -> Result<(), crate::HostError> {
         let client = self.invocation.client.as_deref().ok_or(crate::HostError::Cancelled)?;
         if self.review_activation.as_ref().is_some_and(|a| a.opened.is_some()) {
@@ -226,9 +237,9 @@ impl StoreData {
         }
         let session = self.host.register_diff_review(client, &diff, key, &path, &review)?;
         if let Some(activation) = &mut self.review_activation {
-            activation.opened = Some(ReviewReply::Discussion { session, diff, path, review });
+            activation.opened = Some(ReviewReply::Discussion { session, diff, path, review, at });
         } else {
-            self.host.show_diff_review(client, session, diff, path, review);
+            self.host.show_diff_review(client, session, diff, path, review, at);
         }
         Ok(())
     }

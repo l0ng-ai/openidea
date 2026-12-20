@@ -74,6 +74,7 @@ const dragOut = vi.hoisted(() => ({
   dragOut: vi.fn(async (_paths: readonly string[]) => true),
   dragOutRemote: vi.fn(async () => true),
   isDraggingOut: vi.fn(() => false),
+  pointerOverOtherWindow: vi.fn(async () => false),
 }));
 vi.mock("@/platform/dragOut", () => dragOut);
 
@@ -801,7 +802,10 @@ describe("ProjectView", () => {
     const { row, rows } = setup();
     await waitFor(() => expect(rows()).toContain("README.md"));
     const content = row("README.md").querySelector("[data-project-path]")!;
-    // Settings › Editor › General › Editor Tabs › Enable preview tab is on by default.
+    // Settings › Editor › General › Editor Tabs › Enable preview tab is off by default (as in IDEA).
+    fireEvent.click(content, { detail: 1 });
+    expect(openFile).not.toHaveBeenCalled();
+    setPreviewTabSetting(true);
     fireEvent.click(content, { detail: 1 });
     expect(openFile).toHaveBeenLastCalledWith("/w/acme/README.md", { preview: true, focus: false });
     openFile.mockClear();
@@ -970,14 +974,14 @@ describe("ProjectView", () => {
     type Item = Extract<MenuItem, { id?: string }>;
     const behavior = () => (result.current[0] as Item).submenu as Item[];
     const item = () => behavior().find((i) => i.id === "previewTab")!;
-    expect(item().checked).toBe(true);
+    expect(item().checked).toBe(false);
     act(() => item().run!());
-    await waitFor(() => expect(item().checked).toBe(false));
-    expect(ipc.settingsSet).toHaveBeenLastCalledWith("global", "editor.tabs.previewTab", "false");
-    const action = getAction("project.option.previewTab")!;
-    expect(action.toggled!()).toBe(false);
-    act(() => void executeAction(action.id));
     await waitFor(() => expect(item().checked).toBe(true));
+    expect(ipc.settingsSet).toHaveBeenLastCalledWith("global", "editor.tabs.previewTab", "true");
+    const action = getAction("project.option.previewTab")!;
+    expect(action.toggled!()).toBe(true);
+    act(() => void executeAction(action.id));
+    await waitFor(() => expect(item().checked).toBe(false));
   });
 
   it("toggles sticky folders from the Appearance menu and its action", async () => {
@@ -1005,11 +1009,15 @@ describe("ProjectView", () => {
     }
   });
 
-  it("drops the former view-only preview tab option from saved view options", () => {
-    localStorage.setItem("openidea.projectTree.options", JSON.stringify({ previewTab: true, singleClickOpen: true }));
+  it("drops former duplicate view options from saved view options", () => {
+    localStorage.setItem(
+      "openidea.projectTree.options",
+      JSON.stringify({ previewTab: true, autoscrollToSource: true }),
+    );
     vi.resetModules();
     return import("./store").then(({ useProjectTree: fresh }) => {
       expect(fresh.getState().options).not.toHaveProperty("previewTab");
+      expect(fresh.getState().options).not.toHaveProperty("autoscrollToSource");
       expect(fresh.getState().options.singleClickOpen).toBe(true);
     });
   });
@@ -1450,6 +1458,40 @@ describe("ProjectView", () => {
       dragOut.canDragOutRemote.mockReturnValue(false);
       dragOut.dragOut.mockClear();
       dragOut.dragOutRemote.mockClear();
+    }
+  });
+
+  it("hands a file to an OS drag over another window in front of this one (#11531)", async () => {
+    const { row, rows } = setup();
+    await waitFor(() => expect(rows()).toContain("README.md"));
+    document.elementFromPoint = () => null;
+    dragOut.canDragOut.mockReturnValue(true);
+    const drag = () => {
+      fireEvent(
+        row("README.md").querySelector("[data-project-path]")!,
+        new MouseEvent("pointerdown", { bubbles: true, button: 0 }),
+      );
+      act(() => void window.dispatchEvent(new MouseEvent("pointermove", { buttons: 1, clientX: 40, clientY: 10 })));
+    };
+    const release = () =>
+      act(() => void window.dispatchEvent(new MouseEvent("pointerup", { clientX: 40, clientY: 10 })));
+    try {
+      dragOut.pointerOverOtherWindow.mockResolvedValue(true);
+      drag();
+      await waitFor(() => expect(dragOut.dragOut).toHaveBeenCalledExactlyOnceWith([`${ROOT}/README.md`]));
+      release();
+
+      let answer!: (over: boolean) => void;
+      dragOut.pointerOverOtherWindow.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+      drag();
+      release();
+      await act(async () => answer(true));
+      expect(dragOut.dragOut).toHaveBeenCalledOnce();
+    } finally {
+      dragOut.canDragOut.mockReturnValue(false);
+      dragOut.pointerOverOtherWindow.mockReset();
+      dragOut.pointerOverOtherWindow.mockImplementation(async () => false);
+      dragOut.dragOut.mockClear();
     }
   });
 
@@ -1999,12 +2041,11 @@ describe("Show Members", () => {
     },
   );
 
-  it.each([true, false])("autoscrolls to source with preview tabs set to %s", async (preview) => {
+  it.each([true, false])("opens selected files on single click with preview tabs set to %s", async (preview) => {
     const { rows, row } = setup();
     setPreviewTabSetting(preview);
     act(() => {
-      setViewOption("autoscrollToSource", true);
-      setViewOption("singleClickOpen", false);
+      setViewOption("singleClickOpen", true);
     });
     await waitFor(() => expect(rows()).toContain("README.md"));
     fireEvent.mouseDown(row("README.md"));
@@ -2020,7 +2061,6 @@ describe("Show Members", () => {
     const { rows, row } = setup();
     act(() => {
       setViewOption("showMembers", true);
-      setViewOption("autoscrollToSource", false);
       setViewOption("singleClickOpen", false);
       useProject.setState({ settings: previewTabSettings(false) });
       useProjectTree.setState({ expanded: new Set([ROOT, "/w/acme/src", APP]) });
@@ -2035,11 +2075,12 @@ describe("Show Members", () => {
       APP,
       expect.objectContaining({ preview: true, focus: false, selection: expect.objectContaining({ line: 10 }) }),
     );
+    setPreviewTabSetting(false);
     act(() => setViewOption("singleClickOpen", true));
     fireEvent.click(content(), { detail: 1 });
     expect(openFile).toHaveBeenLastCalledWith(
       APP,
-      expect.objectContaining({ preview: undefined, focus: false, selection: expect.objectContaining({ line: 10 }) }),
+      expect.objectContaining({ preview: false, focus: false, selection: expect.objectContaining({ line: 10 }) }),
     );
     openFile.mockClear();
     fireEvent.click(content(), { detail: 1, metaKey: true });

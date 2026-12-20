@@ -230,7 +230,9 @@ export function activateDiffWindow(parent: string): () => void {
       flushSync(() => useDiff.setState({ closing: true }));
       await enqueue(async () => {
         try {
-          if (documents.dirty() && useProject.getState().settings?.files?.autoSave === false) {
+          // Decided before the prompt: the answer is about this save, whatever the settings become meanwhile.
+          const autoSave = useProject.getState().settings?.files?.autoSave !== false;
+          if (documents.dirty() && !autoSave) {
             const answer = await ask({
               title: tx("Save local changes?"),
               body: tx("Save the files edited in this diff before closing."),
@@ -241,7 +243,7 @@ export function activateDiffWindow(parent: string): () => void {
               return;
             }
           }
-          await documents.saveAndHandOff(parent, save);
+          await documents.saveAndHandOff(parent, autoSave, saveStagedDocuments);
           await documents.dispose();
           closed = true;
         } catch (error) {

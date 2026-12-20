@@ -16,6 +16,7 @@ import { SessionEditor } from "./SessionEditor";
 import { conversationRows } from "./session/conversationRows";
 import { CHANGES_KIND, changesKey, entriesKey, SESSION_KIND, sessionKey, type SubagentEntry } from "./model";
 import { ChangesTab } from "./session/ChangesTab";
+import * as ChangesTabMod from "./session/ChangesTab";
 import {
   acceptChanges,
   loadEarlierEntries,
@@ -390,6 +391,19 @@ it("uses the original agent for auto approvals after a handoff", async () => {
   render(<SessionEditor input={input("A")} />);
   expect((await screen.findByText(previous)).closest('[role="status"]')).toBeInTheDocument();
   expect(screen.getByRole("alert")).toHaveTextContent(current);
+});
+
+it("shows an agent's warning as a notice, not an error", async () => {
+  const warning = "clamping SessionEnd hook timeout to 3s in hooks.json";
+  backend.entries.set("A", [
+    { type: "user", text: "hello", attachments: [], images: [], steered: false, sentMs: null, doneMs: null },
+    { type: "error", message: warning, warning: true },
+    { type: "agent", text: "Hi" },
+  ]);
+  useAgents.setState({ tasks: new Map([["A", task("A")]]), entries: new Map(backend.entries) });
+  render(<SessionEditor input={input("A")} />);
+  expect((await screen.findByText(warning)).closest('[role="status"]')).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 it("offers recovery for a Codex writer conflict and keeps the failed message in a fork", async () => {
@@ -2594,6 +2608,43 @@ describe("session state across tasks and hosts", () => {
     expect(textOf(message)).toBe("Draft to keep");
   });
 
+  it("rolls back or accepts all of a task's changed files from the activity strip (#11595)", async () => {
+    const change = (name: string) => ({
+      path: `/project/${name}`,
+      relPath: name,
+      kind: "modified" as const,
+      added: 1,
+      removed: 0,
+      oldPath: null,
+      repo: null,
+    });
+    backend.changes = [change("a.ts"), change("b.ts")];
+    const rollback = vi.spyOn(ChangesTabMod, "rollbackTaskFile").mockResolvedValue(true);
+    const accept = vi.spyOn(ChangesTabMod, "acceptTaskFile").mockResolvedValue(true);
+    try {
+      useAgents.setState({ docked: "A", sessionLocation: "toolWindow" });
+      render(<AgentsView />);
+      await screen.findByText("Answer A");
+      fireEvent.click(await screen.findByRole("button", { name: "Rollback All Changes…" }));
+      expect(rollback).toHaveBeenCalledWith(expect.objectContaining({ id: "A" }), ["a.ts", "b.ts"]);
+      // Accepting copies a worktree's changes into the checkout: a local task has nothing to accept.
+      expect(screen.queryByRole("button", { name: "Accept All Changes…" })).toBeNull();
+      act(() =>
+        useAgents.setState({
+          tasks: new Map(useAgents.getState().tasks).set("A", {
+            ...useAgents.getState().tasks.get("A")!,
+            isolation: "worktree",
+          }),
+        }),
+      );
+      fireEvent.click(await screen.findByRole("button", { name: "Accept All Changes…" }));
+      expect(accept).toHaveBeenCalledWith(expect.objectContaining({ id: "A" }), ["a.ts", "b.ts"]);
+    } finally {
+      rollback.mockRestore();
+      accept.mockRestore();
+    }
+  });
+
   it.each([false, true])("retains scrolling and follow-output (%s) when moving in both directions", async (stick) => {
     // Give jsdom measurable scroll geometry; each host has a different viewport.
     let viewport = 400;
@@ -4211,7 +4262,9 @@ describe("last turn changes", () => {
     expect(useChangesOptions.getState().scope).toBe("turn");
     expect(screen.getByRole("button", { name: /2 changed files/ })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Rollback All Changes…" }));
+    // The Changes tab's own action; the session's strip rolls back the whole task's files.
+    const changesTab = screen.getByRole("region", { name: "Changes" });
+    fireEvent.click(within(changesTab).getByRole("button", { name: "Rollback All Changes…" }));
     await waitFor(() => expect(backend.rolledBack).toEqual([["A", null, "lastTurn"]]));
 
     backend.turnChanges = [];

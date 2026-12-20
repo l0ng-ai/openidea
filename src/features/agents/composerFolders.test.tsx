@@ -737,6 +737,19 @@ describe("Composer pasted code and terminal output", () => {
     expect(box.querySelectorAll(`.${chipStyles.codeLine}`)).toHaveLength(5);
   });
 
+  it("pastes a single line copied from a terminal as plain text", () => {
+    const box = renderComposer();
+    typeIn(box, "create repo ");
+    noteCopySource("spacedrive", { kind: "terminal", title: "zsh" });
+    paste(box, "spacedrive");
+    expect(textOf(box)).toBe("create repo spacedrive");
+    expect(screen.queryByRole("group", { name: "Terminal · zsh" })).toBeNull();
+    noteCopySource("spacedrive\n", { kind: "terminal", title: "zsh" });
+    paste(box, "spacedrive\n");
+    expect(textOf(box)).toBe("create repo spacedrivespacedrive\n");
+    expect(screen.queryByRole("group", { name: "Terminal · zsh" })).toBeNull();
+  });
+
   it("removes a card with its button", () => {
     const box = renderComposer();
     typeIn(box, "```ts\nconst a = 1;\n```\nnext");

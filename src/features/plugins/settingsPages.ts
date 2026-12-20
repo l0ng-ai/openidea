@@ -3,6 +3,7 @@
  * page, projects plugin commands/keymaps/settings/themes/snippets/templates,
  * and follows plugin updates without pulling in CodeMirror editor extensions.
  */
+import type { PluginEvent } from "@/bindings";
 import type { DialogDecl } from "./views/dialog";
 import { deliverViewMessage } from "./views/viewStore";
 import { useFormFactor } from "@/platform/formFactor";
@@ -144,6 +145,27 @@ function followSettingsPluginChanges(): () => void {
   };
 }
 
+/** What a settings-page action can raise here: its questions and its result balloon. */
+const ACTION_REQUESTS = new Set(["notification", "promptRequested", "promptClosed", "promptWaiting"]);
+
+/**
+ * A page action asks the user and reports its result in this window, which has no plugin
+ * bridge: answer those with the runtime UI, pulled in when the first request arrives.
+ */
+function startPluginActionRequests(): () => void {
+  const queued: PluginEvent[] = [];
+  let handle: ((e: PluginEvent) => boolean) | undefined;
+  return pluginsBackend().onEvent((e) => {
+    if (!ACTION_REQUESTS.has(e.type)) return;
+    if (handle) return void handle(e);
+    queued.push(e);
+    void import("./runtimeUi").then(({ handlePluginRequest }) => {
+      handle = handlePluginRequest;
+      queued.splice(0).forEach((q) => handle?.(q));
+    });
+  });
+}
+
 export function activateSettingsPages(): () => void {
   const disposers = [
     registerPluginsPage(),
@@ -153,6 +175,7 @@ export function activateSettingsPages(): () => void {
     defineSettingsUiPoints(),
     followSettingsPluginChanges(),
     startRunTargets(false),
+    startPluginActionRequests(),
     syncPluginProjection(),
     trackPluginTheme(),
     providePluginThemePreviews(),

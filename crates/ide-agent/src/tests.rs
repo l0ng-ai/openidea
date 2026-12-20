@@ -65,6 +65,8 @@ struct FakeAgent {
     extra_options: Mutex<Vec<Value>>,
     model_options: Mutex<HashMap<String, Vec<Value>>>,
     model_config_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// The one model `session/set_config_option` refuses.
+    refused_model: Option<&'static str>,
     /// Advertises steering as OMP does (`_meta.steering` at the top of `initialize`)
     /// instead of `_meta.openidea.steer`.
     session_steering: bool,
@@ -520,6 +522,9 @@ impl Handler for FakeAgent {
                     if let Some(gate) = gate {
                         gate.recv().unwrap();
                     }
+                }
+                if params["configId"] == "model" && params["value"].as_str() == self.refused_model {
+                    return Err((codes::INVALID_PARAMS, "model not found on this relay".into()));
                 }
                 if params["configId"] == "model" && !self.model_options.lock().is_empty() {
                     return Ok(json!({"configOptions": self.options_for(params["value"].as_str().unwrap())}));
@@ -1079,6 +1084,71 @@ async fn saved_conversation_reads_do_not_start_or_load_the_agent() {
     assert!(restored.entries(&task.id, Some("missing-subagent".into())).is_err());
     restored.task(&task.id).unwrap().state.lock().history.conversation = Conversation::default();
     assert!(restored.entries(&task.id, None).unwrap().is_empty());
+    restored.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn compact_and_lru_evict_idle_saved_task_histories_and_reload_on_demand() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let mut ids = Vec::new();
+    for i in 0..(MAX_LOADED_IDLE_HISTORIES + 2) {
+        let task = mgr
+            .create(NewAgentTask {
+                project_root: None,
+                prompt: text(&format!("Task prompt {i}")),
+                provider: "claude".into(),
+                config: Vec::new(),
+                isolation: Isolation::Local,
+                base: None,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
+        ids.push(task.id);
+    }
+    shut_down(&mgr, &agent).await;
+
+    let restored = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    // Reading more than MAX_LOADED_IDLE_HISTORIES automatically evicts the oldest idle ones.
+    let expected_first = restored.entries(&ids[0], None).unwrap();
+    assert!(!expected_first.is_empty());
+    for id in &ids[1..] {
+        assert!(!restored.entries(id, None).unwrap().is_empty());
+    }
+    let oldest = restored.task(&ids[0]).unwrap();
+    for _ in 0..200 {
+        if !oldest.state.lock().history.is_loaded() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!oldest.state.lock().history.is_loaded(), "oldest idle task history should be evicted by LRU");
+    let loaded_count = ids.iter().filter(|id| restored.task(id).unwrap().state.lock().history.is_loaded()).count();
+    assert!(loaded_count <= MAX_LOADED_IDLE_HISTORIES + 1, "loaded_count={loaded_count}");
+
+    // Unloaded history reloads seamlessly with identical entries.
+    assert_eq!(restored.entries(&ids[0], None).unwrap(), expected_first);
+
+    // Busy tasks are never unloaded by compact().
+    restored.task(&ids[0]).unwrap().state.lock().busy = true;
+    let unloaded = restored.compact();
+    assert!(unloaded > 0);
+    assert!(restored.task(&ids[0]).unwrap().state.lock().history.is_loaded());
+    restored.task(&ids[0]).unwrap().state.lock().busy = false;
+
+    // Once idle, compact() unloads the remaining history too, writing out what the file lacks.
+    restored.task(&ids[0]).unwrap().apply_local(&json!({
+        "sessionUpdate": "agent_message_chunk",
+        "content": { "type": "text", "text": "not saved yet" },
+    }));
+    let changed = restored.entries(&ids[0], None).unwrap();
+    assert_ne!(changed, expected_first);
+    assert_eq!(restored.compact(), 1);
+    assert!(!restored.task(&ids[0]).unwrap().state.lock().history.is_loaded());
+    assert_eq!(restored.entries(&ids[0], None).unwrap(), changed);
     restored.shutdown();
 }
 
@@ -1792,6 +1862,8 @@ fn instance_of(id: &str, base: &str) -> crate::CustomAgentInput {
         command: String::new(),
         args: Vec::new(),
         env: std::collections::BTreeMap::new(),
+        icon: None,
+        icon_dark: None,
     }
 }
 
@@ -2035,6 +2107,10 @@ fn task_file(dir: &Path, id: &str) -> PathBuf {
 
 fn saves(path: &Path) -> u32 {
     FILE_WRITES.lock().get(path).copied().unwrap_or(0)
+}
+
+fn task_file_copies(id: &str) -> u32 {
+    TASK_FILE_COPIES.lock().get(id).copied().unwrap_or(0)
 }
 
 /// What a task's file holds: its status and how many entries it has.
@@ -2385,6 +2461,58 @@ async fn shutdown_skips_rewriting_untouched_restored_tasks() {
     assert_eq!(saved_title(&dirty_path).as_deref(), Some("updated"));
 }
 
+/// Subagent progress must not clone or rewrite the whole task on every tick; a later
+/// explicit save still writes the latest subagent state.
+#[tokio::test(flavor = "multi_thread")]
+async fn subagent_updates_do_not_clone_or_rewrite_the_full_task() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let task = idle_task(&mgr, "subagent persist").await;
+    let handle = mgr.task(&task.id).unwrap();
+    let path = task_file(tmp.path(), &task.id);
+    handle.state.lock().history.conversation.main.push(AgentEntry::Agent { text: "transcript ".repeat(20_000) });
+    handle.persist();
+    let writes = saves(&path);
+    let copies = task_file_copies(&task.id);
+    handle.on_update(
+        None,
+        &json!({"sessionUpdate": "subagent_update", "sessionId": "c1", "title": "Explore",
+            "state": {"state": "running"}}),
+    );
+    handle.on_update(
+        Some("c1"),
+        &json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "working"}}),
+    );
+    for i in 0..40 {
+        handle.on_update(
+            None,
+            &json!({"sessionUpdate": "subagent_update", "sessionId": "c1",
+                "description": format!("tick {i}"), "state": {"state": "running"}}),
+        );
+    }
+    tokio::time::sleep(SAVE_DELAY * 2).await;
+    assert_eq!(saves(&path), writes, "subagent ticks rewrote the whole task file");
+    assert_eq!(task_file_copies(&task.id), copies, "subagent ticks cloned the whole task");
+    let restored = History::read(&path);
+    let card = restored.conversation.main.entries.iter().find_map(|e| match e {
+        AgentEntry::Subagent { id, description, .. } if id == "c1" => description.clone(),
+        _ => None,
+    });
+    assert_eq!(card.as_deref(), Some("tick 39"));
+    assert_eq!(
+        restored.conversation.saved_subagents().into_iter().find(|s| s.id == "c1").unwrap().entries[0],
+        AgentEntry::Agent { text: "working".into() }
+    );
+    handle.persist();
+    let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let card =
+        saved["entries"].as_array().unwrap().iter().find(|e| e["type"] == "subagent" && e["id"] == "c1").unwrap();
+    assert_eq!(card["description"], "tick 39");
+    let sub = saved["subagents"].as_array().unwrap().iter().find(|s| s["id"] == "c1").unwrap();
+    assert_eq!(sub["entries"][0]["text"], "working");
+    mgr.shutdown();
+}
+
 /// Closing a project while a turn is in flight must not let the killed turn wake up and
 /// mark the persisted task as `Failed` with "The agent process exited.".
 #[tokio::test(flavor = "multi_thread")]
@@ -2683,7 +2811,7 @@ async fn a_session_that_fails_to_load_is_reported_and_replaced_only_when_sent_ag
     let handle = mgr.task(&task.id).unwrap();
     assert_eq!(handle.state.lock().session_id.as_deref(), Some(saved.as_str()));
     assert!(mgr.entries(&task.id, None).unwrap().iter().any(|e| matches!(e,
-        AgentEntry::Error { message } if message.contains("Could not restore model x") && message.contains("Send the message again"))));
+        AgentEntry::Error { message, .. } if message.contains("Could not restore model x") && message.contains("Send the message again"))));
 
     // Sending again is the user's choice to continue without the earlier conversation.
     mgr.prompt(&task.id, text("again"), false).await.unwrap();
@@ -2811,7 +2939,7 @@ async fn retry_after_warmup_expires_loads_the_saved_session_again() {
     tokio::time::resume();
     wait_for(&mgr, &task.id, AgentStatus::Failed).await;
     assert!(mgr.entries(&task.id, None).unwrap().iter().any(|entry| matches!(
-        entry, AgentEntry::Error { message } if message.contains("Try again") && !message.contains("new session")
+        entry, AgentEntry::Error { message, .. } if message.contains("Try again") && !message.contains("new session")
     )));
 
     agent.open_errors.lock().clear();
@@ -2842,7 +2970,7 @@ async fn a_stalled_warmup_retry_times_out_and_closes_the_connection() {
     tokio::time::resume();
     wait_for(&mgr, &task.id, AgentStatus::Failed).await;
     assert!(mgr.entries(&task.id, None).unwrap().iter().any(|entry| matches!(
-        entry, AgentEntry::Error { message } if message.contains("timed out")
+        entry, AgentEntry::Error { message, .. } if message.contains("timed out")
     )));
     tokio::time::timeout(Duration::from_secs(5), agent.latest().closed())
         .await
@@ -3660,7 +3788,11 @@ async fn a_turn_stopped_by_a_limit_says_so() {
             .unwrap();
         wait_for(&mgr, &task.id, AgentStatus::Ready).await;
         let entries = mgr.entries(&task.id, None).unwrap();
-        assert_eq!(entries.last(), Some(&AgentEntry::Error { message: message.into() }), "{reason}: {entries:?}");
+        assert_eq!(
+            entries.last(),
+            Some(&AgentEntry::Error { message: message.into(), warning: false }),
+            "{reason}: {entries:?}"
+        );
         mgr.shutdown();
     }
 }
@@ -4448,8 +4580,18 @@ async fn startup_warnings_survive_replay_and_restart_without_failing_the_task() 
     mgr.shutdown();
     let restored = manager(tmp.path(), agent);
     let handle = restored.task(&task.id).unwrap();
-    assert_eq!(handle.state.lock().history.conversation.main.entries.iter().filter(|entry| matches!(entry, AgentEntry::Error {message} if message == "Project MCP config is disabled until trusted.")).count(), 1);
+    assert_eq!(handle.state.lock().history.conversation.main.entries.iter().filter(|entry| matches!(entry, AgentEntry::Error { message, warning: true } if message == "Project MCP config is disabled until trusted.")).count(), 1);
     restored.shutdown();
+}
+
+/// A warning keeps the error entry's shape, so a build without the flag still reads it (as an
+/// error), and an error saved before the flag existed reads as an error.
+#[test]
+fn warning_entries_keep_the_error_shape() {
+    let warning = AgentEntry::Error { message: "w".into(), warning: true };
+    assert_eq!(serde_json::to_value(&warning).unwrap(), json!({"type": "error", "message": "w", "warning": true}));
+    let error = AgentEntry::Error { message: "e".into(), warning: false };
+    assert_eq!(serde_json::from_value::<AgentEntry>(json!({"type": "error", "message": "e"})).unwrap(), error);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -4906,7 +5048,7 @@ async fn a_failed_history_load_leaves_the_new_session_to_the_user() {
     wait_for(&mgr, &id, AgentStatus::Failed).await;
     assert_eq!(session_calls(&agent), ["session/load", "session/load"], "no new session behind the user's back");
     assert!(mgr.entries(&id, None).unwrap().iter().any(|e| matches!(e,
-        AgentEntry::Error { message } if message.contains("Send the message again"))));
+        AgentEntry::Error { message, .. } if message.contains("Send the message again"))));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -5169,6 +5311,109 @@ async fn idle_model_switches_discover_controls_and_no_control_models_without_ano
     assert!(agent.calls.lock().is_empty(), "a known model remains a cache-only selection");
     assert!(current.live.lock().is_none(), "discovery never mutates a task's live session");
     restored.shutdown();
+}
+
+fn on_model(provider: &str, model: &str) -> NewAgentTask {
+    NewAgentTask {
+        prompt: text("again"),
+        provider: provider.into(),
+        isolation: Isolation::Local,
+        config: vec![AgentConfigChoice { id: "model".into(), value: model.into() }],
+        ..Default::default()
+    }
+}
+
+fn sent_model(agent: &FakeAgent, model: &str) -> bool {
+    agent.calls.lock().iter().any(|call| *call == format!("session/set_config_option \"{model}\""))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_starts_on_a_model_the_agent_does_not_list() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr.create(on_model("claude", "relay/glm-6")).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert!(sent_model(&agent, "relay/glm-6"), "{:?}", agent.calls.lock());
+    assert_eq!(mgr.task(&task.id).unwrap().state.lock().task.model.as_deref(), Some("relay/glm-6"));
+
+    // An ACP agent only takes a value from the list it reports, so it keeps its own model.
+    let task = mgr.create(on_model("claude-acp", "relay/other")).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert!(!sent_model(&agent, "relay/other"));
+    assert_eq!(mgr.task(&task.id).unwrap().state.lock().task.model.as_deref(), Some("big"));
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_unlisted_model_fails_the_start_with_the_agents_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { refused_model: Some("typo"), ..Default::default() });
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr.create(on_model("claude", "typo")).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Failed).await;
+    let error = mgr.task(&task.id).unwrap().state.lock().task.error.clone().unwrap();
+    assert!(error.contains("model not found on this relay"), "{error}");
+    assert!(!agent.calls.lock().iter().any(|call| call == "session/prompt"), "must not run on another model");
+
+    // No session and no known list: another ID can still be typed, and the next message uses it.
+    mgr.task(&task.id).unwrap().state.lock().task.config.clear();
+    mgr.set_config(&task.id, "model", "relay/glm-6".into()).await.unwrap();
+    mgr.prompt(&task.id, text("again"), false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert!(sent_model(&agent, "relay/glm-6"));
+    assert_eq!(mgr.task(&task.id).unwrap().state.lock().task.model.as_deref(), Some("relay/glm-6"));
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_switches_to_an_unlisted_model_and_keeps_its_own_when_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { refused_model: Some("typo"), ..Default::default() });
+    *agent.model_options.lock() = HashMap::from([("big".into(), effort_options(&["low", "high"], "high"))]);
+    let mgr = manager(tmp.path(), agent.clone());
+    // The list the agent reported, as discovery saves it.
+    let catalog = json!({"fingerprint": "", "schema": 2, "refreshedAtMs": 1.0, "thoughtLevels": {}, "config": [{
+        "id": "model", "name": "Model", "description": null, "category": "model", "current": "big", "via": "option",
+        "values": [{"value": "big", "name": "Big", "description": null}]
+    }]});
+    let root = mgr.shared.root_key();
+    mgr.shared
+        .known
+        .lock()
+        .entry("claude".into())
+        .or_default()
+        .catalogs
+        .insert(root, serde_json::from_value(catalog).unwrap());
+    let task = mgr.create(on_model("claude", "big")).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let current = mgr.task(&task.id).unwrap();
+    let model = || {
+        let state = current.state.lock();
+        let option = state.task.config.iter().find(|o| o.id == "model").unwrap().clone();
+        (state.task.model.clone().unwrap(), option.current.unwrap(), option.values)
+    };
+
+    let error = mgr.set_config(&task.id, "model", "typo".into()).await.unwrap_err().to_string();
+    assert!(error.contains("model not found on this relay"), "{error}");
+    assert_eq!((model().0.as_str(), model().1.as_str()), ("big", "big"));
+    assert!(mgr.set_config(&task.id, "model", " ".into()).await.is_err());
+
+    mgr.set_config(&task.id, "model", "relay/glm-6".into()).await.unwrap();
+    assert_eq!((model().0.as_str(), model().1.as_str()), ("relay/glm-6", "relay/glm-6"));
+    assert!(model().2.iter().any(|v| v.value == "relay/glm-6"));
+
+    // With its process gone, the chat asks for the model when it starts again.
+    mgr.set_config(&task.id, "model", "big".into()).await.unwrap();
+    current.recycle_resumable_session();
+    agent.calls.lock().clear();
+    mgr.set_config(&task.id, "model", "relay/next".into()).await.unwrap();
+    assert!(!sent_model(&agent, "relay/next"));
+    mgr.prompt(&task.id, text("again"), false).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert!(sent_model(&agent, "relay/next"), "{:?}", agent.calls.lock());
+    assert_eq!(model().0, "relay/next");
+    mgr.shutdown();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -7069,6 +7314,36 @@ async fn config_choice_shows_before_the_agent_answers() {
     assert!(shown < entered, "the composer updates before the agent answers");
 }
 
+/// An agent that doesn't answer a setting change must not hold a scheduled message (#11572):
+/// `/loop` keeps it claimed until the change returns, and Send Now refuses while it is claimed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_turn_stops_waiting_for_a_setting_the_agent_does_not_answer() {
+    let agent = Arc::new(FakeAgent {
+        extra_options: Mutex::new(vec![json!({
+            "id": "fast", "category": "model_config", "type": "select", "currentValue": "true",
+            "options": [{"value": "true", "name": "On"}, {"value": "false", "name": "Off"}]
+        })]),
+        delay_config: Duration::from_secs(5),
+        ..Default::default()
+    });
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), agent.clone());
+    let _down = ShutDown(&mgr);
+    let task = mgr
+        .create(NewAgentTask { prompt: text("again"), provider: "claude".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let meta = ScheduledTurnMeta {
+        extra_choices: vec![AgentConfigChoice { id: "fast".into(), value: "false".into() }],
+        ..Default::default()
+    };
+    let started = std::time::Instant::now();
+    mgr.prompt_scheduled(&task.id, text("again"), meta).await.unwrap();
+    assert!(started.elapsed() < Duration::from_secs(3), "waited {:?} for the agent", started.elapsed());
+    assert!(agent.config_entered.lock().is_some(), "the change was sent");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn discovery_times_out_when_session_new_hangs() {
     let agent = Arc::new(FakeAgent { hold_session_new: AtomicBool::new(true), ..Default::default() });
@@ -7171,7 +7446,7 @@ fn streamed_text_is_sent_as_appends() {
     let thought = AgentEntry::Thought { text: "hmm…".into(), started_ms: None };
     let thought = entry_event("t", &mut streamed, None, 4, &thought).unwrap();
     assert!(matches!(thought, AgentEvent::Entry { index: 4, .. }), "a new message starts whole");
-    let tool = AgentEntry::Error { message: "x".into() };
+    let tool = AgentEntry::Error { message: "x".into(), warning: false };
     entry_event("t", &mut streamed, None, 4, &tool).unwrap();
     let again = AgentEntry::Thought { text: "hmm… ok".into(), started_ms: None };
     let again = entry_event("t", &mut streamed, None, 4, &again).unwrap();

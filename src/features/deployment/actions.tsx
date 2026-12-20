@@ -572,7 +572,14 @@ export function registerDeploymentActions(): () => void {
       hidden: true,
       run: async ({ arg }) => {
         const value = arg as { server: string; paths: string[]; target: string } | undefined;
-        const target = value && resolveRemoteHostTarget(deployment(), workflowSettings().ssh.configs, value.server);
+        const target =
+          value &&
+          resolveRemoteHostTarget(
+            deployment(),
+            workflowSettings().ssh.configs,
+            value.server,
+            useDeployment.getState().irohHosts,
+          );
         if (target && value?.target && Array.isArray(value.paths))
           await (await import("./remoteHost")).uploadLocalInto(target, value.paths, value.target);
       },
@@ -584,7 +591,14 @@ export function registerDeploymentActions(): () => void {
       hidden: true,
       run: async ({ arg }) => {
         const value = arg as { server: string; target: string } | undefined;
-        const target = value && resolveRemoteHostTarget(deployment(), workflowSettings().ssh.configs, value.server);
+        const target =
+          value &&
+          resolveRemoteHostTarget(
+            deployment(),
+            workflowSettings().ssh.configs,
+            value.server,
+            useDeployment.getState().irohHosts,
+          );
         if (target && value?.target) await (await import("./remoteHost")).chooseUploadFiles(target, value.target);
       },
     },
@@ -617,7 +631,14 @@ export function registerDeploymentActions(): () => void {
       hidden: true,
       run: async ({ arg }) => {
         const value = arg as { server: string; target: string } | undefined;
-        const target = value && resolveRemoteHostTarget(deployment(), workflowSettings().ssh.configs, value.server);
+        const target =
+          value &&
+          resolveRemoteHostTarget(
+            deployment(),
+            workflowSettings().ssh.configs,
+            value.server,
+            useDeployment.getState().irohHosts,
+          );
         if (target && value?.target) await (await import("./remoteHost")).chooseUploadFolder(target, value.target);
       },
     },
@@ -662,7 +683,14 @@ export function registerDeploymentActions(): () => void {
       description: "Download Remote Host files into a local folder (arg: { server, paths, target })",
       run: async ({ arg }) => {
         const a = arg as { server: string; paths: string[]; target: string } | undefined;
-        const target = a && resolveRemoteHostTarget(deployment(), workflowSettings().ssh.configs, a.server);
+        const target =
+          a &&
+          resolveRemoteHostTarget(
+            deployment(),
+            workflowSettings().ssh.configs,
+            a.server,
+            useDeployment.getState().irohHosts,
+          );
         if (target) await downloadRemoteInto(target, a.paths, a.target);
       },
     },
@@ -756,10 +784,10 @@ export function registerDeploymentActions(): () => void {
     {
       id: "deployment.browseRemoteHost",
       title: "Browse Remote Host",
-      description: "Show the files of a deployment server or SSH host in the Remote Host tool window",
+      description: "Show the files of a deployment server, SSH host, or P2P host in the Remote Host tool window",
       category: CATEGORY,
       icon: "web",
-      keywords: ["deploy", "sftp", "ssh", "remote host", "server files", "browser"],
+      keywords: ["deploy", "sftp", "ssh", "p2p", "iroh", "remote host", "server files", "browser"],
       run: ({ arg }) => {
         const id =
           typeof arg === "string"

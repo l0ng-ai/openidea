@@ -35,6 +35,8 @@ struct TestWorkspace {
     global_settings: Mutex<std::collections::BTreeMap<String, serde_json::Map<String, serde_json::Value>>>,
     /// What plugins sent the language server `mock`: (method, params, whether a notification).
     server_messages: Mutex<Vec<(String, Option<serde_json::Value>, bool)>>,
+    /// Files opened with `open`: the editors of the "main" window.
+    editors: Mutex<Vec<PathBuf>>,
 }
 
 impl TestWorkspace {
@@ -54,6 +56,7 @@ impl TestWorkspace {
             settings: Mutex::default(),
             global_settings: Mutex::default(),
             server_messages: Mutex::default(),
+            editors: Mutex::default(),
         })
     }
 
@@ -61,6 +64,7 @@ impl TestWorkspace {
     fn open(&self, rel: &str, selections: &[(u32, u32, u32, u32)]) -> EditorContext {
         let path = self.root.join(rel);
         self.documents.open(&path).unwrap();
+        self.editors.lock().push(path.clone());
         let selections = selections
             .iter()
             .map(|&(a, b, c, d)| ide_core::Range::new(ide_core::Pos::new(a, b), ide_core::Pos::new(c, d)))
@@ -107,6 +111,18 @@ impl PluginWorkspace for TestWorkspace {
 
     fn projects(&self) -> Vec<PathBuf> {
         std::iter::once(self.root.clone()).chain(self.other_roots.lock().iter().cloned()).collect()
+    }
+    fn open_editors(&self, client: &str) -> Result<Vec<ide_plugin::OpenEditor>, HostError> {
+        let editors = if client == "main" { self.editors.lock().clone() } else { Vec::new() };
+        Ok(editors
+            .into_iter()
+            .map(|p| ide_plugin::OpenEditor {
+                path: p.to_string_lossy().into(),
+                language: "text".into(),
+                dirty: false,
+                active: false,
+            })
+            .collect())
     }
     /// Find in Files over the fixture's files on disk.
     fn search_text(
@@ -1634,7 +1650,8 @@ fn a_plugin_writing_stderr_on_every_call_keeps_working() {
 /// backoff that doubles; only consecutive crashes stop the plugin.
 #[test]
 fn crashes_restart_with_backoff_until_the_circuit_opens() {
-    let backoff = Duration::from_millis(150);
+    // Long enough that a slow runner still calls again before it ends.
+    let backoff = Duration::from_secs(1);
     let f = fixture(Limits { restart_backoff: backoff, max_failures: 3, ..Limits::default() });
     f.install(&sample("hello"));
     f.install(&misbehave_pkg());
@@ -5065,6 +5082,17 @@ fn interactive_actions_fixture() -> (Fixture, ide_plugin::ProviderDocument) {
     (f, doc)
 }
 
+/// The fixture's code actions, once the provider answers within its 500 ms budget (a slow
+/// runner can miss it on the first request).
+fn interactive_actions(f: &Fixture, doc: &ide_plugin::ProviderDocument) -> Vec<(String, ide_plugin::CodeAction)> {
+    let mut actions = Vec::new();
+    assert!(eventually(|| {
+        actions = f.host.provide_code_actions(doc, ide_core::Range::default());
+        !actions.is_empty()
+    }));
+    actions
+}
+
 fn prompt_in_window(f: &Fixture, window: &str) -> (String, ide_plugin::Prompt) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -5092,7 +5120,7 @@ fn action_invocation() -> Invocation {
 fn code_action_resolution_prompts_in_the_editor_window_under_the_command_budget() {
     use ide_plugin::{NotificationLevel, Prompt};
     let (f, doc) = interactive_actions_fixture();
-    let actions = f.host.provide_code_actions(&doc, ide_core::Range::default());
+    let actions = interactive_actions(&f, &doc);
     assert_eq!(actions.len(), 13);
     for (kind, answer, expected) in [
         ("pick", Some(vec!["b"]), "b"),
@@ -5151,13 +5179,8 @@ fn code_action_resolution_prompts_in_the_editor_window_under_the_command_budget(
 #[test]
 fn a_command_from_another_window_is_refused_while_the_plugin_waits_for_an_answer() {
     let (f, doc) = interactive_actions_fixture();
-    let action = f
-        .host
-        .provide_code_actions(&doc, ide_core::Range::default())
-        .into_iter()
-        .find(|(_, action)| action.data.as_deref() == Some("pick"))
-        .unwrap()
-        .1;
+    let action =
+        interactive_actions(&f, &doc).into_iter().find(|(_, action)| action.data.as_deref() == Some("pick")).unwrap().1;
     std::thread::scope(|scope| {
         let running = scope.spawn(|| f.host.resolve_code_action("misbehave", &doc, action, action_invocation()));
         let (id, _) = action_prompt(&f);
@@ -5190,9 +5213,7 @@ fn code_action_prompts_dismiss_cancel_and_close_without_edits_or_hanging() {
         ("no-window", "pick"),
     ] {
         let (f, doc) = interactive_actions_fixture();
-        let action = f
-            .host
-            .provide_code_actions(&doc, ide_core::Range::default())
+        let action = interactive_actions(&f, &doc)
             .into_iter()
             .find(|(_, action)| action.data.as_deref() == Some(kind))
             .unwrap()
@@ -5242,7 +5263,7 @@ fn code_action_prompts_dismiss_cancel_and_close_without_edits_or_hanging() {
 fn file_action_resolution_can_ask_before_returning_resource_operations() {
     let (f, doc) = interactive_actions_fixture();
     let doc = ide_plugin::ProviderDocument { text: "prompt-files".into(), ..doc };
-    let action = f.host.provide_code_actions(&doc, ide_core::Range::default()).remove(0).1;
+    let action = interactive_actions(&f, &doc).remove(0).1;
     assert!(action.file_action && action.operations.is_empty());
     std::thread::scope(|scope| {
         let running = scope.spawn(|| f.host.resolve_code_action("misbehave", &doc, action, action_invocation()));
@@ -8031,11 +8052,42 @@ async fn a_review_diff_routes_only_valid_actions_to_its_owner() {
     assert!(f.host.diff_review_action("main", &session, comment(0)).await.is_err());
     assert!(f.host.wait_events(Duration::from_secs(3)));
     f.run("execution", "review", None).unwrap();
-    assert!(
-        f.take_events()
-            .into_iter()
-            .any(|(_, e)| { matches!(e, PluginEvent::OpenReviewDiff { review, .. } if review.threads.len() == 1) })
-    );
+    assert!(f.take_events().into_iter().any(|(_, e)| {
+        matches!(e, PluginEvent::OpenReviewDiff { review, at: None, .. } if review.threads.len() == 1)
+    }));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_review_diff_can_open_at_a_line_and_requires_api_1_25() {
+    let f = execution_fixture();
+    f.take_events();
+    f.run("execution", "review-at", None).unwrap();
+    assert!(f.take_events().into_iter().any(|(client, event)| {
+        client.as_deref() == Some("main")
+            && matches!(
+                event,
+                PluginEvent::OpenReviewDiff {
+                    plugin_id,
+                    path,
+                    at: Some(ide_plugin::DiffPosition { line: 1, side: ide_plugin::ReviewSide::Left }),
+                    ..
+                } if plugin_id == "execution" && path == "src/review.rs"
+            )
+    }));
+
+    // A plugin declaring API 1.24 is rejected on `views.open-review-diff-at`, while `open-review-diff` still works.
+    let old = fixture(Limits::default());
+    let copy = old._tmp.path().join("execution-124");
+    copy_dir(&sample("execution"), &copy);
+    let manifest_path = copy.join("plugin.toml");
+    let manifest = std::fs::read_to_string(&manifest_path).unwrap().replace("^1.25", "^1.24");
+    std::fs::write(&manifest_path, manifest).unwrap();
+    let info = old.install(&copy);
+    assert!(info.error.is_none(), "{:?}", info.error);
+    let err = old.run("execution", "review-at", None).unwrap_err();
+    assert!(err.contains("views.open-review-diff-at") && err.contains("1.25"), "{err}");
+    old.run("execution", "review", None).unwrap();
 }
 
 #[cfg(unix)]
@@ -8200,6 +8252,55 @@ fn actionable_decorations_reach_storage_and_carry_actions() {
         })
         .expect("DecorationsChanged emitted");
     assert_eq!(carried[0].items[0].actions[0].command, "continue");
+}
+
+/// API 1.25: the EasyMotion example labels every word on screen over the text, then
+/// jumps to the chosen one and withdraws the labels.
+#[test]
+fn inline_labels_mark_word_starts_then_clear_after_the_jump() {
+    let f = fixture(Limits::default());
+    f.install(&sample("easymotion"));
+    let editor = f.workspace.open("src/notes.txt", &[(0, 0, 0, 0)]);
+    f.take_events();
+    let inv = Invocation { editor: Some(editor.clone()), ..f.inv() };
+    let at = f.host.run_command("easymotion", "jump", Some("s"), inv).map_err(|e| e.message).unwrap();
+    assert_eq!(at.as_deref(), Some("0:4"), "the second label is the second word");
+    let shown = f
+        .take_events()
+        .into_iter()
+        .find_map(|(_, e)| match e {
+            PluginEvent::DecorationsChanged { plugin_id, sets } if plugin_id == "easymotion" && !sets.is_empty() => {
+                Some(sets)
+            }
+            _ => None,
+        })
+        .expect("labels were shown");
+    let labels: Vec<_> = shown[0]
+        .items
+        .iter()
+        .map(|d| (d.label.as_deref().unwrap(), d.range.start.line, d.range.start.col, d.range.start == d.range.end))
+        .collect();
+    assert_eq!(labels, [("a", 0, 0, true), ("s", 0, 4, true), ("d", 0, 8, true), ("f", 1, 0, true), ("g", 1, 5, true)]);
+    assert!(f.host.decoration_sets().get("easymotion").is_none_or(|s| s.is_empty()), "cleared after the jump");
+}
+
+/// The labels point into the text they were drawn on: an edit while the input box is open cancels the jump.
+#[test]
+fn inline_label_jump_is_cancelled_when_the_text_changes_while_asking() {
+    let f = fixture(Limits::default());
+    f.install(&sample("easymotion"));
+    let editor = f.workspace.open("src/notes.txt", &[(0, 0, 0, 0)]);
+    f.take_events();
+    let err = std::thread::scope(|scope| {
+        let running = scope.spawn(|| f.run_in(&editor, "easymotion", "jump"));
+        let (id, prompt) = prompt_in_window(&f, "main");
+        assert!(matches!(prompt, ide_plugin::Prompt::Input { multiline: false, .. }));
+        f.workspace.type_text("src/notes.txt", "typed ");
+        assert!(f.host.answer_prompt(&id, Some(vec!["s".into()])));
+        running.join().unwrap().unwrap_err()
+    });
+    assert!(err.contains("document changed"), "{err}");
+    assert!(f.host.decoration_sets().get("easymotion").is_none_or(|s| s.is_empty()), "cleared");
 }
 
 /// API 1.21: an action whose command the plugin does not declare fails the whole call.

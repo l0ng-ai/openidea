@@ -23,6 +23,7 @@ import { PhoneStack } from "@/ui/PhoneStack";
 import { isCancelled, nextRequestId } from "@/platform/ipc";
 import { tx, useTxTemplate } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";
+import { hostSupports } from "@/platform/hostCommands";
 import { useRemote } from "@/platform/remote";
 import clsx from "clsx";
 import {
@@ -46,8 +47,15 @@ import { useSettingsForm } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
 import { CliSignInDialog, type SignInTarget } from "@/workbench/CliSignInDialog";
 import { AgentCliInstall, AgentCliUpdate } from "./AgentCli";
-import { approvalDefaults, cursorModelDefaults, isPerModelOption, TASK_ONLY_APPROVAL } from "./composerModel";
-import { providerIcon, slugifyId } from "./model";
+import {
+  approvalDefaults,
+  cursorModelDefaults,
+  isPerModelOption,
+  TASK_ONLY_APPROVAL,
+  withCustomModels,
+} from "./composerModel";
+import { findableById, typedModelSearch } from "./ConfigPickers";
+import { providerLogo, slugifyId } from "./model";
 import { useAgents } from "./store";
 import {
   DISTRIBUTION_LABEL,
@@ -116,6 +124,9 @@ interface Job {
   message: string;
 }
 
+const agentLogo = ({ id, provider, registry }: Agent) =>
+  providerLogo(provider ?? { id, icon: { registryUrl: registry?.iconUrl } });
+
 const runnable = (a: Agent) =>
   a.provider
     ? a.provider.installed || a.provider.source.kind !== "builtin" || a.provider.commandOverridden
@@ -178,7 +189,7 @@ function AgentItem({ agent, working, phone }: { agent: Agent; working: boolean; 
       : null;
   return (
     <div className={clsx(styles.agentRow, !runnable(agent) && styles.agentMissing)}>
-      <Icon name={providerIcon(agent.id, agent.provider?.base)} size={16} />
+      <Icon name={agentLogo(agent)} size={16} />
       <span className={styles.agentName}>{agent.name}</span>{" "}
       {working ? (
         <Spinner size={12} />
@@ -665,7 +676,7 @@ function Details({
   return (
     <section className={styles.details} aria-label={agent.name}>
       <header className={styles.header}>
-        <Icon name={providerIcon(agent.id, provider?.base)} size={24} />
+        <Icon name={agentLogo(agent)} size={24} />
         <div className={styles.heading}>
           <h3>{agent.name}</h3>
           <div className={styles.facts}>
@@ -818,6 +829,8 @@ function CustomAgentModal({
   const [command, setCommand] = useState("");
   const [argsText, setArgsText] = useState("");
   const [envText, setEnvText] = useState("");
+  const [icon, setIcon] = useState("");
+  const [iconDark, setIconDark] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -846,6 +859,8 @@ function CustomAgentModal({
         command: command.trim(),
         args: parseArgs(argsText),
         env: parseEnv(envText),
+        ...(icon.trim() && { icon: icon.trim() }),
+        ...(iconDark.trim() && { iconDark: iconDark.trim() }),
       };
       await backend.saveCustom(input);
       onSaved();
@@ -931,9 +946,77 @@ function CustomAgentModal({
             />
           </div>
         </Row>
+        {hostSupports("agent_custom_set_icon") && (
+          <IconRows
+            id={uid}
+            name={name.trim()}
+            backend={backend}
+            light={{ value: icon, set: setIcon, saving }}
+            dark={{ value: iconDark, set: setIconDark, saving }}
+            onError={setError}
+          />
+        )}
       </div>
     </Dialog>
   );
+}
+
+/** The image files shown as a custom agent's logo: one for every theme, one for dark themes. */
+function IconRows({
+  id,
+  name,
+  backend,
+  light,
+  dark,
+  onError,
+}: {
+  id: string;
+  name: string;
+  backend: CommandsBackend;
+  light: IconFile;
+  dark: IconFile;
+  onError: (message: string | null) => void;
+}) {
+  const row = (label: string, suffix: string, file: IconFile, hint: string) => (
+    <Row label={<T>{label}</T>} htmlFor={`${id}-${suffix}`} hint={<T>{hint}</T>}>
+      <div className={styles.field}>
+        <Input
+          id={`${id}-${suffix}`}
+          mono
+          value={file.value}
+          disabled={file.saving}
+          onChange={(e) => file.set(e.target.value)}
+        />
+        <IconButton
+          icon="folder-open"
+          title="Browse…"
+          disabled={file.saving}
+          onClick={() =>
+            backend.chooseIcon(name ? tx`Select an icon for ${name}` : tx("Select an icon"), file.value).then(
+              (path) => {
+                if (path) file.set(path);
+                onError(null);
+              },
+              (e: unknown) => onError(errorText(e)),
+            )
+          }
+        />
+        {file.value && <IconButton icon="close" title="Clear" disabled={file.saving} onClick={() => file.set("")} />}
+      </div>
+    </Row>
+  );
+  return (
+    <>
+      {row("Icon", "icon", light, "SVG or PNG file, up to 64 KiB. Empty: the default icon.")}
+      {row("Icon in dark themes", "icon-dark", dark, "Empty: the same icon as in light themes.")}
+    </>
+  );
+}
+
+interface IconFile {
+  value: string;
+  saving: boolean;
+  set: (path: string) => void;
 }
 
 /** A name and the agent-file id suggested from it, until the id is edited. */
@@ -1162,6 +1245,15 @@ function ProviderSettings({
     onChanged?.();
     return formatEnv(launchEnv(parsed));
   });
+  const saveIcon = (dark: boolean) => async (draft: string) => {
+    const path = draft.trim();
+    await backend.setCustomIcon(agent.id, dark, path || null);
+    await refresh();
+    onChanged?.();
+    return path;
+  };
+  const icon = form.useExternal(`agents.${agent.id}.icon`, agent.icon?.file ?? "", saveIcon(false));
+  const iconDark = form.useExternal(`agents.${agent.id}.iconDark`, agent.icon?.fileDark ?? "", saveIcon(true));
   const [error, setError] = useState<string | null>(null);
   const [signInTarget, setSignInTarget] = useState<SignInTarget | null>(null);
   const [copilotStatus, setCopilotStatus] = useState<CopilotAuthStatus | null>(null);
@@ -1549,6 +1641,16 @@ function ProviderSettings({
               </div>
             </Row>
           )}
+          {agent.source.kind === "custom" && hostSupports("agent_custom_set_icon") && (
+            <IconRows
+              id={`agent-${agent.id}`}
+              name={agent.name}
+              backend={backend}
+              light={icon}
+              dark={iconDark}
+              onError={setError}
+            />
+          )}
         </div>
         {error && (
           <p className={styles.error} role="alert">
@@ -1652,7 +1754,10 @@ export function defaultOptions(
   newTaskApprovals: "bypass" | "ask" = "bypass",
 ): AgentConfigOption[] {
   const baseRaw = agent.config.filter(
-    (o) => o.id !== TASK_ONLY_APPROVAL && !isPerModelOption(o) && o.values.length > 1,
+    (o) =>
+      o.id !== TASK_ONLY_APPROVAL &&
+      !isPerModelOption(o) &&
+      (o.values.length > 1 || (o.category === "model" && !!agent.acceptsAnyModel)),
   );
   const approvals = approvalDefaults(baseRaw, newTaskApprovals);
   const base = baseRaw.map((o) => {
@@ -1703,6 +1808,8 @@ function AgentDefaults({
   const all = (form.useValue("agents.defaults") ?? {}) as Record<string, Record<string, string>>;
   const newTaskApprovals = (form.useValue("agents.newTaskApprovals") as "bypass" | "ask" | undefined) ?? "bypass";
   const chosen = all[agent.id] ?? {};
+  const allTyped = (form.useValue("agents.customModels") ?? {}) as Record<string, string[]>;
+  const typedModels = agent.acceptsAnyModel ? (allTyped[agent.id] ?? []) : null;
   const refreshModels = backend.refreshModels;
   const previewCopilotModels = backend.previewCopilotModels;
   const needsAccountCatalog = agent.id === "copilot" && agent.installed && !!(refreshModels || previewCopilotModels);
@@ -1788,7 +1895,11 @@ function AgentDefaults({
       thoughtLevels: { ...agent.thoughtLevels, ...catalog.thoughtLevels },
     };
   }, [agent, catalog, needsAccountCatalog]);
-  const options = defaultOptions(effectiveAgent, chosen, newTaskApprovals);
+  const options = defaultOptions(
+    { ...effectiveAgent, config: [...withCustomModels(effectiveAgent.config, typedModels)] },
+    chosen,
+    newTaskApprovals,
+  );
   const modelOption = options.find((o) => o.category === "model");
   const selectedModel = (modelOption && chosen[modelOption.id]) || modelOption?.current || null;
   const canLoadModelSettings =
@@ -1796,6 +1907,7 @@ function AgentDefaults({
   const unknownModelSettings =
     !!selectedModel &&
     !!modelOption?.values.some((v) => v.value === selectedModel) &&
+    !typedModels?.includes(selectedModel) &&
     !Object.hasOwn(effectiveAgent.thoughtLevels ?? {}, selectedModel);
   const fetchKey =
     authGate === "ready" && agent.installed && canLoadModelSettings && selectedModel && unknownModelSettings
@@ -1885,6 +1997,8 @@ function AgentDefaults({
         }
       }
     }
+    if (typedModels && value && id === modelOption?.id && !modelOption.values.some((v) => v.value === value))
+      form.set("agents.customModels", { ...allTyped, [agent.id]: [...typedModels, value] });
     const { [agent.id]: __, ...others } = all;
     form.set("agents.defaults", Object.keys(next).length ? { ...others, [agent.id]: next } : others);
   };
@@ -1899,27 +2013,30 @@ function AgentDefaults({
             : tx`Agent's default (${fallback})`
           : tx("Agent's default");
         const currentChoice = chosen[o.id] ?? "";
+        const typed = o === modelOption && !!typedModels;
         const unavailableChoice =
           currentChoice && !o.values.some((v) => v.value === currentChoice)
-            ? [{ value: currentChoice, label: tx`${currentChoice} (unavailable)`, verbatim: true, disabled: true }]
+            ? [{ value: currentChoice, label: tx`${currentChoice} (unavailable)`, verbatim: true, disabled: !typed }]
             : [];
+        const values: SelectOption[] = o.values.map((v) => ({
+          value: v.value,
+          label: v.name,
+          verbatim: true,
+          detail: v.description ?? undefined,
+          verbatimDetail: true,
+        }));
         return (
           <Row key={o.id} label={o.name} htmlFor={`agent-default-${agent.id}-${o.id}`}>
             <div className={styles.select}>
               <Select
                 id={`agent-default-${agent.id}-${o.id}`}
                 alignDetails
+                {...(typed && typedModelSearch)}
                 value={currentChoice}
                 options={[
                   { value: "", label: defaultLabel },
                   ...unavailableChoice,
-                  ...o.values.map((v) => ({
-                    value: v.value,
-                    label: v.name,
-                    verbatim: true,
-                    detail: v.description ?? undefined,
-                    verbatimDetail: true,
-                  })),
+                  ...(typed ? findableById(values) : values),
                 ]}
                 onChange={(value) => choose(o.id, value)}
               />

@@ -393,6 +393,48 @@ describe("console input", () => {
     expect(input.onEof).toHaveBeenCalledOnce();
   });
 
+  it("takes text an input method composes in its textarea", () => {
+    const { input, log } = setup("ab");
+    const sink = screen.getByLabelText<HTMLTextAreaElement>("Console input");
+    fireEvent.focus(log);
+    expect(document.activeElement).toBe(sink);
+    fireEvent.compositionStart(sink);
+    fireEvent.compositionUpdate(sink, { data: "ni" });
+    sink.value = "ni";
+    fireEvent.input(sink);
+    expect(input.onChange).not.toHaveBeenCalled();
+    expect(log.textContent).toContain("ni");
+    sink.value = "你";
+    fireEvent.compositionEnd(sink, { data: "你" });
+    expect(input.onChange).toHaveBeenLastCalledWith("ab你");
+    expect(sink.value).toBe("");
+    // The Enter that picked the candidate (keyCode 229) does not send the line.
+    fireEvent.keyDown(sink, { key: "Enter", keyCode: 229 });
+    expect(input.onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("keeps the focus in the console when the process stops taking input", () => {
+    const model = new ConsoleModel();
+    model.append({ kind: "stdout", text: "Name: " });
+    const input: ConsoleInput = { pending: "", onChange: vi.fn(), onSubmit: vi.fn(), onEof: vi.fn() };
+    const props = { model, version: 1, softWrap: false, follow: true, onFollowChange: () => undefined, cwd: "/p" };
+    const { rerender } = render(<ConsoleView {...props} input={input} />);
+    const log = screen.getByRole("log");
+    fireEvent.focus(log);
+    expect(document.activeElement).toBe(screen.getByLabelText("Console input"));
+    rerender(<ConsoleView {...props} />);
+    expect(document.activeElement).toBe(log);
+  });
+
+  it("takes a commit that arrives without a composition", () => {
+    const { input } = setup("");
+    const sink = screen.getByLabelText<HTMLTextAreaElement>("Console input");
+    sink.value = "好";
+    fireEvent.input(sink);
+    expect(input.onChange).toHaveBeenLastCalledWith("好");
+    expect(sink.value).toBe("");
+  });
+
   it("sends the complete lines of a paste and keeps the rest pending", () => {
     const { input, log } = setup("x");
     fireEvent.paste(log, { clipboardData: { getData: () => "1\r\n2\n3" } });

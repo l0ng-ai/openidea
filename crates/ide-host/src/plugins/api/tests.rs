@@ -680,6 +680,44 @@ fn process_parent_exit_closes_descendant_pipes() {
 
 #[cfg(unix)]
 #[test]
+fn run_process_returns_output_when_descendant_holds_pipe() {
+    let tmp = tempfile::tempdir().unwrap();
+    let api = shell_api(tmp.path());
+    let pid_file = tmp.path().join("descendant.pid");
+    let helper = tmp.path().join("hold.py");
+    std::fs::write(
+        &helper,
+        "import os, sys, time\n\
+         pid = os.fork()\n\
+         if pid == 0:\n\
+         \tos.setsid()\n\
+         \topen(sys.argv[1], 'w').write(str(os.getpid()))\n\
+         \ttime.sleep(20)\n\
+         \tos._exit(0)\n\
+         print('done', flush=True)\n",
+    )
+    .unwrap();
+    let script = format!("python3 {} {}", helper.display(), pid_file.display());
+    let token = CancellationToken::new();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let started = Instant::now();
+    std::thread::spawn(move || {
+        let _ = tx.send(api.run_process(shell(&script), None, None, &token, Duration::from_secs(2)));
+    });
+    let outcome = rx.recv_timeout(Duration::from_secs(4));
+    if let Ok(pid) = std::fs::read_to_string(&pid_file)
+        && let Ok(pid) = pid.trim().parse::<i32>()
+    {
+        let _ = std::process::Command::new("kill").args(["-KILL", &pid.to_string()]).status();
+    }
+    let out = outcome.expect("run_process hung after the child exited while a descendant held the pipe").unwrap();
+    assert_eq!(out.status, Some(0));
+    assert_eq!(out.stdout.trim(), "done");
+    assert!(started.elapsed() < Duration::from_secs(4));
+}
+
+#[cfg(unix)]
+#[test]
 fn process_output_is_drained_and_retention_is_bounded() {
     let tmp = tempfile::tempdir().unwrap();
     let api = shell_api(tmp.path());
@@ -1361,6 +1399,7 @@ mod workbench_tests {
             markdown_hover: None,
             colors: None,
             actions: vec![],
+            label: None,
         };
         api.decorations(Some(&path), "set", vec![item("highlight"), item("unknown")]).unwrap();
         assert_eq!(api.shared.decoration_sets()["test"][0].items.len(), 1);
@@ -1392,6 +1431,18 @@ mod workbench_tests {
             assert!(matches!(err, HostError::Invalid(ref m) if m.contains("#rrggbb")), "{bad}: {err}");
         }
         api.decorations(None, "styled", vec![]).unwrap();
+        // Inline labels (API 1.25) need no style, and their text is short and on one line.
+        let label = |text: &str| ide_plugin::Decoration { label: Some(text.into()), ..item("") };
+        api.decorations(Some(&path), "labels", vec![label("a"), label("界;")]).unwrap();
+        let labels = api.shared.decoration_sets()["test"].iter().find(|s| s.set_id == "labels").unwrap().items.clone();
+        assert_eq!(labels.len(), 2);
+        for bad in ["", " ", "123456789", "a\nb", "a\tb", "a\u{2028}b", "a\u{2029}b"] {
+            let err = api.decorations(Some(&path), "labels", vec![label(bad)]).unwrap_err();
+            assert!(matches!(err, HostError::Invalid(ref m) if m.contains("label")), "{bad:?}: {err}");
+        }
+        api.decorations(None, "labels", vec![]).unwrap();
+        // Items without a label serialize as before, so sets near the 4 MiB bound still fit.
+        assert!(!serde_json::to_string(&item("highlight")).unwrap().contains("label"));
         // Decorations follow the file: a path outside the open project is accepted too.
         api.decorations(Some(&root.join("../outside.txt")), "set", vec![]).unwrap();
         assert_eq!(api.shared.decoration_sets()["test"].len(), 2);

@@ -896,7 +896,9 @@ function ValueView(props: {
   );
   const [pending, setPending] = useState(json && initial.length > JSON_INLINE_LIMIT);
   const editor = useRef<JsonEditorApi | null>(null);
-  const dirty = text !== initial;
+  // The text editor reads lines back joined with LF: other line endings alone are no edit.
+  const lines = (t: string) => (json ? t : t.replace(/\r\n?/g, "\n"));
+  const dirty = lines(text) !== lines(initial);
   const commit = () => {
     if (editable && dirty && !error && !pending) props.onCommit(text);
   };
@@ -936,17 +938,15 @@ function ValueView(props: {
           </div>
         </>
       ) : (
-        <textarea
-          className={styles.valueText}
-          aria-label={tx`Value of ${name}`}
-          value={text}
+        <JsonValueEditor
+          plain
+          initial={initial}
+          validate={false}
+          emptyIsNull={props.cell === null}
           readOnly={!editable}
-          placeholder={props.cell === null ? "<null>" : undefined}
-          spellCheck={false}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && dirty) props.onCommit(text);
-          }}
+          ariaLabel={tx`Value of ${name}`}
+          onChange={(t) => setText(t)}
+          onSubmit={commit}
         />
       )}
       {editable && (

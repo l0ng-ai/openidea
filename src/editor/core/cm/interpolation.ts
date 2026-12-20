@@ -43,7 +43,8 @@ export function interpolationParser<S>(base: StreamParser<S>, dialect: Interpola
         literal: frame.literal && { ...frame.literal },
       })),
     }),
-    indent: (state, text, cx) => base.indent?.(state.frames.at(-1)!.code, text, cx) ?? null,
+    indent: (state, text, cx) =>
+      state.frames.at(-1)!.literal ? null : (base.indent?.(state.frames.at(-1)!.code, text, cx) ?? null),
     token(stream, state) {
       const frame = state.frames.at(-1)!;
       if (frame.name) {

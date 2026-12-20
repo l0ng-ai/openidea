@@ -9,7 +9,7 @@ import {
   type PointerEvent,
   type ReactNode,
 } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { useFormFactor } from "@/platform/formFactor";
 import clsx from "clsx";
 import { usePlatform } from "@/platform/platformInfo";
@@ -201,7 +201,7 @@ function SheetHeader({
           data-dialog-default=""
           onClick={() => done.onClick && dismiss(done.onClick)}
         >
-          <Icon name="check" size={18} />
+          <Icon name="check" size={16} />
         </button>
       ) : (
         <span aria-hidden="true" />
@@ -501,10 +501,13 @@ function DialogInner({
         if (topPopupElement() !== el) return null;
         return phoneBottomSheet ? el : el.closest<HTMLElement>("[data-dialog-backdrop]");
       },
-      complete: () => (buttonsRef.current?.find((b) => b.role === "cancel")?.onClick ?? onCloseRef.current)(),
+      complete: () =>
+        flushSync(() => (buttonsRef.current?.find((b) => b.role === "cancel")?.onClick ?? onCloseRef.current)()),
     });
   }, [sheet, phoneBottomSheet]);
   const takesFocusRef = useRef(takesFocus);
+  // Set by the effect below: focus the `autoFocus` button now that it is enabled, if it should have focus.
+  const focusDefaultRef = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (modeless) return;
     // Opened by `engage`: on mount, or for a dialog that takes no focus, once focus enters it.
@@ -525,23 +528,54 @@ function DialogInner({
     const el = ref.current;
     // Content first (an alert's checkbox is not content), then the default button; never the title bar's close button.
     // Keep a menu’s active item focused. Focusing a text field would open the keyboard over the page.
-    const target =
-      useFormFactor.getState().formFactor === "phone" && !el?.hasAttribute("data-alert")
-        ? (el?.querySelector<HTMLElement>('[role="menu"] [tabindex="0"]') ?? el)
-        : (el?.querySelector<HTMLElement>("[data-autofocus]:not(:disabled)") ??
-          (el?.hasAttribute("data-alert")
-            ? null
-            : el?.querySelector<HTMLElement>(`[data-dialog-body] :is(${FOCUSABLE})`)) ??
-          el?.querySelector<HTMLElement>("[data-dialog-footer] [data-dialog-default]:not([disabled])") ??
-          el?.querySelector<HTMLElement>(`[data-dialog-footer] :is(${FOCUSABLE})`) ??
-          el);
+    const phone = useFormFactor.getState().formFactor === "phone" && !el?.hasAttribute("data-alert");
+    const target = phone
+      ? (el?.querySelector<HTMLElement>('[role="menu"] [tabindex="0"]') ?? el)
+      : (el?.querySelector<HTMLElement>("[data-autofocus]:not(:disabled)") ??
+        (el?.hasAttribute("data-alert")
+          ? null
+          : el?.querySelector<HTMLElement>(`[data-dialog-body] :is(${FOCUSABLE})`)) ??
+        el?.querySelector<HTMLElement>("[data-dialog-footer] [data-dialog-default]:not([disabled])") ??
+        el?.querySelector<HTMLElement>(`[data-dialog-footer] :is(${FOCUSABLE})`) ??
+        el);
     let lastFocused = target;
+    // The control that got focus because the `autoFocus` button was still disabled, until the user acts.
+    let pending =
+      takesFocusRef.current && !phone && target !== el && el?.querySelector("button[data-autofocus]:disabled")
+        ? target
+        : null;
+    let clickedSinceFocus = false;
+    // Registered before the dialog's own key handlers, which stop the keys they take.
+    const acted = (e: Event) => {
+      pending = null;
+      if (e.type === "pointerdown") clickedSinceFocus = true;
+    };
+    document.addEventListener("pointerdown", acted, true);
+    document.addEventListener("keydown", acted, true);
+    const owns = (t: EventTarget | null) =>
+      layer?.isTop() === true &&
+      !!ref.current &&
+      !ref.current.closest("[inert]") &&
+      (t === document.body ? takesFocusRef.current : t instanceof Node && ref.current.contains(t));
+    focusDefaultRef.current = () => {
+      const active = document.activeElement;
+      // Disabling or relabelling the focused default button (Fetch while it runs, then Push) drops focus to the page.
+      const dropped =
+        active === document.body && !clickedSinceFocus && !!lastFocused?.matches("button[data-autofocus]");
+      const waited = !!pending && active === pending;
+      pending = null;
+      if ((waited || dropped) && owns(active))
+        ref.current
+          ?.querySelector<HTMLElement>("button[data-autofocus]:not(:disabled)")
+          ?.focus({ preventScroll: true });
+    };
     const onFocusIn = (e: FocusEvent) => {
       const focused = e.target;
       if (!(focused instanceof HTMLElement)) return;
       if (el?.contains(focused)) {
         if (!layer) engage();
         lastFocused = focused;
+        clickedSinceFocus = false;
       } else if (!layer) previous = focused;
       else if (!layer.containsFromHere(focused) && layer.isTop()) {
         // A newly mounted portal can focus before its layer's effect registers it.
@@ -567,10 +601,7 @@ function DialogInner({
       !e.shiftKey &&
       !e.altKey &&
       !isImeKey(e) &&
-      layer?.isTop() === true &&
-      !!ref.current &&
-      !ref.current.closest("[inert]") &&
-      (e.target === document.body ? takesFocusRef.current : e.target instanceof Node && ref.current.contains(e.target));
+      owns(e.target);
     const onPrimaryEnter = (e: KeyboardEvent) => {
       if (e.defaultPrevented || !ownsPrimaryEnter(e)) return;
       e.preventDefault();
@@ -606,6 +637,9 @@ function DialogInner({
     document.addEventListener("keydown", onKey);
     return () => {
       unclaim();
+      focusDefaultRef.current = null;
+      document.removeEventListener("pointerdown", acted, true);
+      document.removeEventListener("keydown", acted, true);
       document.removeEventListener("keydown", onPrimaryEnter, true);
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("focusin", onFocusIn);
@@ -614,6 +648,12 @@ function DialogInner({
       if (previous?.isConnected && restoreFocusRef.current?.() !== false) previous.focus({ preventScroll: true });
     };
   }, [modeless, dismiss]);
+  // The default button is often disabled until an asynchronous load settles (Push resolving its target).
+  const autoFocusButton = buttons?.find((b) => b.autoFocus);
+  const autoFocusReady = autoFocusButton && !autoFocusButton.disabled ? autoFocusButton.label : null;
+  useEffect(() => {
+    if (autoFocusReady !== null && !sheet) focusDefaultRef.current?.();
+  }, [autoFocusReady, sheet]);
 
   const drag = (e: PointerEvent<HTMLDivElement>) => {
     if (
@@ -751,6 +791,7 @@ function DialogInner({
         overlayTitleBar && styles.belowTitleBar,
         sheet && styles.sheetBackdrop,
         sheet && phoneBottomSheet && styles.bottomBackdrop,
+        !sheet && (message || !!icon) && styles.alertBackdrop,
       )}
       data-dialog-backdrop=""
       onPointerDown={(e) => {

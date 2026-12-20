@@ -380,6 +380,59 @@ describe("plugin menus", () => {
     off();
   });
 
+  it("projects rendered-doc menu entries with the doc context and its translated key", () => {
+    const off = registerAction({ id: "plugin.p.translateDoc", title: "Translate Documentation", run: () => {} });
+    const plugin = { id: "p", name: "P", status: "active", enabled: true } as unknown as Parameters<
+      typeof syncUiContributions
+    >[1][number];
+    syncUiContributions(
+      [
+        {
+          pluginId: "p",
+          point: "menus",
+          key: "renderedDoc.context/translate",
+          decl: {
+            menu: "renderedDoc.context",
+            command: "translateDoc",
+            when: "editorRenderedDoc && !editorRenderedDocTranslated",
+          },
+        },
+        {
+          pluginId: "p",
+          point: "menus",
+          key: "renderedDoc.context/show",
+          decl: {
+            menu: "renderedDoc.context",
+            command: "translateDoc",
+            when: "editorRenderedDoc && editorRenderedDocTranslated",
+          },
+        },
+      ],
+      [plugin],
+    );
+    const doc = {
+      path: "/p/A.java",
+      language: "java",
+      style: "block",
+      start: 3,
+      end: 12,
+      text: "/** Doc. */",
+      html: "<p>Doc.</p>",
+      translated: false,
+    };
+    const items = pluginMenuItems("renderedDoc", ["/p/A.java"], undefined, undefined, undefined, doc);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ kind: "action", action: "plugin.p.translateDoc", arg: JSON.stringify(doc) });
+    const shown = pluginMenuItems("renderedDoc", ["/p/A.java"], undefined, undefined, undefined, {
+      ...doc,
+      translated: true,
+    });
+    expect(shown).toHaveLength(1);
+    expect(shown[0]).toMatchObject({ kind: "action", action: "plugin.p.translateDoc" });
+    expect(pluginMenuItems("renderedDoc", ["/p/A.java"])).toEqual([]);
+    off();
+  });
+
   it("projects Open In entries with the file as argument", () => {
     const off = registerAction({ id: "plugin.b.show", title: "BPMN Files", run: () => {} });
     const plugin = { id: "b", name: "B", status: "active", enabled: true } as unknown as Parameters<
@@ -396,7 +449,7 @@ describe("plugin menus", () => {
     off();
   });
 
-  it("evaluates resource when keys for projectView, editorTab, and openIn", () => {
+  it("evaluates resource when keys for projectView, editorTab, editor, and openIn", () => {
     const off = registerAction({ id: "plugin.res.gen", title: "Generate XML", run: () => {} });
     const plugin = { id: "res", name: "Res", status: "active", enabled: true } as unknown as Parameters<
       typeof syncUiContributions
@@ -422,6 +475,12 @@ describe("plugin menus", () => {
             command: "gen",
             when: "resourceFilename == UserMapper.xml && resourceDir == /p/mappers",
           },
+        },
+        {
+          pluginId: "res",
+          point: "menus",
+          key: "editor.context/mapper",
+          decl: { menu: "editor.context", command: "gen", when: "resourceExtname == .xml" },
         },
         {
           pluginId: "res",
@@ -455,6 +514,11 @@ describe("plugin menus", () => {
       },
     ]);
     expect(pluginMenuItems("editorTab", ["/p/other/UserMapper.xml"], undefined, [false])).toEqual([]);
+    // The editor menu runs on the focused editor, so it carries the file only to the `when`.
+    expect(pluginMenuItems("editor", ["/p/mappers/UserMapper.xml"], undefined, [false])).toEqual([
+      { kind: "action", action: "plugin.res.gen" },
+    ]);
+    expect(pluginMenuItems("editor", ["/p/mappers/UserMapper.java"], undefined, [false])).toEqual([]);
     expect(pluginMenuItems("openIn", ["/p/mappers/UserMapper.xml"], { line: 1, column: 0 }, [false])).toEqual([
       {
         kind: "action",

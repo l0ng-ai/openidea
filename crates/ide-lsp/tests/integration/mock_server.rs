@@ -1081,10 +1081,14 @@ async fn virtual_java_documents_opened_during_a_toggle_attach_to_the_successor()
     );
     h.mgr.goto(doc, Pos::default(), GotoKind::Definition).await.unwrap();
     shared.store(true, Ordering::SeqCst);
+    // Hold the successor's launch: the old instance is retired and the new one not up yet.
+    let gate = Arc::new(Gate::default());
+    *state.launch_gate.lock() = Some(gate.clone());
     let toggle = tokio::spawn({
         let manager = h.mgr.clone();
         async move { manager.reconfigure().await }
     });
+    eventually(|| gate.entered()).await;
     let mut opened = Vec::new();
     for uri in uris {
         let manager = h.mgr.clone();
@@ -1102,6 +1106,7 @@ async fn virtual_java_documents_opened_during_a_toggle_attach_to_the_successor()
             doc
         })
         .collect();
+    gate.open();
     toggle.await.unwrap();
     eventually(|| state.docs.lock().len() == docs.len() + 1).await;
     assert_eq!(h.mgr.servers().len(), 1);
@@ -5435,7 +5440,7 @@ async fn formatting_a_snapshot_never_changes_an_open_document() {
         "textDocument/formatting",
         json!([{ "range": { "start": { "line": 0, "character": 4 }, "end": { "line": 0, "character": 5 } }, "newText": "X" }]),
     );
-    let options = FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None };
+    let options = FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None, lsp_only: false };
     let edits = h.mgr.format_text(&path, &LanguageId("mock".into()), "🙂b\n", options).await.unwrap();
     assert_eq!(edits, vec![ide_core::TextEdit { range: rng(0, 2, 0, 3), new_text: "X".into() }]);
 
@@ -5727,7 +5732,11 @@ async fn navigation_rename_format_and_decorations() {
     s.respond("textDocument/formatting", json!([{ "range": r(0,10,0,11), "newText": "\n}" }]));
     let edits = h
         .mgr
-        .format(doc, None, FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None })
+        .format(
+            doc,
+            None,
+            FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None, lsp_only: false },
+        )
         .await
         .unwrap();
     assert_eq!(edits[0].range, rng(0, 10, 0, 11));
@@ -5737,7 +5746,7 @@ async fn navigation_rename_format_and_decorations() {
             .format(
                 doc,
                 Some(rng(0, 0, 1, 0)),
-                FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None }
+                FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None, lsp_only: false }
             )
             .await
             .is_err()
@@ -6103,7 +6112,11 @@ async fn features_limit_what_a_server_is_used_for() {
     h.mgr.hover(doc, Pos::new(0, 4), Default::default()).await.unwrap();
     assert_eq!(main.requested("textDocument/hover").len(), 1);
     h.mgr
-        .format(doc, None, FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None })
+        .format(
+            doc,
+            None,
+            FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None, lsp_only: false },
+        )
         .await
         .unwrap();
     assert_eq!(main.requested("textDocument/formatting").len(), 1);
@@ -8545,6 +8558,48 @@ async fn references_never_reopen_or_close_the_users_files() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_references_search_does_not_hold_docs_while_serialising_did_open() {
+    let (h, s) = scope_harness();
+    grep_candidates(&h);
+    // Quotes force JSON escaping; the open phase is long enough that a docs lock
+    // held across serialising every candidate stalls did_change.
+    let body = format!("target {}\n", "\"".repeat(256 * 1024));
+    for i in 0..40 {
+        std::fs::write(h.root.join(format!("c{i:02}.mk")), &body).unwrap();
+    }
+    let (doc, _) = h.open("a.mk", "def target\n");
+    let (typed, _) = h.open("d.mk", "use target\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    eventually(|| s.docs.lock().len() == 2).await;
+
+    let mgr = h.mgr.clone();
+    let search = tokio::spawn(async move {
+        mgr.references_streaming(doc, Pos::new(0, 5), true, true, true, Default::default(), None).await
+    });
+
+    let mut version = 2u32;
+    let mut text = "use target\n".to_owned();
+    let mut slowest = Duration::ZERO;
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !search.is_finished() && std::time::Instant::now() < deadline {
+        let ch = if version.is_multiple_of(2) { "x" } else { "u" };
+        text.replace_range(0..1, ch);
+        let snapshot = text.clone();
+        let started = std::time::Instant::now();
+        h.mgr.did_change(typed, version, &[change(rng(0, 0, 0, 1), ch)], &|| snapshot.clone());
+        slowest = slowest.max(started.elapsed());
+        version += 1;
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    search.await.unwrap().unwrap();
+    let candidate_opens =
+        s.notified("textDocument/didOpen").iter().filter(|p| p["textDocument"]["version"] == 0).count();
+    assert!(candidate_opens >= 40, "the search must open the candidate files, got {candidate_opens}");
+    // Before the fix this waited several seconds while every candidate was serialised under `docs`.
+    assert!(slowest < Duration::from_millis(500), "did_change waited {slowest:?} while candidate files were opened");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn references_report_a_capped_candidate_search() {
     let (h, s) = scope_harness();
     h.mgr.set_candidates_hook(Box::new(|q, _| ide_lsp::CandidateFiles {
@@ -9727,7 +9782,7 @@ async fn a_formatting_answer_past_the_u32_range_is_kept() {
         "textDocument/formatting",
         json!([{ "range": { "start": { "line": 0, "character": 0 }, "end": end }, "newText": "if true; then\n  echo hi\nfi\n" }]),
     );
-    let options = FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None };
+    let options = FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None, lsp_only: false };
     let edits = h.mgr.format(doc, None, options).await.unwrap();
     // Applying it clamps the end to the document's.
     assert_eq!(edits.len(), 1);
@@ -12322,7 +12377,7 @@ async fn razor_snapshot_formatting_follows_the_selectors_for_the_snapshot_sent()
     let registrations = json!({ "registrations": [{ "id": "1", "method": "textDocument/formatting",
         "registerOptions": { "documentSelector": [{ "pattern": "**/Index.cshtml" }] } }] });
     s.peer().request::<_, Value>("client/registerCapability", registrations, None).await.unwrap();
-    let options = || FormatOptions { tab_size: 4, insert_spaces: true, on_save: false, tool: None };
+    let options = || FormatOptions { tab_size: 4, insert_spaces: true, on_save: false, tool: None, lsp_only: false };
     s.respond("textDocument/formatting", json!([]));
     // The document itself is selected; a snapshot of it (`.openidea-format-…-Index.cshtml`) isn't.
     h.mgr.format(doc, None, options()).await.unwrap();
@@ -12381,7 +12436,7 @@ async fn razor_registrations_apply_to_razor_documents_and_not_to_csharp_ones_on_
         assert_eq!(s.requested("codeAction/resolve").len(), actions + usize::from(resolves));
     }
 
-    let options = || FormatOptions { tab_size: 4, insert_spaces: true, on_save: false, tool: None };
+    let options = || FormatOptions { tab_size: 4, insert_spaces: true, on_save: false, tool: None, lsp_only: false };
     let razor_language = LanguageId::new("razor");
     assert!(h.mgr.can_format_text(&razor_path, &razor_language).await);
     assert!(!h.mgr.can_format_text(&cs_path, &csharp_language).await);
@@ -14688,5 +14743,175 @@ async fn svelte_server_edits_join_a_file_move() {
     assert_eq!(edits(&app), [(rng(1, 25, 1, 31), "./lib/util".to_owned())]);
     assert_eq!(edits(&util), [(rng(0, 0, 0, 0), "// moved\n".to_owned())]);
     assert!(edits(&to).is_empty());
+    h.mgr.shutdown_all().await;
+}
+
+/// A notification delayed until after its instance is cleaned up must not mark the
+/// restarted server Busy or revive diagnostics of a file the new instance never publishes.
+#[tokio::test(flavor = "multi_thread")]
+async fn stale_generation_notifications_do_not_revive_busy_or_closed_file_diagnostics() {
+    let h = harness(&[("mock", incremental_caps())]);
+    let (_open, open_path) = h.open("open.mk", "let x = 1;\n");
+    let (closed, closed_path) = h.open("closed.mk", "let y = 2;\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let s = h.launcher.state("mock");
+    h.mgr.did_close(closed);
+    eventually(|| !s.docs.lock().contains_key(&uri_of(&closed_path))).await;
+
+    let id = h.mgr.servers()[0].id;
+    let hold = h.mgr.hold_notifications(id).expect("server running");
+    let batch: Vec<Value> = (0..200)
+        .map(|line| {
+            json!({
+                "range": {"start":{"line": 0, "character": 0},"end":{"line": 0, "character": 1}},
+                "message": format!("batch {line}")
+            })
+        })
+        .collect();
+    s.peer()
+        .notify("textDocument/publishDiagnostics", json!({ "uri": uri_of(&open_path), "diagnostics": batch }))
+        .unwrap();
+    eventually(|| hold.entered()).await;
+    s.peer()
+        .notify("$/progress", json!({ "token": "index", "value": { "kind": "begin", "title": "Indexing" } }))
+        .unwrap();
+    s.peer()
+        .notify(
+            "textDocument/publishDiagnostics",
+            json!({ "uri": uri_of(&closed_path), "diagnostics": [{
+                "range": {"start":{"line":0,"character":0},"end":{"line":0,"character":1}},
+                "message": "closed file"
+            }] }),
+        )
+        .unwrap();
+    // The reader queues notifications; give it time to enqueue the two that follow the held one.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    s.peer().kill();
+
+    eventually(|| s.launches.load(Ordering::SeqCst) == 2).await;
+    h.wait_status("mock", ServerStatus::Ready).await;
+    assert_eq!(h.mgr.servers()[0].status, ServerStatus::Ready);
+
+    hold.open();
+    eventually(|| hold.handled() >= 3).await;
+    assert_eq!(
+        h.mgr.servers()[0].status,
+        ServerStatus::Ready,
+        "a delayed progress begin from the closed generation must not keep the restarted server Busy"
+    );
+    let closed_shown = shown(&h, &closed_path, "mock").unwrap_or_default();
+    assert!(
+        closed_shown.is_empty(),
+        "a delayed publishDiagnostics for a closed file must not revive problems: {closed_shown:?}"
+    );
+    h.mgr.shutdown_all().await;
+}
+
+/// A delayed outline or closing-label publication from a closed generation must not
+/// replace what the restarted instance has already stored for the open document.
+#[tokio::test(flavor = "multi_thread")]
+async fn stale_generation_outline_and_closing_labels_do_not_overwrite_stored_state() {
+    let h = harness(&[("mock", incremental_caps())]);
+    let (doc, path) = h.open("a.mk", "Center(\n  child: Text('x'))\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let s = h.launcher.state("mock");
+    s.respond("textDocument/inlayHint", json!([]));
+    let at = json!({"start":{"line":0,"character":0},"end":{"line":0,"character":9}});
+    let unit = |class: &str| {
+        json!({ "uri": uri_of(&path), "outline": {
+            "kind": "DART_ELEMENT", "range": at, "codeRange": at,
+            "dartElement": { "kind": "COMPILATION_UNIT", "name": "<unit>" },
+            "children": [{ "kind": "NEW_INSTANCE", "className": class, "range": at, "codeRange": at }],
+        }})
+    };
+    let labels = |label: &str| {
+        json!({ "uri": uri_of(&path), "labels": [
+            { "range": {"start":{"line":1,"character":9},"end":{"line":1,"character":18}}, "label": label },
+        ]})
+    };
+    let whole = Range::new(Pos::new(0, 0), Pos::new(2, 0));
+    let outline_name = || h.mgr.flutter_outline(doc).and_then(|items| items.first().map(|i| i.name.clone()));
+    let closing_label = |hints: Vec<InlayHint>| {
+        hints.into_iter().find(|hint| hint.kind == InlayKind::ClosingLabel).map(|hint| hint.label)
+    };
+    let wait_closing = |expected: &'static str| {
+        let mgr = h.mgr.clone();
+        async move {
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            loop {
+                let label = closing_label(mgr.inlay_hints(doc, whole).await.unwrap_or_default());
+                if label.as_deref() == Some(expected) {
+                    return;
+                }
+                assert!(std::time::Instant::now() < deadline, "closing label {expected} not reached in time");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    };
+
+    s.peer().notify("dart/textDocument/publishFlutterOutline", unit("Text")).unwrap();
+    s.peer().notify("dart/textDocument/publishClosingLabels", labels("Text")).unwrap();
+    eventually(|| outline_name().as_deref() == Some("Text")).await;
+    wait_closing("// Text").await;
+
+    let id = h.mgr.servers()[0].id;
+    let hold = h.mgr.hold_notifications(id).expect("server running");
+    s.peer().notify("dart/textDocument/publishFlutterOutline", unit("Icon")).unwrap();
+    eventually(|| hold.entered()).await;
+    s.peer().notify("dart/textDocument/publishClosingLabels", labels("Center")).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    s.peer().kill();
+
+    eventually(|| s.launches.load(Ordering::SeqCst) == 2).await;
+    h.wait_status("mock", ServerStatus::Ready).await;
+    s.respond("textDocument/inlayHint", json!([]));
+    s.peer().notify("dart/textDocument/publishFlutterOutline", unit("Column")).unwrap();
+    s.peer().notify("dart/textDocument/publishClosingLabels", labels("Column")).unwrap();
+    eventually(|| outline_name().as_deref() == Some("Column")).await;
+    wait_closing("// Column").await;
+
+    hold.open();
+    eventually(|| hold.handled() >= 2).await;
+    assert_eq!(
+        outline_name().as_deref(),
+        Some("Column"),
+        "a delayed publishFlutterOutline from the closed generation must not overwrite the stored outline"
+    );
+    assert_eq!(
+        closing_label(h.mgr.inlay_hints(doc, whole).await.unwrap()).as_deref(),
+        Some("// Column"),
+        "a delayed publishClosingLabels from the closed generation must not overwrite the stored labels"
+    );
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lsp_only_range_format_uses_ready_server_and_does_not_wait_for_startup() {
+    let mut caps = incremental_caps();
+    caps["documentRangeFormattingProvider"] = json!(true);
+    let h = harness(&[("mock", caps)]);
+    let s = h.launcher.state("mock");
+    let gate = Arc::new(Gate::default());
+    *s.initialize_gate.lock() = Some(gate.clone());
+    let (doc, _) = h.open("a.mk", "if (ok) {\ndoIt();\n}\n");
+    eventually(|| gate.entered()).await;
+
+    let options = FormatOptions { tab_size: 4, insert_spaces: true, on_save: false, tool: None, lsp_only: true };
+    let range = Some(rng(0, 0, 2, 1));
+
+    // While the server is still starting, lsp_only returns immediately rather than waiting START_WAIT.
+    let started = std::time::Instant::now();
+    assert!(h.mgr.format(doc, range, options.clone()).await.is_err());
+    assert!(started.elapsed() < Duration::from_secs(1), "lsp_only waited {:?}", started.elapsed());
+
+    gate.open();
+    h.wait_status("mock", ServerStatus::Ready).await;
+    s.respond(
+        "textDocument/rangeFormatting",
+        json!([{ "range": { "start": { "line": 1, "character": 0 }, "end": { "line": 1, "character": 0 } }, "newText": "    " }]),
+    );
+    let edits = h.mgr.format(doc, range, options).await.unwrap();
+    assert_eq!(edits, vec![ide_core::TextEdit { range: rng(1, 0, 1, 0), new_text: "    ".into() }]);
+    assert_eq!(s.requested("textDocument/rangeFormatting").len(), 1);
     h.mgr.shutdown_all().await;
 }

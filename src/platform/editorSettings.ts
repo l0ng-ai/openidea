@@ -218,7 +218,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     showCloseButton: true,
     closeButtonPosition: "right",
     sortAlphabetically: false,
-    previewTab: true,
+    previewTab: false,
     openAtEnd: false,
     tabLimit: 30,
     closingPolicy: "lru",
@@ -233,6 +233,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     tabOutOfPair: true,
     semicolonAtStatementEnd: true,
     simultaneousTagEditing: true,
+    reformatBlockOnTypingBrace: true,
     reformatOnPaste: "indentEachLine",
     /** Advanced Settings: Copy/Cut with no selection copies the caret lines. */
     copyLineWhenNoSelection: true,

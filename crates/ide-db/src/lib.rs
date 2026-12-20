@@ -404,6 +404,8 @@ pub struct DbManager {
     local_external_tunnels: bool,
     /// App-wide SSH connections and host-key trust.
     ssh: Arc<SshManager>,
+    /// JDKs for custom JDBC drivers, asked on every connect ([`DbManager::with_jdbc_jdks`]).
+    jdbc_jdks: jdbc::JdkCandidates,
     saved_passwords: Arc<SecretStore>,
     /// Directory of the global data sources and their saved passwords ([`DbManager::with_global_sources`]).
     global: Option<(PathBuf, Arc<SecretStore>)>,
@@ -679,12 +681,23 @@ impl DbManager {
             routes: Mutex::default(),
             local_external_tunnels: false,
             ssh,
+            jdbc_jdks: Arc::new(|| ide_sdk::java::installed_jdks().to_vec()),
             session_passwords: Mutex::default(),
             on_disk: Mutex::default(),
             sessions: Mutex::default(),
             cursors: conn::Cursors::default(),
             workspace_run: tokio::sync::Mutex::new(()),
         }
+    }
+
+    /// Which JDKs custom JDBC drivers try, best first; by default the installed ones.
+    pub fn with_jdbc_jdks(mut self, candidates: impl Fn() -> Vec<ide_sdk::java::Jdk> + Send + Sync + 'static) -> Self {
+        self.jdbc_jdks = Arc::new(candidates);
+        self
+    }
+
+    pub(crate) fn jdk_candidates(&self) -> jdbc::JdkCandidates {
+        self.jdbc_jdks.clone()
     }
 
     /// Also lists the global data sources stored in `dir` (the app data directory).
@@ -2382,7 +2395,7 @@ impl DbManager {
                 conn.discard().await;
                 return Err(IdeError::cancelled());
             }
-            conn.release_after(statement, pool.driver()).await;
+            conn.release_after(statement, pool.driver(), r.as_ref().is_ok_and(|result| result.has_more)).await;
             return r;
         };
         if pool.driver() == DbDriver::Clickhouse {

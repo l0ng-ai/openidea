@@ -367,6 +367,10 @@ mod imp {
         wit::editor::refresh_line_markers(p, path).map_err(error)
     }
 
+    pub fn project_refresh_rendered_docs(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
+        wit::editor::refresh_rendered_docs(p, path).map_err(error)
+    }
+
     pub fn project_apply_document_edits(
         p: &ProjectRes,
         path: &str,
@@ -579,6 +583,20 @@ mod imp {
             })
             .collect::<Vec<_>>();
         wit::decorations::set_actionable(path, set, &items).map_err(error)
+    }
+    pub fn set_inline_labels(path: &str, set: &str, items: &[InlineLabel]) -> Result<(), Error> {
+        let items = items
+            .iter()
+            .map(|d| wit::decorations::InlineLabel {
+                position: wit::types::Position { line: d.position.line, character: d.position.character },
+                text: d.text.clone(),
+                colors: d.colors.as_ref().map(|c| wit::decorations::DecorationColors {
+                    foreground: c.foreground.clone(),
+                    background: c.background.clone(),
+                }),
+            })
+            .collect::<Vec<_>>();
+        wit::decorations::set_labels(path, set, &items).map_err(error)
     }
     pub fn clear_decorations(set: &str) -> Result<(), Error> {
         wit::decorations::clear(set).map_err(error)
@@ -1591,6 +1609,20 @@ mod imp {
     ) -> Result<(), Error> {
         wit::views::open_review_diff(&file_diff_to(diff), key, path, &review_to(review)).map_err(error)
     }
+    pub fn open_review_diff_at(
+        diff: &crate::FileDiff,
+        key: &str,
+        path: &str,
+        review: &crate::DiffReview,
+        line: u32,
+        side: crate::ReviewSide,
+    ) -> Result<(), Error> {
+        let side = match side {
+            crate::ReviewSide::Left => wit::views::ReviewSide::Left,
+            crate::ReviewSide::Right => wit::views::ReviewSide::Right,
+        };
+        wit::views::open_review_diff_at(&file_diff_to(diff), key, path, &review_to(review), line, side).map_err(error)
+    }
     pub fn reply_diff_review(request: &str, reply: Result<&crate::DiffReview, &str>) -> Result<(), Error> {
         wit::views::reply_diff_review(request, reply.map(review_to).as_ref().map_err(|s| *s)).map_err(error)
     }
@@ -2118,6 +2150,12 @@ impl Project {
     /// declared language in this trusted project. Works from timers too (API 1.24).
     pub fn refresh_line_markers(&self, path: Option<&str>) -> Result<(), Error> {
         imp::project_refresh_line_markers(&self.inner, path)
+    }
+
+    /// Refresh rendered documentation for one path or every open editor of a
+    /// declared language in this trusted project (API 1.25). Works from timers too.
+    pub fn refresh_rendered_docs(&self, path: Option<&str>) -> Result<(), Error> {
+        imp::project_refresh_rendered_docs(&self.inner, path)
     }
 
     /// Applies versioned edits to an explicitly named open document. Returns
@@ -3172,6 +3210,13 @@ pub fn set_styled_decorations(path: &str, set: &str, items: &[StyledDecoration])
 pub fn set_actionable_decorations(path: &str, set: &str, items: &[ActionableDecoration]) -> Result<(), Error> {
     imp::set_actionable_decorations(path, set, items)
 }
+/// Replace a file's editor decorations with short labels drawn over the text at a position
+/// (API 1.25), such as jump labels: they cover the characters under them instead of moving
+/// them. Each text is one line of 1-8 characters. Requires project.read; the same limits and
+/// set ids as [`set_decorations`].
+pub fn set_inline_labels(path: &str, set: &str, items: &[InlineLabel]) -> Result<(), Error> {
+    imp::set_inline_labels(path, set, items)
+}
 /// Clear this plugin's editor decoration set in all projects. Requires project.read.
 pub fn clear_decorations(set: &str) -> Result<(), Error> {
     imp::clear_decorations(set)
@@ -3294,6 +3339,20 @@ pub fn open_review_diff(
     review: &crate::DiffReview,
 ) -> Result<(), Error> {
     imp::open_review_diff(diff, key, path, review)
+}
+
+/// API 1.25: [`open_review_diff`] with the viewer scrolled to zero-based `line` of `side`,
+/// as a review plugin does when opening a file for a comment on that line. A line past the
+/// end shows that side's last line.
+pub fn open_review_diff_at(
+    diff: &crate::FileDiff,
+    key: &str,
+    path: &str,
+    review: &crate::DiffReview,
+    line: u32,
+    side: crate::ReviewSide,
+) -> Result<(), Error> {
+    imp::open_review_diff_at(diff, key, path, review, line, side)
 }
 
 /// Answer [Event::diff_review_action](crate::Event::diff_review_action) once, with the

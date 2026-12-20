@@ -127,6 +127,15 @@
 .cellModified {
   color: var(--gutter-modified);
 }
+/* Alternate row colors. IDEA's GRID_STRIPE_COLOR: the Light scheme sets it to the caret row colour and
+   every other scheme falls back to that colour. A striped grid draws no horizontal lines, as in IDEA. */
+.rowStripe {
+  background: var(--bg-current-line);
+}
+.gridStriped .cell,
+.gridStriped .gridRow:not(.gridHeader) .rowNumber {
+  border-bottom-color: transparent;
+}
 .rowDeleted .cell {
   text-decoration: line-through;
   color: var(--fg-muted);
@@ -660,6 +669,9 @@
   grid-template-columns: minmax(112px, 19%) minmax(0, 1fr);
   align-content: start;
   padding: var(--space-3) var(--space-4);
+}
+.sourceLayout .form.formFlush {
+  padding: 0;
 }
 .sourceLayout .formLabel {
   text-align: left;
@@ -1359,19 +1371,6 @@
   padding: 8px;
   box-sizing: border-box;
 }
-.valueText {
-  flex: 1;
-  min-height: 120px;
-  resize: none;
-  padding: 6px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-control);
-  background: var(--bg-input);
-  color: var(--fg-strong);
-  font-family: var(--openidea-editor-font, var(--font-mono));
-  font-size: var(--fs-code);
-}
-.valueText:focus,
 .recordText:focus {
   outline: none;
   border-color: var(--focus-ring);
@@ -1380,13 +1379,20 @@
 .valueEditor {
   flex: 1;
   min-height: 120px;
+  display: flex;
+  flex-direction: column;
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
   background: var(--bg-input);
   color: var(--fg-strong);
   overflow: hidden;
 }
-.valueEditor > :global(.cm-editor) {
+/* The editor's find bar sits above the text. */
+.valueEditorView {
+  flex: 1;
+  min-height: 0;
+}
+.valueEditorView > :global(.cm-editor) {
   height: 100%;
   font-size: var(--fs-code);
 }

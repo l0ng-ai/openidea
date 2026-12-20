@@ -16,7 +16,7 @@ function isStrokeOf(e: KeyboardEvent, actionId: string): boolean {
 
 /**
  * The editor's find bar (⌘F / ⌘R / ⌘G) over the focused one of a viewer's panes, for viewers whose
- * editors are built with `viewerBase({ findBar: true })`. Panes are numbered from 0; replace is
+ * editors include `findExtension()` (e.g. `baseExtensions`). Panes are numbered from 0; replace is
  * offered in an editable pane only. Put `keys(pane)` in each pane's extensions, `onKeyDown` on
  * `root`, and render `panel()` where the bar goes.
  */
@@ -121,7 +121,7 @@ export function usePaneFind(
         onClose={close}
       />
     );
-  return { pane: find?.pane ?? null, keys, onKeyDown, panel };
+  return { pane: find?.pane ?? null, keys, onKeyDown, panel, open };
 }
 
 /** The editor mounted in `host`, for a single-pane viewer. */

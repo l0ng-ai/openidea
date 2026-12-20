@@ -41,6 +41,7 @@ export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
   confirmTerminateOnClose: true,
   idleReleaseMinutes: DEFAULT_AGENT_IDLE_RELEASE_MINUTES,
   defaults: {},
+  customModels: {},
   mcpServers: {},
   mcpRegistryUrl: "",
   skills: {},

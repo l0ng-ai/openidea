@@ -164,6 +164,13 @@ interface editor {
     /// without a line-markers declaration.
     refresh-line-markers: func(project: borrow<project>, path: option<string>) -> result<_, error>;
 
+    /// Ask for this plugin's rendered documentation again in a trusted project
+    /// (API 1.25). A path targets one file; with none, refresh every rendered
+    /// doc comment of this plugin in the open editors of its declared languages.
+    /// Available from commands and background events. Returns invalid without a
+    /// `rendered-doc` provider declaration.
+    refresh-rendered-docs: func(project: borrow<project>, path: option<string>) -> result<_, error>;
+
     /// A file open in an editor.
     resource text-editor {
         /// Absolute path of the file.

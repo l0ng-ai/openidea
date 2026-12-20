@@ -1000,6 +1000,10 @@ pub enum AgentEntry {
     },
     Error {
         message: String,
+        /// A notice the agent reported (a config warning) rather than a failure.
+        #[serde(default)]
+        #[specta(optional)]
+        warning: bool,
     },
 }
 
@@ -1036,9 +1040,15 @@ pub struct AgentProvider {
     /// The built-in agent this one is an instance of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
+    /// The logo its agent file or the ACP Registry gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<AgentIcon>,
     /// A built-in agent, of which another instance can be added.
     #[serde(default)]
     pub can_duplicate: bool,
+    /// It takes model IDs it doesn't list, so one can be typed in.
+    #[serde(default)]
+    pub accepts_any_model: bool,
     /// Environment variables it starts with (from its agent file).
     pub env: BTreeMap<String, String>,
     /// Settings (models, modes…) the agent offered last time it ran; empty before its first session.
@@ -1049,6 +1059,20 @@ pub struct AgentProvider {
     /// Slash commands it offered last time.
     pub commands: Vec<AgentCommand>,
     pub source: AgentSource,
+}
+
+/// An agent's own logo. Images are `data:` or HTTPS URLs, to be shown only as an `<img>`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentIcon {
+    /// The files its own agent file names (`icon`, `iconDark`).
+    pub file: Option<String>,
+    pub file_dark: Option<String>,
+    /// The images in those files; `None` for one that cannot be used.
+    pub url: Option<String>,
+    pub url_dark: Option<String>,
+    /// The ACP Registry's single-colour icon, drawn in black.
+    pub registry_url: Option<String>,
 }
 
 /// The installs of a built-in agent's CLI that its Executable setting offers, and how to
@@ -2291,6 +2315,13 @@ pub struct CustomAgentInput {
     pub args: Vec<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// SVG or PNG files on the machine that runs the agent, shown as its logo.
+    #[serde(default)]
+    #[specta(optional)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub icon_dark: Option<String>,
 }
 
 /// What importing one entry of a JetBrains `acp.json` file did.

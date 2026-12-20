@@ -264,6 +264,15 @@
 .stream:focus {
   outline: none;
 }
+/* Isolate the conversation stream from sibling layout queries (e.g. Composer's CodeMirror
+   IntersectionObserver measure) while the kept-alive tab is hidden, without blocking WebKit's
+   stale-selection flush when `[data-selection]` is set on the hidden tab. */
+.streamHidden {
+  content-visibility: hidden;
+}
+:global([data-selection]) .streamHidden {
+  content-visibility: visible;
+}
 .jumpToLatest {
   position: absolute;
   right: var(--space-3);
@@ -1334,7 +1343,8 @@
   color: var(--fg-secondary);
 }
 .permissionLine > svg,
-.error > svg {
+.error > svg,
+.notice > svg {
   flex: none;
   margin-top: calc((1.4em - 14px) / 2);
 }
@@ -1540,6 +1550,19 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* A warning the agent reported: kept in the conversation, quieter than an error. */
+.notice {
+  display: flex;
+  gap: var(--space-1-5);
+  align-items: flex-start;
+  color: var(--fg-muted);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.notice > svg {
+  color: var(--warning);
+}
 .errorContent {
   display: flex;
   flex-direction: column;
@@ -1575,19 +1598,26 @@
 .background {
   display: flex;
   flex-direction: column;
+}
+.backgroundList {
+  display: flex;
+  flex-direction: column;
   gap: var(--space-0-5);
+  padding: var(--space-1) var(--space-2);
 }
 .backgroundTask {
   display: flex;
   align-items: center;
   gap: var(--space-1-5);
   min-height: var(--h-row);
-  padding: 0 4px 0 8px;
+  padding: var(--space-0-5) 0 var(--space-0-5) var(--space-1);
   border-radius: var(--radius-row);
-  background: var(--bg-elev);
-  color: var(--fg-muted);
+  color: var(--fg-secondary);
   font-size: var(--fs-small);
   font-variant-numeric: tabular-nums;
+}
+.backgroundTask:hover {
+  background: var(--bg-tree-hover);
 }
 .backgroundText {
   flex: 1;
@@ -1603,16 +1633,20 @@
   gap: var(--space-0-5);
   max-height: 180px;
   overflow-y: auto;
+  padding: var(--space-1) var(--space-2);
 }
 .queued {
   display: flex;
   align-items: center;
   gap: var(--space-1-5);
-  min-height: var(--h-field);
-  padding: 4px 4px 4px 8px;
+  min-height: var(--h-row);
+  padding: var(--space-0-5) 0 var(--space-0-5) var(--space-1);
   border-radius: var(--radius-row);
-  background: var(--bg-elev);
-  font-size: var(--agent-fs-ui, var(--fs-ui));
+  color: var(--fg);
+  font-size: var(--fs-small);
+}
+.queued:hover {
+  background: var(--bg-tree-hover);
 }
 .queuedIcon {
   flex: none;
@@ -1628,6 +1662,10 @@
   line-height: 1.4;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.queuedPrefix {
+  color: var(--fg-secondary);
+  font-weight: 500;
 }
 .queuedActions {
   flex: none;
@@ -2071,6 +2109,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
 }
 /* Flat like the toolbar chips: no frame at rest, the toolbar hover when the pointer is on it. */
 .subagentChip {
@@ -2079,7 +2118,7 @@
   gap: var(--space-1-5);
   max-width: 240px;
   height: 22px;
-  padding: 0 6px;
+  padding: 0 var(--space-1);
   border: 0;
   border-radius: var(--radius-toolbar-button);
   background: transparent;
@@ -2416,6 +2455,11 @@
 
 .trayAsk {
   min-width: 0;
+}
+.trayAsk .permissionAsking {
+  border: 0;
+  border-radius: 0;
+  padding: var(--space-2) var(--space-3);
 }
 
 /* Work in progress: the label pulses softly on the compositor (`opacity` only — animating
@@ -2864,23 +2908,22 @@
 .activityBar {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
   border: 1px solid var(--border);
-  border-radius: var(--radius-tab);
+  border-radius: var(--island-radius);
   background: var(--bg-elev);
   overflow: hidden;
+}
+.activityBar > :not(:first-child) {
+  border-top: 1px solid var(--border);
 }
 .activityStrip {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  min-height: var(--h-row);
-  padding: 2px var(--space-2);
+  min-height: 30px;
+  padding: var(--space-1) var(--space-2);
   font-size: var(--fs-small);
-}
-.activityStrip + .background {
-  margin-block-start: calc(-1 * var(--space-1));
 }
 .activityStripMain {
   display: flex;
@@ -2903,7 +2946,7 @@
   height: 22px;
   max-width: 100%;
   min-width: 0;
-  padding: 0 var(--space-1-5);
+  padding: 0 var(--space-1);
   border: 0;
   border-radius: var(--radius-control);
   background: transparent;
@@ -2941,7 +2984,7 @@
   display: inline-flex;
   align-items: center;
   height: 22px;
-  padding: 0 var(--space-2);
+  padding: 0 var(--space-1-5);
   border: 0;
   border-radius: var(--radius-control);
   background: transparent;
@@ -2974,8 +3017,8 @@
   display: flex;
   align-items: center;
   gap: var(--space-1);
-  min-height: 24px;
-  padding: 0 var(--space-1) 0 var(--space-1-5);
+  min-height: var(--h-row);
+  padding: 0 0 0 var(--space-1);
   border-radius: var(--radius-row);
 }
 .activityFileRow:hover {

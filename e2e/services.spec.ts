@@ -128,6 +128,93 @@ test("Services favors details and stacks the panes when docked to the side", asy
   await expect.poll(() => share("height")).toBeCloseTo(side, 2);
 });
 
+/** One configuration of each Docker type, with `saved` as the project's stored Services types. */
+async function configureDocker(page: Page, saved: string[]) {
+  await configure(page);
+  await page.evaluate(async (saved) => {
+    const load = (path: string) => import(/* @vite-ignore */ path);
+    const { useRun } = await load("/src/features/run/store.ts");
+    const { useAddedTypes } = await load("/src/features/run/services.tsx");
+    const { useProject } = await load("/src/platform/project.ts");
+    localStorage.setItem(`openidea.services.runTypes:${useProject.getState().project.root}`, JSON.stringify(saved));
+    useAddedTypes.setState({ root: null, types: [] });
+    useRun.setState({
+      configs: [
+        ["shop-api/Dockerfile", "docker-dockerfile"],
+        ["cache", "docker-image"],
+        ["compose.yml: Compose Deployment", "docker-compose"],
+      ].map(([name, kind]) => ({
+        id: name,
+        name,
+        kind,
+        command: "docker",
+        args: [],
+        env: {},
+        cwd: null,
+        detected: false,
+        isTest: false,
+        debugAdapter: null,
+      })),
+    });
+  }, saved);
+  return page.getByRole("tree", { name: "Services", exact: true });
+}
+
+test("Docker run configurations are listed once their type is added, not by running one", async ({
+  workbench: page,
+}) => {
+  const tree = await configureDocker(page, ["npm"]);
+  await expect(tree.getByRole("treeitem")).toHaveText(["npm"]);
+  await page.evaluate(async () => {
+    const path = "/src/features/run/store.ts";
+    const { useRun } = (await import(/* @vite-ignore */ path)) as typeof import("../src/features/run/store");
+    const config = useRun.getState().configs.find((c) => c.kind === "docker-compose")!;
+    useRun.setState({
+      sessions: [
+        {
+          id: "compose-run",
+          config,
+          runId: null,
+          status: "running",
+          exitCode: null,
+          startedAt: Date.now(),
+          endedAt: null,
+          stdinClosed: false,
+        },
+      ],
+    });
+  });
+  await expect(tree.getByRole("treeitem")).toHaveText(["npm"]);
+
+  for (const type of ["Dockerfile", "Docker Compose"]) {
+    await page.locator('[data-toolwindow="services"]').getByRole("button", { name: "Add Service" }).first().click();
+    await page.getByRole("menuitem", { name: "Run Configuration Type" }).hover();
+    await page.getByRole("menuitem", { name: "Docker", exact: true }).hover();
+    await page.getByRole("menuitem", { name: type, exact: true }).click();
+  }
+  await expect(tree.getByRole("treeitem")).toHaveText([
+    "npm",
+    "Dockerfile",
+    "shop-api/Dockerfile",
+    "Docker Compose1 running",
+    "compose.yml: Compose DeploymentRunning",
+  ]);
+
+  await tree.getByRole("treeitem", { name: "Dockerfile", exact: true }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Remove from Services" }).click();
+  await expect(tree.getByRole("treeitem", { name: "shop-api/Dockerfile" })).toHaveCount(0);
+});
+
+test("a Docker type saved in the project's Services list shows its configurations", async ({ workbench: page }) => {
+  const tree = await configureDocker(page, ["docker-compose", "docker-image"]);
+  await expect(tree.getByRole("treeitem")).toHaveText([
+    "Docker Compose",
+    "compose.yml: Compose Deployment",
+    "Docker Image",
+    "cache",
+  ]);
+});
+
 test("service pointer ordering works for Java and npm and survives reload", async ({ workbench: page }) => {
   await configure(page);
   const tree = page.getByRole("tree", { name: "Services", exact: true });

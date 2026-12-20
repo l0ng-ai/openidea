@@ -48,7 +48,7 @@ const ARCHIVE_EXTENSIONS = /\.(?:jar|zip|war|ear|aar|srcjar)$/i;
  * entries (the External Libraries jars) reveal as the archive file itself — the OS file manager
  * can only show real files. A `!` inside a real name stays. Mirrors `ide_vfs::split_archive_path`.
  */
-function archiveDiskPath(path: string): string {
+export function archiveDiskPath(path: string): string {
   for (let i = path.indexOf("!"); i >= 0; i = path.indexOf("!", i + 1)) {
     const rest = path.slice(i + 1);
     if (rest.length > 0 && !rest.startsWith("/") && !rest.startsWith("\\")) continue;

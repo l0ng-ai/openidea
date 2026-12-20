@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { _emitEditorEvent } from "@/editor/api";
-import { commands, emitLocalIdeEvent, type ProjectInfo } from "@/platform/ipc";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { commands, emitLocalIdeEvent, type ProjectInfo, type SearchEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { controllerMethods, feignMethods } from "./feign";
 import { feignClients, feignTargets, registerFeignNavigation, restTargets } from "./feignNavigation";
@@ -58,10 +59,30 @@ beforeEach(() => {
       hidden: false,
     })),
   }));
+  mockWindows("main");
+  mockIPC(() => null, { shouldMockEvents: true });
+  // Find in Files over the fixture: a regex per line, in the project's content roots.
+  vi.spyOn(commands, "searchStart").mockImplementation(async (_request, query, channel) => {
+    const state = useProject.getState().project;
+    const roots = state?.workspace?.projects ?? [state?.root ?? ""];
+    const pattern = new RegExp(query.pattern);
+    for (const [path, text] of files) {
+      if (!roots.some((r) => path.startsWith(`${r}/`)) || !/\.(java|kt|kts)$/.test(path)) continue;
+      if (query.scope.kind === "files" && !query.scope.paths.includes(path)) continue;
+      const matches = text
+        .split("\n")
+        .flatMap((line, i) => (pattern.test(line) ? [{ line: i, text: line, textOffset: 0, ranges: [] }] : []));
+      if (matches.length) channel.onmessage({ type: "file", file: { path, relPath: path, matches } } as SearchEvent);
+    }
+    const summary = { files: 0, matches: 0, limitHit: false, cancelled: false, elapsedMs: 0 };
+    channel.onmessage({ type: "done", summary } as SearchEvent);
+    return { status: "ok", data: null };
+  });
   dispose = registerFeignNavigation();
 });
 afterEach(() => {
   dispose();
+  clearMocks();
   vi.restoreAllMocks();
   useProject.setState({ project: null });
 });
@@ -219,7 +240,8 @@ describe("RestTemplate and WebClient call sites", () => {
 });
 
 describe("finding Feign declarations from a controller", () => {
-  const clients = (controller = server, source = users) => feignClients(source, controllerMethods(controller)[0]!);
+  const lookup = (controller = server, source = users) => feignClients(source, controllerMethods(controller)[0]!);
+  const clients = async (controller = server, source = users) => (await lookup(controller, source)).targets;
   const config = "/p/users/src/main/resources/application.properties";
 
   it("orders service matches first, excludes other services and returns each declaration at its UTF-16 identifier", async () => {
@@ -248,6 +270,206 @@ describe("finding Feign declarations from a controller", () => {
       range: { start: { line: 2, col }, end: { line: 2, col: col + 4 } },
     });
     expect(commands.springRouteSources).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists RestTemplate, WebClient and RestClient calls to the endpoint, searching only when asked", async () => {
+    files.set(clientPath, client);
+    const orders = "/p/orders/src/main/java/OrderService.java";
+    files.set(
+      orders,
+      `import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestTemplate;
+@Service class OrderService {
+  RestTemplate rest;
+  String load(long id) { return rest.getForObject("http://users/users/{id}", String.class, id); }
+  String create() { return rest.postForObject("http://users/users/{id}", null, String.class); }
+  String built(long id) { return rest.getForObject("http://users/users/" + id, String.class); }
+  String other() { return rest.getForObject("http://admin/users/1", String.class); }
+  String dns() { return rest.getForObject("http://payments/users/1", String.class); }
+}`,
+    );
+    const billing = "/p/billing/src/main/kotlin/Billing.kt";
+    files.set(
+      billing,
+      `import org.springframework.web.reactive.function.client.WebClient
+import org.springframework.web.client.RestClient
+class Billing(val web: WebClient, val rest: RestClient) {
+  fun user() = web.get().uri("http://users/users/42").retrieve()
+  fun local() = rest.get().uri("/users/7").retrieve()
+}`,
+    );
+    await resolve();
+    expect(commands.searchStart).not.toHaveBeenCalled();
+    const results = await clients();
+    expect(results.map((t) => [t.name, !!t.possible])).toEqual([
+      ["Client.find", false],
+      ["Billing.user", false],
+      ["OrderService.load", false],
+      ["Billing.local", true],
+      ["OrderService.dns", true],
+    ]);
+    const line = files.get(orders)!.split("\n")[4]!;
+    expect(results[2]).toMatchObject({
+      path: orders,
+      range: { start: { line: 4, col: line.indexOf("http://") }, end: { line: 4, col: line.indexOf('", String') } },
+    });
+    expect(commands.searchStart).toHaveBeenCalledTimes(2);
+    expect(commands.springRouteSources).toHaveBeenCalledTimes(1);
+  });
+
+  it("checks every search hit, keeps to the project's members and names top-level Kotlin functions", async () => {
+    useProject.setState({
+      project: {
+        ...project("/workspace"),
+        workspace: { version: 1, name: "Services", projects: ["/p/users", "/p/b"] },
+      },
+    });
+    for (let i = 0; i < 300; i++)
+      files.set(
+        `/p/b/src/main/java/Noise${i}.java`,
+        `class Noise${i} { RestTemplate r; void f() { log("/users/7"); } }`,
+      );
+    files.set("/p/b/src/main/kotlin/Calls.kt", 'fun lookup(web: WebClient) = web.get().uri("/users/7").retrieve()');
+    files.set(
+      "/lib/src/main/java/Outside.java",
+      'class Outside { RestTemplate r; void f() { r.getForObject("/users/3", String.class); } }',
+    );
+    vi.mocked(commands.searchStart).mockImplementationOnce(async (_request, _query, channel) => {
+      for (const path of [...files.keys()]
+        .filter((p) => p.includes("Noise"))
+        .concat(["/p/b/src/main/kotlin/Calls.kt", "/lib/src/main/java/Outside.java"]))
+        channel.onmessage({ type: "file", file: { path, relPath: path, matches: [] } } as SearchEvent);
+      channel.onmessage({
+        type: "done",
+        summary: { files: 0, matches: 0, limitHit: false, cancelled: false, elapsedMs: 0 },
+      } as SearchEvent);
+      return { status: "ok", data: null };
+    });
+    expect((await clients()).map((t) => [t.name, t.path])).toEqual([["lookup", "/p/b/src/main/kotlin/Calls.kt"]]);
+  });
+
+  it("finds calls with a comment before the URL or the URL on the next line, and only in files naming a client", async () => {
+    files.set(
+      "/p/a/src/main/java/Calls.java",
+      `class Calls {
+  RestTemplate r;
+  String a() { return r.getForObject(/* id */ "http://users/users/1", String.class); }
+  String b() { return r.getForObject("/users/{userId}", String.class); }
+  String c() {
+    return r.getForObject(
+        "http://users/users/1?full=true", String.class);
+  }
+}`,
+    );
+    files.set(
+      "/p/b/src/main/kotlin/K.kt",
+      'class K(val r: RestTemplate) { fun d() = r.getForObject<User>("/users/1") }',
+    );
+    files.set("/p/c/src/main/java/Plain.java", 'class Plain { String s = "/users/1"; }');
+    expect((await clients()).map((t) => t.name)).toEqual(["Calls.a", "Calls.c", "Calls.b", "K.d"]);
+    const [first, second] = vi.mocked(commands.searchStart).mock.calls.map((c) => c[1]);
+    expect(second!.scope).toEqual({
+      kind: "files",
+      paths: ["/p/a/src/main/java/Calls.java", "/p/b/src/main/kotlin/K.kt"],
+    });
+    expect(new RegExp(first!.pattern).test('String s = "/users/1";')).toBe(false);
+  });
+
+  it("checks another service against its unsaved controller, whatever order the calls come in", async () => {
+    files.set(admin, server.replace("/users/{userId}", "/users/1"));
+    vi.mocked(commands.springRouteSources).mockResolvedValue({
+      status: "ok",
+      data: [
+        { path: users, text: server },
+        { path: admin, text: server.replace("/users/{userId}", "/other") },
+      ],
+    });
+    _emitEditorEvent({ type: "docChanged", doc: 9, path: admin, baseVersion: 1, version: 2, changes: [] });
+    const calls = "/p/a/src/main/java/Calls.java";
+    for (const [a, b] of [
+      ["1", "2"],
+      ["2", "1"],
+    ]) {
+      files.set(
+        calls,
+        `class Calls { RestTemplate r;
+  String get${a}() { return r.getForObject("http://admin/users/${a}", String.class); }
+  String get${b}() { return r.getForObject("http://admin/users/${b}", String.class); } }`,
+      );
+      // oxlint-disable-next-line no-await-in-loop -- each order is a separate lookup
+      expect(await lookup()).toMatchObject({ complete: true, targets: [{ name: "Calls.get2", possible: true }] });
+    }
+  });
+
+  it("marks the answer incomplete only when more than 256 clients were found", async () => {
+    files.set(clientPath, client);
+    const calls = "/p/a/src/main/java/Calls.java";
+    const write = (confirmed: number, possible: number) =>
+      files.set(
+        calls,
+        `class Calls { RestTemplate r; void f() {
+${Array.from({ length: confirmed }, (_, i) => `r.getForObject("http://users/users/${i}", String.class);`).join("\n")}
+${Array.from({ length: possible }, (_, i) => `r.getForObject("/users/p${i}", String.class);`).join("\n")}
+} }`,
+      );
+    // The Feign method is one more confirmed client.
+    for (const [confirmed, possible, complete] of [
+      [255, 0, true],
+      [256, 0, false],
+      [254, 1, true],
+      [254, 2, false],
+    ] as const) {
+      write(confirmed, possible);
+      // oxlint-disable-next-line no-await-in-loop -- each size is a separate lookup
+      const result = await lookup();
+      expect([result.targets.length, result.complete]).toEqual([Math.min(1 + confirmed + possible, 256), complete]);
+    }
+  });
+
+  it("marks the answer incomplete when a candidate or an endpoint cannot be read", async () => {
+    files.set(clientPath, client);
+    const calls = "/p/a/src/main/java/Calls.java";
+    files.set(
+      calls,
+      'class Calls { RestTemplate r; void f() { r.getForObject("http://payments/users/1", String.class); } }',
+    );
+    const big = "/p/b/src/main/java/Big.java";
+    files.set(
+      big,
+      `class Big { RestTemplate r; void f() { r.getForObject("/users/1", String.class); } }${" ".repeat(200_000)}`,
+    );
+    expect(await lookup()).toMatchObject({ complete: false, targets: [{ name: "Client.find" }, { name: "Calls.f" }] });
+    files.delete(big);
+    expect((await lookup()).complete).toBe(true);
+    // An open file this lookup did not ask for is only rechecked: too large, it is skipped quietly.
+    const open = "/p/b/src/main/java/Generated.java";
+    files.set(open, `class Generated {}${" ".repeat(200_000)}`);
+    _emitEditorEvent({ type: "docChanged", doc: 9, path: open, baseVersion: 1, version: 2, changes: [] });
+    expect((await lookup()).complete).toBe(true);
+    const read = vi.mocked(commands.fsReadText).getMockImplementation()!;
+    vi.mocked(commands.fsReadText).mockImplementation(async (path) =>
+      path === admin ? { status: "error", error: { kind: "io", message: "unreadable", detail: null } } : read(path),
+    );
+    // The other service's endpoint could not be checked: the call stays, as a possible match.
+    expect(await lookup()).toMatchObject({
+      complete: false,
+      targets: [{ name: "Client.find" }, { name: "Calls.f", possible: true }],
+    });
+  });
+
+  it("keeps Feign results and reports an incomplete search when the search fails or stops", async () => {
+    files.set(clientPath, client);
+    vi.mocked(commands.searchStart).mockRejectedValueOnce(new Error("search unavailable"));
+    expect(await lookup()).toMatchObject({ complete: false, targets: [{ name: "Client.find" }] });
+    vi.mocked(commands.searchStart).mockImplementationOnce(async (_request, _query, channel) => {
+      channel.onmessage({
+        type: "done",
+        summary: { files: 0, matches: 10_000, limitHit: true, cancelled: false, elapsedMs: 0 },
+      } as SearchEvent);
+      return { status: "ok", data: null };
+    });
+    expect((await lookup()).complete).toBe(false);
+    expect((await lookup()).complete).toBe(true);
   });
 
   it("keeps the roles of client and server for HEAD and unconstrained mappings", async () => {

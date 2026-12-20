@@ -248,7 +248,7 @@ fn read_pool(r: &mut Bytes<'_>) -> Option<Pool> {
         let entry = match tag {
             1 => {
                 let len = r.u2()? as usize;
-                Entry::Utf8(String::from_utf8_lossy(r.take(len)?).into_owned())
+                Entry::Utf8(simd_cesu8::mutf8::decode_lossy(r.take(len)?).into_owned())
             }
             3 | 4 => Entry::Number(r.take(4)?.to_vec()),
             5 | 6 => Entry::Number(r.take(8)?.to_vec()),

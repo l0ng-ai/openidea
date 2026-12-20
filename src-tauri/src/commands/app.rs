@@ -221,10 +221,10 @@ pub fn languages(state: State<'_, AppState>) -> Vec<LanguageInfo> {
     state.languages.all().iter().map(LanguageInfo::from).collect()
 }
 
-pub(crate) fn settings_get(window: Window) -> Settings {
+pub(crate) async fn settings_get(window: Window) -> Settings {
     let state = window.state::<AppState>();
     state.note_ipc();
-    ide_host::ops::project::settings_get(&state.host, window.label())
+    ide_host::ops::project::settings_get(&state.host, window.label()).await
 }
 
 pub(crate) fn settings_removed_theme(window: Window) -> Option<String> {
@@ -236,7 +236,12 @@ pub(crate) fn settings_removed_theme(window: Window) -> Option<String> {
 /// `value` is JSON text, e.g. `14` or `"dark"`. Every window (for a project
 /// value: that project's windows) is told (`IdeEvent::SettingsChanged`) so it
 /// re-reads its effective settings.
-pub(crate) fn settings_set(window: Window, scope: SettingsScope, key: String, value: String) -> IdeResult<Settings> {
+pub(crate) async fn settings_set(
+    window: Window,
+    scope: SettingsScope,
+    key: String,
+    value: String,
+) -> IdeResult<Settings> {
     let app = window.app_handle().clone();
     let window = window.label().to_owned();
     // The merge validates its result by deserializing the whole `Settings`, which needs
@@ -244,12 +249,12 @@ pub(crate) fn settings_set(window: Window, scope: SettingsScope, key: String, va
     // same with and without a settings file, so it is the type, not the data). A WebView2
     // IPC callback reaches this command with ~750 KiB of the main thread's 1 MiB already
     // used, so the merge — and anything else called from that callback — can overflow it.
-    // A worker thread starts from a clean stack, where the default 2 MiB is ample.
-    std::thread::spawn(move || {
+    // A blocking-pool thread starts from a clean stack, where the default 2 MiB is ample.
+    tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         settings_set_now(&state, &window, scope, &key, &value)
     })
-    .join()
+    .await
     .map_err(|_| IdeError::internal("settings worker panicked"))?
 }
 
@@ -336,13 +341,13 @@ pub struct SettingsImport {
 #[specta::specta]
 pub async fn settings_import(window: Window, state: State<'_, AppState>, path: PathBuf) -> IdeResult<SettingsImport> {
     let (_, storage) = state.global_settings.import_bundle(&path)?;
-    let settings = global_settings_replaced(&window, &state);
+    let settings = global_settings_replaced(&window, &state).await;
     Ok(SettingsImport { settings, storage })
 }
 
 /// After the global settings file was replaced: every window and service re-reads it. Returns
 /// the calling window's effective settings.
-fn global_settings_replaced(window: &Window, state: &AppState) -> Settings {
+async fn global_settings_replaced(window: &Window, state: &AppState) -> Settings {
     ide_host::ops::agent::move_user_mcp_values(&state.host);
     for project in state.projects() {
         let effective = project.settings.reload();
@@ -359,7 +364,7 @@ fn global_settings_replaced(window: &Window, state: &AppState) -> Settings {
     state.host.notify_agent_idle_release_changed();
     state.updates.wake.notify_one();
     state.sink.emit(ide_core::IdeEvent::SettingsChanged { key: String::new() });
-    ide_host::ops::project::settings_get(&state.host, window.label())
+    ide_host::ops::project::settings_get(&state.host, window.label()).await
 }
 
 #[derive(Serialize, Deserialize, Type)]
@@ -381,16 +386,16 @@ pub async fn settings_sync_now(
     window: Window,
     state: State<'_, AppState>,
     storage: SyncStorage,
-    mode: Option<ide_host::ops::settings_sync::SettingsSyncMode>,
+    answer: Option<ide_host::ops::settings_sync::SettingsSyncAnswer>,
     interactive: bool,
 ) -> IdeResult<SettingsSyncOutcome> {
     let host = state.host.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        ide_host::ops::settings_sync::sync_now(&host, &storage, mode, interactive)
+        ide_host::ops::settings_sync::sync_now(&host, &storage, answer, interactive)
     })
     .await
     .map_err(|e| IdeError::internal(e.to_string()))??;
-    let settings = result.settings_changed.then(|| global_settings_replaced(&window, &state));
+    let settings = if result.settings_changed { Some(global_settings_replaced(&window, &state).await) } else { None };
     Ok(SettingsSyncOutcome { result, settings })
 }
 
@@ -553,7 +558,28 @@ pub async fn xcode_app_icon() -> Option<String> {
     tauri::async_runtime::spawn_blocking(crate::xcode_icon::data_url).await.ok().flatten()
 }
 
+/// The custom app icon as a base64 PNG; `None` while the installed icon is used.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn app_icon_preview(app: tauri::AppHandle) -> Option<String> {
+    crate::app_icon::preview(&app)
+}
+
+/// Changes the icon of the running app to `images`, base64 PNGs of 16, 20, 24, 32, 40, 48, 64, 128,
+/// 256, 512 and 1024 px; `None` goes back to the installed icon.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn app_icon_set(app: tauri::AppHandle, images: Option<Vec<String>>) -> IdeResult<()> {
+    tauri::async_runtime::spawn_blocking(move || crate::app_icon::set(&app, images.as_deref()))
+        .await
+        .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
 ide_command::desktop_domain!(
+    app_icon_preview,
+    app_icon_set,
     app_info,
     languages,
     light_edit_open,
