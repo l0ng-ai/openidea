@@ -195,17 +195,23 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
 
   const selectBranches = async () => {
     setBranchAnchor(null);
+    const real = branchNames();
+    const offered = [
+      ...new Set([
+        "HEAD",
+        ...real,
+        ...recentFilterValues("branches").flat(),
+        ...recentFilterValues("range").filter((s): s is string => !!s),
+      ]),
+    ];
+    // Anything offered beyond HEAD and the branches git reports was remembered or handed in by a
+    // caller. Show it struck through instead of dropping it, so a stale choice stays diagnosable.
+    const present = new Set(["HEAD", ...real]);
     const r = await chooseMany({
       title: "Filter by Branch",
-      options: [
-        ...new Set([
-          "HEAD",
-          ...branchNames(),
-          ...recentFilterValues("branches").flat(),
-          ...recentFilterValues("range").filter((s): s is string => !!s),
-        ]),
-      ],
+      options: offered,
       initial: filters.branches,
+      unavailable: new Set(offered.filter((o) => !present.has(o))),
       customLabel: "Branches, patterns, exclusions or ranges (comma-separated):",
     });
     if (r) setLogBranches(r);

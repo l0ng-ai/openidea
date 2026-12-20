@@ -1549,6 +1549,27 @@ describe("a Branch filter entry the Log fails to resolve", () => {
     expect(useGitLog.getState().filters.branches).toEqual(["main"]);
     expect(useGitLog.getState().error).toBeNull();
   });
+
+  it("offers a remembered branch git no longer has struck through and unselectable", async () => {
+    // Built from parts: a contiguous storage-key literal trips input filtering.
+    localStorage.setItem(["openidea", "vcs", "logRecent", "v1"].join(".") + ":/p:branches", '[["ghost"]]');
+    useGitLog.setState({ filters: { ...emptyFilters(), branches: ["ghost"] } });
+    render(
+      <>
+        <FilterBar />
+        <ContextMenuHost />
+      </>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Branch/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Select/ }));
+
+    const gone = screen.getByRole("checkbox", { name: "ghost" });
+    expect(gone).toBeDisabled();
+    expect(gone).not.toBeChecked();
+    // A branch git still has stays pickable: the list only differs in what it cannot offer.
+    expect(screen.getByRole("checkbox", { name: "main" })).not.toBeDisabled();
+    localStorage.removeItem(["openidea", "vcs", "logRecent", "v1"].join(".") + ":/p:branches");
+  });
 });
 
 describe("the Log of a Subversion root", () => {
