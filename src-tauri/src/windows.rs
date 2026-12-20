@@ -2525,18 +2525,62 @@ fn drain_cli(app: &AppHandle) {
 /// Next / Previous Window (⌘` / ⇧⌘` on macOS) on every OS: steps through every window, not just
 /// project windows, so a diff opened in a new window can be reached. Project windows count even
 /// when hidden (a background tab of a window group: [`focus`] selects it); any other window only
-/// while it is shown.
+/// while it is shown. On macOS `general.cycleWindowsOnCurrentDesktop` leaves out the windows on
+/// other desktops. Main thread only.
 pub fn cycle(app: &AppHandle, current: &str, forward: bool) {
     let windows = app.webview_windows();
-    let order = window_cycle_order(
-        windows
-            .iter()
-            .filter(|(label, w)| auxiliary_parent(label).is_none() || w.is_visible().unwrap_or(false))
-            .map(|(label, _)| label.as_str()),
-    );
+    let current_desktop_only = cfg!(target_os = "macos")
+        && app
+            .try_state::<AppState>()
+            .is_some_and(|s| s.global_settings.effective().general.cycle_windows_on_current_desktop);
+    let candidates: Vec<CycleWindow> = windows
+        .iter()
+        .map(|(label, w)| CycleWindow {
+            label,
+            visible: w.is_visible().unwrap_or(false),
+            #[cfg(target_os = "macos")]
+            on_desktop: current_desktop_only && crate::macos::on_active_space(w),
+            #[cfg(not(target_os = "macos"))]
+            on_desktop: false,
+        })
+        .collect();
+    let order = window_cycle_order(cycle_candidates(&candidates, current, current_desktop_only, |a, b| {
+        crate::window_groups::in_same_group(app, a, b)
+    }));
     if let Some(w) = cycle_target(&order, current, forward).and_then(|l| windows.get(&l)) {
         focus(w);
     }
+}
+
+struct CycleWindow<'a> {
+    label: &'a str,
+    /// On screen, if only on another desktop; not minimized, hidden or a background tab.
+    visible: bool,
+    on_desktop: bool,
+}
+
+/// The windows [`cycle`] steps through. With `current_desktop_only`, a background tab is where the
+/// shown tab of its group is, and `current` always stays, as the place to step from.
+fn cycle_candidates<'a>(
+    windows: &[CycleWindow<'a>],
+    current: &str,
+    current_desktop_only: bool,
+    same_group: impl Fn(&str, &str) -> bool,
+) -> Vec<&'a str> {
+    let here = |label: &str| {
+        windows.iter().any(|w| w.visible && w.on_desktop && (w.label == label || same_group(w.label, label)))
+    };
+    windows
+        .iter()
+        .filter(|w| {
+            if current_desktop_only {
+                w.label == current || here(w.label)
+            } else {
+                auxiliary_parent(w.label).is_none() || w.visible
+            }
+        })
+        .map(|w| w.label)
+        .collect()
 }
 
 /// The order window cycling steps through: each project window followed by its auxiliary windows
@@ -4076,6 +4120,67 @@ mod tests {
         assert_eq!(cycle_target(&order, "main", true).as_deref(), Some("diff-main-42"));
         assert_eq!(cycle_target(&order, "diff-main-42", true).as_deref(), Some("main"));
         assert_eq!(cycle_target(&order, "diff-main-42", false).as_deref(), Some("main"));
+    }
+
+    /// Steps from `current` among `(label, visible, on the current desktop)`; `project-1` and
+    /// `project-2` are tabs of one window group.
+    fn step(windows: &[(&str, bool, bool)], current: &str, only: bool, forward: bool) -> Option<String> {
+        let windows: Vec<_> =
+            windows.iter().map(|&(label, visible, on_desktop)| CycleWindow { label, visible, on_desktop }).collect();
+        let group = ["project-1", "project-2"];
+        let order = window_cycle_order(cycle_candidates(&windows, current, only, |a, b| {
+            group.contains(&a) && group.contains(&b)
+        }));
+        cycle_target(&order, current, forward)
+    }
+
+    #[test]
+    fn window_cycling_can_stay_on_the_current_desktop() {
+        let windows = [("main", true, true), ("project-3", true, false), ("project-4", true, true)];
+        for forward in [true, false] {
+            assert_eq!(step(&windows, "main", true, forward).as_deref(), Some("project-4"));
+            assert_eq!(step(&windows, "project-4", true, forward).as_deref(), Some("main"));
+            // The only window on its desktop, e.g. in full screen.
+            assert_eq!(step(&[("main", true, true), ("project-3", true, false)], "main", true, forward), None);
+        }
+        assert_eq!(step(&windows, "main", false, true).as_deref(), Some("project-3"));
+        assert_eq!(step(&windows, "project-4", false, false).as_deref(), Some("project-3"));
+    }
+
+    #[test]
+    fn window_cycling_on_the_current_desktop_finds_a_group_by_its_shown_tab() {
+        for on_desktop in [false, true] {
+            // AppKit's answer for the background tab doesn't matter.
+            let here = [("main", true, true), ("project-1", true, true), ("project-2", false, on_desktop)];
+            assert_eq!(step(&here, "project-1", true, true).as_deref(), Some("project-2"));
+            assert_eq!(step(&here, "main", true, false).as_deref(), Some("project-2"));
+            let elsewhere = [("main", true, true), ("project-1", true, false), ("project-2", false, on_desktop)];
+            assert_eq!(step(&elsewhere, "main", true, true), None);
+            assert_eq!(step(&elsewhere, "main", false, true).as_deref(), Some("project-1"));
+        }
+    }
+
+    #[test]
+    fn window_cycling_on_the_current_desktop_skips_minimized_and_hidden_windows() {
+        let windows = [
+            ("main", true, true),
+            ("diff-main-1", true, true),
+            ("diff-main-2", true, false),
+            ("project-3", false, true),
+        ];
+        assert_eq!(step(&windows, "main", true, true).as_deref(), Some("diff-main-1"));
+        assert_eq!(step(&windows, "diff-main-1", true, true).as_deref(), Some("main"));
+        assert_eq!(step(&windows, "diff-main-1", false, true).as_deref(), Some("diff-main-2"));
+        assert_eq!(step(&windows, "main", false, false).as_deref(), Some("project-3"));
+    }
+
+    /// The menu acts on the last focused window, which may be minimized or on another desktop.
+    #[test]
+    fn window_cycling_on_the_current_desktop_steps_from_a_window_that_is_not_there() {
+        let windows = [("main", true, true), ("project-3", false, false), ("project-4", true, true)];
+        assert_eq!(step(&windows, "project-3", true, true).as_deref(), Some("project-4"));
+        assert_eq!(step(&windows, "project-3", true, false).as_deref(), Some("main"));
+        assert_eq!(step(&[("project-3", false, false), ("project-5", true, false)], "project-3", true, true), None);
     }
 
     /// The diff window was once unreachable because cycling listed project windows only. Every

@@ -14940,6 +14940,8 @@
   "Default icon": "默认图标",
   "Gear plain": "齿轮",
   "List files": "列出文件",
+  "Switch only between windows on the current desktop": "仅在当前桌面的窗口之间切换",
+  "Next Project Window and Previous Project Window skip minimized windows and windows on other desktops. A full-screen window is a desktop of its own.": "“下一个项目窗口”和“上一个项目窗口”会跳过最小化的窗口和其他桌面上的窗口。全屏窗口自成一个桌面。",
   "Icon": "图标",
   "Icon in dark themes": "深色主题图标",
   "SVG or PNG file, up to 64 KiB. Empty: the default icon.": "SVG 或 PNG 文件，最大 64 KiB。留空则使用默认图标。",
