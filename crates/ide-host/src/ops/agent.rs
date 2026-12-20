@@ -1135,6 +1135,30 @@ impl Drop for StatuslineRequest<'_> {
     }
 }
 
+/// A failing command is retried every `refreshInterval` (5 s at the least); the log gets the
+/// failure when its category changes and then at most once a minute per task.
+static STATUSLINE_WARNED: LazyLock<Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>> =
+    LazyLock::new(Mutex::default);
+const STATUSLINE_WARN_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn statusline_warning_due(
+    last: Option<&(String, std::time::Instant)>,
+    category: &str,
+    now: std::time::Instant,
+) -> bool {
+    last.is_none_or(|(prev, at)| prev != category || now.duration_since(*at) >= STATUSLINE_WARN_EVERY)
+}
+
+fn warn_statusline_failure(task_id: &str, category: &run::Category) {
+    let label = format!("{category:?}");
+    let now = std::time::Instant::now();
+    let mut warned = STATUSLINE_WARNED.lock().unwrap();
+    if statusline_warning_due(warned.get(task_id), &label, now) {
+        tracing::warn!(?category, "Claude Code status line failed");
+        warned.insert(task_id.to_owned(), (label, now));
+    }
+}
+
 /// Reads and runs Claude Code's status line on the project host.
 #[command(trust = trusted)]
 pub async fn agent_statusline(
@@ -1187,9 +1211,12 @@ pub async fn agent_statusline(
         return Ok(AgentStatusline::default());
     }
     let text = match run::run(spec, request.cancel.clone()).await {
-        run::Outcome::Line(line) => Some(line),
+        run::Outcome::Line(line) => {
+            STATUSLINE_WARNED.lock().unwrap().remove(&task_id);
+            Some(line)
+        }
         run::Outcome::Failed(category) => {
-            tracing::warn!(?category, "Claude Code status line failed");
+            warn_statusline_failure(&task_id, &category);
             None
         }
         run::Outcome::Cancelled => return Ok(AgentStatusline::default()),

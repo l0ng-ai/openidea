@@ -187,3 +187,14 @@ async fn revoking_trust_cancels_the_running_command() {
     assert_eq!(result, AgentStatusline::default());
     f.finished();
 }
+
+#[test]
+fn failure_is_logged_on_a_new_category_and_then_once_a_minute() {
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    let seen = ("ExitCode(3)".to_owned(), start);
+    assert!(super::statusline_warning_due(None, "ExitCode(3)", start));
+    assert!(!super::statusline_warning_due(Some(&seen), "ExitCode(3)", start + Duration::from_secs(5)));
+    assert!(super::statusline_warning_due(Some(&seen), "Timeout", start + Duration::from_secs(5)));
+    assert!(super::statusline_warning_due(Some(&seen), "ExitCode(3)", start + Duration::from_secs(60)));
+}
