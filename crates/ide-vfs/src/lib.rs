@@ -168,6 +168,8 @@ pub(crate) fn read_dir_with(
     let base = gitignore.repo_root().or(exclude_base).unwrap_or(dir).to_path_buf();
     let excludes = ExcludeMatcher::new(excludes);
 
+    // Some file system drivers (WinBtrfs) list an entry more than once: the tree keys rows by path.
+    let mut seen = std::collections::HashSet::new();
     let listed: Vec<fs::DirEntry> = fs::read_dir(dir)?
         .filter_map(|entry| match entry {
             Ok(e) => Some(e),
@@ -176,6 +178,7 @@ pub(crate) fn read_dir_with(
                 None
             }
         })
+        .filter(|e| seen.insert(e.file_name()))
         .collect();
     // On Windows `DirEntry::metadata` comes with the listing (FindNextFileW) at no further
     // cost; a separate stat per entry was one network round trip each on an SMB share.
