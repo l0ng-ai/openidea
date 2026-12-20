@@ -2000,12 +2000,6 @@ mod tests {
     }
 
     #[test]
-    fn descendants_survive_parent_cycles() {
-        let processes = [(10, 1), (11, 10), (12, 11), (20, 1), (30, 31), (31, 30)];
-        assert_eq!(descendants_of(&processes, 10, &[10, 12, 20, 30, 99]), [10, 12]);
-    }
-
-    #[test]
     fn large_output_is_batched_and_complete() {
         let h = harness();
         let (info, rx) = spawn_collect(
@@ -2255,10 +2249,17 @@ mod tests {
 
 /// `resolve_shell` / `default_msystem` / `default_chere_invoking` behave the
 /// same on every platform, so their Windows side (Git Bash login start-up,
-/// MSYSTEM, CHERE_INVOKING) is tested everywhere.
+/// MSYSTEM, CHERE_INVOKING) is tested everywhere. So is the process tree that
+/// Windows uses in place of a foreground process group.
 #[cfg(test)]
 mod shell_start_on_every_platform {
     use super::*;
+
+    #[test]
+    fn descendants_survive_parent_cycles() {
+        let processes = [(10, 1), (11, 10), (12, 11), (20, 1), (30, 31), (31, 30)];
+        assert_eq!(descendants_of(&processes, 10, &[10, 12, 20, 30, 99]), [10, 12]);
+    }
 
     #[test]
     fn a_shell_runs_a_command_while_it_has_a_child() {
