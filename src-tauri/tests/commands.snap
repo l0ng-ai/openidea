@@ -411,6 +411,7 @@ file_dialog_needs_gtk                        always             desktop      bin
 find_dirs                                    always             project_host bindings async
 find_files                                   always             project_host bindings async
 find_files_named                             always             project_host bindings async
+find_library_files                           always             project_host bindings async
 find_symbols                                 always             project_host bindings async
 find_symbols_named                           always             project_host bindings async
 flutter_daemon_restart                       trusted            project_host bindings sync
