@@ -185,6 +185,18 @@ ASP.NET Core routes are indexed too, from the C# files and Razor Pages that decl
 - Route parameters are written `{name}` (`{id:int}`, `{id?}` and `{**path}` become `{id}` and `{path}`). The routes show in the **Endpoints** tool window and the **Endpoints** tab of Search Everywhere, and complete in `.http` files.
 - Each route gets an **Open in HTTP Client** gutter icon, which follows the file as you type; the request goes to the `applicationUrl` of the project's `Properties/launchSettings.json` (its `http://` address), or `http://localhost:5000` without one.
 
+### Node.js (Express, Fastify, NestJS, Koa and Hono)
+
+Node.js routes are indexed too, from the JavaScript and TypeScript files (`.js`, `.ts`, `.mjs`, `.cjs`, `.mts`, `.cts`, `.jsx`, `.tsx`) that use Express, Fastify, NestJS, Koa (`@koa/router` / `koa-router`) or Hono (`node_modules`, `dist`, `build` and excluded folders are skipped):
+
+- Express: `app.get` / `post` / `put` / `patch` / `delete` / `head` / `options` / `all`, `router.route(path).get(…).post(…)`, `express.Router()` / `Router({ mergeParams: true })`, and `app.use(prefix, router)` including nested routers, mounted sub-apps, router factories and routers imported via ESM `import` or CommonJS `require`. Only resolved Express apps and routers count (and single-argument `app.get("port")` setting reads are skipped).
+- Fastify: `fastify.get` / `post` / … (including TypeScript generic type arguments), `fastify.route({ method, url })`, and plugins registered with `fastify.register(plugin, { prefix })` (inline callbacks, typed or plain-JS plugin modules, and `fastify-plugin` wrappers).
+- NestJS: `@Controller(…)` classes (string, array, or `{ path }`, plus inherited routes from base controllers) with `@Get` / `@Post` / `@Put` / `@Patch` / `@Delete` / `@Head` / `@Options` / `@All` methods, and `app.setGlobalPrefix(…)` (including `{ exclude }`).
+- Koa: `@koa/router` and `koa-router` instances with `{ prefix }` or `.prefix(…)`, HTTP verbs including `.del(…)`, named routes, `.register(…)`, and nested `parent.use(prefix, child.routes())`.
+- Hono: `new Hono()` (including `hono/tiny` and `hono/quick`), `.basePath(…)`, `.get` / `post` / … / `.on(method, path, …)`, chained declarations, and `.route(prefix, subApp)` sub-applications.
+- Paths and prefixes may be string literals, static template literals, `+` concatenations, or constants (including imported constants, object constants and string enums). Routes whose path or prefix is only known at runtime (dynamic template expressions, regex paths, environment lookups) are left out rather than shown under a wrong URL.
+- Path parameters are written `{name}` (`:id`, `:id?`, `:id(\d+)`, Hono's `:id{[0-9]+}` and `*splat` become `{id}` and `{splat}`). The routes show in the **Endpoints** tool window and Search Everywhere's **Endpoints** tab, complete and navigate in `.http` files, and get an **Open in HTTP Client** gutter icon (requesting `http://localhost:3000` by default) that follows the file as you type.
+
 Plugins can contribute endpoints of other frameworks; they get an **Open in HTTP Client** gutter icon.
 
 ### Feign navigation

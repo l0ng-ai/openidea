@@ -1950,6 +1950,8 @@ export const commands = {
 	 *  no project or content root has it.
 	 */
 	navResolveModule: (name: string, from: IpcPath) => typedError<string | null, IdeError>(__TAURI_INVOKE("nav_resolve_module", { name, from })),
+	/**  Node.js route sources (Express, Fastify, NestJS, Koa, Hono) for the request-path index. */
+	nodeRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("node_route_sources")),
 	notebookCellDocs: (id: string) => typedError<NotebookCellDoc[], IdeError>(__TAURI_INVOKE("notebook_cell_docs", { id })),
 	notebookClose: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("notebook_close", { id })),
 	/**

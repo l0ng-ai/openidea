@@ -186,6 +186,18 @@ ASP.NET Core 的路由也会建立索引，来源是声明路由的 C# 文件和
 - 路由参数写成 `{name}`（`{id:int}`、`{id?}` 和 `{**path}` 变成 `{id}` 和 `{path}`）。这些路由会出现在 **端点** 工具窗口和随处搜索的 **端点** 标签页中，并在 `.http` 文件里参与补全。
 - 每个路由旁都有 **在 HTTP 客户端中打开** 边栏图标，会随输入跟随文件更新；请求发往项目 `Properties/launchSettings.json` 中的 `applicationUrl`（其 `http://` 地址），没有该文件时发往 `http://localhost:5000`。
 
+### Node.js（Express、Fastify、NestJS、Koa 和 Hono）
+
+Node.js 的路由也会建立索引，来源是使用 Express、Fastify、NestJS、Koa（`@koa/router` / `koa-router`）或 Hono 的 JavaScript 和 TypeScript 文件（`.js`、`.ts`、`.mjs`、`.cjs`、`.mts`、`.cts`、`.jsx`、`.tsx`，跳过 `node_modules`、`dist`、`build` 以及排除的文件夹）：
+
+- Express：`app.get` / `post` / `put` / `patch` / `delete` / `head` / `options` / `all`、`router.route(path).get(…).post(…)`、`express.Router()` / `Router({ mergeParams: true })`，以及 `app.use(prefix, router)`（含嵌套路由、挂载的子应用、路由工厂函数，以及通过 ESM `import` 或 CommonJS `require` 引入的路由）。只有解析为 Express 应用或路由器的接收者才算（单参数的 `app.get("port")` 配置读取会被跳过）。
+- Fastify：`fastify.get` / `post` / …（含 TypeScript 泛型参数）、`fastify.route({ method, url })`，以及通过 `fastify.register(plugin, { prefix })` 注册的插件（内联回调、带类型或纯 JS 插件模块，以及 `fastify-plugin` 包装）。
+- NestJS：`@Controller(…)` 类（字符串、数组或 `{ path }`，以及继承自基类控制器的路由）上的 `@Get` / `@Post` / `@Put` / `@Patch` / `@Delete` / `@Head` / `@Options` / `@All` 方法，以及 `app.setGlobalPrefix(…)`（支持 `{ exclude }`）。
+- Koa：`@koa/router` 和 `koa-router` 实例上的 `{ prefix }` 或 `.prefix(…)`、HTTP 方法（含 `.del(…)`）、命名路由、`.register(…)`，以及嵌套的 `parent.use(prefix, child.routes())`。
+- Hono：`new Hono()`（含 `hono/tiny` 和 `hono/quick`）、`.basePath(…)`、`.get` / `post` / … / `.on(method, path, …)`、链式声明以及 `.route(prefix, subApp)` 子应用。
+- 路径和前缀可以是字符串字面量、静态模板字符串、`+` 拼接或常量（含导入的常量、对象常量和字符串枚举）。路径或前缀只有在运行时才能确定的路由（动态模板插值、正则路径、环境变量）会被略过，而不是显示在错误的 URL 下。
+- 路径参数写成 `{name}`（`:id`、`:id?`、`:id(\d+)`、Hono 的 `:id{[0-9]+}` 和 `*splat` 会变成 `{id}` 和 `{splat}`）。这些路由会出现在 **端点** 工具窗口和随处搜索的 **端点** 标签页中，在 `.http` 文件里参与补全与跳转，并在编辑器边栏提供随输入实时更新的 **在 HTTP 客户端中打开** 图标（默认发往 `http://localhost:3000`）。
+
 插件可以提供其他框架的端点，这些端点旁会有 **在 HTTP 客户端中打开** 边栏图标。
 
 ### Feign 导航

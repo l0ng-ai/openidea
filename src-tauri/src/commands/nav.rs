@@ -49,6 +49,17 @@ pub async fn aspnet_route_sources(
     ide_host::ops::routes::aspnet_route_sources(&state.host, window.label()).await
 }
 
+/// Node.js route sources (Express, Fastify, NestJS, Koa, Hono) for the request-path index.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn node_route_sources(
+    window: Window,
+    state: State<'_, AppState>,
+) -> IdeResult<Vec<ide_host::ops::routes::RouteSource>> {
+    ide_host::ops::routes::node_route_sources(&state.host, window.label()).await
+}
+
 /// Cucumber feature files and step definition files, for step navigation.
 #[desktop_command(trust = trusted)]
 #[tauri::command]
@@ -67,6 +78,7 @@ pub async fn cucumber_sources(
 ide_command::desktop_domain!(
     aspnet_route_sources,
     cucumber_sources,
+    node_route_sources,
     php_route_sources,
     python_route_sources,
     spring_route_sources
