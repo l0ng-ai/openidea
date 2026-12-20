@@ -84,7 +84,10 @@ import {
   atEdgeLine,
   commandArgSuggestions,
   commandChoices,
+  fenceAutoCreateAt,
+  fenceBlockDeleteAt,
   indentLineChange,
+  insideFencedBlock,
   isPathQuery,
   listContinuationAt,
   shellHistoryMatches,
@@ -1402,8 +1405,9 @@ export function Composer(props: ComposerProps) {
     pasteCopied(plain, view) || pasteLink(plain, view) || pastePath(plain, view) || pasteLong(plain, view);
 
   const insertPastedText = (plain: string, view: EditorView) => {
-    if (!pasteSmartText(plain, view))
-      view.dispatch(view.state.replaceSelection(plain), { userEvent: "input.paste", scrollIntoView: true });
+    const smart =
+      !insideFencedBlock(view.state.doc.toString(), view.state.selection.main.head) && pasteSmartText(plain, view);
+    if (!smart) view.dispatch(view.state.replaceSelection(plain), { userEvent: "input.paste", scrollIntoView: true });
     view.focus();
   };
 
@@ -1452,7 +1456,9 @@ export function Composer(props: ComposerProps) {
       );
       return true;
     }
-    if (!rawPaste && plain && pasteSmartText(plain, view)) {
+    // Inside an open fence a paste goes in raw: no smart conversion, no nested fence.
+    const smartAllowed = !insideFencedBlock(view.state.doc.toString(), view.state.selection.main.head);
+    if (!rawPaste && plain && smartAllowed && pasteSmartText(plain, view)) {
       e.preventDefault();
       return true;
     }
@@ -1721,6 +1727,22 @@ export function Composer(props: ComposerProps) {
       return handled();
     }
     if (view.state.readOnly) return false;
+    // The third backtick on its own line auto-creates a code block around the caret.
+    if (e.key === "`" && !e.metaKey && !e.ctrlKey && !e.altKey && view.state.selection.main.empty) {
+      const change = fenceAutoCreateAt(view.state.doc.toString(), view.state.selection.main.head);
+      if (change) {
+        replace(change.from, change.to, change.insert, change.caret);
+        return handled();
+      }
+    }
+    // Backspace on an auto-created code block removes all its lines at once.
+    if (e.key === "Backspace" && !e.metaKey && !e.ctrlKey && !e.altKey && view.state.selection.main.empty) {
+      const change = fenceBlockDeleteAt(view.state.doc.toString(), view.state.selection.main.head);
+      if (change) {
+        replace(change.from, change.to, change.insert, change.caret);
+        return handled();
+      }
+    }
     // Newline inside a Markdown list continues (or exits an empty) list item.
     if (e.key === "Enter" && !e.altKey && view.state.selection.main.empty) {
       const next = listContinuationAt(view.state.doc.toString(), view.state.selection.main.head);

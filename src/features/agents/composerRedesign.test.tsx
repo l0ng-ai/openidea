@@ -27,8 +27,16 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 import { Composer } from "./Composer";
 import { ConfigPickers } from "./ConfigPickers";
 import { normalizeWorktreePath, selectReusableWorktrees } from "./HomeEditor";
-import { completionAt, emptyDraft, indentLineChange, insideFencedBlock, listContinuationAt } from "./composerModel";
-import { setCaret, textOf, typeIn } from "./composerTesting";
+import {
+  completionAt,
+  emptyDraft,
+  fenceAutoCreateAt,
+  fenceBlockDeleteAt,
+  indentLineChange,
+  insideFencedBlock,
+  listContinuationAt,
+} from "./composerModel";
+import { caretOf, setCaret, textOf, typeChars, typeIn } from "./composerTesting";
 import {
   composerDraft,
   deleteStashedPrompt,
@@ -101,6 +109,28 @@ describe("composerModel markdown & code-block ergonomics", () => {
     });
     // Inside a fenced block, list continuation does not trigger.
     expect(listContinuationAt("```md\n- item", 12)).toBeNull();
+  });
+
+  it("auto-creates a code block on the two backticks at line start, and only there", () => {
+    expect(fenceAutoCreateAt("``", 2)).toEqual({ from: 0, to: 2, insert: "```\n\n```", caret: 4 });
+    expect(fenceAutoCreateAt("text\n``", 7)).toEqual({ from: 5, to: 7, insert: "```\n\n```", caret: 9 });
+    // Not after other text on the line, not mid-line, not inside an open fence, and not when
+    // the next line already closes a block.
+    expect(fenceAutoCreateAt("`", 1)).toBeNull();
+    expect(fenceAutoCreateAt("x``", 2)).toBeNull();
+    expect(fenceAutoCreateAt("``x", 2)).toBeNull();
+    expect(fenceAutoCreateAt("```ts\n``", 9)).toBeNull();
+    expect(fenceAutoCreateAt("``\n```", 2)).toBeNull();
+  });
+
+  it("removes an auto-created code block as one unit on Backspace", () => {
+    // On the empty middle line.
+    expect(fenceBlockDeleteAt("```\n\n```", 4)).toEqual({ from: 0, to: 8, insert: "", caret: 0 });
+    // At the end of the opening fence: no stray closing fence.
+    expect(fenceBlockDeleteAt("```\n\n```\nafter", 3)).toEqual({ from: 0, to: 8, insert: "", caret: 0 });
+    // Elsewhere, Backspace deletes one character as usual.
+    expect(fenceBlockDeleteAt("``\n", 2)).toBeNull();
+    expect(fenceBlockDeleteAt("plain", 5)).toBeNull();
   });
 
   it("indents and outdents lines inside lists and fenced blocks, leaving plain text to cycle mode", () => {
@@ -245,6 +275,43 @@ describe("Composer expand, raw paste, markdown editing, and selection lines", ()
     setCaret(box, 10);
     fireEvent.keyDown(box, { key: "Tab", shiftKey: true });
     expect(onConfig).toHaveBeenCalledWith("mode", "plan");
+  });
+
+  it("auto-creates a code block on the third backtick, keeps a language on the opening fence, and removes the block on Backspace", () => {
+    renderBox();
+    const box = screen.getByRole("textbox", { name: "Message" });
+
+    // The first two backticks type normally; the third triggers the block.
+    typeChars(box, "``");
+    fireEvent.keyDown(box, { key: "`" });
+    expect(textOf(box)).toBe("```\n\n```");
+    expect(caretOf(box)).toBe(4);
+
+    // A language typed on the opening fence stays there; the closing fence does not move.
+    setCaret(box, 3);
+    typeChars(box, "ts");
+    expect(textOf(box)).toBe("```ts\n\n```");
+
+    // Backspace on the empty middle line removes the whole block as one unit.
+    setCaret(box, 6);
+    fireEvent.keyDown(box, { key: "Backspace" });
+    expect(textOf(box)).toBe("");
+  });
+
+  it("pastes multi-line text inside an open fence raw, without a nested fence", () => {
+    renderBox();
+    const box = screen.getByRole("textbox", { name: "Message" });
+    typeChars(box, "``");
+    fireEvent.keyDown(box, { key: "`" });
+    setCaret(box, 4);
+    const pasteEvent = new Event("paste", { bubbles: true, cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(pasteEvent, "clipboardData", {
+      value: { files: [], types: ["text/plain"], getData: () => "a ``` b\nc" },
+    });
+    act(() => {
+      box.dispatchEvent(pasteEvent);
+    });
+    expect(textOf(box)).toBe("```\na ``` b\nc\n```");
   });
 
   it("does not render a Current File suggestion chip for the active editor", () => {

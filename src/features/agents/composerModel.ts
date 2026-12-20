@@ -448,6 +448,61 @@ export function insideFencedBlock(text: string, pos: number): boolean {
   return openTicks > 0;
 }
 
+const FENCE_OPEN = /^`{3,}[^`]*$/;
+const FENCE_CLOSE = /^`{3,}\s*$/;
+
+/**
+ * The change that turns the two backticks before `pos` into an auto-created code block:
+ * an opening fence, an empty line with the caret, and a closing fence. `null` when the
+ * line holds other text, the caret is not right after the backticks, the caret is inside
+ * an open fence, or the next line is already a closing fence.
+ */
+export function fenceAutoCreateAt(
+  text: string,
+  pos: number,
+): { from: number; to: number; insert: string; caret: number } | null {
+  const { start, end } = lineBoundsAt(text, pos);
+  if (text.slice(start, pos) !== "``" || pos !== end) return null;
+  if (insideFencedBlock(text, pos)) return null;
+  if (text.slice(end).startsWith("\n```")) return null;
+  return { from: start, to: pos, insert: "```\n\n```", caret: start + 4 };
+}
+
+/**
+ * The change Backspace makes on an auto-created code block: all three lines at once, so
+ * no stray closing fence remains. Fires on the empty middle line, or at the end of the
+ * opening fence when the next line is empty and the one after it closes the block.
+ * `null` elsewhere.
+ */
+export function fenceBlockDeleteAt(
+  text: string,
+  pos: number,
+): { from: number; to: number; insert: string; caret: number } | null {
+  const { start, end, line } = lineBoundsAt(text, pos);
+  const lineEnd = (i: number) => {
+    const nl = text.indexOf("\n", i);
+    return nl < 0 ? text.length : nl;
+  };
+  const prev = start === 0 ? null : lineBoundsAt(text, start - 1);
+  const nextStart = end < text.length ? end + 1 : -1;
+  if (prev) {
+    if (FENCE_OPEN.test(prev.line) && line === "" && nextStart >= 0) {
+      const next = text.slice(nextStart, lineEnd(nextStart));
+      if (FENCE_CLOSE.test(next))
+        return { from: prev.start, to: nextStart + next.length, insert: "", caret: prev.start };
+    }
+  }
+  if (line && FENCE_OPEN.test(line) && nextStart >= 0) {
+    const next = text.slice(nextStart, lineEnd(nextStart));
+    if (next === "" && lineEnd(nextStart) < text.length) {
+      const afterStart = lineEnd(nextStart) + 1;
+      const after = text.slice(afterStart, lineEnd(afterStart));
+      if (FENCE_CLOSE.test(after)) return { from: start, to: afterStart + after.length, insert: "", caret: start };
+    }
+  }
+  return null;
+}
+
 const UNORDERED_LIST_LINE = /^([ \t]*)([-*+])( \[[ xX]\])? (.*)$/;
 const ORDERED_LIST_LINE = /^([ \t]*)(\d+)([.)]) (.*)$/;
 
