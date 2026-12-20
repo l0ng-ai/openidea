@@ -74,6 +74,19 @@
   justify-content: center;
   gap: var(--space-1);
 }
+.cachedStatus {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 10px 4px;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+.cachedText {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .treeHost {
   flex: 1;
   min-height: 0;

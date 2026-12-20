@@ -17,6 +17,7 @@ import {
   registerOverlay,
   registerToolWindow,
 } from "@/workbench/contributions";
+import { startRemoteHostCache } from "./remoteCache";
 import { executeAction } from "@/platform/actions";
 import { autoUploadOn, registerDeploymentActions } from "./actions";
 import { DeploymentDialogs } from "./Dialogs";
@@ -92,6 +93,7 @@ export function activate(): () => void {
     unsubRemote,
     unsubIrohHosts,
     registerDeploymentActions(),
+    startRemoteHostCache(),
     installDeploymentEditorHost(),
     registerToolWindow({
       id: REMOTE_HOST_WINDOW,

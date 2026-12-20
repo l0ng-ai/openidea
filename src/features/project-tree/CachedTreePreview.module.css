@@ -1,0 +1,37 @@
+/* The left island of the opening window, like the Project tool window it stands in for. */
+.island {
+  flex: none;
+  width: clamp(200px, 26%, 360px);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  margin: 0 0 var(--island-gap) var(--island-gap);
+  overflow: hidden;
+  background: var(--bg-island);
+  border-radius: var(--island-radius);
+}
+
+.header {
+  height: var(--h-toolwindow-header);
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 0 var(--space-3);
+  color: var(--fg-strong);
+  font-size: var(--fs-chrome);
+}
+
+.status {
+  flex: none;
+  padding: var(--space-1) var(--space-3);
+  overflow: hidden;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tree {
+  flex: 1;
+  min-height: 0;
+}
