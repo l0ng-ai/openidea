@@ -1401,14 +1401,15 @@ function linkAt(view: EditorView, x: number, y: number): { from: number; to: num
   const pos = view.posAtCoords({ x, y }, false);
   if (pos == null) return null;
   const links = knownLinks(view);
-  // A quoted string a contributed definition reads (a class name in Spring XML) is no path to guess at.
-  const owned = contributedAtAll<ContributedDefinition>(view.state, CONTRIBUTED_DEFINITION, pos).some((definition) =>
-    definition.canHandle?.(view.state, pos),
-  );
-  const ref =
-    (links && linkReference(view.state.doc, links, pos, docOf(view)?.path ?? "")) ??
-    (owned ? null : textReference(view.state.doc, pos));
+  const ref = links && linkReference(view.state.doc, links, pos, docOf(view)?.path ?? "");
   if (ref) return { from: ref.from, to: ref.to, link: true };
+  // A reference a contributed definition reads (a class name in Spring XML) is no path to guess at.
+  for (const definition of contributedAtAll<ContributedDefinition>(view.state, CONTRIBUTED_DEFINITION, pos)) {
+    const own = definition.referenceAt?.(view.state, pos);
+    if (own) return { ...own, link: false };
+  }
+  const text = textReference(view.state.doc, pos);
+  if (text) return { from: text.from, to: text.to, link: true };
   const word = navigationWord(view, pos);
   return word && word.from < word.to ? { from: word.from, to: word.to, link: false } : null;
 }

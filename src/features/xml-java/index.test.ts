@@ -34,7 +34,8 @@ const { gotoTargets, navigationExtension } = await import("@/editor/lsp/navigati
 const { invalidateConfigurationNavigation } = await import("@/editor/lsp/configurationNavigation");
 const { lspDoc } = await import("@/editor/lsp/lsp");
 const { useLspPopup } = await import("@/editor/lsp/popupStore");
-const { editorContributions, setLibraryRoots } = await import("@/editor/api");
+const { CONTRIBUTED_DEFINITION, editorContributions, registerEditorContribution, setLibraryRoots } =
+  await import("@/editor/api");
 const { activate } = await import(".");
 const { languages } = await import("@codemirror/language-data");
 const xml = await languages.find((l) => l.name === "XML")!.load();
@@ -223,9 +224,15 @@ describe("Java names in Spring and web.xml files", () => {
 
   it("reads a container with the archive first, and opens a declaration two servers report once", async () => {
     const outer = CLASSES.find((s) => s.name === "Outer")!;
+    const elsewhere = (path: string) => ({ ...outer.location, path });
     lspWorkspaceSymbols.mockResolvedValue({
       status: "ok",
-      data: [outer, { ...outer, container: "app.jar com.acme.web" }, { ...outer, container: "app.jar com.acme.webx" }],
+      data: [
+        { ...outer, container: "app.jar com.acme.web" },
+        outer,
+        { ...outer, container: "app.jar com.acme.webx", location: elsewhere("/p/x/Outer.java") },
+        { ...outer, container: "com.acme", location: elsewhere("/p/y/Outer.java") },
+      ],
     });
     await gotoTargets(view, "definition", at('id="inner"', "Outer"));
     expect(openFile).toHaveBeenCalledExactlyOnceWith(outer.location.path, expect.anything());
@@ -240,6 +247,42 @@ describe("Java names in Spring and web.xml files", () => {
     lspWorkspaceSymbols.mockImplementation(found);
     await gotoTargets(view, "definition", at('id="main"', "Main"));
     expect(openFile).toHaveBeenCalledWith("/p/app/src/main/java/com/acme/web/Main.java", expect.anything());
+  });
+
+  it("selects a package the rest of the name does not reach", async () => {
+    view.destroy();
+    view = open(BEANS.replace("com.acme.web.Missing", "com.acme.missing.Main"));
+    await gotoTargets(view, "definition", at('id="missing"', "acme"));
+    await vi.waitFor(() => expect(rows()).toEqual(["app/src/main/java/com/acme", "core/src/main/java/com/acme"]));
+  });
+
+  it("says so when the class is nowhere, without guessing a file", async () => {
+    await gotoTargets(view, "definition", at('id="missing"', "Missing"));
+    expect(openFile).not.toHaveBeenCalled();
+    expect(lspGoto).not.toHaveBeenCalled();
+  });
+
+  it("keeps a later gesture's chooser over a slower one", async () => {
+    lspWorkspaceSymbols.mockResolvedValue({
+      status: "ok",
+      data: [
+        sym("Main", "com.acme.web", "/p/app/src/main/java/com/acme/web/Main.java"),
+        sym("Main", "com.acme.web", "/p/core/src/main/java/com/acme/web/Main.java"),
+      ],
+    });
+    let release = () => {};
+    const read = vi.spyOn(await import("@/editor/lsp/navigation"), "locationItems");
+    read.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => (release = resolve));
+      return [{ id: "stale", label: "stale" }] as never;
+    });
+    const first = gotoTargets(view, "definition", at('id="main"', "Main"));
+    await vi.waitFor(() => expect(read).toHaveBeenCalled());
+    await gotoTargets(view, "definition", at("base-package", "svc"));
+    await vi.waitFor(() => expect(rows()).toHaveLength(2));
+    release();
+    await first;
+    expect(rows()).toEqual(["app/src/main/java/com/acme/svc", "core/src/main/java/com/acme/svc"]);
   });
 
   it("tells a class from another one with the same name", async () => {
@@ -306,10 +349,11 @@ describe("Java names in Spring and web.xml files", () => {
   });
 
   it("does not select a package once the user has moved on", async () => {
-    let answer = () => {};
+    const answers: (() => void)[] = [];
+    const answer = () => answers.forEach((a) => a());
     const found = fsFindPackageDir.getMockImplementation()!;
     fsFindPackageDir.mockImplementation(
-      (...args) => new Promise((resolve) => (answer = () => resolve(found(...args)))),
+      (...args) => new Promise((resolve) => answers.push(() => resolve(found(...args)))),
     );
     const going = gotoTargets(view, "definition", at("base-package", "web"));
     await vi.waitFor(() => expect(fsFindPackageDir).toHaveBeenCalled());
@@ -319,6 +363,20 @@ describe("Java names in Spring and web.xml files", () => {
     await going;
     expect(select).not.toHaveBeenCalled();
     expect(rows()).toEqual([]);
+  });
+
+  it("still underlines a URL in a value another definition handles", async () => {
+    const other = Object.assign(async () => false, { canHandle: () => true });
+    disposers.push(
+      registerEditorContribution({
+        id: "test.other",
+        extensions: () => EditorState.languageData.of(() => [{ [CONTRIBUTED_DEFINITION]: other }]),
+      }),
+    );
+    view.destroy();
+    view = open(BEANS.replace("db.properties", "https://example.org/help"));
+    mouse("mousemove", at("https://", "example"));
+    await vi.waitFor(() => expect(underlined()).toBe("https://example.org/help"));
   });
 
   it("leaves other XML files alone", async () => {

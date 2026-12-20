@@ -666,6 +666,8 @@ export interface ContributedDefinition {
   (view: EditorView, pos: number, superseded?: () => boolean): boolean | Promise<boolean>;
   /** Cheap, side-effect-free eligibility for hover underline and navigation probing. */
   canHandle?(state: EditorState, pos: number): boolean;
+  /** The reference at `pos` it reads, which ⌘-hover underlines instead of guessing a link there. */
+  referenceAt?(state: EditorState, pos: number): { from: number; to: number } | null;
 }
 /** Hover and Quick Documentation: Markdown about the symbol at `pos`. */
 export type ContributedHover = (

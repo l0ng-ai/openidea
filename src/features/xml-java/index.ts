@@ -14,6 +14,7 @@ import {
   type ContributedDefinition,
 } from "@/editor/api";
 import { inJavaPackage, symbols } from "@/editor/lsp/docLinks/symbols";
+import { showHint } from "@/editor/lsp/hint";
 import { projectSourceRoots } from "@/editor/lsp/javaPackageNavigation";
 import { dedupeLocations, locationItems, navigateTo } from "@/editor/lsp/navigation";
 import { caretAnchor, openPopup } from "@/editor/lsp/popupStore";
@@ -40,7 +41,7 @@ const TYPE_KINDS = new Set(["class", "interface", "enum", "struct", "property"])
 async function findClasses(name: string): Promise<Location[]> {
   const qualified = name.replace(/\$/g, ".");
   const dot = qualified.lastIndexOf(".");
-  const [container, simple] = [qualified.slice(0, dot), qualified.slice(dot + 1)];
+  const [container, simple] = dot < 0 ? ["", qualified] : [qualified.slice(0, dot), qualified.slice(dot + 1)];
   // Two servers can answer with the same declaration.
   return dedupeLocations(
     (await symbols(simple))
@@ -68,30 +69,20 @@ function rootsFor(path: string): string[] {
 const findDir = (roots: readonly string[], name: string, within: string | null = null) =>
   roots.length ? call(commands.fsFindPackageDir([...roots], name, within)).catch(() => null) : Promise.resolve(null);
 
-/**
- * The folders of the segment's package: one per source root of the project that has it, else
- * the one in the libraries. None when the whole name's package is nowhere.
- */
+/** The folders of the segment's package, as for a Java import: one per source root that has it, else the libraries'. */
 async function packageDirs(path: string, segment: NameSegment): Promise<string[]> {
-  const roots = rootsFor(path);
-  if (await findDir(roots, segment.within)) {
-    const dirs = await Promise.all(roots.map((root) => findDir([root], segment.name)));
-    return [...new Set(dirs.filter((d): d is string => !!d))];
-  }
-  const libraries = packageLibraryRoots();
-  if (!(await findDir(libraries, segment.within, segment.within))) return [];
-  const dir = await findDir(libraries, segment.name, segment.within);
+  const dirs = await Promise.all(rootsFor(path).map((root) => findDir([root], segment.name)));
+  const own = [...new Set(dirs.filter((d): d is string => !!d))];
+  if (own.length) return own;
+  const dir = await findDir(packageLibraryRoots(), segment.name, segment.within);
   return dir ? [dir] : [];
 }
 
-async function openClass(view: EditorView, pos: number, targets: Location[]) {
+async function openClass(view: EditorView, pos: number, targets: Location[], superseded?: () => boolean) {
   if (targets.length === 1) return navigateTo(targets[0]!);
-  openPopup({
-    kind: "list",
-    anchor: caretAnchor(view, pos),
-    title: tx`Choose Declaration`,
-    items: await locationItems(targets),
-  });
+  const items = await locationItems(targets);
+  if (superseded?.()) return;
+  openPopup({ kind: "list", anchor: caretAnchor(view, pos), title: tx`Choose Declaration`, items });
 }
 
 function selectPackage(view: EditorView, pos: number, dirs: readonly string[]) {
@@ -123,16 +114,17 @@ export function activate(): () => void {
         if (segment.type) {
           const targets = await findClasses(segment.name);
           if (superseded?.()) return true;
-          if (!targets.length) return false;
-          await openClass(view, pos, targets);
+          if (targets.length) await openClass(view, pos, targets, superseded);
+          else showHint(view, tx`Cannot find declaration to go to`);
           return true;
         }
         const dirs = await packageDirs(ctx.path, segment);
         if (superseded?.()) return true;
-        if (!dirs.length) return false;
-        selectPackage(view, pos, dirs);
+        if (dirs.length) selectPackage(view, pos, dirs);
+        else showHint(view, tx`Cannot find declaration to go to`);
         return true;
       };
+      definition.referenceAt = (state, pos) => javaSegmentAt(state, pos);
       definition.canHandle = (state, pos) => javaSegmentAt(state, pos) !== null;
       // Unconditional, as language data is queried on every keystroke: `definition` declines other positions.
       const data = [{ [CONTRIBUTED_DEFINITION]: definition }];

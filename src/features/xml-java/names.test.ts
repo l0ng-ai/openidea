@@ -35,6 +35,16 @@ describe("Java names in Spring and web.xml files", () => {
     expect(seg(web, "Foo")).toMatchObject({ name: "com.acme.Foo", type: true });
   });
 
+  it("reads a class field's last segment as the class, and a package list as packages only", () => {
+    expect(seg(beans('<bean class="com.acme.worker"/>'), "worker")).toMatchObject({ type: true, within: "com.acme" });
+    expect(seg(beans('<context:component-scan base-package="com.ACME.web"/>'), "web")).toMatchObject({
+      type: false,
+      within: "com.ACME.web",
+    });
+    expect(seg(beans('<bean class="Outer$Inner"/>'), "Outer")).toMatchObject({ name: "Outer", type: true, within: "" });
+    expect(seg(beans('<bean class="com.acme.服務"/>'), "服務")).toMatchObject({ name: "com.acme.服務", type: true });
+  });
+
   it("knows the files by their root element, with a namespace prefix or a DOCTYPE", () => {
     const bean = '<bean class="com.acme.Foo"/>';
     expect(seg(`<beans:beans xmlns:beans="x">${bean}</beans:beans>`, "acme")).not.toBeNull();
@@ -53,6 +63,7 @@ describe("Java names in Spring and web.xml files", () => {
     ["a long comment", `<!--${" ".repeat(5000)}\n<bean class="com.acme.Foo"/>\n-->`, "acme"],
     ["CDATA", "<x><![CDATA[ com.acme.Foo ]]></x>", "acme"],
     ["another attribute", '<property name="url" value="com.acme.Foo"/>', "acme"],
+    ["a property set by a namespace attribute", '<bean class="a.B" p:type="com.acme.Foo"/>', "acme"],
     ["a value holding more than names", '<bean class="classpath:com.acme.Foo"/>', "acme"],
     ["a single word", '<bean class="acme"/>', "acme"],
   ])("finds no name in %s", (_, body, at) => {
