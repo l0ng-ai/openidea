@@ -165,27 +165,48 @@ pub fn content_path_allowed<P: AsRef<Path>>(path: &Path, opened: &[P]) -> bool {
     on_local_drive(path) || opened.iter().any(|o| same_share(o.as_ref(), path))
 }
 
-/// The whole image as a `data:` URL (allowed by the webview's CSP, unlike file URLs). The path
-/// often comes from text someone else wrote (Markdown): see [`content_path_allowed`].
-pub fn read_data_url(path: &Path, opened: &[std::path::PathBuf]) -> IdeResult<String> {
+/// The MIME type of an image a preview may read. The path often comes from text someone else
+/// wrote (Markdown): see [`content_path_allowed`].
+fn previewable_image(path: &Path, opened: &[std::path::PathBuf]) -> IdeResult<&'static str> {
     if !content_path_allowed(path, opened) {
         return Err(IdeError::invalid(format!("{} is not on a local drive or an opened share", path.display())));
     }
-    let mime =
-        image_mime(path).ok_or_else(|| IdeError::invalid(format!("{} is not a supported image", path.display())))?;
-    if let Some(bytes) = archive_bytes(path, MAX_IMAGE_SIZE)? {
-        return Ok(format!("data:{mime};base64,{}", base64(&bytes)));
-    }
-    let meta = fs::metadata(path)?;
-    if meta.len() > MAX_IMAGE_SIZE {
+    image_mime(path).ok_or_else(|| IdeError::invalid(format!("{} is not a supported image", path.display())))
+}
+
+fn check_image_len(path: &Path, len: u64) -> IdeResult<()> {
+    if len > MAX_IMAGE_SIZE {
         return Err(IdeError::invalid(format!(
             "{} is too large to preview ({} MiB)",
             path.display(),
-            meta.len() / (1024 * 1024)
+            len / (1024 * 1024)
         )));
     }
+    Ok(())
+}
+
+/// The whole image as a `data:` URL (allowed by the webview's CSP, unlike file URLs).
+pub fn read_data_url(path: &Path, opened: &[std::path::PathBuf]) -> IdeResult<String> {
+    let mime = previewable_image(path, opened)?;
+    if let Some(bytes) = archive_bytes(path, MAX_IMAGE_SIZE)? {
+        return Ok(format!("data:{mime};base64,{}", base64(&bytes)));
+    }
+    check_image_len(path, fs::metadata(path)?.len())?;
     let bytes = fs::read(path)?;
     Ok(format!("data:{mime};base64,{}", base64(&bytes)))
+}
+
+/// The first `len` bytes of an image [`read_data_url`] would read, for its header.
+pub fn read_image_head(path: &Path, opened: &[std::path::PathBuf], len: usize) -> IdeResult<Vec<u8>> {
+    previewable_image(path, opened)?;
+    if let Some(mut bytes) = archive_bytes(path, MAX_IMAGE_SIZE)? {
+        bytes.truncate(len);
+        return Ok(bytes);
+    }
+    check_image_len(path, fs::metadata(path)?.len())?;
+    let mut head = Vec::new();
+    File::open(path)?.take(len as u64).read_to_end(&mut head)?;
+    Ok(head)
 }
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
