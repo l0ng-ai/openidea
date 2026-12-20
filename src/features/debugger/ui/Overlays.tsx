@@ -88,6 +88,8 @@ import { TableViewDialog } from "./TableViewDialog";
 import { VariablesView, type VarRoot } from "./VariablesView";
 import { breakpointCompletionSource } from "../conditionCompletion";
 import { useExpressionCompletion } from "./ExpressionCompletion";
+import { TextField, type TextFieldHandle } from "@/editor/TextField";
+import type { EditorView } from "@codemirror/view";
 import { pushHistory, readHistory } from "./expressionHistory";
 import styles from "./Overlays.module.css";
 import { isImeKey } from "@/platform/ime";
@@ -1070,8 +1072,7 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
   const [historyMenu, setHistoryMenu] = useState(false);
   const historyPos = useRef(-1);
   const expressionRow = useRef<HTMLDivElement>(null);
-  const field = useRef<HTMLTextAreaElement>(null);
-  const expressionId = useId();
+  const field = useRef<TextFieldHandle>(null);
   const resultTitleId = useId();
   const settings = useProject((s) => s.settings);
   const editor = settings?.editor;
@@ -1083,7 +1084,6 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
   const session = useDebug((s) => (s.active != null ? s.sessions[s.active] : undefined));
   const paused = session?.status === "paused";
   const close = () => useOverlays.setState({ evaluate: null });
-  const lines = Math.min(10, expression.split("\n").length);
   const completion = useExpressionCompletion(field, expression, setExpression, session);
   const run = async () => {
     const e = expression.trim();
@@ -1105,32 +1105,35 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
     setExpression(text);
     setAmbiguous(null);
     requestAnimationFrame(() => {
-      const el = field.current;
-      if (!el) return;
-      el.focus();
-      el.setSelectionRange(text.length, text.length);
+      const view = field.current?.view();
+      if (!view) return;
+      view.focus();
+      view.dispatch({ selection: { anchor: view.state.doc.length } });
     });
   };
-  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (isImeKey(e.nativeEvent) || completion.onKeyDown(e)) return;
-    const el = e.currentTarget;
+  // After Vim: Enter in Insert mode (or without Vim) evaluates; keys Vim used never get here.
+  const onKeyDown = (e: globalThis.KeyboardEvent, view: EditorView): boolean => {
+    if (isImeKey(e)) return false;
     if (e.key === "Enter" && e.shiftKey && (e.metaKey || e.ctrlKey)) {
-      e.preventDefault();
       addWatch(expression);
-    } else if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
-      e.preventDefault();
+      return true;
+    }
+    if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
       if (paused) void run();
-    } else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.shiftKey && !e.altKey && !e.metaKey) {
-      const before = el.value.slice(0, el.selectionStart);
-      const after = el.value.slice(el.selectionEnd);
+      return true;
+    }
+    if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.shiftKey && !e.altKey && !e.metaKey) {
+      const { state } = view;
       const up = e.key === "ArrowUp";
-      if (up ? before.includes("\n") : after.includes("\n")) return;
+      const line = state.doc.lineAt(up ? state.selection.main.from : state.selection.main.to).number;
+      if (up ? line > 1 : line < state.doc.lines) return false;
       const next = historyPos.current + (up ? 1 : -1);
-      if (next < -1 || next >= history.length) return;
-      e.preventDefault();
+      if (next < -1 || next >= history.length) return false;
       historyPos.current = next;
       recall(next < 0 ? "" : history[next]!);
+      return true;
     }
+    return false;
   };
   return (
     <Dialog
@@ -1162,31 +1165,31 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
     >
       <div className={styles.evalBody}>
         <div className={styles.evalExpression}>
-          <label className={styles.label} htmlFor={expressionId}>
+          <span className={styles.label}>
             <T>Expression</T>
-          </label>
+          </span>
           <div ref={expressionRow} className={styles.evalInputRow} style={font}>
-            <textarea
+            <TextField
               ref={field}
-              id={expressionId}
+              path="openidea://debug-evaluate"
               className={styles.evalInput}
-              rows={lines}
               value={expression}
-              onChange={(e) => {
-                setExpression(e.target.value);
+              onChange={(text) => {
+                setExpression(text);
                 setAmbiguous(null);
                 historyPos.current = -1;
                 completion.onInput();
               }}
+              onKeyDownFirst={(e) => completion.onKeyDown(e)}
               onKeyDown={onKeyDown}
               onBlur={completion.close}
-              onFocus={(e) => {
+              onFocus={() => {
                 setHistoryMenu(false);
-                e.currentTarget.select();
+                const view = field.current?.view();
+                view?.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
               }}
-              spellCheck={false}
-              autoComplete="off"
-              data-autofocus=""
+              ariaLabel={tx("Expression")}
+              autoFocus
               placeholder={tx(
                 paused ? "Expression to evaluate in the selected frame" : "Pause the program to evaluate",
               )}
