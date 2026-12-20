@@ -83,6 +83,10 @@ class Calls(private val rest: RestTemplate) {
       ),
     ).toEqual([]);
     expect(restCalls(`class Plain { void run() { map.put("/users", value); } }`)).toEqual([]);
+    expect(
+      shape(`class C { RestTemplate rest; Map<String, String> cache; void run(RestTemplate other) {
+        cache.put("/users/7", "v"); rest.put("/users/7", body); other.delete("/users/7"); } }`).map((c) => c.url),
+    ).toEqual(["/users/7", "/users/7"]);
     expect(restCalls(`class K(val rest: RestTemplate) { fun f() = rest.getForObject("/users/$id") }`)).toEqual([]);
   });
 });

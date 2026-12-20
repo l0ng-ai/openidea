@@ -106,6 +106,7 @@
   "Possible match": "可能符合",
   "No matching clients found": "未找到符合的用戶端",
   "Cannot find clients": "無法查詢用戶端",
+  "Some files could not be searched": "部分檔案未能搜尋",
   "Choose Feign Endpoint": "選擇 Feign 端點",
   "No matching Feign endpoint found": "未找到符合的 Feign 端點",
   "Cannot navigate to Feign endpoint": "無法跳轉到 Feign 端點",

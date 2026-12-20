@@ -258,6 +258,64 @@ test("one possible client requires a choice and a changed workspace invalidates 
   await expect(page.locator(".cm-content").last()).toContainText("interface UserClient");
 });
 
+test("an older Find Clients lookup answered late does not replace a newer one", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const backend = "/src/editor/core/backend.ts";
+    const api = "/src/editor/api.ts";
+    const actions = "/src/platform/actions.ts";
+    const contributions = "/src/workbench/contributions.ts";
+    const root = "/dev/acme-api";
+    const files: Map<string, string> = (await import(backend)).docBackend().files;
+    const controller = `${root}/users/src/main/java/UserController.java`;
+    files.set(
+      controller,
+      files
+        .get(controller)!
+        .replace("}\n}", '}\n    @GetMapping("/latest")\n    String latest() { return "latest"; }\n}'),
+    );
+    files.set(
+      `${root}/client/src/main/java/LatestClient.java`,
+      files
+        .get(`${root}/client/src/main/java/UserClient.java`)!
+        .replace("UserClient", "LatestClient")
+        .replace("/users/{id}", "/latest"),
+    );
+    files.set(
+      `${root}/client/src/main/java/LatestAny.java`,
+      files
+        .get(`${root}/client/src/main/java/UserClient.java`)!
+        .replace("UserClient", "LatestAny")
+        .replace('"users"', '"${SERVICE}"')
+        .replace("/users/{id}", "/latest"),
+    );
+    const search = window.__ipc.handlers.search_start!;
+    let first = true;
+    window.__ipc.handlers.search_start = (args) => {
+      if (!first) return search(args);
+      first = false;
+      // Answered only when released, as a slow project search is.
+      return new Promise((resolve) => {
+        (window as unknown as { releaseSearch: () => void }).releaseSearch = () => resolve(search(args));
+      });
+    };
+    await (await import(contributions)).editorService().openFile(controller);
+    const view = (await import(api)).activeEditor().view;
+    const at = (text: string) => view.dispatch({ selection: { anchor: view.state.doc.toString().indexOf(text) } });
+    const { executeAction } = await import(actions);
+    at('return "users"');
+    void executeAction("http.findFeignClients");
+    at('return "latest"');
+    await executeAction("http.findFeignClients");
+  });
+  const picker = page.getByRole("dialog", { name: "Clients" });
+  await expect(picker.getByRole("option")).toHaveCount(2);
+  await expect(picker.getByRole("option").first()).toContainText("LatestClient.find");
+  await page.evaluate(() => (window as unknown as { releaseSearch: () => void }).releaseSearch());
+  await page.waitForTimeout(500);
+  await expect(picker.getByRole("option").first()).toContainText("LatestClient.find");
+  await expect(page.locator(".cm-content").last()).toContainText("class UserController");
+});
+
 test("Go to Declaration on a RestTemplate URL opens the endpoint of the named service", async ({ workbench: page }) => {
   await page.evaluate(async () => {
     const backend = "/src/editor/core/backend.ts";
