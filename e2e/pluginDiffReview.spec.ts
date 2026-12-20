@@ -373,3 +373,63 @@ test("a window-bound review keeps the pending draft across layout changes and gu
     }),
   ).toBe(false);
 });
+
+test("reopening the same review diff focuses its tab, shows the new threads and keeps the draft", async ({
+  workbench: page,
+}) => {
+  // The host hands out the same session when a plugin opens the same key, path and diff again.
+  const open = (session: string, path: string, threads: number) =>
+    page.evaluate(
+      async ({ session, path, threads }) => {
+        const runtime = "/src/features/plugins/runtimeUi.tsx";
+        const { handleRuntimeEvent } = await import(/* @vite-ignore */ runtime);
+        handleRuntimeEvent({
+          type: "openReviewDiff",
+          pluginId: "test.review",
+          session,
+          path,
+          diff: {
+            left: "// answer\nconst n = 1;",
+            right: "// answer\nconst n = 2;",
+            title: null,
+            leftLabel: null,
+            rightLabel: null,
+          },
+          review: {
+            canComment: true,
+            threads: Array.from({ length: threads }, (_, i) => ({
+              id: `thread-${i}`,
+              side: "right" as const,
+              start: 1,
+              end: 1,
+              resolved: false,
+              canReply: true,
+              canResolve: true,
+              comments: [{ author: "Ann Example", body: `Comment ${i + 1}`, date: "Today" }],
+            })),
+          },
+        });
+      },
+      { session, path, threads },
+    );
+  await page.evaluate(async () => {
+    const backend = "/src/features/plugins/backend.ts";
+    const { createMemoryPluginsBackend, setPluginsBackend } = await import(/* @vite-ignore */ backend);
+    setPluginsBackend(createMemoryPluginsBackend());
+  });
+  const tabs = page.getByRole("tablist", { name: "Editor tabs" }).getByRole("tab");
+  await open("answer", "src/answer.ts", 0);
+  const pane = page.locator(".cm-editor.cm-merge-b");
+  await pane.locator(".cm-line").filter({ hasText: "const n = 2;" }).hover();
+  await pane.locator('.cm-reviewControls[data-line="1"] .cm-reviewControl-add').click();
+  await page.getByRole("textbox", { name: "Add Review Comment" }).pressSequentially("Unsent draft");
+  await open("other", "src/other.ts", 0);
+  await expect(tabs).toHaveCount(2);
+  await expect(tabs.filter({ hasText: "other.ts" })).toHaveAttribute("aria-selected", "true");
+
+  await open("answer", "src/answer.ts", 2);
+  await expect(tabs).toHaveCount(2);
+  await expect(tabs.filter({ hasText: "answer.ts" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator('[data-thread-inlay="thread-1"]').getByText("Comment 2")).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Add Review Comment" })).toHaveText("Unsent draft");
+});

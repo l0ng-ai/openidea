@@ -1,5 +1,10 @@
 import type { DiffReview, FileDiff, PluginEvent } from "@/bindings";
-import { closeDiffReview, registerDiffReview } from "@/workbench/review/diffSession";
+import {
+  DIFF_REVIEW_KIND,
+  closeDiffReview,
+  diffReviewSession,
+  registerDiffReview,
+} from "@/workbench/review/diffSession";
 import { executeAction, executeActionOrThrow } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { ICON_NAMES, type IconName } from "@/ui";
@@ -274,6 +279,9 @@ export function openPluginReviewDiff(
   const deleted = diff.right === null;
   const forViewer = (snapshot: DiffReview): DiffReview =>
     deleted ? { ...snapshot, threads: snapshot.threads.map((thread) => ({ ...thread, side: "right" })) } : snapshot;
+  // The host reuses the session of the same review diff open in this window, so the
+  // path below matches its tab, which is focused and shows the new threads.
+  const reopened = !!diffReviewSession({ kind: DIFF_REVIEW_KIND, session });
   const context = registerDiffReview(
     session,
     forViewer(review),
@@ -291,7 +299,7 @@ export function openPluginReviewDiff(
     "vcs.openDiff",
     origin?.preview ? { ...input, preview: true, focus: false } : input,
   ).catch((error: unknown) => {
-    closeDiffReview(context);
+    if (!reopened) closeDiffReview(context);
     console.warn("Could not open review diff", error);
   });
 }
