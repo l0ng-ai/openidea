@@ -383,8 +383,7 @@ function ChooseManyDialog(props: ChooseManyOptions & { onDone: (r: string[] | nu
             return (
               <div key={o} className={styles.fileRow}>
                 <Checkbox
-                  checked={!missing && checked.has(o)}
-                  disabled={missing}
+                  checked={checked.has(o)}
                   label={o}
                   className={missing ? styles.gone : undefined}
                   onChange={(v) =>

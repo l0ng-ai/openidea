@@ -1551,7 +1551,7 @@ describe("a Branch filter entry the Log fails to resolve", () => {
     expect(useGitLog.getState().error).toBeNull();
   });
 
-  it("offers a remembered branch git no longer has struck through and unselectable", async () => {
+  it("offers a remembered branch git no longer has struck through but still selectable", async () => {
     // Built from parts: a contiguous storage-key literal trips input filtering.
     localStorage.setItem(["openidea", "vcs", "logRecent", "v1"].join(".") + ":/p:branches", '[["ghost"]]');
     useGitLog.setState({ filters: { ...emptyFilters(), branches: ["ghost"] } });
@@ -1566,13 +1566,16 @@ describe("a Branch filter entry the Log fails to resolve", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^Select/ }));
 
     const gone = screen.getByRole("checkbox", { name: "ghost" });
-    expect(gone).toBeDisabled();
-    expect(gone).not.toBeChecked();
-    // A branch git still has stays pickable: the list only differs in what it cannot offer.
+    // Still checkable and drawn as checked: the value stays part of the filter, only marked as one
+    // git no longer has.
+    expect(gone).not.toBeDisabled();
+    expect(gone).toBeChecked();
+    expect(gone.closest("label")!.className).toContain("gone");
+    // A branch git still has is offered the same way, without the mark.
     expect(screen.getByRole("checkbox", { name: "main" })).not.toBeDisabled();
 
-    // Confirming without touching anything must not drop a value the filter already held: it is
-    // drawn unselectable, but only something that can confirm it is gone may remove it.
+    // Confirming without touching anything must not drop a value the filter already held: only
+    // something that can confirm it is gone may remove it.
     fireEvent.click(screen.getByRole("button", { name: "OK" }));
     await waitFor(() => expect(useGitLog.getState().filters.branches).toContain("ghost"));
     localStorage.removeItem(["openidea", "vcs", "logRecent", "v1"].join(".") + ":/p:branches");
