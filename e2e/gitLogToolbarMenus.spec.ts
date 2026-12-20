@@ -206,7 +206,7 @@ test("Git Log separates commit message typography from compact metadata", async 
 });
 
 test("compact Git Log refs give the subject room on either side", async ({ workbench: page }) => {
-  await page.setViewportSize({ width: 630, height: 720 });
+  await page.setViewportSize({ width: 646, height: 720 });
   const refSubject = "Reconcile shipping credits";
   const longReference = "release-quarterly-settlement-and-backoffice-invoice-reconciliation";
   await page.evaluate(
