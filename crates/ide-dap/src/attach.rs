@@ -217,29 +217,31 @@ fn detect_go_binary(exe: &str) -> bool {
     }
 }
 
-/// `Some` when `data` is an ELF or Mach-O image: true if a Go build-info section holds the marker.
-/// A PE image has no such section (Go's linker folds build info into `.data`), so it takes the
-/// bounded scan like any other file.
+/// `Some` when `data` is an ELF, Mach-O or PE image: true if the section Go's linker puts build
+/// info in holds the marker. A PE image has no section of its own for it, it is in `.data`.
 fn go_buildinfo_in_image(data: &[u8]) -> Option<bool> {
     match object::FileKind::parse(data).ok()? {
         object::FileKind::MachOFat32 => Some(fat_has_go_buildinfo::<object::read::macho::FatArch32>(data)),
         object::FileKind::MachOFat64 => Some(fat_has_go_buildinfo::<object::read::macho::FatArch64>(data)),
         object::FileKind::Elf32 | object::FileKind::Elf64 | object::FileKind::MachO32 | object::FileKind::MachO64 => {
-            Some(parsed_has_go_buildinfo(data))
+            Some(parsed_has_go_buildinfo(data, &GO_BUILDINFO_SECTIONS))
         }
+        object::FileKind::Pe32 | object::FileKind::Pe64 => Some(parsed_has_go_buildinfo(data, &[".data"])),
         _ => None,
     }
 }
 
 fn fat_has_go_buildinfo<Fat: object::read::macho::FatArch>(data: &[u8]) -> bool {
     let Ok(fat) = object::read::macho::MachOFatFile::<Fat>::parse(data) else { return false };
-    fat.arches().iter().any(|arch| arch.data(data).ok().is_some_and(parsed_has_go_buildinfo))
+    fat.arches()
+        .iter()
+        .any(|arch| arch.data(data).ok().is_some_and(|data| parsed_has_go_buildinfo(data, &GO_BUILDINFO_SECTIONS)))
 }
 
-fn parsed_has_go_buildinfo(data: &[u8]) -> bool {
+fn parsed_has_go_buildinfo(data: &[u8], sections: &[&str]) -> bool {
     use object::{Object, ObjectSection};
     let Ok(file) = object::File::parse(data) else { return false };
-    GO_BUILDINFO_SECTIONS.iter().any(|name| {
+    sections.iter().any(|name| {
         file.section_by_name(name)
             .and_then(|section| section.data().ok())
             .is_some_and(|section| memchr::memmem::find(section, GO_BUILDINFO_MAGIC).is_some())
@@ -653,6 +655,47 @@ mod tests {
             "a marker past the executable image must not classify a native binary as Go"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A minimal x86-64 PE image with a read-only `.rdata` and a writable `.data` section.
+    fn pe_image(rdata: &[u8], data: &[u8]) -> Vec<u8> {
+        const RAW_SIZE: usize = 0x200;
+        let mut image = vec![0u8; 0x40];
+        image[..2].copy_from_slice(b"MZ");
+        image[0x3c] = 0x40;
+        image.extend_from_slice(b"PE\0\0");
+        image.extend_from_slice(&0x8664u16.to_le_bytes()); // Machine
+        image.extend_from_slice(&2u16.to_le_bytes()); // NumberOfSections
+        image.extend_from_slice(&[0; 12]);
+        image.extend_from_slice(&112u16.to_le_bytes()); // SizeOfOptionalHeader
+        image.extend_from_slice(&[0; 2]);
+        image.extend_from_slice(&0x20bu16.to_le_bytes()); // PE32+, no data directories
+        image.extend_from_slice(&[0; 110]);
+        for (i, (name, flags)) in
+            [(b".rdata\0\0", 0x4000_0040u32), (b".data\0\0\0", 0xc000_0040)].into_iter().enumerate()
+        {
+            image.extend_from_slice(name);
+            for field in [RAW_SIZE, 0x1000 * (i + 1), RAW_SIZE, RAW_SIZE * (i + 1)] {
+                image.extend_from_slice(&(field as u32).to_le_bytes());
+            }
+            image.extend_from_slice(&[0; 12]);
+            image.extend_from_slice(&flags.to_le_bytes());
+        }
+        for (i, content) in [rdata, data].into_iter().enumerate() {
+            image.resize(RAW_SIZE * (i + 1), 0);
+            image.extend_from_slice(content);
+        }
+        image.resize(RAW_SIZE * 3, 0);
+        image
+    }
+
+    #[test]
+    fn finds_go_magic_only_in_the_data_section_of_a_pe_image() {
+        assert_eq!(go_buildinfo_in_image(&pe_image(b"", GO_BUILDINFO_MAGIC)), Some(true));
+        assert_eq!(go_buildinfo_in_image(&pe_image(GO_BUILDINFO_MAGIC, b"")), Some(false));
+        let mut appended = pe_image(b"", b"");
+        appended.extend_from_slice(GO_BUILDINFO_MAGIC);
+        assert_eq!(go_buildinfo_in_image(&appended), Some(false));
     }
 
     #[test]
