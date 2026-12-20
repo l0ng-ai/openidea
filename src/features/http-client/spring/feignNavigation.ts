@@ -171,16 +171,17 @@ async function targetsIn(scope: Scope, client: HttpShape & { service: string | n
     .map((entry) => entry.path)
     .sort();
   const result: FeignLocation[] = [];
+  // One past the limit tells a cut list from a full one.
   for await (const { path, doc, methods } of currentMappings(scope, paths, controllerMethods, matches)) {
     const service = client.service && (await controllerService(scope.project, path));
     if (service && service !== client.service) continue;
     for (const method of methods) {
       result.push(location(path, doc, method));
-      if (result.length === TARGET_LIMIT) break;
+      if (result.length > TARGET_LIMIT) break;
     }
-    if (result.length === TARGET_LIMIT) break;
+    if (result.length > TARGET_LIMIT) break;
   }
-  return scope.stale() ? [] : result;
+  return scope.stale() ? [] : capped(scope, result);
 }
 
 /** `complete` is false when a source or the project search could not be read to the end. */
@@ -221,12 +222,12 @@ async function clientsIn(scope: Scope, source: string, controller: MappedMethod)
   for await (const { path, doc, methods } of currentMappings(scope, paths, feignMethods, matches)) {
     for (const method of methods) {
       if (service && method.service) confirmed.push(location(path, doc, method));
-      else if (possible.length < TARGET_LIMIT) possible.push({ ...location(path, doc, method), possible: true });
-      if (confirmed.length === TARGET_LIMIT) break;
+      else if (possible.length <= TARGET_LIMIT) possible.push({ ...location(path, doc, method), possible: true });
+      if (confirmed.length > TARGET_LIMIT) break;
     }
-    if (confirmed.length === TARGET_LIMIT) break;
+    if (confirmed.length > TARGET_LIMIT) break;
   }
-  if (confirmed.length < TARGET_LIMIT && !scope.stale()) {
+  if (confirmed.length <= TARGET_LIMIT && !scope.stale()) {
     const files = await callerFiles(scope, controller);
     // Go to Declaration falls back to every service for a host no module is named after.
     const reached = new Map<string, Promise<boolean>>();
@@ -253,17 +254,23 @@ async function clientsIn(scope: Scope, source: string, controller: MappedMethod)
       for (const rest of methods) {
         if (service && rest.service === service) confirmed.push(callLocation(path, doc, rest, callers));
         else if (
-          possible.length < TARGET_LIMIT &&
+          possible.length <= TARGET_LIMIT &&
           // oxlint-disable-next-line no-await-in-loop -- one lookup per host and endpoint set, checked against the scope below
           (!service || !rest.service || (await reaches(rest)))
         )
           possible.push({ ...callLocation(path, doc, rest, callers), possible: true });
-        if (confirmed.length === TARGET_LIMIT || scope.stale()) break;
+        if (confirmed.length > TARGET_LIMIT || scope.stale()) break;
       }
-      if (confirmed.length === TARGET_LIMIT) break;
+      if (confirmed.length > TARGET_LIMIT) break;
     }
   }
-  return scope.stale() ? [] : [...confirmed, ...possible].slice(0, TARGET_LIMIT);
+  return scope.stale() ? [] : capped(scope, [...confirmed, ...possible]);
+}
+
+/** The first `TARGET_LIMIT` results; a longer list marks the lookup incomplete. */
+function capped(scope: Scope, results: FeignLocation[]): FeignLocation[] {
+  if (results.length > TARGET_LIMIT) scope.incomplete = true;
+  return results.slice(0, TARGET_LIMIT);
 }
 
 /** The Find Clients search running now; a later lookup cancels it. */

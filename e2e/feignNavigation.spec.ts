@@ -337,6 +337,51 @@ for (const split of [false, true])
     await expect(page.locator(".cm-content").last()).toContainText("class UserController");
   });
 
+test("Find Clients from a split pane's gutter is dropped by a later go-to in that pane", async ({
+  workbench: page,
+}) => {
+  await page.evaluate(async () => {
+    const backend = "/src/editor/core/backend.ts";
+    const api = "/src/editor/api.ts";
+    const actions = "/src/platform/actions.ts";
+    const navigation = "/src/editor/lsp/navigation.ts";
+    const contributions = "/src/workbench/contributions.ts";
+    const root = "/dev/acme-api";
+    const files: Map<string, string> = (await import(backend)).docBackend().files;
+    const controller = `${root}/users/src/main/java/UserController.java`;
+    files.set(
+      `${root}/client/src/main/java/AnyUsers.java`,
+      files
+        .get(`${root}/client/src/main/java/UserClient.java`)!
+        .replace("UserClient", "AnyUsers")
+        .replace('"users"', '"${SERVICE}"'),
+    );
+    const search = window.__ipc.handlers.search_start!;
+    window.__ipc.handlers.search_start = (args) =>
+      new Promise((resolve) => {
+        (window as unknown as { releaseSearch: () => void }).releaseSearch = () => resolve(search(args));
+      });
+    await (await import(contributions)).editorService().openFile(controller);
+    const { activeEditor } = await import(api);
+    const { executeAction } = await import(actions);
+    const left = activeEditor().view;
+    await executeAction("editor.splitRight");
+    const right = activeEditor().view;
+    if (right === left) throw new Error("the split did not open a second editor");
+    // As the gutter menu runs it: with the path and offset, from the focused right pane.
+    void executeAction("http.findFeignClients", {
+      path: controller,
+      offset: right.state.doc.toString().indexOf('return "users"'),
+    });
+    while (!(window as unknown as { releaseSearch?: () => void }).releaseSearch)
+      await new Promise((r) => setTimeout(r, 20));
+    (await import(navigation)).startGesture(right);
+  });
+  await page.evaluate(() => (window as unknown as { releaseSearch: () => void }).releaseSearch());
+  await page.waitForTimeout(500);
+  await expect(page.getByRole("dialog", { name: "Clients" })).toHaveCount(0);
+});
+
 test("Go to Declaration on a RestTemplate URL opens the endpoint of the named service", async ({ workbench: page }) => {
   await page.evaluate(async () => {
     const backend = "/src/editor/core/backend.ts";

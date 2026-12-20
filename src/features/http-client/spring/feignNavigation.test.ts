@@ -401,6 +401,31 @@ class Billing(val web: WebClient, val rest: RestClient) {
     }
   });
 
+  it("marks the answer incomplete only when more than 256 clients were found", async () => {
+    files.set(clientPath, client);
+    const calls = "/p/a/src/main/java/Calls.java";
+    const write = (confirmed: number, possible: number) =>
+      files.set(
+        calls,
+        `class Calls { RestTemplate r; void f() {
+${Array.from({ length: confirmed }, (_, i) => `r.getForObject("http://users/users/${i}", String.class);`).join("\n")}
+${Array.from({ length: possible }, (_, i) => `r.getForObject("/users/p${i}", String.class);`).join("\n")}
+} }`,
+      );
+    // The Feign method is one more confirmed client.
+    for (const [confirmed, possible, complete] of [
+      [255, 0, true],
+      [256, 0, false],
+      [254, 1, true],
+      [254, 2, false],
+    ] as const) {
+      write(confirmed, possible);
+      // oxlint-disable-next-line no-await-in-loop -- each size is a separate lookup
+      const result = await lookup();
+      expect([result.targets.length, result.complete]).toEqual([Math.min(1 + confirmed + possible, 256), complete]);
+    }
+  });
+
   it("marks the answer incomplete when a candidate or an endpoint cannot be read", async () => {
     files.set(clientPath, client);
     const calls = "/p/a/src/main/java/Calls.java";
