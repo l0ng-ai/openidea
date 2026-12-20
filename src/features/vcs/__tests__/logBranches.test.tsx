@@ -1570,6 +1570,11 @@ describe("a Branch filter entry the Log fails to resolve", () => {
     expect(gone).not.toBeChecked();
     // A branch git still has stays pickable: the list only differs in what it cannot offer.
     expect(screen.getByRole("checkbox", { name: "main" })).not.toBeDisabled();
+
+    // Confirming without touching anything must not drop a value the filter already held: it is
+    // drawn unselectable, but only something that can confirm it is gone may remove it.
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    await waitFor(() => expect(useGitLog.getState().filters.branches).toContain("ghost"));
     localStorage.removeItem(["openidea", "vcs", "logRecent", "v1"].join(".") + ":/p:branches");
   });
 });

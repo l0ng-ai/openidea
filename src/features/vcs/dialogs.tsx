@@ -344,12 +344,14 @@ function ChooseManyDialog(props: ChooseManyOptions & { onDone: (r: string[] | nu
   const { title, options, initial, customLabel, okLabel = "OK", unavailable, onDone } = props;
   const gone = (v: string) => unavailable?.has(v) ?? false;
   const [query, setQuery] = useState("");
-  const [checked, setChecked] = useState(() => new Set(initial.filter((v) => options.includes(v) && !gone(v))));
+  // A value the caller offers but no longer has is kept in the selection: it stays part of the
+  // filter until something that can confirm it is gone drops it, so narrowing the list to another
+  // repository or another branch cannot silently lose it. It is only drawn unselectable.
+  const [checked, setChecked] = useState(() => new Set(initial.filter((v) => options.includes(v))));
   const [custom, setCustom] = useState(() => initial.filter((v) => !options.includes(v)).join(", "));
   const q = query.trim().toLowerCase();
   const shown = q ? options.filter((o) => o.toLowerCase().includes(q)) : options;
-  const submit = () =>
-    onDone([...options.filter((o) => checked.has(o) && !gone(o)), ...(customLabel ? splitList(custom) : [])]);
+  const submit = () => onDone([...options.filter((o) => checked.has(o)), ...(customLabel ? splitList(custom) : [])]);
   return (
     <Dialog
       open
