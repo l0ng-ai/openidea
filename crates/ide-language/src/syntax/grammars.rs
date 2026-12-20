@@ -290,6 +290,28 @@ pub(crate) static SPECS: &[Spec] = &[
         constructors: NONE,
     },
     Spec {
+        name: "gleam",
+        language: tree_sitter_gleam::LANGUAGE,
+        outline: outline!("gleam"),
+        // The 1.0.0 query lists specific patterns before `(identifier) @variable`.
+        highlights: Some(Highlights { query: tree_sitter_gleam::HIGHLIGHT_QUERY, first_wins: true }),
+        // These own their braces after a leading keyword, which the bracket fold skips;
+        // `#(` tuples and `<<` bit arrays have no bracket pair.
+        fold_nodes: &[
+            "function",
+            "anonymous_function",
+            "case",
+            "type_definition",
+            "target_group",
+            "tuple",
+            "bit_string",
+            "string",
+        ],
+        fold_bodies: NONE,
+        imports: &["import"],
+        constructors: NONE,
+    },
+    Spec {
         name: "elixir",
         language: tree_sitter_elixir::LANGUAGE,
         outline: outline!("elixir"),

@@ -1556,6 +1556,38 @@ fn folding_go_imports_and_ruby_ends() {
 }
 
 #[test]
+fn folding_gleam_keyword_led_braces_imports_and_doc_comments() {
+    let src = concat!(
+        "import gleam/io\n",
+        "import gleam/list\n",
+        "\n",
+        "/// Says which.\n",
+        "/// Twice.\n",
+        "pub fn main() {\n",
+        "  case 1 {\n",
+        "    1 -> io.println(\"one\")\n",
+        "    _ -> io.println(\"other\")\n",
+        "  }\n",
+        "}\n",
+        "\n",
+        "pub type Shape {\n",
+        "  Circle(radius: Float)\n",
+        "  Square\n",
+        "}\n",
+    );
+    assert_eq!(
+        folds("gleam", src),
+        vec![
+            (0, 1, FoldKind::Imports),
+            (3, 4, FoldKind::Comment),
+            (5, 10, FoldKind::Region),
+            (6, 9, FoldKind::Region),
+            (12, 15, FoldKind::Region),
+        ]
+    );
+}
+
+#[test]
 fn go_compact_folds_keep_only_single_line_statements_inline() {
     let src = r#"package main
 
