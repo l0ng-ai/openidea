@@ -69,6 +69,9 @@ pub async fn run(spec: RunSpec, cancel: CancellationToken) -> Outcome {
 
 struct Running {
     child: Child,
+    /// Kept apart from `child.id()`, which is `None` once the shell is reaped while its
+    /// background children may still be alive in the group.
+    pid: u32,
     input: String,
     #[cfg(windows)]
     job: process::Job,
@@ -77,20 +80,19 @@ struct Running {
 impl Running {
     fn stop_tree(&self) {
         #[cfg(unix)]
-        if let Some(pid) = self.child.id() {
-            process::kill_tree_of(pid);
-        }
+        process::kill_tree_of(self.pid);
         #[cfg(windows)]
-        self.job.terminate();
+        if !self.job.terminate() {
+            process::kill_tree_of(self.pid);
+        }
     }
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        // The caller can drop the request while the blocking spawn is still in flight.
-        if self.child.id().is_some() {
-            self.stop_tree();
-        }
+        // A successful run can leave background children (`sleep 30 &`) behind; a killed
+        // group is a no-op once everything in it has exited.
+        self.stop_tree();
     }
 }
 
@@ -114,9 +116,9 @@ fn spawn(spec: RunSpec, cancel: CancellationToken, deadline: Instant) -> Result<
         return Err(Outcome::Failed(Category::Timeout));
     }
     let child = cmd.spawn().map_err(|_| Outcome::Failed(Category::Spawn))?;
+    let pid = child.id().ok_or(Outcome::Failed(Category::Spawn))?;
     #[cfg(windows)]
     let job = {
-        let pid = child.id().ok_or(Outcome::Failed(Category::Spawn))?;
         let Some(job) = process::Job::for_pid(pid) else {
             process::kill_tree_of(pid);
             return Err(Outcome::Failed(Category::Spawn));
@@ -125,6 +127,7 @@ fn spawn(spec: RunSpec, cancel: CancellationToken, deadline: Instant) -> Result<
     };
     Ok(Running {
         child,
+        pid,
         input: spec.stdin_json,
         #[cfg(windows)]
         job,
@@ -445,6 +448,20 @@ mod tests {
         async fn inherited_pipe_does_not_delay_success() {
             let result = timeout(Duration::from_secs(2), sh("sleep 30 & printf done")).await;
             assert_eq!(result.expect("waited for inherited pipe"), Outcome::Line("done".into()));
+        }
+
+        #[tokio::test]
+        async fn background_child_does_not_outlive_a_successful_run() {
+            let dir = tempfile::tempdir().unwrap();
+            let pidfile = dir.path().join("pid");
+            let command = format!("sleep 30 & echo $! > '{}'; printf done", pidfile.display());
+            assert_eq!(sh(&command).await, Outcome::Line("done".into()));
+            let pid: u32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while process_alive(pid) && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(!process_alive(pid), "background child survived the run");
         }
 
         #[tokio::test]
