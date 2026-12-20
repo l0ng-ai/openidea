@@ -1955,6 +1955,7 @@ mod tests {
     }
 
     /// `foreground_jobs` as `(pids, cwd)` of the test's only terminal, for the test's own children.
+    #[cfg(unix)]
     fn foreground_pids(h: &Harness) -> Vec<u32> {
         let out = std::process::Command::new("ps").args(["-x", "-o", "pid="]).output().unwrap();
         let pids: Vec<u32> =
@@ -1963,6 +1964,7 @@ mod tests {
         h.manager.foreground_jobs("test", &pids).into_iter().flat_map(|j| j.pids).collect()
     }
 
+    #[cfg(unix)]
     #[test]
     fn foreground_jobs_are_the_programs_that_read_keys() {
         let h = harness();
