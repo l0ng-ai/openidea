@@ -736,12 +736,10 @@ async fn resolve_launch_without_jdtls(
                 }
             },
         )?;
-        if delegated_maven {
-            if let Some(workspace_model) = workspace_model.as_ref() {
-                let artifacts =
-                    workspace_maven_artifacts(&workspace_root, &workspace_cache, workspace_model, &module, test);
-                replace_workspace_maven_classpath(&mut class_paths, &artifacts);
-            }
+        if delegated_maven && let Some(workspace_model) = workspace_model.as_ref() {
+            let artifacts =
+                workspace_maven_artifacts(&workspace_root, &workspace_cache, workspace_model, &module, test);
+            replace_workspace_maven_classpath(&mut class_paths, &artifacts);
         }
         info.class_paths = class_paths;
         if !by_service {
@@ -1037,10 +1035,12 @@ fn workspace_maven_projects(
         if !visited.insert(project_dir.clone()) {
             continue;
         }
-        if project.project_root.is_some() && project.packaging != "pom" && project_dir != module {
-            if selected.insert(project_dir) {
-                linked.push(project.clone());
-            }
+        if project.project_root.is_some()
+            && project.packaging != "pom"
+            && project_dir != module
+            && selected.insert(project_dir)
+        {
+            linked.push(project.clone());
         }
         for dependency in &project.dependencies {
             if !dependency.resolved()

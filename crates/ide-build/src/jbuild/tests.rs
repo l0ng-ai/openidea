@@ -79,9 +79,11 @@ fn linked_maven_reactors_use_member_relative_cache_keys() {
     let member = dunce::canonicalize(member_path).unwrap();
     let nested = member.join("nested");
 
-    let mut root = maven::MavenProject::default();
-    root.project_root = Some(member.to_string_lossy().into_owned());
-    root.dir = member.to_string_lossy().into_owned();
+    let root = maven::MavenProject {
+        project_root: Some(member.to_string_lossy().into_owned()),
+        dir: member.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
     assert_eq!(maven_reactor_cache_key(&root), "");
 
     let mut child = root.clone();
