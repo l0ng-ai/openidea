@@ -34,11 +34,36 @@ const GROUP = "Docker";
 const on = (v: string | undefined) => v === "true";
 const isWindows = () => hostOs() === "windows";
 
-/** One word for the platform shell the run executes the line with (`/bin/sh -c` or `cmd /C`). */
+/** One word for the platform shell the run executes the line with (`/bin/sh -c` or `cmd /D /S /C`). */
 export function shellQuote(word: string, windows = isWindows()): string {
-  if (word && /^[\w@%+=:,./-]+$/.test(word)) return word;
-  if (windows) return `"${word.replace(/"/g, '""')}"`;
-  return `'${word.replace(/'/g, "'\\''")}'`;
+  if (word && (windows ? /^[\w@+=:,./-]+$/ : /^[\w@%+=:,./-]+$/).test(word)) return word;
+  if (!windows) return `'${word.replace(/'/g, "'\\''")}'`;
+  if (!word) return '""';
+  // Quote runs of normal characters, doubling trailing backslashes before `"` so CommandLineToArgvW
+  // / Go's readNextArg doesn't escape the closing quote, and emit `"` / `%` outside quotes as
+  // `\^"` / `^%` so cmd.exe neither toggles quote mode nor expands `%VAR%`.
+  const parts: string[] = [];
+  let chunk = "";
+  const flush = () => {
+    if (!chunk) return;
+    let slashes = 0;
+    while (slashes < chunk.length && chunk[chunk.length - 1 - slashes] === "\\") slashes++;
+    parts.push(`"${chunk}${"\\".repeat(slashes)}"`);
+    chunk = "";
+  };
+  for (const ch of word) {
+    if (ch === '"') {
+      flush();
+      parts.push('\\^"');
+    } else if (ch === "%") {
+      flush();
+      parts.push("^%");
+    } else {
+      chunk += ch;
+    }
+  }
+  flush();
+  return parts.join("");
 }
 
 const line = (words: readonly string[], windows?: boolean) => words.map((w) => shellQuote(w, windows)).join(" ");
@@ -88,8 +113,9 @@ function runContainer(name: string, image: string, p: Readonly<Record<string, st
     ...(on(p.pull) ? ["--pull", "always"] : []),
     ...containerArgs(p),
     image,
+    ...parseArgs(p.command ?? ""),
   ];
-  return `(${remove} ${line(run, windows)}${p.command?.trim() ? ` ${p.command.trim()}` : ""})`;
+  return `(${remove} ${line(run, windows)})`;
 }
 
 /** The servers the form offers: the saved connections, else the default daemon ("Docker"). */
@@ -137,26 +163,27 @@ async function withConnection(config: RunConfig): Promise<RunConfig> {
  * JetBrains stores the server's name; the form needs this machine's connection. A name that
  * matches no offered server, or several, is left for the user to choose (never the default).
  */
-async function prepareDockerImport(config: RunConfig): Promise<{ config: RunConfig; unmapped?: string[] }> {
-  await loadSettings();
-  const params: Record<string, string> = { ...config.params };
-  // JetBrains has no such option: the imported configuration starts the container in the
-  // background, so the form and the command line agree.
-  params.detach ??= "true";
-  const matches = servers().filter((c) => c.name === params.serverName);
-  params.connection = matches.length === 1 ? matches[0]!.id : "";
-  const line = dockerfileType.commandLine(params)!;
-  return {
-    config: {
-      ...config,
-      params,
-      local: true,
-      command: line.command,
-      args: line.args,
-      cwd: line.cwd ?? null,
-      ...(line.stop ? { stopCommand: line.stop } : {}),
-    },
-    ...(params.connection ? {} : { unmapped: [`server-name (${params.serverName ?? ""})`] }),
+function prepareDockerImport(commandLine: RunConfigTypeContribution["commandLine"]) {
+  return async (config: RunConfig): Promise<{ config: RunConfig; unmapped?: string[] }> => {
+    await loadSettings();
+    const params: Record<string, string> = { ...config.params };
+    // JetBrains Dockerfile / Docker Image start containers detached; Compose preserves `upDetach`.
+    params.detach ??= "true";
+    const matches = servers().filter((c) => c.name === params.serverName);
+    params.connection = matches.length === 1 ? matches[0]!.id : "";
+    const cmd = commandLine(params)!;
+    return {
+      config: {
+        ...config,
+        params,
+        local: true,
+        command: cmd.command,
+        args: cmd.args,
+        cwd: cmd.cwd ?? null,
+        ...(cmd.stop ? { stopCommand: cmd.stop } : {}),
+      },
+      ...(params.connection ? {} : { unmapped: [`server-name (${params.serverName ?? ""})`] }),
+    };
   };
 }
 
@@ -286,7 +313,7 @@ export const dockerfileType: RunConfigTypeContribution = {
     };
   },
   prepareLaunch: withConnection,
-  prepareImport: prepareDockerImport,
+  prepareImport: prepareDockerImport((p) => dockerfileType.commandLine(p)),
   exited: showStartedContainer,
 };
 
@@ -317,6 +344,7 @@ export const dockerImageType: RunConfigTypeContribution = {
     };
   },
   prepareLaunch: withConnection,
+  prepareImport: prepareDockerImport((p) => dockerImageType.commandLine(p)),
   exited: showStartedContainer,
 };
 
@@ -337,6 +365,7 @@ export const dockerComposeType: RunConfigTypeContribution = {
       required: true,
       placeholder: "docker-compose.yml; docker-compose.override.yml",
     },
+    { key: "envFiles", label: "Environment file", mono: true, placeholder: ".env" },
     { key: "services", label: "Services", mono: true, placeholder: "All services" },
     { key: "project", label: "Project name", mono: true, placeholder: "The folder name" },
     detachField,
@@ -347,6 +376,7 @@ export const dockerComposeType: RunConfigTypeContribution = {
     const windows = isWindows();
     const base = ["docker", "compose"];
     for (const f of list(p.files, /[;\n]+/)) base.push("-f", f);
+    for (const f of list(p.envFiles, /[;\n]+/)) base.push("--env-file", f);
     if (p.project?.trim()) base.push("-p", p.project.trim());
     const up = [...base, "up"];
     if (on(p.detach)) up.push("-d");
@@ -361,6 +391,7 @@ export const dockerComposeType: RunConfigTypeContribution = {
     };
   },
   prepareLaunch: withConnection,
+  prepareImport: prepareDockerImport((p) => dockerComposeType.commandLine(p)),
 };
 
 export const DOCKER_RUN_TYPES = [dockerfileType, dockerImageType, dockerComposeType];
