@@ -6,6 +6,7 @@
 //! so this side stays a cheap scan.
 
 use crate::Host;
+use ide_command::command;
 use ide_core::IdeResult;
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -138,23 +139,33 @@ pub(crate) fn sources_for(
 }
 
 /// Every Cucumber source of the project (its folder and the content roots outside it).
-pub fn cucumber_sources(host: &Host, window: &str) -> IdeResult<Vec<StepSource>> {
+#[command(trust = trusted)]
+pub async fn cucumber_sources(host: &Host, window: &str) -> IdeResult<Vec<StepSource>> {
     let project = host.project(window)?;
-    let mut out = Vec::new();
-    for root in std::iter::once(project.root.clone()).chain(project.content_roots()) {
-        out.extend(sources_in(&root, &cucumber_excludes(&project, &root)));
-    }
-    out.sort_by(|a, b| a.path.cmp(&b.path));
-    out.dedup_by(|a, b| a.path == b.path);
-    Ok(out)
+    host.blocking(move || {
+        let mut out = Vec::new();
+        for root in std::iter::once(project.root.clone()).chain(project.content_roots()) {
+            out.extend(sources_in(&root, &cucumber_excludes(&project, &root)));
+        }
+        out.sort_by(|a, b| a.path.cmp(&b.path));
+        out.dedup_by(|a, b| a.path == b.path);
+        Ok(out)
+    })
+    .await
 }
 
 /// The Cucumber sources among `paths`, without walking the project.
-pub fn cucumber_sources_for(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<Vec<StepSource>> {
+#[command(trust = trusted)]
+pub async fn cucumber_sources_for(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<Vec<StepSource>> {
     let project = host.project(window)?;
-    let roots: Vec<PathBuf> = std::iter::once(project.root.clone()).chain(project.content_roots()).collect();
-    Ok(sources_for(&roots, |root| cucumber_excludes(&project, root), &paths))
+    host.blocking(move || {
+        let roots: Vec<PathBuf> = std::iter::once(project.root.clone()).chain(project.content_roots()).collect();
+        Ok(sources_for(&roots, |root| cucumber_excludes(&project, root), &paths))
+    })
+    .await
 }
+
+ide_command::domain!(bdd: cucumber_sources, cucumber_sources_for);
 
 #[cfg(test)]
 mod tests {
