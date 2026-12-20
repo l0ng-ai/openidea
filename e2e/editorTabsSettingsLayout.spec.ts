@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, test } from "./fixtures";
+import { expect, openFromTree, test } from "./fixtures";
 
 async function openEditorTabsSettings(page: Page) {
   await page.evaluate(async () => {
@@ -23,10 +23,17 @@ test("Editor Tabs aligns appearance fields and stacks closing choices at both wi
 
   for (const width of [1100, 580]) {
     await page.setViewportSize({ width, height: 760 });
-    const placementBox = (await placement.boundingBox())!;
-    const closeBox = (await closePosition.boundingBox())!;
-    expect(Math.abs(placementBox.x - closeBox.x)).toBeLessThanOrEqual(1);
-    expect(Math.abs(placementBox.width - closeBox.width)).toBeLessThanOrEqual(1);
+    // Compare the fields in one layout after resizing the dialog.
+    const { leftOffset, widthOffset } = await placement.or(closePosition).evaluateAll(([placement, closePosition]) => {
+      const placementBox = placement!.getBoundingClientRect();
+      const closeBox = closePosition!.getBoundingClientRect();
+      return {
+        leftOffset: Math.abs(placementBox.left - closeBox.left),
+        widthOffset: Math.abs(placementBox.width - closeBox.width),
+      };
+    });
+    expect(leftOffset).toBeLessThanOrEqual(1);
+    expect(widthOffset).toBeLessThanOrEqual(1);
     await expect(placement).toBeInViewport();
     await expect(limit).toHaveValue("30");
 
@@ -78,4 +85,27 @@ test("Editor Tabs keeps row and overflow choices independently selected and keyb
   const reopened = await openEditorTabsSettings(page);
   await expect(reopened.getByRole("radio", { name: /^One row/ })).toBeChecked();
   await expect(reopened.getByRole("radio", { name: "Squeeze tabs", exact: true })).toBeChecked();
+});
+
+test("Use small font for labels shrinks the editor tab titles to the small UI font", async ({ workbench: page }) => {
+  await openFromTree(page, "README.md");
+  const setSmallLabels = (smallLabels: boolean) =>
+    page.evaluate(async (smallLabels) => {
+      const projectModule = "/src/platform/project.ts";
+      const { useProject } = await import(/* @vite-ignore */ projectModule);
+      const { settings } = useProject.getState();
+      const tabs = { ...settings?.editor?.tabs, smallLabels };
+      useProject.setState({ settings: { ...settings, editor: { ...settings?.editor, tabs } } });
+    }, smallLabels);
+  const tab = page.getByRole("tablist", { name: "Editor tabs" }).getByRole("tab", { name: "README.md", exact: true });
+  const fontSize = () => tab.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+  const ui = await page.evaluate(() =>
+    parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--fs-ui")),
+  );
+
+  await expect.poll(fontSize).toBe(ui);
+  await setSmallLabels(true);
+  await expect.poll(fontSize).toBe(Math.max(ui - 2, 11));
+  await setSmallLabels(false);
+  await expect.poll(fontSize).toBe(ui);
 });

@@ -9,6 +9,7 @@ import {
   enableRemote,
   isRemoteWindow,
   localGlobalSettings,
+  provideRemoteRetryPrompt,
   remoteLocation,
   remoteRouting,
   useRemote,
@@ -46,7 +47,7 @@ const remote = {
   terminal: { fontSize: 13, shellPath: "/remote" },
   agents: { fitWindowWidth: false, newTaskApprovals: "bypass", mcpServers: { docs: { command: "npx" } } },
 };
-const served = new Set(["settings_get", "settings_set", "project_current"]);
+const served = new Set(["settings_get", "settings_set", "project_current", "project_rename", "workspace_update"]);
 let invoke: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
@@ -160,6 +161,7 @@ describe("remote client settings", () => {
     "agents.newTaskApprovals",
     "agents.networkRetryWindow",
     "agents.resumeInterrupted",
+    "agents.idleReleaseMinutes",
     "agents.defaults",
     "agents.mcpServers",
     "keymapExtra",
@@ -375,6 +377,34 @@ describe("remote client settings", () => {
     expect(useRemote.getState()).toMatchObject({ session: { root: "/remote", host: "test" }, lost: "test" });
     expect(useProject.getState().project?.root).toBe("/remote");
   });
+  it.each(["remote_connect", "project_current"])("retries the same project after %s times out", async (stage) => {
+    disableRemote();
+    const target = { kind: "ssh" as const, config: "box" };
+    const root = "/srv/demo";
+    const project = { root, name: "demo", settings: remote };
+    let timeout = true;
+    invoke.mockImplementation(async (cmd: string, args?: { cmd?: string }) => {
+      if (timeout && (cmd === stage || (cmd === "remote_invoke" && args?.cmd === stage))) {
+        timeout = false;
+        throw { kind: "timedOut", message: "The host did not respond" };
+      }
+      if (cmd === "remote_connect") return { target, root, host: "box", os: "linux", commands: [...served], project };
+      return cmd === "remote_invoke" ? "null" : local;
+    });
+    const prompt = vi.fn(async () => {
+      expect(useRemote.getState().session).toBeNull();
+      return true;
+    });
+    const dispose = provideRemoteRetryPrompt(prompt);
+    try {
+      await expect(connectRemote(target, root)).resolves.toMatchObject({ root });
+      expect(prompt).toHaveBeenCalledOnce();
+      expect(invoke.mock.calls.filter(([cmd]) => cmd === "remote_connect")).toHaveLength(2);
+      expect(useProject.getState()).toMatchObject({ project: { root }, opening: false });
+    } finally {
+      dispose();
+    }
+  });
   it("does not attach a remote project if cancelled while attachRemote is awaiting", async () => {
     disableRemote();
     useRemoteProgress.setState({ progress: null, location: null });
@@ -414,6 +444,15 @@ describe("remote client settings", () => {
       keymap: "my-map",
       editor: { tabSize: 2, fontSize: 19 },
     });
+  });
+  it("keeps client preferences when a workspace or project is changed on the host (#10809)", async () => {
+    invoke.mockImplementation(async (cmd: string) =>
+      cmd === "remote_invoke" ? JSON.stringify({ root: "/remote", settings: remote }) : local,
+    );
+    const updated = await call(commands.workspaceUpdate("ws", ["/remote/a", "/remote/b"]));
+    expect(updated.settings).toMatchObject({ appearance: { theme: "dark" }, keymap: "my-map" });
+    const renamed = await call(commands.projectRename("renamed"));
+    expect(renamed.settings).toMatchObject({ appearance: { theme: "dark" }, editor: { tabSize: 2, fontSize: 19 } });
   });
   it("keeps client preferences after a remote tooling write", async () => {
     expect(await call(commands.settingsSet("project", "editor.tabSize", "2"))).toMatchObject({

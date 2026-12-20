@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
+import { useFormFactor } from "@/platform/formFactor";
 import { shortcutLabel } from "@/platform/keymap";
 import {
   HighlightedText,
@@ -8,7 +9,7 @@ import {
   IconButton,
   List,
   Menu,
-  Popup,
+  PickerPopup,
   SearchField,
   firstSelectable,
   fuzzyMatch,
@@ -97,8 +98,14 @@ export function buildRows(
     // A collapsible group hides its rows while folded; a search ignores the folding, so it still finds them.
     const collapsible = label !== null && group !== undefined && !query;
     const collapsed = collapsible && collapsedGroups.includes(group);
+    // Section keys get their own namespace: a configuration's id can equal its type ("phpunit").
     if (label !== null)
-      rows.push({ type: "section", key, label, ...(collapsible ? { group, collapsed, count: matched.length } : {}) });
+      rows.push({
+        type: "section",
+        key: `section:${key}`,
+        label,
+        ...(collapsible ? { group, collapsed, count: matched.length } : {}),
+      });
     if (!collapsed)
       for (const { c, indices } of matched) rows.push({ type: "config", key: `${prefix}:${c.id}`, config: c, indices });
   };
@@ -216,7 +223,8 @@ export function mnemonics(rows: readonly Row[]): Map<string, number> {
 
 function ConfigChooser() {
   const mode = useRun((s) => s.chooserMode);
-  const rowHeight = useRowHeight(ROW);
+  const phone = useFormFactor((s) => s.formFactor === "phone");
+  const rowHeight = useRowHeight(phone ? 32 : ROW);
   const configs = useRun((s) => s.configs);
   const selectedId = useRun((s) => s.selectedId);
   const temporary = useRun((s) => s.temporary);
@@ -298,7 +306,7 @@ function ConfigChooser() {
     if (row.type === "current") {
       selectConfig(CURRENT_FILE);
       if (how === "run" || how === "debug")
-        void executeAction(how === "run" ? "run.runContext" : "run.debugContext").then(() =>
+        void executeAction(how === "run" ? "run.runContext" : "run.debugContext", CURRENT_FILE).then(() =>
           selectConfig(CURRENT_FILE),
         );
       return;
@@ -321,7 +329,7 @@ function ConfigChooser() {
     }
     // IDEA: → opens the configuration's actions, as its ⋮ button does.
     if (e.key === "ArrowRight" && row?.type === "config" && input().selectionStart === query.length) {
-      const anchor = document.querySelector("[data-chooser-more]")?.closest("[role='option']");
+      const anchor = document.querySelector("[data-lead] [data-chooser-more]")?.closest("[role='option']");
       if (anchor) {
         e.preventDefault();
         openMenu(row.config, anchor);
@@ -396,7 +404,7 @@ function ConfigChooser() {
   );
 
   return (
-    <Popup
+    <PickerPopup
       open
       anchor={anchor}
       onClose={close}
@@ -462,7 +470,7 @@ function ConfigChooser() {
           activeIndex={clamped}
           onActiveChange={setActive}
           focusable={false}
-          hoverSelects
+          hoverSelects={!phone}
           rowHeight={rowHeight}
           onActivate={(r) => activate(r)}
           renderItem={(r, { active: isActive }) => {
@@ -548,7 +556,8 @@ function ConfigChooser() {
                     <T>temporary</T>
                   </span>
                 )}
-                {isActive && running && (
+                {phone && !running && <span className={styles.chooserActions}>{more(c)}</span>}
+                {(phone || isActive) && running && (
                   <span className={styles.chooserActions}>
                     <IconButton
                       icon={running.debug ? "restart-debug-filled" : "rerun-filled"}
@@ -577,7 +586,7 @@ function ConfigChooser() {
                     {more(c)}
                   </span>
                 )}
-                {isActive && !running && (
+                {!phone && isActive && !running && (
                   <span className={styles.chooserActions}>
                     <IconButton
                       icon="run"
@@ -611,7 +620,7 @@ function ConfigChooser() {
           }}
         />
       </div>
-      {mode !== "select" && (
+      {!phone && mode !== "select" && (
         <div className={styles.chooserHint}>
           <T>
             {mode === "run"
@@ -630,6 +639,6 @@ function ConfigChooser() {
           aria-label={tx`Actions for ${menu.name}`}
         />
       )}
-    </Popup>
+    </PickerPopup>
   );
 }

@@ -6,6 +6,7 @@ import { StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { NotebookCell, NotebookEdit, NotebookSnapshot } from "@/bindings";
 import type * as Ipc from "@/platform/ipc";
+import { selectableText } from "@/ui/selectableText";
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { getContext, setContext, useContextKeys } from "@/platform/context";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
@@ -16,7 +17,7 @@ import { activate } from ".";
 import { NotebookEditor } from "./NotebookEditor";
 import { NotebookSession, notebookBackend } from "./session";
 
-const held = vi.hoisted(() => ({ sessions: new Map<string, unknown>() }));
+const held = vi.hoisted(() => ({ sessions: new Map<string, unknown>(), fileChanged: () => {} }));
 vi.mock("./session", async (original) => ({
   ...(await original<typeof import("./session")>()),
   notebookSession: (path: string) => held.sessions.get(path),
@@ -24,7 +25,10 @@ vi.mock("./session", async (original) => ({
 }));
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof Ipc>()),
-  onIdeEvent: () => () => {},
+  onIdeEvent: (type: string, listener: (event: unknown) => void) => {
+    if (type === "fsChanged") held.fileChanged = () => listener({ created: [], modified: [PATH] });
+    return () => {};
+  },
 }));
 vi.mock("@tauri-apps/api/core", async (original) => ({
   ...(await original<typeof TauriCore>()),
@@ -96,6 +100,18 @@ function notebook(path: string, cells: NotebookCell[]) {
   held.sessions.set(path, session);
   return {
     session,
+    async holdReload(change: (cells: NotebookCell[]) => void) {
+      let release!: () => void;
+      backend.reloadExternal = () => {
+        change(document.cells);
+        document.version++;
+        const snapshot = structuredClone(document);
+        return new Promise((resolve) => (release = () => resolve(snapshot)));
+      };
+      held.fileChanged();
+      await Promise.resolve();
+      return release;
+    },
     execute,
     edit,
     ran: () => execute.mock.calls.map(([, ids]) => ids).flat(),
@@ -156,6 +172,78 @@ async function focusText(n: number, scope?: ReturnType<typeof within>) {
   await vi.waitFor(() => expect(getContext().editorTextFocus).toBe(true));
   return view;
 }
+
+const TRUNCATION_NOTICE =
+  "Output truncated: this cell printed more than the notebook keeps. The kernel keeps running and its variables are intact.";
+
+it("shows the truncation notice only on the truncated cell until that cell runs again", async () => {
+  main.session.truncated.add("code-a");
+  const scope = await open();
+  expect(within(region(1, scope)).getByText(TRUNCATION_NOTICE)).toBeTruthy();
+  expect(within(region(3, scope)).queryByText(TRUNCATION_NOTICE)).toBeNull();
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) => {
+    frames.push(frame);
+    return frames.length;
+  });
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  try {
+    const id = main.session.getState().snapshot!.id;
+    main.execute.mockImplementation((async (...args: unknown[]) => {
+      const channel = args[4] as { onmessage: (event: unknown) => void };
+      channel.onmessage({
+        id,
+        path: PATH,
+        cell: "code-a",
+        msgId: "parent",
+        kind: "execution_timing",
+        content: { key: "iopub.status.busy", date: "2026-01-01T00:00:00.000Z" },
+        version: 1,
+        dirty: false,
+        changedCells: ["code-a"],
+      });
+      return main.session.getState().snapshot!;
+    }) as typeof main.execute);
+    await main.session.execute(["code-a"]);
+    await act(async () => {
+      frames.splice(0).forEach((frame) => frame(0));
+    });
+    expect(main.session.truncated.has("code-a")).toBe(false);
+    expect(within(region(1, scope)).queryByText(TRUNCATION_NOTICE)).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps the typed cell and its caret through a disk change in another cell", async () => {
+  const scope = await open();
+  const view = editorIn(region(1, scope));
+  await act(async () => {
+    const release = await main.holdReload((cells) => {
+      cells[2]!.source = "b = 20";
+    });
+    view.dispatch({ changes: { from: 5, insert: "!" }, selection: { anchor: 6 } });
+    release();
+    await main.session.settled();
+  });
+  expect(view.state.doc.toString()).toBe("a = 1!");
+  expect(view.state.selection.main.head).toBe(6);
+  expect(editorIn(region(3, scope)).state.doc.toString()).toBe("b = 20");
+});
+
+it("keeps the draft selectable in the alert after its cell disappears on disk", async () => {
+  const scope = await open();
+  const view = editorIn(region(1, scope));
+  await act(async () => {
+    const release = await main.holdReload((cells) => cells.shift());
+    view.dispatch({ changes: { from: 5, insert: "!" } });
+    release();
+    await main.session.settled();
+  });
+  const alert = scope.getByRole("alert");
+  fireEvent.click(within(alert).getByText("Uncommitted source edits"));
+  expect(within(alert).getByText("a = 1!")).toHaveClass(selectableText);
+});
 
 const CTRL = { ctrlKey: true };
 const SHIFT = { shiftKey: true };

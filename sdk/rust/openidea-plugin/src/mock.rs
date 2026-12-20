@@ -12,6 +12,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::marker::PhantomData;
 use std::rc::Rc;
 
+mod ipc;
+pub use ipc::MockIpcConnection;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notification {
     pub level: NotificationLevel,
@@ -147,8 +150,7 @@ struct State {
     status_menus: BTreeMap<String, Vec<StatusMenuEntry>>,
     console_rules: Vec<ConsoleRule>,
     console_links: Vec<ConsoleLinkRule>,
-    ipc: BTreeMap<u64, VecDeque<u8>>,
-    next_ipc: u64,
+    ipc: ipc::Ipc,
     /// Open `fetch_stream` bodies, read in pieces of at most the asked size.
     streams: BTreeMap<u64, VecDeque<u8>>,
     next_stream: u64,
@@ -199,6 +201,7 @@ struct State {
     maven_dependencies: BTreeMap<String, Vec<MavenDependencyNode>>,
     maven_reloads: u32,
     maven_runs: Vec<MavenRunRequest>,
+    project_structure: Option<ProjectStructure>,
     sdks: Vec<SdkInfo>,
     artifacts: Vec<ArtifactInfo>,
     blame: BTreeMap<String, Vec<BlameLine>>,
@@ -208,6 +211,7 @@ struct State {
     markdown_decorations: BTreeMap<(String, String), Vec<MarkdownDecoration>>,
     styled_decorations: BTreeMap<(String, String), Vec<StyledDecoration>>,
     actionable_decorations: BTreeMap<(String, String), Vec<ActionableDecoration>>,
+    inline_labels: BTreeMap<(String, String), Vec<InlineLabel>>,
     file_decorations: BTreeMap<(String, String), FileDecoration>,
     file_notes: BTreeMap<(String, String), (String, Option<String>)>,
     file_icons: BTreeMap<(String, String), (String, Option<String>)>,
@@ -223,6 +227,8 @@ struct State {
     children: BTreeMap<u64, ChildState>,
     next_child: u64,
     refreshed: Vec<String>,
+    line_marker_refreshes: Vec<(String, Option<String>)>,
+    rendered_doc_refreshes: Vec<(String, Option<String>)>,
     project_view_refreshes: Vec<(String, Option<String>)>,
     project_view_selections: Vec<(String, String, bool)>,
     view_messages: Vec<(String, String)>,
@@ -235,9 +241,16 @@ struct State {
     content_replies: Vec<(String, crate::ContentTabReply)>,
     web_tabs: BTreeMap<(String, String), crate::views::WebTab>,
     web_tab_updates: Vec<(String, String, crate::views::WebTabPatch)>,
+    web_tab_badge_texts: BTreeMap<(String, String), String>,
     closed_web_tabs: Vec<(String, String)>,
     tab_messages: Vec<(String, String, String)>,
     diffs: Vec<(crate::FileDiff, Option<String>)>,
+    /// `open_file_diff_at`: index into `diffs`, line and side.
+    diff_positions: Vec<(usize, u32, crate::ReviewSide)>,
+    review_diffs: Vec<(crate::FileDiff, String, String, crate::DiffReview)>,
+    /// `open_review_diff_at`: index into `review_diffs`, line and side.
+    review_diff_positions: Vec<(usize, u32, crate::ReviewSide)>,
+    review_replies: Vec<(String, Result<crate::DiffReview, String>)>,
     revision_comparisons: Vec<RevisionComparison>,
     database_sources: BTreeMap<(String, String), PluginDataSource>,
     database_credentials: BTreeSet<(String, String)>,
@@ -271,14 +284,18 @@ struct State {
     stopped_runs: Vec<String>,
     saved_run_configs: BTreeMap<String, crate::RunConfigDraft>,
     opened_edit_configs: Vec<Option<String>>,
+    refreshed_run_configurations: Vec<Option<String>>,
     /// `(agent, session_id, cwd)` of each `fork_agent_session` call.
     agent_forks: Vec<(String, String, String)>,
     /// Each `start_agent_task` call's task (API 1.21).
     agent_tasks: Vec<NewTask>,
+    /// Cached usage limits by provider id (API 1.24).
+    agent_limits: BTreeMap<String, Vec<AgentUsageLimit>>,
     log_tabs: Vec<MockLogTab>,
     locations: Vec<(String, u32, u32)>,
     settings: BTreeMap<String, String>,
     locale: Option<String>,
+    http_environments: BTreeMap<String, String>,
 }
 
 /// What the plugin sent a language server.
@@ -334,6 +351,7 @@ const ALL: &[&str] = &[
     "vcs.write",
     "build.read",
     "build.run",
+    "project.structure",
     "storage",
     "secrets",
     "events",
@@ -342,6 +360,7 @@ const ALL: &[&str] = &[
     "clipboard.read",
     "java.agent",
     "agents",
+    "agents.limits",
     "run.output",
     "code.semantics",
 ];
@@ -462,6 +481,11 @@ impl MockHost {
     pub fn maven_runs(&self) -> Vec<MavenRunRequest> {
         self.state.borrow().maven_runs.clone()
     }
+    /// The Project Structure last set with [`crate::Project::set_structure`]; `None` before the
+    /// first call or after an empty one.
+    pub fn project_structure(&self) -> Option<ProjectStructure> {
+        self.state.borrow().project_structure.clone()
+    }
     /// Simulates Restricted Mode for new VCS read APIs.
     pub fn set_restricted(&self, restricted: bool) {
         self.state.borrow_mut().restricted = restricted;
@@ -477,6 +501,9 @@ impl MockHost {
     /// Styled decoration snapshots (API 1.17) keyed by (set id, absolute path), colors normalized.
     pub fn styled_decorations(&self) -> BTreeMap<(String, String), Vec<StyledDecoration>> {
         self.state.borrow().styled_decorations.clone()
+    }
+    pub fn inline_labels(&self) -> BTreeMap<(String, String), Vec<InlineLabel>> {
+        self.state.borrow().inline_labels.clone()
     }
     pub fn actionable_decorations(&self) -> BTreeMap<(String, String), Vec<ActionableDecoration>> {
         self.state.borrow().actionable_decorations.clone()
@@ -813,6 +840,16 @@ impl MockHost {
         self.state.borrow().view_badges.clone()
     }
 
+    /// Project roots and optional paths passed to [`crate::Project::refresh_line_markers`], in order.
+    pub fn line_marker_refreshes(&self) -> Vec<(String, Option<String>)> {
+        self.state.borrow().line_marker_refreshes.clone()
+    }
+
+    /// Project roots and optional paths passed to [`crate::Project::refresh_rendered_docs`], in order.
+    pub fn rendered_doc_refreshes(&self) -> Vec<(String, Option<String>)> {
+        self.state.borrow().rendered_doc_refreshes.clone()
+    }
+
     pub fn project_view_refreshes(&self) -> Vec<(String, Option<String>)> {
         self.state.borrow().project_view_refreshes.clone()
     }
@@ -967,6 +1004,11 @@ impl MockHost {
         self.state.borrow().web_tab_updates.clone()
     }
 
+    /// Active pill badge text per `(tab_id, key)` set by `host::set_web_tab_badge` (API 1.24).
+    pub fn web_tab_badge_texts(&self) -> BTreeMap<(String, String), String> {
+        self.state.borrow().web_tab_badge_texts.clone()
+    }
+
     /// `(tab_id, key)` calls recorded by `host::close_web_tab` (API 1.23).
     pub fn closed_web_tabs(&self) -> Vec<(String, String)> {
         self.state.borrow().closed_web_tabs.clone()
@@ -1028,6 +1070,10 @@ impl MockHost {
     pub fn opened_edit_configurations(&self) -> Vec<Option<String>> {
         self.state.borrow().opened_edit_configs.clone()
     }
+    /// Calls recorded to `host::refresh_run_configurations` as target project root or `None` (API 1.24).
+    pub fn refreshed_run_configurations(&self) -> Vec<Option<String>> {
+        self.state.borrow().refreshed_run_configurations.clone()
+    }
     /// Recorded `fork_agent_session` calls as `(agent, session_id, cwd)` (API 1.18).
     pub fn agent_forks(&self) -> Vec<(String, String, String)> {
         self.state.borrow().agent_forks.clone()
@@ -1035,6 +1081,20 @@ impl MockHost {
     /// Recorded `start_agent_task` calls (API 1.21).
     pub fn agent_tasks(&self) -> Vec<NewTask> {
         self.state.borrow().agent_tasks.clone()
+    }
+    /// Sets the cached usage-limit windows returned by `agent_usage_limits(provider)` (API 1.24).
+    /// Passing an empty list clears the provider's cached limits.
+    pub fn set_agent_usage_limits(&self, provider: &str, limits: Vec<AgentUsageLimit>) {
+        let mut s = self.state.borrow_mut();
+        if limits.is_empty() {
+            s.agent_limits.remove(provider);
+        } else {
+            s.agent_limits.insert(provider.into(), limits);
+        }
+    }
+    /// Clears cached usage-limit windows for `provider` (API 1.24).
+    pub fn clear_agent_usage_limits(&self, provider: &str) {
+        self.state.borrow_mut().agent_limits.remove(provider);
     }
     /// Makes the language server `server` run and answer `method` with `result` (JSON).
     /// A server with no answer set is not running: requests to it are not-found.
@@ -1121,9 +1181,26 @@ impl MockHost {
                 .unwrap(),
         })
     }
+    pub fn opened_review_diffs(&self) -> Vec<(crate::FileDiff, String, String, crate::DiffReview)> {
+        self.state.borrow().review_diffs.clone()
+    }
+    /// Where `open_review_diff_at` scrolled each review diff: its index in
+    /// [`opened_review_diffs`](Self::opened_review_diffs), the line and side.
+    pub fn opened_review_diff_positions(&self) -> Vec<(usize, u32, crate::ReviewSide)> {
+        self.state.borrow().review_diff_positions.clone()
+    }
+    pub fn diff_review_replies(&self) -> Vec<(String, Result<crate::DiffReview, String>)> {
+        self.state.borrow().review_replies.clone()
+    }
+
     /// Diffs the plugin opened (`open_diff` sides are always `Some`), with their file names.
     pub fn opened_diffs(&self) -> Vec<(crate::FileDiff, Option<String>)> {
         self.state.borrow().diffs.clone()
+    }
+
+    /// Where `open_file_diff_at` scrolled each diff: its index in [`opened_diffs`](Self::opened_diffs), the line and side.
+    pub fn opened_diff_positions(&self) -> Vec<(usize, u32, crate::ReviewSide)> {
+        self.state.borrow().diff_positions.clone()
     }
 
     /// Terminals the plugin opened.
@@ -1253,6 +1330,7 @@ impl Drop for MockTaskRes {
 #[doc(hidden)]
 pub mod current {
     //! The host functions, backed by the installed mock.
+    pub use super::ipc::{ConnectionRes, ipc_close, ipc_connect, ipc_read, ipc_write};
     use super::*;
     use crate::host::{WebSocketBatch, WebSocketRequest};
 
@@ -1549,57 +1627,6 @@ pub mod current {
         with(|s| s.command_depth -= 1);
         result
     }
-    pub struct ConnectionRes {
-        id: u64,
-        owner: Rc<RefCell<State>>,
-    }
-    impl Drop for ConnectionRes {
-        fn drop(&mut self) {
-            self.owner.borrow_mut().ipc.remove(&self.id);
-        }
-    }
-    pub fn ipc_connect(name: &str) -> Result<ConnectionRes, Error> {
-        with(|s| {
-            let cap = format!("ipc:{name}");
-            let granted = s.capabilities.iter().any(|g| {
-                g == &cap
-                    || g.strip_prefix("ipc:").is_some_and(|pattern| {
-                        let Some((base, tail)) = pattern.rsplit_once('/') else { return false };
-                        let Some((parent, file)) = name.rsplit_once('/') else { return false };
-                        base == parent && tail.strip_suffix('*').is_some_and(|prefix| file.starts_with(prefix))
-                    })
-            });
-            if !granted {
-                return Err(Error::Denied(cap));
-            }
-            if s.ipc.len() >= 8 {
-                return Err(Error::Invalid("at most eight IPC connections".into()));
-            }
-            s.next_ipc += 1;
-            s.ipc.insert(s.next_ipc, VecDeque::new());
-            let owner = CURRENT.with(|c| c.borrow().as_ref().unwrap().clone());
-            Ok(ConnectionRes { id: s.next_ipc, owner })
-        })
-    }
-    pub fn ipc_write(c: &ConnectionRes, bytes: &[u8]) -> Result<(), Error> {
-        if bytes.len() > 1 << 20 {
-            return Err(Error::Invalid("at most 1 MiB".into()));
-        }
-        let mut s = c.owner.borrow_mut();
-        let data = s.ipc.get_mut(&c.id).ok_or_else(|| Error::NotFound("connection".into()))?;
-        data.extend(bytes);
-        Ok(())
-    }
-    pub fn ipc_read(c: &ConnectionRes, max: u32, _timeout: u32) -> Result<Vec<u8>, Error> {
-        let mut s = c.owner.borrow_mut();
-        let data = s.ipc.get_mut(&c.id).ok_or_else(|| Error::NotFound("connection".into()))?;
-        let count = data.len().min(max as usize).min(1 << 20);
-        Ok(data.drain(..count).collect())
-    }
-    pub fn ipc_close(c: &ConnectionRes) -> Result<(), Error> {
-        c.owner.borrow_mut().ipc.remove(&c.id);
-        Ok(())
-    }
     pub fn remove_status_item(id: &str) {
         with(|s| s.status.remove(id));
     }
@@ -1636,6 +1663,31 @@ pub mod current {
 
     pub fn locale() -> String {
         with(|s| s.locale.clone().unwrap_or_else(|| "en".into()))
+    }
+
+    pub fn http_environment(path: Option<&str>) -> Option<String> {
+        with(|s| {
+            if let Some(p) = path
+                && let Some(v) = s.http_environments.get(p)
+            {
+                return Some(v.clone());
+            }
+            s.http_environments.get("").cloned()
+        })
+    }
+
+    pub fn set_http_environment(path: Option<&str>, environment: Option<&str>) -> Result<(), Error> {
+        with(|s| {
+            let key = path.unwrap_or("").to_owned();
+            if let Some(env) = environment.filter(|e| !e.is_empty()) {
+                s.http_environments.insert(key, env.to_owned());
+                s.http_environments.insert(String::new(), env.to_owned());
+            } else {
+                s.http_environments.remove(&key);
+                s.http_environments.remove("");
+            }
+            Ok(())
+        })
     }
 
     pub fn open_url(url: &str) -> Result<(), Error> {
@@ -1986,6 +2038,26 @@ pub mod current {
         })
     }
 
+    pub fn fs_read_range(path: &str, offset: u64, max: u32) -> Result<crate::host::fs::ByteRange, Error> {
+        with(|s| {
+            check_external(s, "fs.read", path)?;
+            let bytes =
+                s.external_bytes.get(path).map(Vec::as_slice).or_else(|| s.external.get(path).map(String::as_bytes));
+            let Some(bytes) = bytes else {
+                return if path == PLUGIN_DIR || has_children(s, path) {
+                    Err(Error::Invalid(format!("{path}: not a file")))
+                } else {
+                    Err(Error::NotFound(path.into()))
+                };
+            };
+            let size = bytes.len() as u64;
+            let offset = offset.min(size);
+            let len = u64::from(max).min(16 << 20).min(size - offset);
+            let data = bytes[offset as usize..(offset + len) as usize].to_vec();
+            Ok(crate::host::fs::ByteRange { offset, data, size })
+        })
+    }
+
     pub fn fs_stat(path: &str) -> Result<FileStat, Error> {
         with(|s| {
             check_external(s, "fs.read", path)?;
@@ -2150,6 +2222,16 @@ pub mod current {
             }
             Ok(Document { version: e.version, text: e.text.clone() })
         })
+    }
+
+    pub fn project_refresh_line_markers(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
+        with(|s| s.line_marker_refreshes.push((p.root.clone(), path.map(str::to_owned))));
+        Ok(())
+    }
+
+    pub fn project_refresh_rendered_docs(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
+        with(|s| s.rendered_doc_refreshes.push((p.root.clone(), path.map(str::to_owned))));
+        Ok(())
     }
 
     pub fn project_apply_document_edits(
@@ -2322,25 +2404,30 @@ pub mod current {
             s.markdown_decorations.clone(),
             s.styled_decorations.clone(),
             s.actionable_decorations.clone(),
+            s.inline_labels.clone(),
         );
         s.decorations.remove(&key);
         s.markdown_decorations.remove(&key);
         s.styled_decorations.remove(&key);
         s.actionable_decorations.remove(&key);
+        s.inline_labels.remove(&key);
         insert(s, key);
         let names = (s.decorations.keys())
             .chain(s.markdown_decorations.keys())
             .chain(s.styled_decorations.keys())
             .chain(s.actionable_decorations.keys())
+            .chain(s.inline_labels.keys())
             .map(|(set, _)| set)
             .collect::<BTreeSet<_>>()
             .len();
         let count = per_file(&s.decorations, path)
             + per_file(&s.markdown_decorations, path)
             + per_file(&s.styled_decorations, path)
-            + per_file(&s.actionable_decorations, path);
+            + per_file(&s.actionable_decorations, path)
+            + per_file(&s.inline_labels, path);
         if set.is_empty() || set.len() > 128 || names > 50 || count > 10_000 {
-            (s.decorations, s.markdown_decorations, s.styled_decorations, s.actionable_decorations) = saved;
+            (s.decorations, s.markdown_decorations, s.styled_decorations, s.actionable_decorations, s.inline_labels) =
+                saved;
             return Err(Error::Invalid("decoration limit".into()));
         }
         Ok(())
@@ -2418,6 +2505,33 @@ pub mod current {
             })
         })
     }
+    /// The host's checks: labels are 1-8 characters on one line, colors as for styled items.
+    pub fn set_inline_labels(path: &str, set: &str, items: &[InlineLabel]) -> Result<(), Error> {
+        with(|s| {
+            require(s, "project.read")?;
+            let path = decoration_path(s, path)?;
+            let mut kept = Vec::new();
+            for item in items {
+                let mut item = item.clone();
+                let n = item.text.chars().count();
+                if !(1..=8).contains(&n)
+                    || item.text.trim().is_empty()
+                    || item.text.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+                {
+                    return Err(Error::Invalid("a label is 1-8 characters on one line".into()));
+                }
+                if let Some(c) = &mut item.colors {
+                    c.foreground = c.foreground.as_deref().map(color).transpose()?;
+                    c.background = c.background.as_deref().map(color).transpose()?;
+                }
+                item.colors = item.colors.filter(|c| c.foreground.is_some() || c.background.is_some());
+                kept.push(item);
+            }
+            replace_decorations(s, set, &path, |s, key| {
+                s.inline_labels.insert(key, kept);
+            })
+        })
+    }
     fn check_card_actions(actions: &[CardAction]) -> Result<(), Error> {
         if actions.len() > 4 {
             return Err(Error::Invalid("at most 4 actions per decoration".into()));
@@ -2442,6 +2556,7 @@ pub mod current {
             s.markdown_decorations.retain(|(id, _), _| id != set);
             s.styled_decorations.retain(|(id, _), _| id != set);
             s.actionable_decorations.retain(|(id, _), _| id != set);
+            s.inline_labels.retain(|(id, _), _| id != set);
             Ok(())
         })
     }
@@ -2782,13 +2897,17 @@ pub mod current {
     pub fn subscribe(kind: EventKind) -> Result<(), Error> {
         with(|s| {
             let cap = match kind {
-                EventKind::ActionPerformed | EventKind::InputModeChanged => Some("events.input"),
+                EventKind::ActionPerformed | EventKind::InputModeChanged | EventKind::InputMethodChanged => {
+                    Some("events.input")
+                }
                 EventKind::RunOutput => Some("run.output"),
+                EventKind::AgentLimitsChanged => Some("agents.limits"),
                 EventKind::Scheduled
                 | EventKind::RunStarted
                 | EventKind::RunExited
                 | EventKind::TerminalExited
-                | EventKind::ContentTabAction => None,
+                | EventKind::ContentTabAction
+                | EventKind::DiffReviewAction => None,
                 _ => Some("events"),
             };
             if let Some(cap) = cap {
@@ -2879,6 +2998,58 @@ pub mod current {
             || name.get(.."sec-websocket-".len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case("sec-websocket-"))
     }
 
+    fn encode_form_secret(input: &str, standard: bool) -> String {
+        use std::fmt::Write;
+        let mut out = String::with_capacity(input.len());
+        for byte in input.bytes() {
+            match byte {
+                b' ' if standard => out.push('+'),
+                b'*' if standard => out.push('*'),
+                b'~' if !standard => out.push('~'),
+                b'-' | b'_' | b'.' => out.push(byte as char),
+                byte if byte.is_ascii_alphanumeric() => out.push(byte as char),
+                byte => {
+                    let _ = write!(&mut out, "%{byte:02X}");
+                }
+            }
+        }
+        out
+    }
+
+    fn json_escape_non_ascii(input: &str, uppercase: bool) -> String {
+        use std::fmt::Write;
+        let mut output = String::with_capacity(input.len());
+        for character in input.chars() {
+            if character.is_ascii() {
+                output.push(character);
+            } else {
+                for unit in character.encode_utf16(&mut [0; 2]) {
+                    if uppercase {
+                        let _ = write!(output, "\\u{unit:04X}");
+                    } else {
+                        let _ = write!(output, "\\u{unit:04x}");
+                    }
+                }
+            }
+        }
+        output
+    }
+
+    fn redact_fetch_echoes(bytes: &[u8], patterns: &[(String, String)]) -> Vec<u8> {
+        let mut rest = bytes;
+        let mut out = Vec::with_capacity(bytes.len());
+        while let Some((first, tail)) = rest.split_first() {
+            if let Some((value, placeholder)) = patterns.iter().find(|(value, _)| rest.starts_with(value.as_bytes())) {
+                out.extend_from_slice(placeholder.as_bytes());
+                rest = &rest[value.len()..];
+            } else {
+                out.push(*first);
+                rest = tail;
+            }
+        }
+        out
+    }
+
     pub fn fetch(req: &HttpRequest) -> Result<HttpResponse, Error> {
         with(|s| {
             let host = net_host(&req.url).ok_or_else(|| Error::Invalid(format!("{:?} is not a URL", req.url)))?;
@@ -2896,22 +3067,99 @@ pub mod current {
             }) {
                 return Err(Error::Denied(cap));
             }
+            const MAX_REQUEST_BODY: usize = 8 << 20;
             let mut sent = req.clone();
-            for (_, value) in &mut sent.headers {
-                while let Some(i) = value.find("{{secret:") {
+            if sent.body.as_ref().is_some_and(|b| b.len() > MAX_REQUEST_BODY) {
+                return Err(Error::Invalid("request body larger than 8 MiB".into()));
+            }
+            let mut used = BTreeMap::new();
+            let mut fill = |input: &str, encode_form: bool, max_len: Option<usize>| -> Result<String, Error> {
+                let mut out = String::with_capacity(input.len().min(max_len.unwrap_or(usize::MAX)));
+                let push_bounded = |buf: &mut String, piece: &str| -> Result<(), Error> {
+                    if let Some(limit) = max_len
+                        && buf.len().saturating_add(piece.len()) > limit
+                    {
+                        return Err(Error::Invalid("request body larger than 8 MiB after secret expansion".into()));
+                    }
+                    buf.push_str(piece);
+                    Ok(())
+                };
+                let mut rest = input;
+                while let Some(i) = rest.find("{{secret:") {
                     require(s, "secrets")?;
-                    let end = value[i..].find("}}").ok_or_else(|| Error::Invalid("unterminated secret".into()))? + i;
-                    let name = value[i + 9..end].to_owned();
+                    push_bounded(&mut out, &rest[..i])?;
+                    let after = &rest[i + 9..];
+                    let end = after.find("}}").ok_or_else(|| Error::Invalid("unterminated secret".into()))?;
+                    let name = &after[..end];
                     let secret =
-                        s.secrets.get(&name).cloned().ok_or_else(|| Error::NotFound(format!("secret {name:?}")))?;
-                    value.replace_range(i..end + 2, &secret);
+                        s.secrets.get(name).cloned().ok_or_else(|| Error::NotFound(format!("secret {name:?}")))?;
+                    if let Some(limit) = max_len
+                        && out.len().saturating_add(secret.len()) > limit
+                    {
+                        return Err(Error::Invalid("request body larger than 8 MiB after secret expansion".into()));
+                    }
+                    used.entry(name.to_owned()).or_insert_with(|| secret.clone());
+                    if encode_form {
+                        push_bounded(&mut out, &encode_form_secret(&secret, false))?;
+                    } else {
+                        push_bounded(&mut out, &secret)?;
+                    }
+                    rest = &after[end + 2..];
                 }
+                push_bounded(&mut out, rest)?;
+                Ok(out)
+            };
+            for (_, value) in &mut sent.headers {
+                *value = fill(value, false, None)?;
+            }
+            if let Some(body) = sent.body.as_mut()
+                && let Ok(text) = std::str::from_utf8(body)
+                && text.contains("{{secret:")
+            {
+                let is_form = sent.headers.iter().any(|(name, value)| {
+                    name.eq_ignore_ascii_case("content-type")
+                        && value
+                            .split(';')
+                            .next()
+                            .is_some_and(|m| m.trim().eq_ignore_ascii_case("application/x-www-form-urlencoded"))
+                });
+                let filled = fill(text, is_form, Some(MAX_REQUEST_BODY))?;
+                *body = filled.into_bytes();
+                sent.headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-length"));
             }
             s.requests.push(sent.clone());
-            match &s.net {
-                Some(handler) => handler(&sent),
-                None => Err(Error::Failed("no network in the mock (MockHost::on_fetch)".into())),
+            let handler =
+                s.net.as_ref().ok_or_else(|| Error::Failed("no network in the mock (MockHost::on_fetch)".into()))?;
+            let response = handler(&sent);
+            let mut patterns = Vec::new();
+            for (name, value) in used {
+                if !value.is_empty() {
+                    let placeholder = format!("{{{{secret:{name}}}}}");
+                    let escaped = serde_json::Value::String(value.clone()).to_string();
+                    let escaped = &escaped[1..escaped.len() - 1];
+                    for pattern in [
+                        encode_form_secret(&value, false),
+                        encode_form_secret(&value, true),
+                        json_escape_non_ascii(escaped, false),
+                        json_escape_non_ascii(escaped, true),
+                        escaped.to_owned(),
+                        value,
+                    ] {
+                        patterns.push((pattern, placeholder.clone()));
+                    }
+                }
             }
+            if patterns.is_empty() {
+                return response;
+            }
+            patterns.sort_by_key(|(value, _)| std::cmp::Reverse(value.len()));
+            let mut response = response.map_err(|_| Error::Failed("HTTP request using secrets failed".into()))?;
+            response.body = redact_fetch_echoes(&response.body, &patterns);
+            for (name, value) in &mut response.headers {
+                *name = String::from_utf8_lossy(&redact_fetch_echoes(name.as_bytes(), &patterns)).into_owned();
+                *value = String::from_utf8_lossy(&redact_fetch_echoes(value.as_bytes(), &patterns)).into_owned();
+            }
+            Ok(response)
         })
     }
 
@@ -3523,6 +3771,16 @@ pub mod current {
             Ok(s.sdks.iter().filter(|sdk| kind.is_none_or(|k| sdk.kind == k)).cloned().collect())
         })
     }
+    pub fn set_project_structure(_project: &ProjectRes, structure: &ProjectStructure) -> Result<(), Error> {
+        with(|s| {
+            require(s, "project.structure")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            s.project_structure = (*structure != ProjectStructure::default()).then(|| structure.clone());
+            Ok(())
+        })
+    }
     pub fn build_artifacts(_project: &ProjectRes) -> Result<Vec<ArtifactInfo>, Error> {
         with(|s| {
             require(s, "build.read")?;
@@ -3608,6 +3866,16 @@ pub mod current {
             let id = format!("mock-agent-task-{}", s.agent_tasks.len());
             s.agent_tasks.push(task.clone());
             Ok(id)
+        })
+    }
+    pub fn agent_usage_limits(provider: &str) -> Result<Vec<AgentUsageLimit>, Error> {
+        with(|s| {
+            require(s, "agents.limits")?;
+            let provider = provider.trim();
+            if provider.is_empty() {
+                return Err(Error::Invalid("provider must not be empty".into()));
+            }
+            Ok(s.agent_limits.get(provider).cloned().unwrap_or_default())
         })
     }
 
@@ -3730,6 +3998,21 @@ pub mod current {
             Ok(())
         })
     }
+    pub fn refresh_run_configurations(project: Option<&ProjectRes>) -> Result<(), Error> {
+        with(|s| {
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            if let Some(p) = project {
+                let cur_gen = s.project_generations.get(&p.root).copied().unwrap_or(1);
+                if p.generation < cur_gen {
+                    return Err(Error::Stale);
+                }
+            }
+            s.refreshed_run_configurations.push(project.map(|p| p.root.clone()));
+            Ok(())
+        })
+    }
     pub fn open_terminal_session(key: &str, title: &str, cmd: &crate::host::Command) -> Result<String, Error> {
         command_env(cmd)?;
         with(|s| {
@@ -3781,6 +4064,91 @@ pub mod current {
         Ok(())
     }
 
+    fn validate_web_tab_icon(icon: &str, allow_empty: bool) -> Result<(), Error> {
+        if allow_empty && icon.is_empty() {
+            return Ok(());
+        }
+        if icon.trim().is_empty() || icon.chars().any(char::is_control) {
+            return Err(Error::Invalid(
+                "web tab icon must be a non-empty built-in icon name or relative package .svg path".into(),
+            ));
+        }
+        if icon.contains('/') || icon.contains('\\') || icon.contains('.') || icon.contains(':') {
+            if icon.len() > 256 || !icon.ends_with(".svg") || icon.contains('\\') || icon.contains(':') {
+                return Err(Error::Invalid(
+                    "web tab icon must be a built-in icon name or a relative package .svg path".into(),
+                ));
+            }
+            let path = std::path::Path::new(icon);
+            if path.as_os_str().is_empty() || !path.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+                return Err(Error::Invalid("web tab icon must be a relative path inside the plugin".into()));
+            }
+            return Ok(());
+        }
+        if icon.len() > 128 {
+            return Err(Error::Invalid("web tab icon is up to 128 bytes without control characters".into()));
+        }
+        Ok(())
+    }
+
+    /// Checks the shape of `icon-data`: a base64 `data:image/<png|jpeg|gif|webp>` URI of at most
+    /// 32 KiB whose bytes start with the declared format's signature. The host also decodes the
+    /// image and limits it to 256×256 px; the mock leaves that to the host.
+    fn validate_web_tab_icon_data(data_url: &str, allow_empty: bool) -> Result<(), Error> {
+        const MAX_DECODED_BYTES: usize = 32 << 10;
+        const SHAPE: &str = "web tab icon-data must be a data:image/<png|jpeg|gif|webp>;base64,... URI";
+        if allow_empty && data_url.is_empty() {
+            return Ok(());
+        }
+        let (signature, payload): (&[&[u8]], &str) = if let Some(p) = data_url.strip_prefix("data:image/png;base64,") {
+            (&[b"\x89PNG\r\n\x1a\n"], p)
+        } else if let Some(p) = data_url.strip_prefix("data:image/jpeg;base64,") {
+            (&[b"\xff\xd8\xff"], p)
+        } else if let Some(p) = data_url.strip_prefix("data:image/gif;base64,") {
+            (&[b"GIF87a", b"GIF89a"], p)
+        } else if let Some(p) = data_url.strip_prefix("data:image/webp;base64,") {
+            (&[b"RIFF"], p)
+        } else {
+            return Err(Error::Invalid(SHAPE.into()));
+        };
+        let bytes = payload.as_bytes();
+        let pad = bytes.iter().rev().take_while(|&&b| b == b'=').count();
+        let valid = !bytes.is_empty()
+            && bytes.len().is_multiple_of(4)
+            && pad <= 2
+            && bytes[..bytes.len() - pad].iter().all(|b| b.is_ascii_alphanumeric() || *b == b'+' || *b == b'/');
+        if !valid || bytes.len() / 4 * 3 - pad > MAX_DECODED_BYTES {
+            return Err(Error::Invalid(format!(
+                "web tab icon-data must be valid base64 decoding to at most {} KiB",
+                MAX_DECODED_BYTES >> 10
+            )));
+        }
+        // The first 16 base64 characters decode to the first 12 bytes, enough for every signature.
+        let head = decode_base64_prefix(&payload[..payload.len().min(16)]);
+        let webp = !data_url.starts_with("data:image/webp") || head.get(8..12) == Some(b"WEBP".as_slice());
+        if !webp || !signature.iter().any(|s| head.starts_with(s)) {
+            return Err(Error::Invalid("web tab icon-data does not match its declared image type".into()));
+        }
+        Ok(())
+    }
+
+    fn decode_base64_prefix(text: &str) -> Vec<u8> {
+        let val = |c: u8| match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            _ => 63,
+        };
+        let mut out = Vec::new();
+        for chunk in text.as_bytes().as_chunks::<4>().0 {
+            let n = chunk.iter().filter(|&&c| c != b'=').fold(0u32, |n, &c| (n << 6) | u32::from(val(c)));
+            let n = n << (6 * chunk.iter().filter(|&&c| c == b'=').count());
+            out.extend_from_slice(&n.to_be_bytes()[1..]);
+        }
+        out
+    }
+
     pub fn open_web_tab(tab: &crate::views::WebTab) -> Result<(), Error> {
         if tab.tab_id.trim().is_empty()
             || tab.tab_id.len() > 64
@@ -3791,10 +4159,6 @@ pub mod current {
             || tab.title.trim().is_empty()
             || tab.title.len() > 256
             || tab.title.chars().any(char::is_control)
-            || tab
-                .icon
-                .as_deref()
-                .is_some_and(|i| i.trim().is_empty() || i.len() > 128 || i.chars().any(char::is_control))
             || tab.params.as_deref().is_some_and(|p| p.len() > (256 << 10))
             || tab
                 .badge_tooltip
@@ -3802,6 +4166,12 @@ pub mod current {
                 .is_some_and(|t| t.trim().is_empty() || t.len() > 128 || t.chars().any(char::is_control))
         {
             return Err(Error::Invalid("invalid web tab".into()));
+        }
+        if let Some(icon) = tab.icon.as_deref() {
+            validate_web_tab_icon(icon, false)?;
+        }
+        if let Some(icon_data) = tab.icon_data.as_deref() {
+            validate_web_tab_icon_data(icon_data, false)?;
         }
         with(|s| {
             s.web_tabs.insert((tab.tab_id.clone(), tab.key.clone()), tab.clone());
@@ -3818,11 +4188,16 @@ pub mod current {
                 .title
                 .as_deref()
                 .is_some_and(|t| t.trim().is_empty() || t.len() > 256 || t.chars().any(char::is_control))
-            || patch.icon.as_deref().is_some_and(|i| i.len() > 128 || i.chars().any(char::is_control))
             || patch.params.as_deref().is_some_and(|p| p.len() > (256 << 10))
             || patch.badge_tooltip.as_deref().is_some_and(|t| t.len() > 128 || t.chars().any(char::is_control))
         {
             return Err(Error::Invalid("invalid web tab patch".into()));
+        }
+        if let Some(icon) = patch.icon.as_deref() {
+            validate_web_tab_icon(icon, true)?;
+        }
+        if let Some(icon_data) = patch.icon_data.as_deref() {
+            validate_web_tab_icon_data(icon_data, true)?;
         }
         with(|s| {
             s.web_tab_updates.push((tab_id.to_owned(), key.to_owned(), patch.clone()));
@@ -3833,15 +4208,83 @@ pub mod current {
                 if let Some(icon) = &patch.icon {
                     tab.icon = if icon.is_empty() { None } else { Some(icon.clone()) };
                 }
+                if let Some(icon_data) = &patch.icon_data {
+                    tab.icon_data = if icon_data.is_empty() { None } else { Some(icon_data.clone()) };
+                }
                 if let Some(params) = &patch.params {
                     tab.params = if params.is_empty() { None } else { Some(params.clone()) };
                 }
                 if let Some(badge) = patch.badge {
                     tab.badge = Some(badge);
+                    if badge == crate::views::TabBadge::None {
+                        s.web_tab_badge_texts.remove(&(tab_id.to_owned(), key.to_owned()));
+                    }
                 }
                 if let Some(tooltip) = &patch.badge_tooltip {
                     tab.badge_tooltip = if tooltip.is_empty() { None } else { Some(tooltip.clone()) };
                 }
+            }
+        });
+        Ok(())
+    }
+
+    pub fn set_web_tab_badge(
+        tab_id: &str,
+        key: &str,
+        mut tone: crate::views::TabBadge,
+        text: Option<&str>,
+        tooltip: Option<&str>,
+    ) -> Result<(), Error> {
+        if tab_id.trim().is_empty()
+            || tab_id.len() > 64
+            || tab_id.chars().any(char::is_control)
+            || key.trim().is_empty()
+            || key.len() > 128
+            || key.chars().any(char::is_control)
+            || tooltip.is_some_and(|t| t.len() > 128 || t.chars().any(char::is_control))
+        {
+            return Err(Error::Invalid("invalid web tab badge".into()));
+        }
+        let mut normalized_text: Option<String> = None;
+        if tone != crate::views::TabBadge::None
+            && let Some(raw) = text
+            && !raw.is_empty()
+        {
+            if raw.chars().count() > 4 || raw.chars().any(char::is_control) {
+                return Err(Error::Invalid("view badge is limited to 4 non-control characters".into()));
+            }
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                    let count: u32 = trimmed.parse().unwrap_or(u32::MAX);
+                    if count == 0 {
+                        tone = crate::views::TabBadge::None;
+                    } else {
+                        normalized_text = Some(if count > 99 { "99+".into() } else { count.to_string() });
+                    }
+                } else {
+                    normalized_text = Some(trimmed.to_owned());
+                }
+            }
+        }
+        let eff_tooltip =
+            if tone == crate::views::TabBadge::None { String::new() } else { tooltip.unwrap_or_default().to_owned() };
+        with(|s| {
+            let k = (tab_id.to_owned(), key.to_owned());
+            if let Some(label) = normalized_text {
+                s.web_tab_badge_texts.insert(k.clone(), label);
+            } else {
+                s.web_tab_badge_texts.remove(&k);
+            }
+            let patch = crate::views::WebTabPatch {
+                badge: Some(tone),
+                badge_tooltip: Some(eff_tooltip.clone()),
+                ..Default::default()
+            };
+            s.web_tab_updates.push((tab_id.to_owned(), key.to_owned(), patch));
+            if let Some(tab) = s.web_tabs.get_mut(&k) {
+                tab.badge = Some(tone);
+                tab.badge_tooltip = if eff_tooltip.is_empty() { None } else { Some(eff_tooltip) };
             }
         });
         Ok(())
@@ -3852,8 +4295,10 @@ pub mod current {
             return Err(Error::Invalid("invalid web tab key".into()));
         }
         with(|s| {
-            s.web_tabs.remove(&(tab_id.to_owned(), key.to_owned()));
-            s.closed_web_tabs.push((tab_id.to_owned(), key.to_owned()));
+            let k = (tab_id.to_owned(), key.to_owned());
+            s.web_tabs.remove(&k);
+            s.web_tab_badge_texts.remove(&k);
+            s.closed_web_tabs.push(k);
         });
         Ok(())
     }
@@ -3876,15 +4321,55 @@ pub mod current {
         with(|s| s.content_replies.push((request.into(), reply.clone())));
         Ok(())
     }
+    pub fn open_review_diff(
+        diff: &crate::FileDiff,
+        key: &str,
+        path: &str,
+        review: &crate::DiffReview,
+    ) -> Result<(), Error> {
+        validate_diff_sides(diff)?;
+        with(|s| s.review_diffs.push((diff.clone(), key.into(), path.into(), review.clone())));
+        Ok(())
+    }
+    pub fn open_review_diff_at(
+        diff: &crate::FileDiff,
+        key: &str,
+        path: &str,
+        review: &crate::DiffReview,
+        line: u32,
+        side: crate::ReviewSide,
+    ) -> Result<(), Error> {
+        open_review_diff(diff, key, path, review)?;
+        with(|s| s.review_diff_positions.push((s.review_diffs.len() - 1, line, side)));
+        Ok(())
+    }
+    pub fn reply_diff_review(request: &str, reply: Result<&crate::DiffReview, &str>) -> Result<(), Error> {
+        with(|s| s.review_replies.push((request.into(), reply.cloned().map_err(String::from))));
+        Ok(())
+    }
     pub fn open_diff(diff: &crate::ContentDiff, file_name: Option<&str>) -> Result<(), Error> {
         open_file_diff(&diff.clone().into(), file_name)
     }
     pub fn open_file_diff(diff: &crate::FileDiff, file_name: Option<&str>) -> Result<(), Error> {
+        validate_diff_sides(diff)?;
+        with(|s| s.diffs.push((diff.clone(), file_name.map(Into::into))));
+        Ok(())
+    }
+    pub fn open_file_diff_at(
+        diff: &crate::FileDiff,
+        file_name: Option<&str>,
+        line: u32,
+        side: crate::ReviewSide,
+    ) -> Result<(), Error> {
+        open_file_diff(diff, file_name)?;
+        with(|s| s.diff_positions.push((s.diffs.len() - 1, line, side)));
+        Ok(())
+    }
+    fn validate_diff_sides(diff: &crate::FileDiff) -> Result<(), Error> {
         let sides = [&diff.left, &diff.right];
         if sides.iter().all(|s| s.is_none()) || sides.into_iter().flatten().any(|s| s.contains('\0')) {
             return Err(Error::Invalid("invalid diff".into()));
         }
-        with(|s| s.diffs.push((diff.clone(), file_name.map(Into::into))));
         Ok(())
     }
     fn validate_revision_comparison(s: &State, comparison: &RevisionComparison) -> Result<(), Error> {
@@ -4571,8 +5056,97 @@ mod tests {
         mock.on_fetch(|r| Ok(HttpResponse { status: 200, headers: vec![], body: r.headers[0].1.clone().into_bytes() }));
         let r = host::fetch(&HttpRequest::get("https://api.x.io/v1").header("Authorization", "Bearer {{secret:key}}"))
             .unwrap();
-        assert_eq!(r.text(), "Bearer s3cr3t");
+        assert_eq!(r.text(), "Bearer {{secret:key}}");
         assert!(host::secret_is_set("key"));
+
+        // Request body secret substitution (form-urlencoded percent-encoding + raw JSON + binary pass-through).
+        mock.set_secret("refresh", "xoxe-1+a/b=c&d");
+        mock.on_fetch(|r| Ok(HttpResponse { status: 200, headers: vec![], body: r.body.clone().unwrap_or_default() }));
+        let form = host::fetch(&HttpRequest {
+            method: "POST".into(),
+            url: "https://api.x.io/oauth/token".into(),
+            headers: vec![("Content-Type".into(), "application/x-www-form-urlencoded".into())],
+            body: Some(b"grant_type=refresh_token&refresh_token={{secret:refresh}}".to_vec()),
+            timeout_ms: None,
+        })
+        .unwrap();
+        assert_eq!(form.text(), "grant_type=refresh_token&refresh_token={{secret:refresh}}");
+        assert_eq!(
+            mock.requests().last().unwrap().body.as_deref(),
+            Some(b"grant_type=refresh_token&refresh_token=xoxe-1%2Ba%2Fb%3Dc%26d".as_slice())
+        );
+        mock.set_secret("reflected", "form *~");
+        mock.on_fetch(|_| Ok(HttpResponse { status: 200, headers: vec![], body: b"form+*%7E".to_vec() }));
+        let reflected =
+            host::fetch(&HttpRequest::post("https://api.x.io/oauth/token", b"{{secret:reflected}}".as_slice()))
+                .unwrap();
+        assert_eq!(reflected.text(), "{{secret:reflected}}");
+        mock.set_secret("unicode", "é😀");
+        mock.on_fetch(|_| {
+            Ok(HttpResponse { status: 200, headers: vec![], body: br#"["\u00e9\ud83d\ude00"]"#.to_vec() })
+        });
+        let reflected =
+            host::fetch(&HttpRequest::post("https://api.x.io/oauth/token", b"{{secret:unicode}}".as_slice())).unwrap();
+        assert_eq!(reflected.text(), r#"["{{secret:unicode}}"]"#);
+        mock.on_fetch(|r| Ok(HttpResponse { status: 200, headers: vec![], body: r.body.clone().unwrap_or_default() }));
+        let json = host::fetch(&HttpRequest {
+            method: "POST".into(),
+            url: "https://api.x.io/json".into(),
+            headers: vec![("Content-Type".into(), "application/json".into())],
+            body: Some(br#"{"key":"{{secret:key}}"}"#.to_vec()),
+            timeout_ms: None,
+        })
+        .unwrap();
+        assert_eq!(json.text(), r#"{"key":"{{secret:key}}"}"#);
+        let bin = vec![0x89, b'P', b'N', b'G', 0xff, 0x00];
+        let raw = host::fetch(&HttpRequest {
+            method: "POST".into(),
+            url: "https://api.x.io/upload".into(),
+            headers: vec![],
+            body: Some(bin.clone()),
+            timeout_ms: None,
+        })
+        .unwrap();
+        assert_eq!(raw.body, bin);
+
+        let no_secrets = MockHost::install().with_capabilities(&["net:api.x.io"]);
+        no_secrets.set_secret("refresh", "tok");
+        assert_eq!(
+            host::fetch(&HttpRequest {
+                method: "POST".into(),
+                url: "https://api.x.io/oauth/token".into(),
+                headers: vec![("Content-Type".into(), "application/x-www-form-urlencoded".into())],
+                body: Some(b"refresh_token={{secret:refresh}}".to_vec()),
+                timeout_ms: None,
+            }),
+            Err(Error::Denied("secrets".into()))
+        );
+        // Binary bodies are never treated as secret templates, even if a marker is present.
+        no_secrets
+            .on_fetch(|request| Ok(HttpResponse { status: 200, headers: vec![], body: request.body.clone().unwrap() }));
+        let binary_template = b"\xFF{{secret:refresh}}".to_vec();
+        let response = host::fetch(&HttpRequest {
+            method: "POST".into(),
+            url: "https://api.x.io/oauth/token".into(),
+            headers: vec![],
+            body: Some(binary_template.clone()),
+            timeout_ms: None,
+        })
+        .unwrap();
+        assert_eq!(response.body, binary_template);
+        // Expanded body exceeding 8 MiB is rejected in MockHost just like production.
+        let mock = MockHost::install().with_capabilities(&["net:api.x.io", "secrets", "project.read", "process:java"]);
+        mock.set_secret("big", &"a".repeat(4096));
+        assert!(matches!(
+            host::fetch(&HttpRequest {
+                method: "POST".into(),
+                url: "https://api.x.io/big".into(),
+                headers: vec![],
+                body: Some("{{secret:big}}".repeat((8 << 20) / 4096 + 2).into_bytes()),
+                timeout_ms: None,
+            }),
+            Err(Error::Invalid(_))
+        ));
         mock.on_process("java", |args, _| {
             Ok(ProcessOutput { status: Some(0), stdout: args.join(" "), stderr: String::new() })
         });
@@ -4700,6 +5274,33 @@ mod tests {
     }
 
     #[test]
+    fn a_file_diff_can_open_at_a_line() {
+        let mock = MockHost::install();
+        let diff = crate::FileDiff { left: Some("a\n".into()), right: Some("b\n".into()), ..Default::default() };
+        host::open_file_diff_at(&diff, Some("src/lib.rs"), 41, crate::ReviewSide::Right).unwrap();
+        assert_eq!(mock.opened_diffs(), vec![(diff, Some("src/lib.rs".into()))]);
+        assert_eq!(mock.opened_diff_positions(), vec![(0, 41, crate::ReviewSide::Right)]);
+        assert!(matches!(
+            host::open_file_diff_at(&crate::FileDiff::default(), None, 0, crate::ReviewSide::Left),
+            Err(Error::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn fs_read_range_slices_disk_bytes_with_the_read_grant() {
+        use host::fs::{ByteRange, read_range};
+
+        let mock = MockHost::install().with_capabilities(&["fs.read:/logs"]);
+        let path = "/logs/build.log";
+        mock.add_external_file(path, "abcd");
+        assert_eq!(read_range(path, 1, 2).unwrap(), ByteRange { offset: 1, data: b"bc".to_vec(), size: 4 });
+        assert_eq!(read_range(path, u64::MAX, 2).unwrap(), ByteRange { offset: 4, data: Vec::new(), size: 4 });
+        assert!(matches!(read_range("/logs", 0, 0), Err(Error::Invalid(_))));
+        assert!(matches!(read_range("/logs/missing", 0, 1), Err(Error::NotFound(_))));
+        assert_eq!(read_range("/other/log", 0, 1), Err(Error::Denied("fs.read:/other/log".into())));
+    }
+
+    #[test]
     fn fs_write_needs_a_grant_of_its_own() {
         // `fs.read` does not let a plugin write.
         let mock = MockHost::install().with_capabilities(&["fs.read:/opt/seeyon"]);
@@ -4755,6 +5356,20 @@ mod project_ui_tests {
         for path in ["relative", "C:relative", "/bad\npath", ""] {
             assert!(host::open_project(path, false).is_err());
         }
+    }
+
+    #[test]
+    fn project_structure_is_recorded_and_needs_its_capability() {
+        let mock = MockHost::install().with_capabilities(&["project.read"]);
+        let proj = mock.invocation().project().unwrap();
+        let structure = crate::ProjectStructure { excluded: vec!["bazel-out".into()], ..Default::default() };
+        assert!(matches!(proj.set_structure(&structure), Err(Error::Denied(c)) if c == "project.structure"));
+        let mock = MockHost::install().with_capabilities(&["project.structure"]);
+        let proj = mock.invocation().project().unwrap();
+        proj.set_structure(&structure).unwrap();
+        assert_eq!(mock.project_structure(), Some(structure));
+        proj.set_structure(&Default::default()).unwrap();
+        assert_eq!(mock.project_structure(), None);
     }
 
     #[test]

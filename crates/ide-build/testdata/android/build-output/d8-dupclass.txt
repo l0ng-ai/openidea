@@ -1,0 +1,27 @@
+ERROR: /p/app/build/intermediates/project_dex_archive/freeRelease/dexBuilderFreeRelease/out/com/example/notes/MainActivity.dex: D8: Type com.example.notes.MainActivity is defined multiple times: /p/app/build/intermediates/project_dex_archive/freeRelease/dexBuilderFreeRelease/out/com/example/notes/MainActivity.dex, /p/core/build/.transforms/2705b9e30911531ff7c6a160d70ca00e/transformed/bundleLibRuntimeToDirRelease/bundleLibRuntimeToDirRelease_dex/com/example/notes/MainActivity.dex
+com.android.builder.dexing.DexArchiveMergerException: Error while merging dex archives: 
+Learn how to resolve the issue at https://developer.android.com/studio/build/dependencies#duplicate_classes.
+Type com.example.notes.MainActivity is defined multiple times: /p/app/build/intermediates/project_dex_archive/freeRelease/dexBuilderFreeRelease/out/com/example/notes/MainActivity.dex, /p/core/build/.transforms/2705b9e30911531ff7c6a160d70ca00e/transformed/bundleLibRuntimeToDirRelease/bundleLibRuntimeToDirRelease_dex/com/example/notes/MainActivity.dex
+Caused by: com.android.tools.r8.CompilationFailedException: Compilation failed to complete, origin: /p/app/build/intermediates/project_dex_archive/freeRelease/dexBuilderFreeRelease/out/com/example/notes/MainActivity.dex
+	... 37 more
+Caused by: com.android.tools.r8.internal.g: Type com.example.notes.MainActivity is defined multiple times: /p/app/build/intermediates/project_dex_archive/freeRelease/dexBuilderFreeRelease/out/com/example/notes/MainActivity.dex, /p/core/build/.transforms/2705b9e30911531ff7c6a160d70ca00e/transformed/bundleLibRuntimeToDirRelease/bundleLibRuntimeToDirRelease_dex/com/example/notes/MainActivity.dex
+	... 40 more
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:mergeDexFreeRelease'.
+> A failure occurred while executing com.android.build.gradle.internal.tasks.DexMergingTaskDelegate
+   > There was a failure while executing work items
+      > A failure occurred while executing com.android.build.gradle.internal.tasks.DexMergingWorkAction
+         > com.android.builder.dexing.DexArchiveMergerException: Error while merging dex archives: 
+           Learn how to resolve the issue at https://developer.android.com/studio/build/dependencies#duplicate_classes.
+           Type com.example.notes.MainActivity is defined multiple times: /p/app/build/intermediates/project_dex_archive/freeRelease/dexBuilderFreeRelease/out/com/example/notes/MainActivity.dex, /p/core/build/.transforms/2705b9e30911531ff7c6a160d70ca00e/transformed/bundleLibRuntimeToDirRelease/bundleLibRuntimeToDirRelease_dex/com/example/notes/MainActivity.dex
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+
+BUILD FAILED in 3s

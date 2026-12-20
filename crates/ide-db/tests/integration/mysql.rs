@@ -16,6 +16,43 @@ async fn manager(tmp: &tempfile::TempDir, startup_script: &str) -> Option<DbMana
     manager_with_properties(tmp, startup_script, Vec::new()).await
 }
 
+#[tokio::test]
+async fn table_sizes_report_mysql_data_and_indexes() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let schema = format!("oi_sizes_{}", uuid::Uuid::new_v4().simple());
+    let c = CancellationToken::new();
+    assert!(db.connected_table_sizes("m", &schema).await.is_err());
+    for sql in [
+        format!("CREATE DATABASE `{schema}`"),
+        format!(
+            "CREATE TABLE `{schema}`.orders (id integer PRIMARY KEY, label varchar(40), INDEX(label)) ENGINE=InnoDB"
+        ),
+        format!("INSERT INTO `{schema}`.orders VALUES (1, 'paid'), (2, 'shipped')"),
+        format!("CREATE VIEW `{schema}`.orders_view AS SELECT * FROM `{schema}`.orders"),
+    ] {
+        db.execute("m", &sql, 1, &c).await?;
+    }
+    let sizes = db.connected_table_sizes("m", &schema).await?;
+    assert_eq!(sizes.len(), 1, "{sizes:?}");
+    let size = &sizes[0];
+    assert_eq!(size.name, "orders");
+    let index_bytes = size.index_bytes.expect("orders has a known index size");
+    assert!(size.data_bytes > 0 && index_bytes > 0);
+    assert_eq!(size.total_bytes, size.data_bytes + index_bytes);
+    let expected = db
+        .execute(
+            "m",
+            &format!("SELECT data_length, index_length FROM information_schema.tables WHERE table_schema = '{schema}' AND table_name = 'orders'"),
+            1,
+            &c,
+        )
+        .await?;
+    assert_eq!(expected.rows[0], [Some(size.data_bytes.to_string()), Some(index_bytes.to_string())]);
+    db.execute("m", &format!("DROP DATABASE `{schema}`"), 1, &c).await?;
+    Ok(())
+}
+
 async fn manager_with_properties(
     tmp: &tempfile::TempDir,
     startup_script: &str,
@@ -544,6 +581,54 @@ async fn the_read_only_connection_is_pinned_to_utf8mb4_whatever_the_source_chars
     let rows = db.execute("m", &format!("SELECT count(*) FROM {table}"), 1, &c).await?;
     assert_eq!(rows.rows, vec![vec![Some("1".into())]], "no hidden statement ran");
     db.execute("m", &format!("DROP TABLE {table}"), 1, &c).await?;
+    Ok(())
+}
+
+/// With every pool slot checked out, cancel must not wait for another slot (see `Pool::cancel_query`).
+#[tokio::test]
+async fn cancelling_with_every_pool_slot_held_returns_promptly() -> IdeResult<()> {
+    use ide_core::error::ErrorKind;
+    use ide_db::{Held, Pool};
+    use std::time::{Duration, Instant};
+
+    let Some((host, port, user, password)) = server() else { return Ok(()) };
+    let source = DataSource {
+        driver: DbDriver::Mysql,
+        host,
+        port: Some(port),
+        user,
+        database: "mysql".into(),
+        ..Default::default()
+    };
+    let pool = Pool::connect(&source, Some(&password), None).await?;
+    let monitor = Pool::connect(&source, Some(&password), None).await?;
+    let _blockers = [Held::acquire(&pool).await?, Held::acquire(&pool).await?, Held::acquire(&pool).await?];
+    let mut runner = Held::acquire(&pool).await?;
+    let stop = CancellationToken::new();
+    let marker = "oi_full_pool_cancel";
+    let slow = format!("SELECT SLEEP(60) AS {marker}");
+    let activity = format!(
+        "SELECT count(*) FROM information_schema.processlist WHERE INFO LIKE '%{marker}%' \
+         AND INFO NOT LIKE '%information_schema.processlist%'"
+    );
+    let (outcome, cancel_at) = tokio::join!(runner.execute(&pool, &slow, 1, &stop), async {
+        for _ in 0..40 {
+            let live = monitor.rows(&activity, 1).await.unwrap();
+            if live[0][0].as_deref() == Some("1") {
+                let at = Instant::now();
+                stop.cancel();
+                return Some(at);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        stop.cancel();
+        None
+    });
+    let cancel_at = cancel_at.expect("the slow statement reached MySQL before cancellation");
+    assert!(cancel_at.elapsed() < Duration::from_secs(4), "cancel waited {:?} for a pool slot", cancel_at.elapsed());
+    assert_eq!(outcome.unwrap_err().kind, ErrorKind::Cancelled);
+    let active = monitor.rows(&activity, 1).await?;
+    assert_eq!(active, [[Some("0".into())]]);
     Ok(())
 }
 

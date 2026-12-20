@@ -156,19 +156,21 @@ impl Clients {
         Arc::new(WindowSink { clients: self.clone(), window })
     }
 
-    /// Runs the cleanup after client `kind` left (or was replaced), serialized with the others.
-    pub fn left(&self, host: &Host, kind: &ClientKind) {
+    /// Forgets connection `generation` and cleans up its windows under `transitions`,
+    /// unless a replacement connection already removed and cleaned up after it.
+    pub fn leave(&self, host: &Host, generation: u64) {
         let _one = self.transitions.lock();
+        let Some(kind) = self.remove(generation) else { return };
         let last = self.is_empty();
         host.clients_left(&|w| kind.own_window(w).is_some(), &|w| self.connected(w), last);
     }
 
-    /// Holds off client cleanups while a client replaces another (see [`Self::left`]).
+    /// Holds off client cleanups while a client replaces another (see [`Self::leave`]).
     pub fn transition(&self) -> parking_lot::MutexGuard<'_, ()> {
         self.transitions.lock()
     }
 
-    /// Like [`Self::left`] for a caller already holding [`Self::transition`]: `kind` is being
+    /// Like [`Self::leave`] for a caller already holding [`Self::transition`]: `kind` is being
     /// replaced by a connection of the same name, which has opened nothing yet.
     pub fn left_during_transition(&self, host: &Host, kind: &ClientKind) {
         let mine = |w: &str| kind.own_window(w).is_some();
@@ -183,17 +185,33 @@ impl Clients {
             .filter(|c| matches!(c.kind, ClientKind::Desktop(Some(_))))
             .chain(inner.iter().filter(|c| matches!(c.kind, ClientKind::Phone(_))))
             .chain(inner.iter().filter(|c| c.kind == ClientKind::Desktop(None)))
-            .find_map(|c| Some((c, c.kind.own_window(window)?)));
-        if let Some((client, own)) = target {
-            let _ = client.peer.notify("event", EventMessage { window: Some(own.to_owned()), event });
+            .find_map(|c| Some((c.peer.clone(), c.kind.own_window(window)?)));
+        drop(inner);
+        if let Some((peer, own)) = target {
+            let _ = peer.notify("event", EventMessage { window: Some(own.to_owned()), event });
         }
     }
 }
 
+fn is_utility_client(name: &str) -> bool {
+    name.starts_with("desktop-browse-") || name.starts_with("cli-") || name.ends_with("-plugin-sync")
+}
+
 impl PeerHandle for Clients {
-    /// The desktop that connected last: it answers the plugins' questions (secrets, sign-in).
+    /// The interactive desktop window that connected last: it answers the plugins' questions
+    /// (secrets, sign-in). Utility streams (`desktop-browse`, `cli-*`, `*-plugin-sync`) never
+    /// preempt an active interactive desktop client.
     fn current(&self) -> Option<Peer> {
-        self.inner.read().iter().rev().find(|c| matches!(c.kind, ClientKind::Desktop(_))).map(|c| c.peer.clone())
+        let inner = self.inner.read();
+        inner
+            .iter()
+            .rev()
+            .find(|c| {
+                matches!(&c.kind, ClientKind::Desktop(Some(name)) if !is_utility_client(name))
+                    || matches!(c.kind, ClientKind::Desktop(None))
+            })
+            .or_else(|| inner.iter().rev().find(|c| matches!(c.kind, ClientKind::Desktop(_))))
+            .map(|c| c.peer.clone())
     }
 
     fn install(&self, peer: Peer) -> (u64, Option<Peer>) {
@@ -233,5 +251,37 @@ mod tests {
         assert!(phone.server_window("main").is_err());
         assert_eq!(phone.own_window("mobile-abc-main"), Some("mobile-abc-main"));
         assert!(ClientKind::Pending.server_window("main").is_err());
+    }
+
+    #[tokio::test]
+    async fn current_peer_prefers_interactive_desktop_over_utility_streams() {
+        let clients = Clients::default();
+        let make_peer = || {
+            let (a, b) = tokio::io::duplex(256);
+            let (r, w) = tokio::io::split(a);
+            (Peer::connect(r, w, Arc::new(ide_jsonrpc::NoopHandler)), b)
+        };
+        let (main_peer, mut main_rx) = make_peer();
+        let (sync_peer, _sync_rx) = make_peer();
+        let (browse_peer, _browse_rx) = make_peer();
+
+        clients.add(main_peer.clone(), ClientKind::Desktop(Some("desk1.main".into())));
+        clients.add(sync_peer.clone(), ClientKind::Desktop(Some("desk1.main-plugin-sync".into())));
+        clients.add(browse_peer.clone(), ClientKind::Desktop(Some("desktop-browse-1".into())));
+
+        let current = clients.current().expect("current peer");
+        current.notify("ping", serde_json::json!({})).unwrap();
+        let mut buf = [0u8; 64];
+        let n = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            tokio::io::AsyncReadExt::read(&mut main_rx, &mut buf),
+        )
+        .await
+        .expect("interactive desktop peer should receive current() messages")
+        .unwrap();
+        assert!(n > 0);
+        main_peer.kill();
+        sync_peer.kill();
+        browse_peer.kill();
     }
 }

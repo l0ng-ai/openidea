@@ -26,8 +26,11 @@ export interface FileRef {
 }
 
 export interface ComposerDraft {
+  /** A removal lasts through this draft, then until the editor changes files. */
+  removedEditor?: { path: string; untilSend: boolean };
   targetProvider?: string;
   targetConfig?: AgentPrompt["targetConfig"];
+  swarm?: boolean;
   text: string;
   files: FileRef[];
   images: AgentImage[];
@@ -36,8 +39,10 @@ export interface ComposerDraft {
 }
 
 export const emptyDraft = (): ComposerDraft => ({
+  removedEditor: undefined,
   targetProvider: undefined,
   targetConfig: undefined,
+  swarm: undefined,
   text: "",
   files: [],
   images: [],
@@ -340,7 +345,7 @@ interface IndexMatch {
   path: string;
   relPath: string;
   score: number;
-  /** Matched characters of `relPath`. */
+  /** Matched UTF-16 indices of `relPath`. */
   indices?: number[];
 }
 
@@ -623,6 +628,7 @@ export function toPrompt(draft: ComposerDraft): AgentPrompt {
   });
   return {
     ...(draft.targetProvider && { targetProvider: draft.targetProvider }),
+    ...(draft.swarm && { swarm: true }),
     text: draft.text.trim(),
     files: files.map((f) => f.path),
     images: imagesInPromptOrder(draft.text, draft.images),
@@ -709,6 +715,42 @@ export function modelConfigOptions(config: readonly AgentConfigOption[]): AgentC
   return config.filter(isModelConfig);
 }
 
+/** The model option of an agent that reported none. */
+export const UNREPORTED_MODEL: AgentConfigOption = {
+  id: "model",
+  name: "Model",
+  category: "model",
+  description: null,
+  current: null,
+  values: [],
+  via: "option",
+};
+
+/**
+ * Adds the model IDs typed in for the agent to the models it lists, or to an empty list when it
+ * reported none. `null`: the agent only takes the models it lists.
+ */
+export function withCustomModels(
+  config: readonly AgentConfigOption[],
+  models: readonly string[] | null,
+): readonly AgentConfigOption[] {
+  if (!models) return config;
+  const listed = config.some((o) => o.category === "model") ? config : [...config, UNREPORTED_MODEL];
+  return listed.map((o) =>
+    o.category === "model"
+      ? {
+          ...o,
+          values: [
+            ...o.values,
+            ...models
+              .filter((id) => !o.values.some((v) => v.value === id))
+              .map((id) => ({ value: id, name: id, description: null })),
+          ],
+        }
+      : o,
+  );
+}
+
 /** The settings shown in the composer, in toolbar order. */
 export function mainOptions(config: readonly AgentConfigOption[]): AgentConfigOption[] {
   return [
@@ -733,7 +775,8 @@ export const modeOption = (config: readonly AgentConfigOption[]) => config.find(
 
 /**
  * An icon per permission mode, by what it lets the agent do (mode ids differ per agent:
- * Claude `acceptEdits`, Gemini `auto_edit`, Codex `full-access`…). Unknown modes ask.
+ * Claude `acceptEdits`, Gemini `auto_edit`, Codex `full-access`…). Unknown modes ask. Codex's
+ * `auto-review` has its own icon: a reviewer agent answers the requests `auto` puts to the user.
  */
 export function modeIcon(mode: string): string {
   const m =
@@ -746,6 +789,7 @@ export function modeIcon(mode: string): string {
   if (m.includes("bypass") || m === "yolo" || m.includes("fullaccess") || m === "dangerous") return "unlock";
   if (m.includes("readonly") || m === "ask" || m === "chat") return "eye";
   if (m.includes("edit") || m === "code") return "edit";
+  if (m === "autoreview") return "toolwindow-inspection";
   if (m === "auto" || m === "agent" || m.includes("autopilot")) return "run";
   return "lock";
 }
@@ -757,6 +801,8 @@ const isBypassOptionValue = (category: string | null | undefined, value: string)
   return false;
 };
 
+export const TASK_ONLY_APPROVAL = "openidea.approval";
+
 /** The settings that approve everything without asking (a bypass mode, permissions, or approvals), by option id. */
 export function bypassDefaults(config: readonly AgentConfigOption[]): Record<string, string> {
   const out: Record<string, string> = {};
@@ -766,7 +812,8 @@ export function bypassDefaults(config: readonly AgentConfigOption[]): Record<str
   const permissions = config.find((o) => o.category === "permissions");
   const allowAll = permissions?.values.find((v) => /^(on|true)$/i.test(v.value));
   if (permissions && allowAll) out[permissions.id] = allowAll.value;
-  const approval = config.find((o) => o.category === "approval");
+  // Newly supported client-side approvals require a task-level choice.
+  const approval = config.find((o) => o.category === "approval" && o.id !== TASK_ONLY_APPROVAL);
   if (approval?.values.some((v) => v.value === "bypass")) out[approval.id] = "bypass";
   return out;
 }
@@ -826,6 +873,13 @@ export function usageLabel(u: AgentUsage): {
 /** The usage-limit windows agents report, by the name they give them; others show that name. */
 const LIMIT_WINDOWS: Record<string, { short: string; name: string }> = {
   five_hour: { short: "5h", name: "5-hour limit" },
+  plan_usage: { short: "Plan", name: "Plan usage" },
+  key_limit: { short: "Key", name: "API key limit" },
+  cursor_auto: { short: "Auto", name: "Auto" },
+  cursor_api: { short: "API", name: "Other models" },
+  tokens: { short: "Tokens", name: "Tokens" },
+  requests: { short: "Requests", name: "Requests" },
+  monthly: { short: "1mo", name: "Monthly limit" },
   seven_day: { short: "7d", name: "Weekly limit" },
   seven_day_opus: { short: "7d Opus", name: "Weekly Opus limit" },
   seven_day_sonnet: { short: "7d Sonnet", name: "Weekly Sonnet limit" },
@@ -911,7 +965,7 @@ export function meterTone(percent: number): MeterTone | undefined {
   return undefined;
 }
 
-/** Structured fields for a usage-limit window, shared by inline badges and the detail popover. */
+/** Structured fields for a usage-limit window, shared by the tooltip and usage details. */
 export function limitParts(
   l: AgentLimit,
   now: number,
@@ -922,11 +976,14 @@ export function limitParts(
   resetIn: string | null;
   detail: string;
 } {
-  const known = LIMIT_WINDOWS[l.window];
-  const windowShort = known?.short ?? l.window;
+  const separator = l.window.lastIndexOf(" · ");
+  const prefix = separator < 0 ? "" : l.window.slice(0, separator + 3);
+  const id = l.window.slice(prefix.length);
+  const known = Object.hasOwn(LIMIT_WINDOWS, id) ? LIMIT_WINDOWS[id] : undefined;
+  const windowShort = known ? prefix + known.short : l.window;
   const percent = Math.min(100, Math.round(l.usedPercent ?? 0));
-  const name = known ? tx(known.name) : l.window;
-  const used = tx`${known ? txPart(known.name) : l.window}: ${percent}% used`;
+  const name = known ? prefix + tx(known.name) : l.window;
+  const used = tx`${known && !prefix ? txPart(known.name) : name}: ${percent}% used`;
   if (l.resetsMs == null) {
     return { windowShort, name, percent, resetIn: null, detail: used };
   }
@@ -951,7 +1008,7 @@ export function limitLabel(l: AgentLimit, now: number): { short: string; percent
 }
 
 /** `45m`, `2h 51m`, `5d 3h`. */
-function untilReset(ms: number): string {
+export function untilReset(ms: number): string {
   const m = Math.round(ms / 60_000);
   if (m < 60) return `${m}m`;
   const h = Math.floor(m / 60);

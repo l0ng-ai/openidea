@@ -18,7 +18,7 @@ import {
 } from "@/platform/workflowSettings";
 import { Button, Checkbox, IconButton, Input, Menu, type SelectOption, T } from "@/ui";
 import { FormGroup, NumberInput, Row, SearchLabel, Section, Select, SettingSelect, Toggle } from "../components/Form";
-import { useLabelMatch, useSetting } from "../components/context";
+import { useLabelMatch, usePageContext, useSetting, useSettingsFormFor } from "../components/context";
 import { selectPage, setQuery } from "../model/staging";
 import { MirrorPrefixRow } from "./DownloadSources";
 import { ReadAloudVoice } from "./ReadAloudVoice";
@@ -28,7 +28,9 @@ import styles from "./Workflow.module.css";
 import terminalStyles from "./TerminalSettings.module.css";
 import { tx } from "@/platform/i18n";
 import { DEFAULT_WORKFLOW, TERMINAL_MAX_FPS_OPTIONS } from "@/platform/workflowSettings";
+import { AGENT_IDLE_RELEASE_LIMITS } from "@/platform/agentSettings";
 import { DEFAULT_SETTINGS } from "../model/schema";
+import { updateWebSettings, useWebSettings } from "@/features/web/settings";
 
 export const TOOLS_GROUP = "Tools";
 
@@ -253,6 +255,7 @@ function TerminalOptions() {
         <Grid
           left={
             <>
+              <BoundToggle k="terminal.keepSshTabName" label="Keep SSH connection name as tab name" />
               <BoundToggle k="terminal.audibleBell" label="Audible bell" />
               <BoundToggle k="terminal.closeOnExit" label="Close session when it ends" />
               <BoundToggle k="terminal.mouseReporting" label="Mouse reporting" />
@@ -481,7 +484,7 @@ function ChatCodeFont() {
         <Row label="Font" stacked disabled={useDefault}>
           <span className={terminalStyles.fontPicker}>
             <FontPicker
-              value={family}
+              value={useDefault ? DEFAULT_SETTINGS.agents.codeFontFamily : family}
               onChange={setFamily}
               monoOnly={monoOnly}
               disabled={useDefault}
@@ -500,7 +503,7 @@ function ChatCodeFont() {
         </Row>
         <Row label="Fallback font" stacked hint="Used for characters the main font lacks." disabled={useDefault}>
           <FontPicker
-            value={fallback}
+            value={useDefault ? DEFAULT_SETTINGS.agents.codeFontFallback : fallback}
             onChange={setFallback}
             allowEmpty
             disabled={useDefault}
@@ -511,7 +514,7 @@ function ChatCodeFont() {
       <div className={terminalStyles.metrics}>
         <Row label="Size" disabled={useDefault}>
           <NumberInput
-            value={size}
+            value={useDefault ? DEFAULT_SETTINGS.agents.codeFontSize : size}
             onChange={setSize}
             {...L.agentCodeFontSize}
             step={1}
@@ -651,19 +654,31 @@ function ToolField({
   className?: string;
 }) {
   const id = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const insert = (macro: string) => {
+    const field = input.current;
+    const from = field?.selectionStart ?? value.length;
+    const to = field?.selectionEnd ?? from;
+    onChange(value.slice(0, from) + macro + value.slice(to));
+    requestAnimationFrame(() => {
+      field?.focus();
+      const arg = macro.indexOf("(");
+      const end = from + macro.length;
+      field?.setSelectionRange(arg < 0 ? end : from + arg + 1, arg < 0 ? end : end - 2);
+    });
+  };
   return (
     <Row label={label} htmlFor={id} className={className}>
       <span className={styles.toolField}>
         <Input
+          ref={input}
           id={id}
           mono={macros}
           value={value}
           placeholder={placeholder}
           onChange={(e) => onChange(e.target.value)}
         />
-        {macros && (
-          <MacroButton onInsert={(m) => onChange(value ? `${value}${value.endsWith(" ") ? "" : " "}${m}` : m)} />
-        )}
+        {macros && <MacroButton onInsert={insert} />}
       </span>
     </Row>
   );
@@ -837,6 +852,17 @@ const dictationOptions: OptionSpec[] = import.meta.env.VITE_OPENIDEA_PHONE
       },
     ];
 
+function BrowserPopupOption() {
+  const page = usePageContext();
+  const form = useSettingsFormFor(page.pageId, page.scope);
+  const saved = useWebSettings((s) => s.showBrowserPopup);
+  const popup = form.useExternal("showBrowserPopup", saved, async (value) => {
+    updateWebSettings({ showBrowserPopup: value });
+    return value;
+  });
+  return <Toggle label="Show browser popup in the editor" checked={popup.value} onChange={popup.set} />;
+}
+
 export const TOOLS_PAGES: PageSpec[] = [
   {
     id: "tools.database",
@@ -858,6 +884,16 @@ export const TOOLS_PAGES: PageSpec[] = [
           },
         ],
       },
+      {
+        title: "Data Editor and Viewer",
+        options: [
+          {
+            kind: "toggle",
+            key: "database.alternateRowColors",
+            label: "Alternate row colors",
+          },
+        ],
+      },
     ],
   },
   {
@@ -873,6 +909,12 @@ export const TOOLS_PAGES: PageSpec[] = [
         options: [
           { kind: "custom", label: "Start directory", component: StartDirectoryRow },
           { kind: "custom", label: "Environment variables", keywords: ["env"], component: EnvRow },
+          {
+            kind: "toggle",
+            key: "terminal.useProjectSdks",
+            label: "Use project SDKs in new terminals",
+            hint: "Adds selected SDK directories to the start of PATH unless you set PATH above. Python virtualenv activation is configured separately.",
+          },
         ],
       },
       {
@@ -905,6 +947,7 @@ export const TOOLS_PAGES: PageSpec[] = [
             kind: "custom",
             label: "Audible bell",
             keywords: [
+              "Keep SSH connection name as tab name",
               "Close session when it ends",
               "Mouse reporting",
               "Copy to clipboard on selection",
@@ -992,10 +1035,18 @@ export const TOOLS_PAGES: PageSpec[] = [
       "tokens",
       "meter",
       "send",
+      "open file",
+      "active file",
+      "editor context",
       "reasoning",
       "resume",
       "interrupted",
       "recovery",
+      "idle",
+      "timeout",
+      "release",
+      "cache",
+      "prompt cache",
       "network",
       "offline",
       "width",
@@ -1026,6 +1077,15 @@ export const TOOLS_PAGES: PageSpec[] = [
             hint: "Tasks waiting for tool permission or sharing a local checkout always ask before resuming.",
           },
           {
+            kind: "number",
+            key: "agents.idleReleaseMinutes",
+            label: "Stop idle resumable agents after",
+            ...AGENT_IDLE_RELEASE_LIMITS,
+            integer: true,
+            unit: "min",
+            hint: "Resumable agents restart automatically on your next message. 0 keeps them running until archived, the window closes, or OpenIDEA quits.",
+          },
+          {
             kind: "toggle",
             key: "agents.confirmTerminateOnClose",
             label: "Confirm before closing window with running agent tasks",
@@ -1042,6 +1102,12 @@ export const TOOLS_PAGES: PageSpec[] = [
             label: "While the agent works, sending",
             options: WHILE_RUNNING_OPTIONS,
             hint: "For the other choice, press ⌘↵ (or ⌘⇧↵ when sending with ⌘↵).",
+          },
+          {
+            kind: "toggle",
+            key: "agents.attachOpenFile",
+            label: "Attach the open editor file",
+            hint: "Shows the active editor file in the composer and sends its path with the prompt. Remove the chip to omit it for a message.",
           },
         ],
       },
@@ -1096,17 +1162,23 @@ export const TOOLS_PAGES: PageSpec[] = [
             key: "agents.fitWindowWidth",
             label: "Fit conversation to the window width",
           },
+          {
+            kind: "toggle",
+            key: "agents.optimizePromptButton",
+            label: "Show the Optimize Prompt button",
+            hint: "Sits left of Send in the message box.",
+          },
         ],
       },
       {
-        title: "Shown in the Task Header",
+        title: "Session Info",
         options: [
           { kind: "toggle", key: "agents.showContextUsage", label: "Context window usage" },
           {
             kind: "toggle",
             key: "agents.showUsageLimits",
             label: "Usage limits",
-            hint: "5-hour and weekly limits, when the agent reports them (Claude Code).",
+            hint: "Show subscription limits reported by the agent in chat.",
           },
           {
             kind: "toggle",
@@ -1206,6 +1278,57 @@ export const TOOLS_PAGES: PageSpec[] = [
             key: "toolDownloads.configuredRegistriesOnly",
             label: "Use only the configured package registries",
             hint: "For a company registry such as Nexus or Artifactory: installing tools and agents never retries against the public npm registry when the configured one refuses or misses a package, and the IDE fetches nothing from Maven Central, npm, PyPI or crates.io itself (the JUnit launcher, dependency version completion).",
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: "tools.mobilePairing",
+    title: "Mobile Pairing",
+    group: TOOLS_GROUP,
+    order: 591,
+    keywords: ["phone", "mobile", "pair", "pairing", "relay", "iroh", "qr", "ios", "android", "self-hosted"],
+    sections: [
+      {
+        title: "Pairing Relay",
+        options: [
+          {
+            kind: "text",
+            key: "mobile.relayUrls",
+            label: "Relay URLs",
+            placeholder: "https://relay.example:3340",
+            hint: "Relay servers that phones and this computer pair through, separated by commas. Defaults to the built-in relay (https://122.51.164.233); run your own relay to cut latency or when the built-in one is unreachable. The server and the phone read their own configuration. Takes effect after a restart.",
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: "tools.webBrowsers",
+    title: "Web Browsers and Preview",
+    group: TOOLS_GROUP,
+    order: 607,
+    keywords: [
+      "browser",
+      "browsers",
+      "popup",
+      "floating",
+      "preview",
+      "html",
+      "editor",
+      "toolbar",
+      "bar",
+      "open in browser",
+    ],
+    sections: [
+      {
+        options: [
+          {
+            kind: "custom",
+            label: "Show browser popup in the editor",
+            keywords: ["floating browser bar", "browser popup", "HTML editor", "preview button"],
+            component: BrowserPopupOption,
           },
         ],
       },

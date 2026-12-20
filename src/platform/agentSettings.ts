@@ -5,6 +5,10 @@ import { useProject } from "./project";
 
 type ResolvedAgentSettings = Required<AgentSettings>;
 
+/** Settings › Agents › General: default and bounds for `agents.idleReleaseMinutes` (0 = never release on idle). */
+export const DEFAULT_AGENT_IDLE_RELEASE_MINUTES = 5;
+export const AGENT_IDLE_RELEASE_LIMITS = { min: 0, max: 1440 };
+
 export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
   showContextUsage: true,
   showWorkTime: true,
@@ -12,6 +16,7 @@ export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
   showCost: false,
   smoothText: true,
   fitWindowWidth: false,
+  optimizePromptButton: true,
   dictationButton: true,
   readAloudVoice: "",
   readAloudSpeed: "normal",
@@ -29,11 +34,14 @@ export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
   expandToolOutput: false,
   sendWith: "enter",
   whileRunning: "queue",
+  attachOpenFile: true,
   newTaskApprovals: "bypass",
   networkRetryWindow: "1h",
   resumeInterrupted: "ask",
   confirmTerminateOnClose: true,
+  idleReleaseMinutes: DEFAULT_AGENT_IDLE_RELEASE_MINUTES,
   defaults: {},
+  customModels: {},
   mcpServers: {},
   mcpRegistryUrl: "",
   skills: {},
@@ -54,6 +62,12 @@ export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
     maxDirtyWorktrees: 5,
   },
   swarm: { machines: {}, memberModels: {}, memberEfforts: {} },
+  observability: {
+    enabled: true,
+    deadWeightMinSessions: 3,
+    otlpEndpoint: "",
+    otlpHeaders: {},
+  },
 };
 
 function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgentSettings {
@@ -64,6 +78,10 @@ function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgen
     automations: {
       ...DEFAULT_AGENT_SETTINGS.automations,
       ...Object.fromEntries(Object.entries(s?.automations ?? {}).filter(([, v]) => v !== undefined && v !== null)),
+    },
+    observability: {
+      ...DEFAULT_AGENT_SETTINGS.observability,
+      ...Object.fromEntries(Object.entries(s?.observability ?? {}).filter(([, v]) => v !== undefined && v !== null)),
     },
   };
 }

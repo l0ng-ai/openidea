@@ -151,6 +151,47 @@ it("leaves the offset alone when a row grows after the reader scrolled up", asyn
   expect(scroller.scrollTop).toBe(500);
 });
 
+it.each([
+  {
+    delta: 100,
+    mode: WheelEvent.DOM_DELTA_PIXEL,
+    nativeTop: 574,
+    scenario: "WebKit clamps the step to the previous frame",
+  },
+  {
+    delta: 3,
+    mode: WheelEvent.DOM_DELTA_LINE,
+    nativeTop: 600,
+    scenario: "a line wheel reaches the end before another chunk",
+  },
+])("resumes following when $scenario", async ({ delta, mode, nativeTop }) => {
+  const { scroller, grow } = await mount();
+  fireEvent.wheel(scroller, { deltaY: -100 });
+  scroller.scrollTop = 500;
+  fireEvent.scroll(scroller);
+
+  fireEvent.wheel(scroller, { deltaY: delta, deltaMode: mode });
+  scroller.scrollTop = nativeTop;
+  grow(1080);
+  fireEvent.scroll(scroller);
+  expect(scroller.scrollTop).toBe(680);
+  grow(1120);
+  expect(scroller.scrollTop).toBe(720);
+});
+
+it("lets an upward gesture cancel a pending return to the end", async () => {
+  const { scroller, grow } = await mount();
+  fireEvent.wheel(scroller, { deltaY: -100 });
+  scroller.scrollTop = 500;
+  fireEvent.scroll(scroller);
+  fireEvent.wheel(scroller, { deltaY: 120 });
+  fireEvent.wheel(scroller, { deltaY: -20 });
+  scroller.scrollTop = 580;
+  fireEvent.scroll(scroller);
+  grow(1080);
+  expect(scroller.scrollTop).toBe(580);
+});
+
 it("leaves an offset something else moved to onScroll", async () => {
   const { scroller, grow } = await mount();
   // Moved without its scroll event yet (Find centring a match): not pulled back by a resize.

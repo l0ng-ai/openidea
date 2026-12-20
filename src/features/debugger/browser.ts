@@ -96,7 +96,33 @@ export function browserLaunchConfig(rc: RunConfig, root: string): LaunchConfig |
   const url = browserUrl(p.url);
   if (!url) return null;
   // The session belongs to the project (its browser profile is the project's), wherever the web root is.
-  return { ...browserLaunch(rc.name, url, p.browser === "edge" ? "edge" : "chrome", webRootOf(p, root)), cwd: root };
+  const launch = browserLaunch(rc.name, url, p.browser === "edge" ? "edge" : "chrome", webRootOf(p, root));
+  // A browser program named in the configuration (imported from launch.json), relative to the project.
+  const program = p.runtimeExecutable?.trim();
+  if (program) {
+    const runtimeExecutable = isAbsolute(program) ? program : `${root.replace(/[\\/]$/, "")}/${program}`;
+    launch.extraJson = JSON.stringify({ ...JSON.parse(launch.extraJson!), runtimeExecutable });
+  }
+  return { ...launch, cwd: root };
+}
+
+/** The browsers that stand in for each debug browser, best first: Chromium builds for Chrome. */
+const DEBUG_BROWSER_PROGRAMS: Record<string, string[]> = {
+  "pwa-chrome": ["chrome", "chromium", "brave"],
+  "pwa-msedge": ["edge"],
+};
+
+/**
+ * `launch` with the browser program it runs: js-debug finds only Chrome or Edge in their usual
+ * places, so one installed elsewhere (Scoop) or a Chromium build in Chrome's stead is named here.
+ */
+export async function withBrowserExecutable(launch: LaunchConfig): Promise<LaunchConfig> {
+  const extra = JSON.parse(launch.extraJson ?? "{}") as { type?: string; runtimeExecutable?: string };
+  const ids = extra.type ? DEBUG_BROWSER_PROGRAMS[extra.type] : undefined;
+  if (!ids || extra.runtimeExecutable) return launch;
+  const browsers = await call(commands.webBrowsers()).catch(() => []);
+  const executable = ids.map((id) => browsers.find((b) => b.id === id)?.executable).find(Boolean);
+  return executable ? { ...launch, extraJson: JSON.stringify({ ...extra, runtimeExecutable: executable }) } : launch;
 }
 
 /** Chrome, or Edge when that is the one installed. */

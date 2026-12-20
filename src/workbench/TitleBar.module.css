@@ -217,6 +217,10 @@
   height: var(--stripe-icon-button);
   overflow: hidden;
 }
+/* Keep the first title and overflow control accessible as the toolbar labels shrink. */
+.menuMinimum {
+  flex-shrink: 0;
+}
 .mainMenuSlot ~ .tools {
   flex-shrink: 0;
 }
@@ -233,8 +237,10 @@
   display: flex;
   align-items: center;
 }
-/* Main menu › Separate toolbar: the titles in their own row below the title bar. */
+/* Main menu › Separate toolbar: the titles in their own row, the window's header above the
+   toolbar, with the caption buttons. */
 .menuRow {
+  --titlebar-pad-top: 0px;
   flex: none;
   display: flex;
   align-items: center;
@@ -242,6 +248,12 @@
   padding: 0 8px 0 10px;
   -webkit-user-select: none;
   user-select: none;
+}
+.menuRowCaptionsAtLeft {
+  padding-left: 0;
+}
+.menuRowCaptionsAtRight {
+  padding-right: 0;
 }
 /* The main menu titles. */
 .menuBar {
@@ -259,9 +271,19 @@
   color: var(--fg-strong);
   font-size: var(--fs-ui);
 }
+.menuOverflow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--titlebar-tool-button);
+  padding: 0;
+}
 .menuTitle:hover,
 .menuTitleOpen {
   background: var(--bg-toolbar-hover);
+}
+.menuBar:not([data-mnemonics]) .menuTitle u {
+  text-decoration: none;
 }
 .captions {
   flex: none;

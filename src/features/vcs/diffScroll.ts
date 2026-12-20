@@ -35,6 +35,12 @@ export function extent(view: EditorView, from: number, to: number): [number, num
   return from >= to ? [top, top] : [top, view.lineBlockAt(Math.min(to - 1, len)).bottom];
 }
 
+/** How far down `divider` its bands reach: the end of the panes' text, above a horizontal scrollbar both show. */
+export function bandHeight(divider: DOMRect, ...views: EditorView[]): number {
+  const scrollbars = views.map(({ scrollDOM }) => scrollDOM.offsetHeight - scrollDOM.clientHeight);
+  return divider.height - Math.min(...scrollbars);
+}
+
 /** First index in `[0, n)` for which `past` holds, given that it holds for a suffix. */
 function firstIndex(n: number, past: (i: number) => boolean): number {
   let lo = 0;
@@ -407,12 +413,10 @@ export class PaddedPanes implements DiffPanes {
     }
     if (this.wheelLeader) {
       this.moved[from] = null;
-      if (from === this.wheelLeader) {
-        this.leadWheel(from);
-        if (this.sync) this.follow(from);
-      } else if (this.sync) {
-        this.follow(this.wheelLeader);
-      }
+      // Keep the source until both panes are quiet, including the follower's delayed redraws.
+      this.leadWheel(this.wheelLeader);
+      if (from === this.wheelLeader) this.follow(from);
+      else this.settleFollower(this.wheelLeader);
       return;
     }
     const el = this.view(from).scrollDOM;
@@ -433,7 +437,7 @@ export class PaddedPanes implements DiffPanes {
     clearTimeout(this.wheelTimer);
   }
 
-  /** Brings the other pane back to `from` after it moved on its own during a navigation scroll (see UnalignedPanes). */
+  /** Brings the other pane back to `from` after it moved on its own during a wheel or navigation scroll (see UnalignedPanes). */
   private settleFollower(from: Side) {
     const to: Side = from === "a" ? "b" : "a";
     const top = this.view(from).scrollDOM.scrollTop;
@@ -782,12 +786,9 @@ export class UnalignedPanes implements DiffPanes {
       // Keep the actively wheel-scrolled pane in charge so follower measure adjustments never pull it back.
       const moved = this.moved[side];
       moved.top = moved.left = null;
-      if (side === this.wheelLeader) {
-        this.leadWheel(side);
-        if (this.sync) this.follow(side);
-      } else if (this.sync) {
-        this.follow(this.wheelLeader);
-      }
+      this.leadWheel(this.wheelLeader);
+      if (side === this.wheelLeader) this.follow(side);
+      else this.settleFollower(this.wheelLeader);
       this.schedule();
       return;
     }
@@ -802,21 +803,16 @@ export class UnalignedPanes implements DiffPanes {
   }
 
   /**
-   * Brings the other pane back to `from` after it moved on its own during a navigation scroll.
+   * Brings the other pane back to `from` after it moved on its own during a wheel or navigation scroll.
    * WebKit clamps a pane's scrollTop while CodeMirror redraws it after a far jump; setting it
    * again only repeats that, so this lets CodeMirror draw the lines there before it scrolls.
    */
   private settleFollower(from: Side) {
-    const to: Side = from === "a" ? "b" : "a";
-    const top = followTop(this.mv!, from);
-    const view = this.view(to);
-    if (Math.abs(view.scrollDOM.scrollTop - top) < 1) return;
-    this.moved[to].top = top;
-    scrollViewTo(view, top);
+    this.follow(from, true);
   }
 
   /** Scrolls the other pane to match `from`. */
-  private follow(from: Side) {
+  private follow(from: Side, settle = false) {
     const to: Side = from === "a" ? "b" : "a";
     const master = this.view(from);
     const el = this.view(to).scrollDOM;
@@ -827,9 +823,14 @@ export class UnalignedPanes implements DiffPanes {
     const keep = !!passed && !!this.wheelLeader && (el.scrollTop - top) * passed.dir > 1;
     if (!keep) this.passed[to] = null;
     if (!keep && Math.abs(el.scrollTop - top) >= 1) {
-      const before = el.scrollTop;
-      el.scrollTop = top;
-      if (el.scrollTop !== before) moved.top = el.scrollTop;
+      if (settle) {
+        moved.top = top;
+        scrollViewTo(this.view(to), top);
+      } else {
+        const before = el.scrollTop;
+        el.scrollTop = top;
+        if (el.scrollTop !== before) moved.top = el.scrollTop;
+      }
     }
     const left = master.scrollDOM.scrollLeft;
     if (el.scrollLeft !== left) {
@@ -849,7 +850,7 @@ export class UnalignedPanes implements DiffPanes {
     if (!mv) return;
     const rect = this.divider.getBoundingClientRect();
     const w = rect.width;
-    const h = rect.height;
+    const h = bandHeight(rect, mv.a, mv.b);
     if (!w || !h) return;
     this.svg.setAttribute("width", String(w));
     this.svg.setAttribute("height", String(h));
@@ -907,7 +908,7 @@ export class UnalignedPanes implements DiffPanes {
 }
 
 /** Scrolls `view` to `top` through CodeMirror, which draws and measures the lines there first. */
-function scrollViewTo(view: EditorView, top: number) {
+export function scrollViewTo(view: EditorView, top: number) {
   const y = top - docOffset(view);
   const block = view.lineBlockAtHeight(y);
   view.dispatch({ effects: EditorView.scrollIntoView(block.from, { y: "start", yMargin: block.top - y }) });

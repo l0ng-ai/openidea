@@ -764,3 +764,24 @@ test("Find Usages and Show Usages work on a declaration in the working-copy pane
   await expect(diffTab).toBeVisible();
   await expect.poll(async () => (await requests()).length).toBe(2);
 });
+
+test("Escape twice closes two diff tabs without refocusing by hand", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const inputPath = "/src/features/vcs/diffInput.ts";
+    const { openDiff } = await import(inputPath);
+    for (const name of ["a.ts", "b.ts"]) {
+      await openDiff({
+        path: `/dev/acme-api/${name}`,
+        left: { type: "text", text: "before", label: "HEAD" },
+        right: { type: "text", text: "after", label: "Working tree" },
+      });
+    }
+  });
+  const tabs = page.getByRole("tablist", { name: "Editor tabs" }).getByRole("tab");
+  await expect(tabs).toHaveCount(2);
+  await expect(page.locator("[data-editor-focus] .cm-content:focus")).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(tabs).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(tabs).toHaveCount(0);
+});

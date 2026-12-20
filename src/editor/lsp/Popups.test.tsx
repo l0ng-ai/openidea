@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { Location } from "@/bindings";
 import { registerAction } from "@/platform/actions";
@@ -6,6 +6,7 @@ import { useI18n } from "@/platform/i18n";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import * as openUrl from "@/platform/openUrl";
 import { usePlatform } from "@/platform/platformInfo";
+import "./semantic/kotlin";
 
 const openFile = vi.fn(async () => undefined);
 const show = vi.fn();
@@ -20,10 +21,12 @@ vi.mock("@/workbench/contributions", async (orig) => {
 });
 
 const { LspPopups, DocumentationWindow } = await import("./Popups");
-const { closePopup, openPopup, updatePopup, useLspPopup } = await import("./popupStore");
+const { closePopup, focusPopup, openPopup, updatePopup, useLspPopup } = await import("./popupStore");
 const { useDocWindow, hoverDoc, pushHistory, stepHistory, hoverCandidates } = await import("./docs");
 const { mountHoverDoc } = await import("./DocView");
 const { hoverSource } = await import("./hover");
+import type { ListPopupItem, ListPreview, LspPopup } from "./popupStore";
+import popupStyles from "@/ui/Popup.module.css";
 import { registerImportsOnPasteActions } from "./importsOnPaste";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
@@ -39,6 +42,7 @@ afterEach(() => {
     closePopup();
     useDocWindow.setState({ entries: [], index: 0, themeClasses: "" });
   });
+  localStorage.clear();
   vi.restoreAllMocks();
   vi.clearAllMocks();
 });
@@ -78,6 +82,19 @@ describe("imports on paste dialog", () => {
 });
 
 describe("list popup", () => {
+  it("shows no header row for an untitled list", () => {
+    openPopup({
+      kind: "list",
+      anchor: { x: 0, y: 0 },
+      title: "",
+      compact: true,
+      items: [{ id: "a", label: "CK", run: vi.fn() }],
+    });
+    const { container } = render(<LspPopups />);
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["CK"]);
+    expect(container.ownerDocument.querySelector("[class*=listHeader]")).toBeNull();
+  });
+
   it("numbers rows 1-9 and runs a row by its number", () => {
     const run = vi.fn();
     openPopup({
@@ -188,6 +205,132 @@ describe("list popup", () => {
     expect(document.activeElement).toBe(screen.getByRole("listbox"));
   });
 
+  it("resizes target choosers by their edges and corner within bounds and remembers the size", () => {
+    const items = [
+      {
+        id: "0",
+        label: "OrderServiceImpl",
+        target: { container: null, path: "src/main/java/com/acme/orders/OrderServiceImpl.java:10" },
+        run: vi.fn(),
+      },
+      {
+        id: "1",
+        label: "CachedOrderService",
+        target: { container: null, path: "src/main/java/com/acme/orders/CachedOrderService.java:12" },
+        run: vi.fn(),
+      },
+    ];
+    openPopup({
+      kind: "list",
+      anchor: { x: 40, y: 40 },
+      title: "Choose Implementation of OrderService (2 found)",
+      targetKind: "implementation",
+      items,
+    });
+    render(<LspPopups />);
+    const popup = screen.getByRole("dialog", { name: "Choose Implementation of OrderService (2 found)" });
+    // Before resizing, the popup keeps its default CSS variable width and has no data-resized attribute.
+    expect(popup.hasAttribute("data-resized")).toBe(false);
+    expect(popup.style.width).toBe("");
+    expect(popup.style.getPropertyValue("--list-width")).toMatch(/^\d+px$/);
+
+    popup.getBoundingClientRect = () =>
+      new DOMRect(40, 40, parseFloat(popup.style.width) || 600, parseFloat(popup.style.height) || 320);
+
+    const drag = (handle: Element, dx: number, dy: number) => {
+      fireEvent.pointerDown(handle, { button: 0, clientX: 0, clientY: 0 });
+      fireEvent.pointerMove(window, { buttons: 1, clientX: dx, clientY: dy });
+      fireEvent.pointerUp(window);
+      return [popup.style.width, popup.style.height];
+    };
+
+    // Corner resize grows beyond the 720px default cap.
+    expect(drag(screen.getByRole("separator", { name: "Resize" }), 240, 160)).toEqual(["840px", "480px"]);
+    expect(popup.hasAttribute("data-resized")).toBe(true);
+    // Right edge changes width only; bottom edge changes height only.
+    expect(drag(popup.querySelector(`.${popupStyles.resizeRight}`)!, -40, 90)).toEqual(["800px", "480px"]);
+    expect(drag(popup.querySelector(`.${popupStyles.resizeBottom}`)!, 90, -60)).toEqual(["800px", "420px"]);
+    expect(JSON.parse(localStorage.getItem("openidea.lsp.targetPopupSize.implementation")!)).toEqual({
+      w: 800,
+      h: 420,
+    });
+
+    // Clamps to minimum bounds when shrunk past them.
+    expect(drag(screen.getByRole("separator", { name: "Resize" }), -2000, -2000)).toEqual(["280px", "76px"]);
+    expect(JSON.parse(localStorage.getItem("openidea.lsp.targetPopupSize.implementation")!)).toEqual({ w: 280, h: 76 });
+
+    fireEvent.keyDown(screen.getByRole("listbox"), { key: "ArrowDown" });
+    fireEvent.keyDown(screen.getByRole("listbox"), { key: "Enter" });
+    expect(items[1]!.run).toHaveBeenCalledOnce();
+
+    // Another chooser has its own remembered size.
+    localStorage.setItem("openidea.lsp.targetPopupSize.declaration", JSON.stringify({ w: 860, h: 500 }));
+    act(() =>
+      openPopup({
+        kind: "list",
+        anchor: { x: 40, y: 40 },
+        title: "Choose Declaration of OrderService (2 found)",
+        items,
+      }),
+    );
+    const reopened = screen.getByRole("dialog", { name: "Choose Declaration of OrderService (2 found)" });
+    expect([reopened.style.width, reopened.style.height]).toEqual(["860px", "500px"]);
+    expect(reopened.hasAttribute("data-resized")).toBe(true);
+  });
+
+  it("clamps oversized remembered target chooser sizes to the window and ignores corrupt storage", () => {
+    const items = [{ id: "0", label: "A", target: { container: null, path: "src/A.java:1" }, run: vi.fn() }];
+    localStorage.setItem("openidea.lsp.targetPopupSize.declaration", JSON.stringify({ w: 9999, h: 9999 }));
+    openPopup({ kind: "list", anchor: { x: 20, y: 20 }, title: "Choose Declaration", items });
+    render(<LspPopups />);
+    const clamped = screen.getByRole("dialog", { name: "Choose Declaration" });
+    expect([clamped.style.width, clamped.style.height]).toEqual([
+      `${window.innerWidth - 12}px`,
+      `${window.innerHeight - 12}px`,
+    ]);
+
+    for (const bad of ["{bad json", JSON.stringify({ w: -10, h: 200 }), JSON.stringify({ w: "wide", h: 200 })]) {
+      localStorage.setItem("openidea.lsp.targetPopupSize.declaration", bad);
+      act(() => openPopup({ kind: "list", anchor: { x: 20, y: 20 }, title: "Choose Declaration", items }));
+      const popup = screen.getByRole("dialog", { name: "Choose Declaration" });
+      expect(popup.hasAttribute("data-resized")).toBe(false);
+      expect(popup.style.width).toBe("");
+    }
+  });
+
+  it("leaves non-target list popups non-resizable and keeps Copy Path independent of target chooser size", () => {
+    localStorage.setItem("openidea.lsp.targetPopupSize.declaration", JSON.stringify({ w: 900, h: 500 }));
+    openPopup({
+      kind: "list",
+      anchor: { x: 0, y: 0 },
+      title: "Refactor This",
+      compact: true,
+      items: [{ id: "a", label: "Rename…", run: vi.fn() }],
+    });
+    render(<LspPopups />);
+    const refactor = screen.getByRole("dialog", { name: "Refactor This" });
+    expect(screen.queryByRole("separator", { name: "Resize" })).toBeNull();
+    expect(refactor.hasAttribute("data-resized")).toBe(false);
+
+    act(() =>
+      openPopup({
+        kind: "list",
+        anchor: { x: 0, y: 0 },
+        title: "Copy Path/Reference…",
+        layout: "copyPath",
+        items: [{ id: "a", label: "Absolute Path", preview: "/p/A.java", run: vi.fn() }],
+      }),
+    );
+    const copyPath = screen.getByRole("dialog", { name: "Copy Path/Reference…" });
+    expect(screen.getByRole("separator", { name: "Resize" })).toBeInTheDocument();
+    expect(copyPath.hasAttribute("data-resized")).toBe(false);
+    copyPath.getBoundingClientRect = () => new DOMRect(0, 0, 500, 200);
+    fireEvent.pointerDown(screen.getByRole("separator", { name: "Resize" }), { button: 0, clientX: 0, clientY: 0 });
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 80, clientY: 40 });
+    fireEvent.pointerUp(window);
+    expect(JSON.parse(localStorage.getItem("openidea.lsp.targetPopupSize.declaration")!)).toEqual({ w: 900, h: 500 });
+  });
+
   it("pins the results elsewhere from the header button", () => {
     const pin = vi.fn();
     openPopup({
@@ -226,6 +369,168 @@ describe("list popup", () => {
       vi.useRealTimers();
     }
   });
+
+  describe("preview panel while moving between rows", () => {
+    const UNAVAILABLE = "Preview isn't available for this action";
+    const row = (id: string) => ({ id, label: `Action ${id}`, run: vi.fn() });
+    const text = (value: string): ListPreview => ({ kind: "text", text: value });
+    const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    const move = (key: "ArrowDown" | "ArrowUp") => fireEvent.keyDown(screen.getByRole("listbox"), { key });
+    const panel = () => screen.queryByRole("region", { name: "Preview" });
+    const width = () => screen.getByRole("dialog", { name: "Intentions" }).style.width;
+    const open = (popup: Partial<Extract<LspPopup, { kind: "list" }>>) => {
+      openPopup({
+        kind: "list",
+        anchor: { x: 0, y: 0 },
+        title: "Intentions",
+        items: [row("a"), row("b")],
+        hasPreview: (item) => !item.id.startsWith("local"),
+        ...popup,
+      });
+      render(<LspPopups />);
+    };
+
+    beforeEach(() => void vi.useFakeTimers());
+    afterEach(() => void vi.useRealTimers());
+
+    it("keeps the previous preview and the width until the next preview is ready", async () => {
+      open({ preview: async (item) => text(`preview ${item.id}`) });
+      const opened = width();
+      await tick(200);
+      expect(panel()).toHaveTextContent("preview a");
+      expect(panel()).not.toHaveAttribute("aria-busy");
+
+      move("ArrowDown");
+      expect(panel()).toHaveTextContent("preview a");
+      expect(panel()).toHaveAttribute("aria-busy", "true");
+      expect(width()).toBe(opened);
+      await tick(200);
+      expect(panel()).toHaveTextContent("preview b");
+      expect(panel()).not.toHaveAttribute("aria-busy");
+      expect(width()).toBe(opened);
+    });
+
+    it("shows a loading hint over the previous preview only when the next one is slow", async () => {
+      open({ preview: (item) => (item.id === "a" ? Promise.resolve(text("preview a")) : new Promise(() => {})) });
+      await tick(200);
+      move("ArrowDown");
+      await tick(200);
+      expect(screen.queryByRole("status")).toBeNull();
+      await tick(500);
+      expect(screen.getByRole("status", { name: "Loading preview…" })).toBeInTheDocument();
+      expect(panel()).toHaveTextContent("preview a");
+    });
+
+    it("shows no empty panel while the first preview loads", async () => {
+      open({ preview: () => new Promise(() => {}) });
+      await tick(200);
+      expect(panel()).toBeNull();
+      await tick(500);
+      expect(panel()).toContainElement(screen.getByRole("status", { name: "Loading preview…" }));
+    });
+
+    it("never opens the panel for rows without a preview", async () => {
+      const preview = vi.fn(async () => text("preview"));
+      open({ items: [row("local1"), row("local2")], preview });
+      const closed = width();
+      await tick(200);
+      move("ArrowDown");
+      expect(panel()).toBeNull();
+      await tick(200);
+      expect(panel()).toBeNull();
+      expect(width()).toBe(closed);
+      expect(preview).not.toHaveBeenCalled();
+    });
+
+    it("keeps the open panel on a row without a preview and says so", async () => {
+      open({ items: [row("a"), row("local")], preview: async () => text("preview a") });
+      const opened = width();
+      await tick(200);
+      move("ArrowDown");
+      expect(panel()).toHaveTextContent(UNAVAILABLE);
+      expect(panel()).not.toHaveAttribute("aria-busy");
+      expect(width()).toBe(opened);
+      fireEvent.keyDown(screen.getByRole("listbox"), { key: "z" });
+      expect(panel()).toBeNull();
+      expect(width()).toBe(opened);
+    });
+
+    it("shows a row's preview again at once, without asking for it twice", async () => {
+      const preview = vi.fn(async (item: ListPopupItem) => text(`preview ${item.id}`));
+      open({ preview });
+      await tick(200);
+      move("ArrowDown");
+      await tick(200);
+      move("ArrowUp");
+      expect(panel()).toHaveTextContent("preview a");
+      expect(panel()).not.toHaveAttribute("aria-busy");
+      await tick(200);
+      expect(preview).toHaveBeenCalledTimes(2);
+    });
+
+    it("ignores a late answer for a row already left", async () => {
+      const answers = new Map<string, (preview: ListPreview) => void>();
+      const signals = new Map<string, AbortSignal>();
+      open({
+        preview: (item, signal) => {
+          signals.set(item.id, signal);
+          return new Promise((resolve) => answers.set(item.id, resolve));
+        },
+      });
+      await tick(200);
+      move("ArrowDown");
+      expect(signals.get("a")!.aborted).toBe(true);
+      await tick(200);
+      answers.get("b")!(text("preview b"));
+      await tick(0);
+      answers.get("a")!(text("preview a"));
+      await tick(0);
+      expect(panel()).toHaveTextContent("preview b");
+      move("ArrowUp");
+      expect(panel()).toHaveAttribute("aria-busy", "true");
+    });
+
+    it("asks again after a failure", async () => {
+      const preview = vi.fn(async (item: ListPopupItem) => {
+        if (item.id === "a" && preview.mock.calls.length === 1) throw new Error("boom");
+        return text(`preview ${item.id}`);
+      });
+      open({ preview });
+      await tick(200);
+      expect(panel()).toHaveTextContent("Could not load the preview");
+      move("ArrowDown");
+      await tick(200);
+      move("ArrowUp");
+      await tick(200);
+      expect(panel()).toHaveTextContent("preview a");
+    });
+
+    it("drops cached previews when the items are replaced, even under the same id", async () => {
+      let version = 1;
+      const preview = vi.fn(async (item: ListPopupItem) => text(`preview ${item.id}${version}`));
+      open({ preview });
+      await tick(200);
+      expect(panel()).toHaveTextContent("preview a1");
+      version = 2;
+      act(() => updatePopup("list", { items: [row("a"), row("b")] }));
+      expect(panel()).toHaveAttribute("aria-busy", "true");
+      await tick(200);
+      expect(panel()).toHaveTextContent("preview a2");
+    });
+
+    it("drops cached previews when the document they were computed from changes", async () => {
+      let doc = 1;
+      open({ preview: async (item) => text(`preview ${item.id}${doc}`), previewSource: () => doc });
+      await tick(200);
+      move("ArrowDown");
+      await tick(200);
+      doc = 2;
+      move("ArrowUp");
+      expect(panel()).toHaveAttribute("aria-busy", "true");
+      await tick(200);
+      expect(panel()).toHaveTextContent("preview a2");
+    });
+  });
 });
 
 describe("documentation", () => {
@@ -240,6 +545,63 @@ describe("documentation", () => {
 
   it("asks about the declared name when a link points at the start of a declaration", () => {
     expect(hoverCandidates("export class Foo extends Bar {", 0)).toEqual([0, 13, 25]);
+  });
+
+  it("lays out a long Kotlin data class one property per line, leaving KDoc examples alone", async () => {
+    const fields = [
+      "val region: String",
+      "val tags: Map<String, List<Pair<Int, String>>> = ...",
+      'val service: String? = "door, to door"',
+      "val onChange: (Int, String) -> Unit = ...",
+    ];
+    const signature = `data class DeliveryOptions(${fields.join(", ")})`;
+    const fence = ["```kotlin", signature, "```"].join("\n");
+    const markup = { kind: "markdown" as const, value: [fence, "Example", fence].join("\n\n") };
+    openPopup({
+      kind: "doc",
+      anchor: { x: 0, y: 0 },
+      entries: [{ markup, language: "kotlin" }],
+      index: 0,
+      themeClasses: "",
+    });
+    render(<LspPopups />);
+    await vi.waitFor(() => expect(document.querySelectorAll("[data-lsp-doc] pre code")).toHaveLength(2));
+    const [declaration, example] = document.querySelectorAll("[data-lsp-doc] pre code");
+    expect(declaration!.textContent).toBe(`data class DeliveryOptions(\n    ${fields.join(",\n    ")}\n)`);
+    expect(example!.textContent).toBe(signature);
+  });
+
+  it("scrolls the focused documentation popup by line and page without claiming modified keys", () => {
+    openPopup({
+      kind: "doc",
+      anchor: { x: 0, y: 0 },
+      entries: [{ markup: { kind: "plaintext", value: "Long documentation" }, language: null }],
+      index: 0,
+      themeClasses: "",
+    });
+    render(<LspPopups />);
+    const frame = document.querySelector<HTMLElement>('[data-lsp-doc="popup"]')!;
+    const body = screen.getByText("Long documentation").closest(".cm-lsp-markdown")!.parentElement!;
+    Object.defineProperty(body, "clientHeight", { value: 300 });
+    expect(frame).not.toHaveFocus();
+    act(() => focusPopup());
+    expect(frame).toHaveFocus();
+    expect(fireEvent.keyDown(frame, { key: "PageDown", shiftKey: true })).toBe(true);
+    expect(body.scrollTop).toBe(0);
+    expect(fireEvent.keyDown(frame, { key: "PageDown" })).toBe(false);
+    expect(body.scrollTop).toBe(300);
+    fireEvent.keyDown(frame, { key: "ArrowDown" });
+    expect(body.scrollTop).toBeGreaterThan(300);
+    fireEvent.keyDown(frame, { key: "ArrowUp" });
+    expect(body.scrollTop).toBe(300);
+    fireEvent.keyDown(frame, { key: "PageUp" });
+    expect(body.scrollTop).toBe(0);
+
+    const more = screen.getByRole("button", { name: "More Actions" });
+    more.focus();
+    expect(more).toHaveFocus();
+    expect(fireEvent.keyDown(more, { key: "PageDown" })).toBe(true);
+    expect(body.scrollTop).toBe(0);
   });
 
   it("walks the popup history with ← / → and opens the source with F4", async () => {
@@ -344,6 +706,24 @@ describe("documentation", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: /^Back/ }));
     fireEvent.click(more);
     expect(external()).not.toBeInTheDocument();
+  });
+
+  it("replaces the displayed document when a second popup moves to the same history slot", () => {
+    const text = (value: string) => ({ markup: { kind: "plaintext" as const, value }, language: null });
+    useDocWindow.setState({ entries: [text("First document")], index: 0, themeClasses: "" });
+    openPopup({ kind: "doc", anchor: { x: 0, y: 0 }, entries: [text("Second document")], index: 0, themeClasses: "" });
+    const { container } = render(
+      <>
+        <LspPopups />
+        <DocumentationWindow />
+      </>,
+    );
+    const frame = container.querySelector<HTMLElement>('[data-lsp-doc="window"]')!;
+    expect(frame).toHaveTextContent("First document");
+    fireEvent.click(screen.getByRole("button", { name: "More Actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Show in Documentation Tool Window/ }));
+    expect(frame).toHaveTextContent("Second document");
+    expect(frame).not.toHaveTextContent("First document");
   });
 
   it("navigates the popup history from More Actions and moves it to the Documentation tool window", () => {

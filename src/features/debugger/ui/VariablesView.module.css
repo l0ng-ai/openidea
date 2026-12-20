@@ -141,6 +141,25 @@
   color: var(--fg-subtle);
 }
 
+.mark {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 30%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-small);
+  background: var(--accent-soft);
+  color: var(--link);
+  font-family: var(--font-ui);
+  font-weight: 500;
+}
+
+:global(:root[data-theme^="dark"]) :global([aria-selected="true"]) .mark {
+  background: color-mix(in srgb, var(--bg-app) 45%, transparent);
+  color: var(--fg-strong);
+}
+
 .error {
   color: var(--danger);
   overflow: hidden;

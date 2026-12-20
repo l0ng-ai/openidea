@@ -277,6 +277,31 @@ fn searches_ignored_and_hidden_files_but_not_ignored_folders() {
 }
 
 #[test]
+fn directory_scope_keeps_the_projects_ignore_rules_below_a_folder_they_do_not_exclude() {
+    let p = project(&[
+        (".gitignore", b"node_modules/\n"),
+        ("web/app.js", b"needle\n"),
+        ("web/node_modules/lib/index.js", b"needle\n"),
+    ]);
+    let scope = SearchScope::Directory { path: ide_core::IpcPath(p.path().join("web")) };
+    let (views, _) = run(p.path(), &SearchQuery { scope, ..query("needle") });
+    assert_eq!(paths(&views), ["web/app.js"]);
+}
+
+#[test]
+fn directory_scope_searches_recursively_inside_an_ignored_folder() {
+    let p = project(&[
+        (".gitignore", b"venv/\n"),
+        ("venv/pkg/one.py", b"needle\n"),
+        ("venv/pkg/nested/two.py", b"needle\n"),
+    ]);
+    let scope = SearchScope::Directory { path: ide_core::IpcPath(p.path().join("venv/pkg")) };
+    let (views, summary) = run(p.path(), &SearchQuery { scope, ..query("needle") });
+    assert_eq!(paths(&views), ["venv/pkg/nested/two.py", "venv/pkg/one.py"]);
+    assert_eq!(summary.matches, 2);
+}
+
+#[test]
 fn nested_repository_ignores_outer_repository_rules() {
     // #1254: the opened project is a Git repository inside a folder its parent repository ignores.
     let p = project(&[
@@ -933,7 +958,42 @@ fn a_directory_scope_lifts_only_its_containing_project_marks() {
 
 #[cfg(unix)]
 #[test]
-fn a_marked_directory_link_cannot_extend_the_search_beyond_its_project() {
+fn explicitly_searching_a_marked_external_link_keeps_other_exclusions() {
+    let p = project(&[("local.txt", b"hit")]);
+    let shared = project(&[
+        ("src/keep.txt", b"hit"),
+        ("src/skip.log", b"hit"),
+        ("private/secret.txt", b"hit"),
+        (".git/objects/file", b"hit"),
+    ]);
+    let other = project(&[("outside.txt", b"hit")]);
+    std::os::unix::fs::symlink(shared.path(), p.path().join("tools")).unwrap();
+    std::os::unix::fs::symlink(other.path(), shared.path().join("nested")).unwrap();
+    std::os::unix::fs::symlink(shared.path().join(".git/objects"), p.path().join("metadata")).unwrap();
+    let find = |scope: SearchScope, marked: &[String]| {
+        let mut exclude = scope.project_path_masks(p.path(), marked);
+        exclude.push("*.log".into());
+        run(p.path(), &SearchQuery { scope, exclude, ..query("hit") }).0
+    };
+    let directory = |dir: &str| SearchScope::Directory { path: p.path().join(dir).into() };
+    for mut marks in [vec![], vec!["/tools".into()]] {
+        assert_eq!(paths(&find(SearchScope::Project, &marks)), ["local.txt"]);
+        assert_eq!(paths(&find(directory("tools"), &marks)), ["tools/private/secret.txt", "tools/src/keep.txt"]);
+        assert_eq!(paths(&find(directory("tools/private"), &marks)), ["tools/private/secret.txt"]);
+        marks.push("/tools/private".into());
+        assert_eq!(paths(&find(directory("tools"), &marks)), ["tools/src/keep.txt"]);
+        assert_eq!(paths(&find(directory("tools/private"), &marks)), ["tools/private/secret.txt"]);
+        assert_eq!(paths(&find(SearchScope::Project, &marks)), ["local.txt"]);
+    }
+    let marked = ["/tools".into(), "/metadata".into()];
+    assert_eq!(paths(&find(directory("tools/src"), &marked)), ["tools/src/keep.txt"]);
+    assert!(find(directory("tools/nested"), &marked).is_empty());
+    assert!(find(directory("metadata"), &marked).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_marked_internal_link_cannot_extend_the_search_beyond_its_project() {
     let p = project(&[("src/a", b"hit"), ("src/private/b", b"hit"), (".git/objects/c", b"hit")]);
     let outside = project(&[("sub/d", b"hit")]);
     let link = |from: &Path, to: &str| std::os::unix::fs::symlink(from, p.path().join(to)).unwrap();

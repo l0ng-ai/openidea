@@ -10,7 +10,7 @@ import type { PluginEvent, PluginUpdate } from "@/bindings";
 import { useEditorRegistry } from "@/editor/api";
 import { refreshLanguageInfos } from "@/editor/core/cm/languages";
 import { clearBackoffs } from "@/editor/lsp/availability";
-import { endpointsChanged, notifications } from "@/workbench/contributions";
+import { endpointsChanged, notifications, runConfigurationsChanged } from "@/workbench/contributions";
 import { projectViewPaneId, refreshProjectView, selectInProjectView } from "@/workbench/projectViewPanes";
 import { languageListChanged } from "@/platform/languageList";
 import { executeAction } from "@/platform/actions";
@@ -22,7 +22,7 @@ import { handleRuntimeEvent, refreshEventKinds, startRuntimeUi } from "./runtime
 import {
   compareVersions,
   grantPlugin,
-  runPluginCommand,
+  isLive,
   refreshPlugins,
   setActivePluginTheme,
   syncPluginsAcrossWindows,
@@ -97,13 +97,29 @@ export function expireInstalledUpdates(): () => void {
   });
 }
 
+function isPluginDisabledInWindow(pluginId: string): boolean {
+  const plugin = usePlugins.getState().plugins.find((p) => p.id === pluginId);
+  return !!plugin && !isLive(plugin.status);
+}
+
 export function handlePluginEvent(e: PluginEvent) {
+  if (
+    "pluginId" in e &&
+    typeof e.pluginId === "string" &&
+    e.type !== "consentRequested" &&
+    isPluginDisabledInWindow(e.pluginId)
+  ) {
+    return;
+  }
   switch (e.type) {
     case "commandsChanged":
       scheduleRefresh();
       break;
     case "endpointsChanged":
       if (e.root === useProject.getState().project?.root) endpointsChanged();
+      break;
+    case "runConfigurationsChanged":
+      if (e.root === useProject.getState().project?.root) runConfigurationsChanged();
       break;
     case "projectViewRefresh":
       refreshProjectView(projectViewPaneId(e.pluginId, e.viewId), e.directory);
@@ -118,21 +134,6 @@ export function handlePluginEvent(e: PluginEvent) {
     case "updatesAvailable":
       announceUpdates(e.updates);
       break;
-    case "notification": {
-      const name = usePlugins.getState().plugins.find((p) => p.id === e.pluginId)?.name ?? e.pluginId;
-      notifications().notify({
-        group: "plugins",
-        level: e.level,
-        title: e.title || name,
-        body: e.body || undefined,
-        verbatim: true,
-        actions: e.actions.map((a) => ({
-          label: a.label,
-          run: () => void runPluginCommand(e.pluginId, a.command, a.argument),
-        })),
-      });
-      break;
-    }
     case "themeChanged":
       setActivePluginTheme(e.theme);
       break;

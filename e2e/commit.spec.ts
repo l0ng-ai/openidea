@@ -55,6 +55,28 @@ async function stubRepository(page: Page) {
   }, ROOT);
 }
 
+test("commit message completes included files automatically and on Ctrl+Space", async ({ workbench: page }) => {
+  await openFromTree(page, "build.gradle.kts");
+  await stubRepository(page);
+  await page.keyboard.press("Meta+k");
+  const message = page.getByRole("textbox", { name: "Commit message" });
+  await expect(message).toBeFocused();
+  const list = page.getByRole("listbox", { name: "Included files" });
+  await page.keyboard.type("Fix buil");
+  await expect(list).toBeHidden();
+  await page.keyboard.press("d");
+  await expect(list.getByRole("option", { name: "build.gradle.kts" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(message).toBeFocused();
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Control+Space");
+  await expect(list).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(list).toBeHidden();
+  await expect(message).toHaveText("Fix build.gradle.kts");
+  await expect(message).toBeFocused();
+});
+
 test("⌘K commits the checked changes with the typed message", async ({ workbench: page }) => {
   await openFromTree(page, "build.gradle.kts");
   await stubRepository(page);
@@ -83,6 +105,55 @@ test("⌘K commits the checked changes with the typed message", async ({ workben
   expect((committed!.options as { stage: string[] }).stage).toEqual([`${ROOT}/build.gradle.kts`]);
   expect(await ipcCalls(page, "vcs_stage")).toHaveLength(0);
   await expect(changes.getByRole("checkbox", { name: "Include build.gradle.kts in commit" })).toBeHidden();
+});
+
+test("the Commit badge clears after committing even when branch information fails to refresh", async ({
+  workbench: page,
+}) => {
+  await stubRepository(page);
+  await page.evaluate(async (root) => {
+    const handlers = window.__ipc.handlers;
+    const change = (relPath: string) => ({
+      path: `${root}/${relPath}`,
+      relPath,
+      staged: null,
+      unstaged: "modified",
+      renamedFrom: null,
+    });
+    let status = [change("build.gradle.kts"), change("settings.gradle.kts")];
+    const after = change("README.md");
+    handlers.vcs_status = () => status;
+    handlers.vcs_status_paths = ({ paths }) => {
+      if (Array.isArray(paths) && paths.includes(after.path)) status = [after];
+      return status;
+    };
+    handlers.vcs_commit = () => {
+      status = [];
+      handlers.vcs_branch_info = () => {
+        throw { kind: "unavailable", message: "Could not read the upstream commit", data: null };
+      };
+      return "2222222";
+    };
+    handlers.fs_read_text = () => "fixture\n";
+    const vcsModule = "/src/features/vcs/store.ts";
+    const { refreshNow } = await import(/* @vite-ignore */ vcsModule);
+    await refreshNow();
+  }, ROOT);
+  const stripe = page.locator('[data-stripe-button="commit"]');
+  const badge = stripe.locator(":scope > span:first-child > span");
+  await expect(badge).toHaveText("2");
+  await stripe.click();
+  const panel = page.getByRole("region", { name: "Commit", exact: true });
+  await panel.getByRole("textbox", { name: "Commit message" }).fill("Commit both edits");
+  await panel.getByRole("button", { name: "Commit", exact: true }).click();
+  await expect(page.getByText(/2 files committed: Commit both edits/)).toBeVisible();
+  await expect.soft(badge).toHaveCount(0);
+
+  await page.evaluate(
+    (path) => window.__ipc.emit({ type: "fsChanged", created: [], modified: [path], removed: [] }),
+    `${ROOT}/README.md`,
+  );
+  await expect(badge).toHaveText("1");
 });
 
 test("commit options align author fields and keep the date editable in a narrow dialog", async ({

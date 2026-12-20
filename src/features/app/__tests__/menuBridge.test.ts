@@ -6,7 +6,7 @@ import * as ipc from "@/platform/ipc";
 import { setMachineRoute } from "@/platform/tauriCore";
 import { resetDistractionFree, setDistractionFree } from "@/workbench/distractionFree";
 import { useFullscreen } from "@/workbench/zenMode";
-import { registerStatusItem, registerToolWindow } from "@/workbench/contributions";
+import { registerMenuSlotItem, registerStatusItem, registerToolWindow } from "@/workbench/contributions";
 import { setOtherVcsRoots } from "@/platform/gitEnabled";
 import { useProject } from "@/platform/project";
 import { _reloadLayouts, saveLayout } from "@/workbench/toolwindows/layouts";
@@ -27,6 +27,22 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
 }));
 
 describe("menu state from the frontend", () => {
+  it("preserves the plugin's Tools submenu order and uses the localized actions", () => {
+    const slot = "pluginTools/plugin.notes.menu";
+    const offs = ["Write", "Find"].flatMap((title) => {
+      const action = `plugin.notes.${title.toLowerCase()}`;
+      return [
+        registerAction({ id: action, title, run: () => {} }),
+        registerMenuSlotItem(slot, { action, label: action }),
+      ];
+    });
+    try {
+      expect(dynamicMenuItems()[slot]?.map((i) => i.label)).toEqual(["Write", "Find"]);
+    } finally {
+      offs.forEach((off) => off());
+    }
+  });
+
   it("does not configure the native window menu on a phone paired with the desktop", async () => {
     vi.useFakeTimers();
     vi.spyOn(ipc, "isTauri").mockReturnValue(true);
@@ -242,6 +258,36 @@ describe("menu state from the frontend", () => {
     } finally {
       dispose();
       clearContext("editorPath");
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("skips duplicate menuConfigure IPC when the config is unchanged, but still pushes on focus", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(ipc, "isTauri").mockReturnValue(true);
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.spyOn(ipc.commands, "appBuildInfo").mockRejectedValue(new Error("No build info in tests"));
+    const configure = vi.spyOn(ipc.commands, "menuConfigure").mockResolvedValue();
+    vi.spyOn(ipc.commands, "menuModel").mockResolvedValue([]);
+    vi.spyOn(ipc.commands, "menuSetDisabled").mockResolvedValue();
+    const dispose = installMenuBridge();
+    try {
+      await vi.advanceTimersByTimeAsync(120);
+      expect(configure).toHaveBeenCalledTimes(1);
+      configure.mockClear();
+
+      // A store update that produces the exact same MenuConfig does not resend IPC.
+      useKeymap.setState({ overrides: {} });
+      await vi.advanceTimersByTimeAsync(60);
+      expect(configure).not.toHaveBeenCalled();
+
+      // Window focus still forces a push for the shared macOS menu bar.
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(60);
+      expect(configure).toHaveBeenCalledTimes(1);
+    } finally {
+      dispose();
       vi.useRealTimers();
       vi.restoreAllMocks();
     }

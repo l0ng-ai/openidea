@@ -8,6 +8,7 @@ import { useProject } from "@/platform/project";
 import { setContext } from "@/platform/context";
 import { deferred } from "@/test/deferred";
 import { EditorShownProvider } from "@/workbench/contributions";
+import { useFormFactor } from "@/platform/formFactor";
 import { hideContextMenu, useContextMenuStore } from "@/ui";
 import type { AgentProvider, AgentChange, AgentCommit, AgentEntry, AgentTask } from "@/bindings";
 import { AgentsView } from "./AgentsView";
@@ -15,8 +16,10 @@ import { SessionEditor } from "./SessionEditor";
 import { conversationRows } from "./session/conversationRows";
 import { CHANGES_KIND, changesKey, entriesKey, SESSION_KIND, sessionKey, type SubagentEntry } from "./model";
 import { ChangesTab } from "./session/ChangesTab";
+import * as ChangesTabMod from "./session/ChangesTab";
 import {
   acceptChanges,
+  loadEarlierEntries,
   disconnect,
   updateComposer,
   cancelQueuedEdit,
@@ -61,6 +64,7 @@ const backend = vi.hoisted(() => ({
     title: string;
     cwd: string | null;
     updatedMs: number;
+    createdMs?: number | null;
     inUse?: boolean;
   }>,
   imported: [] as Array<[string, string]>,
@@ -93,6 +97,7 @@ vi.mock("@/platform/ipc", async (original) => ({
       status: "ok",
       data: { size: 1, binary: false, tooLarge: false },
     }),
+    agentRefreshUsageLimits: vi.fn(async () => ({ status: "ok", data: null })),
     agentContextUsage: vi.fn(async () => ({
       status: "ok",
       data: {
@@ -350,6 +355,55 @@ beforeEach(() => {
     external: [],
     externalError: null,
   });
+});
+
+it("shows a Codex auto approval as a completed permission and keeps other warnings as alerts", async () => {
+  const approved = "Automatic approval review approved (risk: low, authorization: high): Local tests only.";
+  const warnings = [
+    "Automatic approval review is unavailable",
+    "Automatic approval review denied (risk: high, authorization: low): Outside the project.",
+    "Automatic approval review approved by mistake",
+    `Command failed: ${approved}`,
+  ];
+  backend.entries.set(
+    "A",
+    [approved, ...warnings].map((message) => ({ type: "error", message })),
+  );
+  useAgents.setState({ entries: new Map(backend.entries) });
+  render(<SessionEditor input={input("A")} />);
+  expect((await screen.findByText(approved)).closest('[role="status"]')).toHaveClass(styles.permissionDone!);
+  expect(screen.getAllByRole("alert").map((alert) => alert.textContent)).toEqual(warnings);
+});
+
+it("uses the original agent for auto approvals after a handoff", async () => {
+  const previous = "Automatic approval review approved (risk: medium, authorization: high): Run the build.";
+  const current = "Automatic approval review approved (risk: low, authorization: high): Read the output.";
+  const switched = { ...task("A"), provider: "other", previousAgents: [{ provider: "local", endEntry: 1 }] };
+  backend.entries.set(
+    "A",
+    [previous, current].map((message) => ({ type: "error", message })),
+  );
+  useAgents.setState({
+    providers: [{ id: "local", base: "codex", name: "Local" } as AgentProvider],
+    tasks: new Map([["A", switched]]),
+    entries: new Map(backend.entries),
+  });
+  render(<SessionEditor input={input("A")} />);
+  expect((await screen.findByText(previous)).closest('[role="status"]')).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent(current);
+});
+
+it("shows an agent's warning as a notice, not an error", async () => {
+  const warning = "clamping SessionEnd hook timeout to 3s in hooks.json";
+  backend.entries.set("A", [
+    { type: "user", text: "hello", attachments: [], images: [], steered: false, sentMs: null, doneMs: null },
+    { type: "error", message: warning, warning: true },
+    { type: "agent", text: "Hi" },
+  ]);
+  useAgents.setState({ tasks: new Map([["A", task("A")]]), entries: new Map(backend.entries) });
+  render(<SessionEditor input={input("A")} />);
+  expect((await screen.findByText(warning)).closest('[role="status"]')).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 it("offers recovery for a Codex writer conflict and keeps the failed message in a fork", async () => {
@@ -1401,29 +1455,51 @@ describe("scrolling", () => {
     expect(await screen.findByRole("button", { name: "Jump to Latest" })).toBeInTheDocument();
   });
 
-  it("offers one click back to the latest message after scrolling up", async () => {
+  async function scrollAway(top: number) {
     render(<SessionEditor input={input("A")} />);
-    expect(await screen.findByText("Answer A")).toBeInTheDocument();
+    await screen.findByText("Answer A");
     const el = stream();
-    Object.defineProperty(el, "scrollHeight", {
-      configurable: true,
-      value: 1000,
+    Object.defineProperties(el, {
+      scrollHeight: { configurable: true, value: 1000 },
+      clientHeight: { configurable: true, value: 400 },
+      scrollTo: { configurable: true, value: vi.fn() },
+      scrollTop: {
+        configurable: true,
+        get: () => top,
+        set: (value: number) => {
+          top = Math.min(value, 600);
+        },
+      },
     });
-    Object.defineProperty(el, "clientHeight", {
-      configurable: true,
-      value: 400,
-    });
-    fireEvent.wheel(el);
-    el.scrollTop = 100;
+    fireEvent.wheel(el, { deltaY: -1 });
     fireEvent.scroll(el);
-    const jump = await screen.findByRole("button", { name: "Jump to Latest" });
-    Object.defineProperty(el, "scrollTo", {
-      configurable: true,
-      value: vi.fn(),
-    });
+    return { el, jump: await screen.findByRole("button", { name: "Jump to Latest" }) };
+  }
+
+  it("scrolls smoothly back to the latest message within one viewport", async () => {
+    const { el, jump } = await scrollAway(300);
     fireEvent.click(jump);
     expect(el.scrollTo).toHaveBeenCalledWith({ top: 1000, behavior: "smooth" });
     expect(screen.queryByRole("button", { name: "Jump to Latest" })).toBeNull();
+  });
+
+  it.each([false, true])("refreshes a far jump only while still following (wheel up: %s)", async (wheelUp) => {
+    const { el, jump } = await scrollAway(100);
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+    try {
+      fireEvent.click(jump);
+      expect(el.scrollTo).not.toHaveBeenCalled();
+      expect(el.scrollTop).toBe(600);
+      expect(screen.queryByRole("button", { name: "Jump to Latest" })).toBeNull();
+      if (wheelUp) fireEvent.wheel(el, { deltaY: -1 });
+      const writes = vi.spyOn(el, "scrollTop", "set");
+      act(() => vi.advanceTimersToNextFrame());
+      if (wheelUp) expect(writes).not.toHaveBeenCalled();
+      else expect(writes).toHaveBeenCalledWith(599);
+      expect(el.scrollTop).toBe(600);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -1758,7 +1834,9 @@ describe("a settled question or form record", () => {
     // Short single question: question sits inline above choice without a fold.
     const shortRegion = within(stream()).getByRole("region", { name: shortQuestion });
     expect(shortRegion.querySelector("details")).toBeNull();
-    expect(within(shortRegion).getByText(shortQuestion)).toHaveClass(styles.questionRecordInlinePrompt!);
+    expect(
+      within(shortRegion).getByText(shortQuestion).closest(`.${styles.questionRecordInlinePrompt}`),
+    ).not.toBeNull();
     expect(within(shortRegion).getByText(shortChoice)).toHaveClass(styles.questionRecordAnswer!);
 
     // Multi-question record: folds all questions under a count + headers summary.
@@ -1773,16 +1851,109 @@ describe("a settled question or form record", () => {
 
     // Async single question: strips the duplicated "${question}: " prefix and wraps the choice.
     const asyncRegion = within(stream()).getByRole("region", { name: asyncQuestion });
-    expect(within(asyncRegion).getByText(asyncQuestion)).toHaveClass(styles.questionRecordInlinePrompt!);
+    expect(
+      within(asyncRegion).getByText(asyncQuestion).closest(`.${styles.questionRecordInlinePrompt}`),
+    ).not.toBeNull();
     expect(within(asyncRegion).getByText(asyncChoice)).toHaveClass(styles.questionRecordAnswer!);
 
     // Skipped async question: marked dismissed.
     const skippedRegion = within(stream()).getByRole("region", { name: "Include optional benchmarks?" });
     expect(within(skippedRegion).getByText("Skipped")).toHaveClass(styles.questionRecordDismissed!);
   });
+
+  it("renders Markdown tables and inline code in settled question records", async () => {
+    const tableQuestion = ["Re-scanned `acme-api`.", "", "| # | Branch |", "|---:|---|", "| 1 | `fix/scroll` |"].join(
+      "\n",
+    );
+    const inlineCodeQuestion = "Update `tsconfig.json`?";
+    backend.entries.set("A", [
+      {
+        type: "permission",
+        id: 26,
+        title: tableQuestion,
+        options: [{ id: "submit", name: "Submit", kind: "allow_once" }],
+        questions: [{ header: "Question", question: tableQuestion, multiSelect: false, options: [] }],
+        chosen: "Cancel (delete nothing)",
+      },
+      {
+        type: "permission",
+        id: 27,
+        title: inlineCodeQuestion,
+        options: [{ id: "submit", name: "Submit", kind: "allow_once" }],
+        questions: [{ header: "", question: inlineCodeQuestion, multiSelect: false, options: [] }],
+        chosen: "Yes",
+      },
+    ]);
+    useAgents.setState({ entries: new Map(backend.entries) });
+    render(<SessionEditor input={input("A")} />);
+
+    const tableRegion = await screen.findByRole("region", { name: /Re-scanned `acme-api`\./ });
+    fireEvent.click(tableRegion.querySelector("summary")!);
+    const context = tableRegion.querySelector<HTMLElement>(`.${styles.questionRecordContext}`)!;
+    expect(context.querySelector("table")).not.toBeNull();
+    expect([...context.querySelectorAll("th")].map((th) => th.textContent)).toEqual(["#", "Branch"]);
+    expect([...context.querySelectorAll("td")].map((td) => td.textContent)).toEqual(["1", "fix/scroll"]);
+    expect(context.querySelector("td code")?.textContent).toBe("fix/scroll");
+
+    const inlineRegion = within(stream()).getByRole("region", { name: inlineCodeQuestion });
+    expect(inlineRegion.querySelector(`.${styles.questionRecordInlinePrompt} code`)?.textContent).toBe("tsconfig.json");
+  });
 });
 
 describe("a pending AskUserQuestion", () => {
+  it("renders Markdown tables, inline code, and emphasis in pending question prompts", async () => {
+    const prompt = [
+      "Re-scanned `acme-api` for merged branches.",
+      "",
+      "| # | Branch | PR |",
+      "|---:|---|---:|",
+      "| 1 | `fix/scroll` | #412 |",
+      "",
+      "**#1** is dirty. What would you like to do?",
+    ].join("\n");
+    backend.entries.set("A", [
+      {
+        type: "permission",
+        id: 12,
+        title: prompt,
+        chosen: null,
+        options: [
+          { id: "submit", name: "Submit", kind: "allow_once" },
+          { id: "cancel", name: "Cancel", kind: "reject_once" },
+        ],
+        questions: [
+          {
+            header: "Question",
+            question: prompt,
+            multiSelect: false,
+            options: [
+              { label: "Cancel (delete nothing) (Recommended)", description: "", preview: null },
+              { label: "Delete anyway", description: "", preview: null },
+            ],
+          },
+        ],
+      },
+    ]);
+    backend.answers = [];
+    useAgents.setState({ entries: new Map(backend.entries) });
+    render(<SessionEditor input={input("A")} />);
+
+    const card = await screen.findByRole("form", { name: /Re-scanned `acme-api` for merged branches\./ });
+    const table = card.querySelector("table")!;
+    expect(table).not.toBeNull();
+    expect([...table.querySelectorAll("th")].map((th) => th.textContent)).toEqual(["#", "Branch", "PR"]);
+    expect([...table.querySelectorAll("td")].map((td) => td.textContent)).toEqual(["1", "fix/scroll", "#412"]);
+    expect([...card.querySelectorAll("code")].map((code) => code.textContent)).toEqual(["acme-api", "fix/scroll"]);
+    expect(card.querySelector("strong")?.textContent).toBe("#1");
+
+    fireEvent.click(within(card).getByRole("radio", { name: /^Cancel \(delete nothing\)/ }));
+    fireEvent.click(within(card).getByRole("button", { name: "Submit" }));
+    await waitFor(() =>
+      expect(backend.answers).toEqual([
+        ["A", 12, JSON.stringify({ [prompt]: ["Cancel (delete nothing) (Recommended)"] })],
+      ]),
+    );
+  });
   it("keeps separate answers for Codex question ids with identical wording", async () => {
     backend.entries.set("A", [
       {
@@ -2079,41 +2250,48 @@ describe("a pending permission request above the composer", () => {
     expect(buttons[1]?.title).toBe(options[1]?.name);
   });
 
-  it.each(options)("sends the original $kind option id, then records it in the conversation", async (option) => {
-    const pending: AgentEntry = {
-      type: "permission",
-      id: 12,
-      title: `Run ${command}`,
-      command,
-      options,
-      chosen: null,
-    };
-    backend.answers = [];
-    backend.entries.set("A", [pending]);
-    useAgents.setState({ entries: new Map(backend.entries) });
-    render(<SessionEditor input={input("A")} />);
-    const card = await screen.findByRole("region", {
-      name: "codex wants to run a command",
-    });
-    const button = within(card).getAllByRole("button")[options.indexOf(option)]!;
-    button.focus();
-    fireEvent.click(button);
-    await waitFor(() => expect(backend.answers).toEqual([["A", 12, option.id]]));
-    act(() =>
-      useAgents.setState({
-        entries: new Map(backend.entries).set("A", [{ ...pending, chosen: option.name }]),
-      }),
-    );
-    expect(card).not.toBeInTheDocument();
-    const record = within(stream()).getByRole("region", {
-      name: "codex wants to run a command",
-    });
-    expect(record.querySelector("pre")).toBeNull();
-    expect(within(record).queryByRole("button")).toBeNull();
-    expect(record.textContent).toContain("python3 …");
-    expect(record.textContent).not.toContain("write_text");
-    await waitFor(() => expect(screen.getByRole("textbox", { name: "Message" })).toHaveFocus());
-  });
+  it.each(options)(
+    "sends the original $kind option id and records only denials in the conversation",
+    async (option) => {
+      const pending: AgentEntry = {
+        type: "permission",
+        id: 12,
+        title: `Run ${command}`,
+        command,
+        options,
+        chosen: null,
+      };
+      backend.answers = [];
+      backend.entries.set("A", [pending]);
+      useAgents.setState({ entries: new Map(backend.entries) });
+      render(<SessionEditor input={input("A")} />);
+      const card = await screen.findByRole("region", {
+        name: "codex wants to run a command",
+      });
+      const button = within(card).getAllByRole("button")[options.indexOf(option)]!;
+      button.focus();
+      fireEvent.click(button);
+      await waitFor(() => expect(backend.answers).toEqual([["A", 12, option.id]]));
+      act(() =>
+        useAgents.setState({
+          entries: new Map(backend.entries).set("A", [{ ...pending, chosen: option.name }]),
+        }),
+      );
+      expect(card).not.toBeInTheDocument();
+      if (option.kind.startsWith("allow")) {
+        expect(within(stream()).queryByRole("region", { name: "codex wants to run a command" })).toBeNull();
+      } else {
+        const record = within(stream()).getByRole("region", {
+          name: "codex wants to run a command",
+        });
+        expect(record.querySelector("pre")).toBeNull();
+        expect(within(record).queryByRole("button")).toBeNull();
+        expect(record.textContent).toContain("python3 …");
+        expect(record.textContent).not.toContain("write_text");
+      }
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "Message" })).toHaveFocus());
+    },
+  );
 
   it("is answered with a number key when the focus isn't in a text field", async () => {
     const pending: AgentEntry = {
@@ -2194,20 +2372,30 @@ describe("a pending permission request above the composer", () => {
 describe("conversation loading", () => {
   beforeEach(() => useAgents.setState({ entries: new Map() }));
 
-  it("shows a phone preview while the complete history loads and restores every entry", async () => {
+  it("opens just the latest phone page and prepends an earlier page once", async () => {
     vi.spyOn(phoneRoute, "phoneServes").mockReturnValue(true);
-    const full = deferred<Awaited<ReturnType<typeof commands.agentEntriesMobile>>>();
-    vi.mocked(commands.agentEntriesMobile)
-      .mockResolvedValueOnce({ status: "ok", data: { kind: "recent", data: [{ user: false, text: "最近的回复" }] } })
-      .mockReturnValueOnce(full.promise);
-    render(<SessionEditor input={input("A")} />);
-    expect(await screen.findByText("最近的回复")).toBeInTheDocument();
-    expect(useAgents.getState().entries.has("A")).toBe(false);
     const history = backend.entries.get("A")!;
-    full.resolve({ status: "ok", data: { kind: "gzip", data: gzipSync(JSON.stringify(history)).toString("base64") } });
+    const page = (start: number, entries: AgentEntry[]) => ({
+      status: "ok" as const,
+      data: { start, earlier: [], entries: gzipSync(JSON.stringify(entries)).toString("base64"), images: [] },
+    });
+    const older: AgentEntry[] = [{ type: "agent", text: "Earlier answer" }];
+    const request = vi
+      .mocked(commands.agentEntriesMobile)
+      .mockResolvedValueOnce(page(1, history))
+      .mockResolvedValueOnce(page(0, older));
+    render(<SessionEditor input={input("A")} />);
     expect(await screen.findByText("Answer A")).toBeInTheDocument();
-    expect(useAgents.getState().entries.get("A")).toEqual(history);
-    expect(screen.queryByText("最近的回复")).toBeNull();
+    expect(request).toHaveBeenCalledExactlyOnceWith("A", null, null, null);
+    const answer = screen.getByText("Answer A");
+    await act(async () => {
+      await Promise.all([loadEarlierEntries("A", null), loadEarlierEntries("A", null)]);
+    });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenLastCalledWith("A", null, 1, null);
+    expect(screen.getByText("Answer A")).toBe(answer);
+    expect(useAgents.getState().entries.get("A")).toEqual([...older, ...history]);
+    expect(await screen.findByText("Earlier answer")).toBeInTheDocument();
   });
 
   it.each(["Remote host disconnected", ""])(
@@ -2420,6 +2608,43 @@ describe("session state across tasks and hosts", () => {
     expect(textOf(message)).toBe("Draft to keep");
   });
 
+  it("rolls back or accepts all of a task's changed files from the activity strip (#11595)", async () => {
+    const change = (name: string) => ({
+      path: `/project/${name}`,
+      relPath: name,
+      kind: "modified" as const,
+      added: 1,
+      removed: 0,
+      oldPath: null,
+      repo: null,
+    });
+    backend.changes = [change("a.ts"), change("b.ts")];
+    const rollback = vi.spyOn(ChangesTabMod, "rollbackTaskFile").mockResolvedValue(true);
+    const accept = vi.spyOn(ChangesTabMod, "acceptTaskFile").mockResolvedValue(true);
+    try {
+      useAgents.setState({ docked: "A", sessionLocation: "toolWindow" });
+      render(<AgentsView />);
+      await screen.findByText("Answer A");
+      fireEvent.click(await screen.findByRole("button", { name: "Rollback All Changes…" }));
+      expect(rollback).toHaveBeenCalledWith(expect.objectContaining({ id: "A" }), ["a.ts", "b.ts"]);
+      // Accepting copies a worktree's changes into the checkout: a local task has nothing to accept.
+      expect(screen.queryByRole("button", { name: "Accept All Changes…" })).toBeNull();
+      act(() =>
+        useAgents.setState({
+          tasks: new Map(useAgents.getState().tasks).set("A", {
+            ...useAgents.getState().tasks.get("A")!,
+            isolation: "worktree",
+          }),
+        }),
+      );
+      fireEvent.click(await screen.findByRole("button", { name: "Accept All Changes…" }));
+      expect(accept).toHaveBeenCalledWith(expect.objectContaining({ id: "A" }), ["a.ts", "b.ts"]);
+    } finally {
+      rollback.mockRestore();
+      accept.mockRestore();
+    }
+  });
+
   it.each([false, true])("retains scrolling and follow-output (%s) when moving in both directions", async (stick) => {
     // Give jsdom measurable scroll geometry; each host has a different viewport.
     let viewport = 400;
@@ -2566,7 +2791,81 @@ describe("session state across tasks and hosts", () => {
 describe("meters in the task header", () => {
   afterEach(() => {
     useProject.setState({ settings: null });
-    useAgents.setState({ limits: new Map() });
+    useAgents.setState({ limits: new Map(), limitInfo: new Map(), composers: new Map() });
+  });
+
+  it("refreshes only the current provider's stale report when Session Info opens", async () => {
+    const { commands } = await import("@/platform/ipc");
+    const expired = [{ window: "five_hour", usedPercent: 100, resetsMs: Date.now() - 5000 }];
+    useAgents.setState({
+      tasks: new Map([["A", { ...task("A"), usage: { used: 24000, size: 200000, cost: null } }]]),
+      limits: new Map([
+        ["codex", expired],
+        ["claude", expired],
+      ]),
+      limitInfo: new Map([
+        ["codex", { plan: "pro", updated: Date.now() }],
+        ["claude", { plan: "max", updated: 1 }],
+      ]),
+    });
+    render(<SessionEditor input={input("A")} />);
+    await screen.findByText("Answer A");
+    const trigger = screen.getByRole("button", { name: /^Context window/ });
+    expect(trigger).not.toHaveAccessibleName(/100%/);
+    expect(commands.agentRefreshUsageLimits).not.toHaveBeenCalled();
+    fireEvent.click(trigger);
+    const dialog = within(await screen.findByRole("dialog", { name: "Session Info" }));
+    expect(dialog.getByText("pro")).toBeVisible();
+    expect(dialog.queryByText("max")).toBeNull();
+    expect(dialog.getByText("Refresh required")).toBeVisible();
+    expect(commands.agentRefreshUsageLimits).toHaveBeenCalledExactlyOnceWith("A");
+  });
+
+  it("reads a new model on demand without displaying the previous model's limits", async () => {
+    const { commands } = await import("@/platform/ipc");
+    const { limitKey } = await import("./storeState");
+    vi.mocked(commands.agentRefreshUsageLimits).mockClear();
+    const t = task("A");
+    const active: AgentTask = { ...t, model: "current", capabilities: { ...t.capabilities!, usageLimits: true } };
+    const value = [{ window: "Gemini · five_hour", usedPercent: 89, resetsMs: null }];
+    useAgents.setState({
+      tasks: new Map([["A", active]]),
+      limits: new Map([[limitKey(t.provider, t.id, "old"), value]]),
+    });
+    render(<SessionEditor input={input("A")} />);
+    await screen.findByText("Answer A");
+    expect(commands.agentRefreshUsageLimits).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Session Info" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Session Info" }));
+    expect(dialog.queryByText("89%")).toBeNull();
+    expect(commands.agentRefreshUsageLimits).toHaveBeenCalledExactlyOnceWith("A");
+    act(() => useAgents.setState({ limits: new Map([[limitKey(t.provider, t.id, active.model), value]]) }));
+    expect(dialog.getByText("Gemini · 5-hour limit")).toBeVisible();
+    expect(commands.agentRefreshUsageLimits).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers an agent switch while limited and follows the next recipient's quota", async () => {
+    const resetsMs = Date.now() + 3_600_000;
+    const limited: AgentTask = { ...task("A"), status: "limited", resetsMs };
+    useAgents.setState({
+      providers: [claudeProvider, { ...claudeProvider, id: "codex", name: "Codex" }],
+      tasks: new Map([["A", limited]]),
+      limits: new Map([
+        ["codex", [{ window: "five_hour", usedPercent: 100, resetsMs }]],
+        ["claude", [{ window: "seven_day", usedPercent: 85, resetsMs: null }]],
+      ]),
+    });
+    render(<SessionEditor input={input("A")} />);
+    await screen.findByText("Answer A");
+    expect(screen.getByText(/Codex usage limit reached/)).toHaveTextContent("Resets in 1h 00m");
+    expect(screen.getByRole("button", { name: "Switch agent" })).toBeVisible();
+    act(() => updateComposer("A", { targetProvider: "claude" }));
+    expect(screen.queryByText(/Codex usage limit reached/)).toBeNull();
+    const trigger = screen.getByRole("button", {
+      name: /Weekly limit: 85% used/,
+    });
+    expect(trigger).not.toHaveTextContent("85%");
+    expect(trigger).not.toHaveAccessibleName(/5-hour limit/);
   });
 
   it("queries the active task only when Session Info is opened and renders System and User Context breakdown", async () => {
@@ -2707,7 +3006,7 @@ describe("meters in the task header", () => {
     expect(within(costOnly).queryByText("Context Window")).toBeNull();
   });
 
-  it("keeps warning/danger usage limits visible inline next to a neutral context meter while hiding safe limits in Session Info", async () => {
+  it("keeps a single neutral context meter and puts quota warnings in the tooltip and Session Info", async () => {
     const reported: AgentTask = {
       ...task("A"),
       usage: { used: 84_000, size: 200_000, cost: null },
@@ -2725,11 +3024,9 @@ describe("meters in the task header", () => {
 
     const trigger = screen.getByRole("button", { name: /^Context window/ });
     expect(trigger).not.toHaveAttribute("data-tone");
-    expect(trigger).toHaveTextContent("42%");
-    const fiveHourInline = within(trigger).getByLabelText(/^5-hour limit: 92% used/);
-    expect(fiveHourInline).toHaveTextContent("5h 92%");
-    expect(fiveHourInline).toHaveAttribute("data-tone", "warning");
-    expect(within(trigger).queryByText(/7d/)).toBeNull();
+    expect(trigger).toHaveAccessibleName(/5-hour limit: 92% used/);
+    expect(trigger).not.toHaveAccessibleName(/Weekly limit/);
+    expect(trigger).toHaveTextContent(/^42%$/);
 
     fireEvent.click(trigger);
     const dialog = await screen.findByRole("dialog", { name: "Session Info" });
@@ -2758,8 +3055,8 @@ describe("meters in the task header", () => {
 
     const trigger = screen.getByRole("button", { name: /^Context window/ });
     expect(trigger).toHaveAttribute("data-tone", "warning");
-    expect(within(trigger).getByLabelText(/^5-hour limit: 82% used/)).toHaveAttribute("data-tone", "warning");
-    expect(within(trigger).getByLabelText("Weekly limit: 95% used")).toHaveAttribute("data-tone", "danger");
+    expect(trigger).toHaveTextContent(/^82%$/);
+    expect(trigger).toHaveAccessibleName(/5-hour limit: 82% used.*Weekly limit: 95% used/);
 
     fireEvent.click(trigger);
     const dialog = await screen.findByRole("dialog", { name: "Session Info" });
@@ -2821,6 +3118,154 @@ describe("meters in the task header", () => {
       expect(row).toHaveAttribute("data-measured");
     } finally {
       raf.mockRestore();
+    }
+  });
+
+  it("toggles discrete narrow-width attributes on the session root when resized across breakpoints", async () => {
+    const observers: { callback: ResizeObserverCallback; targets: Set<Element> }[] = [];
+    class FakeResizeObserver {
+      targets = new Set<Element>();
+      constructor(callback: ResizeObserverCallback) {
+        observers.push({ callback, targets: this.targets });
+      }
+      observe(target: Element) {
+        this.targets.add(target);
+      }
+      unobserve(target: Element) {
+        this.targets.delete(target);
+      }
+      disconnect() {
+        this.targets.clear();
+      }
+    }
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+    try {
+      const { container } = render(<SessionEditor input={input("A")} />);
+      await screen.findByText("Answer A");
+      const root = container.querySelector<HTMLElement>(`.${styles.session}`)!;
+      const observer = observers.find((o) => o.targets.has(root))!;
+      expect(observer).toBeDefined();
+      const resizeTo = (width: number) =>
+        act(() =>
+          observer.callback(
+            [
+              {
+                target: root,
+                contentBoxSize: [{ inlineSize: width, blockSize: 600 }],
+              } as unknown as ResizeObserverEntry,
+            ],
+            {} as ResizeObserver,
+          ),
+        );
+
+      resizeTo(900);
+      expect(root).not.toHaveAttribute("data-narrow-640");
+      expect(root).not.toHaveAttribute("data-narrow-580");
+      expect(root).not.toHaveAttribute("data-narrow-560");
+      expect(root).not.toHaveAttribute("data-narrow-420");
+
+      resizeTo(600);
+      expect(root).toHaveAttribute("data-narrow-640");
+      expect(root).not.toHaveAttribute("data-narrow-580");
+
+      resizeTo(500);
+      expect(root).toHaveAttribute("data-narrow-640");
+      expect(root).toHaveAttribute("data-narrow-580");
+      expect(root).toHaveAttribute("data-narrow-560");
+      expect(root).not.toHaveAttribute("data-narrow-420");
+
+      resizeTo(400);
+      expect(root).toHaveAttribute("data-narrow-420");
+
+      resizeTo(700);
+      expect(root).not.toHaveAttribute("data-narrow-640");
+      expect(root).not.toHaveAttribute("data-narrow-420");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps off-screen rows measured when the stream resizes without changing row width", async () => {
+    const observers: { callback: ResizeObserverCallback; targets: Set<Element> }[] = [];
+    class FakeResizeObserver {
+      targets = new Set<Element>();
+      constructor(callback: ResizeObserverCallback) {
+        observers.push({ callback, targets: this.targets });
+      }
+      observe(target: Element) {
+        this.targets.add(target);
+      }
+      unobserve(target: Element) {
+        this.targets.delete(target);
+      }
+      disconnect() {
+        this.targets.clear();
+      }
+    }
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      frames.push(cb);
+      return frames.length;
+    });
+    const flushFrames = () => {
+      for (let pass = 0; pass < 2; pass++) {
+        for (const cb of frames.splice(0)) cb(performance.now());
+      }
+    };
+    try {
+      const { container } = render(<SessionEditor input={input("A")} />);
+      await screen.findByText("Answer A");
+      const stream = container.querySelector<HTMLElement>(`.${styles.stream}`)!;
+      const row = container.querySelector<HTMLElement>(`.${styles.conversationRow}`)!;
+      let streamWidth = 1100;
+      let rowWidth = 900;
+      Object.defineProperty(stream, "clientWidth", { configurable: true, get: () => streamWidth });
+      vi.spyOn(row, "getBoundingClientRect").mockImplementation(() => ({
+        width: rowWidth,
+        height: 80,
+        top: 0,
+        bottom: 80,
+        left: 0,
+        right: rowWidth,
+        x: 0,
+        y: 0,
+        toJSON() {},
+      }));
+
+      // Re-run ResizeObserver so `measured` records the capped 900px row width.
+      const streamObservers = observers.filter((o) => o.targets.has(stream));
+      vi.useFakeTimers();
+      try {
+        act(() => {
+          for (const o of streamObservers) o.callback([], {} as ResizeObserver);
+          vi.advanceTimersByTime(250);
+        });
+        act(flushFrames);
+        expect(row).toHaveAttribute("data-measured");
+
+        // Resizing the outer stream while rows remain capped at 900px must not unmark them.
+        streamWidth = 1020;
+        act(() => {
+          for (const o of streamObservers) o.callback([], {} as ResizeObserver);
+          vi.advanceTimersByTime(250);
+        });
+        expect(row).toHaveAttribute("data-measured");
+
+        // Once the row itself narrows, off-screen rows are unmarked to re-measure their wrapped heights.
+        streamWidth = 760;
+        rowWidth = 700;
+        act(() => {
+          for (const o of streamObservers) o.callback([], {} as ResizeObserver);
+          vi.advanceTimersByTime(250);
+        });
+        expect(row).not.toHaveAttribute("data-measured");
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      raf.mockRestore();
+      vi.unstubAllGlobals();
     }
   });
 
@@ -2925,6 +3370,55 @@ describe("sessions from other apps", () => {
     expect(state.external.map((e) => e.sessionId)).toEqual(["thread-1"]);
   });
 
+  it("windows the history popup's sessions behind a Show more button", async () => {
+    backend.external = Array.from({ length: 120 }, (_, i) => ({
+      provider: "claude",
+      sessionId: `s${i}`,
+      title: `Session ${i}`,
+      cwd: "/work/app",
+      updatedMs: 0,
+    }));
+    await openHistory();
+    expect(screen.getByText("Session 49")).toBeInTheDocument();
+    expect(screen.queryByText("Session 50")).toBeNull();
+    const more = screen.getByRole("button", { name: "Show more" });
+    await act(async () => {
+      fireEvent.click(more);
+    });
+    expect(screen.getByText("Session 50")).toBeInTheDocument();
+    expect(document.activeElement?.parentElement).toContainElement(screen.getByText("Session 50"));
+    expect(screen.getByText("Session 99")).toBeInTheDocument();
+    expect(screen.queryByText("Session 100")).toBeNull();
+    await act(async () => {
+      fireEvent.click(more);
+    });
+    expect(screen.getByText("Session 100")).toBeInTheDocument();
+    expect(document.activeElement?.parentElement).toContainElement(screen.getByText("Session 100"));
+    expect(screen.getByText("Session 119")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  });
+
+  it("lists where and when a session ran in its row tooltip", async () => {
+    const created = Date.parse("2026-01-02T03:04:05Z");
+    const updated = Date.parse("2026-02-03T06:07:08Z");
+    backend.external = [
+      {
+        provider: "claude",
+        sessionId: "abc",
+        title: "Login fix",
+        cwd: "/work/app",
+        updatedMs: updated,
+        createdMs: created,
+      },
+    ];
+    await openHistory();
+    const row = screen.getByText("Login fix").closest("[data-tooltip]")!;
+    expect(row.getAttribute("data-tooltip")).toContain("Login fix");
+    expect(row.getAttribute("data-tooltip")).toContain("/work/app");
+    expect(row.getAttribute("data-tooltip")).toContain(new Date(created).toLocaleString());
+    expect(row.getAttribute("data-tooltip")).toContain(new Date(updated).toLocaleString());
+  });
+
   it("shows listing errors instead of the section", async () => {
     backend.externalError = "no home";
     await openHistory();
@@ -3021,6 +3515,7 @@ describe("batch import", () => {
     title,
     cwd: null,
     updatedMs: 0,
+    createdMs: null,
     inUse: false,
     forkable: true,
   });
@@ -3156,6 +3651,7 @@ describe("import sessions dialog", () => {
     title: "Fix flaky test",
     cwd: "/work/api",
     updatedMs: 0,
+    createdMs: null,
     inUse: false,
     forkable: true,
   };
@@ -3443,8 +3939,8 @@ describe("import sessions dialog", () => {
     await listed("Login fix");
     expect(
       row(/Login fix/)
-        .querySelector("[title]")
-        ?.getAttribute("title"),
+        .querySelector("[data-tooltip]")
+        ?.getAttribute("data-tooltip"),
     ).toBe("Login fix\n/work/app");
   });
 
@@ -3676,6 +4172,28 @@ describe("accept changes", () => {
     });
   };
 
+  it("keeps phone review actions behind More and confirms before rollback", async () => {
+    worktreeChanges();
+    backend.confirmAnswer = false;
+    const initial = useFormFactor.getState();
+    useFormFactor.setState({ formFactor: "phone", touch: true });
+    try {
+      renderChanges("A");
+      await changedFiles();
+      const toolbar = within(screen.getByRole("toolbar", { name: "Combined Changes Diff" }));
+      expect(toolbar.getByText("+8")).toBeInTheDocument();
+      expect(toolbar.queryByRole("button", { name: "Rollback All Changes…" })).toBeNull();
+      expect(toolbar.queryByRole("button", { name: "Next File" })).toBeNull();
+      fireEvent.click(toolbar.getByRole("button", { name: "More Actions" }));
+      expect(screen.getByRole("menuitem", { name: "Accept All Changes…" })).toBeEnabled();
+      fireEvent.click(screen.getByRole("menuitem", { name: "Rollback All Changes…" }));
+      await waitFor(() => expect(backend.confirmed).toEqual(["Rollback Changes"]));
+      expect(backend.rolledBack).toEqual([]);
+    } finally {
+      act(() => useFormFactor.setState(initial));
+    }
+  });
+
   it("copies a worktree task's changes into the checkout after confirming", async () => {
     worktreeChanges();
     renderChanges("A");
@@ -3744,7 +4262,9 @@ describe("last turn changes", () => {
     expect(useChangesOptions.getState().scope).toBe("turn");
     expect(screen.getByRole("button", { name: /2 changed files/ })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Rollback All Changes…" }));
+    // The Changes tab's own action; the session's strip rolls back the whole task's files.
+    const changesTab = screen.getByRole("region", { name: "Changes" });
+    fireEvent.click(within(changesTab).getByRole("button", { name: "Rollback All Changes…" }));
     await waitFor(() => expect(backend.rolledBack).toEqual([["A", null, "lastTurn"]]));
 
     backend.turnChanges = [];

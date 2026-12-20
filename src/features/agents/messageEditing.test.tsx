@@ -2,10 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { AgentEntry, AgentTask } from "@/bindings";
+import { useFormFactor } from "@/platform/formFactor";
 import { useProject } from "@/platform/project";
 
 const ipc = vi.hoisted(() => ({
   rollback: vi.fn(),
+  image: vi.fn(),
   prompt: vi.fn(),
   cancel: vi.fn(),
   confirm: vi.fn(),
@@ -34,6 +36,7 @@ vi.mock("@/platform/ipc", async (original) => ({
     }),
     vcsBranchInfo: async () => ({ status: "ok", data: { head: "main" } }),
     agentRollback: ipc.rollback,
+    agentEntryImage: ipc.image,
     agentPrompt: ipc.prompt,
     agentCancel: ipc.cancel,
   },
@@ -50,6 +53,7 @@ import styles from "./Session.module.css";
 import { textOf, typeIn } from "./composerTesting";
 import { registerActions } from "@/platform/actions";
 import { composerDraft, rollBackTo, rerunFrom, sendMessage, updateComposer, useAgents } from "./store";
+import { bindMobileImages, clearMobileImages } from "./mobileImages";
 import { replyActions } from "./replyActions";
 
 const task: AgentTask = {
@@ -124,6 +128,25 @@ it("confirms before rerunning a later turn when confirmRewind is requested", asy
 });
 
 describe("rolling back to a message", () => {
+  it("requires the original image before removing its source turn on a phone", async () => {
+    const image = { mimeType: "image/png", data: "", name: "shot.png" };
+    bindMobileImages(
+      task.id,
+      null,
+      [{ type: "user", text: "Original", images: [image], attachments: ["shot.png"] }],
+      [{ entry: 4, index: 0, hash: "shot", width: 10, height: 10 }],
+      4,
+    );
+    ipc.image.mockRejectedValueOnce(new Error("Disconnected"));
+    await expect(rollBackTo(task.id, 1, "Original", [image])).rejects.toThrow("Disconnected");
+    expect(ipc.rollback).not.toHaveBeenCalled();
+    ipc.image.mockResolvedValueOnce({ status: "ok", data: "AAA" });
+    await rollBackTo(task.id, 1, "Original", [image]);
+    expect(ipc.rollback).toHaveBeenCalledExactlyOnceWith(task.id, 1, true);
+    expect(composerDraft(task.id).images).toEqual([{ ...image, data: "AAA" }]);
+    clearMobileImages();
+  });
+
   it.each([0, 1])("stops before rollback and restores text/images without sending (turn %s)", async (turn) => {
     const image = { mimeType: "image/png", data: "AAA", name: "shot.png" };
     useAgents.setState({
@@ -213,6 +236,29 @@ describe("rolling back to a message", () => {
     expect(ipc.rollback).not.toHaveBeenCalled();
     expect(useAgents.getState().entries.get(task.id)).toEqual(transcript);
   });
+});
+
+it("opens the original message for editing and still confirms rollback from the phone menu", async () => {
+  const initial = useFormFactor.getState();
+  useFormFactor.setState({ formFactor: "phone", touch: true });
+  try {
+    useAgents.setState({ entries: new Map([[task.id, entries]]) });
+    ipc.confirm.mockResolvedValue(false);
+    render(<SessionEditor input={{ kind: "agent-session", key: task.id, data: { task: task.id } }} />);
+    const user = userEvent.setup();
+    const more = await screen.findByRole("button", { name: "Message Actions" });
+    await user.click(more);
+    await user.click(screen.getByRole("menuitem", { name: "Roll Back to Here" }));
+    await waitFor(() => expect(ipc.confirm).toHaveBeenCalledOnce());
+    expect(ipc.rollback).not.toHaveBeenCalled();
+    await user.click(more);
+    await user.click(screen.getByRole("menuitem", { name: "Edit" }));
+    expect(textOf(screen.getAllByRole("textbox", { name: "Message" })[0]!)).toBe("Original message");
+    expect(screen.queryByRole("button", { name: "Message Actions" })).toBeNull();
+    expect(ipc.prompt).not.toHaveBeenCalled();
+  } finally {
+    act(() => useFormFactor.setState(initial));
+  }
 });
 
 async function edit() {

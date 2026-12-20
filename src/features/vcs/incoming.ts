@@ -1,8 +1,9 @@
 import { isCancelled, isTauri } from "@/platform/ipc";
-import { useRemote } from "@/platform/remote";
+import { hostSupports } from "@/platform/hostCommands";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { cancelIncomingCheck, fetchIncomingRemotes, inspectIncomingRefs } from "./incomingRequest";
 import { errorMessage, logConsole } from "./ops";
+import { branchRepositoryRoots } from "./repoBranches";
 import { refreshNow, useVcs, type VcsState } from "./store";
 
 const FIRST_DELAY = 20_000;
@@ -19,7 +20,8 @@ export async function fetchIncoming(
 ): Promise<boolean> {
   let fetched = false;
   const interrupted = () => stale() || !!useVcs.getState().remoteBusy;
-  for (const root of roots) {
+  // Fetch updates shared refs. Check-only observations, in contrast, belong to each worktree.
+  for (const root of branchRepositoryRoots(roots, useVcs.getState().branchRoots)) {
     if (interrupted()) break;
     const skipped = deferred.get(root);
     if (skipped?.has(null)) {
@@ -57,8 +59,7 @@ export async function fetchIncoming(
 }
 
 async function checkIncoming(roots: readonly string[], stale: () => boolean) {
-  const remote = useRemote.getState().session;
-  if (remote && !remote.commands.includes("vcs_check_incoming")) return;
+  if (!hostSupports("vcs_check_incoming")) return;
   const interrupted = () => stale() || !!useVcs.getState().remoteBusy;
   for (const root of roots) {
     if (interrupted()) break;

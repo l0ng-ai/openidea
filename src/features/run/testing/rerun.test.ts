@@ -1,6 +1,8 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import type { RunConfig } from "@/platform/ipc";
 import { TestResults } from "./results";
+import { useBuildModel } from "@/platform/buildModel";
+import { phpunitParser } from "./phpunit";
 import {
   failedTestPaths,
   leafTestPaths,
@@ -39,6 +41,51 @@ describe("failedTestPaths", () => {
 });
 
 describe("tests selected in the test tree", () => {
+  it("reruns the PHPUnit class when setUpBeforeClass fails alongside a failed method", async () => {
+    const parser = phpunitParser();
+    const results = new TestResults();
+    for (const message of [
+      "testSuiteStarted name='SetupTest'",
+      "testStarted name='SetupTest'",
+      "testFailed name='SetupTest' message='RuntimeException: Inventory unavailable'",
+      "testFinished name='SetupTest'",
+      "testSuiteFinished name='SetupTest'",
+      "testSuiteStarted name='OrderTest'",
+      "testStarted name='Adds'",
+      "testFailed name='Adds'",
+      "testFinished name='Adds'",
+    ]) {
+      results.apply(parser.feed(`##teamcity[${message}]`));
+    }
+    const failed = await rerunFailedConfig(cfg("phpunit", "vendor/bin/phpunit", []), failedTestPaths(results));
+    expect(failed?.args).toEqual(["--filter", "/(SetupTest::.*|OrderTest::Adds( with data set .*)?)$/"]);
+  });
+
+  it("reruns uppercase PHPUnit methods under a class with and without a data provider", async () => {
+    const parser = phpunitParser();
+    const results = new TestResults();
+    for (const message of [
+      "testSuiteStarted name='Unit'",
+      "testSuiteStarted name='OrderTest'",
+      "testStarted name='Adds'",
+      "testFinished name='Adds'",
+      "testSuiteStarted name='OrderTest::Subtracts'",
+      "testStarted name='Subtracts with data set #0'",
+      "testFailed name='Subtracts with data set #0'",
+      "testFinished name='Subtracts with data set #0'",
+    ]) {
+      results.apply(parser.feed(`##teamcity[${message}]`));
+    }
+    const base = cfg("phpunit", "vendor/bin/phpunit", []);
+    const [suite] = await testsConfigs(base, leafTestPaths(results.roots), "Unit");
+    expect(suite?.args).toEqual([
+      "--filter",
+      "/(OrderTest::Adds( with data set .*)?|OrderTest::Subtracts( with data set .*)?)$/",
+    ]);
+    const failed = await rerunFailedConfig(base, failedTestPaths(results));
+    expect(failed?.args).toEqual(["--filter", "/(OrderTest::Subtracts( with data set .*)?)$/"]);
+  });
+
   it("expands suites to their tests; a suite without reported tests stands for itself", async () => {
     const r = new TestResults();
     r.apply([
@@ -126,6 +173,13 @@ describe("rerunFailedConfig", () => {
       ["tests/test_z.py", "test_a"],
     ]))!;
     expect(c.args).toEqual(["-q", "tests/test_x.py::TestC::test_y[1]", "tests/test_z.py::test_a"]);
+  });
+
+  it("pytest: rerunning a case replaces suite paths without dropping option values", async () => {
+    const options = ["--ignore", "tests", "--log-file", "out.py", "--rootdir=tests", "-v"];
+    const base = cfg("pytest", "python", ["-m", "pytest", "integration", ...options, "test_old.py::test_old"]);
+    const c = await rerunFailedConfig(base, [["test_new.py", "test_new", "[two]"]]);
+    expect(c?.args).toEqual(["-m", "pytest", ...options, "test_new.py::test_new[two]"]);
   });
 
   it("pytest: a parametrized test reruns all of its cases, a case only itself", async () => {
@@ -242,6 +296,36 @@ describe("rerunFailedConfig", () => {
       "-DskipTests=false",
       "-Dmaven.test.skip=false",
     ]);
+  });
+
+  it("gradle: puts the filters after the run's last test task, or adds test to a build or check run", async () => {
+    useBuildModel.setState({
+      model: {
+        gradle: [{ projects: [{ path: ":api", testTasks: [{ name: "unitTests", sourceFolders: [] }] }] }],
+      } as never,
+    });
+    const rerun = async (...args: string[]) =>
+      (await rerunFailedConfig(cfg("gradle", "./gradlew", args), [["com.a.FooTest", "bar()"]]))!.args;
+    try {
+      expect(await rerun("checkstyleMain", ":api:unitTests", "jar", "--tests", "Old")).toEqual([
+        "checkstyleMain",
+        ":api:unitTests",
+        "--tests",
+        "com.a.FooTest.bar",
+        "jar",
+      ]);
+      expect(await rerun("clean", "build")).toEqual(["clean", "build", "test", "--tests", "com.a.FooTest.bar"]);
+      expect(await rerun("build", "-x", "unitTests")).toEqual([
+        "build",
+        "-x",
+        "unitTests",
+        "test",
+        "--tests",
+        "com.a.FooTest.bar",
+      ]);
+    } finally {
+      useBuildModel.setState({ model: null });
+    }
   });
 
   it("jvm: a failed invocation of a parameterized test reruns its method", async () => {

@@ -1,0 +1,241 @@
+import { describe, expect, it } from "vitest";
+import { getSchema } from "@tiptap/react";
+import { draftSpacing, markdownToTipTapDoc, minimalTextDiff, tipTapDocToMarkdown } from "./markdownCodec";
+import { createMarkdownTipTapExtensions, isAllowedMarkdownLinkUri } from "./schema";
+
+describe("TipTap Markdown schema (strictly CommonMark + GFM)", () => {
+  it("excludes non-Markdown formatting marks and blocks (no underline, highlight, textColor, sub/sup)", () => {
+    const schema = getSchema(createMarkdownTipTapExtensions());
+    expect(schema.marks.underline).toBeUndefined();
+    expect(schema.marks.highlight).toBeUndefined();
+    expect(schema.marks.textStyle).toBeUndefined();
+    expect(schema.marks.subscript).toBeUndefined();
+    expect(schema.marks.superscript).toBeUndefined();
+
+    // Only strictly Markdown marks exist.
+    expect(Object.keys(schema.marks).sort()).toEqual(["bold", "code", "italic", "link", "strike"]);
+
+    // Table cells are restricted to a single paragraph (no nested block elements) with GFM column alignment.
+    expect(schema.nodes.tableHeader!.spec.content).toBe("paragraph");
+    expect(schema.nodes.tableCell!.spec.content).toBe("paragraph");
+    expect(schema.nodes.tableHeader!.spec.attrs).toHaveProperty("align");
+    expect(schema.nodes.tableCell!.spec.attrs).toHaveProperty("align");
+    expect(schema.nodes.tableHeader!.spec.attrs?.colspan?.default).toBe(1);
+    expect(schema.nodes.tableHeader!.spec.attrs?.rowspan?.default).toBe(1);
+  });
+
+  it("restricts TipTap link URIs to match resolveLink() policy", () => {
+    expect(isAllowedMarkdownLinkUri("https://example.com/docs")).toBe(true);
+    expect(isAllowedMarkdownLinkUri("http://localhost:3000")).toBe(true);
+    expect(isAllowedMarkdownLinkUri("mailto:team@example.com")).toBe(true);
+    expect(isAllowedMarkdownLinkUri("file:///repo/README.md")).toBe(true);
+    expect(isAllowedMarkdownLinkUri("./guide.md#intro")).toBe(true);
+    expect(isAllowedMarkdownLinkUri("#heading")).toBe(true);
+
+    expect(isAllowedMarkdownLinkUri("javascript:alert(1)")).toBe(false);
+    expect(isAllowedMarkdownLinkUri("  JaVa\tScRiPt:alert(1)")).toBe(false);
+    expect(isAllowedMarkdownLinkUri("data:text/html,<script>alert(1)</script>")).toBe(false);
+    expect(isAllowedMarkdownLinkUri("vbscript:msgbox(1)")).toBe(false);
+    expect(isAllowedMarkdownLinkUri("ftp://example.com/file")).toBe(false);
+    expect(isAllowedMarkdownLinkUri("//evil.example/path")).toBe(false);
+    expect(isAllowedMarkdownLinkUri("")).toBe(false);
+  });
+});
+
+describe("Markdown <-> TipTap JSON codec", () => {
+  it("round-trips headings, inline marks, links, images, and inline math", () => {
+    const md = [
+      "# Heading 1",
+      "",
+      "## Heading 2",
+      "",
+      "Edit **bold**, *italic*, ~~strike~~, `inline code`, [OpenIDEA](https://example.com), ![alt](img.png), and $E = mc^2$.",
+    ].join("\n");
+
+    const doc = markdownToTipTapDoc(md);
+    expect(tipTapDocToMarkdown(doc, false)).toBe(md);
+  });
+
+  it("keeps resized images editable beside ordinary images and inside links", () => {
+    const tag = '<img src="./diagram.png" alt="Flow" title="Overview" width="240">';
+    const md = `${tag}\n![Original](./diagram.png)\n\nSee [${tag}](guide.md).\n`;
+    const doc = markdownToTipTapDoc(md);
+    const image = {
+      type: "markdownImage",
+      attrs: { src: "./diagram.png", alt: "Flow", title: "Overview", width: 240 },
+    };
+    expect(doc.content?.[0]?.content?.[0]).toMatchObject(image);
+    expect(doc.content?.[1]?.content?.[1]).toMatchObject({ ...image, marks: [{ type: "link" }] });
+    expect(tipTapDocToMarkdown(doc)).toBe(md);
+  });
+
+  it("escapes resized image attributes without changing their values or interpreting other HTML", () => {
+    const attrs = { src: "a&b.png", alt: 'a "quote" <b> & ]', title: 'a" title', width: 96 };
+    const md = tipTapDocToMarkdown({
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "markdownImage", attrs }] }],
+    });
+    expect(md).toContain('src="a&amp;b.png"');
+    expect(md).not.toContain("<b>");
+    expect(markdownToTipTapDoc(md).content?.[0]?.content?.[0]?.attrs).toEqual(attrs);
+
+    const raw = '<img src="logo.svg" alt="Logo" width="40%" class="banner">\n';
+    const doc = markdownToTipTapDoc(raw);
+    expect(doc.content?.[0]?.type).toBe("markdownRawBlock");
+    expect(tipTapDocToMarkdown(doc)).toBe(raw);
+  });
+
+  it("round-trips bullet, ordered (with custom start), task, and nested lists", () => {
+    const md = [
+      "- First",
+      "  - Nested bullet",
+      "- Second",
+      "",
+      "3. Third",
+      "4. Fourth",
+      "",
+      "- [ ] Todo open",
+      "- [x] Todo done",
+    ].join("\n");
+
+    const doc = markdownToTipTapDoc(md);
+    expect(tipTapDocToMarkdown(doc, false)).toBe(md);
+  });
+
+  it("round-trips blockquotes, horizontal rules, fenced code blocks, and display math", () => {
+    const md = [
+      "> Quoted text",
+      "",
+      "---",
+      "",
+      "```ts",
+      "export const ok = true;",
+      "```",
+      "",
+      "$$",
+      "\\sum_{i=1}^{n} i",
+      "$$",
+    ].join("\n");
+
+    const doc = markdownToTipTapDoc(md);
+    expect(tipTapDocToMarkdown(doc, false)).toBe(md);
+  });
+
+  it("auto-widens backtick fences when inline code or code blocks contain backticks", () => {
+    const doc = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "a `b` c", marks: [{ type: "code" }] }],
+        },
+        {
+          type: "codeBlock",
+          attrs: { language: "md" },
+          content: [{ type: "text", text: "```js\n1\n```" }],
+        },
+      ],
+    };
+    const out = tipTapDocToMarkdown(doc, false);
+    expect(out).toContain("``a `b` c``");
+    expect(out).toContain("````md\n```js\n1\n```\n````");
+  });
+
+  it("round-trips GFM tables with column alignments and escaped pipes inside cells", () => {
+    const md = [
+      "| Name | Expression | Notes |",
+      "| :--- | :---: | ---: |",
+      "| **OpenIDEA** | `a \\| b` | $5 |",
+      "| TipTap | WYSIWYG | Clean |",
+    ].join("\n");
+
+    const doc = markdownToTipTapDoc(md);
+    expect(tipTapDocToMarkdown(doc, false)).toBe(md);
+  });
+
+  it("preserves YAML front matter, reference link definitions, and raw HTML blocks verbatim", () => {
+    const md = [
+      "---",
+      "title: Guide",
+      "tags: [markdown]",
+      "---",
+      "",
+      "# Title",
+      "",
+      "<details><summary>More</summary>Hidden</details>",
+      "",
+      "[ref]: https://example.com",
+    ].join("\n");
+
+    const doc = markdownToTipTapDoc(md);
+    expect(doc.content?.[0]?.type).toBe("markdownRawBlock");
+    expect(doc.content?.[0]?.attrs?.kind).toBe("frontmatter");
+    expect(tipTapDocToMarkdown(doc, false)).toBe(md);
+  });
+
+  it("escapes line-leading block syntax in paragraphs so prose never reparses as another block", () => {
+    const proseLines = [
+      "# not a heading",
+      "> not a quote",
+      "- not a bullet",
+      "+ also not a bullet",
+      "1. not ordered",
+      "2) also not ordered",
+      "---",
+      "~~~",
+      "<div>not raw html</div>",
+      '<img src="example.png" alt="text" width="42">',
+      "    four leading spaces",
+      "$$",
+    ];
+    const doc = {
+      type: "doc",
+      content: proseLines.map((text) => ({
+        type: "paragraph",
+        content: [{ type: "text", text }],
+      })),
+    };
+    const serialized = tipTapDocToMarkdown(doc, false);
+    const reparsed = markdownToTipTapDoc(serialized);
+    expect(reparsed.content?.map((n) => n.type)).toEqual(proseLines.map(() => "paragraph"));
+    expect(reparsed.content?.map((n) => n.content?.map((c) => c.text ?? "").join("") ?? "")).toEqual(proseLines);
+
+    // Continuation line after a hard break cannot turn the preceding line into a setext heading or table.
+    const multiLine = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "Title" }, { type: "hardBreak" }, { type: "text", text: "===" }],
+        },
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "| a | b |" },
+            { type: "hardBreak" },
+            { type: "text", text: "| --- | --- |" },
+          ],
+        },
+      ],
+    };
+    const multiReparsed = markdownToTipTapDoc(tipTapDocToMarkdown(multiLine, false));
+    expect(multiReparsed.content?.map((n) => n.type)).toEqual(["paragraph", "paragraph"]);
+  });
+
+  it("computes minimal UTF-16 diffs between previous and updated Markdown", () => {
+    expect(minimalTextDiff("same", "same")).toBeNull();
+    const diff = minimalTextDiff("Hello **world**!\n", "Hello **OpenIDEA**!\n");
+    expect(diff).toEqual({ from: 8, to: 13, insert: "OpenIDEA" });
+  });
+});
+
+it("preserves a prompt's blank lines and adjacent blocks during rich text edits", () => {
+  const prompt = "\n/weekly_digest\n\n\n## Notes\n- Read `SUMMARY.md`\n\n";
+  const blocks: string[] = [];
+  const doc = markdownToTipTapDoc(prompt, blocks);
+  const spacing = draftSpacing(prompt, blocks, doc);
+  doc.content![1]!.content![0]!.text = "Review";
+  expect(tipTapDocToMarkdown(doc, true, (i) => (i === 1 ? undefined : blocks[i]), spacing)).toBe(
+    prompt.replace("Notes", "Review"),
+  );
+});

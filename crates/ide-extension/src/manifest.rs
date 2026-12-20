@@ -34,7 +34,7 @@ use std::path::{Component, Path, PathBuf};
 
 pub const MANIFEST_FILE: &str = "plugin.toml";
 /// The plugin API (engine) version this host implements.
-pub const ENGINE_VERSION: &str = "1.23.0";
+pub const ENGINE_VERSION: &str = "1.25.0";
 /// The longest `[capabilities.reasons]` entry, in characters: a sentence or two.
 pub const MAX_CAPABILITY_REASON: usize = 500;
 /// The 0.1 API, still accepted for contribution-only packages and 0.1 components.
@@ -173,6 +173,7 @@ pub const EVENT_KINDS: &[&str] = &[
     "run-exited",
     "terminal-exited",
     "content-tab-action",
+    "diff-review-action",
     "file-closed",
     "settings-changed",
     "input-mode-changed",
@@ -190,6 +191,9 @@ pub const EVENT_KINDS: &[&str] = &[
     "project-tree-expanded",
     "build-synced",
     "java-classes-redefined",
+    "agent-limits-changed",
+    "input-method-changed",
+    "http-environment-changed",
 ];
 
 impl std::fmt::Display for ActivationEvent {
@@ -428,8 +432,14 @@ impl Manifest {
             if matches!(cap, Capability::BuildRead) {
                 self.needs_api(&format!("capability `{cap}`"), 10)?;
             }
+            if matches!(cap, Capability::AgentsLimits) {
+                self.needs_api(&format!("capability `{cap}`"), 24)?;
+            }
             if matches!(cap, Capability::BuildRun) {
                 self.needs_api(&format!("capability `{cap}`"), 23)?;
+            }
+            if matches!(cap, Capability::ProjectStructure) {
+                self.needs_api(&format!("capability `{cap}`"), 24)?;
             }
             if matches!(cap, Capability::ClipboardRead) {
                 self.needs_api(&format!("capability `{cap}`"), 11)?;
@@ -492,6 +502,14 @@ impl Manifest {
             if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "run-started" | "run-output" | "project-tree-expanded"))
             {
                 self.needs_api(&format!("`{event}`"), 21)?;
+            }
+            if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "input-method-changed" | "http-environment-changed"))
+            {
+                self.needs_api(&format!("`{event}`"), 25)?;
+            }
+            if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "agent-limits-changed" | "diff-review-action"))
+            {
+                self.needs_api(&format!("`{event}`"), 24)?;
             }
             if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "build-synced" | "java-classes-redefined"))
             {
@@ -1166,6 +1184,41 @@ mod net_ask_api_tests {
             } else {
                 assert!(parsed.unwrap_err().contains("new in plugin API 1.21"), "{engine}");
             }
+        }
+    }
+
+    #[test]
+    fn input_method_and_http_environment_events_require_api_1_25() {
+        for event in ["input-method-changed", "http-environment-changed"] {
+            for engine in ["^1.24", "^1.25"] {
+                let manifest = format!(
+                    "id = 'test'\nname = 'Test'\nversion = '0.1.0'\nwasm = 'plugin.wasm'\nengines.openidea = '{engine}'\nactivation = [\"on-event:{event}\"]\n"
+                );
+                let parsed = Manifest::parse(&manifest);
+                if engine == "^1.25" {
+                    parsed.unwrap();
+                } else {
+                    assert!(parsed.unwrap_err().contains("new in plugin API 1.25"), "{event} {engine}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn agent_limits_require_api_1_24() {
+        for declaration in [
+            "activation = ['on-event:agent-limits-changed']",
+            "[capabilities]\nrequired = ['agents.limits']",
+            "[capabilities]\noptional = ['agents.limits']",
+        ] {
+            let manifest = |engine: &str| {
+                format!(
+                    "id='test'\nname='Test'\nversion='1.0.0'\nwasm='plugin.wasm'\nengines.openidea='{engine}'\n{declaration}"
+                )
+            };
+            let error = Manifest::parse(&manifest("^1.23")).unwrap_err();
+            assert!(error.contains("new in plugin API 1.24"), "{declaration}: {error}");
+            Manifest::parse(&manifest("^1.24")).unwrap();
         }
     }
 

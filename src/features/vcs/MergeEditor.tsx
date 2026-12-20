@@ -1,21 +1,41 @@
 /** Three-pane merge editor: Yours | Result | Theirs, after IntelliJ's merge tool. */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { setDiagnostics } from "@codemirror/lint";
 import { LanguageSupport } from "@codemirror/language";
-import { Compartment, Transaction, type EditorState, type Extension, type TransactionSpec } from "@codemirror/state";
-import { EditorView, keymap } from "@codemirror/view";
+import {
+  Compartment,
+  Prec,
+  StateEffect,
+  StateField,
+  Transaction,
+  type EditorState,
+  type Extension,
+  type Text,
+  type TransactionSpec,
+} from "@codemirror/state";
+import { EditorView, ViewPlugin, keymap, type ViewUpdate } from "@codemirror/view";
 import { history, historyKeymap, undoDepth } from "@codemirror/commands";
-import type { MergeSides } from "@/bindings";
-import { embeddedEditorExtensions } from "@/editor/api";
-import { formatAsFile } from "@/editor/lsp/format";
+import type { Diagnostic, MergeSides } from "@/bindings";
+import { embeddedEditorExtensions, scrollbarMarks, type ScrollbarMark } from "@/editor/api";
+import { setFindOpen } from "@/editor/core/cm/find";
+import { FindPanel, searchAgain, seedFind, type FindTarget } from "@/editor/core/view/FindBar";
+import { diagnosticMarks, diagnosticsExtension, toLintDiagnostics, type ProblemMark } from "@/editor/lsp/diagnostics";
+import { formatAsFile, snapshotImportsCleanup } from "@/editor/lsp/format";
+import { hoverExtension } from "@/editor/lsp/hover";
+import { lspTheme } from "@/editor/lsp/theme";
+import { javaUnresolvedTypeClass } from "@/editor/lsp/unresolvedTypes";
 import { executeAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { tx, useTxTemplate } from "@/platform/i18n";
-import { call, commands } from "@/platform/ipc";
+import { applyProfileMixed, inspectionProfile, subscribeInspectionProfile } from "@/platform/inspections";
+import { bindingsFor, normalizeBinding, registerKeyClaim, strokeOf } from "@/platform/keymap";
+import { call, commands, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
+import { hasInvokeRoute } from "@/platform/tauriCore";
 import { copyText } from "@/ui/selectableText";
 import { Button, Spinner, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
 import { editorService, type EditorInput } from "@/workbench/contributions";
 import { blameSlot, toggleAnnotations } from "./blame";
-import { firstLineOf, languageFor, viewerBase } from "./cm";
+import { documentTooltips, firstLineOf, languageFor, viewerBase } from "./cm";
 import { applyDiffFontZoom, currentDiffSurfaceFontZoom, useDiffFontZoomSurface } from "./diffFontZoom";
 import { loadDiffOptions, saveDiffOptions } from "./diffOptions";
 import { codeSoftWraps, softWrapActive } from "@/editor/core/cm/prefs";
@@ -26,7 +46,7 @@ import { confirmDialog } from "./dialogs";
 import { focusedDiffNavigator, setFocusedDiffNavigator, type DiffNavigator } from "./diffNavigator";
 import { bindDividerWheel } from "./diffScroll";
 import { mergeDividers } from "./mergeDividers";
-import { syncMergeScroll } from "./mergeScroll";
+import { MergeNavigation, syncMergeScroll } from "./mergeScroll";
 import { mergeTitles } from "./conflicts";
 import { acceptConflictSide, showRemainingConflicts } from "./conflictsUi";
 import {
@@ -42,7 +62,7 @@ import {
   type MergeControls,
 } from "./mergeGutters";
 import { COMPARISONS, showCompareMenu, showResultMenu, showSettingsMenu, showSideMenu } from "./mergeMenus";
-import { resolveJavaImportConflicts } from "./mergeJavaImports";
+import { deduplicateJavaImports, resolveJavaImportConflicts } from "./mergeJavaImports";
 import { openDiffOverEditor } from "./diffInput";
 import {
   clearFocusedMergeEditor,
@@ -126,6 +146,121 @@ const writeResolveImports = (on: boolean) => {
 /** A file without a language; one value, so finding none again doesn't rebuild the panes. */
 const NO_LANGUAGE: Extension = [];
 
+type MergePane = MergeSide | "result";
+type FindWatcher = (u: { docChanged: boolean; selectionSet: boolean }) => void;
+
+const FIND_ACTIONS = ["find.inFile", "find.replaceInFile", "find.next", "find.previous"];
+const RESULT_DIAGNOSTICS_DELAY = 400;
+
+const setResultDiagMarks = StateEffect.define<readonly ProblemMark[]>();
+
+const resultDiagMarksField = StateField.define<readonly ProblemMark[]>({
+  create: () => [],
+  update(marks, tr) {
+    for (const e of tr.effects) if (e.is(setResultDiagMarks)) return e.value;
+    if (!tr.docChanged || !marks.length) return marks;
+    return marks.map((m) => {
+      const from = tr.changes.mapPos(m.from);
+      return { ...m, from, to: Math.max(from, tr.changes.mapPos(m.to)) };
+    });
+  },
+  provide: (f) => scrollbarMarks.from(f, (marks): readonly ScrollbarMark[] => marks),
+});
+
+/**
+ * Pulls LSP diagnostics for the merge result's unsaved text snapshot (debounced, cancellable)
+ * without publishing to Problems or modifying the open document.
+ */
+export function mergeResultDiagnostics(path: string, isJava: boolean, delay = RESULT_DIAGNOSTICS_DELAY): Extension {
+  return [
+    diagnosticsExtension(),
+    resultDiagMarksField,
+    hoverExtension(),
+    lspTheme,
+    documentTooltips,
+    ViewPlugin.define((view) => {
+      if (!isTauri() && !hasInvokeRoute()) return {};
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let inFlight: ReturnType<typeof nextRequestId> | null = null;
+      let seq = 0;
+      let destroyed = false;
+      let lastItems: Diagnostic[] = [];
+      let lastDoc: Text | null = null;
+
+      const cancelInFlight = () => {
+        if (inFlight === null) return;
+        const id = inFlight;
+        inFlight = null;
+        void commands.cancelRequest(id).catch(() => {});
+      };
+
+      const applyItems = (items: Diagnostic[], doc: Text) => {
+        if (destroyed || view.state.doc !== doc) return;
+        const filtered = applyProfileMixed(inspectionProfile(), items);
+        const lint = toLintDiagnostics(doc, filtered, undefined, isJava ? javaUnresolvedTypeClass : undefined);
+        const tr = setDiagnostics(view.state, lint);
+        view.dispatch({
+          ...tr,
+          effects: [...[tr.effects ?? []].flat(), setResultDiagMarks.of(diagnosticMarks(lint))],
+        });
+      };
+
+      const run = async () => {
+        const mine = ++seq;
+        const doc = view.state.doc;
+        cancelInFlight();
+        const request = (inFlight = nextRequestId());
+        try {
+          const items = await call(commands.lspSnapshotDiagnostics(path, doc.toString(), request));
+          if (inFlight === request) inFlight = null;
+          if (destroyed || mine !== seq || view.state.doc !== doc) return;
+          lastItems = items;
+          lastDoc = doc;
+          applyItems(items, doc);
+        } catch {
+          if (inFlight === request) inFlight = null;
+          // Background diagnostics fail silently (cancelled or no language server).
+        }
+      };
+
+      const schedule = () => {
+        clearTimeout(timer);
+        cancelInFlight();
+        seq++;
+        timer = setTimeout(() => void run(), delay);
+      };
+
+      schedule();
+      const offServer = onIdeEvent("languageServer", (e) => {
+        if (e.status === "ready") schedule();
+      });
+      const offProfile = subscribeInspectionProfile(() => {
+        if (lastDoc) applyItems(lastItems, lastDoc);
+      });
+
+      return {
+        update(u: ViewUpdate) {
+          if (u.docChanged) schedule();
+        },
+        destroy() {
+          destroyed = true;
+          clearTimeout(timer);
+          cancelInFlight();
+          seq++;
+          offServer();
+          offProfile();
+        },
+      };
+    }),
+  ];
+}
+
+/** Whether `e` is one of the strokes bound to `actionId`. */
+function isStrokeOf(e: React.KeyboardEvent, actionId: string): boolean {
+  const stroke = strokeOf(e.nativeEvent);
+  return !!stroke && bindingsFor(actionId).some((b) => normalizeBinding(b) === stroke);
+}
+
 export function MergeEditor({ input }: { input: EditorInput }) {
   const { path } = input.data as MergeData;
   const [state, setState] = useState<{
@@ -147,7 +282,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
   const { surfaceKey: fontZoomKey, fontZoom } = useDiffFontZoomSurface(rootRef, {
     enabled: !binary,
   });
-  const paneRef = useRef<MergeSide | "result">("result");
+  const paneRef = useRef<MergePane>("result");
   const [actionHost] = useState<MergeActionHost>(() => ({
     enabled: () => false,
     run: () => {},
@@ -162,8 +297,46 @@ export function MergeEditor({ input }: { input: EditorInput }) {
   const leftHandleRef = useRef<HTMLDivElement>(null);
   const rightHandleRef = useRef<HTMLDivElement>(null);
   const resultView = useRef<EditorView | null>(null);
+  const [navigation] = useState(() => new MergeNavigation());
   const oursView = useRef<EditorView | null>(null);
   const theirsView = useRef<EditorView | null>(null);
+  const paneView = useCallback(
+    (pane: MergePane) => (pane === "left" ? oursView : pane === "right" ? theirsView : resultView).current,
+    [],
+  );
+
+  // Find (⌘F / ⌘R / ⌘G): the editor's find bar over the focused pane, as in IDEA's merge dialog.
+  const [find, setFind] = useState<{ pane: MergePane; replace: boolean; seq: number } | null>(null);
+  const findWatchers = useRef<Record<MergePane, Set<FindWatcher>>>({
+    left: new Set(),
+    result: new Set(),
+    right: new Set(),
+  });
+  /** The pane the bar searches (the last one, once closed: closing clears its highlights). */
+  const findPane = useRef<MergePane>("result");
+  const findOpen = useRef(false);
+  const closeFind = useCallback(() => {
+    findOpen.current = false;
+    setFind(null);
+    paneView(findPane.current)?.focus();
+  }, [paneView]);
+  /** Esc in a pane: closes the find bar before it collapses the selection (a found match). */
+  const escapeFind = useCallback(() => {
+    if (!findOpen.current) return false;
+    closeFind();
+    return true;
+  }, [closeFind]);
+  // Reads only refs, so the first render's one stays valid.
+  const [findTarget] = useState<FindTarget>(() => ({
+    id: `merge:${paneId}`,
+    view: () => paneView(findPane.current),
+    watch(fn) {
+      const set = findWatchers.current[findPane.current];
+      set.add(fn);
+      return () => void set.delete(fn);
+    },
+    isOpen: () => findOpen.current,
+  }));
   // Shared with the diff viewer's "Use Soft Wraps"; unset follows the editor's soft-wrap setting.
   const editorSoftWrap = useProject((s) => softWrapActive(s.settings?.editor?.softWrap, editorPrefs(s.settings), path));
   const softWrapIndent = useProject((s) => editorPrefs(s.settings).general.softWrapIndent);
@@ -243,6 +416,10 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       resolveAutomatically: (index) => change(index, { type: "auto", side: "base" }),
     };
     const wrap = () => wrapSlot.of(codeSoftWraps(wrapRef.current.on, wrapRef.current.indent));
+    const findKeys = (pane: MergePane): Extension => [
+      EditorView.updateListener.of((u) => findWatchers.current[pane].forEach((fn) => fn(u))),
+      Prec.high(keymap.of([{ key: "Escape", run: escapeFind }])),
+    ];
     const side = (which: MergeSide): Extension[] => [
       // The left pane's gutter is on its right, by the divider, as in the side-by-side diff.
       viewerBase({
@@ -250,7 +427,9 @@ export function MergeEditor({ input }: { input: EditorInput }) {
         path,
         fontZoom: currentDiffSurfaceFontZoom(fontZoomKey),
         lineNumbers: which === "left" ? "after" : true,
+        findBar: true,
       }),
+      findKeys(which),
       wrap(),
       lang,
       blameSlot(),
@@ -268,7 +447,8 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       doc: start.text,
       parent: resultRef.current,
       extensions: [
-        viewerBase({ readOnly: false, path, fontZoom: currentDiffSurfaceFontZoom(fontZoomKey) }),
+        viewerBase({ readOnly: false, path, fontZoom: currentDiffSurfaceFontZoom(fontZoomKey), findBar: true }),
+        findKeys("result"),
         wrap(),
         history(),
         keymap.of(historyKeymap),
@@ -276,6 +456,8 @@ export function MergeEditor({ input }: { input: EditorInput }) {
         mergeHistory,
         embeddedEditorExtensions(path),
         formatAsFile.of(path),
+        mergeResultDiagnostics(path, supportsImportResolve),
+        supportsImportResolve ? snapshotImportsCleanup.of(deduplicateJavaImports) : [],
         lang,
         resultMarks(words),
         mergeStripe("result"),
@@ -307,7 +489,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       if (spec) result.dispatch({ ...spec, annotations: Transaction.addToHistory.of(false) });
     }
     // Scroll the three panes together, lined up through their changes.
-    const stopSync = syncMergeScroll({ ours, result, theirs });
+    const stopSync = syncMergeScroll({ ours, result, theirs }, navigation);
     const stopWheel = [leftHandleRef.current, rightHandleRef.current].map((handle) =>
       handle ? bindDividerWheel(handle, result) : undefined,
     );
@@ -315,17 +497,21 @@ export function MergeEditor({ input }: { input: EditorInput }) {
     const right = rightDividerRef.current;
     const stopDividers = left && right ? mergeDividers({ ours, result, theirs }, { left, right }) : () => {};
     return () => {
+      navigation.interrupt();
       stopWheel.forEach((stop) => stop?.());
       stopSync();
       stopDividers();
       ours.destroy();
       theirs.destroy();
       result.destroy();
+      // The bar searched the views just destroyed.
+      findOpen.current = false;
+      setFind(null);
       resultView.current = null;
       oursView.current = null;
       theirsView.current = null;
     };
-  }, [state, lang, path, actionHost, supportsImportResolve, fontZoomKey, wrapSlot]);
+  }, [state, lang, path, actionHost, supportsImportResolve, fontZoomKey, wrapSlot, escapeFind, navigation]);
 
   useEffect(() => {
     for (const view of [oursView.current, resultView.current, theirsView.current]) {
@@ -363,6 +549,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       dir === 1
         ? (open.find((c) => c.from > head) ?? open[0]!)
         : ([...open].reverse().find((c) => c.from < head) ?? open[open.length - 1]!);
+    navigation.lead("result");
     moveTo(v, target.from);
   };
 
@@ -371,7 +558,9 @@ export function MergeEditor({ input }: { input: EditorInput }) {
     const v = resultView.current;
     const spec = v && make(v.state);
     if (!v || !spec) return;
-    v.dispatch(spec);
+    // Map the viewport through a single edit so a growing result doesn't pull it down to the new bottom.
+    if (reveal) v.dispatch(spec);
+    else v.dispatch({ effects: v.scrollSnapshot() }, spec);
     const first = reveal ? unresolved(v.state)[0] : undefined;
     if (first) moveTo(v, first.from);
   };
@@ -688,6 +877,55 @@ export function MergeEditor({ input }: { input: EditorInput }) {
     };
   }, [actionHost]);
 
+  const openFind = (replace: boolean) => {
+    const pane = paneRef.current;
+    if (!paneView(pane)) return;
+    if (findOpen.current && findPane.current !== pane)
+      paneView(findPane.current)?.dispatch({ effects: setFindOpen.of(false) });
+    findPane.current = pane;
+    findOpen.current = true;
+    // Replace only in the result: the two versions are read-only.
+    const withReplace = replace && pane === "result";
+    seedFind(findTarget, withReplace);
+    setFind((f) => ({ pane, replace: withReplace, seq: (f?.seq ?? 0) + 1 }));
+  };
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.defaultPrevented) return;
+    if (isStrokeOf(e, "find.inFile")) openFind(false);
+    else if (isStrokeOf(e, "find.replaceInFile")) openFind(true);
+    else if (isStrokeOf(e, "find.next") || isStrokeOf(e, "find.previous")) {
+      if (!findOpen.current) findPane.current = paneRef.current;
+      if (!searchAgain(findTarget, isStrokeOf(e, "find.next"))) openFind(false);
+    } else if (e.key === "Escape" && findOpen.current) closeFind();
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
+  // The IDE's Find would search the editor tab last active: keep the keys for this merge.
+  useEffect(
+    () =>
+      registerKeyClaim((e, stroke) => {
+        if (!(e.target instanceof Node) || !rootRef.current?.contains(e.target)) return false;
+        return FIND_ACTIONS.some((id) => bindingsFor(id).some((b) => normalizeBinding(b) === stroke));
+      }),
+    [],
+  );
+
+  const findBar = (pane: MergePane) =>
+    find?.pane === pane && (
+      <div className={styles.findRow}>
+        <FindPanel
+          target={findTarget}
+          version={pane}
+          replace={find.replace}
+          seq={find.seq}
+          onReplaceShown={pane === "result" ? (replace) => setFind((f) => f && { ...f, replace }) : undefined}
+          onClose={closeFind}
+        />
+      </div>
+    );
+
   const focusProps = {
     // WebKit doesn't focus a clicked button: focus then moves to the nearest focusable
     // ancestor, which must be this editor for the footer and toolbar buttons to keep it the
@@ -753,7 +991,15 @@ export function MergeEditor({ input }: { input: EditorInput }) {
   const resultTitle = tx("Result");
   const theirTitle = txt(titles.theirs);
   return (
-    <div ref={rootRef} className={styles.root} {...focusProps}>
+    <div
+      ref={rootRef}
+      className={styles.root}
+      {...focusProps}
+      onWheelCapture={navigation.interrupt}
+      onPointerDownCapture={navigation.interrupt}
+      onKeyDownCapture={navigation.interrupt}
+      onKeyDown={onKeyDown}
+    >
       <MergeToolbar summary={summary} step={goto} run={(c) => void runAction(c)} />
       {state && lang !== null && summary !== NOTHING_LEFT && !summary.pending && (
         <div className={styles.processed} role="status">
@@ -784,6 +1030,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
               <span className={styles.branchTitle}>{yourTitle}</span>
               <span className={styles.sideTitle}>{tx("Your version")}</span>
             </div>
+            {findBar("left")}
             <div
               ref={oursRef}
               className={styles.pane}
@@ -795,6 +1042,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
           </SplitHandle>
           <SplitPanel id={`${paneId}-result`} role="region" aria-label={resultTitle} minSize="24%" defaultSize="40%">
             <div className={styles.resultTitle}>{resultTitle}</div>
+            {findBar("result")}
             <div
               ref={resultRef}
               className={styles.pane}
@@ -820,6 +1068,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
               <span className={styles.branchTitle}>{theirTitle}</span>
               <span className={styles.sideTitle}>{tx("Their version")}</span>
             </div>
+            {findBar("right")}
             <div
               ref={theirsRef}
               className={styles.pane}

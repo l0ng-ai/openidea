@@ -65,7 +65,7 @@ for (const [preset, send] of [
   ["intellij-macos", "Meta+Enter"],
 ] as const) {
   for (const placement of ["toolWindow", "editor"] as const) {
-    test(`${preset} (${placement}): ${send} in the composer after Send to Agent sends, the editor keeps its text`, async ({
+    test(`${preset} (${placement}): typing and ${send} right after Send to Agent send, the editor keeps its text`, async ({
       workbench: page,
     }) => {
       const editor = await openFromTree(page, "README.md");
@@ -80,7 +80,8 @@ for (const [preset, send] of [
       await page.getByRole("menuitem", { name: "Send to Agent" }).click();
 
       const box = messageBox(page);
-      await box.click();
+      // Send to Agent leaves the caret in the composer, ready to type (#10656).
+      await expect(box).toBeFocused();
       await page.keyboard.insertText(" explain this");
       await page.keyboard.press(send);
 
@@ -90,3 +91,25 @@ for (const [preset, send] of [
     });
   }
 }
+
+test("open file context follows the editor and can be removed by keyboard", async ({ workbench: page }) => {
+  await openFromTree(page, "README.md");
+  await seed(page, "toolWindow", "intellij-windows");
+  const remove = page.getByRole("button", { name: "Remove Open File" });
+  const box = messageBox(page);
+  await expect(remove).toBeVisible();
+  await expect(remove.locator("..")).toHaveAttribute("title", "README.md");
+  await box.focus();
+  await page.keyboard.press("Backspace");
+  await expect(remove).toHaveCount(0);
+  await page.keyboard.insertText("explain");
+  await page.keyboard.press("Control+Enter");
+  await expect(page.locator("html")).toHaveAttribute("data-agent-prompt-count", "1");
+  await expect(remove).toHaveCount(0);
+  await openFromTree(page, "App.tsx");
+  await expect(remove.locator("..")).toHaveAttribute("title", "App.tsx");
+  await remove.focus();
+  await page.keyboard.press("Enter");
+  await expect(remove).toHaveCount(0);
+  await expect(box).toBeFocused();
+});

@@ -2,7 +2,7 @@ use ide_core::error::ErrorKind;
 use ide_core::{ChangeSet, DocId, IdeEvent, LanguageId, Pos, Range, SharedSink, TextChange, TextEdit};
 use ide_text::{AppliedChange, LineEnding};
 use ide_workspace::documents::DocumentObserver;
-use ide_workspace::{DocumentInfo, Documents};
+use ide_workspace::{DocumentInfo, Documents, SaveIoBlock};
 use parking_lot::Mutex;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -732,6 +732,92 @@ fn external_changes() {
     f.docs.on_disk_changed(&[f.root.join("other.txt")]);
 }
 
+/// Dropped watcher events: the open files the watcher covers are re-checked as their own
+/// events would have been, by content, even where the `(mtime, length)` stamp still matches.
+#[test]
+fn dropped_events_recheck_covered_open_files_by_content() {
+    let f = fixture();
+    let (covered, other) = (f.root.join("a/stamp.txt"), f.root.join("b/stamp.txt"));
+    let ids: Vec<_> = [&covered, &other]
+        .map(|path| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "first").unwrap();
+            f.docs.open(path).unwrap().id
+        })
+        .into();
+    for path in [&covered, &other] {
+        let mtime = fs::metadata(path).unwrap().modified().unwrap();
+        fs::write(path, "other").unwrap();
+        fs::File::options().write(true).open(path).unwrap().set_modified(mtime).unwrap();
+    }
+
+    // The blind re-check trusts the stamp.
+    f.docs.sync_from_disk();
+    assert_eq!(f.docs.snapshot(ids[0]).unwrap().text, "first");
+
+    f.docs.on_events_dropped(|path| path.starts_with(f.root.join("a")));
+    let snap = f.docs.snapshot(ids[0]).unwrap();
+    assert_eq!(snap.text, "other");
+    assert!(!snap.dirty);
+    assert_eq!(f.docs.snapshot(ids[1]).unwrap().text, "first");
+}
+
+/// An empty file opened with the UTF-8 BOM default keeps it through a re-check: an unchanged
+/// empty file has nothing to compare, and the BOM is only written on save.
+#[test]
+fn rechecking_an_unchanged_empty_file_keeps_the_default_bom() {
+    let f = fixture();
+    let mut defaults = (*f.docs.file_defaults()).clone();
+    defaults.encoding = "utf-8".into();
+    defaults.utf8_bom = true;
+    f.docs.set_file_defaults(defaults);
+    let path = f.root.join("empty.txt");
+    fs::write(&path, "").unwrap();
+    let info = f.docs.open(&path).unwrap();
+    assert!(info.has_bom);
+
+    f.docs.on_events_dropped(|_| true);
+    f.docs.on_disk_changed(std::slice::from_ref(&path));
+    let version = f.docs.snapshot(info.id).unwrap().version;
+    f.docs.edit(info.id, version, change(0, 0, "x")).unwrap();
+    f.docs.save(info.id).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"\xEF\xBB\xBFx");
+}
+
+/// Re-checking by content after dropped events leaves an unchanged file alone even when
+/// saving its buffer would write different bytes (mixed line endings, undecodable bytes).
+#[test]
+fn dropped_events_leave_unchanged_files_alone() {
+    let f = fixture();
+    let mixed = f.root.join("mixed.txt");
+    fs::write(&mixed, "a\r\nb\nc\r\n").unwrap();
+    let invalid = f.root.join("invalid.txt");
+    fs::write(&invalid, b"ok \xff\xfe bytes\n").unwrap();
+    let ids: Vec<_> = [&mixed, &invalid].map(|p| f.docs.open(p).unwrap()).into();
+    let before: Vec<_> = ids
+        .iter()
+        .map(|i| {
+            let s = f.docs.snapshot(i.id).unwrap();
+            (s.version, s.text)
+        })
+        .collect();
+    let events = f.events.lock().len();
+    f.docs.on_events_dropped(|_| true);
+    f.docs.on_events_dropped(|_| true);
+    let after: Vec<_> = ids
+        .iter()
+        .map(|i| {
+            let s = f.docs.snapshot(i.id).unwrap();
+            (s.version, s.text)
+        })
+        .collect();
+    let new_events: Vec<String> =
+        f.events.lock()[events..].iter().map(|e| format!("{e:?}").chars().take(160).collect()).collect();
+    assert_eq!(before, after, "events: {new_events:#?}");
+    assert!(new_events.is_empty(), "{new_events:#?}");
+    assert!(f.rec.log.lock().iter().all(|l| !l.starts_with("change")), "{:?}", f.rec.log.lock());
+}
+
 /// An IDE operation that rewrites a file with the same length and mtime still refreshes
 /// the clean buffer.
 #[test]
@@ -770,6 +856,46 @@ fn external_change_preserving_length_and_mtime_reloads_a_clean_document() {
     f.docs.on_disk_changed(std::slice::from_ref(&path));
     assert_eq!(f.events.lock().len(), before);
     assert_eq!(f.docs.snapshot(id).unwrap().text, "other");
+}
+
+/// The watcher's event for our own save changes nothing, whatever encoding, BOM and line
+/// separator the save wrote.
+#[test]
+fn the_echo_of_our_own_save_is_ignored() {
+    let f = fixture();
+    let path = f.root.join("saved.txt");
+    fs::write(&path, b"\xEF\xBB\xBFalpha\r\nbeta\r\n").unwrap();
+    let id = f.docs.open(&path).unwrap().id;
+    f.docs.edit(id, 0, change(0, 5, "gamma")).unwrap();
+    f.docs.save(id).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"\xEF\xBB\xBFgamma\r\nbeta\r\n");
+    let (events, log) = (f.events.lock().len(), f.rec.log.lock().len());
+
+    f.docs.on_disk_changed(std::slice::from_ref(&path));
+    f.docs.on_disk_changed(std::slice::from_ref(&path));
+    let snap = f.docs.snapshot(id).unwrap();
+    assert_eq!((snap.version, snap.dirty, snap.text.as_str()), (1, false, "gamma\nbeta\n"));
+    assert_eq!(f.events.lock().len(), events);
+    assert_eq!(f.rec.log.lock().len(), log);
+}
+
+/// An external write right after our save, keeping the length and the mtime the save left,
+/// still reloads the clean document.
+#[test]
+fn an_external_write_right_after_our_save_is_reloaded() {
+    let f = fixture();
+    let path = f.root.join("saved.txt");
+    fs::write(&path, "alpha\nbeta\n").unwrap();
+    let id = f.docs.open(&path).unwrap().id;
+    f.docs.edit(id, 0, change(0, 5, "gamma")).unwrap();
+    f.docs.save(id).unwrap();
+    let saved = fs::metadata(&path).unwrap().modified().unwrap();
+
+    fs::write(&path, "delta\nbeta\n").unwrap();
+    fs::File::options().write(true).open(&path).unwrap().set_modified(saved).unwrap();
+    f.docs.on_disk_changed(std::slice::from_ref(&path));
+    let snap = f.docs.snapshot(id).unwrap();
+    assert_eq!((snap.text.as_str(), snap.dirty), ("delta\nbeta\n", false));
 }
 
 #[test]
@@ -1125,7 +1251,7 @@ fn code_insight_limit_uses_file_bytes_for_disk_and_virtual_documents() {
     fs::write(&path, ide_vfs::encode(&decoded, "utf-16le", true).unwrap()).unwrap();
     let doc = f.docs.open(&path).unwrap();
     assert!(doc.large && !doc.too_large && !doc.read_only);
-    assert!(f.docs.load_file_as(&path, "utf-16le").unwrap().large);
+    assert!(f.docs.load_file_as(&path, "utf-16le", false).unwrap().large);
     f.docs.close(doc.id);
     set_limit(2);
     let reopened = f.docs.open(&path).unwrap();
@@ -2597,4 +2723,39 @@ fn local_history_keeps_the_bytes_a_save_wrote_when_the_file_changes_right_after(
     let saved = history.list(&path).unwrap().into_iter().find(|e| e.label == "Saved").unwrap();
     assert!(history.restore_deleted(&path, &saved.id).unwrap());
     assert_eq!(String::from_utf8_lossy(&fs::read(&path).unwrap()), "echo one\r\necho two\r\n");
+}
+
+#[test]
+fn edit_completes_while_another_document_save_is_blocked_on_io() {
+    let f = fixture();
+    let docs = Arc::new(f.docs);
+    let path_a = f.root.join("a.txt");
+    let path_b = f.root.join("b.txt");
+    fs::write(&path_a, "alpha\n").unwrap();
+    fs::write(&path_b, "bravo\n").unwrap();
+    let a = docs.open(&path_a).unwrap();
+    let b = docs.open(&path_b).unwrap();
+    docs.edit(b.id, b.version, change(5, 5, "!")).unwrap();
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    docs.test_block_save_io(SaveIoBlock { entered: entered_tx, release: release_rx });
+
+    let docs_save = Arc::clone(&docs);
+    let save = std::thread::spawn(move || docs_save.save(b.id));
+    entered_rx.recv_timeout(std::time::Duration::from_secs(2)).expect("save did not reach disk IO");
+
+    let docs_edit = Arc::clone(&docs);
+    let (edited_tx, edited_rx) = std::sync::mpsc::channel();
+    let edit = std::thread::spawn(move || {
+        let result = docs_edit.edit(a.id, a.version, change(5, 5, "?"));
+        let _ = edited_tx.send(result);
+    });
+    let edited = edited_rx.recv_timeout(std::time::Duration::from_secs(2));
+    let _ = release_tx.send(());
+    save.join().unwrap().unwrap();
+    edit.join().unwrap();
+    let version = edited.expect("edit of another document waited for a save blocked on IO").unwrap();
+    assert_eq!(docs.snapshot(a.id).unwrap().text, "alpha?\n");
+    assert_eq!(version, a.version + 1);
 }

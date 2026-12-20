@@ -66,7 +66,13 @@ vi.mock("@/platform/ipc", async (importOriginal) => ({
     })),
     javaResolveLaunch: vi.fn(async () => ({
       status: "ok",
-      data: { build: "succeeded", classPaths: ["/p/web/target/classes", "/m2/lib.jar"], pathListSeparator: ":" },
+      data: {
+        build: "succeeded",
+        classPaths: ["/p/web/target/classes", "/m2/lib.jar"],
+        outputDirs: ["/p/web/target/classes"],
+        writtenClasses: ["/p/web/target/classes/A.class"],
+        pathListSeparator: ":",
+      },
     })),
     runTomcatSync: vi.fn(async () => ({ status: "ok", data: true })),
     runTomcatBuild: vi.fn(async () => ({ status: "ok", data: null })),
@@ -387,13 +393,17 @@ describe("updating a running Tomcat deployment", () => {
 
   it("compiles the selected WAR module and copies its outputs instead of rebuilding the WAR", async () => {
     const c = config({ deployment: "artifact", artifact: "maven:web/pom.xml" });
-    expect(await syncTomcatOutputs(c, false)).toBe(true);
+    expect(await syncTomcatOutputs(c, false)).toEqual({
+      classFiles: ["/p/web/target/classes/A.class"],
+      outputDirs: ["/p/web/target/classes"],
+    });
     expect(commands.javaResolveLaunch).toHaveBeenCalledWith(
       "web",
       false,
       false,
       "make",
       expect.anything(),
+      false,
       expect.anything(),
     );
     expect(commands.runTomcatSync).toHaveBeenCalledWith(c, "web", ["/p/web/target/classes", "/m2/lib.jar"], false);
@@ -462,7 +472,10 @@ describe("several Tomcat deployments", () => {
     expect(second?.params).toMatchObject({ artifact: "maven:pom.xml", deploymentIndex: "1" });
     expect(second?.params?.extraDeployments).toBeUndefined();
     vi.mocked(commands.runTomcatSync).mockClear();
-    expect(await syncTomcatOutputs(c, false)).toBe(true);
+    expect(await syncTomcatOutputs(c, false)).toEqual({
+      classFiles: ["/p/web/target/classes/A.class"],
+      outputDirs: ["/p/web/target/classes"],
+    });
     expect(commands.runTomcatSync).toHaveBeenCalledTimes(2);
     expect(vi.mocked(commands.runTomcatSync).mock.calls[1]?.[0]).toEqual(second);
   });
@@ -554,6 +567,31 @@ describe("Tomcat launch build progress and startup detection", () => {
     );
     expect(isTomcatStartupLine("SEVERE: Server startup in [1234] milliseconds timed out")).toBe(false);
     expect(isTomcatStartupLine("Starting service [Catalina]")).toBe(false);
+  });
+
+  it("waits for the start line, not the earlier initialization line (#10806)", () => {
+    // Tomcat 9 in Chinese: the connector binds and the server initializes long before deployment ends.
+    expect(
+      isTomcatStartupLine(
+        "17-Dec-2026 09:28:57.140 信息 [main] org.apache.catalina.startup.Catalina.load 服务器在[1062]毫秒内初始化",
+      ),
+    ).toBe(false);
+    expect(isTomcatStartupLine("信息: 服务器在 1062 毫秒内初始化")).toBe(false);
+    expect(isTomcatStartupLine("情報: 伺服器在 [1062] 毫秒內初始化")).toBe(false);
+    expect(isTomcatStartupLine("정보: 서버가 [1062] 밀리초 내에 초기화되었습니다.")).toBe(false);
+    expect(
+      isTomcatStartupLine(
+        "17-Dec-2026 09:29:47.254 信息 [main] org.apache.catalina.startup.Catalina.start [50112]毫秒后服务器启动",
+      ),
+    ).toBe(true);
+    expect(isTomcatStartupLine("信息: [50112]毫秒后服务器启动")).toBe(true);
+    expect(isTomcatStartupLine("情報: 伺服器在 [4567] 毫秒內啟動")).toBe(true);
+    expect(isTomcatStartupLine("정보: 서버가 [4567] 밀리초 내에 시작되었습니다.")).toBe(true);
+    expect(
+      isTomcatStartupLine(
+        "INFO [main] org.apache.catalina.startup.Catalina.load Server initialization in [1062] milliseconds",
+      ),
+    ).toBe(false);
   });
 
   it("trims browserUrl and normalizes trailing slashes on contextPath", () => {

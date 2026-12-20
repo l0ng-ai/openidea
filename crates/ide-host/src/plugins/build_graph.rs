@@ -103,7 +103,7 @@ fn normalized_path(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
-fn active_sdk_path(root: &Path, settings: &Settings, kind: SdkKind) -> Option<PathBuf> {
+fn active_sdk_path(root: &Path, settings: &Settings, kind: SdkKind, trusted: bool) -> Option<PathBuf> {
     match kind {
         SdkKind::Jdk => ide_sdk::apply::project_jdk(root, settings).map(|j| j.home),
         SdkKind::Maven => ide_sdk::apply::setting_path(root, &settings.languages.java.maven.home),
@@ -113,7 +113,15 @@ fn active_sdk_path(root: &Path, settings: &Settings, kind: SdkKind) -> Option<Pa
         SdkKind::PackageManager => ide_sdk::apply::setting_path(root, &settings.languages.node.package_manager),
         SdkKind::Rust => ide_sdk::apply::setting_path(root, &settings.languages.rust.toolchain),
         SdkKind::Go => ide_sdk::apply::setting_path(root, &settings.languages.go.goroot),
-        SdkKind::TypeScript => ide_sdk::apply::tsdk(root, settings),
+        SdkKind::TypeScript => ide_sdk::apply::tsdk_with_trust(root, settings, trusted).or_else(|| {
+            ide_sdk::apply::native_tsdk_with_trust(root, settings, trusted).map(|_| {
+                match settings.languages.typescript.version.trim() {
+                    "" | "auto" | "workspace" => root.join("node_modules/typescript/lib"),
+                    custom => ide_sdk::apply::setting_path(root, custom)
+                        .unwrap_or_else(|| root.join("node_modules/typescript/lib")),
+                }
+            })
+        }),
         SdkKind::Ruby => ide_sdk::apply::ruby_interpreter(root, settings),
         SdkKind::Zig => ide_sdk::apply::setting_path(root, &settings.languages.zig.zig),
         SdkKind::Dotnet => None,
@@ -135,9 +143,10 @@ pub fn discover_sdks(
     if kinds.iter().any(|(_, k)| *k == SdkKind::Jdk) {
         host.apply_added_jdks();
     }
+    let trusted = host.trust.window_trusted(root).unwrap_or(false);
     let mut out = Vec::new();
     for (kind_name, sdk_kind) in kinds {
-        let active = active_sdk_path(root, settings, sdk_kind);
+        let active = active_sdk_path(root, settings, sdk_kind, trusted);
         let mut sdks = ide_sdk::detect(sdk_kind, Some(root));
         if sdk_kind == SdkKind::Python
             && let Some(py_path) = ide_sdk::apply::python_interpreter(root, settings)
@@ -813,5 +822,64 @@ mod tests {
         let deps_abs = maven_dependencies(&models, &abs_pom.to_string_lossy()).unwrap();
         assert_eq!(deps_abs.len(), 4);
         assert!(matches!(maven_dependencies(&[], "missing/pom.xml"), Err(HostError::NotFound(_))));
+    }
+
+    #[tokio::test]
+    async fn discover_sdks_marks_workspace_typescript_active_only_when_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = crate::Host::new(crate::HostConfig::for_test(dir.path()));
+
+        // TypeScript 6 (`tsserver.js`)
+        let ts6 = dir.path().join("ts6");
+        let lib6 = ts6.join("node_modules/typescript/lib");
+        std::fs::create_dir_all(&lib6).unwrap();
+        std::fs::write(ts6.join("node_modules/typescript/package.json"), r#"{"name":"typescript","version":"6.0.3"}"#)
+            .unwrap();
+        std::fs::write(lib6.join("tsserver.js"), "").unwrap();
+        std::fs::write(lib6.join("typescript.js"), "").unwrap();
+
+        let defaults = Settings::default();
+        let untrusted = discover_sdks(&host, &ts6, &defaults, Some("typescript")).unwrap();
+        assert_eq!(untrusted.len(), 1);
+        assert!(!untrusted[0].active, "untrusted project must not activate workspace TypeScript");
+
+        host.trust.decide(&ts6, true, false).unwrap();
+        let trusted = discover_sdks(&host, &ts6, &defaults, Some("typescript")).unwrap();
+        assert_eq!(trusted.len(), 1);
+        assert!(trusted[0].active, "trusted project activates workspace TypeScript 6 by default");
+
+        let mut bundled = Settings::default();
+        bundled.languages.typescript.version = "bundled".into();
+        let explicit_bundled = discover_sdks(&host, &ts6, &bundled, Some("typescript")).unwrap();
+        assert!(!explicit_bundled[0].active, "explicit bundled keeps workspace TypeScript inactive");
+
+        // TypeScript 7 (native `tsc` binary)
+        let ts7 = dir.path().join("ts7");
+        let os = match std::env::consts::OS {
+            "macos" => "darwin",
+            "windows" => "win32",
+            os => os,
+        };
+        let arch = match std::env::consts::ARCH {
+            "aarch64" => "arm64",
+            "x86_64" => "x64",
+            arch => arch,
+        };
+        let modules = ts7.join("node_modules");
+        std::fs::create_dir_all(modules.join("typescript/lib")).unwrap();
+        std::fs::write(modules.join("typescript/package.json"), r#"{"name":"typescript","version":"7.0.2"}"#).unwrap();
+        let exe = if cfg!(windows) { "tsc.exe" } else { "tsc" };
+        let native = modules.join(format!("@typescript/typescript-{os}-{arch}/lib")).join(exe);
+        std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+        std::fs::write(&native, "").unwrap();
+
+        let untrusted7 = discover_sdks(&host, &ts7, &defaults, Some("typescript")).unwrap();
+        assert_eq!(untrusted7.len(), 1);
+        assert!(!untrusted7[0].active);
+
+        host.trust.decide(&ts7, true, false).unwrap();
+        let trusted7 = discover_sdks(&host, &ts7, &defaults, Some("typescript")).unwrap();
+        assert_eq!(trusted7.len(), 1);
+        assert!(trusted7[0].active, "trusted project activates workspace TypeScript 7 by default");
     }
 }

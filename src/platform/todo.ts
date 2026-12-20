@@ -66,20 +66,32 @@ export function todoFilterKeywords(settings: TodoSettings, id: string | null): R
   );
 }
 
+const keywords = (s: TodoSettings) =>
+  activePatterns(s)
+    .map((p) => p.keyword.trim())
+    .sort((a, b) => b.length - a.length);
+
 /** Matches individual keywords so a scan can find several patterns on one line. */
 export function todoRegexSource(s: TodoSettings): string | null {
-  const kws = activePatterns(s)
-    .map((p) => p.keyword.trim())
-    .sort((a, b) => b.length - a.length)
-    .map(escapeRe);
+  const kws = keywords(s).map(escapeRe);
   return kws.length ? `\\b(${kws.join("|")})\\b` : null;
 }
 
+/**
+ * The backend's regex reads `\b` with Unicode letters, JS (and IDEA's `\btodo\b`) with ASCII ones. Beside a
+ * keyword's ASCII word character the backend gets the ASCII `(?-u:\b)`, so the project scan agrees with the
+ * open editor (`TODO修复`); other edges keep `\b`.
+ */
+function backendKeywordSource(keyword: string): string {
+  const edge = (c: string) => (/\w/.test(c) ? "(?-u:\\b)" : "\\b");
+  return edge(keyword[0]!) + escapeRe(keyword) + edge(keyword.at(-1)!);
+}
+
 export function buildTodoQuery(s: TodoSettings, scope: SearchScope = { kind: "project" }): SearchQuery | null {
-  const pattern = todoRegexSource(s);
-  if (!pattern) return null;
+  const kws = keywords(s).map(backendKeywordSource);
+  if (!kws.length) return null;
   return {
-    pattern,
+    pattern: `(${kws.join("|")})`,
     isRegex: true,
     caseSensitive: s.caseSensitive,
     wholeWord: false,

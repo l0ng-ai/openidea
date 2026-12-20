@@ -163,7 +163,9 @@ pub struct Command {
     pub arguments: Vec<serde_json::Value>,
 }
 
-/// The string form supported by gopls's experimental interactive command protocol.
+/// An answer of gopls's experimental interactive command protocol. Every input type the
+/// client supports (string, enum, lazyEnum, file) answers with a string: text as typed,
+/// an entry's `value` or a document URI.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct FormAnswer {
@@ -171,16 +173,63 @@ pub struct FormAnswer {
     pub value: String,
 }
 
+/// One option of an `enum` form field, or of a `lazyEnum`'s `interactive/listEnum` response.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FormEnumEntry {
+    pub value: String,
+    pub description: String,
+}
+
+/// The input kind of an interactive form field (gopls's experimental protocol). Only the
+/// kinds the client renders are parsed; anything else stays unsupported.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum FormFieldType {
+    String,
+    Enum {
+        entries: Vec<FormEnumEntry>,
+    },
+    #[serde(rename_all = "camelCase")]
+    LazyEnum {
+        source: String,
+        #[serde(default)]
+        #[specta(type = Option<String>)]
+        config: Option<serde_json::Value>,
+    },
+    #[serde(rename_all = "camelCase")]
+    File {
+        existence: u32,
+        #[serde(rename = "type")]
+        file_type: u32,
+        #[serde(default)]
+        filters: Vec<String>,
+    },
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct FormField {
     pub id: String,
     pub description: String,
+    #[serde(rename = "type")]
+    pub field_type: FormFieldType,
     pub required: bool,
     #[serde(default)]
     pub default: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
+}
+
+/// The entries a `lazyEnum` form field offers for `query` (`interactive/listEnum`).
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EnumQuery {
+    pub source: String,
+    #[serde(default)]
+    #[specta(type = Option<String>)]
+    pub config: Option<serde_json::Value>,
+    pub query: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -252,6 +301,10 @@ pub struct FormatOptions {
     #[serde(default)]
     #[specta(optional)]
     pub tool: Option<ExternalFormatter>,
+    /// Run only the language server (skip external and plugin formatters), without waiting for startup.
+    #[serde(default)]
+    #[specta(optional)]
+    pub lsp_only: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -332,6 +385,9 @@ pub struct DocumentColor {
     pub blue: f32,
     pub alpha: f32,
     pub server: ServerId,
+    /// The color of a resource the range only names (Android's `@color/x`): a gutter icon, which
+    /// the picker cannot write back.
+    pub resource: bool,
 }
 
 /// One way to write a picked color (`textDocument/colorPresentation`): `edits` replace the
@@ -453,6 +509,10 @@ pub struct References {
     #[serde(default)]
     #[specta(optional)]
     pub libraries_skipped: bool,
+    /// This search covers the dependencies and the JDK, also while it still goes on.
+    #[serde(default)]
+    #[specta(optional)]
+    pub libraries_searched: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
@@ -901,4 +961,33 @@ pub enum SpringAopAdviceKind {
     AfterReturning,
     AfterThrowing,
     Around,
+}
+
+/// A Spring event marker on a Java file: a place that publishes an event (`ToListener`) or a
+/// listener (`ToPublisher`), whichever server found it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SpringEventMarker {
+    /// The name of the publishing call, the listener method or the listener class.
+    pub range: Range,
+    pub name: String,
+    pub direction: SpringEventDirection,
+    /// Never empty.
+    pub targets: Vec<SpringEventTarget>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SpringEventDirection {
+    /// On a publisher: its targets are the listeners that receive the event.
+    ToListener,
+    /// On a listener: its targets are the places that publish an event it receives.
+    ToPublisher,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SpringEventTarget {
+    pub location: Location,
+    pub label: String,
 }

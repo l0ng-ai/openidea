@@ -36,7 +36,7 @@ import {
   type MenuItem,
   T,
 } from "@/ui";
-import { CapabilityReason, RISK_LABEL, sortByRisk, capabilityDescription } from "./consent";
+import { CapabilityReason, RiskBadge, sortByRisk, capabilityDescription } from "./consent";
 import { pluginIconName } from "./pluginIcon";
 import { formatDownloads, groupMarket, monogram, suggestedFor, suggestionPaths } from "./market";
 import { projectHas } from "./workspaceContains";
@@ -60,6 +60,7 @@ import {
   approvePluginNetSetting,
   forgetPluginNetSetting,
   setPluginEnabled,
+  setPluginProjectEnabled,
   uninstallPlugin,
   updateAllPlugins,
   usePlugins,
@@ -74,7 +75,7 @@ import { createPortal } from "react-dom";
 import styles from "./PluginsPage.module.css";
 import { pluginsBackend } from "./backend";
 import { confirm } from "@/workbench/messages";
-import { tx, useI18n } from "@/platform/i18n";
+import { tx, useI18n, useTx } from "@/platform/i18n";
 import { PluginMarkdown, localizePluginText } from "./pluginMarkdown";
 
 const STATUS: Record<
@@ -113,7 +114,10 @@ const POINT_TITLES: Record<string, string> = {
   locales: "Translations",
 };
 
-const pointTitle = (point: string) => uiPoint(point)?.title ?? POINT_TITLES[point] ?? point;
+function pointTitle(point: string) {
+  const title = uiPoint(point)?.title ?? POINT_TITLES[point];
+  return title ? tx(title) : point;
+}
 
 export const NO_REPOSITORY = "There is no online plugin repository";
 
@@ -251,9 +255,19 @@ function useCollapsed(): [ReadonlySet<string>, (key: string) => void] {
 
 function InstalledRow({ plugin, selected, onSelect }: { plugin: PluginInfo; selected: boolean; onSelect: () => void }) {
   const busy = usePlugins((s) => !!s.busy[plugin.id]);
+  const project = useProject((s) => s.project);
   const update = useMarketUpdate(plugin);
+  const projectOverride = plugin.projectOverride ?? null;
+  const openContextMenu = (e: MouseEvent<HTMLLIElement>) => {
+    if (!project || plugin.source === "dev" || busy) return;
+    e.preventDefault();
+    showContextMenu({ x: e.clientX, y: e.clientY }, scopeMenuItems(plugin));
+  };
   return (
-    <li className={clsx(styles.row, selected && styles.rowSelected, !plugin.enabled && styles.rowDisabled)}>
+    <li
+      className={clsx(styles.row, selected && styles.rowSelected, !plugin.enabled && styles.rowDisabled)}
+      onContextMenu={openContextMenu}
+    >
       <button
         type="button"
         className={styles.rowMain}
@@ -271,6 +285,8 @@ function InstalledRow({ plugin, selected, onSelect }: { plugin: PluginInfo; sele
             {plugin.source !== "installed" && (
               <span className={styles.devTag}>{plugin.source === "linked" ? tx("linked") : tx("dev")}</span>
             )}
+            {projectOverride === true && <span className={styles.projectTag}>{tx("this project")}</span>}
+            {projectOverride === false && <span className={styles.projectOffTag}>{tx("disabled here")}</span>}
             {plugin.status === "failed" && (
               <Badge dot tone="danger">
                 {tx("Failed")}
@@ -289,11 +305,15 @@ function InstalledRow({ plugin, selected, onSelect }: { plugin: PluginInfo; sele
         className={styles.rowCheck}
         checked={plugin.enabled}
         disabled={busy}
-        onChange={(on) => void setPluginEnabled(plugin.id, on)}
+        onChange={(on) => void toggleCheckboxEnabled(plugin, on)}
         aria-label={plugin.enabled ? tx`Disable ${plugin.name}` : tx`Enable ${plugin.name}`}
       />
     </li>
   );
+}
+
+function installActionLabel(name: string, update: boolean) {
+  return update ? tx`Update ${name}` : tx`Install ${name}`;
 }
 
 function CatalogButton({ entry, compact }: { entry: CatalogPlugin; compact?: boolean }) {
@@ -310,7 +330,7 @@ function CatalogButton({ entry, compact }: { entry: CatalogPlugin; compact?: boo
       variant={compact ? "secondary" : "primary"}
       disabled={installing || !!entry.problem}
       title={entry.problem ?? undefined}
-      aria-label={`${label} ${entry.name}`}
+      aria-label={installActionLabel(entry.name, state === "update")}
       onClick={(e) => {
         e.stopPropagation();
         void installFromDisk(entry.path);
@@ -358,7 +378,7 @@ function Relations({ plugin }: { plugin: PluginInfo }) {
   return (
     <>
       {plugin.depends.length > 0 && (
-        <Section title="Requires">
+        <Section title={tx("Requires")}>
           <ul className={styles.items} aria-label={tx("Required plugins")}>
             {plugin.depends.map((dep) => (
               <li key={dep.id} className={styles.item}>
@@ -367,14 +387,14 @@ function Relations({ plugin }: { plugin: PluginInfo }) {
                   {dep.version ? ` ${dep.version}` : ""}
                   {dep.optional ? ` ${tx("(optional)")}` : ""}
                 </span>
-                <Badge tone={DEPENDENCY_STATE[dep.state].tone}>{DEPENDENCY_STATE[dep.state].label}</Badge>
+                <Badge tone={DEPENDENCY_STATE[dep.state].tone}>{tx(DEPENDENCY_STATE[dep.state].label)}</Badge>
               </li>
             ))}
           </ul>
         </Section>
       )}
       {plugin.dependents.length > 0 && (
-        <Section title="Required by">
+        <Section title={tx("Required by")}>
           <ul className={styles.items} aria-label={tx("Plugins that require this one")}>
             {plugin.dependents.map((dependent) => (
               <li key={dependent.id} className={styles.item}>
@@ -386,7 +406,7 @@ function Relations({ plugin }: { plugin: PluginInfo }) {
         </Section>
       )}
       {plugin.extensionPoints.length > 0 && (
-        <Section title="Extension points">
+        <Section title={tx("Extension points")}>
           <ul className={styles.items} aria-label={tx("Extension points this plugin offers")}>
             {plugin.extensionPoints.map((point) => (
               <li key={point.id} className={styles.item}>
@@ -408,23 +428,78 @@ function Relations({ plugin }: { plugin: PluginInfo }) {
 }
 
 /** Asks before disabling a plugin that enabled plugins need: they stop with it. */
-async function toggleEnabled(plugin: PluginInfo): Promise<void> {
+async function confirmDisableDependents(plugin: PluginInfo): Promise<boolean> {
   const needing = plugin.dependents.filter((d) => d.enabled).map((d) => d.name);
-  if (plugin.enabled && plugin.status !== "failed" && needing.length > 0) {
-    const names = needing.join(", ");
-    const confirmed = await confirm({
-      title: tx("Disable plugin"),
-      message:
-        needing.length === 1
-          ? tx`${names} needs ${plugin.name} and stops while it is disabled. Disable it anyway?`
-          : tx`${names} need ${plugin.name} and stop while it is disabled. Disable it anyway?`,
-      ok: tx("Disable"),
-      icon: "warning",
-    });
-    if (!confirmed) return;
+  if (needing.length === 0) return true;
+  const names = needing.join(", ");
+  return confirm({
+    title: tx("Disable plugin"),
+    message:
+      needing.length === 1
+        ? tx`${names} needs ${plugin.name} and stops while it is disabled. Disable it anyway?`
+        : tx`${names} need ${plugin.name} and stop while it is disabled. Disable it anyway?`,
+    ok: tx("Disable"),
+    icon: "warning",
+  });
+}
+
+async function toggleCheckboxEnabled(plugin: PluginInfo, nextEnabled: boolean): Promise<void> {
+  if (!nextEnabled && !(await confirmDisableDependents(plugin))) return;
+  if (plugin.projectOverride != null) {
+    await setPluginProjectEnabled(plugin.id, nextEnabled);
+  } else {
+    await setPluginEnabled(plugin.id, nextEnabled);
   }
-  // Enabling an enabled plugin stops and starts it again: that is "Restart".
-  await setPluginEnabled(plugin.id, !plugin.enabled || plugin.status === "failed");
+}
+
+async function toggleEnabled(plugin: PluginInfo): Promise<void> {
+  const restart = plugin.enabled && plugin.status === "failed";
+  const nextEnabled = !plugin.enabled || restart;
+  if (!nextEnabled && !(await confirmDisableDependents(plugin))) return;
+  // Preserve project scope when toggling or restarting a plugin with an active project override.
+  if (plugin.projectOverride != null) {
+    await setPluginProjectEnabled(plugin.id, nextEnabled);
+  } else {
+    // Enabling an enabled plugin stops and starts it again: that is "Restart".
+    await setPluginEnabled(plugin.id, nextEnabled);
+  }
+}
+
+function scopeMenuItems(plugin: PluginInfo): MenuItem[] {
+  const globalEnabled = plugin.globalEnabled ?? plugin.enabled;
+  const override = plugin.projectOverride ?? null;
+  const disableGlobally = () =>
+    void confirmDisableDependents(plugin).then((ok) => ok && setPluginEnabled(plugin.id, false));
+  const disableProject = () =>
+    void confirmDisableDependents(plugin).then((ok) => ok && setPluginProjectEnabled(plugin.id, false));
+  const enableGlobally = () => void setPluginEnabled(plugin.id, true);
+  const enableProject = () => void setPluginProjectEnabled(plugin.id, true);
+  const enableOnlyProject = () => void setPluginProjectEnabled(plugin.id, true, true);
+
+  if (globalEnabled && override === null) {
+    return [
+      { label: "Disable Globally", run: disableGlobally },
+      { label: "Disable for This Project", run: disableProject },
+      { kind: "separator" },
+      { label: "Enable Only for This Project", run: enableOnlyProject },
+    ];
+  }
+  if (globalEnabled && override === false) {
+    return [
+      { label: "Enable for This Project", run: enableProject },
+      { label: "Disable Globally", run: disableGlobally },
+    ];
+  }
+  if (!globalEnabled && override === true) {
+    return [
+      { label: "Disable for This Project", run: disableProject },
+      { label: "Enable Globally", run: enableGlobally },
+    ];
+  }
+  return [
+    { label: "Enable Globally", run: enableGlobally },
+    { label: "Enable for This Project", run: enableProject },
+  ];
 }
 
 function DetailTabs({ notes, overview }: { notes: string | null; overview: ReactNode }) {
@@ -491,7 +566,7 @@ function CapabilityRow({ cap, children, program }: { cap: CapabilityInfo; childr
       <div className={styles.capabilityHeader}>
         {children}
         <span className={styles.mono}>{cap.id}</span>
-        <Badge tone={RISK_LABEL[cap.risk].tone}>{RISK_LABEL[cap.risk].label}</Badge>
+        <RiskBadge risk={cap.risk} />
       </div>
       <p className={styles.capabilityDescription}>{capabilityDescription(cap)}</p>
       <CapabilityReason cap={cap} />
@@ -635,7 +710,7 @@ function NetSettingRow({
     <li className={styles.capabilityItem}>
       <div className={styles.capabilityHeader}>
         <span className={styles.mono}>{label}</span>
-        <Badge tone={RISK_LABEL.medium.tone}>{RISK_LABEL.medium.label}</Badge>
+        <RiskBadge risk="medium" />
       </div>
       {pending ? (
         <>
@@ -716,7 +791,7 @@ function NetHostRow({ plugin, host, disabled }: { plugin: PluginInfo; host: stri
     <li className={styles.capabilityItem}>
       <div className={styles.capabilityHeader}>
         <span className={styles.mono}>{`net:${host}`}</span>
-        <Badge tone={RISK_LABEL.medium.tone}>{RISK_LABEL.medium.label}</Badge>
+        <RiskBadge risk="medium" />
       </div>
       <p className={styles.capabilityDescription}>
         {tx("Allowed when the plugin asked at first use. Remove it to be asked again.")}
@@ -780,6 +855,7 @@ function authorContacts(entries: readonly string[]) {
 
 function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
   const locale = useI18n((s) => s.locale);
+  const project = useProject((s) => s.project);
   const t = usePluginT(plugin.id);
   const busy = usePlugins((s) => !!s.busy[plugin.id]);
   const update = useMarketUpdate(plugin);
@@ -789,18 +865,35 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
   const [confirmUninstall, setConfirmUninstall] = useState(false);
   const { authors, emails } = authorContacts(plugin.authors);
   const author = vendorOf(authors) || plugin.publisher;
+  const projectOverride = plugin.projectOverride ?? null;
+  const canScope = !!project && plugin.source !== "dev";
   const description =
     localizePluginText(null, plugin.descriptionLocales, locale) ?? (plugin.description ? t(plugin.description) : null);
   const notes =
     localizePluginText(null, plugin.changeNotesLocales, locale) ?? (plugin.changeNotes ? t(plugin.changeNotes) : null);
+  const openScopeMenu = (e: MouseEvent<HTMLButtonElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    showContextMenu({ x: r.left, y: r.bottom + 2 }, scopeMenuItems(plugin));
+  };
   const toggle = (
-    <Button
-      variant={plugin.enabled ? "secondary" : "primary"}
-      disabled={busy}
-      onClick={() => void toggleEnabled(plugin)}
-    >
-      {plugin.enabled ? (plugin.status === "failed" ? "Restart" : "Disable") : "Enable"}
-    </Button>
+    <span className={styles.toggleGroup}>
+      <Button
+        variant={plugin.enabled ? "secondary" : "primary"}
+        disabled={busy}
+        onClick={() => void toggleEnabled(plugin)}
+      >
+        {plugin.enabled ? (plugin.status === "failed" ? "Restart" : "Disable") : "Enable"}
+      </Button>
+      {canScope && (
+        <IconButton
+          icon="chevron-down"
+          title="Enable/disable scope"
+          aria-label={tx`Scope options for ${plugin.name}`}
+          disabled={busy}
+          onClick={openScopeMenu}
+        />
+      )}
+    </span>
   );
 
   const overview = (
@@ -827,6 +920,20 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
           <T>Code:</T>
         </dt>
         <dd>{plugin.hasCode ? tx("WebAssembly component (sandboxed)") : tx("None — contributions only")}</dd>
+        {canScope && (
+          <>
+            <dt>
+              <T>Scope:</T>
+            </dt>
+            <dd>
+              {projectOverride === true
+                ? tx("Enabled for this project (disabled globally)")
+                : projectOverride === false
+                  ? tx("Disabled for this project (enabled globally)")
+                  : tx("Global")}
+            </dd>
+          </>
+        )}
         {homepage && (
           <>
             <dt>
@@ -874,7 +981,7 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
 
       <Relations plugin={plugin} />
 
-      <Section title="Permissions" anchor="permissions">
+      <Section title={tx("Permissions")} anchor="permissions">
         <CapabilityList plugin={plugin} busy={busy} />
       </Section>
 
@@ -883,7 +990,7 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
       ))}
 
       {plugin.hasCode && plugin.stats.activations > 0 && (
-        <Section title="Statistics">
+        <Section title={tx("Statistics")}>
           <div className={styles.muted}>
             {tx`Activated ${plugin.stats.activations}× (last in ${(plugin.stats.activationMs ?? 0).toFixed(1)} ms), ${plugin.stats.calls} calls, ${plugin.stats.errors} errors, slowest ${(plugin.stats.maxCallMs ?? 0).toFixed(1)} ms`}
           </div>
@@ -896,7 +1003,7 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
   );
 
   return (
-    <div className={styles.details} aria-label={`${plugin.name} details`}>
+    <div className={styles.details} aria-label={tx`${plugin.name} details`}>
       <header className={styles.header}>
         <div className={clsx(styles.detailHeader, styles.installedHeader)}>
           <div className={styles.detailIdentity}>
@@ -916,7 +1023,9 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
                 )}
               </div>
               <div className={styles.titleLine}>
-                <Badge tone={status.tone}>{status.label}</Badge>
+                <Badge tone={status.tone}>{tx(status.label)}</Badge>
+                {projectOverride === true && <Badge tone="accent">{tx("This project")}</Badge>}
+                {projectOverride === false && <Badge tone="neutral">{tx("Disabled for project")}</Badge>}
                 {plugin.source !== "installed" && (
                   <Badge tone="warning">
                     {plugin.source === "linked" ? tx("Linked plugin") : tx("Project plugin")}
@@ -967,7 +1076,7 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
                 {tx`Roll Back to ${plugin.previousVersion}`}
               </Button>
             )}
-            {busy && <Spinner size={14} label="Working" />}
+            {busy && <Spinner size={14} label={tx("Working")} />}
           </div>
         )}
       </header>
@@ -1022,7 +1131,7 @@ function CatalogDetails({ entry }: { entry: CatalogPlugin }) {
         )}
       </dl>
       {entry.capabilities.length > 0 && (
-        <Section title="Permissions">
+        <Section title={tx("Permissions")}>
           <ul className={styles.items}>
             {sortByRisk(entry.capabilities).map((c) => (
               <CapabilityRow key={c.id} cap={c} />
@@ -1033,7 +1142,7 @@ function CatalogDetails({ entry }: { entry: CatalogPlugin }) {
     </>
   );
   return (
-    <div className={styles.details} aria-label={`${entry.name} details`}>
+    <div className={styles.details} aria-label={tx`${entry.name} details`}>
       <header className={styles.header}>
         <h2 className={styles.title}>{entry.name}</h2>
         {entry.authors.length > 0 && <div className={styles.authors}>{vendorOf(entry.authors)}</div>}
@@ -1232,7 +1341,7 @@ function MarketAction({
       variant={update || !compact || selected ? "primary" : "secondary"}
       className={selected && !update ? styles.selectedInstall : undefined}
       disabled={downloading}
-      aria-label={compact ? `${update ? tx("Update") : tx("Install")} ${entry.name}` : undefined}
+      aria-label={compact ? installActionLabel(entry.name, update) : undefined}
       onClick={(e) => {
         e.stopPropagation();
         void installFromMarket(entry.id).then((id) => id && onInstalled?.(id));
@@ -1359,7 +1468,7 @@ function MarketDetails({
         )}
       </dl>
       {(entry.capabilities?.length ?? 0) > 0 && (
-        <Section title="Permissions">
+        <Section title={tx("Permissions")}>
           <ul className={styles.items}>
             {(entry.capabilities ?? []).map((c) => (
               <li key={c} className={clsx(styles.item, styles.mono)}>
@@ -1372,7 +1481,7 @@ function MarketDetails({
     </>
   );
   return (
-    <div className={styles.details} aria-label={`${entry.name} details`}>
+    <div className={styles.details} aria-label={tx`${entry.name} details`}>
       <header className={styles.detailHeader}>
         <div className={styles.detailIdentity}>
           <PluginIcon id={entry.id} icon={entry.icon} name={entry.name} detail />
@@ -1446,6 +1555,7 @@ function useSuggestions(market: readonly MarketPlugin[] | null): Map<string, str
  * `initialTab` picks the one shown first (the marketplace by default).
  */
 export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab } = {}) {
+  const tx = useTx();
   const { plugins, loaded, loading, error, installing, catalog, catalogError, market, marketUrl, marketError } =
     usePlugins();
   const downloading = usePlugins((s) => Object.keys(s.downloading).length > 0);
@@ -1597,7 +1707,7 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
         ]}
       />
       {(loading || installing || downloading) && (
-        <Spinner size={14} label={installing || downloading ? "Installing plugin" : "Loading plugins"} />
+        <Spinner size={14} label={installing || downloading ? tx("Installing plugin") : tx("Loading plugins")} />
       )}
       <IconButton icon="settings" title="Manage Plugins" aria-haspopup="menu" onClick={openGear} />
     </div>
@@ -1634,9 +1744,9 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
           </div>
           {tab === "installed" ? (
             <ul className={styles.list} aria-label={tx("Installed plugins")}>
-              {installedGroup("installed", "Installed", downloaded)}
-              {installedGroup("linked", "Linked for development", linked)}
-              {installedGroup("dev", "Project (.openidea/plugins)", dev)}
+              {installedGroup("installed", tx("Installed"), downloaded)}
+              {installedGroup("linked", tx("Linked for development"), linked)}
+              {installedGroup("dev", tx("Project (.openidea/plugins)"), dev)}
               {loaded && shown.length === 0 && (
                 <li className={styles.listEmpty}>
                   {plugins.length === 0 ? tx("No plugins installed.") : tx("No plugins match.")}
@@ -1675,7 +1785,7 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
               />
               {catalogShown.length > 0 && (
                 <ListHeader
-                  title="Local"
+                  title={tx("Local")}
                   count={catalogShown.length}
                   collapsed={collapsed.has("local")}
                   onToggle={() => toggleGroup("local")}

@@ -20,6 +20,9 @@ const icon = (path: string, info: JvmPresentation | null = null, spring = false)
   presentationIcon(`/p/${path}`, info, roots, "/p", spring);
 
 describe("JVM file presentation", () => {
+  it("keeps a Java exception icon in test sources", () => {
+    expect(icon("src/test/java/Fixture.java", type("exception"))).toBe("exception");
+  });
   it.each([
     ["class", "class"],
     ["abstractClass", "class-abstract"],
@@ -46,11 +49,12 @@ describe("JVM file presentation", () => {
     "marks test classes: %s",
     (path) => expect(icon(path, type("class"))).toBe("jvm-test"),
   );
-  it("keeps files without declarations and binaries as file types", () => {
+  it("keeps files without declarations as file types and compiled classes as classes", () => {
     expect(icon("Foo.java", type(null))).toBe("file-java");
     expect(icon("FooTest.java", type(null))).toBe("file-java");
     expect(icon("Foo.kt")).toBe("file-kotlin");
-    expect(icon("Foo.class")).toBe("file-binary");
+    // A compiled class without a known declaration still shows as a class (#10577).
+    expect(icon("Foo.class")).toBe("class");
     expect(icon("Contest.java", type("class"))).toBe("class");
   });
   it.each([

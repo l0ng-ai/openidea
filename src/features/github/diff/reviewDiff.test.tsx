@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ContextMenuHost } from "@/ui";
+import { MessagesHost } from "@/workbench/messages";
 import type { EditorInput } from "@/workbench/contributions";
 
 const texts: Record<string, string> = {};
@@ -347,12 +348,33 @@ describe("new comments", () => {
     expect(calls(/compare\/base\.\.\.c1/)).toHaveLength(1);
   });
 
+  it("keeps an unsaved draft until discard is confirmed, then focuses its diff pane", async () => {
+    view();
+    render(<MessagesHost />);
+    act(() => void requestNewComment(N, PATH, null, newCommentLocation("left", 4, 4)));
+    const box = await newCommentBox();
+    const pane = box.closest(".cm-editor")!.querySelector(".cm-content");
+    const field = within(box).getByRole("textbox");
+    setFieldText(field, "Check this line");
+    fireEvent.keyDown(field, { key: "Escape" });
+    fireEvent.click(await screen.findByRole("button", { name: "No" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(useNewComments.getState().comments[0]?.text).toBe("Check this line");
+    expect(box).toBeInTheDocument();
+    fireEvent.keyDown(field, { key: "Escape" });
+    fireEvent.click(await screen.findByRole("button", { name: "Yes" }));
+    await waitFor(() => expect(document.querySelector("[data-new-comment]")).toBeNull());
+    expect(pane).toHaveFocus();
+  });
+
   it("discards an empty new comment on Escape", async () => {
     view();
     act(() => void requestNewComment(N, PATH, null, newCommentLocation("right", 1, 1)));
     const box = await newCommentBox();
+    const pane = box.closest(".cm-editor")!.querySelector(".cm-content");
     fireEvent.keyDown(within(box).getByRole("textbox"), { key: "Escape" });
     await waitFor(() => expect(document.querySelector("[data-new-comment]")).toBeNull());
+    expect(pane).toHaveFocus();
   });
 });
 

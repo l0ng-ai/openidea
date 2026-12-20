@@ -199,9 +199,12 @@ fn merged_status(project: &crate::Project, paths: Option<&[std::path::PathBuf]>)
 
 pub mod commands;
 mod rebase_editor;
+mod revision_documents;
 mod worktree_setup;
 pub use commands::*;
+pub mod p4;
 pub(crate) use rebase_editor::RebaseEditors;
+pub(crate) use revision_documents::RevisionDocuments;
 
 /// Refuses (with `refusal`) to remove or move the worktree that holds the open project.
 fn check_worktree_away_from_project(

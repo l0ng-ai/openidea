@@ -6,10 +6,13 @@
  * window (`SettingsWindow`, desktop) or inside `SettingsDialog`, the in-page
  * fallback for the browser build and tests.
  */
-import { useMemo, useRef, useState } from "react";
+import { PhoneStack } from "@/ui/PhoneStack";
+import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
+import { isThemeChoiceId } from "@/platform/themes";
+import { previewTheme } from "@/workbench/theme";
 import { useFormFactor } from "@/platform/formFactor";
 import {
   SettingsFormContext,
@@ -24,6 +27,8 @@ import {
   EmptyState,
   Icon,
   useSheetNav,
+  SheetNavContext,
+  type SheetNav,
   IconButton,
   SearchField,
   showContextMenu,
@@ -285,6 +290,14 @@ export function SettingsLayout() {
   const phone = useFormFactor((s) => s.formFactor === "phone");
   const [showPage, setShowPage] = useState(false);
 
+  // The phone stack unmounts Appearance on Back. Its preview belongs to the draft.
+  const draftTheme = staged["global|appearance.theme"]?.value;
+  useEffect(() => {
+    if (!phone || !isThemeChoiceId(draftTheme)) return;
+    previewTheme(draftTheme);
+    return () => previewTheme(null);
+  }, [phone, draftTheme]);
+
   const tree = useMemo(() => buildPageTree(pages.values()), [pages]);
   const filtered = useMemo(() => filterPageTree(tree, query, pageLabels), [tree, query]);
   const all = useMemo(() => flatten(tree), [tree]);
@@ -301,7 +314,9 @@ export function SettingsLayout() {
         : null,
     [phone, showPage, pageTitle],
   );
-  useSheetNav(sheetNav);
+  // A list inside a page can temporarily own the same Back button and edge swipe.
+  const [detailNav, setDetailNav] = useState<SheetNav | null>(null);
+  useSheetNav(detailNav ?? sheetNav);
   const dirtyPages = useMemo(() => {
     const pages = new Set(Object.values(staged).map((c) => c.page));
     if (Object.keys(stagedSecrets).length) pages.add(SSH_SETTINGS_PAGE);
@@ -417,10 +432,18 @@ export function SettingsLayout() {
 
   // A phone shows the page list, then one page; the dialog's header leads back to the list.
   if (phone) {
-    return showPage && current?.page ? (
-      <div className={styles.phonePage}>{page}</div>
-    ) : (
-      <div className={styles.phoneList}>{navigation}</div>
+    const detail =
+      showPage && current?.page ? (
+        <SheetNavContext.Provider value={setDetailNav}>
+          <div className={styles.phonePage} data-showing-detail={detailNav ? "" : undefined}>
+            {page}
+          </div>
+        </SheetNavContext.Provider>
+      ) : null;
+    return (
+      <PhoneStack detail={detail}>
+        <div className={styles.phoneList}>{navigation}</div>
+      </PhoneStack>
     );
   }
 

@@ -426,12 +426,12 @@ async fn post_one(
         let body = body.collect().await.map_err(|e| format!("OpenIDEA's answer: {e}"))?.to_bytes();
         return Ok(Answer::Body(status, body));
     }
-    let (mut buffer, mut answered) = (Vec::new(), false);
+    let (mut sse, mut answered) = (SseEventScanner::new(), false);
     while let Some(frame) = body.frame().await {
         let frame = frame.map_err(|e| format!("OpenIDEA's answer: {e}"))?;
         let Ok(data) = frame.into_data() else { continue };
-        buffer.extend_from_slice(&data);
-        for data in take_events(&mut buffer) {
+        sse.extend_from_slice(&data);
+        for data in sse.take_events() {
             if let Ok(message) = serde_json::from_str::<Value>(&data) {
                 answered |= message.get("method").is_none();
                 let _ = sent.send(message);
@@ -441,28 +441,95 @@ async fn post_one(
     Ok(Answer::Streamed { answered })
 }
 
-/// The `data` of each complete server-sent event at the start of `buffer`, which keeps
-/// the rest. Comments and other fields are skipped.
-fn take_events(buffer: &mut Vec<u8>) -> Vec<String> {
-    let mut events = Vec::new();
-    while let Some(end) = buffer.windows(2).position(|w| w == b"\n\n") {
-        let block: Vec<u8> = buffer.drain(..end + 2).collect();
-        let block = String::from_utf8_lossy(&block).replace("\r\n", "\n");
-        let data: Vec<&str> = block
-            .lines()
-            .filter_map(|line| line.strip_prefix("data:"))
-            .map(|d| d.strip_prefix(' ').unwrap_or(d))
-            .collect();
-        if !data.is_empty() {
-            events.push(data.join("\n"));
+/// Buffered SSE body with a scan cursor so incremental frames don't rescan confirmed prefixes.
+struct SseEventScanner {
+    buffer: Vec<u8>,
+    /// Next index to check for a `\n\n` boundary when the tail is still incomplete.
+    scan_pos: usize,
+    #[cfg(test)]
+    window_checks: usize,
+}
+
+impl SseEventScanner {
+    fn new() -> Self {
+        Self {
+            buffer: Vec::new(),
+            scan_pos: 0,
+            #[cfg(test)]
+            window_checks: 0,
         }
     }
+
+    fn extend_from_slice(&mut self, data: &[u8]) {
+        self.buffer.extend_from_slice(data);
+    }
+
+    /// The `data` of each complete server-sent event at the start of the buffer, which keeps
+    /// the rest. Comments and other fields are skipped.
+    fn take_events(&mut self) -> Vec<String> {
+        let mut events = Vec::new();
+        while let Some(end) = self.find_event_boundary() {
+            let block: Vec<u8> = self.buffer.drain(..end + 2).collect();
+            self.scan_pos = 0;
+            if let Some(data) = parse_sse_data_block(&block) {
+                events.push(data);
+            }
+        }
+        events
+    }
+
+    fn find_event_boundary(&mut self) -> Option<usize> {
+        if self.buffer.len() < 2 {
+            self.scan_pos = self.buffer.len().saturating_sub(1);
+            return None;
+        }
+        let start = self.scan_pos.min(self.buffer.len() - 2);
+        let haystack = &self.buffer[start..];
+        for (offset, window) in haystack.windows(2).enumerate() {
+            #[cfg(test)]
+            {
+                self.window_checks += 1;
+            }
+            if window == b"\n\n" {
+                return Some(start + offset);
+            }
+        }
+        self.scan_pos = self.buffer.len().saturating_sub(1);
+        None
+    }
+
+    #[cfg(test)]
+    fn reset_window_checks(&mut self) -> usize {
+        let checks = self.window_checks;
+        self.window_checks = 0;
+        checks
+    }
+}
+
+fn parse_sse_data_block(block: &[u8]) -> Option<String> {
+    let block = String::from_utf8_lossy(block).replace("\r\n", "\n");
+    let data: Vec<&str> =
+        block.lines().filter_map(|line| line.strip_prefix("data:")).map(|d| d.strip_prefix(' ').unwrap_or(d)).collect();
+    if data.is_empty() { None } else { Some(data.join("\n")) }
+}
+
+/// Stateless helper for unit tests that hold the whole buffer at once.
+#[cfg(test)]
+fn take_events(buffer: &mut Vec<u8>) -> Vec<String> {
+    let mut scanner = SseEventScanner {
+        buffer: std::mem::take(buffer),
+        scan_pos: 0,
+        #[cfg(test)]
+        window_checks: 0,
+    };
+    let events = scanner.take_events();
+    *buffer = scanner.buffer;
     events
 }
 
 #[cfg(test)]
 mod tests {
-    use super::take_events;
+    use super::{SseEventScanner, take_events};
 
     #[test]
     fn events_are_taken_whole_and_comments_skipped() {
@@ -472,5 +539,28 @@ mod tests {
         buffer.extend_from_slice(b":2}\n\n");
         assert_eq!(take_events(&mut buffer), ["{\"b\":2}"]);
         assert!(buffer.is_empty());
+    }
+
+    #[test]
+    fn incremental_chunks_do_not_rescan_confirmed_prefix() {
+        let chunk_size = 64;
+        let chunks = 200;
+        let payload_len = chunk_size * chunks;
+        let mut scanner = SseEventScanner::new();
+        scanner.extend_from_slice(b"data: ");
+        let mut window_checks = 0usize;
+        for _ in 0..chunks {
+            scanner.extend_from_slice(&vec![b'x'; chunk_size]);
+            assert!(scanner.take_events().is_empty());
+            window_checks += scanner.reset_window_checks();
+        }
+        // A full-buffer rescan each frame is ~payload_len * chunks window checks; a cursor-bound
+        // scan should stay linear in the payload size.
+        assert!(
+            window_checks < payload_len * 3,
+            "too many window checks ({window_checks}) for {payload_len} payload bytes"
+        );
+        scanner.extend_from_slice(b"\n\n");
+        assert_eq!(scanner.take_events(), ["x".repeat(payload_len)]);
     }
 }

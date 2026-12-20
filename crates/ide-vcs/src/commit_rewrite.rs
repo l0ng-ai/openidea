@@ -266,6 +266,7 @@ pub(crate) fn amend(
     commit_args: &[&str],
     options: &CommitOptions,
     encoding: &dyn Fn(&Path) -> IdeResult<TextEncoding>,
+    cancel: &CancellationToken,
 ) -> IdeResult<String> {
     let history = History::load(repo, &target.commit, Some(&target.head))?;
     if history.commits.len() < 2 {
@@ -306,7 +307,7 @@ pub(crate) fn amend(
         encoded = crate::write::commit_message_bytes(repo, message)?;
         &encoded
     };
-    run_env(repo.root(), commit_args, Some(message), &env)?;
+    crate::cli::run_env_cancellable(repo.root(), commit_args, Some(message), &env, cancel)?;
     let selected = fs::read_to_string(scratch.path().join("HEAD"))?;
     let selected = selected.trim();
     let addition = Commit::read(repo, selected)?;

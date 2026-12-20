@@ -78,4 +78,5 @@ export const resharperWindows: Record<string, string[]> = {
   "navigate.toggleBookmarkWithMnemonic": [],
   "vcs.newBranch": [],
   "vcs.unshelveSilently": [],
+  "navigate.methodHierarchy": [],
 };

@@ -38,7 +38,7 @@
 //! title = "Table"
 //! patterns = ["*.csv", "*.tsv"]
 //! priority = "default"             # or "option": only through Open With
-//! layout = "tab"                   # or "split" / "preview": beside the text editor
+//! layout = "tab"                   # or "split" / "preview" beside editor, or "tabs" (API 1.24: bottom Text / editor tabs)
 //! web = "web/index.html"           # a web page from the package instead of rendered content
 //! frames = ["https://example.com"] # API 1.16: origins the page may embed; each needs `net:<host>`
 //!
@@ -101,6 +101,8 @@ use std::path::{Path, PathBuf};
 /// `detail-provider` renders the selected node's pane.
 pub const SERVICES_LOCATION: &str = "services";
 pub const MENUS: &str = "menus";
+pub const DOCUMENT_SESSIONS: &str = "documentSessions";
+pub const TOOLS_SUBMENUS: &str = "toolsSubmenus";
 pub const KEYMAPS: &str = "keymaps";
 pub const STATUS_BAR: &str = "statusBar";
 pub const SETTINGS: &str = "settings";
@@ -146,7 +148,8 @@ const RUN_CONSOLE_TOOLBAR_MENU: &str = "runConsole.toolbar";
 const CUSTOM_EDITOR_TOOLBAR_MENU: &str = "customEditor.toolbar";
 pub(super) const GIT_BRANCHES_POPUP_MENU: &str = "git.branches.popup";
 pub(super) const GIT_BRANCH_CONTEXT_MENU: &str = "git.branch.context";
-const MENU_IDS: [&str; 21] = [
+const RENDERED_DOC_MENU: &str = "renderedDoc.context";
+const MENU_IDS: [&str; 22] = [
     "editor.context",
     "projectView.context",
     "editorTab.context",
@@ -168,6 +171,7 @@ const MENU_IDS: [&str; 21] = [
     CUSTOM_EDITOR_TOOLBAR_MENU,
     GIT_BRANCHES_POPUP_MENU,
     GIT_BRANCH_CONTEXT_MENU,
+    RENDERED_DOC_MENU,
 ];
 const MAX_TITLE: usize = 256;
 const MAX_SETTINGS: usize = 200;
@@ -242,6 +246,32 @@ pub(super) fn project_view_pane(pkg: &Package, decl: toml::Value) -> Result<UiDe
     Ok(UiDecl::new(pane.id.clone(), pane.title.clone(), json(&pane)?))
 }
 
+/// The parent remains a regular Tools command on clients without submenu support.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ToolsSubmenu {
+    command: String,
+    commands: Vec<String>,
+}
+
+pub(super) fn tools_submenu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
+    let d: ToolsSubmenu = decode(TOOLS_SUBMENUS, decl)?;
+    let ids = commands(pkg);
+    if !ids.contains(&d.command)
+        || !pkg.manifest.declarations(MENUS).iter().any(|m| {
+            m.get("menu").and_then(|v| v.as_str()) == Some("tools")
+                && m.get("command").and_then(|v| v.as_str()) == Some(d.command.as_str())
+        })
+    {
+        return Err("contributes.toolsSubmenus: parent must be a declared Tools command".into());
+    }
+    let mut seen = BTreeSet::from([&d.command]);
+    if d.commands.is_empty() || d.commands.iter().any(|id| !ids.contains(id) || !seen.insert(id)) {
+        return Err("contributes.toolsSubmenus: expected distinct declared commands other than the parent".into());
+    }
+    Ok(UiDecl::new(d.command.clone(), d.command.clone(), json(&d)?))
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct MenuDecl {
@@ -271,6 +301,9 @@ pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
         pkg.manifest.needs_api("contributes.menus.projectViewContext", 21)?;
     }
     declared_command(pkg, MENUS, &d.command)?;
+    if d.menu == RENDERED_DOC_MENU {
+        pkg.manifest.needs_api("contributes.menus: renderedDoc.context", 25)?;
+    }
     if ["editor.title", "mainToolbar", "problems.context", "searchResults.context"].contains(&d.menu.as_str()) {
         pkg.manifest.needs_api("contributes.menus: language workbench menus", 4)?;
     }
@@ -335,9 +368,9 @@ pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
                 ));
             };
             let layout = editor.get("layout").and_then(|l| l.as_str()).unwrap_or("tab");
-            if layout != "split" && layout != "preview" {
+            if !matches!(layout, "split" | "preview" | "tabs") {
                 return Err(format!(
-                    "contributes.menus: custom editor {v:?} has `layout = {layout:?}` ({CUSTOM_EDITOR_TOOLBAR_MENU} requires `layout = \"split\"` or \"preview\")"
+                    "contributes.menus: custom editor {v:?} has `layout = {layout:?}` ({CUSTOM_EDITOR_TOOLBAR_MENU} requires `layout = \"split\"`, \"preview\" or \"tabs\")"
                 ));
             }
             format!("{CUSTOM_EDITOR_TOOLBAR_MENU}/{v}/{}", d.command)
@@ -733,15 +766,20 @@ fn setting(key: &str, raw: &serde_json::value::RawValue, needs: NeedsApi) -> Res
     setting_at(key, raw, 0, needs)
 }
 
+fn validate_setting_key(key: &str) -> Result<(), String> {
+    if key.is_empty() || key.len() > 64 || !key.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
+        return Err(format!("setting {key:?}: keys are 1–64 of [A-Za-z0-9._-]"));
+    }
+    Ok(())
+}
+
 fn setting_at(
     key: &str,
     raw: &serde_json::value::RawValue,
     depth: u8,
     needs: NeedsApi,
 ) -> Result<SettingSchema, String> {
-    if key.is_empty() || key.len() > 64 || !key.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
-        return Err(format!("setting {key:?}: keys are 1–64 of [A-Za-z0-9._-]"));
-    }
+    validate_setting_key(key)?;
     let value: Value = serde_json::from_str(raw.get()).map_err(|e| e.to_string())?;
     let o = value.as_object().ok_or_else(|| format!("setting {key:?}: expected an object"))?;
     let kind = o.get("type").and_then(Value::as_str).unwrap_or("");
@@ -1123,6 +1161,10 @@ struct ViewDecl {
     /// Show the selected tree/list item's detail-provider tabs beside it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     detail: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    review: bool,
+    #[serde(rename = "reviewInEditor", default, skip_serializing_if = "std::ops::Not::not")]
+    review_in_editor: bool,
     /// `default` or `none` (tool-window web views that render their own header row).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     header: Option<String>,
@@ -1231,6 +1273,18 @@ pub(super) fn view(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
             return Err(format!("view {:?}: `secondary` does not apply to a services view", d.id));
         }
     }
+    if d.review_in_editor {
+        pkg.manifest.needs_api("contributes.views.reviewInEditor", 24)?;
+        if !d.review {
+            return Err(format!("view {:?}: `reviewInEditor` requires `review = true`", d.id));
+        }
+    }
+    if d.review {
+        pkg.manifest.needs_api("contributes.views.review", 23)?;
+        if d.detail || d.web.is_some() || d.location == SERVICES_LOCATION {
+            return Err(format!("view {:?}: review needs a native tool window without detail tabs", d.id));
+        }
+    }
     if d.detail {
         pkg.manifest.needs_api(&format!("view {:?}: `detail`", d.id), 3)?;
         if d.web.is_some() {
@@ -1289,6 +1343,91 @@ struct CustomEditorDecl {
     binary: Option<bool>,
 }
 
+/// A plugin can opt its empty, read-only content tabs into a load/close lifecycle.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DocumentSessionDecl {
+    load_action: String,
+    close_action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label: Option<DocumentLabel>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DocumentLabel {
+    editor: String,
+    suffix: String,
+    setting: String,
+}
+
+pub(super) fn document_session(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
+    let d: DocumentSessionDecl = decode(DOCUMENT_SESSIONS, decl)?;
+    validate_item_id(&d.load_action, "load action")?;
+    validate_item_id(&d.close_action, "close action")?;
+    if d.load_action == d.close_action || pkg.manifest.declarations(DOCUMENT_SESSIONS).len() > 1 {
+        return Err("documentSessions needs one declaration with distinct load and close actions".into());
+    }
+    if let Some(label) = &d.label {
+        validate_setting_key(&label.setting)?;
+        let ext = label.suffix.strip_prefix('.').unwrap_or_default();
+        if !(1..=32).contains(&ext.len()) || !ext.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()) {
+            return Err("documentSessions: expected a literal lowercase file suffix".into());
+        }
+        // A label must not disguise launcher and script extensions as documents.
+        if matches!(
+            ext,
+            "exe"
+                | "com"
+                | "bat"
+                | "cmd"
+                | "ps1"
+                | "vbs"
+                | "vbe"
+                | "js"
+                | "jse"
+                | "wsf"
+                | "wsh"
+                | "msi"
+                | "msp"
+                | "lnk"
+                | "url"
+                | "scr"
+                | "hta"
+                | "pif"
+                | "cpl"
+                | "reg"
+                | "scf"
+                | "app"
+                | "command"
+                | "desktop"
+                | "sh"
+                | "bash"
+                | "zsh"
+                | "jar"
+                | "py"
+                | "rb"
+                | "pl"
+        ) {
+            return Err("documentSessions: cannot shorten executable file names".into());
+        }
+        let pattern = format!("*{}", label.suffix);
+        let owns = pkg.manifest.declarations(CUSTOM_EDITORS).into_iter().any(|v| {
+            decode::<CustomEditorDecl>(CUSTOM_EDITORS, v).is_ok_and(|e| {
+                e.id == label.editor
+                    && e.binary == Some(true)
+                    && e.priority == "default"
+                    && e.layout == "tab"
+                    && e.patterns.contains(&pattern)
+            })
+        });
+        if !owns {
+            return Err("documentSessions: suffix must match the plugin's default binary editor".into());
+        }
+    }
+    Ok(UiDecl::new("session", "Document session", json(&d)?))
+}
+
 fn default_priority() -> String {
     "default".into()
 }
@@ -1321,8 +1460,11 @@ pub(super) fn custom_editor(pkg: &Package, decl: toml::Value) -> Result<UiDecl, 
     if d.priority != "default" && d.priority != "option" {
         return Err(format!("{what}: `priority` is default or option"));
     }
-    if !["tab", "split", "preview"].contains(&d.layout.as_str()) {
-        return Err(format!("{what}: `layout` is tab, split or preview"));
+    if !["tab", "split", "preview", "tabs"].contains(&d.layout.as_str()) {
+        return Err(format!("{what}: `layout` is tab, split, preview or tabs"));
+    }
+    if d.layout == "tabs" {
+        pkg.manifest.needs_api("contributes.customEditors.layout = \"tabs\"", 24)?;
     }
     if let Some(binary) = d.binary {
         pkg.manifest.needs_api("contributes.customEditors.binary", 16)?;
@@ -1500,15 +1642,18 @@ struct DialogDecl {
     /// the user clicks outside it or switches to another window, as Search Everywhere does.
     #[serde(default, skip_serializing_if = "is_false")]
     popup: bool,
+    /// API 1.24: a persistent dialog that leaves the workbench interactive.
+    #[serde(default, skip_serializing_if = "is_false")]
+    modeless: bool,
 }
 
 const DIALOG_WIDTH: std::ops::RangeInclusive<u32> = 320..=1600;
 const DIALOG_HEIGHT: std::ops::RangeInclusive<u32> = 200..=1200;
 
-/// `[[contributes.dialogs]]` (API 1.18): a package web page in a modal, resizable IDE
-/// dialog with a title bar, opened by the plugin's code with `views.reveal(id)` in the
-/// invoking window. Like a web view it sees nothing of the IDE beyond its messages, so
-/// it needs no capability.
+/// `[[contributes.dialogs]]` (API 1.18): a package web page in a resizable IDE dialog,
+/// opened by the plugin with `views.reveal(id)`. The dialog is modal by default.
+/// API 1.24 also lets a declared modeless dialog open from a background event.
+/// Like a web view, it sees nothing of the IDE beyond its messages and needs no capability.
 pub(super) fn dialog(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     let d: DialogDecl = decode(DIALOGS, decl)?;
     pkg.manifest.needs_api(&format!("contributes.{DIALOGS}"), 18)?;
@@ -1516,6 +1661,12 @@ pub(super) fn dialog(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String>
     let what = format!("dialog {:?}", d.id);
     if d.popup {
         pkg.manifest.needs_api(&format!("{what}: `popup`"), 21)?;
+    }
+    if d.modeless {
+        pkg.manifest.needs_api(&format!("{what}: `modeless`"), 24)?;
+        if d.popup {
+            return Err(format!("{what}: `modeless` cannot be combined with `popup`"));
+        }
     }
     // `views.reveal(id)` opens it, so it can't share an id with a tool window.
     if pkg.manifest.declarations(VIEWS).iter().any(|v| v.get("id").and_then(|i| i.as_str()) == Some(&d.id)) {
@@ -2153,6 +2304,104 @@ pub(super) fn locales(pkg: &Package, _decl: toml::Value) -> Result<UiDecl, Strin
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn editor_preview_requires_a_native_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let declare = |api: &str, fields: &str| {
+            let source = format!(
+                "id='test.review'\nname='Review'\nversion='1.0.0'\nengines.openidea='{api}'\nwasm='plugin.wasm'"
+            );
+            let pkg = Package::new(ide_extension::Manifest::parse(&source).unwrap(), dir.path().into());
+            view(&pkg, toml::from_str(&format!("id='changes'\ntitle='Changes'\n{fields}")).unwrap())
+        };
+        let enabled = "review = true\nreviewInEditor = true";
+        assert!(declare("^1.23", "review = true").unwrap().json.get("reviewInEditor").is_none());
+        assert!(declare("^1.23", enabled).is_err_and(|e| e.contains("new in plugin API 1.24")));
+        assert_eq!(declare("^1.24", enabled).unwrap().json["reviewInEditor"], true);
+        assert!(declare("^1.24", "reviewInEditor = true").is_err_and(|e| e.contains("requires `review = true`")));
+        assert!(
+            declare("^1.24", &format!("{enabled}\ndetail = true")).is_err_and(|e| e.contains("native tool window"))
+        );
+    }
+
+    #[test]
+    fn modeless_dialog_requires_api_1_24_and_uses_window_chrome() {
+        let dir = tempfile::tempdir().unwrap();
+        let web = dir.path().join("web");
+        std::fs::create_dir(&web).unwrap();
+        std::fs::write(web.join("dialog.html"), "<p>Backup results</p>").unwrap();
+        let source = |api| format!("id='test.dialog'\nname='Dialog'\nversion='1.0.0'\nengines.openidea='{api}'");
+        let declaration = "id='result'\ntitle='Backup results'\nweb='web/dialog.html'\nwidth=480\nheight=240";
+        let dialog_pkg = |api| Package::new(ide_extension::Manifest::parse(&source(api)).unwrap(), dir.path().into());
+        let modeless = format!("{declaration}\nmodeless=true");
+
+        let result = dialog(&dialog_pkg("^1.23"), toml::from_str(&modeless).unwrap());
+        assert!(result.is_err_and(|error| error.contains("new in plugin API 1.24")));
+
+        let current = dialog_pkg("^1.24");
+        let plain = dialog(&current, toml::from_str(declaration).unwrap()).unwrap();
+        assert!(plain.json.get("modeless").is_none());
+        let non_modal = dialog(&current, toml::from_str(&modeless).unwrap()).unwrap();
+        assert_eq!(non_modal.json["modeless"], true);
+
+        let result = dialog(&current, toml::from_str(&format!("{modeless}\npopup=true")).unwrap());
+        assert!(result.is_err_and(|error| error.contains("cannot be combined")));
+    }
+
+    #[test]
+    fn document_session_checks_actions_and_binary_editor_ownership() {
+        let source = r#"id='test.storage'
+name='Storage'
+version='1.0.0'
+engines.openidea='^1.24'
+[[contributes.customEditors]]
+id='packed'
+title='Packed'
+binary=true
+patterns=['*.packed','*.exe']"#;
+        let pkg = Package::new(ide_extension::Manifest::parse(source).unwrap(), PathBuf::from("/unused"));
+        let check = |extra: &str| {
+            let decl = format!("loadAction='fetch'\ncloseAction='release'\n{extra}");
+            document_session(&pkg, toml::from_str(&decl).unwrap())
+        };
+        assert!(check("").is_ok());
+        let label = "label={editor='packed',suffix='.packed',setting='shortNames'}";
+        assert_eq!(check(label).unwrap().json["label"]["suffix"], ".packed");
+        for bad in [".other", ".*", ".a/b", ".tar.gz", ".exe"] {
+            assert!(check(&label.replace(".packed", bad)).is_err());
+        }
+        assert!(check(&label.replace("editor='packed'", "editor='foreign'")).is_err());
+        assert!(document_session(&pkg, toml::from_str("loadAction='read'\ncloseAction='read'").unwrap()).is_err());
+    }
+
+    #[test]
+    fn tools_submenu_requires_a_tools_parent_and_distinct_plugin_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = r#"id='test.tools'
+name='Tools'
+version='1.0.0'
+engines.openidea='^1.24'
+[[contributes.commands]]
+id='picker'
+title='Choose'
+[[contributes.commands]]
+id='open'
+title='Open'
+[[contributes.menus]]
+menu='tools'
+command='picker'"#;
+        let pkg = Package::new(ide_extension::Manifest::parse(source).unwrap(), dir.path().into());
+        let check = |parent, children| {
+            let decl = format!("command='{parent}'\ncommands=[{children}]");
+            tools_submenu(&pkg, toml::from_str(&decl).unwrap())
+        };
+        assert_eq!(check("picker", "'open'").unwrap().json["commands"][0], "open");
+        assert!(check("open", "'picker'").is_err());
+        for list in ["", "'picker'", "'unknown'", "'open','open'"] {
+            assert!(check("picker", list).is_err());
+        }
+    }
+
     #[test]
     fn git_menus_require_api21_and_accept_conditions_on_declared_commands() {
         for (api, valid) in [("^1.20", false), ("^1.21", true)] {
@@ -3408,5 +3657,43 @@ title = \"Prepare\"\n"
             let err = menu(&pkg21, toml::from_str(raw).unwrap()).unwrap_err();
             assert!(err.contains(needle), "{raw}\n-> {err}");
         }
+    }
+
+    #[test]
+    fn custom_editor_tabs_layout_and_toolbar_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("web")).unwrap();
+        std::fs::write(dir.path().join("web/index.html"), "<html></html>").unwrap();
+
+        let make_pkg = |api: &str, extra: &str| {
+            let source = format!(
+                "id = \"p\"\nname = \"P\"\nversion = \"1.0.0\"\nengines.openidea = \"{api}\"\n\
+                 [[contributes.commands]]\nid = \"run\"\ntitle = \"Run\"\nicon = \"run\"\n\
+                 [[contributes.customEditors]]\nid = \"analyzer\"\ntitle = \"Dependency Analyzer\"\npatterns = [\"pom.xml\"]\nlayout = \"tabs\"\nweb = \"web/index.html\"\n{extra}"
+            );
+            Package::new(ide_extension::Manifest::parse(&source).unwrap(), dir.path().to_path_buf())
+        };
+
+        let pkg24 = make_pkg("^1.24", "");
+        let decl24 = pkg24.manifest.declarations(CUSTOM_EDITORS).into_iter().next().unwrap();
+        let out = custom_editor(&pkg24, decl24).unwrap();
+        assert_eq!(out.json["layout"], "tabs");
+
+        let pkg23 = make_pkg("^1.23", "");
+        let decl23 = pkg23.manifest.declarations(CUSTOM_EDITORS).into_iter().next().unwrap();
+        let err23 = custom_editor(&pkg23, decl23).unwrap_err();
+        assert!(err23.contains("1.24"), "{err23}");
+
+        let pkg_bin = make_pkg("^1.24", "binary = true\n");
+        let decl_bin = pkg_bin.manifest.declarations(CUSTOM_EDITORS).into_iter().next().unwrap();
+        let err_bin = custom_editor(&pkg_bin, decl_bin).unwrap_err();
+        assert!(err_bin.contains("layout = \"tab\""), "{err_bin}");
+
+        let toolbar_decl = toml::from_str(
+            "menu = \"customEditor.toolbar\"\nview = \"analyzer\"\ncommand = \"run\"\nwhen = \"editorLang == xml\"",
+        )
+        .unwrap();
+        let toolbar_out = menu(&pkg24, toolbar_decl).unwrap();
+        assert_eq!(toolbar_out.key, "customEditor.toolbar/analyzer/run");
     }
 }

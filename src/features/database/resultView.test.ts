@@ -305,6 +305,32 @@ describe("import from file", () => {
     expect(guessSeparator("a;b;c")).toBe(";");
   });
 
+  it("ignores separators in quoted fields of the first record", () => {
+    const text = '1;"Austin, TX, US"\n2;"Denver, CO, US"';
+    expect(guessSeparator(text)).toBe(";");
+    expect(parseDelimited(text, guessSeparator(text))[0]).toEqual(["1", "Austin, TX, US"]);
+    expect(guessSeparator('id;"city, state"')).toBe(";");
+    expect(guessSeparator('\uFEFF"one, ""two"",\r\nthree"\tid\r\n1\t2')).toBe("\t");
+    expect(guessSeparator('id,"a;b;c"')).toBe(",");
+    expect(guessSeparator('12" screen;size\r1,2,3,4')).toBe(";");
+  });
+
+  it("maps a large headerless file by its widest row", () => {
+    const rows = Array<string[]>(1_000_000).fill([""]);
+    rows[0] = ["1"];
+    rows[rows.length - 1] = ["2", "Paris"];
+    const { mapped, edits } = importEdits(rows, ["id", "city", "extra"], false, true);
+    expect(mapped).toEqual(["id", "city"]);
+    expect(edits).toHaveLength(2);
+    expect(edits[1]).toEqual({
+      kind: "insert",
+      values: [
+        { column: "id", value: "2" },
+        { column: "city", value: "Paris" },
+      ],
+    });
+  });
+
   it("maps columns by header name or position", () => {
     const parsed = [
       ["CITY", "nope", "id"],
@@ -408,6 +434,8 @@ describe("grid search", () => {
     expect(word("23")).toBe(true);
     expect(word("123")).toBe(false);
     expect(word("a 23 b")).toBe(true);
+    expect(word("23𠮷")).toBe(false);
+    expect(word("𠮷23")).toBe(false);
     const re = cellMatcher(String.raw`^\d\.\d$`, { ...opts, regex: true }) as (v: string) => boolean;
     expect(re("2.5")).toBe(true);
     expect(re("10")).toBe(false);

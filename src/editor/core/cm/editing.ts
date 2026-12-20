@@ -41,6 +41,7 @@ import { SearchCursor } from "@codemirror/search";
 import { humpLeft, humpRight, wordStartLeft } from "../model/camelHumps";
 import { cycleIdentifierCase, wordSpan, type IdentifierCase } from "../model/identifierCase";
 import { restartSticky } from "./stickySelection";
+import { charAround } from "@/platform/codePoints";
 
 type Tree = ReturnType<typeof syntaxTree>;
 type Node = ReturnType<Tree["resolveInner"]>;
@@ -262,9 +263,16 @@ export const occurrenceSearch = StateField.define<OccurrenceSearch | null>({
   },
 });
 
-const IDENT = /[\p{L}\p{N}_$]/u;
-const identAt = (state: EditorState, pos: number) =>
-  pos >= 0 && pos < state.doc.length && IDENT.test(state.sliceDoc(pos, pos + 1));
+const IDENT = /^[\p{L}\p{N}_$]$/u;
+
+/** Both UTF-16 offsets of a supplementary character have the same word membership. */
+function identAt(state: EditorState, pos: number): boolean {
+  if (pos < 0 || pos >= state.doc.length) return false;
+  const ch = state.sliceDoc(pos, pos + 1);
+  if (!/[\ud800-\udfff]/.test(ch)) return IDENT.test(ch);
+  const from = ch.charCodeAt(0) < 0xdc00 ? pos : pos - 1;
+  return from >= 0 && from + 2 <= state.doc.length && IDENT.test(state.sliceDoc(from, from + 2));
+}
 
 /** The identifier at or right before `pos`. */
 export function identifierAt(state: EditorState, pos: number): { from: number; to: number } | null {
@@ -323,7 +331,7 @@ export function nextOccurrence(view: EditorView): "selected" | "added" | "notFou
     view.dispatch({ effects: setOccurrenceSearch.of({ wholeWords, notFound: true }) });
     return "notFound";
   }
-  if (state.selection.ranges.some((r) => r.from === hit.from && r.to === hit.to)) {
+  if (state.selection.ranges.some((r) => r.from < hit.to && hit.from < r.to)) {
     view.dispatch({ effects: setOccurrenceSearch.of({ wholeWords, notFound: !!run?.notFound }) });
     return "none";
   }
@@ -883,6 +891,22 @@ function missingClosers(code: string): string {
   return quote ? "" : open.reverse().join("");
 }
 
+/**
+ * Closers for brackets left open before a block header's `{` (`if (foo(x) {`),
+ * with the offset in `code` right before the `{`. `null` for non-header `{`
+ * lines (`foo({`, `items.map((x) => {`) and balanced headers (`if (x) {`).
+ */
+export function closersBeforeBrace(code: string, language: string): { offset: number; closers: string } | null {
+  if (!code.endsWith("{") || KEYWORD_BLOCK_LANGS.has(language)) return null;
+  const before = code.slice(0, -1).trimEnd();
+  if (!before || /(?:[([,=]|=>|->)$/.test(before)) return null;
+  const head = before.replace(/^\s*\}\s*/, "");
+  const closers = missingClosers(head);
+  if (!closers || closers.includes("}")) return null;
+  if (!isBlockHead(head + closers, language)) return null;
+  return { offset: before.length, closers };
+}
+
 /** Offset in `text` where a trailing line comment starts (outside string literals), else `text.length`. */
 export function codeEnd(text: string, lineComment: string | undefined): number {
   if (!lineComment) return text.length;
@@ -947,13 +971,14 @@ export function completeStatementSpec(state: EditorState, language: string): Tra
       userEvent: "input.complete",
     };
   }
-  // Brackets the line opened and left open (`foo(a`, `= { name: "Ada"`) close first.
-  let closers = comment || /[{,]$/.test(text) ? "" : missingClosers(text);
+  // Brackets the line opened and left open (`foo(a`, `= { name: "Ada"`, `if (foo(x) {`) close first.
+  const beforeBrace = comment ? null : closersBeforeBrace(text, language);
+  let closers = beforeBrace ? beforeBrace.closers : comment || /[{,]$/.test(text) ? "" : missingClosers(text);
   if (closers) {
     // `{ name: "Ada"` → `{ name: "Ada" }`: the brace spaced like its opener, then the `;`.
     if (closers.endsWith("}") && /\{\s/.test(text)) closers = closers.replace(/\}$/, " }");
     if (closers.endsWith("}") && SEMICOLON_LANGS.has(language)) closers += ";";
-    const at = line.from + text.length;
+    const at = line.from + (beforeBrace ? beforeBrace.offset : text.length);
     const first = state.changes({ from: at, insert: closers });
     const next = state.update({ changes: first, selection: { anchor: first.mapPos(line.to, 1) } }).state;
     const rest = completeStatementSpec(next, language);
@@ -1118,6 +1143,43 @@ function endLineComment(state: EditorState, tree: Tree, line: Line): EndComment 
   return null;
 }
 
+/** The line comment (`//`, `#`, `--`) the parser sees around `pos` on `line`, not a block comment. */
+function lineCommentAt(state: EditorState, tree: Tree, line: Line, pos: number, side: -1 | 1): Node | null {
+  for (let n: Node | null = tree.resolveInner(pos, side); n; n = n.parent) {
+    if (!/comment/i.test(n.type.name)) continue;
+    const text = state.sliceDoc(n.from, n.to);
+    const block = blockCommentTokens(state, n.from);
+    return n.from >= line.from && /^(?:\/\/|#|--)/.test(text) && !(block && text.startsWith(block.open)) ? n : null;
+  }
+  return null;
+}
+
+/**
+ * Whether joining `next` to `cur` continues a line comment, so the next line's marker goes. With a parsed
+ * tree, only a line comment ending `cur` followed by a comment line counts: not `#define`, a Markdown
+ * `#123` or a `"#"` string.
+ */
+function continuesLineComment(
+  state: EditorState,
+  tree: Tree,
+  cur: Line,
+  next: Line,
+  lead: number,
+  carried: boolean,
+  curTrim: string,
+  marker: string,
+): boolean {
+  if (state.facet(languageFacet) && tree.length >= next.to) {
+    const start = next.from + lead;
+    return (
+      !carried &&
+      !!lineCommentAt(state, tree, cur, cur.from + curTrim.length, -1) &&
+      lineCommentAt(state, tree, next, start, 1)?.from === start
+    );
+  }
+  return new RegExp(`(^|\\s)${marker.replace(/[-/#]/g, "\\$&")}`).test(curTrim);
+}
+
 /** The end comments of lines `first`..`last` that would turn code joined after them into comment text. */
 function commentsBeforeCode(state: EditorState, tree: Tree, first: number, last: number): Map<number, EndComment> {
   const found = new Map<number, EndComment>();
@@ -1154,6 +1216,7 @@ interface JoinedRange {
 
 function joinRange(
   state: EditorState,
+  tree: Tree,
   r: SelectionRange,
   first: Line,
   last: Line,
@@ -1194,7 +1257,9 @@ function joinRange(
     // Drop the comment marker of a joined line comment (`// a` + `// b` → `// a b`).
     const marker = carry.has(n + 1) ? null : /^(\/\/+|#+|--)\s?/.exec(nextText);
     const skip =
-      marker && new RegExp(`(^|\\s)${marker[1]!.replace(/[-/#]/g, "\\$&")}`).test(curTrim) ? marker[0].length : 0;
+      marker && continuesLineComment(state, tree, cur, next, lead, carry.has(n), curTrim, marker[1]!)
+        ? marker[0].length
+        : 0;
     const sep =
       !curTrim.trim().length || !nextText.length || /[([{]$/.test(curTrim) || /^[)\]}.,;]/.test(nextText.slice(skip))
         ? ""
@@ -1254,7 +1319,7 @@ export const joinLines: Command = (view) => {
     const comments = commentsBeforeCode(state, tree, first.number, last.number);
     const carry = new Map<number, Carry>();
     for (const [n, c] of comments) carry.set(n, blockCommentTokens(state, c.from) ? "block" : "end");
-    let joined = joinRange(state, r, first, last, comments, carry);
+    let joined = joinRange(state, tree, r, first, last, comments, carry);
     // Ruby's `=begin` needs a line of its own, and Lua's mode closes block comments with `]]--`,
     // which starts a line comment: such a comment moves to the end instead. One that would land in
     // a string there (the last line opens a multi-line string) stays where it was.
@@ -1265,7 +1330,7 @@ export const joinLines: Command = (view) => {
         if (carry.get(n) === "block") carry.set(n, "end");
         else carry.delete(n);
       }
-      joined = joinRange(state, r, first, last, comments, carry);
+      joined = joinRange(state, tree, r, first, last, comments, carry);
     }
     const { changes, caret, end } = joined;
     return {
@@ -1302,6 +1367,36 @@ function caseOf(state: EditorState, from: number, to: number, lower: boolean): s
   return out + conv(text.slice(pos));
 }
 
+interface CaseEdit {
+  from: number;
+  to: number;
+  insert: string;
+}
+
+/** A caret's word can overlap another caret's word or part of a selection. Merge before converting. */
+function caseTargets(state: EditorState, expand: (pos: number) => SelectionRange | null): EditorSelection {
+  const ranges = state.selection.ranges.map((r) => (r.empty ? (expand(r.head) ?? r) : r));
+  return EditorSelection.create(ranges, state.selection.mainIndex);
+}
+
+function changeCase(
+  view: EditorView,
+  targets: EditorSelection,
+  edit: (range: SelectionRange) => CaseEdit | null,
+): boolean {
+  const edits: CaseEdit[] = [];
+  for (const range of targets.ranges) {
+    if (range.empty) continue;
+    const change = edit(range);
+    if (change) edits.push(change);
+  }
+  if (!edits.length) return false;
+  const changes = view.state.changes(edits);
+  const selection = targets.map(changes);
+  view.dispatch({ changes, selection, userEvent: "input.case" });
+  return true;
+}
+
 /**
  * ⌘⇧U: Toggle Case of the selections (the word at a caret, which stays
  * selected): lower case when any of them has an upper-case letter, else upper.
@@ -1309,21 +1404,34 @@ function caseOf(state: EditorState, from: number, to: number, lower: boolean): s
 export const toggleCase: Command = (view) => {
   const { state } = view;
   if (state.readOnly) return false;
-  const targets = state.selection.ranges.map((r) => (r.empty ? state.wordAt(r.head) : r));
-  const lower = targets.some((t) => t && state.sliceDoc(t.from, t.to) !== state.sliceDoc(t.from, t.to).toLowerCase());
-  const tr = state.changeByRange((r) => {
-    const t = targets[state.selection.ranges.indexOf(r)];
-    if (!t) return { range: r };
-    const insert = caseOf(state, t.from, t.to, lower);
-    const end = t.from + insert.length;
-    const range = r.anchor > r.head ? EditorSelection.range(end, t.from) : EditorSelection.range(t.from, end);
-    return { changes: { from: t.from, to: t.to, insert }, range };
-  });
-  view.dispatch(state.update(tr, { userEvent: "input.case" }));
-  return true;
+  const targets = caseTargets(state, (pos) => state.wordAt(pos));
+  // Escapes keep their spelling (`\u00AF`), so only the letters lower-casing would change count.
+  const lower = targets.ranges.some((t) => caseOf(state, t.from, t.to, true) !== state.sliceDoc(t.from, t.to));
+  return changeCase(view, targets, ({ from, to }) => ({ from, to, insert: caseOf(state, from, to, lower) }));
 };
 
+/** Toggle Case of plain text, as in a text field: lower case when it has an upper-case letter, else upper. */
+export const toggleCaseText = (text: string): string =>
+  text.toLowerCase() !== text ? text.toLowerCase() : text.toUpperCase();
+
+/** A word for Toggle Case at a text field's caret. */
+export const CASE_WORD_CHAR = /[\p{L}\p{N}_$]/u;
+
 const NAME_CHAR = /[\p{L}\p{N}_$-]/u;
+
+/** A name for Cycle Identifier Case at a text field's caret. */
+export const CYCLE_NAME_CHAR = NAME_CHAR;
+
+/** Cycle Identifier Case of the name in plain text, as in a text field; null when it has none. */
+export const cycleCaseText = (
+  text: string,
+  enabled: Readonly<Partial<Record<IdentifierCase, boolean>>> = {},
+): string | null => {
+  const span = wordSpan(text);
+  if (!span) return null;
+  const next = cycleIdentifierCase(text.slice(span.from, span.to), enabled);
+  return next === null ? null : text.slice(0, span.from) + next + text.slice(span.to);
+};
 
 /**
  * ⇧⌥U: Cycle the Case of the identifier at each caret (which stays selected)
@@ -1338,7 +1446,11 @@ export const cycleCase = (
   if (state.readOnly) return false;
   /** The `-`-joined name at or right before `pos`. */
   const nameAt = (pos: number): { from: number; to: number } | null => {
-    const char = (at: number) => at >= 0 && at < state.doc.length && NAME_CHAR.test(state.sliceDoc(at, at + 1));
+    const char = (at: number) => {
+      if (at < 0 || at >= state.doc.length) return false;
+      const line = state.doc.lineAt(at);
+      return NAME_CHAR.test(charAround(line.text, at - line.from));
+    };
     if (!char(pos) && !char(pos - 1)) return null;
     let from = pos;
     let to = pos;
@@ -1346,27 +1458,20 @@ export const cycleCase = (
     while (char(to)) to++;
     return { from, to };
   };
-  let changed = false;
-  const tr = state.changeByRange((r) => {
-    const name = r.empty ? nameAt(r.head) : r;
-    if (!name) return { range: r };
+  const edit = (name: { from: number; to: number }) => {
     const span = wordSpan(state.sliceDoc(name.from, name.to));
-    if (!span) return { range: r };
+    if (!span) return null;
     const from = name.from + span.from;
-    const insert = cycleIdentifierCase(state.sliceDoc(from, name.from + span.to), enabled);
-    if (insert === null) return { range: r };
-    changed = true;
-    const set = state.changes({ from, to: name.from + span.to, insert });
-    return {
-      changes: set,
-      range: r.empty
-        ? EditorSelection.range(from, from + insert.length)
-        : EditorSelection.range(set.mapPos(r.anchor), set.mapPos(r.head)),
-    };
+    const to = name.from + span.to;
+    const insert = cycleIdentifierCase(state.sliceDoc(from, to), enabled);
+    return insert === null ? null : { from, to, insert };
+  };
+  const targets = caseTargets(state, (pos) => {
+    const name = nameAt(pos);
+    const change = name && edit(name);
+    return change && EditorSelection.range(change.from, change.to);
   });
-  if (!changed) return false;
-  view.dispatch(state.update(tr, { userEvent: "input.case" }));
-  return true;
+  return changeCase(view, targets, edit);
 };
 
 export const transpose: Command = (view) => {
@@ -1392,22 +1497,15 @@ export const transpose: Command = (view) => {
       return -1;
     };
     let changed = false;
-    const ranges = selection.ranges.map((range) => {
-      if (range.head === 0) return range;
+    const caretIndices = selection.ranges.map((range) => {
       const at = indexAt(range.head);
-      if (at < 0) return range;
-      let lineEnd = at;
-      while (lineEnd < chars.length && chars[lineEnd] !== "\n") lineEnd++;
-      if (at < lineEnd) {
-        const after = chars[at]!;
-        [chars[at - 1], chars[at]] = [after, chars[at - 1]!];
-        changed = true;
-        return EditorSelection.cursor(range.head + after.length);
-      }
-      if (at < 2) return range;
-      [chars[at - 2], chars[at - 1]] = [chars[at - 1]!, chars[at - 2]!];
+      if (at <= 0) return at;
+      const lineEnd = at === chars.length || chars[at] === "\n";
+      const end = lineEnd ? at : at + 1;
+      if (end < 2) return at;
+      [chars[end - 2], chars[end - 1]] = [chars[end - 1]!, chars[end - 2]!];
       changed = true;
-      return range;
+      return end;
     });
     if (!changed) return false;
     const changes: { from: number; to: number; insert: string }[] = [];
@@ -1421,6 +1519,14 @@ export const transpose: Command = (view) => {
       while (at < chars.length && chars[at] !== original[at]) at++;
       changes.push({ from: offsets[start]!, to: offsets[at]!, insert: chars.slice(start, at).join("") });
     }
+    // A later swap can change the UTF-16 width of the character before an earlier caret.
+    let index = 0;
+    let offset = 0;
+    const ranges = caretIndices.map((end, i) => {
+      if (end < 0) return selection.ranges[i]!;
+      while (index < end) offset += chars[index++]!.length;
+      return EditorSelection.cursor(offset);
+    });
     view.dispatch({
       changes,
       selection: EditorSelection.create(ranges, selection.mainIndex),

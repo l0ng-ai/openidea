@@ -530,20 +530,30 @@ fn setup_host_and_repo(base: &Path) -> (Arc<Host>, PathBuf) {
             command: "node".into(),
             args: vec![script_path.to_string_lossy().into_owned()],
             env: Default::default(),
+            icon: None,
+            icon_dark: None,
         })
         .unwrap();
     project.agents.reload_providers();
     (host, root)
 }
 
+/// Generous deadline: these tests start real mock ACP services, and slow Windows CI runners
+/// can take more than the old fixed 8 s.
+const WAIT_UNTIL_TIMEOUT: Duration = Duration::from_secs(45);
+
 async fn wait_until(desc: &str, mut cond: impl FnMut() -> bool) {
-    for _ in 0..400 {
+    let deadline = tokio::time::Instant::now() + WAIT_UNTIL_TIMEOUT;
+    loop {
         if cond() {
             return;
         }
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("timed out waiting for {desc}");
+    panic!("timed out after {WAIT_UNTIL_TIMEOUT:?} waiting for {desc}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2076,6 +2086,8 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
                 command: "node".into(),
                 args: vec![script_path.to_string_lossy().into_owned()],
                 env: std::collections::BTreeMap::from([("MOCK_REJECT_DOWNGRADE".to_owned(), "1".to_owned())]),
+                icon: None,
+                icon_dark: None,
             })
             .unwrap();
         proj_a
@@ -2087,6 +2099,8 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
                 command: "node".into(),
                 args: vec![script_path.to_string_lossy().into_owned()],
                 env: std::collections::BTreeMap::from([("MOCK_ERROR_DOWNGRADE".to_owned(), "1".to_owned())]),
+                icon: None,
+                icon_dark: None,
             })
             .unwrap();
         proj_a.agents.reload_providers();
@@ -2160,6 +2174,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
             config: vec![],
             idle: false,
             ephemeral: false,
+            prompt_optimization: false,
             swarm: false,
             mcp_overrides: Default::default(),
             skill_overrides: Default::default(),
@@ -2623,6 +2638,8 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
                 "OPENIDEA_SERVER_HOME".to_owned(),
                 base.to_string_lossy().into_owned(),
             )]),
+            icon: None,
+            icon_dark: None,
         })
         .unwrap();
     project.agents.reload_providers();
@@ -3098,6 +3115,8 @@ async fn oneshot_self_chaining_and_override_preservation_on_edit() {
                 "OPENIDEA_SERVER_HOME".to_owned(),
                 base.to_string_lossy().into_owned(),
             )]),
+            icon: None,
+            icon_dark: None,
         })
         .unwrap();
     project.agents.reload_providers();
@@ -3478,6 +3497,7 @@ async fn local_host_keep_alive_respects_keep_alive_setting_without_auto_start_se
             config: vec![],
             idle: false,
             ephemeral: false,
+            prompt_optimization: false,
             swarm: false,
             mcp_overrides: Default::default(),
             skill_overrides: Default::default(),

@@ -31,7 +31,7 @@ vi.mock("@/editor/api", async (orig) => ({
 }));
 import { useProject } from "@/platform/project";
 import { frameSourceNote } from "../frames";
-import { adoptSession, handleDebugEvent, revealFrame, selectFrame, useDebug } from "../state";
+import { adoptSession, handleDebugEvent, revealFrame, selectFrame, useDebug, useExecutionPoint } from "../state";
 
 const cached = "/cache/OpenIDEA/sourcelink/raw.githubusercontent.com/JamesNK/Newtonsoft.Json/0a2e/Src/JsonConvert.cs";
 const url = "https://raw.githubusercontent.com/JamesNK/Newtonsoft.Json/0a2e/Src/JsonConvert.cs";
@@ -80,6 +80,15 @@ const stop = async () => {
   await settle();
   await settle();
 };
+
+it("reveals the adapter's library source read-only and highlights the stopped line", async () => {
+  const path = "/cache/demo/OrderBook.java";
+  const frame: StackFrame = { ...own, id: 1, name: "OrderBook.place", path, line: 13, column: 0, adapterSource: true };
+  ipc.debugStackTrace.mockResolvedValueOnce(ipc.ok([frame, own]));
+  await stop();
+  expect(opened.library).toEqual([[path, { line: 13, col: 0 }, { focus: false, scroll: "visible" }]]);
+  expect(useExecutionPoint.getState()).toMatchObject({ path, line: 13, top: true });
+});
 
 describe("external .NET frames", () => {
   it("downloads a Source Link frame's file and opens it read-only at the frame's line", async () => {

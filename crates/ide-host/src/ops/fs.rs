@@ -15,6 +15,18 @@ pub async fn fs_entry_kind(host: &Host, path: PathBuf) -> IdeResult<ide_vfs::Ent
     .await
 }
 
+/// The folder of the Java package `name` in the first of `roots` (folders or `<archive>!`) that has
+/// it, preferring one that also has the longer package `within`.
+#[command(trust = always)]
+pub async fn fs_find_package_dir(
+    host: &Host,
+    roots: Vec<PathBuf>,
+    name: String,
+    within: Option<String>,
+) -> IdeResult<Option<ide_core::IpcPath>> {
+    host.blocking(move || Ok(ide_vfs::find_package_dir(&roots, &name, within.as_deref()).map(Into::into))).await
+}
+
 /// Rejects relative paths and any `..` parent traversal without touching the filesystem.
 fn reject_parent_traversal(path: &Path) -> Option<PathBuf> {
     use std::path::Component;
@@ -71,26 +83,22 @@ pub async fn fs_compare_directories(
     request: RequestId,
     on_progress: Channel<ide_vfs::DirectoryCompareProgress>,
 ) -> IdeResult<Vec<ide_vfs::DirectoryCompareEntry>> {
-    let project = host.project(window)?;
+    // LightEdit (`openidea diff dirA dirB` without a project) compares without project excludes.
+    let (root, excludes) = match window_project(host, window)? {
+        Some(project) => (Some(project.root.clone()), project.exclude_globs()),
+        None => (None, Vec::new()),
+    };
     let cancel = host.begin_request(request);
     let result = host
         .blocking(move || {
             let last = std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(1));
-            ide_vfs::compare_directories(
-                &left,
-                &right,
-                mode,
-                Some(&project.root),
-                &project.exclude_globs(),
-                &cancel,
-                |p| {
-                    // Bound IPC traffic even when hashing multi-gigabyte files.
-                    if last.get().elapsed() >= std::time::Duration::from_millis(80) || p.total == Some(p.compared) {
-                        let _ = on_progress.send(p);
-                        last.set(std::time::Instant::now());
-                    }
-                },
-            )
+            ide_vfs::compare_directories(&left, &right, mode, root.as_deref(), &excludes, &cancel, |p| {
+                // Bound IPC traffic even when hashing multi-gigabyte files.
+                if last.get().elapsed() >= std::time::Duration::from_millis(80) || p.total == Some(p.compared) {
+                    let _ = on_progress.send(p);
+                    last.set(std::time::Instant::now());
+                }
+            })
         })
         .await;
     host.end_request(request);
@@ -104,8 +112,17 @@ fn comparison_entry_path(path: &Path) -> IdeResult<()> {
     Ok(())
 }
 
+/// The window's project, or `None` when it has none (LightEdit). Other failures are returned.
+fn window_project(host: &Host, window: &str) -> IdeResult<Option<std::sync::Arc<Project>>> {
+    match host.project(window) {
+        Ok(project) => Ok(Some(project)),
+        Err(e) if e.kind == ide_core::error::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 fn copy_entry(
-    project: &Project,
+    project: Option<&Project>,
     source_root: &Path,
     destination_root: &Path,
     path: &Path,
@@ -113,6 +130,9 @@ fn copy_entry(
 ) -> IdeResult<()> {
     let from = source_root.join(path);
     let to = destination_root.join(path);
+    let Some(project) = project else {
+        return ide_vfs::copy_merge(&from, &to, overwrite, None, &[], (source_root, destination_root));
+    };
     if overwrite {
         project.history.record_deletion(&to, DELETE_SNAPSHOT_LIMIT);
     }
@@ -126,20 +146,6 @@ fn copy_entry(
             (source_root, destination_root),
         )
     })
-}
-
-#[command(trust = always)]
-pub async fn fs_copy_merge(
-    host: &Host,
-    window: &str,
-    source_root: PathBuf,
-    destination_root: PathBuf,
-    path: PathBuf,
-    overwrite: bool,
-) -> IdeResult<()> {
-    comparison_entry_path(&path)?;
-    let project = host.project(window)?;
-    host.blocking(move || copy_entry(&project, &source_root, &destination_root, &path, overwrite)).await
 }
 
 /// Runs Compare Directories' synchronisation operations in order. A failed operation is
@@ -157,7 +163,11 @@ pub async fn fs_synchronize_directories(
     for op in &operations {
         comparison_entry_path(Path::new(&op.path))?;
     }
-    let project = host.project(window)?;
+    if [&left, &right].iter().any(|root| ide_vfs::is_archive_comparison_root(root)) {
+        return Err(IdeError::invalid("Archives are read-only and cannot be synchronized"));
+    }
+    // Without a project (LightEdit) copies skip Local History; deletions still go to the Trash.
+    let project = window_project(host, window)?;
     let cancel = host.begin_request(request);
     let result = host
         .blocking(move || {
@@ -175,10 +185,10 @@ pub async fn fs_synchronize_directories(
                 });
                 let path = Path::new(&op.path);
                 let result = match op.action {
-                    CopyToLeft => copy_entry(&project, &right, &left, path, op.overwrite),
-                    CopyToRight => copy_entry(&project, &left, &right, path, op.overwrite),
-                    DeleteLeft => delete_recorded(Some(&project), &left.join(path), false).map(|_| ()),
-                    DeleteRight => delete_recorded(Some(&project), &right.join(path), false).map(|_| ()),
+                    CopyToLeft => copy_entry(project.as_deref(), &right, &left, path, op.overwrite),
+                    CopyToRight => copy_entry(project.as_deref(), &left, &right, path, op.overwrite),
+                    DeleteLeft => delete_recorded(project.as_deref(), &left.join(path), false, false).map(|_| ()),
+                    DeleteRight => delete_recorded(project.as_deref(), &right.join(path), false, false).map(|_| ()),
                 };
                 if let Err(e) = result {
                     failures.push(ide_vfs::DirectorySyncFailure {
@@ -234,6 +244,28 @@ pub async fn fs_read_dir(host: &Host, window: &str, path: PathBuf) -> IdeResult<
     .await
 }
 
+/// Reload from Disk: what changed at or below `paths` without the file watcher hearing of it
+/// (events the OS dropped) is reported as the watcher would, so the index and the language
+/// servers catch up, as IDEA's Synchronize refreshes its VFS for every listener.
+#[command(trust = always)]
+pub async fn fs_refresh(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<()> {
+    let project = host.project(window)?;
+    host.blocking(move || {
+        let changes = project.index.disk_changes(&paths);
+        if !changes.is_empty() {
+            tracing::info!(
+                created = changes.created.len(),
+                modified = changes.modified.len(),
+                removed = changes.removed.len(),
+                "reload from disk found changes the file watcher missed"
+            );
+            project.report_disk_changes(&changes);
+        }
+        Ok(())
+    })
+    .await
+}
+
 fn notify_vcs_of_created_file(project: &Project, path: &Path) {
     let paths = &[path.to_path_buf()];
     let result = project.with_backend_of(path, |backend| match super::svn::as_svn(backend) {
@@ -249,9 +281,10 @@ fn notify_vcs_of_created_file(project: &Project, path: &Path) {
 /// Creates an empty file; inside a project, honours the EditorConfig
 /// `charset` (writes the BOM for `utf-8-bom` / UTF-16).
 #[command(trust = always)]
-pub fn fs_create_file(host: &Host, window: &str, path: PathBuf) -> IdeResult<()> {
-    match host.project(window) {
-        Ok(p) => {
+pub async fn fs_create_file(host: &Host, window: &str, path: PathBuf) -> IdeResult<()> {
+    let project = host.project(window).ok();
+    host.blocking(move || match project {
+        Some(p) => {
             let defaults = p.documents.file_defaults();
             if defaults.editorconfig {
                 ide_workspace::editorconfig::create_file(p.documents.editorconfig(), &path)?;
@@ -267,8 +300,9 @@ pub fn fs_create_file(host: &Host, window: &str, path: PathBuf) -> IdeResult<()>
             notify_vcs_of_created_file(&p, &path);
             Ok(())
         }
-        Err(_) => ide_vfs::create_file(&path),
-    }
+        None => ide_vfs::create_file(&path),
+    })
+    .await
 }
 
 #[command(trust = always)]
@@ -309,11 +343,19 @@ pub async fn fs_set_writable(host: &Host, window: &str, path: PathBuf, writable:
         Some(p) => {
             // A checkout backend keeps files read-only until opened for edit (`p4 edit`), so
             // its server learns about the change to come. `backend_of` is empty unless trusted.
-            if writable
-                && let Some(backend) = p.backend_of(&path)
-                && backend.open_for_edit(std::slice::from_ref(&path))?
-            {
-                p.vcs_changed();
+            if writable && let Some(backend) = p.backend_of(&path) {
+                match backend.open_for_edit(std::slice::from_ref(&path)) {
+                    Ok(true) => p.vcs_changed(),
+                    Ok(false) => {}
+                    // A Perforce server that cannot answer (unreachable, login expired) does not
+                    // keep the file read-only: it becomes writable as without version control,
+                    // and Reconcile Offline Work finds the change. A failed `svn lock` (someone
+                    // else holds it) still keeps the file read-only.
+                    Err(e) if backend.kind() == ide_vcs::VcsKind::Perforce => {
+                        tracing::warn!("opening {} for edit: {e}", path.display())
+                    }
+                    Err(e) => return Err(e),
+                }
             }
             p.documents.set_writable(&path, writable)
         }
@@ -322,24 +364,111 @@ pub async fn fs_set_writable(host: &Host, window: &str, path: PathBuf, writable:
     .await
 }
 
-/// Moving to the trash can take a while (large trees): kept off the main thread.
+/// Moves an item to the Trash; `permanently` skips it. Without a Trash the item stays and the error
+/// carries `ErrorData::TrashUnavailable`. Moving to the trash can take a while (large trees): kept
+/// off the main thread.
 #[command(trust = always)]
-pub async fn fs_delete(host: &Host, window: &str, path: PathBuf) -> IdeResult<()> {
-    delete_with_history(host, window, path, false).await.map(|_| ())
+pub async fn fs_delete(host: &Host, window: &str, path: PathBuf, permanently: Option<bool>) -> IdeResult<()> {
+    delete_with_history(host, window, path, false, permanently == Some(true)).await.map(|_| ())
 }
 
-/// Moves an item to the Trash and returns the snapshot for Project View Undo.
+/// Deletes in selection order. Each attempted path returns null on success or its own error.
+/// Cancellation leaves the unattempted suffix out of the reply.
 #[command(trust = always)]
-pub async fn fs_delete_with_undo(host: &Host, window: &str, path: PathBuf) -> IdeResult<DeletionUndo> {
-    delete_with_history(host, window, path, true).await
+pub async fn fs_delete_many(
+    host: &Host,
+    window: &str,
+    paths: Vec<PathBuf>,
+    permanently: bool,
+    request: RequestId,
+) -> IdeResult<Vec<Option<IdeError>>> {
+    let project = host.project(window).ok();
+    let cancel = host.begin_request(request);
+    let result = host
+        .blocking(move || {
+            let roots = project.as_ref().map(|p| (p.repos(), p.backends()));
+            let mut by_repo = std::collections::BTreeMap::<PathBuf, Vec<PathBuf>>::new();
+            let mut results = Vec::with_capacity(paths.len());
+            for path in paths {
+                if cancel.is_cancelled() {
+                    break;
+                }
+                let deleted = match delete_item(project.as_deref(), &path, false, permanently) {
+                    Ok((_, deleted)) => deleted,
+                    Err(error) => {
+                        results.push(Some(error));
+                        continue;
+                    }
+                };
+                results.push(None);
+                let Some((repos, backends)) = &roots else { continue };
+                if let Some(backend) = crate::project::backend_for(backends, repos, &path) {
+                    let _ = backend.files_deleted(&deleted);
+                } else if let Some(repo) = repos.for_path(&path) {
+                    by_repo.entry(repo.root().to_owned()).or_default().extend(deleted);
+                }
+            }
+            // Even after cancellation, remove completed additions from the index. One Git diff per root.
+            if let Some(project) = project {
+                for (root, deleted) in by_repo {
+                    let _ = project.with_repo_at(Some(&root), |repo| ide_vcs::Backend::files_deleted(repo, &deleted));
+                }
+            }
+            Ok(results)
+        })
+        .await;
+    host.end_request(request);
+    result
 }
 
-async fn delete_with_history(host: &Host, window: &str, path: PathBuf, undoable: bool) -> IdeResult<DeletionUndo> {
+/// Moves an item to the Trash (`permanently`: deletes it) and returns the snapshot for Project
+/// View Undo.
+#[command(trust = always)]
+pub async fn fs_delete_with_undo(
+    host: &Host,
+    window: &str,
+    path: PathBuf,
+    permanently: Option<bool>,
+) -> IdeResult<DeletionUndo> {
+    delete_with_history(host, window, path, true, permanently == Some(true)).await
+}
+
+/// Whether this host, where the window's file commands run, has a Trash for [`fs_delete`].
+#[command(trust = always)]
+pub fn fs_has_trash() -> bool {
+    ide_vfs::has_trash()
+}
+
+async fn delete_with_history(
+    host: &Host,
+    window: &str,
+    path: PathBuf,
+    undoable: bool,
+    permanently: bool,
+) -> IdeResult<DeletionUndo> {
     let project = if undoable { Some(host.project(window)?) } else { host.project(window).ok() };
-    host.blocking(move || delete_recorded(project.as_deref(), &path, undoable)).await
+    host.blocking(move || delete_recorded(project.as_deref(), &path, undoable, permanently)).await
 }
 
-fn delete_recorded(project: Option<&Project>, path: &Path, undoable: bool) -> IdeResult<DeletionUndo> {
+fn delete_recorded(
+    project: Option<&Project>,
+    path: &Path,
+    undoable: bool,
+    permanently: bool,
+) -> IdeResult<DeletionUndo> {
+    let (undo, paths) = delete_item(project, path, undoable, permanently)?;
+    if let Some(p) = project {
+        let _ = p.with_backend_of(path, |r| r.files_deleted(&paths));
+    }
+    Ok(undo)
+}
+
+fn delete_item(
+    project: Option<&Project>,
+    path: &Path,
+    undoable: bool,
+    permanently: bool,
+) -> IdeResult<(DeletionUndo, Vec<PathBuf>)> {
     let paths = ide_workspace::file_ops::deletion_paths(path)?;
     let mut undo = DeletionUndo::default();
     if let Some(p) = project {
@@ -351,12 +480,12 @@ fn delete_recorded(project: Option<&Project>, path: &Path, undoable: bool) -> Id
             }
         }
     }
-    ide_workspace::file_ops::delete(path)?;
-    // A checkout backend opens the paths for delete; Git's hook is a no-op.
-    if let Some(p) = project {
-        let _ = p.with_backend_of(path, |r| r.files_deleted(&paths));
+    if permanently {
+        ide_workspace::file_ops::delete_permanently(path)?;
+    } else {
+        ide_workspace::file_ops::delete(path)?;
     }
-    Ok(undo)
+    Ok((undo, paths))
 }
 
 #[command(trust = always)]
@@ -428,13 +557,13 @@ pub async fn fs_same_file(host: &Host, a: PathBuf, b: PathBuf) -> IdeResult<bool
 pub async fn fs_rename(host: &Host, window: &str, from: PathBuf, to: PathBuf) -> IdeResult<()> {
     let project = host.project(window).ok();
     host.blocking(move || {
+        let companions = super::refactor::companions(&[ide_workspace::FileMove {
+            from: from.clone().into(),
+            to: to.clone().into(),
+        }]);
         ide_workspace::file_ops::rename(&from, &to)?;
-        // A checkout backend records the rename so history follows the file;
-        // Git's hook is a no-op.
-        if let Some(p) = project
-            && let Err(e) = p.with_backend_of(&to, |r| r.file_moved(&from, &to))
-        {
-            tracing::debug!("vcs file_moved {} → {}: {e}", from.display(), to.display());
+        if let Some(p) = project {
+            super::refactor::record_moves(&p, &[(from, to)], &companions, None);
         }
         Ok(())
     })
@@ -504,7 +633,7 @@ pub(crate) fn inside_any_root(path: &Path, roots: &[PathBuf]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{fs_canonicalize, inside_any_root};
+    use super::{copy_entry, fs_canonicalize, inside_any_root, window_project};
     use crate::{Host, HostConfig};
     use ide_core::error::ErrorKind;
     use std::path::{Path, PathBuf};
@@ -518,6 +647,30 @@ mod tests {
         assert!(!inside_any_root(Path::new("/work/app2/spec.pdf"), &roots));
         assert!(!inside_any_root(Path::new("/home/me/.ssh/id_rsa"), &roots));
         assert!(!inside_any_root(Path::new("/work/spec.pdf"), &[]));
+    }
+
+    #[tokio::test]
+    async fn directory_sync_works_without_a_project_only_when_there_is_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let (root, left, right) = (base.join("project"), base.join("left"), base.join("right"));
+        for dir in [&root, &left, &right] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.open_project("main", &root).unwrap();
+        assert!(window_project(&host, "main").unwrap().is_some());
+        // A LightEdit window has no project: comparison and synchronisation run without one.
+        assert!(window_project(&host, "light-edit").unwrap().is_none());
+
+        std::fs::write(left.join("a.txt"), "new").unwrap();
+        std::fs::write(right.join("a.txt"), "old").unwrap();
+        copy_entry(None, &left, &right, Path::new("a.txt"), true).unwrap();
+        assert_eq!(std::fs::read_to_string(right.join("a.txt")).unwrap(), "new");
+        // Without overwrite an existing destination is refused, with or without a project.
+        std::fs::write(right.join("a.txt"), "kept").unwrap();
+        assert!(copy_entry(None, &left, &right, Path::new("a.txt"), false).is_err());
+        assert_eq!(std::fs::read_to_string(right.join("a.txt")).unwrap(), "kept");
     }
 
     #[tokio::test]
@@ -578,16 +731,19 @@ ide_command::domain!(
     fs_canonicalize,
     fs_compare_directories,
     fs_copy,
-    fs_copy_merge,
     fs_create_dir,
     fs_create_file,
     fs_create_file_bytes,
     fs_delete,
+    fs_delete_many,
     fs_delete_with_undo,
     fs_entry_kind,
+    fs_find_package_dir,
+    fs_has_trash,
     fs_read_dir,
     fs_read_text,
     fs_read_texts,
+    fs_refresh,
     fs_rename,
     fs_same_file,
     fs_scratches_dir,

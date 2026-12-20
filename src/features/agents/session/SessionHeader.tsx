@@ -6,15 +6,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentEntry, AgentTask, Branch } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
-import { useTx } from "@/platform/i18n";
+import { formatMessage, useTx } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
 import { Icon, IconButton, showContextMenu, T } from "@/ui";
 import { editorService, notifications } from "@/workbench/contributions";
 import clsx from "clsx";
 import { AgentBranchPicker } from "../AgentBranchPicker";
 import { attemptDisplayLabel, collectBatchTasks } from "../compareModel";
+import { summarizeEntriesUsage } from "../observabilityModel";
 import styles from "../Session.module.css";
-import { SessionAssets } from "../SessionAssets";
+import { LiveSessionAssets } from "../SessionAssets";
 import { formatSentAt } from "../conversation";
 import { branchLabel, hasTaskTerminal, isBusy, sessionKey, statusLabel } from "../model";
 import { agentIcon, openComparison, openTask, useAgents } from "../store";
@@ -30,10 +31,11 @@ export function SessionHeader({
   task: AgentTask;
   entries: readonly AgentEntry[] | null;
   /** Bumped when `entries` was grown in place. */
-  entriesRevision: number;
+  entriesRevision?: number;
   head: string | null;
   onFocusComposer: () => void;
 }) {
+  const usageSummary = useMemo(() => summarizeEntriesUsage(entries), [entries]);
   const tx = useTx();
   const icon = useAgents((s) => agentIcon(task.provider, s.providers));
   const agentName = useAgents((s) => s.providers.find((p) => p.id === task.provider)?.name ?? task.provider);
@@ -189,13 +191,22 @@ export function SessionHeader({
             ))}
           </>
         )}
-        <SessionAssets
+        <LiveSessionAssets
           task={task}
           entries={entries}
           entriesRevision={entriesRevision}
           head={head}
           placement="bottom-end"
           onFocusComposer={onFocusComposer}
+        />
+        <IconButton
+          size="small"
+          icon="toolwindow-profiler"
+          title={`${tx("Session Usage")} · ${formatMessage(tx("{count} calls"), { count: usageSummary.totalCalls })}\n${formatMessage(tx("MCP {mcp} · Skills {skills} · Memory {mem}"), { mcp: usageSummary.mcpCalls, skills: usageSummary.skillUses, mem: usageSummary.memoryOps })}`}
+          aria-label="Show Agent Session Usage"
+          data-testid="session-usage-toggle"
+          action="agents.showUsage"
+          actionArg={task.id}
         />
         {hasTaskTerminal(task, projectRoot) && (
           <IconButton

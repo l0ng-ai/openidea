@@ -146,12 +146,13 @@ describe("server status", () => {
       status("starting");
       expect(shown()).toBe("starting");
       status("ready");
+      const ready = useServers.getState().servers;
       // A task of a few milliseconds, as jdtls reports on every edit: nothing changes.
       status("busy");
       vi.advanceTimersByTime(BUSY_SHOW_DELAY_MS - 1);
       status("ready");
       vi.advanceTimersByTime(BUSY_SHOW_DELAY_MS);
-      expect(shown()).toBe("ready");
+      expect(useServers.getState().servers).toBe(ready);
       // Work that goes on shows.
       status("busy");
       vi.advanceTimersByTime(BUSY_SHOW_DELAY_MS - 1);
@@ -169,6 +170,64 @@ describe("server status", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("clears servers and cancels pending busy timers on project switch, close, and remote loss", async () => {
+    vi.useFakeTimers();
+    try {
+      const { useRemote } = await import("@/platform/remote");
+      const proj = (root: string) => ({ name: root, root, trusted: true, isGit: false, settings: {} }) as never;
+      useProject.setState({ project: proj("/a") });
+      dispose = installServerEvents();
+      const id = 31 as ServerId;
+      emitLocalIdeEvent({ type: "languageServer", server: id, name: "java-analyzer", status: "ready", message: null });
+      // Schedule a delayed busy transition for project /a's server.
+      emitLocalIdeEvent({ type: "languageServer", server: id, name: "java-analyzer", status: "busy", message: null });
+
+      // Closing the project must drop the server and cancel the pending busy timer so it never resurrects.
+      useProject.setState({ project: null });
+      expect(useServers.getState().servers.size).toBe(0);
+      vi.advanceTimersByTime(BUSY_SHOW_DELAY_MS * 2);
+      expect(useServers.getState().servers.size).toBe(0);
+
+      // Remote disconnect must also drop remote servers and cancel pending timers even when root stays the same.
+      const session = {
+        host: "Ubuntu",
+        root: "/srv/app",
+        os: "linux",
+        target: { kind: "ssh" as const, config: "s1" },
+        commands: [],
+      };
+      useProject.setState({ project: proj("/srv/app") });
+      useRemote.setState({ session, lost: null });
+      emitLocalIdeEvent({ type: "languageServer", server: id, name: "java-analyzer", status: "ready", message: null });
+      emitLocalIdeEvent({ type: "languageServer", server: id, name: "java-analyzer", status: "busy", message: null });
+      useRemote.setState({ lost: session.host });
+      expect(useServers.getState().servers.size).toBe(0);
+      vi.advanceTimersByTime(BUSY_SHOW_DELAY_MS * 2);
+      expect(useServers.getState().servers.size).toBe(0);
+      useRemote.setState({ session: null, lost: null });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores a stale lspServers snapshot that resolves after switching projects", async () => {
+    const proj = (root: string) => ({ name: root, root, trusted: true, isGit: false, settings: {} }) as never;
+    pending.length = 0;
+    useProject.setState({ project: proj("/a") });
+    dispose = installServerEvents();
+    const resolveA = pending.shift()!;
+    useProject.setState({ project: proj("/b") });
+    const resolveB = pending.shift()!;
+    resolveB([]);
+    await Promise.resolve();
+    resolveA([
+      { id: 41 as ServerId, name: "java-analyzer", status: "ready", languages: ["java"], root: "/a", pid: null },
+    ]);
+    await Promise.resolve();
+    expect(useServers.getState().servers.size).toBe(0);
+    useProject.setState({ project: null });
   });
 });
 

@@ -134,7 +134,7 @@ pub struct LineHunk {
     pub old_text: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BlameLine {
     pub commit: String,
@@ -241,7 +241,7 @@ pub struct BlockRevision {
     pub after_line: u32,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Commit {
     pub id: String,
@@ -267,6 +267,11 @@ pub struct Commit {
     /// Reachability from HEAD, computed independently of the visible filters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_current_branch: Option<bool>,
+    /// Local and remote branches whose tip reaches this commit, computed without the visible
+    /// filters. The graph colours a commit by the highest-priority branch here, so a stretch two
+    /// branches share takes the colour of the branch that outranks the other.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub containing_branches: Vec<String>,
     pub author: String,
     pub email: String,
     #[serde(default)]
@@ -1104,9 +1109,7 @@ pub use patch::{
     MappedPatch, PatchDirectoryMatches, PatchDirectoryScope, PatchPathMapping, PatchPlacement, ProjectPatch,
     discover_patch_directories, rebase_patch,
 };
-pub use push_preview::{
-    CommitPushTarget, DefaultPushTarget, PushInspection, PushSelection, PushTargetChoices, PushTargetState,
-};
+pub use push_preview::{DefaultPushTarget, PushInspection, PushSelection, PushTargetChoices, PushTargetState};
 pub use rebase_editor::{
     RebaseEdit, RebaseEditKind, RebaseEditorOperation, RebaseEditorReply, RebaseFixupMessage, RebaseTodoRow,
 };
@@ -1226,6 +1229,12 @@ pub struct Repo {
     amend_recovery: std::sync::Mutex<Option<commit_rewrite::PendingAmend>>,
     incoming_observations: std::sync::Mutex<incoming::IncomingObservations>,
     blames: blame::BlameCache,
+    /// [`Repo::mailmap_files`], until a config file changes.
+    mailmaps: std::sync::Mutex<Option<Vec<PathBuf>>>,
+    /// A watcher saw an edit, even if size and mtime are unchanged. Never block it on a Log walk.
+    mailmap_dirty: std::sync::atomic::AtomicBool,
+    /// CR flag and CRLF-normalized hash of worktree files already read for the status check.
+    line_endings: std::sync::Mutex<status::LineEndingCache>,
 }
 
 impl Repo {
@@ -1296,10 +1305,11 @@ impl Repo {
         if paths.is_empty() {
             return status::status_paths(self, &[]);
         }
-        let rel: Vec<String> = paths.iter().filter_map(|p| self.given_rel_path(p).ok()).collect();
+        let mut rel: Vec<String> = paths.iter().filter_map(|p| self.given_rel_path(p).ok()).collect();
         if rel.is_empty() {
             return Ok(Vec::new());
         }
+        self.include_index_spellings(&mut rel);
         status::status_paths(self, &rel)
     }
     pub fn branch_info(&self) -> IdeResult<BranchInfo> {
@@ -1441,6 +1451,53 @@ impl Repo {
             self.blames.forget();
         }
     }
+    /// The mailmaps Git reads for this worktree (`.mailmap` at its root and, outside Restricted
+    /// Mode, the file `mailmap.file` names), with their folders resolved as watchers report paths.
+    /// Either may not exist.
+    pub fn mailmap_files(&self) -> Vec<PathBuf> {
+        let mut cached = self.mailmaps.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(files) = &*cached {
+            return files.clone();
+        }
+        let Ok(repo) = self.gix() else { return Vec::new() };
+        let canonical =
+            |file: PathBuf| match (file.parent().and_then(|dir| dunce::canonicalize(dir).ok()), file.file_name()) {
+                (Some(dir), Some(name)) => dir.join(name),
+                _ => file,
+            };
+        let mut files = write::mailmap_files(self, &repo);
+        if !self.execution_allowed.load(std::sync::atomic::Ordering::Acquire) {
+            files.truncate(1);
+        }
+        let mut files: Vec<_> = files.into_iter().map(canonical).collect();
+        // Git follows symlinks for mailmap.file only. Watch both a replaced link and its target.
+        if let Some(file) = files.get(1)
+            && let Ok(target) = dunce::canonicalize(file)
+            && target != *file
+        {
+            files.push(target);
+        }
+        *cached = Some(files.clone());
+        files
+    }
+    /// Whether `changed` touches a mailmap of [`Self::mailmap_files`]: commits already listed then
+    /// show other authors, and the User filter matches other commits. A changed config file
+    /// makes the next call read `mailmap.file` again.
+    pub fn mailmap_changed(&self, changed: &[PathBuf]) -> bool {
+        // A config that names another `mailmap.file` changes the authors as an edit would.
+        let config = changed.iter().any(|p| p.file_name().is_some_and(|n| n == "config" || n == "config.worktree"));
+        let before = if config { self.mailmaps.lock().unwrap_or_else(|p| p.into_inner()).take() } else { None };
+        let renamed = before.is_some_and(|before| before != self.mailmap_files());
+        let files = self.mailmap_files();
+        if !renamed && !files.iter().any(|file| changed.contains(file)) {
+            return false;
+        }
+        if files.get(1).is_some_and(|file| changed.contains(file)) {
+            *self.mailmaps.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        }
+        self.mailmap_dirty.store(true, std::sync::atomic::Ordering::Release);
+        true
+    }
     /// Adds `commit` to the list `blame.ignoreRevsFile` names, so annotate skips it; with none
     /// configured, to `.git-blame-ignore-revs` at the worktree root, which the local config then names.
     pub fn ignore_blame_revision(&self, commit: &str) -> IdeResult<()> {
@@ -1532,7 +1589,7 @@ impl Repo {
     /// Reference names and peeled commit ids, including tags and detached HEAD.
     pub fn log_refs(&self) -> IdeResult<std::collections::BTreeMap<String, String>> {
         let repo = self.gix()?;
-        let (decorations, _) = self.ref_decorations(&repo)?;
+        let (decorations, _, _) = self.ref_decorations(&repo)?;
         let mut refs = std::collections::BTreeMap::new();
         for (id, names) in decorations.iter() {
             let id = id.to_string();
@@ -1545,17 +1602,12 @@ impl Repo {
     pub fn log_users(&self) -> IdeResult<Vec<String>> {
         let _scope = self.execution_scope();
         // `%aN <%aE>`: the User filter lists mailmap-mapped identities, so one canonical entry
-        // covers all name variants of the same person.
+        // covers all name variants of the same person. Newest first: the filter names a person
+        // by the identity they last committed with.
         let [c, utf8] = cli::UTF8_LOG_OUTPUT;
-        let out = cli::run(self.root(), &[c, utf8, "log", "--all", "--format=%aN <%aE>"], None)?;
-        Ok(out
-            .stdout_str()
-            .lines()
-            .filter(|line| !line.is_empty())
-            .map(str::to_string)
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect())
+        let out = cli::run(self.root(), &[c, utf8, "log", "--all", "--date-order", "--format=%aN <%aE>"], None)?;
+        let mut seen = std::collections::HashSet::new();
+        Ok(out.stdout_str().lines().filter(|line| !line.is_empty() && seen.insert(*line)).map(str::to_string).collect())
     }
     pub fn log_details(&self, revision: &str) -> IdeResult<LogDetails> {
         self.log_details_cancellable(revision, &CancellationToken::new())
@@ -1847,7 +1899,7 @@ impl Repo {
     pub fn commit(&self, message: &str, amend: bool, sign_off: bool) -> IdeResult<String> {
         let _scope = self.execution_scope();
         let options = CommitOptions { amend, sign_off, author: None, run_hooks: true, ..Default::default() };
-        write::commit(self, message, &options, &|_| Ok(encoding_rs::UTF_8.into()))
+        write::commit(self, message, &options, &|_| Ok(encoding_rs::UTF_8.into()), &CancellationToken::new())
     }
     /// Commits with the Commit Options popup's choices.
     pub fn commit_with<E: Into<TextEncoding>>(
@@ -1856,8 +1908,18 @@ impl Repo {
         options: &CommitOptions,
         encoding: &dyn Fn(&Path) -> IdeResult<E>,
     ) -> IdeResult<String> {
+        self.commit_with_cancel(message, options, encoding, &CancellationToken::new())
+    }
+    /// [`commit_with`](Self::commit_with) that stops `git commit` and its hooks when `cancel` fires.
+    pub fn commit_with_cancel<E: Into<TextEncoding>>(
+        &self,
+        message: &str,
+        options: &CommitOptions,
+        encoding: &dyn Fn(&Path) -> IdeResult<E>,
+        cancel: &CancellationToken,
+    ) -> IdeResult<String> {
         let _scope = self.execution_scope();
-        write::commit(self, message, options, &|path| encoding(path).map(Into::into))
+        write::commit(self, message, options, &|path| encoding(path).map(Into::into), cancel)
     }
     /// Appends the commit prepared during a failed earlier Amend.
     pub fn keep_amend_commit(&self, commit: &str) -> IdeResult<String> {
@@ -2597,7 +2659,8 @@ impl Repo {
     }
     pub fn tags(&self) -> IdeResult<Vec<String>> {
         let _scope = self.execution_scope();
-        ops::tags(self)
+        let repo = self.gix()?;
+        self.cached_tags(&repo)
     }
     /// Files that differ between revisions `from` and `to`.
     pub fn diff_revisions(&self, from: &str, to: &str) -> IdeResult<Vec<ChangedFile>> {
@@ -2647,6 +2710,15 @@ impl Repo {
     }
     /// A binary-safe patch of the selected files between two revisions.
     pub fn create_revisions_patch(&self, before: &str, after: &str, paths: &[PathBuf]) -> IdeResult<String> {
+        self.create_comparison_patch(Some(before), Some(after), paths)
+    }
+    /// A file comparison patch, optionally against the working tree on either side.
+    pub fn create_comparison_patch(
+        &self,
+        before: Option<&str>,
+        after: Option<&str>,
+        paths: &[PathBuf],
+    ) -> IdeResult<String> {
         let _scope = self.execution_scope();
         patch::revisions_patch(self, before, after, paths)
     }
@@ -2813,7 +2885,9 @@ impl Repo {
     /// starts without it: only a caller that knows the project is trusted grants it.
     pub fn set_execution_allowed(&self, allowed: bool) {
         let _scope = self.execution_scope();
-        self.execution_allowed.store(allowed, std::sync::atomic::Ordering::Release);
+        if self.execution_allowed.swap(allowed, std::sync::atomic::Ordering::AcqRel) != allowed {
+            *self.mailmaps.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        }
     }
     /// The git executable from this repository's project settings (`None` or empty: the default,
     /// see [`set_default_git_executable`]). A relative path resolves against the worktree root.

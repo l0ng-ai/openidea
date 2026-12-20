@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { Compartment, EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { deleteCharBackward, indentLess, insertNewlineAndIndent } from "@codemirror/commands";
+import { deleteCharBackward, history, indentLess, insertNewlineAndIndent, undo } from "@codemirror/commands";
 import { codeFolding, foldEffect, foldService, foldedRanges, indentService, indentUnit } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import {
@@ -314,6 +314,22 @@ describe("occurrences", () => {
     expect(show(v)).toBe("[foo] [foo]bar foo");
   });
 
+  it("does not extend a selection into an overlapping match when wrapping", () => {
+    const v = make("ban[ana]");
+    expect(nextOccurrence(v)).toBe("notFound");
+    expect(nextOccurrence(v)).toBe("none");
+    expect(show(v)).toBe("ban[ana]");
+    v.dispatch(v.state.replaceSelection("X"));
+    expect(v.state.doc.toString()).toBe("banX");
+  });
+
+  it("still adds an adjacent match on wrap", () => {
+    const v = make("ana[ana]");
+    expect(nextOccurrence(v)).toBe("notFound");
+    expect(nextOccurrence(v)).toBe("added");
+    expect(show(v)).toBe("[ana][ana]");
+  });
+
   it("reports nothing found once, then searches from the top", () => {
     const v = make("foo x [foo]");
     expect(nextOccurrence(v)).toBe("notFound");
@@ -325,6 +341,34 @@ describe("occurrences", () => {
     const v = make("a|b abc ab");
     selectAllOccurrences(v);
     expect(show(v)).toBe("[ab] abc [ab]");
+  });
+
+  it("selects complete words containing supplementary letters from a caret", () => {
+    const v = make("𠮷|田 田 𠮷田");
+    selectAllOccurrences(v);
+    expect(show(v)).toBe("[𠮷田] 田 [𠮷田]");
+  });
+
+  it("selects the full word even from inside its first surrogate pair", () => {
+    const v = make("𠮷田 田 𠮷田");
+    v.dispatch({ selection: { anchor: 1 } });
+    expect(nextOccurrence(v)).toBe("selected");
+    expect(show(v)).toBe("[𠮷田] 田 𠮷田");
+    expect(nextOccurrence(v)).toBe("added");
+    expect(show(v)).toBe("[𠮷田] 田 [𠮷田]");
+  });
+
+  it("keeps a supplementary letter at the end of the word", () => {
+    const v = make("田|𠮷 田 田𠮷");
+    selectAllOccurrences(v);
+    expect(show(v)).toBe("[田𠮷] 田 [田𠮷]");
+  });
+
+  it("skips matches next to supplementary letters or digits but not emoji", () => {
+    const v = make("f|oo 𠮷foo foo𝟙 😀foo");
+    nextOccurrence(v);
+    nextOccurrence(v);
+    expect(show(v)).toBe("[foo] 𠮷foo foo𝟙 😀[foo]");
   });
 
   it("⌃⇧G keeps the whole-word run going", () => {
@@ -679,8 +723,43 @@ describe("overwrite mode", () => {
     expect(show(v)).toBe("abXYZ|\nx");
   });
 
-  it("overwrites a whole surrogate pair after the caret", () => {
+  it.each(["你", "😀", ""])("overwrites only the IME commit %j, leaving previews reversible", async (commit) => {
+    const v = make("|abc", [overwriteField, history()]);
+    toggleOverwrite(v);
+    const composition = (type: string, data: string) =>
+      v.contentDOM.dispatchEvent(new CompositionEvent(type, { data, bubbles: true }));
+    composition("compositionstart", "");
+    for (const text of ["ni", commit]) {
+      composition("compositionupdate", text);
+      const to = v.state.selection.main.head;
+      const insert = () =>
+        v.state.update({
+          changes: { from: 0, to, insert: text },
+          selection: { anchor: text.length },
+          userEvent: "input.type.compose",
+        });
+      if (!v.state.facet(EditorView.inputHandler).some((h) => h(v, 0, to, text, insert))) v.dispatch(insert());
+    }
+    composition("compositionend", commit);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(show(v)).toBe(commit ? commit + "|bc" : "|abc");
+    if (commit) {
+      undo(v);
+      expect(show(v)).toBe("|abc");
+    }
+  });
+
+  it("overwrites one code point per typed character without splitting surrogate pairs", () => {
     for (const [text, typed, after] of [
+      ["|abc", "😀", "😀|bc"],
+      ["|abc", "𠮷", "𠮷|bc"],
+      ["|abcd", "👩‍💻", "👩‍💻|d"],
+      ["|abc", "🇨🇦", "🇨🇦|c"],
+      ["|abc", "e\u0301", "e\u0301|c"],
+      ["|ab\n|😀c", "😀", "😀|b\n😀|c"],
+      ["|😀bc", "XY", "XY|c"],
+      ["|a😀bc", "𠮷XY", "𠮷XY|c"],
+      ["|a\nb", "😀X", "😀X|\nb"],
       ["|😀b", "A", "A|b"],
       ["|ab😀c", "XYZ", "XYZ|c"],
       ["|是\u200D全角", "非", "非|\u200D全角"],

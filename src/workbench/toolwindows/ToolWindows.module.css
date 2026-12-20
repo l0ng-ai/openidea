@@ -126,6 +126,12 @@
   composes: surface from "../../styles/BackgroundImage.module.css";
   --background-image-surface: var(--bg-island);
 }
+/* The editor island is its own glass layer; panels docked beside it keep theirs. */
+:global(:root[data-glass]) .editorIsland {
+  background-color: var(--glass-ui-tint);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+}
 
 /*
  * Undock: the area leaves its (zero) track and lies over the editor at the side's
@@ -485,6 +491,9 @@
   border-radius: var(--radius-small);
   transition: background var(--dur-fast) var(--ease);
 }
+:global(:root[data-form-factor="phone"]) .titleButton {
+  height: var(--h-list-row);
+}
 .titleButton:hover,
 .titleButton[aria-expanded="true"] {
   background: var(--bg-toolbar-hover);
@@ -504,6 +513,7 @@
   margin-left: 0;
 }
 .headerActions {
+  composes: toolWindowActions from "../../ui/Toolbar.module.css";
   display: flex;
   align-items: center;
   gap: var(--space-0-5);
@@ -607,8 +617,11 @@
   display: contents;
 }
 .detached {
+  composes: surface from "../../styles/BackgroundImage.module.css";
+  --workbench-background-image: var(--background-image);
+  --background-image-surface: var(--bg-island);
   display: flex;
   height: 100vh;
   min-width: 0;
-  background: var(--bg-island);
+  background-color: var(--bg-island);
 }

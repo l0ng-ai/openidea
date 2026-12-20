@@ -1,4 +1,4 @@
-/** Call / type hierarchy state, with lazily expanded levels. */
+/** Call / type / method hierarchy state, with lazily expanded levels. */
 import { create } from "zustand";
 import type { HierarchyDirection, HierarchyItem, OutlineItem, Pos, RequestId, SymbolKind } from "@/bindings";
 import {
@@ -10,6 +10,7 @@ import {
   pythonSubtypes,
 } from "@/editor/navigation/pythonHierarchy";
 import { incompleteNote } from "@/editor/lsp/lsp";
+import { outlineSignature, overridersInType } from "@/editor/navigation/structureNav";
 import { inForeground, onForeground } from "@/editor/lsp/foreground";
 import { IpcError, call, commands, nextRequestId } from "@/platform/ipc";
 import { toolWindowService } from "@/workbench/contributions";
@@ -26,7 +27,11 @@ import {
 } from "./ipc";
 import { tx } from "@/platform/i18n";
 
-export type HierarchyMode = "call" | "type";
+/** `method`: the type hierarchy of the class declaring a method, each class marked by whether it defines the method. */
+export type HierarchyMode = "call" | "type" | "method";
+
+/** Whether a class of a method hierarchy declares the method itself. */
+export type MethodPresence = "defines" | "absent";
 
 export interface HierarchyNode {
   id: string;
@@ -42,6 +47,8 @@ export interface HierarchyRoot {
   col: number;
   /** The server's detail for the root type (its package for Java), shown beside the name. */
   detail?: string | null;
+  /** Method hierarchy: the method's signature as the outline names it (`eat(String)`); the root is its class. */
+  method?: string;
 }
 
 interface HierarchyState {
@@ -54,6 +61,8 @@ interface HierarchyState {
   failed: ReadonlySet<string>;
   /** Parent id → why its children may be missing callers. */
   notes: ReadonlyMap<string, string>;
+  /** Method hierarchy: node id → whether its class defines the method (absent: not known yet, or undecidable). */
+  presence: ReadonlyMap<string, MethodPresence>;
   loading: boolean;
   /** Ids of the expanded nodes, so a tab shown again keeps its tree open. */
   expanded: readonly string[];
@@ -67,7 +76,7 @@ interface HierarchyState {
 /** The hierarchy of a tab that isn't selected. */
 export type SavedHierarchy = Pick<
   HierarchyState,
-  "mode" | "direction" | "root" | "children" | "failed" | "notes" | "loading" | "expanded"
+  "mode" | "direction" | "root" | "children" | "failed" | "notes" | "presence" | "loading" | "expanded"
 >;
 
 export interface HierarchyTab {
@@ -87,6 +96,7 @@ export const useHierarchy = create<HierarchyState>(() => ({
   children: new Map(),
   failed: new Set(),
   notes: new Map(),
+  presence: new Map(),
   loading: false,
   expanded: [ROOT_ID],
   generation: 0,
@@ -97,8 +107,8 @@ export const useHierarchy = create<HierarchyState>(() => ({
 let tabSeq = 0;
 
 function saved(s: HierarchyState): SavedHierarchy {
-  const { mode, direction, root, children, failed, notes, loading, expanded } = s;
-  return { mode, direction, root, children, failed, notes, loading, expanded };
+  const { mode, direction, root, children, failed, notes, presence, loading, expanded } = s;
+  return { mode, direction, root, children, failed, notes, presence, loading, expanded };
 }
 
 /** A tab's mode, direction and root: the live state's for the selected one. */
@@ -126,6 +136,7 @@ function openTab() {
     children: new Map(),
     failed: new Set(),
     notes: new Map(),
+    presence: new Map(),
     loading: false,
     expanded: [ROOT_ID],
     generation: s.generation + 1,
@@ -187,6 +198,7 @@ export function resetHierarchy() {
     children: new Map(),
     failed: new Set(),
     notes: new Map(),
+    presence: new Map(),
     loading: false,
     expanded: [ROOT_ID],
     generation: s.generation + 1,
@@ -215,6 +227,7 @@ export function directionLabel(mode: HierarchyMode, direction: HierarchyDirectio
 /** The tab title of the hierarchy tree, e.g. "Callers of main". */
 export function hierarchyTitle(mode: HierarchyMode, direction: HierarchyDirection, name: string): string {
   if (mode === "call") return direction === "incoming" ? tx`Callers of ${name}` : tx`Callees of ${name}`;
+  if (mode === "method") return tx`Method Hierarchy of ${name}`;
   return direction === "incoming" ? tx`Supertypes of ${name}` : tx`Subtypes of ${name}`;
 }
 
@@ -265,7 +278,7 @@ async function request(
   col: number,
   direction: HierarchyDirection,
 ) {
-  if (mode === "type")
+  if (mode !== "call")
     return { items: await typeHierarchyItems(path, doc, { line, col }, direction), incomplete: null };
   return inflightRequest((id) => lspRequest(() => commands.lspCallHierarchy(id, doc, { line, col }, direction)));
 }
@@ -360,6 +373,7 @@ async function loadRoot(quiet = false): Promise<RootResult> {
     children: new Map(),
     failed: new Set(),
     notes: new Map(),
+    presence: new Map(),
     loading: true,
     expanded: [ROOT_ID],
   });
@@ -368,7 +382,8 @@ async function loadRoot(quiet = false): Promise<RootResult> {
       request(s.mode, doc, root.path, root.line, root.col, s.direction),
     );
     setChildren(generation, ROOT_ID, [rootKey(root)], items, incomplete && incompleteNote(incomplete, root.name));
-    if (s.mode === "type") void loadRootDetail(generation, root);
+    if (s.mode !== "call") void loadRootDetail(generation, root);
+    if (s.mode === "method" && root.method) void markPresence(generation, ROOT_ID, root.method);
     return "loaded";
   } catch (e) {
     if (useHierarchy.getState().generation !== generation) return "stale";
@@ -412,6 +427,36 @@ async function enclosingRoot(c: CaretContext, mode: HierarchyMode): Promise<Hier
     return null;
   }
 }
+/**
+ * Marks each class of a method hierarchy level by whether it declares the method, from its outline.
+ * A class whose outline can't tell (a library class, a generic base the server must settle) stays unmarked.
+ */
+async function markPresence(generation: number, parent: string, signature: string) {
+  const nodes = useHierarchy.getState().children.get(parent) ?? [];
+  const outlines = new Map<string, Promise<OutlineItem[] | null>>();
+  const outlineOf = (path: string) => {
+    let outline = outlines.get(path);
+    if (!outline) {
+      outline = withDocument(path, (doc) => call(commands.docOutline(doc))).catch(() => null);
+      outlines.set(path, outline);
+    }
+    return outline;
+  };
+  const marks = await Promise.all(
+    nodes.map(async (node): Promise<[string, MethodPresence] | null> => {
+      if (node.recursion) return null;
+      const outline = await outlineOf(node.item.path);
+      const found = outline && overridersInType(outline, node.item, signature);
+      return found ? [node.id, found.length ? "defines" : "absent"] : null;
+    }),
+  );
+  const s = useHierarchy.getState();
+  if (s.generation !== generation) return;
+  const presence = new Map(s.presence);
+  for (const mark of marks) if (mark) presence.set(...mark);
+  useHierarchy.setState({ presence });
+}
+
 /** Loads `node`'s level. `ahead`: a look-ahead load (prefetchLevel), which reports nothing. */
 export async function loadChildren(node: HierarchyNode, ahead = false) {
   const { mode, direction, generation } = useHierarchy.getState();
@@ -432,6 +477,8 @@ export async function loadChildren(node: HierarchyNode, ahead = false) {
       items,
       incomplete && incompleteNote(incomplete, node.item.name),
     );
+    const method = useHierarchy.getState().root?.method;
+    if (mode === "method" && method) void markPresence(generation, node.id, method);
   } catch (e) {
     if (ahead || useHierarchy.getState().generation !== generation) return;
     useHierarchy.setState((st) => ({
@@ -456,7 +503,7 @@ let aheadGeneration = -1;
  */
 export function prefetchLevel(node: HierarchyNode): () => void {
   const { mode, generation, children } = useHierarchy.getState();
-  if (mode !== "type" || node.recursion || children.has(node.id)) return () => {};
+  if (mode === "call" || node.recursion || children.has(node.id)) return () => {};
   if (aheadGeneration !== generation) {
     ahead.length = 0;
     aheadGeneration = generation;
@@ -504,12 +551,48 @@ function background(): Promise<void> {
   });
 }
 
+const METHODS = new Set<SymbolKind>(["method"]);
+
+/** The method at (or around) the caret and the type declaring it, from the document's outline. */
+async function methodRoot(c: CaretContext): Promise<HierarchyRoot | null> {
+  try {
+    const outline = await call(commands.docOutline(c.doc));
+    const method = enclosingDeclaration(outline, { line: c.line, col: c.col }, METHODS);
+    if (!method) return null;
+    const type = enclosingDeclaration(outline, method.selection_range.start, TYPES);
+    if (!type) return null;
+    const at = type.selection_range.start;
+    return { name: type.name, path: c.path, line: at.line, col: at.col, method: outlineSignature(method) };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * IDEA's Method Hierarchy: the class hierarchy of the method's class, subtypes first, each class
+ * marked by whether it defines the method or inherits it.
+ */
+async function showMethodHierarchy(c: CaretContext) {
+  await caretSynced(c);
+  const root = await methodRoot(c);
+  if (!root) {
+    hint("No method at the caret to show the method hierarchy of");
+    return;
+  }
+  openTab();
+  const s = useHierarchy.getState();
+  useHierarchy.setState({ mode: "method", direction: s.mode === "method" ? s.direction : "outgoing", root });
+  toolWindowService().show("hierarchy");
+  await loadRoot();
+}
+
 export async function showHierarchy(mode: HierarchyMode) {
   const c = caretContext();
   if (!c) {
     hint("Open a file to show the hierarchy");
     return;
   }
+  if (mode === "method") return showMethodHierarchy(c);
   openTab();
   const s = useHierarchy.getState();
   const direction = s.mode === mode ? s.direction : mode === "call" ? "incoming" : "outgoing";

@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, cleanup } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor, cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { executeAction, registerAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
@@ -8,6 +8,8 @@ import type { ProjectInfo, Sdk } from "@/bindings";
 
 const mocks = vi.hoisted(() => ({
   notify: vi.fn(),
+  extensions: vi.fn(),
+  named: vi.fn(),
   files: vi.fn(),
   effective: vi.fn(),
   detect: vi.fn(),
@@ -19,6 +21,8 @@ vi.mock("@/platform/ipc", () => ({
   isTauri: () => true,
   onIdeEvent: () => () => {},
   commands: {
+    indexFileExtensions: mocks.extensions,
+    findFilesNamed: mocks.named,
     findFiles: mocks.files,
     sdkPythonEffective: mocks.effective,
     sdkDetect: mocks.detect,
@@ -31,14 +35,23 @@ vi.mock("@/workbench/contributions", () => ({
     mocks.component = item.component;
     return () => {};
   },
+  registerEditorBanner: () => () => {},
 }));
 import { isStatusWidgetAvailable } from "@/workbench/statusBarWidgets";
-import { activatePythonStatus, interpreterChoices, isPythonPath, nearMember } from "../languages/PythonStatus";
+import {
+  activatePythonStatus,
+  interpreterChoices,
+  isPythonPath,
+  nearMember,
+  usePythonInterpreterBanner,
+} from "../languages/PythonStatus";
 import { rememberSdk, useSdks } from "../languages/api";
 
-let dispose: () => void;
+let dispose: (() => void) | undefined;
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.extensions.mockResolvedValue([]);
+  mocks.named.mockResolvedValue([]);
   mocks.files.mockResolvedValue([]);
   mocks.effective.mockResolvedValue(null);
   mocks.detect.mockResolvedValue([]);
@@ -46,15 +59,16 @@ beforeEach(() => {
   useProject.setState({ project: { root: "/project" } as ProjectInfo, settings: null });
   useEditorRegistry.setState({ active: null });
   setContext("projectOpen", true);
-  dispose = activatePythonStatus();
 });
 afterEach(() => {
   cleanup();
-  dispose();
+  dispose?.();
+  dispose = undefined;
   useSdks.setState({ byKind: {} });
 });
 
 const mount = () => {
+  dispose = activatePythonStatus();
   const Component = mocks.component!;
   return render(<Component />);
 };
@@ -90,7 +104,7 @@ describe("Python interpreter status", () => {
       } as ProjectInfo,
     });
     useEditorRegistry.setState({ active: { ctx: { path: "/project/member/src/main.py" } } } as never);
-    mocks.files.mockResolvedValue([{ path: "/project/member/src/main.py" }]);
+    mocks.extensions.mockResolvedValue([{ extension: "py", files: 1 }]);
     mocks.effective.mockResolvedValue("/member/venv/python");
     mocks.detect.mockResolvedValue([{ path: "/member/venv/python", name: "Python 3.12 (member)" }]);
     mount();
@@ -105,7 +119,7 @@ describe("Python interpreter status", () => {
       } as ProjectInfo,
     });
     useEditorRegistry.setState({ active: { ctx: { path: "/attached/trainer.py" } } } as never);
-    mocks.files.mockResolvedValue([{ path: "/attached/trainer.py" }]);
+    mocks.extensions.mockResolvedValue([{ extension: "py", files: 1 }]);
     mocks.effective.mockResolvedValue("/primary/venv/python");
     mocks.detect.mockResolvedValue([{ path: "/primary/venv/python", name: "Python 3.14 (primary)" }]);
     mount();
@@ -118,20 +132,40 @@ describe("Python interpreter status", () => {
   });
   it("hides for non-Python projects without probing SDKs", async () => {
     mount();
-    await waitFor(() => expect(mocks.files).toHaveBeenCalled());
+    await waitFor(() => expect(mocks.extensions).toHaveBeenCalled());
     expect(screen.queryByRole("button")).toBeNull();
     expect(mocks.detect).not.toHaveBeenCalled();
     await waitFor(() => expect(isStatusWidgetAvailable("python.interpreter")).toBe(false));
   });
   it("shows a warning for Python files without an interpreter", async () => {
-    mocks.files.mockResolvedValue([{ path: "/project/src/main.py" }]);
+    mocks.extensions.mockResolvedValue([{ extension: "py", files: 1 }]);
     mount();
     expect(await screen.findByText("No interpreter")).toBeTruthy();
     const button = screen.getByRole("button", { name: "Python Interpreter: No interpreter" });
     expect(button.querySelector("svg")).toBeTruthy();
   });
+  it("uses one extension lookup for the menu and the mounted widget, even when changing editors", async () => {
+    mocks.extensions.mockResolvedValue([{ extension: "pyi", files: 5000 }]);
+    mount();
+    await screen.findByText("No interpreter");
+    act(() => useEditorRegistry.setState({ active: { ctx: { path: "/project/demo.py" } } } as never));
+    await screen.findByText("No interpreter");
+    expect(mocks.extensions).toHaveBeenCalledTimes(1);
+    expect(mocks.detect).toHaveBeenCalledTimes(1);
+    expect(mocks.effective).toHaveBeenCalledTimes(1);
+    expect(mocks.files).not.toHaveBeenCalled();
+    expect(mocks.named).not.toHaveBeenCalled();
+  });
+  it("recognizes a requirements variant in a project without Python source", async () => {
+    mocks.extensions.mockResolvedValue([{ extension: "txt", files: 1 }]);
+    mocks.files.mockResolvedValue([{ path: "/project/requirements-dev.txt" }]);
+    mount();
+    await screen.findByText("No interpreter");
+    expect(mocks.files).toHaveBeenCalledTimes(1);
+    expect(mocks.files).toHaveBeenCalledWith("requirements", 10000);
+  });
   it("shows the paths of interpreters that share a name", async () => {
-    mocks.files.mockResolvedValue([{ path: "/project/main.py" }]);
+    mocks.extensions.mockResolvedValue([{ extension: "py", files: 1 }]);
     mocks.effective.mockResolvedValue("/usr/local/bin/python3.11");
     mocks.detect.mockResolvedValue([
       { path: "/usr/local/bin/python3.11", name: "Python 3.11" },
@@ -146,7 +180,7 @@ describe("Python interpreter status", () => {
     expect(screen.queryByText("/venv/bin/python")).toBeNull();
   });
   it("shows a run target interpreter by name and offers container targets", async () => {
-    mocks.files.mockResolvedValue([{ path: "/project/manage.py" }]);
+    mocks.extensions.mockResolvedValue([{ extension: "py", files: 1 }]);
     mocks.detect.mockResolvedValue([{ path: "/venv/python", name: "Python 3.12 (.venv)" }]);
     const runTargets = [
       { kind: "compose", id: "web", name: "Compose web", service: "web" },
@@ -166,38 +200,67 @@ describe("Python interpreter status", () => {
     await act(async () => screen.getByText("Image").click());
     expect(mocks.set).toHaveBeenCalledWith("project", "languages.python.interpreter", JSON.stringify("target:img"));
   });
+  it("shows a banner on the project's Python files while no interpreter resolves", async () => {
+    mocks.extensions.mockResolvedValue([{ extension: "py", files: 1 }]);
+    mount();
+    await screen.findByText("No interpreter");
+    const banner = (path: string) => renderHook(() => usePythonInterpreterBanner(path)).result.current;
+    expect(banner("/project/src/main.py")?.text).toBe("No Python interpreter configured for the project");
+    expect(banner("/project/types/lib.pyi")).not.toBeNull();
+    expect(banner("/project/README.md")).toBeNull();
+    expect(banner("/elsewhere/main.py")).toBeNull();
+  });
+  it("names a configured interpreter that does not resolve as invalid and hides the banner once one resolves", async () => {
+    useProject.setState({
+      project: { root: "/project" } as ProjectInfo,
+      settings: { languages: { python: { interpreter: "/gone/python" } } } as never,
+    });
+    mount();
+    await screen.findByText("Invalid interpreter");
+    const { result, rerender } = renderHook(() => usePythonInterpreterBanner("/project/main.py"));
+    expect(result.current?.text).toBe("Invalid Python interpreter selected for the project");
+    mocks.effective.mockResolvedValue("/venv/python");
+    mocks.detect.mockResolvedValue([{ path: "/venv/python", name: "Python 3.12 (.venv)" }]);
+    act(() => useProject.setState({ settings: { languages: { python: { interpreter: "/venv/python" } } } as never }));
+    await screen.findByText("Python 3.12 (.venv)");
+    rerender();
+    expect(result.current).toBeNull();
+  });
   it("opens the Python page when the widget is hidden", async () => {
     const run = vi.fn();
     const off = registerAction({ id: "file.settings", title: "Settings…", run });
     mount();
-    await waitFor(() => expect(mocks.files).toHaveBeenCalled());
+    await waitFor(() => expect(mocks.extensions).toHaveBeenCalled());
     await executeAction("python.interpreterPopup");
     expect(run.mock.calls.map(([ctx]) => ctx.arg)).toEqual(["python.interpreter"]);
     off();
   });
   it("shows the effective SDK name and hides old state on project change", async () => {
-    mocks.files.mockResolvedValue([{ path: "/project/pyproject.toml" }]);
+    mocks.extensions.mockResolvedValue([{ extension: "toml", files: 1 }]);
+    mocks.named.mockImplementation(async (name) => (name === "pyproject.toml" ? ["/project/pyproject.toml"] : []));
     mocks.effective.mockResolvedValue("/venv/python");
     mocks.detect.mockResolvedValue([{ path: "/venv/python", name: "Python 3.12 (.venv)" }]);
     mount();
     expect(await screen.findByText("Python 3.12 (.venv)")).toBeTruthy();
-    mocks.files.mockResolvedValue([]);
+    mocks.extensions.mockResolvedValue([]);
     act(() => useProject.setState({ project: { root: "/other" } as ProjectInfo }));
     expect(screen.queryByRole("button")).toBeNull();
   });
   it("writes the project setting through the same backend path as Settings", async () => {
+    dispose = activatePythonStatus();
     await executeAction("python.selectInterpreter", "/new/python");
     expect(mocks.set).toHaveBeenCalledWith("project", "languages.python.interpreter", '"/new/python"');
     expect(useProject.getState().settings?.languages?.python?.interpreter).toBe("/new/python");
   });
   it("reports write failures without changing the selected interpreter", async () => {
+    dispose = activatePythonStatus();
     mocks.set.mockRejectedValueOnce(new Error("write failed"));
     await executeAction("python.selectInterpreter", "/new/python");
     expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ level: "error" }));
     expect(useProject.getState().settings).toBeNull();
   });
   it("discards discovery completing after a project switch", async () => {
-    mocks.files.mockResolvedValue([{ path: "/project/main.py" }]);
+    mocks.extensions.mockResolvedValue([{ extension: "py", files: 1 }]);
     let finish!: (sdks: Sdk[]) => void;
     mocks.detect.mockReturnValueOnce(
       new Promise<Sdk[]>((resolve) => {
@@ -207,7 +270,7 @@ describe("Python interpreter status", () => {
     mocks.effective.mockResolvedValue("/old/python");
     mount();
     await waitFor(() => expect(mocks.detect).toHaveBeenCalled());
-    mocks.files.mockResolvedValue([]);
+    mocks.extensions.mockResolvedValue([]);
     act(() => useProject.setState({ project: { root: "/other" } as ProjectInfo }));
     await act(async () => finish([{ path: "/old/python", name: "Python 3.12" } as Sdk]));
     expect(screen.queryByRole("button")).toBeNull();
@@ -217,7 +280,7 @@ describe("Python interpreter status", () => {
     try {
       const python = "C:\\Users\\me\\miniconda3\\envs\\demo\\python.exe";
       useProject.setState({ settings: { languages: { python: { interpreter: python } } } as never });
-      mocks.files.mockResolvedValue([{ path: "/project/main.py" }]);
+      mocks.extensions.mockResolvedValue([{ extension: "py", files: 1 }]);
       mount();
       await screen.findByRole("button", { name: "Python Interpreter: Invalid interpreter" });
       // conda creates the environment in its envs directory, the configured path stays the same.
@@ -230,12 +293,13 @@ describe("Python interpreter status", () => {
       vi.useRealTimers();
     }
   });
-  it("opens the Python page for both settings entries", async () => {
+  it("opens the add dialog and the Python page from the settings entries", async () => {
+    dispose = activatePythonStatus();
     const run = vi.fn();
     const off = registerAction({ id: "file.settings", title: "Settings…", run });
     await executeAction("python.addInterpreter");
     await executeAction("python.interpreterSettings");
-    expect(run.mock.calls.map(([ctx]) => ctx.arg)).toEqual(["python.interpreter", "python.interpreter"]);
+    expect(run.mock.calls.map(([ctx]) => ctx.arg)).toEqual(["python.interpreter#add", "python.interpreter"]);
     off();
   });
 });

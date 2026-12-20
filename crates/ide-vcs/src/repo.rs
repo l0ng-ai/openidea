@@ -204,6 +204,9 @@ pub(crate) fn discover(path: &Path) -> IdeResult<Option<Repo>> {
         amend_recovery: Default::default(),
         incoming_observations: Default::default(),
         blames: Default::default(),
+        mailmaps: Default::default(),
+        mailmap_dirty: std::sync::atomic::AtomicBool::new(true),
+        line_endings: Default::default(),
     }))
 }
 
@@ -247,6 +250,27 @@ impl Repo {
             );
         }
         Err(self.stale_error())
+    }
+
+    /// A linked worktree Git removed (`git worktree remove`, `prune`): its folder and its entry in
+    /// the main repository's `worktrees` folder are certainly gone, and that repository still
+    /// opens. One that is only unreachable (its drive away, a folder that can't be read, the main
+    /// repository gone with it) is not.
+    pub fn is_unregistered_worktree(&self) -> bool {
+        let gone = |path: &Path| matches!(path.try_exists(), Ok(false));
+        if !gone(&self.root) {
+            return false;
+        }
+        let [git_dir, common_dir] = self.inner.lock().unwrap_or_else(|p| p.into_inner()).dirs.clone();
+        if git_dir == common_dir || git_dir.parent() != Some(common_dir.join("worktrees").as_path()) || !gone(&git_dir)
+        {
+            return false;
+        }
+        // As in Restricted Mode, ignore repository configuration. A different registration
+        // can now own this path (git worktree move), even while its drive is disconnected.
+        let options = gix::open::Options::default().filter_config_section(|_| false);
+        let Ok(main) = gix::open_opts(&common_dir, options) else { return false };
+        main.worktrees().is_ok_and(|trees| trees.iter().all(|tree| tree.base().is_ok_and(|base| base != self.root)))
     }
 
     /// A thread-local gitoxide handle; reopened when configuration or packed refs change.
@@ -323,7 +347,8 @@ impl Repo {
         blob_at(&repo, &indexed, rev)
     }
 
-    /// Raw bytes of the selected commit or index entry, bounded before loading its blob.
+    /// Bytes of the selected commit or index entry, bounded before loading its blob. An LFS pointer
+    /// is resolved to the content it stands for.
     pub fn file_bytes_at_bounded(&self, path: &Path, rev: &str, max: usize) -> IdeResult<Option<Vec<u8>>> {
         let _scope = self.execution_scope();
         let repo = self.gix()?;
@@ -337,13 +362,14 @@ impl Repo {
             if header.size() > max as u64 {
                 return Err(IdeError::invalid(format!("{} is too large to preview", path.display())));
             }
-            return Ok(Some(repo.find_object(id).map_err(gx)?.detach().data));
+            let data = repo.find_object(id).map_err(gx)?.detach().data;
+            return self.resolve_lfs(data, path, max).map(Some);
         }
         // A partial clone may only have the tree. Keep Git's on-demand fetch under
         // the repository's execution policy and cap the bytes captured from it.
         let args = ["cat-file", "blob", &id.to_string()];
         let out = crate::cli::run_bounded(self.root(), &args, &ide_core::CancellationToken::new(), max)?;
-        Ok(Some(out.stdout))
+        self.resolve_lfs(out.stdout, path, max).map(Some)
     }
 
     pub fn diff_entry_at(&self, path: &Path, rev: &str) -> IdeResult<Option<DiffEntry>> {
@@ -433,6 +459,31 @@ impl Repo {
         index_spelling(&index, &rel).unwrap_or(rel)
     }
 
+    /// Appends the index's spelling for any path in `rels` whose ASCII case differs from the
+    /// index on a case-insensitive worktree (`core.ignoreCase`), so case-sensitive pathspecs
+    /// (such as `git status --literal-pathspecs`) find tracked entries while keeping the disk
+    /// spelling for untracked files.
+    pub(crate) fn include_index_spellings(&self, rels: &mut Vec<String>) {
+        if rels.is_empty() || rels.iter().any(String::is_empty) {
+            return;
+        }
+        let Ok(repo) = self.gix() else { return };
+        if !ignores_case(&repo) {
+            return;
+        }
+        let Ok(index) = repo.index_or_empty() else { return };
+        let mut extra = Vec::new();
+        for rel in rels.iter() {
+            if let Some(spelled) = index_spelling(&index, rel)
+                && !rels.iter().any(|existing| existing == &spelled)
+                && !extra.iter().any(|existing| existing == &spelled)
+            {
+                extra.push(spelled);
+            }
+        }
+        rels.extend(extra);
+    }
+
     fn strip_root(&self, path: &Path) -> Option<PathBuf> {
         if let Ok(rel) = path.strip_prefix(&self.root) {
             return Some(rel.to_path_buf());
@@ -484,7 +535,7 @@ pub(crate) fn precomposes_unicode(repo: &gix::Repository) -> bool {
 
 /// The index's spelling of the file or directory `rel` when it differs only in ASCII case
 /// (git's own case folding), `None` when the index has `rel` as spelled or not at all.
-fn index_spelling(index: &gix::index::State, rel: &str) -> Option<String> {
+pub(crate) fn index_spelling(index: &gix::index::State, rel: &str) -> Option<String> {
     let rel = rel.as_bytes();
     if index.entry_by_path(rel.as_bstr()).is_some() {
         return None;

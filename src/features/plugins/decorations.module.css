@@ -58,18 +58,17 @@
   display: inline-block;
   width: 0;
   position: relative;
-  line-height: 1;
+  height: var(--openidea-editor-line-height, var(--lh-code));
+  vertical-align: top;
   user-select: none;
 }
 .afterInner {
   position: absolute;
   left: var(--openidea-message-offset);
-  bottom: -2px;
+  top: 0;
   white-space: pre;
   color: var(--fg-muted);
-  /* No width cap and no overflow: a descender (g, y, p) would be clipped by a
-     line-height-1 box, and a long message simply runs past the editor's edge,
-     where the scroller clips it — the way IDEA paints line-end inlays. */
+  /* Keep descenders visible on tight lines. The scroller clips long messages at the editor edge. */
   pointer-events: auto;
 }
 
@@ -106,4 +105,32 @@
   background: none;
   color: var(--accent);
   font-weight: 600;
+}
+
+/* An inline label (API 1.25): drawn over the character it marks (or at the line end), centred on
+   the text, out of the flow, so wrapping, line heights and the caret stay as they were. */
+.label {
+  position: relative;
+}
+
+.label::before {
+  content: attr(data-label);
+  position: absolute;
+  top: 50%;
+  left: 0;
+  z-index: 1;
+  transform: translateY(-50%);
+  white-space: pre;
+  border-radius: var(--radius-small);
+  background-color: var(--label-bg, var(--accent));
+  color: var(--label-fg, var(--fg-on-accent));
+  font-style: normal;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+/* Drawn leftwards from its character where it would cross the text's right edge (see labelEdges). */
+.labelFlip::before {
+  right: 0;
+  left: auto;
 }

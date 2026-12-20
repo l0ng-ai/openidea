@@ -1,0 +1,28 @@
+[package]
+name = "ide-android-preview"
+description = "Android XML and Jetpack Compose preview engine management and JVM runtime resolution"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dunce.workspace = true
+hex = "0.4"
+ide-build.workspace = true
+ide-core.workspace = true
+ide-sdk.workspace = true
+ide-tools = { path = "../ide-tools" }
+parking_lot.workspace = true
+roxmltree = "0.21"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+specta.workspace = true
+tracing.workspace = true
+zip.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
+[dev-dependencies]
+tempfile.workspace = true

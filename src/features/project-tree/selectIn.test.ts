@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useLspPopup } from "@/editor/lsp/popupStore";
 import { executeAction, getAction, registerActions } from "@/platform/actions";
@@ -60,6 +60,30 @@ describe("Reveal in Finder from a remote window", () => {
     useRemote.setState({ session: null });
     await executeAction("project.revealInFinder", "/p/src/a.ts");
     expect(revealItemInDir).toHaveBeenCalledExactlyOnceWith("/p/src/a.ts");
+  });
+});
+
+describe("Reveal in Finder for external libraries", () => {
+  beforeEach(() => {
+    disposers.push(registerProjectActions(), () => setContext("projectOpen", false));
+    setContext("projectOpen", true);
+  });
+
+  it("reveals the archive itself for a library class", async () => {
+    await executeAction("project.revealInFinder", "/m2/lib.jar!/p/C.class");
+    expect(revealItemInDir).toHaveBeenCalledExactlyOnceWith("/m2/lib.jar");
+  });
+
+  it("splits a mixed selection into real paths and archive containers", async () => {
+    await executeAction("project.revealInFinder", [
+      "/p/src/Main.java",
+      "/m2/lib.jar!/p/A.class",
+      "/m2/lib.jar!/p/B.class",
+      "/other/tools.jar!/q/T.class",
+    ]);
+    expect(revealItemInDir).toHaveBeenCalledTimes(2);
+    expect(revealItemInDir).toHaveBeenNthCalledWith(1, "/p/src/Main.java");
+    expect(revealItemInDir).toHaveBeenNthCalledWith(2, ["/m2/lib.jar", "/other/tools.jar"]);
   });
 });
 
@@ -150,6 +174,31 @@ describe("Select In (⌥F1)", () => {
     useContextMenuStore.setState({ menu: null });
     await executeAction("navigate.selectIn", { path: "/p/src/a.ts" });
     expect(useContextMenuStore.getState().menu).toBeNull();
+  });
+
+  it("Select In offers the active tab's own spelling of its file's path (a symlink)", async () => {
+    const paths: string[][] = [];
+    disposers.push(
+      registerProjectActions(),
+      () => setContext("projectOpen", false),
+      registerMenuGroup({
+        id: "test.selectIn",
+        menus: ["selectIn"],
+        items: (_menu, ctx) => {
+          paths.push([...(ctx.paths ?? [])]);
+          return [];
+        },
+      }),
+      registerActions([{ id: "navigate.navigationBar", title: "Navigation Bar", run: () => {} }]),
+    );
+    setContext("projectOpen", true);
+    provideEditorService({
+      activePath: () => "/p/lib/a.ts",
+      activeInput: () => ({ path: "/p/app/a.ts" }),
+    } as unknown as EditorService);
+    await executeAction("navigate.selectIn");
+    expect(paths.at(-1)).toEqual(["/p/app/a.ts"]);
+    expect(labels(useContextMenuStore.getState().menu!.items)).toContain("Navigation Bar");
   });
 
   it("Select Opened File is a Project View action of its own, as in IDEA's keymap", async () => {

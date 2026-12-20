@@ -13,6 +13,7 @@ use ide_core::{Range, SymbolKind, TypeFlavor};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Bit set of the (lower-cased) ASCII letters/digits/punctuation present in a
 /// string; a cheap pre-filter before fuzzy matching (query mask ⊆ haystack mask).
@@ -146,7 +147,7 @@ pub(crate) struct SymRef<'a> {
 }
 
 pub(crate) struct FileEntry {
-    pub path: PathBuf,
+    pub path: Arc<Path>,
     /// `/`-separated path relative to the root, as displayed.
     pub rel: Box<str>,
     /// Byte offset of the file name inside `rel`.
@@ -176,7 +177,7 @@ impl FileEntry {
             name_mask: char_mask(name),
             rel_mask: char_mask(&rel),
             name_start: name_start as u32,
-            path,
+            path: path.into(),
             rel: rel.into_boxed_str(),
             mtime,
             size,
@@ -334,7 +335,9 @@ impl HotFiles {
     }
 
     fn shrink(&mut self) {
-        self.compact();
+        if self.dead_text > 0 {
+            self.compact();
+        }
         self.rows.shrink_to_fit();
         self.text.shrink_to_fit();
     }
@@ -412,7 +415,9 @@ impl HotDirs {
     }
 
     fn shrink(&mut self) {
-        self.compact();
+        if self.dead > 0 {
+            self.compact();
+        }
         self.rows.shrink_to_fit();
         self.text.shrink_to_fit();
     }
@@ -626,7 +631,7 @@ impl SymTable {
 #[derive(Default)]
 pub(crate) struct IndexData {
     pub files: Vec<Option<FileEntry>>,
-    by_path: HashMap<PathBuf, u32>,
+    by_path: HashMap<Arc<Path>, u32>,
     /// Exact UTF-8 basename → live file slots, kept in sync by `insert`/`remove`/`load_bulk`
     /// so basename queries (`SKILL.md`, `files_named`, `files_with_names`) run in O(matches).
     by_name: HashMap<Box<str>, Vec<u32>>,
@@ -951,8 +956,34 @@ impl IndexData {
         {
             self.key_scans += 1;
         }
-        let doomed: Vec<PathBuf> =
-            self.by_path.keys().filter(|p| p.ancestors().any(|a| dirs.contains(a))).cloned().collect();
+        // An atomic save often removes just one temporary path. Compare components
+        // once per file instead of hashing every ancestor up to the filesystem root.
+        let doomed: Vec<PathBuf> = if dirs.len() == 1 {
+            let dir = dirs.iter().next().unwrap();
+            self.by_path.keys().filter(|p| p.starts_with(dir)).map(|p| p.to_path_buf()).collect()
+        } else {
+            self.by_path.keys().filter(|p| p.ancestors().any(|a| dirs.contains(a))).map(|p| p.to_path_buf()).collect()
+        };
+        doomed.into_iter().filter(|p| self.remove(p).is_some()).collect()
+    }
+
+    /// Removes, in a single pass over the indexed paths, every file below one of `dirs` that
+    /// `stale` accepts given its nearest such folder; returns their paths.
+    pub(crate) fn remove_stale_below(
+        &mut self,
+        dirs: &HashMap<&Path, u32>,
+        stale: impl Fn(&Path, &Path) -> bool,
+    ) -> Vec<PathBuf> {
+        #[cfg(test)]
+        {
+            self.key_scans += 1;
+        }
+        let doomed: Vec<PathBuf> = self
+            .by_path
+            .keys()
+            .filter(|p| p.ancestors().skip(1).find(|a| dirs.contains_key(a)).is_some_and(|dir| stale(p, dir)))
+            .map(|p| p.to_path_buf())
+            .collect();
         doomed.into_iter().filter(|p| self.remove(p).is_some()).collect()
     }
 
@@ -980,16 +1011,21 @@ impl IndexData {
         self.hot.rows.truncate(self.files.len());
         self.hot.shrink();
         self.dirs_hot.shrink();
-        self.syms.compact(&mut self.hot.rows, &mut self.files);
+        if self.syms.dead_rows > 0 {
+            self.syms.compact(&mut self.hot.rows, &mut self.files);
+        }
         self.syms.shrink();
         self.free.shrink_to_fit();
         self.by_path.shrink_to_fit();
+        for slots in self.by_name.values_mut() {
+            slots.shrink_to_fit();
+        }
         self.by_name.shrink_to_fit();
         self.dirs.shrink_to_fit();
     }
 
-    pub(crate) fn paths(&self) -> impl Iterator<Item = &PathBuf> {
-        self.by_path.keys()
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.by_path.keys().map(Arc::as_ref)
     }
 }
 
@@ -1156,6 +1192,25 @@ mod tests {
         d.remove_trees(&path_set(&["/r/a"]));
         assert!(d.dirs.is_empty());
         assert_consistent(&d);
+    }
+
+    #[test]
+    fn remove_one_tree_matches_ancestor_lookup() {
+        let paths = ["a/x.rs", "a/b/y.rs", "ab/z.rs", "a-b/z.rs", "top.rs", "中文/a.rs"];
+        for dir in ["/r/a", "/r/a/", "/r/./a/b", "/r/top.rs", "/r/missing", "/r/中文", "/r"] {
+            let mut d = IndexData::default();
+            for path in paths {
+                insert(&mut d, path, 1);
+            }
+            let dirs = path_set(&[dir]);
+            let mut expected: Vec<_> =
+                d.by_path.keys().filter(|p| p.ancestors().any(|a| dirs.contains(a))).map(|p| p.to_path_buf()).collect();
+            let mut removed = d.remove_trees(&dirs);
+            expected.sort();
+            removed.sort();
+            assert_eq!(removed, expected, "{dir}");
+            assert_consistent(&d);
+        }
     }
 
     #[test]

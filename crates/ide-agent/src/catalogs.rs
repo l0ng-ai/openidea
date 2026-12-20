@@ -153,6 +153,9 @@ impl LaunchContext {
             field(&mut hash, name.as_bytes());
             field(&mut hash, value.as_bytes());
         }
+        if let Some(service) = &self.spec.service {
+            field(&mut hash, &serde_json::to_vec(service).expect("serializable model service"));
+        }
         field(&mut hash, self.executable.to_string_lossy().as_bytes());
         if let Some(modified) = self.modified.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()) {
             hash.update(&modified.as_nanos().to_le_bytes());
@@ -165,6 +168,8 @@ impl LaunchContext {
 }
 
 pub(crate) struct Discovered {
+    /// A resumed ACP session may omit the model list even after the update wait.
+    pub resumed_without_models: bool,
     pub config: Vec<AgentConfigOption>,
     pub commands: Option<Vec<AgentCommand>>,
     pub levels: BTreeMap<String, Vec<AgentConfigOption>>,
@@ -346,9 +351,24 @@ impl AgentCatalogs {
 
     /// The entry a chat may switch to: exactly what the picker offers from the cached catalog,
     /// however long ago it was read. Refreshing keeps that catalog current; a listed model is
-    /// never refused because the catalog aged.
-    pub(super) fn listed_model(&self, shared: &Shared, provider: &str, model: &str) -> Option<crate::AgentConfigValue> {
-        self.cached(shared, provider).model_option()?.values.iter().find(|value| value.value == model).cloned()
+    /// never refused because the catalog aged. An agent that accepts any model also takes one
+    /// its catalog doesn't list.
+    pub(super) fn selectable_model(
+        &self,
+        shared: &Shared,
+        provider: &str,
+        model: &str,
+    ) -> Option<crate::AgentConfigValue> {
+        let catalog = self.cached(shared, provider);
+        let listed = catalog.model_option().and_then(|o| o.values.iter().find(|value| value.value == model)).cloned();
+        listed.or_else(|| {
+            (shared.accepts_any_model(provider) && !model.trim().is_empty()).then(|| config::unlisted_model(model))
+        })
+    }
+
+    /// Whether `model` is missing from the models `provider` reported, though it accepts any.
+    pub(super) fn is_unlisted(&self, shared: &Shared, provider: &str, model: &str) -> bool {
+        shared.accepts_any_model(provider) && !self.cached(shared, provider).lists(model)
     }
 
     pub(crate) fn levels(&self, shared: &Shared, provider: &str, model: &str) -> Option<Vec<AgentConfigOption>> {
@@ -372,6 +392,12 @@ impl AgentCatalogs {
         if let Some(levels) = self.levels(shared, provider, model) {
             return Ok(levels);
         }
+        // Discovery can't describe a model the agent doesn't list: it has no known settings.
+        let no_settings =
+            || self.cached(shared, provider).model_option().is_some() && self.is_unlisted(shared, provider, model);
+        if no_settings() {
+            return Ok(Vec::new());
+        }
         let unavailable = || "The agent did not report settings for the selected model".to_owned();
         let spec = shared.spec(provider).ok_or_else(unavailable)?;
         // Taken now: the blocking task may run after a newer selection's request.
@@ -390,6 +416,9 @@ impl AgentCatalogs {
                     break;
                 }
             }
+        }
+        if no_settings() {
+            return Ok(Vec::new());
         }
         self.levels(shared, provider, model).ok_or_else(|| {
             let state = self.state.lock();
@@ -730,6 +759,13 @@ impl AgentCatalogs {
         entry.abort = None;
         entry.flight_model = None;
         let success = match result {
+            Ok(found)
+                if found.resumed_without_models
+                    && entry.catalog.as_ref().and_then(CatalogData::model_option).is_some() =>
+            {
+                tracing::info!(provider = %key.2, "keeping the previous catalog because discovery resumed without models");
+                false
+            }
             Ok(found) => {
                 let previous = entry.catalog.take().unwrap_or_default();
                 let mut cache = shared.known.lock();
@@ -853,6 +889,21 @@ impl AgentCatalogs {
         }
     }
 
+    // Signing out affects all projects using this account, even when the initiating project had no limits.
+    pub(crate) fn clear_peer_limits(&self, shared: &Shared, provider: &str) {
+        let peers: Vec<_> = self
+            .state
+            .lock()
+            .subscribers
+            .iter()
+            .filter_map(Weak::upgrade)
+            .filter(|s| s.paths.models_file == shared.paths.models_file && !std::ptr::eq(s.as_ref(), shared))
+            .collect();
+        for peer in peers {
+            peer.clear_limits(provider);
+        }
+    }
+
     fn subscribers(&self, shared: &Shared) -> Vec<Arc<Shared>> {
         self.state
             .lock()
@@ -876,7 +927,7 @@ impl crate::AgentManager {
     /// Return cached choices immediately and schedule discovery when eligible.
     pub fn refresh_models(&self, provider: &str, force: bool, model: Option<&str>) -> IdeResult<AgentModelCatalog> {
         // Settings and environment secrets can change while this window is open.
-        *self.shared.providers.write() = self.shared.paths.provider_specs();
+        self.shared.replace_providers(self.shared.paths.provider_specs());
         let spec = self.shared.spec(provider).ok_or_else(|| IdeError::invalid(format!("unknown agent {provider}")))?;
         Ok(self.shared.paths.catalogs.request(&self.shared, spec, force, model).0)
     }
@@ -932,19 +983,17 @@ async fn discover(
         provider::Driver::Claude => {
             let found = native::claude::discover(spec.clone(), shared.paths.project_root.clone()).await?;
             Ok(Discovered {
+                resumed_without_models: false,
                 commands: Some(config::commands_of(
                     &serde_json::json!({ "availableCommands": found.commands }),
                     spec.base_id(),
                 )),
                 config: config::options_of(&serde_json::json!({ "configOptions": found.options })),
                 levels: found
-                    .efforts
+                    .settings
                     .into_iter()
-                    .map(|(model, option)| {
-                        let levels = option
-                            .map(|o| config::options_of(&serde_json::json!({ "configOptions": [o] })))
-                            .unwrap_or_default();
-                        (model, levels)
+                    .map(|(model, options)| {
+                        (model, config::options_of(&serde_json::json!({ "configOptions": options })))
                     })
                     .collect(),
             })
@@ -962,6 +1011,7 @@ async fn discover(
             .await
             {
                 Ok(found) => Ok(Discovered {
+                    resumed_without_models: false,
                     commands: Some(config::commands_of(
                         &serde_json::json!({ "availableCommands": found.commands }),
                         spec.base_id(),

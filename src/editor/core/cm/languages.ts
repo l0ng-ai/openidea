@@ -12,8 +12,6 @@ import {
   LanguageSupport,
   StreamLanguage,
   delimitedIndent,
-  foldInside,
-  foldNodeProp,
   type Language,
   indentNodeProp,
   indentService,
@@ -28,9 +26,13 @@ import type { DocBackend, LanguageInfo } from "../backend";
 import type { BracketSyntax } from "./rainbowBrackets";
 import { _languageMode, editorsFor } from "@/editor/api";
 import { wildcardMatch } from "@/platform/fileTypes";
+import { CSS_TAGS } from "./cssTags";
 import { JS_TAGS } from "./jsTags";
+import { rustMacro, rustSelf } from "./highlight";
 import { docCommentTags } from "./docCommentTags";
+import { COMMENT_HOSTS, withCommentInjections } from "./commentHosts";
 import type { FencedCodeMode } from "./markdown";
+import { sqlEditorLanguage } from "../../sqlEditorLanguage";
 
 let infos: Map<string, LanguageInfo> | null = null;
 let infosPromise: Promise<Map<string, LanguageInfo>> | null = null;
@@ -139,21 +141,7 @@ export function languagesForPath(path: string): readonly LanguageInfo[] | undefi
   return [...found];
 }
 
-/**
- * Folds the SELECT part of a multi-line SQL statement: from the end of the line with the
- * statement's own `SELECT` keyword (not one inside a subquery) to the statement's end, so the
- * `SELECT …` line and an `INSERT … SELECT`'s INSERT line stay visible.
- */
-function foldSelectPart(node: SyntaxNode, state: EditorState) {
-  let select: SyntaxNode | null = null;
-  for (let child = node.firstChild; child && !select; child = child.nextSibling)
-    if (child.name === "Keyword" && state.sliceDoc(child.from, child.to).toLowerCase() === "select") select = child;
-  if (!select) return null;
-  const line = state.doc.lineAt(select.from);
-  return line.to < node.to && line.number !== state.doc.lineAt(node.to).number ? { from: line.to, to: node.to } : null;
-}
-
-const supports = new Map<string, Promise<LanguageSupport | null>>();
+const supports = new Map<LanguageDescription, Promise<LanguageSupport | null>>();
 
 /** Frontend modes that extend or replace the bundled parsers. */
 const OWN_MODES = [
@@ -163,16 +151,7 @@ const OWN_MODES = [
     load: async () => {
       const { sql, StandardSQL } = await import("@codemirror/lang-sql");
       const support = sql({ dialect: StandardSQL });
-      // lang-sql tags `"public"."t"` like a string; it names a schema and a table, as IDEA colours it.
-      // Its `Parens` node wraps every parenthesised expression (subqueries, `IN (...)`, `VALUES (...)`),
-      // which has no backend tree-sitter grammar, so fold it like IDEA folds a bracket block.
-      const language = (support.language as LRLanguage).configure({
-        props: [
-          styleTags({ QuotedIdentifier: t.name }),
-          foldNodeProp.add({ Parens: foldInside, Statement: foldSelectPart }),
-        ],
-      });
-      return new LanguageSupport(language, support.support);
+      return new LanguageSupport(sqlEditorLanguage(StandardSQL), support.support);
     },
   }),
   LanguageDescription.of({
@@ -273,10 +252,10 @@ const OWN_MODES = [
       load: () => import("./templateLanguages").then((m) => m.javascriptWithTemplates(config, templateLanguage)),
     }),
   ),
-  // JPQL / SQL in `@Query`, SpEL and property placeholders in Spring annotation strings.
+  // JPQL / SQL in `@Query`, SpEL and property placeholders in Spring annotation strings; `// language=` comments.
   LanguageDescription.of({
     name: "Java",
-    load: () => import("./javaInjections").then((m) => m.javaWithInjections()),
+    load: () => import("./javaInjections").then((m) => m.javaWithInjections(templateLanguage)),
   }),
   // Only for template literals: `.graphql` files keep the backend's tree-sitter highlighting.
   LanguageDescription.of({
@@ -294,6 +273,12 @@ const OWN_MODES = [
     alias: ["erb", "rhtml"],
     extensions: ["erb", "rhtml"],
     load: () => import("./erb").then((m) => m.erb()),
+  }),
+  LanguageDescription.of({
+    name: "T4",
+    alias: ["t4", "tt"],
+    extensions: ["tt", "ttinclude"],
+    load: () => import("./t4").then((m) => m.t4()),
   }),
   LanguageDescription.of({
     name: "Blade",
@@ -345,17 +330,22 @@ const OWN_MODES = [
     extensions: ["astro"],
     load: () => import("./astro").then((m) => m.astro()),
   }),
+  LanguageDescription.of({
+    name: "Svelte",
+    extensions: ["svelte"],
+    load: () => import("./svelte").then((m) => m.svelte()),
+  }),
   // Overrides the language-data HTML mode so versioned `<script>` types highlight as JavaScript.
   LanguageDescription.of({
     name: "HTML",
     alias: ["xhtml"],
     extensions: ["html", "htm", "handlebars", "hbs"],
     load: async () => {
-      const [{ html }, { HTML_SCRIPT_TYPES }] = await Promise.all([
+      const [{ html }, { HTML_SCRIPT_TYPES, HTML_STYLE_ATTRIBUTE }] = await Promise.all([
         import("@codemirror/lang-html"),
         import("./htmlScripts"),
       ]);
-      return html({ nestedLanguages: HTML_SCRIPT_TYPES });
+      return html({ nestedLanguages: HTML_SCRIPT_TYPES, nestedAttributes: HTML_STYLE_ATTRIBUTE });
     },
   }),
   // Overrides the language-data Vue mode so `<style lang="scss">` highlights.
@@ -364,21 +354,8 @@ const OWN_MODES = [
     extensions: ["vue"],
     load: () => import("./vue").then((m) => m.vueLanguage()),
   }),
-  LanguageDescription.of({
-    name: "YAML",
-    alias: ["yml"],
-    extensions: ["yaml", "yml"],
-    load: async () => {
-      const support = await languageData.find((l) => l.name === "YAML")!.load();
-      // @lezer/yaml can give a mapping that follows comment lines an inverted range when it
-      // lands on a tree buffer boundary (1024 entries by default); highlighting then skips
-      // the whole mapping. Larger buffers keep ordinary YAML files in one.
-      return new LanguageSupport(
-        (support.language as LRLanguage).configure({ bufferLength: 1 << 16 }),
-        support.support,
-      );
-    },
-  }),
+  // Keep filename detection without the oversized buffers that overflowed on dense YAML (#10822).
+  languageData.find((l) => l.name === "YAML")!,
   LanguageDescription.of({
     name: "TOML",
     load: async () => new LanguageSupport(StreamLanguage.define((await import("./toml")).tomlParser)),
@@ -500,13 +477,22 @@ export async function languageDescriptionFor(
   firstLine?: string,
   backend: DocBackend | null = infosBackend,
 ): Promise<LanguageDescription | null> {
+  return (await languageAndModeFor(path, firstLine, backend)).desc;
+}
+
+/** `languageDescriptionFor` with the backend language id it went by (`null` when not detected). */
+export async function languageAndModeFor(
+  path: string,
+  firstLine?: string,
+  backend: DocBackend | null = infosBackend,
+): Promise<{ language: string | null; desc: LanguageDescription | null }> {
   const open = editorsFor(path)[0]?.ctx;
-  if (open) return findLanguageDescription(open.uiMode, path);
+  if (open) return { language: open.language, desc: findLanguageDescription(open.uiMode, path) };
   const detected = await backend?.languageOf?.(path, firstLine).catch(() => null);
   const uiMode = detected
     ? (detected.uiMode ?? languageInfo(detected.language)?.uiMode ?? null)
     : (uiModeForPath(path) ?? null);
-  return findLanguageDescription(uiMode, path);
+  return { language: detected?.language ?? null, desc: findLanguageDescription(uiMode, path) };
 }
 
 /** Supports `patchSupport` produced; `desc.support` is the unpatched one when its `load()` ran elsewhere. */
@@ -559,30 +545,20 @@ function patchedMode(desc: LanguageDescription): FencedCodeMode {
 
 /** Loads (once) the CodeMirror language for `desc`. */
 export function loadSupport(desc: LanguageDescription): Promise<LanguageSupport | null> {
-  let p = supports.get(desc.name);
+  let p = supports.get(desc);
   if (!p) {
     p = desc
       .load()
       .then((support) => patchSupport(desc, support))
       .catch((e) => {
         console.warn(`failed to load language ${desc.name}`, e);
-        supports.delete(desc.name);
+        supports.delete(desc);
         return null;
       });
-    supports.set(desc.name, p);
+    supports.set(desc, p);
   }
   return p;
 }
-
-/**
- * PyCharm CSS colours: selectors fall back to HTML tag name, property names to
- * HTML attribute name, values and units to HTML attribute value.
- */
-const CSS_TAGS: Parameters<typeof styleTags>[0] = {
-  "FeatureName PropertyName": t.attributeName,
-  "ValueName FontName Unit": t.attributeValue,
-  "ClassName IdName PseudoClassName ColorLiteral CallTag": t.tagName,
-};
 
 // @lezer/java tags annotations as plain identifiers, `this` as `self` (Python's `self` colour) and
 // primitive types as built-in types; IntelliJ colours `this` and `int`, `boolean`… as keywords.
@@ -612,12 +588,23 @@ const EXTRA_TAGS: Record<string, Parameters<typeof styleTags>[0]> = {
   Java: JAVA_TAGS,
   // CLion colours `this` as a keyword, RustRover `self`.
   "C++": { this: t.keyword },
-  Rust: { self: t.keyword },
+  Rust: {
+    self: rustSelf,
+    "MacroInvocation/Identifier MacroInvocation/ScopedIdentifier/Identifier": rustMacro,
+    "MacroInvocation/TypeIdentifier MacroInvocation/ScopedIdentifier/TypeIdentifier": rustMacro,
+    'MacroInvocation/"!"': rustMacro,
+    // The grammar tags every `!` as a macro's; a negation is an operator.
+    'UnaryExpression/"!"': t.logicOperator,
+  },
   PHP: {
     "; ,": t.separator,
     "ClassDeclaration/Name BaseClause/Name InterfaceClause/Name": t.className,
     "MethodDeclaration/Name FunctionDefinition/Name": t.function(t.definition(t.variableName)),
     "PropertyDeclaration/VariableDeclarator/VariableName": t.definition(t.propertyName),
+    // `#[Name, …]` takes the Metadata colour, as PhpStorm; arguments keep their own.
+    'Attributes/"#[" Attributes/"]" Attribute/Name Attribute/QualifiedName/...': t.annotation,
+    // Outranks the stock namespace and `\\` tags, which would otherwise win over the inherited colour.
+    'Attribute/QualifiedName/NamespaceName/... Attribute/QualifiedName/"\\\\"': t.annotation,
   },
   Go: GO_TAGS,
   CSS: CSS_TAGS,
@@ -773,8 +760,14 @@ function patchSupport(desc: LanguageDescription, support: LanguageSupport): Lang
   const props = [...(extra ? [styleTags(extra)] : []), ...(EXTRA_PROPS[desc.name] ?? [])];
   const language =
     props.length && support.language instanceof LRLanguage ? support.language.configure({ props }) : support.language;
-  const result = new LanguageSupport(language, [
-    support.support,
+  const host = COMMENT_HOSTS[desc.name];
+  // `# language=sql` and `// language=sql` name the language of the string after them.
+  const injected =
+    host && language instanceof LRLanguage
+      ? withCommentInjections(new LanguageSupport(language, support.support), host, templateLanguage)
+      : null;
+  const result = new LanguageSupport(injected?.language ?? language, [
+    injected?.support ?? support.support,
     ...(EXTRA_SUPPORT[desc.name] ?? []),
     docCommentTags(desc.name),
     EditorView.editorAttributes.of({ "data-language": desc.name }),
@@ -895,7 +888,7 @@ export function fallbackIndent(language?: string): Extension {
     for (let n = curLine.number - 1; n >= 1; n--) {
       const prev = cx.state.doc.line(n);
       if (!/\S/.test(prev.text)) continue;
-      const base = cx.countColumn(prev.text, prev.text.search(/\S|$/));
+      const base = cx.lineIndent(prev.from);
       const code = stripComment(prev.text);
       if (closingBracket) return /[{([]$/.test(code) ? base : Math.max(0, base - cx.unit);
       if (opensBlock(code, language)) return base + cx.unit;

@@ -619,6 +619,10 @@ async fn vcs_roots_reports_unavailable_root_until_it_returns() {
     assert_eq!(wt_root.branch_root.0, wt);
     assert!(!healthy_root.unavailable);
     assert_eq!(healthy_root.head.as_deref(), Some("main"));
+    // Retry keeps it: its folder is still there, so it may come back.
+    vcs::vcs_refresh_roots(&host, "main").await.unwrap();
+    let retried = vcs::vcs_roots(&host, "main").await.unwrap();
+    assert!(retried.iter().any(|r| r.root.0 == wt && r.unavailable));
 
     std::fs::rename(&parked_git_dir, &wt_git_dir).unwrap();
     let restored = vcs::vcs_roots(&host, "main").await.unwrap();
@@ -627,5 +631,137 @@ async fn vcs_roots_reports_unavailable_root_until_it_returns() {
     assert!(!wt_restored.unavailable);
     assert_eq!(wt_restored.head.as_deref(), Some("wt-branch"));
     assert!(!healthy_restored.unavailable);
+    host.close_project("main");
+}
+
+/// The Changes view refreshes the repositories a `vcsChanged` event names by asking for their roots,
+/// as `vcs_roots` reports them: a nested repository's root must bring its own changes, alone and
+/// together with the enclosing repository's root.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repository_scoped_status_keeps_nested_repositories_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let (root, library) = (base.join("project"), base.join("library"));
+    for dir in [&root, &library] {
+        std::fs::create_dir_all(dir).unwrap();
+        git(dir, &["init", "-q", "-b", "main"]);
+        git(dir, &["config", "user.name", "Test"]);
+        git(dir, &["config", "user.email", "test@example.com"]);
+        std::fs::write(dir.join("lib.rs"), "v1\n").unwrap();
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-qm", "initial"]);
+    }
+    let url = library.to_str().unwrap();
+    git(&root, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", "--", url, "modules/library"]);
+    git(&root, &["commit", "-qm", "submodule"]);
+    // Move the gitlink as well as editing a file inside the submodule.
+    let sub = root.join("modules/library");
+    git(
+        &sub,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "next",
+        ],
+    );
+    let checkout = root.join("scratch/checkout");
+    std::fs::create_dir_all(&checkout).unwrap();
+    git(&checkout, &["init", "-q", "-b", "main"]);
+    std::fs::write(root.join("lib.rs"), "v2\n").unwrap();
+    std::fs::write(sub.join("lib.rs"), "v2\n").unwrap();
+    std::fs::write(checkout.join("notes.txt"), "x\n").unwrap();
+
+    let host = Host::new(common::host_config(&base));
+    host.trust.decide(&root, true, false).unwrap();
+    let project = host.open_project("main", &root).unwrap();
+    for _ in 0..500 {
+        if project.repos().all().len() == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let roots: Vec<_> = vcs::vcs_roots(&host, "main").await.unwrap().into_iter().map(|r| r.root.0).collect();
+    assert_eq!(roots.len(), 3, "{roots:?}");
+    let full: Vec<_> = vcs::vcs_status(&host, "main").await.unwrap().into_iter().map(|f| f.path.0).collect();
+    assert!(full.contains(&sub), "{full:?}");
+    let below = |paths: &[std::path::PathBuf], dir: &Path| {
+        let mut out: Vec<_> = paths.iter().filter(|p| *p != dir && p.starts_with(dir)).cloned().collect();
+        out.sort();
+        out
+    };
+    for nested in roots.iter().filter(|r| **r != root) {
+        assert!(!below(&full, nested).is_empty(), "{full:?}");
+        for asked in [vec![nested.clone()], vec![root.clone(), nested.clone()]] {
+            let scoped: Vec<_> = vcs::vcs_status_paths(&host, "main", asked.clone())
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|f| f.path.0)
+                .collect();
+            assert_eq!(below(&scoped, nested), below(&full, nested), "{asked:?}");
+            assert_eq!(scoped.contains(nested), full.contains(nested), "{asked:?}");
+        }
+    }
+    host.close_project("main");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn vcs_roots_refs_version_and_commit_refs_track_only_real_ref_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["config", "user.name", "Test"]);
+    git(&root, &["config", "user.email", "test@example.com"]);
+    std::fs::write(root.join("a.txt"), "1\n").unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "first"]);
+    let first = git(&root, &["rev-parse", "HEAD"]);
+    std::fs::write(root.join("a.txt"), "2\n").unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "second"]);
+    let second = git(&root, &["rev-parse", "HEAD"]);
+
+    let host = Host::new(common::host_config(&base));
+    host.trust.decide(&root, true, false).unwrap();
+    host.open_project("main", &root).unwrap();
+
+    // Populate the decorations cache once, then check stability across working-tree edits/staging.
+    let initial_refs =
+        vcs::vcs_commit_refs(&host, "main", Some(root.clone()), vec![first.clone(), second.clone()]).await.unwrap();
+    assert!(!initial_refs.contains_key(&first));
+    assert!(initial_refs.get(&second).is_some_and(|labels| labels.contains(&"main".to_string())));
+
+    let r0 = &vcs::vcs_roots(&host, "main").await.unwrap()[0];
+    let v0 = r0.refs_version.expect("git root reports refs_version");
+    assert_eq!(r0.has_tags, Some(false));
+    assert_eq!(vcs::vcs_refs_version(&host, "main", Some(root.clone())).await.unwrap(), Some(v0));
+
+    // Modifying and staging a file touches .git/index, not refs: version must stay unchanged.
+    std::fs::write(root.join("a.txt"), "3\n").unwrap();
+    git(&root, &["add", "a.txt"]);
+    let r1 = &vcs::vcs_roots(&host, "main").await.unwrap()[0];
+    assert_eq!(r1.refs_version, Some(v0));
+    assert_eq!(r1.has_tags, Some(false));
+
+    // Adding a tag advances refs_version, flips has_tags, and appears only for the tagged commit.
+    git(&root, &["tag", "v1", &first]);
+    let r2 = &vcs::vcs_roots(&host, "main").await.unwrap()[0];
+    let v2 = r2.refs_version.unwrap();
+    assert_ne!(v2, v0);
+    assert_eq!(r2.has_tags, Some(true));
+    assert_eq!(vcs::vcs_refs_version(&host, "main", Some(root.clone())).await.unwrap(), Some(v2));
+
+    let only_first = vcs::vcs_commit_refs(&host, "main", Some(root.clone()), vec![first.clone()]).await.unwrap();
+    assert_eq!(only_first.len(), 1);
+    assert_eq!(only_first.get(&first), Some(&vec!["tag: v1".to_string()]));
     host.close_project("main");
 }

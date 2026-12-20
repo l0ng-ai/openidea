@@ -234,6 +234,8 @@ describe(":action ids", () => {
       "project.copyFileName",
       "project.copyRelativePath",
       "project.copySourceRootPath",
+      "view.showBytecode",
+      "bookmarks.bookmarkOpenTabs",
     ]);
     const missing = Object.entries(IDEA_ACTIONS).filter(([, id]) => !known.has(id));
     expect(missing).toEqual([]);

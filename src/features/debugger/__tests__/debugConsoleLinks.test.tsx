@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { usePlatform } from "@/platform/platformInfo";
 import { adoptSession, appendConsole, useDebug } from "../state";
 import { DebugConsole } from "../ui/DebugConsole";
+import { PopupDocument } from "@/ui/popupDocument";
 
 const nav = vi.hoisted(() => ({
   openTarget: vi.fn(async () => {}),
@@ -119,14 +120,35 @@ describe("Debug console links", () => {
 
     render(<DebugConsole session={session} />);
 
-    // Mock active selection
-    vi.spyOn(window, "getSelection").mockReturnValue({
-      toString: () => "server.go",
-    } as unknown as Selection);
-
     const link = screen.getByRole("link", { name: "/Users/dev/demo-app/pkg/api/server.go:42" });
+    window.getSelection()!.selectAllChildren(link);
     fireEvent.click(link);
 
     expect(nav.openTarget).not.toHaveBeenCalled();
+  });
+
+  it("does not navigate when text is selected after the console moves into a detached window's document", () => {
+    const session = adoptSession(1);
+    appendConsole(1, "stdout", "    /Users/dev/demo-app/pkg/api/server.go:42:\n");
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    try {
+      const doc = frame.contentDocument!;
+      const view = (owner: Document) => (
+        <PopupDocument.Provider value={owner}>
+          <DebugConsole session={session} />
+        </PopupDocument.Provider>
+      );
+      const { container, rerender } = render(view(document));
+      // ToolWindowSurface moves the mounted panel into the child window's document without remounting it.
+      doc.body.append(container);
+      rerender(view(doc));
+      const link = container.querySelector<HTMLElement>("[role=link]")!;
+      doc.getSelection()!.selectAllChildren(link);
+      fireEvent.click(link);
+
+      expect(nav.openTarget).not.toHaveBeenCalled();
+    } finally {
+      frame.remove();
+    }
   });
 });

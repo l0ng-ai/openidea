@@ -73,6 +73,41 @@ describe("generate requests from a mapping", () => {
     }
   });
 
+  it("marks mappings with collection return types in the gutter", async () => {
+    const path = "/p/DriverConnectionController.java";
+    const source = `package demo;
+
+import java.util.List;
+import java.util.Map;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/demo")
+public class DriverConnectionController {
+    @PostMapping("/driver/connect")
+    public ResponseEntity<String> connect() { return ResponseEntity.ok(""); }
+
+    @PostMapping("/driver/connect2")
+    public Map<String, Object> connect2() { return ResponseEntity.ok(new HashMap<>()); }
+
+    @PostMapping("/driver/connect3")
+    public List<String> list() { return ResponseEntity.ok(Collections.emptyList()); }
+
+    public void helper() {}
+}
+`;
+    const view = new EditorView({
+      doc: source,
+      extensions: springEditorExtension({ doc: 1, path, language: "java", uiMode: null, readOnly: false }),
+    });
+    try {
+      await vi.waitFor(() => expect(view.state.facet(iconAreaSource)[0]!.markers(view).size).toBe(4));
+    } finally {
+      view.destroy();
+    }
+  });
+
   afterEach(() => {
     notifications.length = 0;
   });

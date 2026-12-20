@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   upload: vi.fn(),
   compare: vi.fn(),
   probe: vi.fn(),
+  entryKind: vi.fn(),
   remoteOpen: vi.fn(),
   readText: vi.fn(),
   execute: vi.fn(),
@@ -66,12 +67,13 @@ vi.mock("@/platform/ipc", () => ({
     deployUpload: mocks.upload,
     deployCompare: mocks.compare,
     fsProbe: mocks.probe,
+    fsEntryKind: mocks.entryKind,
     remoteOpen: mocks.remoteOpen,
     fsReadText: mocks.readText,
     deploySync: mocks.sync,
   },
 }));
-import { registerDeploymentActions, runSync } from "./actions";
+import { compareRemoteFile, registerDeploymentActions, runSync } from "./actions";
 import { useDeployment } from "./store";
 
 async function run(id: string, paths = ["/project/a", "/project/b"]) {
@@ -359,6 +361,60 @@ describe("Compare with Deployed Version", () => {
   });
 });
 
+describe("Compare with Local Version (Remote Host)", () => {
+  const two = () => mocks.servers[1]!;
+  const remote = { path: "/srv/two/a", size: 8 };
+
+  it("diffs the mapped local file with the clicked server file, on that server, without asking", async () => {
+    mocks.entryKind.mockResolvedValue("file");
+    await compareRemoteFile(two(), "/project/a", remote);
+    expect(mocks.choose).not.toHaveBeenCalled();
+    // The clicked remote path is used as is, not mapped back from the local path.
+    expect(mocks.compare).not.toHaveBeenCalled();
+    expect(mocks.remoteOpen).toHaveBeenCalledWith(expect.anything(), "/srv/two/a");
+    expect(mocks.execute).toHaveBeenCalledWith("vcs.openDiff", {
+      path: "/project/a",
+      title: "a",
+      left: { type: "file", path: "/project/a", label: "Local: a" },
+      right: { type: "text", text: "deployed", label: "two: /srv/two/a" },
+    });
+  });
+
+  it("shows a server-only file next to an empty local side", async () => {
+    mocks.entryKind.mockRejectedValue(new Error("No such file or directory"));
+    await compareRemoteFile(two(), "/project/new.php", { path: "/srv/two/new.php", size: 8 });
+    expect(mocks.execute).toHaveBeenCalledWith(
+      "vcs.openDiff",
+      expect.objectContaining({
+        left: { type: "text", text: "", label: "Local: (does not exist)" },
+        right: { type: "text", text: "deployed", label: "two: /srv/two/new.php" },
+      }),
+    );
+  });
+
+  it("refuses a local folder and a local path outside the project", async () => {
+    mocks.entryKind.mockResolvedValue("dir");
+    await compareRemoteFile(two(), "/project/assets", remote);
+    expect(mocks.notify).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: "Select a file to compare its contents" }),
+    );
+    await compareRemoteFile(two(), "/projects-old/a", remote);
+    expect(mocks.notify).toHaveBeenLastCalledWith(
+      expect.objectContaining({ level: "warning", title: "Not mapped to a project path", body: "/projects-old/a" }),
+    );
+    expect(mocks.entryKind).toHaveBeenCalledTimes(1);
+    expect(mocks.remoteOpen).not.toHaveBeenCalled();
+    expect(mocks.execute).not.toHaveBeenCalled();
+  });
+
+  it("refuses a file too large to show, before downloading it", async () => {
+    mocks.entryKind.mockResolvedValue("file");
+    await compareRemoteFile(two(), "/project/a", { path: "/srv/two/a", size: 9 * 1024 * 1024 });
+    expect(mocks.remoteOpen).not.toHaveBeenCalled();
+    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: "This file is too large to compare." }));
+  });
+});
+
 describe("toolbar customization eligibility", () => {
   const byId = (id: string) => mocks.actions.find((action) => action.id === id);
 
@@ -386,6 +442,7 @@ describe("toolbar customization eligibility", () => {
       "deployment.uploadFolder",
       "deployment.downloadRemoteInto",
       "deployment.syncWithLocal",
+      "deployment.compareWithLocal",
     ]) {
       expect(byId(id)?.hidden).toBe(true);
     }

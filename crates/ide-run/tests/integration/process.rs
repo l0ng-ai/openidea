@@ -1,10 +1,13 @@
 use ide_core::{IdeEvent, RunId, SharedSink};
+#[cfg(unix)]
+use ide_run::CondaEnvironment;
 use ide_run::junit::ReportSnapshot;
-use ide_run::{OutputChunk, ProcessManager, RunConfig, StartOptions};
+use ide_run::{OutputChunk, ProcessManager, RunClient, RunConfig, RunInfo, StartOptions};
 use parking_lot::Mutex;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
@@ -49,15 +52,26 @@ fn cfg(id: &str, command: &str, args: &[&str]) -> RunConfig {
 type Chunks = Arc<Mutex<Vec<OutputChunk>>>;
 
 fn start(h: &Harness, config: &RunConfig) -> (RunId, Chunks) {
+    let (info, chunks) = launch(h, config);
+    assert!(info.running);
+    (info.id, chunks)
+}
+
+/// Starts `config` without expecting it to be running yet: `true` may have exited already.
+fn start_short(h: &Harness, config: &RunConfig) -> (RunId, Chunks) {
+    let (info, chunks) = launch(h, config);
+    (info.id, chunks)
+}
+
+fn launch(h: &Harness, config: &RunConfig) -> (RunInfo, Chunks) {
     let chunks: Chunks = Arc::default();
     let sink = chunks.clone();
     let info = h
         .pm
         .start(h.root.path(), config, &StartOptions::default(), h.sink.clone(), Box::new(move |c| sink.lock().push(c)))
         .expect("start");
-    assert!(info.running);
     assert_eq!(info.config_id, config.id);
-    (info.id, chunks)
+    (info, chunks)
 }
 
 fn wait_exit(h: &Harness, id: RunId, timeout: Duration) -> Option<i32> {
@@ -98,6 +112,17 @@ fn wait_for(chunks: &Chunks, needle: &str) -> String {
 }
 
 #[test]
+fn descendant_output_after_exit_does_not_hold_run_open() {
+    let h = harness();
+    let config = cfg("t:yes-bg", "/bin/sh", &["-c", "(yes) & exit 0"]);
+    let (id, _chunks) = start_short(&h, &config);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let code = wait_exit(&h, id, deadline.saturating_duration_since(Instant::now()));
+    assert_eq!(code, Some(0));
+    assert!(Instant::now() < deadline, "RunExited arrived only after the drain deadline window");
+}
+
+#[test]
 fn output_streams_and_exit_code() {
     let h = harness();
     let config = cfg("t:out", "/bin/sh", &["-c", "printf 'out \\344\\270\\255'; printf 'err' >&2; exit 7"]);
@@ -118,6 +143,36 @@ fn output_streams_and_exit_code() {
     let info = h.pm.list().into_iter().find(|r| r.id == id).unwrap();
     assert!(!info.running);
     assert!(h.pm.write_stdin(id, "x").is_err());
+}
+
+#[test]
+fn dotnet_executable_profile_runs_a_host_with_spaces_from_path() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let h = harness();
+    let root = h.root.path();
+    for dir in ["Properties", "tool bin", "work"] {
+        std::fs::create_dir(root.join(dir)).unwrap();
+    }
+    std::fs::write(root.join("Game.csproj"), r#"<Project Sdk="Microsoft.NET.Sdk"/>"#).unwrap();
+    std::fs::write(
+        root.join("Properties/launchSettings.json"),
+        r#"{"profiles":{"Editor":{"commandName":"Executable","executablePath":"Host App","workingDirectory":"work","environmentVariables":{"PATH":"../tool bin","MODE":"editor"}}}}"#,
+    )
+    .unwrap();
+    let host = root.join("tool bin/Host App");
+    std::fs::write(&host, "#!/bin/sh\nprintf '%s\\n' \"$MODE\" \"$#\"\npwd\n").unwrap();
+    std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut config = ide_run::detect(root).into_iter().find(|c| c.name == "Game: Editor").unwrap();
+    config.extras.include_system_env = false;
+    let mut launch = ide_run::dotnet::resolve(root, config).unwrap();
+    launch.command = launch.extras.params["profileExecutable"].clone();
+    launch.args.clear();
+
+    let (id, chunks) = start(&h, &launch);
+    assert_eq!(wait_exit(&h, id, Duration::from_secs(10)), Some(0), "{}", text(&chunks, stderr));
+    let work = dunce::canonicalize(root.join("work")).unwrap();
+    assert_eq!(text(&chunks, stdout), format!("editor\n0\n{}\n", work.display()));
 }
 
 #[test]
@@ -312,7 +367,7 @@ fn stop_kills_whole_process_group() {
 #[test]
 fn running_in_lists_the_live_runs_of_one_project_root() {
     let h = harness();
-    let (done, _) = start(&h, &cfg("t:done", "true", &[]));
+    let (done, _) = start_short(&h, &cfg("t:done", "true", &[]));
     wait_exit(&h, done, Duration::from_secs(5));
     let (id, _) = start(&h, &cfg("t:serve", "sleep", &["30"]));
     let running: Vec<_> = h.pm.running_in(h.root.path()).into_iter().map(|r| (r.id, r.name)).collect();
@@ -329,7 +384,7 @@ fn running_in_lists_the_live_runs_of_one_project_root() {
 fn list_prunes_finished_runs_of_same_config() {
     let h = harness();
     let config = cfg("t:list", "true", &[]);
-    let (first, _) = start(&h, &config);
+    let (first, _) = start_short(&h, &config);
     wait_exit(&h, first, Duration::from_secs(10));
     assert!(h.pm.list().iter().any(|r| r.id == first && !r.running));
 
@@ -436,7 +491,7 @@ fn relative_program_resolves_against_cwd() {
 fn exit_event_goes_to_the_starters_sink_only() {
     let h = harness();
     let (other_sink, other_events) = channel_sink();
-    let (mine, _) = start(&h, &cfg("t:mine", "true", &[]));
+    let (mine, _) = start_short(&h, &cfg("t:mine", "true", &[]));
     let info =
         h.pm.start(h.root.path(), &cfg("t:other", "true", &[]), &StartOptions::default(), other_sink, Box::new(|_| {}))
             .unwrap();
@@ -937,4 +992,211 @@ fn go_file_tests_use_build_selected_sources_and_only_the_selected_test_file() {
     assert!(text(&out, stdout).contains("TestExternal"));
     assert!(!text(&out, stdout).contains("TestChosen"));
     assert!(!text(&out, stdout).contains("TestOutside"));
+}
+
+#[cfg(unix)]
+fn fake_python(dir: &Path, marker: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join("python");
+    std::fs::write(&path, format!("#!/bin/sh\nprintf '{marker}\\n'\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[cfg(unix)]
+fn python_config(id: &str, path: &Path) -> RunConfig {
+    let mut config = cfg(id, "python", &["-m", "pytest"]);
+    config.kind = "pytest".into();
+    config.env.insert("PATH".into(), path.to_string_lossy().into_owned());
+    config
+}
+
+#[cfg(unix)]
+fn run_python(h: &Harness, config: &RunConfig, conda: Option<CondaEnvironment>) -> (Option<i32>, String) {
+    let chunks: Chunks = Arc::default();
+    let out = chunks.clone();
+    let options = StartOptions { conda, ..Default::default() };
+    let info =
+        h.pm.start(h.root.path(), config, &options, h.sink.clone(), Box::new(move |c| out.lock().push(c)))
+            .expect("start");
+    let code = wait_exit(h, info.id, Duration::from_secs(10));
+    (code, text(&chunks, stdout))
+}
+
+#[test]
+#[cfg(unix)]
+fn a_conda_env_interpreter_replaces_a_base_python_from_path() {
+    let h = harness();
+    let base = h.root.path().join("base-bin");
+    fake_python(&base, "base-python");
+    let prefix = h.root.path().join("miniforge3").join("envs").join("langchain");
+    std::fs::create_dir_all(prefix.join("conda-meta")).unwrap();
+    let interpreter = fake_python(&prefix.join("bin"), "conda-python");
+    let conda = CondaEnvironment { interpreter, prefix };
+    for kind in ["python", "pytest"] {
+        let mut config = python_config("t:conda-python", &base);
+        config.kind = kind.into();
+        if kind == "python" {
+            config.args = vec!["main.py".into()];
+        }
+        let (code, out) = run_python(&h, &config, Some(conda.clone()));
+        assert_eq!(code, Some(0));
+        assert_eq!(out, "conda-python\n", "{kind} must start the selected conda interpreter");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn without_a_conda_env_the_path_interpreter_is_unchanged() {
+    let h = harness();
+    let base = h.root.path().join("base-bin");
+    fake_python(&base, "base-python");
+    let config = python_config("t:plain-python", &base);
+    let (code, out) = run_python(&h, &config, None);
+    assert_eq!(code, Some(0));
+    assert_eq!(out, "base-python\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn generic_conda_launchers_use_the_selected_interpreter() {
+    let h = harness();
+    let root = h.root.path();
+    let base = root.join("base-bin");
+    let prefix = root.join("envs").join("chosen");
+    for command in ["python3", "pytest", "py.test", "uv"] {
+        let fake = fake_python(&base, command);
+        std::fs::rename(fake, base.join(command)).unwrap();
+    }
+    let bin = prefix.join("bin");
+    let python = fake_python(&bin, "other-conda-python");
+    let selected = bin.join("python3.12");
+    std::fs::copy(python, &selected).unwrap();
+    std::fs::write(&selected, "#!/bin/sh\nprintf '%s|%s\\n' \"$CONDA_DEFAULT_ENV\" \"$*\"\n").unwrap();
+    let explicit = fake_python(&root.join("explicit"), "explicit-python");
+    let conda = CondaEnvironment { prefix, interpreter: selected };
+    for (command, args, expected) in [
+        ("pytest", &["tests"][..], "chosen|-m pytest tests\n"),
+        ("py.test", &["tests"], "chosen|-m pytest tests\n"),
+        ("python3", &["-m", "pytest", "tests"], "chosen|-m pytest tests\n"),
+        (explicit.to_str().unwrap(), &["-m", "pytest"], "explicit-python\n"),
+        ("uv", &["run", "pytest"], "uv\n"),
+    ] {
+        let mut config = python_config("t:conda-launchers", &base);
+        config.command = command.into();
+        config.args = args.iter().map(|s| (*s).to_owned()).collect();
+        let (code, out) = run_python(&h, &config, Some(conda.clone()));
+        assert_eq!(code, Some(0), "{command}");
+        assert_eq!(out, expected, "{command}");
+    }
+}
+
+fn wait_file_contains(path: &Path, needle: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(saved) = std::fs::read_to_string(path)
+            && saved.contains(needle)
+        {
+            return saved;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {needle:?} in {}", path.display());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn wait_exit_code(h: &Harness, id: RunId, timeout: Duration) -> Option<i32> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match h.pm.exit_code(id) {
+            Ok(Some(code)) => return code,
+            Ok(None) => {}
+            Err(e) => panic!("exit_code: {e}"),
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for run {id} to exit");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn two_line_output_file_config(id: &str) -> RunConfig {
+    let mut config = cfg(id, "/bin/sh", &["-c", "printf 'first\\n'; sleep 1; printf 'second\\n'"]);
+    config.extras.output_file = Some("logs/out.log".into());
+    config
+}
+
+fn assert_output_file_kept_both_lines(root: &Path) {
+    let saved = std::fs::read_to_string(root.join("logs/out.log")).unwrap();
+    assert!(saved.contains("first\n"), "{saved}");
+    assert!(saved.contains("second\n"), "{saved}");
+    assert_eq!(saved.matches("first\n").count(), 1, "reconnect must not rewrite the file: {saved}");
+}
+
+#[test]
+fn reattach_keeps_saving_console_output_to_file() {
+    let h = harness();
+    let config = two_line_output_file_config("t:reattach-file");
+    let (id, _) = start(&h, &config);
+    wait_file_contains(&h.root.path().join("logs/out.log"), "first\n");
+    let attached: Chunks = Arc::default();
+    let sink = attached.clone();
+    let (reattach_sink, _) = channel_sink();
+    h.pm.reattach(id, reattach_sink, Box::new(move |c| sink.lock().push(c))).expect("reattach");
+    assert_eq!(wait_exit_code(&h, id, Duration::from_secs(10)), Some(0));
+    wait_for(&attached, "second");
+    assert_output_file_kept_both_lines(h.root.path());
+}
+
+#[test]
+fn detach_output_keeps_saving_console_output_to_file() {
+    let h = harness();
+    let config = two_line_output_file_config("t:detach-file");
+    let (id, _) = start(&h, &config);
+    wait_file_contains(&h.root.path().join("logs/out.log"), "first\n");
+    h.pm.detach_output();
+    assert_eq!(wait_exit(&h, id, Duration::from_secs(10)), Some(0));
+    assert_output_file_kept_both_lines(h.root.path());
+}
+
+#[test]
+fn reattach_keeps_the_start_time_sink_wrapper() {
+    let h = harness();
+    let seen_exit = Arc::new(AtomicBool::new(false));
+    let flag = seen_exit.clone();
+    let chunks: Chunks = Arc::default();
+    let output = chunks.clone();
+    let client = RunClient::new(h.sink.clone(), move |c| output.lock().push(c));
+    let inner = client.shared_sink();
+    let wrapped: SharedSink = Arc::new(move |event: IdeEvent| {
+        if matches!(event, IdeEvent::RunExited { .. }) {
+            flag.store(true, Ordering::SeqCst);
+        }
+        inner.emit(event);
+    });
+    let tap = client.clone();
+    let config = cfg("t:reattach-sink", "/bin/sh", &["-c", "printf 'first\\n'; sleep 1; printf 'second\\n'"]);
+    let info =
+        h.pm.start_tapped(
+            h.root.path(),
+            &config,
+            &StartOptions::default(),
+            client,
+            wrapped,
+            Box::new(move |c| tap.emit_output(c)),
+        )
+        .expect("start");
+    wait_for(&chunks, "first");
+    let (reattach_sink, reattach_events) = channel_sink();
+    h.pm.reattach(info.id, reattach_sink, Box::new(|_| {})).expect("reattach");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match reattach_events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(IdeEvent::RunExited { run, code }) if run == info.id => {
+                assert_eq!(code, Some(0));
+                break;
+            }
+            Ok(_) => {}
+            Err(e) => panic!("RunExited did not reach the reattached sink: {e}"),
+        }
+    }
+    assert!(seen_exit.load(Ordering::SeqCst), "start-time sink wrapper missed RunExited");
 }

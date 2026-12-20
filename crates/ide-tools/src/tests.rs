@@ -293,6 +293,21 @@ fn managed_tools_win_over_path_and_report_manifest_versions() {
     assert!(!env.root.join("marksman").exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_located_debug_adapter_off_the_path_is_available() {
+    let env = Env::new();
+    let xcode = env.sys.parent().unwrap().join("Xcode/usr/bin");
+    env.script(&xcode, "lldb-dap", "exit 0");
+    let located = xcode.join("lldb-dap");
+    assert_eq!(find(&env.tools().list(&langs()), "lldb-dap").status, ToolStatus::Missing);
+    let tools = env.tools().with_locator(move |command| (command == "lldb-dap").then(|| located.clone()));
+    let list = tools.list(&langs());
+    let info = find(&list, "lldb-dap");
+    assert_eq!(info.status, ToolStatus::OnPath);
+    assert_eq!(info.path.as_deref().map(Path::new), Some(xcode.join("lldb-dap").as_path()));
+}
+
 #[test]
 fn bin_dirs_cover_every_managed_layout() {
     let root = Path::new("/data/tools");
@@ -399,6 +414,127 @@ fn install_joined_after_it_finished_returns_the_result() {
     slot.finish(Ok(ok));
     let info = join_install(&slot, &CancellationToken::new(), &|_| {}).unwrap();
     assert_eq!(info.version.as_deref(), Some("1.0"));
+}
+
+/// A slow joiner emit must not be dropped when its 256-slot queue fills; it still needs the result.
+#[test]
+fn joined_install_survives_a_full_event_queue() {
+    let slot = match install_slot("full-queue-join-slot", &CancellationToken::new()) {
+        Ok(slot) => slot,
+        Err(_) => panic!("no install is running"),
+    };
+    let ok = ToolInfo {
+        name: "test-tool".into(),
+        display_name: "Test Tool".into(),
+        kind: ToolKind::LanguageServer,
+        command: "test-tool".into(),
+        languages: vec![],
+        status: ToolStatus::Installed,
+        path: None,
+        version: Some("2.0".into()),
+        install_method: None,
+        can_install: true,
+        unavailable_reason: None,
+        can_uninstall: true,
+        install_hint: None,
+        homepage: None,
+        custom_error: None,
+        default_args: vec![],
+        default_initialization_options: None,
+        alternatives: vec![],
+        companion: false,
+    };
+    // Subscribe before the flood: broadcasting first can finish 1_000 sends before the joiner
+    // is on `listeners`, and the old drop-on-full bug never runs.
+    let joiner = {
+        let slot = slot.clone();
+        std::thread::spawn(move || {
+            join_install(&slot, &CancellationToken::new(), &|e| {
+                if matches!(e, InstallEvent::Line { .. }) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            })
+        })
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while slot.listeners.lock().is_empty() {
+        if std::time::Instant::now() > deadline {
+            panic!("joiner did not subscribe");
+        }
+        std::thread::yield_now();
+    }
+    for i in 0..1000 {
+        slot.broadcast(InstallEvent::Line { text: format!("line {i}") });
+    }
+    // Stay "installing" long enough for a slow joiner to drain a dropped listener and
+    // mistake Disconnected for finish while `result` is still empty.
+    std::thread::sleep(Duration::from_millis(500));
+    release_install_slot("full-queue-join-slot", &slot);
+    slot.finish(Ok(ok));
+    let info = joiner.join().unwrap().unwrap();
+    assert_eq!(info.version.as_deref(), Some("2.0"));
+    match install_slot("full-queue-join-slot", &CancellationToken::new()) {
+        Ok(fresh) => release_install_slot("full-queue-join-slot", &fresh),
+        Err(_) => panic!("the finished install still holds its slot"),
+    }
+}
+
+/// Finish must still deliver the result when it lands while the joiner queue is full.
+#[test]
+fn joined_install_gets_the_result_when_finish_races_a_full_queue() {
+    let slot = match install_slot("full-queue-finish-slot", &CancellationToken::new()) {
+        Ok(slot) => slot,
+        Err(_) => panic!("no install is running"),
+    };
+    let ok = ToolInfo {
+        name: "test-tool".into(),
+        display_name: "Test Tool".into(),
+        kind: ToolKind::LanguageServer,
+        command: "test-tool".into(),
+        languages: vec![],
+        status: ToolStatus::Installed,
+        path: None,
+        version: Some("3.0".into()),
+        install_method: None,
+        can_install: true,
+        unavailable_reason: None,
+        can_uninstall: true,
+        install_hint: None,
+        homepage: None,
+        custom_error: None,
+        default_args: vec![],
+        default_initialization_options: None,
+        alternatives: vec![],
+        companion: false,
+    };
+    let joiner = {
+        let slot = slot.clone();
+        std::thread::spawn(move || {
+            join_install(&slot, &CancellationToken::new(), &|e| {
+                if matches!(e, InstallEvent::Line { .. }) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            })
+        })
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while slot.listeners.lock().is_empty() {
+        if std::time::Instant::now() > deadline {
+            panic!("joiner did not subscribe");
+        }
+        std::thread::yield_now();
+    }
+    for i in 0..1000 {
+        slot.broadcast(InstallEvent::Line { text: format!("line {i}") });
+    }
+    release_install_slot("full-queue-finish-slot", &slot);
+    slot.finish(Ok(ok));
+    let info = joiner.join().unwrap().expect("joiner hung or lost the finish result");
+    assert_eq!(info.version.as_deref(), Some("3.0"));
+    match install_slot("full-queue-finish-slot", &CancellationToken::new()) {
+        Ok(fresh) => release_install_slot("full-queue-finish-slot", &fresh),
+        Err(_) => panic!("the finished install still holds its slot"),
+    }
 }
 
 /// Full release install through a fake `curl` that serves a local release JSON and archive.
@@ -1001,6 +1137,7 @@ fn dotnet_tool_falls_back_to_the_newest_version_the_sdk_runs() {
     assert_eq!(info.status, ToolStatus::Installed);
     assert_eq!(info.version.as_deref(), Some("0.28.0"));
     let call = fs::read_to_string(&calls).unwrap();
+    assert!(call.contains("--add-source https://api.nuget.org/v3/index.json --ignore-failed-sources"), "{call}");
     assert!(call.trim_end().ends_with("--verbosity normal --version 0.28.0"), "{call}");
     let said = events.into_inner().into_iter().any(|e| {
         matches!(e, InstallEvent::Line { text } if text == "csharp-ls 0.29.0 needs the .NET 11 SDK, found 10.0.403; installing 0.28.0, the newest version that runs on it")
@@ -1017,6 +1154,18 @@ fn dotnet_tool_installs_the_latest_on_a_new_enough_sdk() {
     env.tools().install("csharp-ls", &langs(), &CancellationToken::new(), &|_| {}).unwrap();
     let call = fs::read_to_string(&calls).unwrap();
     assert!(!call.contains("--version"), "{call}");
+}
+
+#[cfg(unix)]
+#[test]
+fn dotnet_tool_install_keeps_to_the_configured_sources_when_asked() {
+    let _serial = CSHARP_LS_INSTALL.lock();
+    let env = Env::new();
+    let calls = dotnet_with_nuget(&env, "11.0.100", FAKE_TOOL_INSTALL);
+    let downloads = ToolDownloadSettings { configured_registries_only: true, ..Default::default() };
+    env.tools().with_downloads(downloads).install("csharp-ls", &langs(), &CancellationToken::new(), &|_| {}).unwrap();
+    let call = fs::read_to_string(&calls).unwrap();
+    assert!(!call.contains("--add-source"), "{call}");
 }
 
 #[cfg(unix)]
@@ -1460,6 +1609,11 @@ fn npm_tools_report_a_newer_registry_version() {
         vec![ToolUpdate { name: "bash-language-server".into(), current: "5.4.0".into(), latest: "5.6.1".into() }]
     );
     assert_eq!(tools("5.4.0").updates(&cancel).unwrap(), vec![]);
+
+    // No registry answering (offline) is a failed lookup, not "no updates".
+    env.script(&sdk, "npm", "exit 1");
+    let offline = env.tools().with_runtime(BTreeMap::from([("node".into(), sdk.join("node"))]), BTreeMap::new());
+    assert!(offline.updates(&cancel).is_err());
 }
 
 /// Tools › Download sources: a configured mirror serves a GitHub release the official host
@@ -1760,4 +1914,223 @@ fn netcoredbg_on_path_or_in_settings_is_used_without_a_prebuilt_release() {
         .unwrap();
     assert_eq!(info.status, ToolStatus::Custom);
     assert_eq!(info.path, Some(chosen.into()));
+}
+
+/// Install slots are per tool name and process-wide: tests installing marksman in their own
+/// environments would otherwise join each other's installs.
+#[cfg(unix)]
+static MARKSMAN_INSTALL: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+/// A `marksman` release `version` served by a fake `curl`, which fails offline.
+#[cfg(unix)]
+fn serve_marksman_release(env: &Env, version: &str, online: bool) {
+    let fixtures = env.root.parent().unwrap().join("fixtures");
+    fs::create_dir_all(&fixtures).unwrap();
+    let binary = fixtures.join(format!("marksman-{version}"));
+    fs::write(&binary, format!("#!/bin/sh\necho {version}\n")).unwrap();
+    let digest = sources::sha256_file(&binary).unwrap();
+    let size = fs::metadata(&binary).unwrap().len();
+    let assets: Vec<String> = ["marksman-macos", "marksman-linux-x64", "marksman-linux-arm64"]
+        .iter()
+        .map(|s| {
+            format!(
+                r#"{{"name":"{s}","browser_download_url":"https://example.invalid/{s}","size":{size},"digest":"sha256:{digest}"}}"#
+            )
+        })
+        .collect();
+    let json = fixtures.join("release.json");
+    fs::write(&json, format!(r#"{{"tag_name":"{version}","assets":[{}]}}"#, assets.join(","))).unwrap();
+    let body = if online {
+        format!(
+            r#"out=""; url=""
+while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2;; -A|-H|--retry|--connect-timeout|--speed-limit|--speed-time) shift 2;; -*) shift;; *) url="$1"; shift;; esac; done
+case "$url" in
+  https://api.github.com/*) /bin/cat '{json}';;
+  *) /bin/cp '{binary}' "$out";;
+esac"#,
+            json = json.display(),
+            binary = binary.display()
+        )
+    } else {
+        "exit 6".into()
+    };
+    env.script(&env.sys, "curl", &body);
+}
+
+/// An update downloaded ahead is not installed until the tool is installed again, which takes
+/// the download, even offline.
+#[cfg(unix)]
+#[test]
+fn a_downloaded_release_update_is_installed_by_the_next_install() {
+    let _serial = MARKSMAN_INSTALL.lock();
+    let env = Env::new();
+    let cancel = CancellationToken::new();
+    serve_marksman_release(&env, "2024-11-20", true);
+    env.tools().install("marksman", &langs(), &cancel, &|_| {}).unwrap();
+    let exe = env.root.join("marksman/bin/marksman");
+
+    serve_marksman_release(&env, "2024-12-18", true);
+    let update = ToolUpdate { name: "marksman".into(), current: "2024-11-20".into(), latest: "2024-12-18".into() };
+    assert_eq!(env.tools().download_update("marksman", &cancel, &|_| {}).unwrap(), Some(update.clone()));
+    let out = Command::new(&exe).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "2024-11-20", "downloading does not install");
+    assert_eq!(env.tools().downloaded_updates(), vec![update]);
+
+    serve_marksman_release(&env, "2024-12-18", false);
+    let info = env.tools().install("marksman", &langs(), &cancel, &|_| {}).unwrap();
+    assert_eq!(info.version.as_deref(), Some("2024-12-18"));
+    let out = Command::new(&exe).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "2024-12-18");
+    assert!(!env.root.join(".updates/marksman").exists());
+    assert_eq!(env.tools().downloaded_updates(), vec![]);
+}
+
+/// A download older than what an install has put in place since is deleted, not offered.
+#[cfg(unix)]
+#[test]
+fn a_stale_downloaded_update_is_dropped() {
+    let _serial = MARKSMAN_INSTALL.lock();
+    let env = Env::new();
+    let cancel = CancellationToken::new();
+    serve_marksman_release(&env, "2024-12-18", true);
+    env.tools().install("marksman", &langs(), &cancel, &|_| {}).unwrap();
+    let dir = env.root.join(".updates/marksman");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("download"), b"old").unwrap();
+    fs::write(
+        dir.join("pending.json"),
+        r#"{"version":"2024-11-20","name":"a.tar.gz","url":"https://example.invalid/a"}"#,
+    )
+    .unwrap();
+    let unknown = env.root.join(".updates/not-a-tool");
+    fs::create_dir_all(&unknown).unwrap();
+    assert_eq!(env.tools().downloaded_updates(), vec![]);
+    assert!(!dir.exists() && !unknown.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn npm_updates_are_reported_but_only_installed_on_request() {
+    let env = Env::new();
+    let sdk = env._tmp.path().join("node-sdk/bin");
+    let modules = env.root.join("node_modules");
+    env.script(&modules.join(".bin"), "intelephense", "echo 1.12.6");
+    fs::create_dir_all(modules.join("intelephense")).unwrap();
+    fs::write(modules.join("intelephense/package.json"), r#"{"version":"1.12.6"}"#).unwrap();
+    let log = env.root.parent().unwrap().join("npm-args.txt");
+    env.script(&sdk, "node", "exit 0");
+    env.script(
+        &sdk,
+        "npm",
+        &format!(
+            r#"[ "$1 $2 $3" = "view intelephense version" ] && echo 1.14.4 && exit 0
+echo "$@" >> '{log}'
+prefix=""; while [ $# -gt 0 ]; do [ "$1" = "--prefix" ] && prefix="$2"; shift; done
+/bin/mkdir -p "$prefix/node_modules/.bin" "$prefix/node_modules/intelephense"
+printf '#!/bin/sh\necho 1.14.4\n' > "$prefix/node_modules/.bin/intelephense"
+/bin/chmod +x "$prefix/node_modules/.bin/intelephense"
+echo '{{"version":"1.14.4"}}' > "$prefix/node_modules/intelephense/package.json""#,
+            log = log.display()
+        ),
+    );
+    let tools = || env.tools().with_runtime(BTreeMap::from([("node".into(), sdk.join("node"))]), BTreeMap::new());
+    let cancel = CancellationToken::new();
+    let update = ToolUpdate { name: "intelephense".into(), current: "1.12.6".into(), latest: "1.14.4".into() };
+    assert!(tools().updates(&cancel).unwrap().contains(&update));
+    assert_eq!(tools().download_update("intelephense", &cancel, &|_| {}).unwrap(), None);
+    assert!(!log.exists());
+    assert_eq!(tools().npm_package_version("intelephense").as_deref(), Some("1.12.6"));
+    let pending = env.root.join(".updates/intelephense");
+    assert!(!pending.exists());
+
+    // Ignore metadata left by a version that pre-fetched npm packages.
+    fs::create_dir_all(&pending).unwrap();
+    fs::write(pending.join("pending.json"), r#"{"version":"1.14.4","name":"","url":"","sha256":""}"#).unwrap();
+    assert!(tools().downloaded_updates().is_empty());
+    assert!(!pending.exists());
+
+    let info = tools().install("intelephense", &langs(), &cancel, &|_| {}).unwrap();
+    assert_eq!(info.version.as_deref(), Some("1.14.4"));
+    let args = fs::read_to_string(&log).unwrap();
+    let install = args.lines().last().unwrap();
+    assert!(install.contains("intelephense@latest") && !install.contains("--prefer-offline"), "{install}");
+    assert!(install.contains(&env.root.display().to_string()), "{install}");
+    assert_eq!(tools().downloaded_updates(), vec![]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_window_cannot_clean_or_write_another_windows_partial_download() {
+    let env = Env::new();
+    let tools = env.tools();
+    let dir = env.root.join(".updates/marksman");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("download"), b"in progress").unwrap();
+    let _guard = tools.update_guard("marksman").unwrap();
+    let other = env.tools();
+    assert!(other.downloaded_updates().is_empty());
+    assert!(other.download_update("marksman", &CancellationToken::new(), &|_| {}).is_err());
+    assert_eq!(fs::read(dir.join("download")).unwrap(), b"in progress");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_corrupt_download_leaves_the_installed_version_intact() {
+    let _serial = MARKSMAN_INSTALL.lock();
+    let env = Env::new();
+    let cancel = CancellationToken::new();
+    serve_marksman_release(&env, "2024-11-20", true);
+    env.tools().install("marksman", &langs(), &cancel, &|_| {}).unwrap();
+    serve_marksman_release(&env, "2024-12-18", true);
+    env.tools().download_update("marksman", &cancel, &|_| {}).unwrap().unwrap();
+    fs::write(env.root.join(".updates/marksman/download"), b"corrupt").unwrap();
+    let error = env.tools().install("marksman", &langs(), &cancel, &|_| {}).unwrap_err();
+    assert!(error.message.contains("checksum mismatch"));
+    let out = Command::new(env.root.join("marksman/bin/marksman")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "2024-11-20");
+}
+
+#[test]
+fn requires_env_marks_server_missing_until_set() {
+    let env = Env::new();
+    env.script(&env.sys, "pwsh", "echo 7.5.0");
+    let mut ls = langs();
+    let ps_idx = ls.iter().position(|l| l.id.as_str() == "powershell").unwrap();
+    assert_eq!(ls[ps_idx].language_servers[0].name, "powershell-editor-services");
+    ls[ps_idx].language_servers[0].requires_env = vec!["OPENIDEA_TEST_PSES_BUNDLE_PATH_UNSET".into()];
+
+    // Even when `pwsh` is on PATH, missing requires-env makes the server Missing (not OnPath).
+    let list = env.tools().list(&ls);
+    let info = find(&list, "powershell-editor-services");
+    assert_eq!(info.status, ToolStatus::Missing);
+    assert_eq!(info.path, None);
+    assert!(!info.can_install);
+    assert!(info.install_hint.as_deref().is_some_and(|h| h.contains("PSES_BUNDLE_PATH")));
+
+    // A custom executable path alone does not satisfy requires-env.
+    let custom_pwsh = env.sys.join(if cfg!(windows) { "pwsh.cmd" } else { "pwsh" });
+    let with_custom = env.tools().with_custom_paths(BTreeMap::from([("pwsh".into(), custom_pwsh.clone())]));
+    let list = with_custom.list(&ls);
+    let info = find(&list, "powershell-editor-services");
+    assert_eq!(info.status, ToolStatus::Missing);
+    assert_eq!(info.path, None);
+
+    // An empty value in server.env still counts as missing.
+    ls[ps_idx].language_servers[0].env.insert("OPENIDEA_TEST_PSES_BUNDLE_PATH_UNSET".into(), String::new());
+    let list = env.tools().list(&ls);
+    let info = find(&list, "powershell-editor-services");
+    assert_eq!(info.status, ToolStatus::Missing);
+    assert_eq!(info.path, None);
+
+    // Once the required env var is set in server.env, it resolves normally.
+    ls[ps_idx].language_servers[0].env.insert("OPENIDEA_TEST_PSES_BUNDLE_PATH_UNSET".into(), "/opt/pses".into());
+    let list = env.tools().list(&ls);
+    let info = find(&list, "powershell-editor-services");
+    assert_eq!(info.status, ToolStatus::OnPath);
+    assert!(info.path.is_some());
+
+    let list = with_custom.list(&ls);
+    let info = find(&list, "powershell-editor-services");
+    assert_eq!(info.status, ToolStatus::Custom);
+    assert_eq!(info.path, Some(custom_pwsh.into()));
 }

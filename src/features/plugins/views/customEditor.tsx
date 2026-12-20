@@ -24,6 +24,7 @@ import {
   type EditorInput,
 } from "@/workbench/contributions";
 import { pluginsBackend } from "../backend";
+import { matchesPattern } from "../fileMatch";
 import { PluginView } from "./PluginView";
 import { WebView, type DocumentState, type FrameDocument } from "./WebView";
 import styles from "./PluginView.module.css";
@@ -45,8 +46,8 @@ export interface CustomEditorDecl {
   title: string;
   patterns: string[];
   priority: "default" | "option";
-  /** `tab`: its own tab; `split` / `preview`: beside the text editor, starting in that layout. */
-  layout?: "tab" | "split" | "preview";
+  /** `tab`: its own tab; `split` / `preview`: beside the text editor; `tabs`: bottom Text / editor tabs. */
+  layout?: "tab" | "split" | "preview" | "tabs";
   web?: string;
   binary?: boolean;
 }
@@ -62,35 +63,7 @@ export function customEditorInput(pluginId: string, decl: CustomEditorDecl, path
   return { kind: CUSTOM_EDITOR_KIND, key: `${CUSTOM_EDITOR_KIND}:${pluginId}/${decl.id}:${path}`, path, data };
 }
 
-/** File name glob (`*`, `?`, `[abc]`, `{a,b}`), case-insensitive. */
-export function matchesPattern(pattern: string, name: string): boolean {
-  let re = "";
-  for (let i = 0; i < pattern.length; i++) {
-    const c = pattern[i]!;
-    if (c === "*") re += "[^/]*";
-    else if (c === "?") re += "[^/]";
-    else if (c === "{") {
-      const end = pattern.indexOf("}", i);
-      if (end < 0) re += "\\{";
-      else {
-        re += `(?:${pattern
-          .slice(i + 1, end)
-          .split(",")
-          .map((p) => p.replace(/[.+^$()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*"))
-          .join("|")})`;
-        i = end;
-      }
-    } else if (c === "[") {
-      const end = pattern.indexOf("]", i);
-      if (end < 0) re += "\\[";
-      else {
-        re += pattern.slice(i, end + 1);
-        i = end;
-      }
-    } else re += c.replace(/[.+^$()|\\]/g, "\\$&");
-  }
-  return new RegExp(`^${re}$`, "i").test(name);
-}
+export { matchesPattern };
 
 export function basename(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;

@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { splitCommandLine } from "./commandLine";
 import { usePlatform } from "./platformInfo";
 import { DEFAULT_WORKFLOW, validateVcs, validateWorkflow } from "./workflowSettings";
 
@@ -90,6 +89,24 @@ describe("validateWorkflow", () => {
     expect(sync("off")).toBe(true);
   });
 
+  it("shows the branch beside repository roots in the Project view unless switched off", () => {
+    const show = (showBranchInProjectView: unknown) =>
+      validateWorkflow({ vcs: { git: { showBranchInProjectView } } }).vcs.git.showBranchInProjectView;
+    expect(DEFAULT_WORKFLOW.vcs.git.showBranchInProjectView).toBe(true);
+    expect(show(undefined)).toBe(true);
+    expect(show(false)).toBe(false);
+    expect(show("on")).toBe(true);
+  });
+
+  it("keeps incoming/outgoing counts and working-tree markers off unless switched on", () => {
+    const details = (showSyncDetailsInProjectView: unknown) =>
+      validateWorkflow({ vcs: { git: { showSyncDetailsInProjectView } } }).vcs.git.showSyncDetailsInProjectView;
+    expect(DEFAULT_WORKFLOW.vcs.git.showSyncDetailsInProjectView).toBe(false);
+    expect(details(undefined)).toBe(false);
+    expect(details(true)).toBe(true);
+    expect(details("yes")).toBe(false);
+  });
+
   it("records the cherry-pick origin unless explicitly turned off", () => {
     const origin = (addCherryPickOrigin: unknown) =>
       validateWorkflow({ vcs: { git: { addCherryPickOrigin } } }).vcs.git.addCherryPickOrigin;
@@ -154,21 +171,32 @@ describe("validateWorkflow", () => {
 
   it("defaults Build tool window open/focus and rejects unknown values", () => {
     expect(DEFAULT_WORKFLOW.build).toEqual({
-      openToolWindow: "always",
+      openToolWindow: "onError",
       focusToolWindow: "never",
       xcodeIndexBuild: true,
+      javacOptions: "",
     });
     expect(
-      validateWorkflow({ build: { openToolWindow: "onError", focusToolWindow: "always", xcodeIndexBuild: false } })
-        .build,
+      validateWorkflow({
+        build: { openToolWindow: "always", focusToolWindow: "always", xcodeIndexBuild: false, javacOptions: "-g" },
+      }).build,
     ).toEqual({
-      openToolWindow: "onError",
+      openToolWindow: "always",
       focusToolWindow: "always",
       xcodeIndexBuild: false,
+      javacOptions: "-g",
     });
     expect(
       validateWorkflow({ build: { openToolWindow: "sometimes", focusToolWindow: 1, xcodeIndexBuild: "no" } }).build,
     ).toEqual(DEFAULT_WORKFLOW.build);
+  });
+
+  it("accepts only positive whole MiB values for the resident javac heap", () => {
+    const heap = (javacHeapMb: unknown) => validateWorkflow({ build: { javacHeapMb } }).build.javacHeapMb;
+    expect(heap(4096)).toBe(4096);
+    for (const value of [undefined, null, 0, -1, 1.5, "4096", "4g", Infinity, 2 ** 32]) {
+      expect(heap(value)).toBeUndefined();
+    }
   });
 
   it("defaults debugger hotSwapAfterCompile to ask and validates enum options", () => {
@@ -238,13 +266,5 @@ describe("validateWorkflow", () => {
       ["x", "Lint"],
       ["x_", "Again"],
     ]);
-  });
-});
-
-describe("splitCommandLine", () => {
-  it("honours quotes and escapes", () => {
-    expect(splitCommandLine(`/bin/zsh --login`)).toEqual(["/bin/zsh", "--login"]);
-    expect(splitCommandLine(`sh -c "echo 'a b'" x\\ y ''`)).toEqual(["sh", "-c", "echo 'a b'", "x y", ""]);
-    expect(splitCommandLine("  ")).toEqual([]);
   });
 });

@@ -1,0 +1,16 @@
+ERROR: /p/app/src/main/aidl/com/example/notes/INoteService.aidl:6.1-8: syntax error, unexpected identifier
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:compileFreeDebugAidl'.
+> A failure occurred while executing com.android.build.gradle.tasks.AidlCompile$AidlCompileRunnable
+   > com.android.ide.common.process.ProcessException: Error while executing process /sdk/build-tools/35.0.0/aidl with arguments {-p/sdk/platforms/android-36/framework.aidl -o/p/app/build/generated/aidl_source_output_dir/freeDebug/out -I/p/app/src/main/aidl -I/p/app/src/free/aidl -I/p/app/src/debug/aidl -I/p/app/src/freeDebug/aidl -d/tmp/aidl18132736974379184791.d /p/app/src/main/aidl/com/example/notes/INoteService.aidl}
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+
+BUILD FAILED in 1s

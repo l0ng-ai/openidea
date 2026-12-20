@@ -51,12 +51,16 @@ fn save_locked(r: &Repo, message: &str) -> IdeResult<Option<Saved>> {
     let Some(stash) = stash_local_changes(r, message)? else { return Ok(None) };
     let deleted_list = r.git_dir.join(DELETED);
     if deleted.is_empty() {
-        remove_if_exists(&deleted_list)?;
+        if let Err(error) = remove_saved_deletions(&deleted_list) {
+            return Err(rolled_back(error, restore_entry(r, Saved::Stash(stash), false)));
+        }
     } else if let Err(error) = std::fs::write(&deleted_list, deleted.join("\0")) {
         return Err(rolled_back(error.into(), restore_entry(r, Saved::Stash(stash), false)));
     }
     let saved = Saved::Stash(stash);
-    write_marker(r, &saved)?;
+    if let Err(error) = write_marker(r, &saved) {
+        return Err(rolled_back(error, restore_entry(r, saved, false)));
+    }
     let options = r.automatic_shelf.read().unwrap_or_else(|poison| poison.into_inner()).clone();
     let (Some(options), Saved::Stash(stash)) = (options, &saved) else { return Ok(Some(saved)) };
     let shelves = match crate::shelf::capture_stash(r, options, message, stash) {
@@ -86,11 +90,23 @@ fn rolled_back<T>(error: IdeError, rollback: IdeResult<T>) -> IdeError {
 }
 
 fn write_marker(r: &Repo, saved: &Saved) -> IdeResult<()> {
+    #[cfg(test)]
+    if tests::fail_marker_write() {
+        return Err(IdeError::internal("injected marker write failure"));
+    }
     let saved = serde_json::to_vec(saved).map_err(|e| IdeError::internal(e.to_string()))?;
     let mut temporary = tempfile::NamedTempFile::new_in(&r.git_dir)?;
     temporary.write_all(&saved)?;
     temporary.persist(r.git_dir.join(MARKER)).map_err(|error| error.error)?;
     Ok(())
+}
+
+fn remove_saved_deletions(path: &Path) -> IdeResult<()> {
+    #[cfg(test)]
+    if tests::fail_deleted_list_removal() {
+        return Err(IdeError::internal("injected deleted-list removal failure"));
+    }
+    remove_if_exists(path)
 }
 
 /// Separates a failed switch from a failed restore after a successful switch.
@@ -550,4 +566,99 @@ pub(crate) fn around<T>(r: &Repo, message: &str, op: impl FnOnce() -> IdeResult<
     let restored = restore(r);
     let value = result?;
     restored.map(|_| value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::path::Path;
+    use std::process::Command;
+
+    thread_local! {
+        static FAIL_MARKER_WRITE: Cell<bool> = const { Cell::new(false) };
+        static FAIL_DELETED_LIST_REMOVAL: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(super) fn fail_marker_write() -> bool {
+        FAIL_MARKER_WRITE.with(Cell::get)
+    }
+
+    pub(super) fn fail_deleted_list_removal() -> bool {
+        FAIL_DELETED_LIST_REMOVAL.with(Cell::get)
+    }
+
+    struct FailGuard;
+
+    impl FailGuard {
+        fn marker_write() -> Self {
+            FAIL_MARKER_WRITE.with(|flag| flag.set(true));
+            Self
+        }
+
+        fn deleted_list_removal() -> Self {
+            FAIL_DELETED_LIST_REMOVAL.with(|flag| flag.set(true));
+            Self
+        }
+    }
+
+    impl Drop for FailGuard {
+        fn drop(&mut self) {
+            FAIL_MARKER_WRITE.with(|flag| flag.set(false));
+            FAIL_DELETED_LIST_REMOVAL.with(|flag| flag.set(false));
+        }
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "init.defaultBranch=main", "-c", "core.autocrlf=false"])
+            .args(args)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .output()
+            .expect("git runs");
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    fn repo_with_local_change() -> (tempfile::TempDir, Repo) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        git(dir, &["init", "-q"]);
+        git(dir, &["config", "user.name", "Test User"]);
+        git(dir, &["config", "user.email", "test@example.com"]);
+        git(dir, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.join("file.txt"), "base\n").unwrap();
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", "base"]);
+        std::fs::write(dir.join("file.txt"), "changed\n").unwrap();
+        let repo = Repo::discover(dir).unwrap().expect("repository found");
+        repo.set_execution_allowed(true);
+        (tmp, repo)
+    }
+
+    fn assert_local_changes_restored(repo: &Repo, dir: &Path) {
+        assert_eq!(std::fs::read_to_string(dir.join("file.txt")).unwrap(), "changed\n");
+        assert!(repo.stashes().unwrap().is_empty(), "stash should be dropped after rollback");
+        assert!(!repo.git_dir.join(MARKER).exists());
+    }
+
+    #[test]
+    fn failed_marker_write_after_stash_restores_local_changes() {
+        let (tmp, repo) = repo_with_local_change();
+        let _scope = repo.execution_scope();
+        let _fail = FailGuard::marker_write();
+        let error = save(&repo, "Local changes saved before checkout").expect_err("marker write fails");
+        assert!(error.message.contains("injected marker write failure"), "{}", error.message);
+        assert_local_changes_restored(&repo, tmp.path());
+    }
+
+    #[test]
+    fn failed_deleted_list_removal_after_stash_restores_local_changes() {
+        let (tmp, repo) = repo_with_local_change();
+        let _scope = repo.execution_scope();
+        let _fail = FailGuard::deleted_list_removal();
+        let error = save(&repo, "Local changes saved before checkout").expect_err("deleted-list removal fails");
+        assert!(error.message.contains("injected deleted-list removal failure"), "{}", error.message);
+        assert_local_changes_restored(&repo, tmp.path());
+    }
 }

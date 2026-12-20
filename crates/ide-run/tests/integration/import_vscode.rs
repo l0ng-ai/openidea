@@ -435,7 +435,9 @@ fn browser_launches_become_javascript_debug_configurations() {
             { "name": "Edge", "type": "pwa-msedge", "request": "launch", "url": "http://localhost:5173/app",
               "webRoot": "${workspaceFolder}/web", "sourceMaps": true, "userDataDir": false },
             { "name": "Root", "type": "chrome", "request": "launch", "url": "http://localhost:8080",
-              "webRoot": "${workspaceFolder}" },
+              "webRoot": "${workspaceFolder}", "runtimeExecutable": "${workspaceFolder}/chromium/chrome" },
+            { "name": "Canary", "type": "chrome", "request": "launch", "url": "http://localhost:8080",
+              "runtimeExecutable": "canary" },
             { "name": "Page file", "type": "chrome", "request": "launch", "file": "${workspaceFolder}/index.html" },
             { "name": "Running browser", "type": "chrome", "request": "attach", "port": 9222 }
         ]
@@ -454,6 +456,10 @@ fn browser_launches_become_javascript_debug_configurations() {
 
     // The project root is the default web root.
     assert!(!get(&r, "Root").extras.params.contains_key("webRoot"));
+    // A browser program is kept as a path; js-debug's channel names are its default search.
+    let exe = &get(&r, "Root").extras.params["runtimeExecutable"];
+    assert!(exe.ends_with("/chromium/chrome") && std::path::Path::new(exe).is_absolute(), "{exe}");
+    assert!(!get(&r, "Canary").extras.params.contains_key("runtimeExecutable"));
 
     assert_eq!(reason(&r, "Page file"), &SkipReason::NothingToRun);
     assert_eq!(reason(&r, "Running browser"), &SkipReason::UnsupportedRequest { request: "attach".into() });
@@ -626,7 +632,8 @@ fn flutter_entry_device_tool_and_app_arguments_in_a_subfolder() {
     let dir = project(
         r#"{ "configurations": [
             { "name": "Dev", "request": "launch", "type": "dart", "cwd": "${workspaceFolder}/app",
-              "program": "lib/main_dev.dart", "deviceId": "chrome", "args": ["--seed", "1"],
+              "program": "lib/main_dev.dart", "deviceId": "chrome",
+              "args": ["--dart-entrypoint-args", "--seed", "--dart-entrypoint-args", "1"],
               "toolArgs": ["--flavor", "dev", "--dart-define=ENV=dev"], "vmAdditionalArgs": ["--x"] },
             { "name": "From the root", "request": "launch", "type": "dart", "program": "app/lib/main_dev.dart" }
         ] }"#,
@@ -644,8 +651,7 @@ fn flutter_entry_device_tool_and_app_arguments_in_a_subfolder() {
             "lib/main_dev.dart",
             "-d",
             "chrome",
-            "--flavor",
-            "dev",
+            "--flavor=dev",
             "--dart-define=ENV=dev",
             "--dart-entrypoint-args",
             "--seed",
@@ -658,6 +664,27 @@ fn flutter_entry_device_tool_and_app_arguments_in_a_subfolder() {
     // A program path from the workspace folder runs in its package too.
     let c = get(&r, "From the root");
     assert_eq!((c.args.clone(), cwd(c)), (s(&["run", "-t", "lib/main_dev.dart"]), Some(PathBuf::from("app"))));
+}
+
+#[test]
+fn flutter_flavor_and_dart_define_in_args_are_normalized_canonically() {
+    let dir = project(
+        r#"{ "configurations": [
+            { "name": "Prod (mobile)", "request": "launch", "type": "dart", "flutterMode": "debug",
+              "args": ["--flavor", "prod"] },
+            { "name": "Dev + local LLM (iOS simulator)", "request": "launch", "type": "dart", "flutterMode": "debug",
+              "args": ["--flavor", "dev", "--dart-define=LLM_BASE_URL=http://localhost:8000"] }
+        ] }"#,
+    );
+    let root = dir.path();
+    write(root, "pubspec.yaml", PUBSPEC_FLUTTER);
+    write(root, "lib/main.dart", "void main() {}\n");
+    let r = import_from(root, &[]);
+    assert_eq!(get(&r, "Prod (mobile)").args, s(&["run", "-t", "lib/main.dart", "--flavor=prod"]));
+    assert_eq!(
+        get(&r, "Dev + local LLM (iOS simulator)").args,
+        s(&["run", "-t", "lib/main.dart", "--flavor=dev", "--dart-define=LLM_BASE_URL=http://localhost:8000"])
+    );
 }
 
 #[test]

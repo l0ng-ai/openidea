@@ -33,6 +33,7 @@
   padding: 0 6px;
 }
 .changesToolbar {
+  composes: toolWindowActions from "../../ui/Toolbar.module.css";
   height: auto;
   min-height: 32px;
   flex-wrap: wrap;
@@ -45,6 +46,15 @@
   align-items: center;
   gap: var(--space-0-5);
   max-width: 100%;
+}
+:global(:root[data-form-factor="phone"]) .changesToolbar {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+}
+:global(:root[data-form-factor="phone"]) .changesTools {
+  flex: none;
+  max-width: none;
+  flex-wrap: nowrap;
 }
 .sep {
   width: 1px;
@@ -142,6 +152,7 @@
   background: none;
 }
 .commitBar {
+  composes: toolWindowActions from "../../ui/Toolbar.module.css";
   flex: none;
   /* The legend shortens with the row's width (IDEA's compact CommitStatusPanel). */
   container-type: inline-size;
@@ -211,16 +222,11 @@
   color: var(--fg-editor);
   line-height: var(--lh-code);
   /* Right margin guide at the subject length limit; the editor's content
-     carries the same 6px / var(--pad) padding (src/editor/TextField.tsx). */
+     carries the same 6px / var(--pad) padding (src/editor/TextField.tsx).
+     A 1px layer placed by position, not hard colour stops: WebKit paints a
+     band's colour over the whole box once the band ends past its right edge. */
   background:
-    linear-gradient(
-        to right,
-        transparent calc(var(--pad) + var(--guide)),
-        var(--border) calc(var(--pad) + var(--guide)),
-        var(--border) calc(var(--pad) + var(--guide) + 1px),
-        transparent calc(var(--pad) + var(--guide) + 1px)
-      )
-      no-repeat,
+    linear-gradient(var(--border), var(--border)) calc(var(--pad) + var(--guide)) 0 / 1px 100% no-repeat,
     var(--bg-editor);
 }
 .message > :global(.cm-editor.cm-focused) {
@@ -248,6 +254,7 @@
 }
 /* IDEA: Commit and Commit and Push… on one row under the message, the gear at its end. */
 .commitActions {
+  composes: toolWindowActions from "../../ui/Toolbar.module.css";
   flex: none;
   display: flex;
   align-items: center;
@@ -375,7 +382,7 @@
   content: "";
   flex: 1;
   height: 1px;
-  background: var(--border);
+  background: var(--border-popup);
 }
 .optBody {
   display: flex;
@@ -503,11 +510,12 @@
   text-align: start;
   border: 0;
   background: none;
-  color: var(--accent);
+  color: var(--link);
   font: inherit;
   cursor: pointer;
 }
 .checkProblemLink:hover {
+  color: var(--link-hover);
   text-decoration: underline;
 }
 .stageButton {
@@ -529,6 +537,7 @@
   cursor: pointer;
 }
 .inspectionFix:hover {
+  color: var(--link-hover);
   text-decoration: underline;
 }
 .trailerPopup {
@@ -605,4 +614,21 @@
   .legendCompact {
     display: inline;
   }
+}
+
+:global(:root[data-form-factor="phone"]) .check {
+  position: relative;
+}
+:global(:root[data-form-factor="phone"]) .check::after {
+  content: "";
+  position: absolute;
+  inset: 50% auto auto 50%;
+  width: var(--h-list-row);
+  height: var(--h-list-row);
+  transform: translate(-50%, -50%);
+}
+
+:global(:root[data-form-factor="phone"]) .stageButton {
+  --size-icon-button-small: var(--h-list-row);
+  visibility: visible;
 }

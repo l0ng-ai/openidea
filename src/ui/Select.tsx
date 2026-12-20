@@ -13,7 +13,7 @@ import clsx from "clsx";
 import { Icon, type IconName } from "./icons";
 import { Popup } from "./Popup";
 import { List, listNavigate } from "./List";
-import { tx, useGivenTx } from "@/platform/i18n";
+import { useGivenTx } from "@/platform/i18n";
 import { SearchField } from "./Input";
 import { useFormFactor } from "@/platform/formFactor";
 import { HighlightedText } from "./HighlightedText";
@@ -61,6 +61,7 @@ export interface SelectProps<V extends string = string> {
   searchable?: boolean;
   /** Align descriptive details in a shared column rather than trailing metadata at the right. */
   alignDetails?: boolean;
+  searchPlaceholder?: string;
   /** Optional choice for an exact value entered into the search field. */
   customOption?: (query: string) => SelectOption<V>;
   /** The option under the pointer or keyboard while the list is open; `null` once it closes. */
@@ -85,11 +86,13 @@ function containsOrFuzzy(haystack: string, needle: string): boolean {
 }
 
 export interface SelectListboxProps<V extends string = string> {
+  id?: string;
   value: V | null;
   options: readonly SelectOption<V>[];
   /** Called with the chosen option; closing, if any, is the caller's. */
   onChoose: (value: V) => void;
   searchable?: boolean;
+  searchPlaceholder?: string;
   /** Align details for rows with the same leading icon/check slots. */
   alignDetails?: boolean;
   customOption?: (query: string) => SelectOption<V>;
@@ -109,11 +112,13 @@ export interface SelectListboxProps<V extends string = string> {
 
 /** The searchable listbox of a {@link Select}, for a popup that shows it without a trigger button. */
 export function SelectListbox<V extends string = string>({
+  id,
   value,
   options,
   onChoose,
   searchable = false,
   alignDetails = false,
+  searchPlaceholder = "Search…",
   customOption,
   initialQuery = "",
   searchLabel,
@@ -130,7 +135,8 @@ export function SelectListbox<V extends string = string>({
   const detailOf = (o: SelectOption<V>) => (o.verbatimDetail ? o.detail : given(o.detail));
   const [active, setActive] = useState<number | null>(null);
   const [query, setQuery] = useState(initialQuery);
-  const listId = useId();
+  const generatedId = useId();
+  const listId = id ?? generatedId;
   const popupInner = useRef<HTMLDivElement>(null);
   const sizer = useRef<HTMLDivElement>(null);
   const fontProbe = useRef<HTMLSpanElement>(null);
@@ -213,20 +219,30 @@ export function SelectListbox<V extends string = string>({
       ? (() => {
           const q = query.trim().toLowerCase();
           const tokens = q.split(/\s+/).filter(Boolean);
-          const matches = (o: SelectOption<V>) => {
+          /** 0: every token is a substring, 1: some only as a loose subsequence, null: no match. */
+          const rank = (o: SelectOption<V>) => {
             const label = labelOf(o).toLowerCase();
             // The loose subsequence is for the name alone: over a long description or the
             // provider name it matches almost anything (#9327).
             const rest = `${detailOf(o) ?? ""} ${o.keywords ?? ""}`.toLowerCase();
-            return tokens.every((tok) => rest.includes(tok) || containsOrFuzzy(label, tok));
+            let loose = false;
+            for (const tok of tokens) {
+              if (label.includes(tok) || rest.includes(tok)) continue;
+              if (!containsOrFuzzy(label, tok)) return null;
+              loose = true;
+            }
+            return loose ? 1 : 0;
           };
           // Keep section headers visible as long as at least one of their
           // items matches, so the provider grouping survives filtering.
           const out: SelectOption<V>[] = [];
           let section: SelectOption<V> | null = null;
           let bucket: SelectOption<V>[] = [];
+          let loose: SelectOption<V>[] = [];
           let sectionMatched = false;
           const flush = () => {
+            // Within a section, whole-substring matches come before loose ones (#10304).
+            bucket.push(...loose);
             if (section && sectionMatched) {
               out.push(section, ...bucket);
             } else if (!section && bucket.length) {
@@ -234,14 +250,17 @@ export function SelectListbox<V extends string = string>({
             }
             section = null;
             bucket = [];
+            loose = [];
             sectionMatched = false;
           };
           for (const o of options) {
             if (o.section) {
               flush();
               section = o;
-            } else if (matches(o)) {
-              bucket.push(o);
+            } else {
+              const r = rank(o);
+              if (r === null) continue;
+              (r === 0 ? bucket : loose).push(o);
               sectionMatched = true;
             }
           }
@@ -250,16 +269,15 @@ export function SelectListbox<V extends string = string>({
         })()
       : options;
   const typed = query.trim();
-  const custom =
-    searchable &&
-    typed &&
-    customOption &&
-    !options.some((o) => !o.section && (o.value === typed || labelOf(o) === typed))
-      ? customOption(typed)
-      : undefined;
+  const isTyped = (o: SelectOption<V>) => !o.section && (o.value === typed || labelOf(o) === typed);
+  const custom = searchable && typed && customOption && !options.some(isTyped) ? customOption(typed) : undefined;
   const filtered = custom ? [...matching, custom] : matching;
 
-  const preferred = active ?? filtered.findIndex((o) => o.value === value && !unavailable(o));
+  const current = filtered.findIndex((o) => o.value === value && !unavailable(o));
+  // Where exact values can be typed, Enter takes the entry typed out in full, even when others
+  // that contain it come first, and an empty field keeps the current one.
+  const searched = customOption && (typed ? matching.findIndex(isTyped) : current);
+  const preferred = active === null ? current : active === -1 ? (searched ?? -1) : active;
   const activeIndex =
     filtered[preferred] && !unavailable(filtered[preferred]!) ? preferred : filtered.findIndex((o) => !unavailable(o));
 
@@ -348,7 +366,7 @@ export function SelectListbox<V extends string = string>({
               const end = e.currentTarget.value.length;
               e.currentTarget.setSelectionRange(end, end);
             }}
-            placeholder={tx("Search…")}
+            placeholder={given(searchPlaceholder)}
             aria-label={searchLabel}
             aria-controls={listId}
             aria-activedescendant={activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined}
@@ -470,6 +488,7 @@ export function Select<V extends string = string>({
   renderValue,
   searchable = false,
   alignDetails = false,
+  searchPlaceholder,
   customOption,
   onPreview,
   onOpen,
@@ -553,6 +572,7 @@ export function Select<V extends string = string>({
           options={options}
           searchable={searchable}
           alignDetails={alignDetails}
+          searchPlaceholder={searchPlaceholder}
           customOption={customOption}
           initialQuery={initialQuery}
           onPreview={preview}

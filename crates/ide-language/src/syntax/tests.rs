@@ -74,6 +74,79 @@ fn syntax_is_send_and_sync() {
 }
 
 #[test]
+fn builtin_outline_covers_shaderlab_and_hlsl() {
+    check_outline(
+        "shaderlab",
+        "Shader \"Game/Lit\" {\n  SubShader {\n    Pass { }\n  }\n}\n",
+        "Module Game/Lit\n  Namespace SubShader\n    Namespace Pass\n",
+    );
+    check_outline("hlsl", "float4 vert(float3 p : POSITION) : SV_POSITION {\n  return 0;\n}\n", "Function vert\n");
+}
+
+#[test]
+fn builtin_outline_covers_ui_toolkit() {
+    check_outline("uss", ".button {\n  color: red;\n}\n#panel {\n}\n", "Class .button\nClass #panel\n");
+    check_outline("uxml", "<ui:UXML>\n  <ui:Button name=\"go\" />\n</ui:UXML>\n", "Field ui:UXML\n  Field ui:Button\n");
+}
+
+#[test]
+fn builtin_outline_covers_unity_yaml() {
+    let src = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!1 &123456789\nGameObject:\n  m_ObjectHideFlags: 0\n  m_Name: \"Player\"\n  m_Component:\n  - component: {fileID: 987654321}\n--- !u!4 &987654321\nTransform:\n  m_GameObject: {fileID: 123456789}\n";
+    check_outline(
+        "unity-yaml",
+        src,
+        "
+        Class GameObject
+          Variable Player
+        Class Transform
+        ",
+    );
+    let items = syntax().outline(&lang("unity-yaml"), src);
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].detail.as_deref(), Some("!u!1 &123456789"));
+    assert_eq!(items[1].detail.as_deref(), Some("!u!4 &987654321"));
+    assert_eq!(items[0].selection_range, Range::new(Pos::new(3, 0), Pos::new(3, 10)));
+    assert_eq!(items[0].children[0].selection_range, Range::new(Pos::new(5, 11), Pos::new(5, 17)));
+    assert_eq!(items[0].range.start, Pos::new(2, 0));
+    let last_line = src.lines().nth(7).unwrap().len() as u32;
+    assert_eq!(items[0].range.end, Pos::new(7, last_line));
+    assert!(items[1].children.is_empty());
+}
+
+#[test]
+fn unity_yaml_respects_the_parse_limit() {
+    let language = lang("unity-yaml");
+    let mut src = String::from("--- !u!1 &1\nGameObject:\n  m_Name: Player\n");
+    src.push_str(&" ".repeat(MAX_PARSE_BYTES));
+    assert!(syntax().outline(&language, &src).is_empty());
+    assert!(syntax().highlights(&language, &src).is_none());
+}
+
+#[test]
+fn unity_yaml_handles_signed_anchors_and_utf16_names() {
+    let src = "--- !u!114 &-987654321 stripped\r\nMonoBehaviour:\r\n  m_Name: \"Pilot 𐐀\"\r\n";
+    let items = syntax().outline(&lang("unity-yaml"), src);
+    assert_eq!(items[0].detail.as_deref(), Some("!u!114 &-987654321"));
+    assert_eq!(items[0].children[0].selection_range, Range::new(Pos::new(2, 11), Pos::new(2, 19)));
+}
+
+#[test]
+fn unity_yaml_highlights_and_outline_work_through_cache() {
+    use ide_core::DocId;
+    use std::sync::Arc;
+
+    let src = "%YAML 1.1\n--- !u!1 &123456789\nGameObject:\n  m_Name: Player\n  m_Component: {fileID: 987654321}\n";
+    let language = lang("unity-yaml");
+    let id = DocId::next();
+    let cache = SyntaxCache::new(Arc::new(Syntax::new()));
+    cache.open(id, &language, 0);
+    assert_eq!(cache.outline(id, &language, 0, src).as_ref(), &syntax().outline(&language, src));
+    let expected = syntax().highlights(&language, src).unwrap();
+    assert!(!expected.data.is_empty());
+    assert_eq!(cache.highlights(id, &language, 0, src), expected);
+}
+
+#[test]
 fn supports_resolves_language_ids_and_grammar_names() {
     let s = syntax();
     for id in ["rust", "typescriptreact", "javascriptreact", "shellscript", "jsonc", "terraform", "makefile", "tsx"] {
@@ -1954,6 +2027,56 @@ fn spelling_regions_cover_declared_names_only() {
         .map(|r| &java[r.start..r.end])
         .collect();
     assert_eq!(names, ["Bird", "fly", "text"]);
+}
+
+#[test]
+fn spelling_keeps_prose_around_code_in_literals() {
+    for (id, src) in [
+        (
+            "typescript",
+            r#"import a from 'pkgname'; export * from 'pkgname'; const key = require("pkgname"); const b = import('pkgname'); const t = `mesage ${xyzzy.foo()} wrng`;"#,
+        ),
+        ("tsx", r#"const b = {"pkgname": "mesage wrng"};"#),
+        ("python", r#"t = f"mesage {xyzzy.foo():>10} wrng""#),
+        ("go", "package p\nimport \"pkgname\"\ntype T struct { Key string `json:\"xyzzy\"` }\nvar t = \"mesage wrng\""),
+        ("csharp", r#"class Test { string t = $"mesage {xyzzy.foo()} wrng"; }"#),
+        ("kotlin", r#"val t = "mesage ${xyzzy.foo()} wrng""#),
+        ("java", r#"@SuppressWarnings("pkgname") class Test { String s = "mesage wrng"; }"#),
+        ("rust", r#"fn run() { println!("mesage {xyzzy:?} wrng"); }"#),
+        ("cpp", "#include \"pkgname.h\"\nconst char* s = \"mesage wrng\";"),
+        ("json", r#"{"pkgname": "mesage wrng"}"#),
+    ] {
+        let parts = syntax().spelling_regions(&lang(id), src).unwrap();
+        let strings: String =
+            parts.iter().filter(|r| r.kind == SpellingKind::String).map(|r| &src[r.start..r.end]).collect();
+        assert!(strings.contains("mesage") && strings.contains("wrng"), "{id}: {strings}");
+        assert!(!strings.contains("pkgname") && !strings.contains("xyzzy"), "{id}: {strings}");
+    }
+}
+
+#[test]
+fn spelling_skips_exact_code_references_only_in_comments() {
+    let src = "// frobnitz, getWidget and missingSymbol; frobnitzes.\nfn getWidget() { frobnitz(); }\n// mesage mesage";
+    let parts = syntax().spelling_regions(&lang("rust"), src).unwrap();
+    let comments: String =
+        parts.iter().filter(|r| r.kind == SpellingKind::Comment).map(|r| &src[r.start..r.end]).collect();
+    assert_eq!(comments, "// ,  and missingSymbol; frobnitzes.// mesage mesage");
+    assert!(parts.iter().any(|r| r.kind == SpellingKind::Name && &src[r.start..r.end] == "getWidget"));
+}
+
+#[test]
+fn spelling_keeps_descriptions_outside_documentation_markup() {
+    for (id, src) in [
+        ("java", "/** {@link xyzzy} <code>xyzzy()</code> @param xyzzy mesage */ class A {}"),
+        ("javascript", "/** @param {xyzzy} xyzzy mesage [text](xyzzy) */"),
+        ("python", "def run():\n    \"\"\"See :py:func:`xyzzy` mesage\"\"\"\n"),
+        ("rust", "// `xyzzy` and https://xyzzy.org and a@xyzzy.org mesage"),
+        ("rust", "/// ```rust\n/// xyzzy();\n/// ```\n/// mesage\nfn run() {}"),
+    ] {
+        let parts = syntax().spelling_regions(&lang(id), src).unwrap();
+        let prose: String = parts.iter().map(|r| &src[r.start..r.end]).collect();
+        assert!(prose.contains("mesage") && !prose.contains("xyzzy"), "{id}: {prose}");
+    }
 }
 
 #[test]

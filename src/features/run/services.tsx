@@ -8,7 +8,7 @@
  */
 import { useEffect, useMemo } from "react";
 import { create } from "zustand";
-import { executeAction, registerActions, type Action } from "@/platform/actions";
+import { executeAction, executeActionOrThrow, registerActions, type Action } from "@/platform/actions";
 import { shortcutLabel } from "@/platform/keymap";
 import type { RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -26,8 +26,10 @@ import {
   type DebugServiceSession,
   type ServiceItemAction,
   type ServiceProviderContribution,
+  type ServiceSelectionContribution,
   type ServiceTreeItem,
 } from "@/workbench/contributions";
+import { promptInput } from "@/workbench/inputDialogs";
 import { pickServices } from "./serviceImport";
 import { runWithExecutor } from "./executors";
 import { CATEGORY_ORDER, categoryOf, commandLine, configIcon, KIND_OPTIONS, kindLabel } from "./configs";
@@ -40,6 +42,7 @@ import {
   loadConfigs,
   persistTemporary,
   rerunConfig,
+  saveEditedConfigs,
   startRun,
   stopSession,
   useRun,
@@ -91,8 +94,6 @@ function configItems(items: readonly ServiceTreeItem[] | undefined): ServiceTree
   return (items ?? []).flatMap((item) => (item.key.startsWith(FOLDER_PREFIX) ? (item.children ?? []) : [item]));
 }
 const STORAGE_KEY = "openidea.services.runTypes:";
-/** Docker run kinds whose containers/deployments are already shown under the Docker provider in Services. */
-const DOCKER_PROVIDER_KINDS: ReadonlySet<string> = new Set(["docker-compose", "docker-dockerfile", "docker-image"]);
 /** Run configuration kinds shown in Services by default when no saved Services type list exists yet. */
 const DEFAULT_SERVICE_TYPES: readonly string[] = ["spring-boot", "tomcat"];
 // ---------------------------------------------------------------------------
@@ -273,10 +274,10 @@ async function pickForKind(kind: string) {
 /**
  * How many services the window lists are running: one per configuration (a run
  * and its attached debugger are one service), hidden configurations excluded.
- * Docker kinds are left out: their containers show under the Docker provider.
+ * The Docker provider's containers are not counted, so a Docker run counts once.
  */
 export function runningServiceCount(): number | null {
-  const kinds = currentTypes().filter((kind) => !DOCKER_PROVIDER_KINDS.has(kind));
+  const kinds = currentTypes();
   if (!kinds.length) return null;
   const hidden = currentHidden();
   const executions = serviceSessions(useRun.getState().sessions, useDebugRunSessions.getState().serviceSessions);
@@ -380,9 +381,8 @@ export function runServiceItems(
 ): ServiceTreeItem[] {
   const executions = serviceSessions(sessions, debug);
   const latest = currentServiceSessions(executions);
-  const kinds = added.filter((kind) => !DOCKER_PROVIDER_KINDS.has(kind));
   const shown = (s: ServiceSession) => liveServiceSession(s) || !removed(s.config.id);
-  return kinds.flatMap((kind) => {
+  return added.flatMap((kind) => {
     const entries: RunConfig[] = configs.filter((c) => c.kind === kind);
     for (const s of latest.values())
       if (s.config.kind === kind && shown(s) && !entries.some((c) => c.id === s.config.id)) entries.push(s.config);
@@ -562,9 +562,10 @@ function groupConfigs(kind: string, folder?: string): RunConfig[] {
   });
 }
 
-async function startAll(kind: string, restart: boolean, folder?: string): Promise<void> {
+/** Starts the group's stopped configurations in order: run (restarting the running ones first) or debug. */
+async function startAll(kind: string, restart: boolean, folder?: string, debug = false): Promise<void> {
   const root = useProject.getState().project?.root;
-  const entries = groupConfigs(kind, folder).filter((c) => !isDebugOnly(c));
+  const entries = groupConfigs(kind, folder).filter((c) => debug || !isDebugOnly(c));
   if (restart) {
     const { sessions } = useRun.getState();
     const running = serviceSessions(sessions, useDebugRunSessions.getState().serviceSessions).filter(
@@ -582,9 +583,12 @@ async function startAll(kind: string, restart: boolean, folder?: string): Promis
     if (running.some((s) => s.config.id === config.id && liveServiceSession(s))) continue;
     try {
       // oxlint-disable-next-line no-await-in-loop -- project changes cancel the loop and each iteration rechecks live sessions before starting
-      await startRun(config, undefined, undefined, { show: false });
+      await (debug
+        ? executeActionOrThrow("run.debugConfig", { config, show: false })
+        : startRun(config, undefined, undefined, { show: false }));
     } catch (e) {
-      notifications().notify({ group: "run", level: "error", title: tx`Cannot run '${config.name}'`, body: String(e) });
+      const title = debug ? tx`Cannot debug '${config.name}'` : tx`Cannot run '${config.name}'`;
+      notifications().notify({ group: "run", level: "error", title, body: String(e) });
     }
   }
 }
@@ -629,7 +633,8 @@ function itemActions(item: ServiceTreeItem): ServiceItemAction[] {
   const running = r.sessions.filter(liveServiceSession);
   if (!r.config && r.kind) {
     const { kind, folder } = r;
-    const entries = groupConfigs(kind, folder).filter((c) => !isDebugOnly(c));
+    const configs = groupConfigs(kind, folder);
+    const entries = configs.filter((c) => !isDebugOnly(c));
     return [
       {
         id: "run-all",
@@ -638,6 +643,14 @@ function itemActions(item: ServiceTreeItem): ServiceItemAction[] {
         shortcut: shortcutLabel("run.run"),
         disabled: !entries.some((c) => !running.some((s) => s.config.id === c.id)),
         run: () => startAll(kind, false, folder),
+      },
+      {
+        id: "debug-all",
+        title: "Debug All",
+        icon: "debug",
+        shortcut: shortcutLabel("run.debug"),
+        disabled: !configs.some((c) => !running.some((s) => s.config.id === c.id)),
+        run: () => startAll(kind, false, folder, true),
       },
       {
         id: "restart-all",
@@ -705,6 +718,7 @@ function itemActions(item: ServiceTreeItem): ServiceItemAction[] {
 
 const SERVICE_ACTIONS = [
   { id: "run-all", action: "run.services.runAll", title: "Run All", icon: "run" },
+  { id: "debug-all", action: "run.services.debugAll", title: "Debug All", icon: "debug" },
   { id: "restart-all", action: "run.services.restartAll", title: "Restart All", icon: "rerun" },
   { id: "stop-all", action: "run.services.stopAll", title: "Stop All", icon: "stop" },
   { id: "open-browser", action: "run.services.openBrowser", title: "Open in Browser", icon: "web" },
@@ -733,6 +747,29 @@ export function registerRunServiceActions(): () => void {
       hidden: true,
       run: async ({ arg }) => {
         if (typeof arg === "string") await pickForKind(arg);
+      },
+    },
+    {
+      id: "run.services.groupConfigurations",
+      title: "Group Configurations…",
+      icon: "folder",
+      category: "Run",
+      hidden: true,
+      run: async ({ arg }) => {
+        const ids = groupable(Array.isArray(arg) ? arg : [arg]);
+        if (ids) await groupConfigurations(ids);
+      },
+    },
+    {
+      id: "run.services.ungroup",
+      title: "Ungroup",
+      icon: "folder",
+      category: "Run",
+      hidden: true,
+      run: async ({ arg }) => {
+        if (typeof arg !== "string" || !arg.startsWith(FOLDER_PREFIX)) return;
+        const { kind, folder } = parseFolderKey(arg);
+        await moveToFolder(folderConfigIds(kind, folder), null);
       },
     },
     {
@@ -845,6 +882,18 @@ function menu(item: ServiceTreeItem): MenuItem[] {
     run: a.run,
   }));
   const r = resolve(item);
+  if (!r.config && r.kind && r.folder !== undefined) {
+    const { kind, folder } = r;
+    items.push(
+      { kind: "separator" },
+      {
+        label: "Ungroup",
+        icon: "folder",
+        disabled: !folderConfigIds(kind, folder).length,
+        run: () => void executeAction("run.services.ungroup", item.key),
+      },
+    );
+  }
   if (!r.config && r.kind && r.folder === undefined) {
     const kind = r.kind;
     items.push(
@@ -908,6 +957,92 @@ function menu(item: ServiceTreeItem): MenuItem[] {
   }
   return items;
 }
+
+let regrouping: Promise<void> = Promise.resolve();
+const projectRoot = () => useProject.getState().project?.root ?? null;
+
+/**
+ * Moves configurations into the Run/Debug Configurations folder `folder` (null: out of
+ * their folder), saved as an edit there; a detected configuration becomes a saved one,
+ * as when it is moved there. One move at a time, each on the list the last one saved.
+ */
+export function setConfigsFolder(ids: readonly string[], folder: string | null): Promise<void> {
+  const root = projectRoot();
+  const next = regrouping.then(async () => {
+    if (projectRoot() !== root) return;
+    const moves = (c: RunConfig) => ids.includes(c.id) && (c.folder ?? null) !== folder;
+    const { configs } = useRun.getState();
+    if (!configs.some(moves)) return;
+    await saveEditedConfigs(configs.map((c) => (moves(c) ? { ...c, folder, detected: false } : c)));
+  });
+  regrouping = next.catch(() => undefined);
+  return next;
+}
+
+async function moveToFolder(ids: readonly string[], folder: string | null): Promise<void> {
+  try {
+    await setConfigsFolder(ids, folder);
+  } catch (e) {
+    notifications().notify({
+      group: "run",
+      level: "error",
+      title: "Cannot save run configurations",
+      body: e instanceof Error ? e.message : String(e),
+    });
+  }
+}
+
+/** A type's folder, its configurations removed from Services included, as Run/Debug Configurations removes one. */
+function folderConfigIds(kind: string, folder: string): string[] {
+  return useRun
+    .getState()
+    .configs.filter((c) => c.kind === kind && c.folder === folder)
+    .map((c) => c.id);
+}
+
+/** IDEA's Group Configurations…: names a folder for the selected configurations, theirs when they share one. */
+async function groupConfigurations(ids: readonly string[]): Promise<void> {
+  const root = projectRoot();
+  const folders = new Set(
+    useRun
+      .getState()
+      .configs.filter((c) => ids.includes(c.id))
+      .map((c) => c.folder ?? ""),
+  );
+  const name = await promptInput({
+    title: "Group Configurations",
+    label: "Group name:",
+    initial: folders.size === 1 ? [...folders][0] : "",
+  });
+  if (name === null || projectRoot() !== root) return;
+  await moveToFolder(ids, name);
+}
+
+/** The ids when every one is a listed run configuration (saved or detected), else null. */
+function groupable(ids: readonly unknown[]): string[] | null {
+  const { configs } = useRun.getState();
+  return ids.length && ids.every((id) => typeof id === "string" && configs.some((c) => c.id === id))
+    ? (ids as string[])
+    : null;
+}
+
+/** Selection-wide entries: one Group Configurations… for every selected configuration. */
+export const runServiceSelection: ServiceSelectionContribution = {
+  id: "run",
+  menu: (services) => {
+    const ids = groupable(services.map((s) => (s.provider === RUN_PROVIDER ? s.runConfigurationId : undefined)));
+    return ids
+      ? [
+          {
+            id: "run.services.groupConfigurations",
+            label: "Group Configurations…",
+            icon: "folder",
+            run: () => void executeAction("run.services.groupConfigurations", ids),
+          },
+        ]
+      : [];
+  },
+};
 
 function RunDetail({ item }: { item: ServiceTreeItem }) {
   // Re-render on session changes.
@@ -1028,9 +1163,7 @@ function addMenu(): MenuItem[] {
   const added = currentTypes();
   const used = [...new Set(useRun.getState().configs.map((c) => c.kind))];
   const known = [...KIND_OPTIONS.map((o) => o.value), ...useRunConfigTypes.getState().types.keys()];
-  const kinds = [...new Set([...used, ...known])].filter(
-    (k) => k !== "compound" && !DOCKER_PROVIDER_KINDS.has(k) && !added.includes(k),
-  );
+  const kinds = [...new Set([...used, ...known])].filter((k) => k !== "compound" && !added.includes(k));
   /** A leaf item: the type's own label; grouped types live in their group's submenu. */
   const item = (kind: string): MenuItem => ({
     label: useRunConfigTypes.getState().types.get(kind)?.label ?? kindLabel(kind),

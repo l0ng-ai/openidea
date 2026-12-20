@@ -1,13 +1,15 @@
 /** Pure helpers: task grouping, entry updates, labels. */
+import { firstTurn } from "./historyPage";
 import type {
   AgentEntry,
+  AgentIcon,
   AgentStatus,
   AgentSubagentStatus,
   AgentTask,
   AutomationRunStatus,
   InterruptionReason,
 } from "@/bindings";
-import { isIconName, type IconName } from "@/ui/icons";
+import { isIconName, logoIcon, type IconName } from "@/ui/icons";
 
 export const SESSION_KIND = "agent-session";
 export const COMPARE_KIND = "agent-compare";
@@ -15,6 +17,8 @@ export const HOME_KIND = "agent-home";
 export const HOME_KEY = "agent:new";
 export const AUTOMATIONS_KIND = "agent-automations";
 export const AUTOMATIONS_KEY = "agent:automations";
+export const OBSERVABILITY_KIND = "agent-observability";
+export const OBSERVABILITY_KEY = "agent:observability";
 export const TOOL_WINDOW = "agents";
 /** MIME of a dragged agent task (a tree row or the docked conversation bar): the payload is the task id. */
 export const TASK_DRAG = "application/x-openidea-agent-task";
@@ -38,6 +42,8 @@ export const SKILLS_PAGE = "agents.skills";
 export const MEMORY_PAGE = "agents.memory";
 /** Settings › Agents › Automations: background scheduler, OS login service, misfire & worktree GC. */
 export const AUTOMATIONS_PAGE = "agents.automations";
+/** Settings › Agents › Observability: local usage index, dead-weight thresholds, and OTLP export. */
+export const OBSERVABILITY_PAGE = "agents.observability";
 /** Settings › Agents › Command Rules. */
 export const SWARM_PAGE = "agents.swarm";
 
@@ -46,6 +52,8 @@ export const POLICY_PAGE = "agents.policy";
 export const sessionKey = (task: string) => `agent:${task}`;
 export const compareKey = (batchId: string) => `agent-compare:${batchId}`;
 /** A task's Changes editor tab: its changed files and their diffs. */
+export const USAGE_KIND = "agent-usage";
+export const usageKey = (task: string) => `agent-usage:${task}`;
 export const CHANGES_KIND = "agent-changes";
 export const changesKey = (task: string) => `agent-changes:${task}`;
 
@@ -95,6 +103,7 @@ export const hermesAgentId = (profile: string) => (profile === "default" ? "herm
 /** Providers whose logo is another provider's: legacy and ACP-adapter ids of the same agent. */
 const ICON_ALIASES: Record<string, string> = {
   "claude-acp": "claude",
+  codebuddy: "codebuddy-code",
   "codex-acp": "codex",
   "kimi-code": "kimi",
   "opencode-v2": "opencode",
@@ -108,6 +117,33 @@ export function providerIcon(provider: string, base?: string | null): string {
   if (base) return providerIcon(base);
   const id = ICON_ALIASES[provider] ?? (provider.startsWith("hermes-") ? "hermes" : provider);
   return isIconName(`agent-${id}`) ? `agent-${id}` : "toolwindow-agents";
+}
+
+type LogoSource = Partial<Pick<AgentIcon, "url" | "urlDark" | "registryUrl">>;
+
+/** Logo names by agent entry, then by bundled logo: naming an image reads all of it. */
+const logoNames = new WeakMap<LogoSource, Map<string, string>>();
+
+/**
+ * The icon name of an agent's logo: the image its agent file names, else the bundled logo, else the
+ * ACP Registry's icon, else the generic agents icon. An image that does not load shows the next one.
+ */
+export function providerLogo(agent: { id: string; base?: string | null; icon?: LogoSource | null }): string {
+  const bundled = providerIcon(agent.id, agent.base);
+  if (!agent.icon) return bundled;
+  let names = logoNames.get(agent.icon);
+  if (!names) logoNames.set(agent.icon, (names = new Map()));
+  let name = names.get(bundled);
+  if (name === undefined) names.set(bundled, (name = imageLogo(agent.icon, bundled)));
+  return name;
+}
+
+function imageLogo({ url, urlDark, registryUrl }: LogoSource, bundled: string): string {
+  let name = bundled;
+  if (registryUrl && name === "toolwindow-agents")
+    name = logoIcon({ light: registryUrl, dark: registryUrl, fallback: name, black: true });
+  const light = url ?? urlDark;
+  return light ? logoIcon({ light, dark: urlDark ?? light, fallback: name }) : name;
 }
 
 export const isBusy = (s: AgentStatus) => s === "running" || s === "starting" || s === "needsInput";
@@ -319,6 +355,71 @@ export function appendEntryInPlace(entries: AgentEntry[], index: number, from: n
   return true;
 }
 
+function sameAttribution(
+  a: Extract<AgentEntry, { type: "tool" }>["attribution"],
+  b: Extract<AgentEntry, { type: "tool" }>["attribution"],
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.category === b.category &&
+    a.mcpServer === b.mcpServer &&
+    a.mcpTool === b.mcpTool &&
+    a.skillName === b.skillName &&
+    a.memoryOp === b.memoryOp &&
+    a.memoryEntryId === b.memoryEntryId
+  );
+}
+
+/**
+ * Whether replacing `have` with `next` at the same index leaves conversation structure,
+ * row grouping, turn/reply numbering, thought durations, and composer/header usage counts
+ * unchanged, so it can mutate `entries` in place and notify subscribers by revision.
+ */
+export function canUpdateEntryInPlace(have: AgentEntry, next: AgentEntry): boolean {
+  if (have === next) return true;
+  if (have.type !== next.type) return false;
+  switch (have.type) {
+    case "agent": {
+      const n = next as Extract<AgentEntry, { type: "agent" }>;
+      return Boolean(have.text.trim()) === Boolean(n.text.trim());
+    }
+    case "thought": {
+      const n = next as Extract<AgentEntry, { type: "thought" }>;
+      return have.startedMs === n.startedMs;
+    }
+    case "tool": {
+      const n = next as Extract<AgentEntry, { type: "tool" }>;
+      return (
+        have.id === n.id &&
+        have.kind === n.kind &&
+        have.title === n.title &&
+        have.startedMs === n.startedMs &&
+        (have.status === "failed") === (n.status === "failed") &&
+        have.diffs.length === 0 &&
+        n.diffs.length === 0 &&
+        have.locations.length === n.locations.length &&
+        have.locations.every((loc, i) => loc === n.locations[i]) &&
+        sameAttribution(have.attribution, n.attribution)
+      );
+    }
+    default:
+      return false;
+  }
+}
+
+/**
+ * Replaces `entries[index]` in place when `canUpdateEntryInPlace` holds. Returns `true` when
+ * mutated, `false` when callers must publish a new list (append, structural change, or gap).
+ */
+export function updateEntryInPlace(entries: AgentEntry[], index: number, entry: AgentEntry): boolean {
+  if (index < 0 || index >= entries.length) return false;
+  const have = entries[index]!;
+  if (!canUpdateEntryInPlace(have, entry)) return false;
+  entries[index] = entry;
+  return true;
+}
+
 /** "agent/fix-lexer" → "fix-lexer". */
 export const branchLabel = (branch: string | null) => (branch ?? "").replace(/^agent\//, "");
 
@@ -393,8 +494,9 @@ export function recoveryDividerLabel(reason: InterruptionReason): string {
 /** Index of each turn-starting message in `entries`: its turn's number (messages steered into a running turn don't start one). */
 export function turnNumbers(entries: AgentEntry[]): Map<number, number> {
   const out = new Map<number, number>();
+  const offset = firstTurn(entries);
   entries.forEach((e, i) => {
-    if (e.type === "user" && !e.steered) out.set(i, out.size);
+    if (e.type === "user" && !e.steered) out.set(i, offset + out.size);
   });
   return out;
 }
@@ -430,7 +532,7 @@ export function replyTurns(entries: AgentEntry[]): Map<number, ReplyTurn> {
   const out = new Map<number, ReplyTurn>();
   let current: ReplyTurn | null = null;
   let previous: number | null = null;
-  let turn = 0;
+  let turn = firstTurn(entries);
   entries.forEach((entry, i) => {
     if (entry.type === "user") {
       if (!entry.steered) {

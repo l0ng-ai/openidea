@@ -3,6 +3,7 @@
 //! background with cancellation and parses the compiler output into messages
 //! for the Build tool window, the Problems view and the editor.
 
+mod android;
 pub(crate) mod fingerprint;
 mod launch_resources;
 mod modules;
@@ -12,6 +13,7 @@ mod structure;
 mod tsc_watch;
 mod up_to_date;
 
+pub use android::AndroidSources;
 pub use fingerprint::{LaunchFingerprint, launch_fingerprint, menu_fingerprint};
 pub use launch_resources::process_launch_resources;
 pub use modules::record_module_build;
@@ -38,7 +40,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Diagnostics source of build messages in the Problems view and the editor.
 pub const DIAGNOSTICS_SOURCE: &str = "build";
@@ -84,6 +87,10 @@ pub struct BuildStep {
     mkdirs: Vec<PathBuf>,
     /// Work done in the IDE instead of a command, with its console title.
     action: Option<(structure::Action, String)>,
+    /// The linked Gradle build ([`crate::GradleModel::dir`]) a Gradle command runs.
+    gradle_build: Option<String>,
+    /// The Android modules it builds.
+    android: Option<AndroidSources>,
 }
 
 impl BuildStep {
@@ -96,6 +103,8 @@ impl BuildStep {
             format,
             mkdirs: Vec::new(),
             action: None,
+            gradle_build: None,
+            android: None,
         }
     }
 
@@ -106,7 +115,7 @@ impl BuildStep {
 
     /// A CMake configure/build invocation, parsed as compiler output in the Build view.
     pub fn cmake(program: &str, args: Vec<String>, cwd: PathBuf, env: BTreeMap<String, String>) -> Self {
-        Self { program: program.into(), args, cwd, env, format: Format::Gcc, mkdirs: Vec::new(), action: None }
+        Self { args, env, ..Self::new(program, &[], &cwd, Format::Gcc) }
     }
 
     /// The command line as echoed in the console.
@@ -128,6 +137,26 @@ pub struct BuildPlan {
     /// Tree root title: `demo` / `Build module 'core'`.
     pub title: String,
     pub steps: Vec<BuildStep>,
+}
+
+impl BuildPlan {
+    /// Tells the Gradle commands which Android modules their build has: those print more than
+    /// compiler messages (resources, manifests, R8).
+    pub fn add_android(&mut self, builds: &[crate::ReportedBuild]) {
+        for step in &mut self.steps {
+            let Some(build) = step.gradle_build.as_ref().and_then(|dir| builds.iter().find(|b| b.dir == *dir)) else {
+                continue;
+            };
+            step.android = AndroidSources::new(&step.cwd, build.projects.iter());
+            if step.android.is_some() {
+                step.format = Format::AndroidGradle;
+            }
+        }
+    }
+
+    pub fn is_android(&self) -> bool {
+        self.steps.iter().any(|s| s.android.is_some())
+    }
 }
 
 /// A compiler message in IDE coordinates (0-based line, UTF-16 column).
@@ -188,9 +217,11 @@ fn has(dir: &Path, names: &[&str]) -> bool {
     names.iter().any(|n| dir.join(n).is_file())
 }
 
-fn detect_dir(dir: &Path, model: &BuildModel, root: &Path) -> Option<BuildSystem> {
+fn detect_dir(dir: &Path, model: &BuildModel, root: &Path, auto_discover_maven: bool) -> Option<BuildSystem> {
     let rel = rel_str(root, dir);
-    if model.maven.as_ref().is_some_and(|m| m.projects.iter().any(|p| p.dir == rel)) || has(dir, &["pom.xml"]) {
+    if model.maven.as_ref().is_some_and(|m| m.projects.iter().any(|p| p.dir == rel))
+        || (auto_discover_maven && has(dir, &["pom.xml"]))
+    {
         Some(BuildSystem::Maven)
     } else if model.gradle_for_module(root, dir).is_some()
         || has(dir, &["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"])
@@ -228,8 +259,14 @@ fn ancestors_within<'a>(root: &'a Path, file: &'a Path) -> impl Iterator<Item = 
     start.into_iter().flat_map(Path::ancestors).take_while(move |d| d.starts_with(root))
 }
 
+pub struct PlanSettings {
+    /// The active CMake profile.
+    pub cmake: Option<CMakeProfile>,
+    /// Whether a POM outside the loaded model can select Maven.
+    pub auto_discover_maven: bool,
+}
+
 /// The build of `root`, or of the module containing `file` (Build Module / Recompile).
-/// `cmake`: the CMake profiles of the settings (the first one is built), if any.
 /// `cache` enables the module-scoped Maven narrowing of `Build` project builds;
 /// `None` plans every build exactly as before.
 pub fn plan(
@@ -237,11 +274,13 @@ pub fn plan(
     model: &BuildModel,
     kind: BuildKind,
     file: Option<&Path>,
-    cmake: Option<&[CMakeProfile]>,
+    settings: Option<PlanSettings>,
     cache: Option<&Path>,
     cancel: &CancellationToken,
 ) -> IdeResult<BuildPlan> {
     let project_name = root.file_name().map_or_else(|| "project".to_owned(), |n| n.to_string_lossy().into_owned());
+    let auto_discover_maven = settings.as_ref().is_none_or(|s| s.auto_discover_maven);
+    let cmake = settings.and_then(|s| s.cmake);
     let module_dir = match file {
         Some(f) => {
             let maven_dirs = model.maven.iter().flat_map(|m| m.projects.iter().map(|p| normalize(&root.join(&p.dir))));
@@ -261,14 +300,14 @@ pub fn plan(
                 .max_by_key(|dir| dir.components().count())
                 .unwrap_or_else(|| root.to_path_buf());
             let dir = ancestors_within(&scope, f)
-                .find(|d| detect_dir(d, model, root).is_some())
+                .find(|d| detect_dir(d, model, root, auto_discover_maven).is_some())
                 .ok_or_else(|| IdeError::not_found(format!("{} is not in a module", f.display())))?;
             Some(dir.to_path_buf())
         }
         None => None,
     };
     let dir = module_dir.clone().unwrap_or_else(|| root.to_path_buf());
-    let direct_system = detect_dir(&dir, model, root);
+    let direct_system = detect_dir(&dir, model, root, auto_discover_maven);
     let has_gradle = !model.gradle.is_empty();
     let has_maven = model.maven.as_ref().is_some_and(|m| !m.projects.is_empty());
     let has_sbt = !model.sbt.is_empty();
@@ -318,7 +357,7 @@ pub fn plan(
                 go_steps(pkg, kind)?
             }
             BuildSystem::TypeScript => ts_steps(&dir, kind),
-            BuildSystem::CMake => cmake_steps(&dir, kind, cmake.and_then(<[_]>::first)),
+            BuildSystem::CMake => cmake_steps(&dir, kind, cmake.as_ref()),
             BuildSystem::Dotnet => dotnet_steps(&dir, kind, file)?,
             // Never detected from a folder: it comes from the Project Structure (`structure_plan`).
             BuildSystem::Javac => return Err(IdeError::invalid("no build tool to run")),
@@ -423,6 +462,7 @@ fn gradle_step(root: &Path, g: &crate::GradleModel, kind: BuildKind, module: Opt
     let mut s = BuildStep::new(&g.command, &["--console=plain"], &subdir(root, &g.dir), Format::Gradle);
     s.args.extend(tasks);
     s.env = g.env.clone();
+    s.gradle_build = Some(g.dir.clone());
     vec![s]
 }
 
@@ -517,7 +557,8 @@ fn cmake_steps(dir: &Path, kind: BuildKind, profile: Option<&CMakeProfile>) -> V
     // configure again so the targets, and their run configurations, become known.
     let fresh = !build_path.join("CMakeCache.txt").is_file();
     if fresh || !build_path.join(ide_core::cmake_file_api::REPLY).is_dir() {
-        // Best effort: without the queries the build still runs, only the targets stay unknown.
+        // Best effort: without the queries the build still runs. Ninja targets can already be
+        // listed; the reply is what fills sources, cache variables and the other generators.
         let _ = ide_core::cmake_file_api::write_queries(&build_path);
         let mut configure = match preset {
             // The preset sets the generator and cache variables.
@@ -617,6 +658,36 @@ fn dotnet_target(dir: &Path) -> Option<PathBuf> {
     solution.or_else(|| files.iter().find(|p| matches!(ext(p).as_str(), "csproj" | "fsproj" | "vbproj"))).cloned()
 }
 
+/// Whether the `dotnet` CLI can drive `file`: solutions and projects without legacy .NET
+/// Framework markers. A non-SDK-style project (`<Project xmlns="…msbuild/2003">`, like the New
+/// Project templates check, or one declaring `TargetFrameworkVersion`) targets the full .NET
+/// Framework, whose MSBuild the CLI cannot run — its build dies in `GenerateResource` (MSB4216).
+fn builds_with_dotnet(file: &Path) -> bool {
+    let ext = file.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if matches!(ext.as_str(), "sln" | "slnx") {
+        return true;
+    }
+    let Ok(src) = std::fs::read_to_string(file) else { return true };
+    let Ok(doc) = roxmltree::Document::parse(&src) else { return true };
+    let root = doc.root_element();
+    if !root.tag_name().name().eq_ignore_ascii_case("Project") || root.has_attribute("Sdk") {
+        return true;
+    }
+    let legacy_namespace =
+        root.namespaces().any(|ns| ns.uri() == "http://schemas.microsoft.com/developer/msbuild/2003");
+    // Matches the New Project templates' SDK-style check.
+    !legacy_namespace && !src.to_ascii_lowercase().contains("<targetframeworkversion")
+}
+
+/// The actionable error for a legacy .NET Framework project, which the `dotnet` CLI cannot build.
+fn dotnet_framework_error(file: &Path) -> IdeError {
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    IdeError::invalid(format!(
+        "{name} is a legacy .NET Framework project and the dotnet CLI can only build SDK-style projects; \
+         build it with the full .NET Framework MSBuild from Visual Studio or the Build Tools, or convert it to an SDK-style project"
+    ))
+}
+
 /// `dotnet build` of `file` when it is a solution or project in `dir` (a run configuration's
 /// project), else of the directory's solution or project; Rebuild skips incremental builds,
 /// Build Artifacts publishes. The summary that repeats every message is left out.
@@ -635,6 +706,9 @@ fn dotnet_steps(dir: &Path, kind: BuildKind, file: Option<&Path>) -> IdeResult<V
         .map(Path::to_path_buf)
         .or_else(|| dotnet_target(dir))
         .ok_or_else(|| IdeError::not_found("no .NET solution or project found"))?;
+    if !builds_with_dotnet(&target) {
+        return Err(dotnet_framework_error(&target));
+    }
     let target = target.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let verb = if kind == BuildKind::Artifacts { "publish" } else { "build" };
     let mut step = BuildStep::new("dotnet", &[verb, &target, "-nologo", "-clp:NoSummary"], dir, Format::Msbuild);
@@ -694,6 +768,21 @@ pub fn dotnet_ef_plan(project: &Path, startup: &Path, framework: &str, args: &[S
     Ok(plan)
 }
 
+/// `t4 <template>`: `dotnet-t4` (the program, found by the host) renders a `.tt` template next to
+/// itself, to the file its `output` directive names (`.txt` without one).
+pub fn t4_plan(program: &Path, template: &Path) -> IdeResult<BuildPlan> {
+    let ext = template.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let (Some(dir), Some(name), true) = (template.parent(), template.file_name(), ext == "tt") else {
+        return Err(IdeError::invalid("T4 runs a .tt template"));
+    };
+    if !template.is_file() {
+        return Err(IdeError::not_found(format!("{} does not exist", template.display())));
+    }
+    let name = name.to_string_lossy();
+    let step = BuildStep::new(program.to_string_lossy(), &[&name], dir, Format::T4);
+    Ok(BuildPlan { system: BuildSystem::Dotnet, title: format!("t4 {name}"), steps: vec![step] })
+}
+
 fn dotnet_file_plan(file: &Path, verb: &str, solutions: bool, options: &[String]) -> IdeResult<BuildPlan> {
     let ext = file.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     let accepted = match ext.as_str() {
@@ -710,6 +799,10 @@ fn dotnet_file_plan(file: &Path, verb: &str, solutions: bool, options: &[String]
     };
     if !file.is_file() {
         return Err(IdeError::not_found(format!("{} does not exist", file.display())));
+    }
+    // Restore stays on the dotnet CLI (NuGet works for legacy projects); build/publish cannot.
+    if matches!(verb, "build" | "publish") && !builds_with_dotnet(file) {
+        return Err(dotnet_framework_error(file));
     }
     let name = name.to_string_lossy();
     let mut step = BuildStep::new("dotnet", &[verb, &name, "-nologo", "-clp:NoSummary"], dir, Format::Msbuild);
@@ -893,6 +986,58 @@ fn progress_of(line: &str) -> Option<(String, Option<f32>)> {
     None
 }
 
+/// One build at a time per project root. Two overlapping starts of the same
+/// project (e.g. duplicate analyzer generations of one server, #10362) each
+/// spawn a compile against the same `target/classes`, and the two processes
+/// clear and overwrite each other's output. The later build waits here for its
+/// turn instead of racing the one already running.
+static BUILD_SLOTS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+
+fn build_slot(root: &Path) -> Arc<Mutex<()>> {
+    let map = BUILD_SLOTS.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    Arc::clone(map.lock().unwrap().entry(key).or_default())
+}
+
+/// Waits for the project root's build turn. A cancelled build gives the turn
+/// up without taking it; a poisoned slot (a build panicked mid-step) still
+/// hands out the lock so later builds are not wedged forever.
+fn acquire_build_turn<'a>(
+    slot: &'a Mutex<()>,
+    cancel: &'a CancellationToken,
+    on_wait: impl FnOnce(),
+) -> IdeResult<std::sync::MutexGuard<'a, ()>> {
+    let mut on_wait = Some(on_wait);
+    loop {
+        match slot.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if cancel.is_cancelled() {
+                    return Err(IdeError::cancelled());
+                }
+                if let Some(said) = on_wait.take() {
+                    said();
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(std::sync::TryLockError::Poisoned(p)) => return Ok(p.into_inner()),
+        }
+    }
+}
+
+/// Runs `f` inside the project root's unified build queue so Gradle Sync, Build Project,
+/// Android App Run, and Android Preview compile/extract tasks never race each other.
+pub fn with_build_slot<T>(
+    root: &Path,
+    cancel: &CancellationToken,
+    on_wait: impl FnOnce(),
+    f: impl FnOnce() -> IdeResult<T>,
+) -> IdeResult<T> {
+    let slot = build_slot(root);
+    let _turn = acquire_build_turn(&slot, cancel, on_wait)?;
+    f()
+}
+
 /// Runs `plan`, streaming console output, messages and progress to `on_event`.
 /// Returns `cancelled` when `cancel` fires (the processes are killed).
 pub fn run(
@@ -901,6 +1046,13 @@ pub fn run(
     cancel: &CancellationToken,
     on_event: &(dyn Fn(BuildEvent) + Sync),
 ) -> IdeResult<BuildResult> {
+    let slot = build_slot(root);
+    let _turn = acquire_build_turn(&slot, cancel, || {
+        on_event(BuildEvent::Progress {
+            message: "Waiting for the running build of this project".into(),
+            fraction: None,
+        })
+    })?;
     let started = Instant::now();
     on_event(BuildEvent::Started { system: plan.system, title: plan.title.clone() });
     let paths = PathMap::new(root);
@@ -947,18 +1099,23 @@ pub fn run(
                 tracing::debug!(dir = %dir.display(), %e, "cannot create the build output folder");
             }
         }
-        let mut parser = OutputParser::new(step.format);
+        // One for each stream of an Android build, whose tools use both.
+        let mut parsers = [OutputParser::new(step.format), OutputParser::new(step.format)];
         let mut emit = |raws: Vec<RawMessage>, messages: &mut Vec<BuildMessage>| {
-            for raw in raws {
+            for mut raw in raws {
+                if let Some(android) = &step.android {
+                    android.place(&mut raw);
+                }
                 let m = resolve(raw, &step.cwd, &paths, &mut lines);
-                if seen.insert((m.path.clone().map(Into::into), m.range, m.text.clone())) {
+                let text = step.android.as_ref().map_or_else(|| m.text.clone(), |a| a.without_variants(&m.text));
+                if seen.insert((m.path.clone().map(Into::into), m.range, text)) {
                     on_event(BuildEvent::Message { message: m.clone() });
                     messages.push(m);
                 }
             }
         };
         let out = process::run_bounded(&step.program, &step.args, &step.cwd, &step.env, cancel, |stream, line| {
-            let parsed = parser.feed(line);
+            let parsed = parsers[usize::from(stream == Stream::Stderr && step.android.is_some())].feed(line);
             match parsed.console {
                 Some(text) if text.is_empty() => {}
                 Some(text) => on_event(BuildEvent::Output { text, stderr: stream == Stream::Stderr }),
@@ -993,7 +1150,9 @@ pub fn run(
                 break;
             }
         };
-        emit(parser.finish(), &mut messages);
+        for parser in &mut parsers {
+            emit(parser.finish(), &mut messages);
+        }
         let code = if out.success { "0" } else { "non-zero" };
         on_event(BuildEvent::Output { text: format!("\nProcess finished with exit code {code}\n"), stderr: false });
         if !out.success {
@@ -1020,55 +1179,87 @@ pub fn run(
     })
 }
 
-/// Messages of an `xcodebuild` whose output arrives line by line (an Xcode run configuration),
+/// Messages of a build whose output arrives line by line (an Xcode or Gradle run configuration),
 /// each reported once: xcodebuild prints a message for every architecture and again on retries.
-pub struct XcodebuildMessages {
-    parser: OutputParser,
+pub struct OutputMessages {
+    /// One for each stream: their lines arrive in any order. `xcodebuild`'s share the first.
+    parsers: [OutputParser; 2],
     cwd: PathBuf,
     paths: PathMap,
     lines: Lines,
     seen: HashSet<(Option<PathBuf>, Option<Range>, String)>,
-    /// xcodebuild printed its result (`** BUILD SUCCEEDED **`); what follows is the app's console.
+    /// The Android modules, for a Gradle build of them.
+    android: Option<AndroidSources>,
+    /// Gradle printed `BUILD SUCCESSFUL`; its other stream may still bring messages.
+    succeeded: bool,
+    /// The build is over; what follows is the app's console.
     done: bool,
 }
 
-impl XcodebuildMessages {
+impl OutputMessages {
+    /// `xcodebuild` started in `cwd`.
+    pub fn xcodebuild(root: &Path, cwd: &Path) -> Self {
+        Self::new(root, cwd, Format::Xcode)
+    }
+
+    /// Gradle started in `cwd`, building the modules of `android`.
+    pub fn android_gradle(root: &Path, cwd: &Path, android: AndroidSources) -> Self {
+        OutputMessages { android: Some(android), ..Self::new(root, cwd, Format::AndroidGradle) }
+    }
+
     /// Relative paths resolve against `cwd`; paths under `root`'s canonical form map back to `root`.
-    pub fn new(root: &Path, cwd: &Path) -> Self {
-        XcodebuildMessages {
-            parser: OutputParser::new(Format::Xcode),
+    fn new(root: &Path, cwd: &Path, format: Format) -> Self {
+        OutputMessages {
+            parsers: [OutputParser::new(format), OutputParser::new(format)],
             cwd: cwd.to_path_buf(),
             paths: PathMap::new(root),
             lines: Lines::default(),
             seen: HashSet::new(),
+            android: None,
+            succeeded: false,
             done: false,
         }
     }
 
-    /// Messages completed by `line` (without its line break).
-    pub fn feed(&mut self, line: &str) -> Vec<BuildMessage> {
+    /// Messages completed by `line` (without its line break) of stdout or `stderr`.
+    pub fn feed(&mut self, stderr: bool, line: &str) -> Vec<BuildMessage> {
         if self.done {
             return Vec::new();
         }
         let result = parse::strip_ansi(line);
         let result = result.trim();
-        if result.len() > 6 && result.starts_with("** ") && result.ends_with(" **") {
+        if self.android.is_some() {
+            self.succeeded |= result.starts_with("BUILD SUCCESSFUL in ");
+        } else if result.len() > 6 && result.starts_with("** ") && result.ends_with(" **") {
             self.done = true;
             return self.finish();
         }
-        let raws = self.parser.feed(line).messages;
+        let raws = self.parsers[usize::from(stderr && self.android.is_some())].feed(line).messages;
         self.resolve(raws)
     }
 
-    /// The message still waiting for detail lines.
+    /// The run's next step begins: after a successful Gradle build, both of its streams have ended
+    /// and the app is next. Before the result it means nothing (the command echoed as it starts).
+    pub fn step(&mut self) -> Vec<BuildMessage> {
+        if !self.succeeded || self.done {
+            return Vec::new();
+        }
+        self.done = true;
+        self.finish()
+    }
+
+    /// The messages still waiting for detail lines.
     pub fn finish(&mut self) -> Vec<BuildMessage> {
-        let raws = self.parser.finish();
+        let raws = self.parsers.iter_mut().flat_map(OutputParser::finish).collect();
         self.resolve(raws)
     }
 
     fn resolve(&mut self, raws: Vec<RawMessage>) -> Vec<BuildMessage> {
         raws.into_iter()
-            .map(|raw| {
+            .map(|mut raw| {
+                if let Some(android) = &self.android {
+                    android.place(&mut raw);
+                }
                 let mut m = resolve(raw, &self.cwd, &self.paths, &mut self.lines);
                 // xcodebuild prints the folder it was started in, which may be a symlink to the project.
                 if let Some(path) = m.path.clone().map(PathBuf::from)
@@ -1083,7 +1274,10 @@ impl XcodebuildMessages {
                 }
                 m
             })
-            .filter(|m| self.seen.insert((m.path.clone().map(Into::into), m.range, m.text.clone())))
+            .filter(|m| {
+                let text = self.android.as_ref().map_or_else(|| m.text.clone(), |a| a.without_variants(&m.text));
+                self.seen.insert((m.path.clone().map(Into::into), m.range, text))
+            })
             .collect()
     }
 }
@@ -1255,10 +1449,12 @@ fn launch_plan(
     cancel: &CancellationToken,
 ) -> IdeResult<BuildPlan> {
     let mut plan = plan(root, model, kind, Some(module), None, None, cancel)?;
-    if plan.system == BuildSystem::Maven && !test {
+    // Up to the phase after compiling: goals bound to `process-classes` (bytecode enhancers) are
+    // why a module is left to Maven at all.
+    if plan.system == BuildSystem::Maven {
         for step in &mut plan.steps {
             if let Some(goal) = step.args.last_mut() {
-                *goal = "compile".into();
+                *goal = if test { "process-test-classes" } else { "process-classes" }.into();
             }
         }
     }
@@ -1343,21 +1539,7 @@ pub fn build_for_launches(
 ) -> IdeResult<Vec<LaunchBuild>> {
     let plan = merged_launch_plan(root, model, modules, test, kind, cancel)?;
     let result = run(root, &plan, cancel, on_event)?;
-    let failure = if !result.success {
-        let errors: Vec<String> = result
-            .messages
-            .iter()
-            .filter(|m| m.severity == Severity::Error)
-            .take(5)
-            .map(|m| match (&m.path, m.range) {
-                (Some(p), Some(r)) => format!("{}:{}: {}", p.display(), r.start.line + 1, m.text),
-                _ => m.text.clone(),
-            })
-            .collect();
-        Some(format!("Build failed:\n{}", errors.join("\n")))
-    } else {
-        None
-    };
+    let failure = launch_failure(&result);
     let class_dirs = |module: &Path| {
         if plan.system == BuildSystem::Maven
             && let Some(m) = &model.maven
@@ -1371,6 +1553,24 @@ pub fn build_for_launches(
         .iter()
         .map(|m| LaunchBuild { class_dirs: class_dirs(m), failure: failure.clone(), written_classes: Vec::new() })
         .collect())
+}
+
+/// What a failed launch build reports: its first errors. `None` when it succeeded.
+pub fn launch_failure(result: &BuildResult) -> Option<String> {
+    if result.success {
+        return None;
+    }
+    let errors: Vec<String> = result
+        .messages
+        .iter()
+        .filter(|m| m.severity == Severity::Error)
+        .take(5)
+        .map(|m| match (&m.path, m.range) {
+            (Some(p), Some(r)) => format!("{}:{}: {}", p.display(), r.start.line + 1, m.text),
+            _ => m.text.clone(),
+        })
+        .collect();
+    Some(format!("Build failed:\n{}", errors.join("\n")))
 }
 
 /// Maven output directories for a launch, including directories that have yet to be created.
@@ -1555,7 +1755,8 @@ mod tests {
             linked_projects: Some(vec!["a".into(), "b".into()]),
             ..Default::default()
         };
-        let mut model = crate::load_linked(root, &root.join("cache"), None, &Default::default(), &settings);
+        let mut model =
+            crate::load_linked(root, &root.join("cache"), None, &Default::default(), &settings, &Default::default());
         model.gradle[0].env.insert("JAVA_HOME".into(), "/jdk-a".into());
         model.gradle[1].env.insert("JAVA_HOME".into(), "/jdk-b".into());
         let all =
@@ -1629,7 +1830,8 @@ mod tests {
             linked_projects: Some(vec![external.to_string_lossy().into_owned()]),
             ..Default::default()
         };
-        let mut model = crate::load_linked(&root, &base.join("cache"), None, &Default::default(), &settings);
+        let mut model =
+            crate::load_linked(&root, &base.join("cache"), None, &Default::default(), &settings, &Default::default());
         model.gradle[0].env.insert("JAVA_HOME".into(), "/external-jdk".into());
         let all =
             super::plan(&root, &model, super::BuildKind::Build, None, None, None, &CancellationToken::new()).unwrap();
@@ -1657,7 +1859,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("Warn.swift");
         std::fs::write(&file, "func f() -> Int {\n    var count = 1\n    return count\n}\n").unwrap();
-        let mut x = XcodebuildMessages::new(tmp.path(), tmp.path());
+        let mut x = OutputMessages::xcodebuild(tmp.path(), tmp.path());
         let warning = format!("{}:2:9: warning: variable 'count' was never mutated", file.display());
         let mut out = Vec::new();
         // One copy per architecture, then the linker's per-architecture lists.
@@ -1671,7 +1873,7 @@ mod tests {
             "Undefined symbols for architecture arm64:",
             "  \"_sym\", referenced from:",
         ] {
-            out.extend(x.feed(line));
+            out.extend(x.feed(false, line));
         }
         out.extend(x.finish());
         assert_eq!(out.len(), 2, "{out:?}");
@@ -1687,7 +1889,7 @@ mod tests {
     #[test]
     fn xcodebuild_messages_stop_at_the_build_result() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut x = XcodebuildMessages::new(tmp.path(), tmp.path());
+        let mut x = OutputMessages::xcodebuild(tmp.path(), tmp.path());
         let mut out = Vec::new();
         // An Xcode run configuration's output: the build, then the app's own console.
         for line in [
@@ -1697,7 +1899,7 @@ mod tests {
             "warning: low memory",
             "Demo/ContentView.swift:12: Fatal error: Unexpectedly found nil while unwrapping an Optional value",
         ] {
-            out.extend(x.feed(line));
+            out.extend(x.feed(false, line));
         }
         out.extend(x.finish());
         let texts: Vec<_> = out.iter().map(|m| m.text.as_str()).collect();
@@ -1713,8 +1915,8 @@ mod tests {
         std::fs::write(root.join("A.swift"), "let x = y\n").unwrap();
         let link = tmp.path().join("link");
         std::os::unix::fs::symlink(&root, &link).unwrap();
-        let mut x = XcodebuildMessages::new(&root, &root);
-        x.feed(&format!("{}/A.swift:1:9: error: cannot find 'y' in scope", link.display()));
+        let mut x = OutputMessages::xcodebuild(&root, &root);
+        x.feed(false, &format!("{}/A.swift:1:9: error: cannot find 'y' in scope", link.display()));
         let out = x.finish();
         assert_eq!(out[0].path.clone().map(PathBuf::from), Some(root.join("A.swift")));
     }
@@ -2088,7 +2290,7 @@ mod tests {
             &BuildModel::default(),
             BuildKind::Build,
             None,
-            Some(std::slice::from_ref(&profile)),
+            Some(PlanSettings { cmake: Some(profile), auto_discover_maven: true }),
             None,
             &CancellationToken::new(),
         )
@@ -2099,7 +2301,7 @@ mod tests {
             &BuildModel::default(),
             BuildKind::Build,
             None,
-            Some(&[CMakeProfile::default()]),
+            Some(PlanSettings { cmake: Some(CMakeProfile::default()), auto_discover_maven: true }),
             None,
             &CancellationToken::new(),
         )
@@ -2119,7 +2321,7 @@ mod tests {
             &BuildModel::default(),
             BuildKind::Build,
             None,
-            Some(std::slice::from_ref(&preset)),
+            Some(PlanSettings { cmake: Some(preset), auto_discover_maven: true }),
             None,
             &CancellationToken::new(),
         )
@@ -2200,6 +2402,7 @@ mod tests {
             unit: ColUnit::Utf16,
             code: Some("TS2322".into()),
             base: None,
+            origin: None,
         };
         let m = resolve(raw, &root, &map, &mut lines);
         assert_eq!(m.path.as_deref(), Some(root.join("src/a.ts").as_path()));
@@ -2266,6 +2469,74 @@ mod tests {
             steps: vec![BuildStep::new("sh", &["-c", "sleep 5"], &root, Format::Go)],
         };
         assert_eq!(run(&root, &slow, &cancel, &|_| {}).err().unwrap().kind, ide_core::error::ErrorKind::Cancelled);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_builds_of_one_root_wait_for_each_other() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        std::fs::create_dir_all(&root).unwrap();
+        let long = BuildPlan {
+            system: BuildSystem::Go,
+            title: "p".into(),
+            steps: vec![BuildStep::new("sh", &["-c", "sleep 0.6"], &root, Format::Go)],
+        };
+        let holder_root = root.clone();
+        let holder = std::thread::spawn(move || {
+            run(&holder_root, &long, &CancellationToken::new(), &|_| {}).unwrap();
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        // The duplicate start of the same project must not compile over the
+        // running build's outputs; it waits for the turn.
+        let quick = BuildPlan {
+            system: BuildSystem::Go,
+            title: "p".into(),
+            steps: vec![BuildStep::new("sh", &["-c", "true"], &root, Format::Go)],
+        };
+        let started = Instant::now();
+        let waiting = std::sync::atomic::AtomicBool::new(false);
+        let res = run(&root, &quick, &CancellationToken::new(), &|e| {
+            if matches!(e, BuildEvent::Progress { ref message, .. } if message.starts_with("Waiting for the running build")) {
+                waiting.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        })
+        .unwrap();
+        assert!(res.success);
+        assert!(waiting.load(std::sync::atomic::Ordering::Relaxed), "the waiting build says why it has not started");
+        let waited = started.elapsed();
+        assert!(waited >= Duration::from_millis(450), "the second build waited for the first, took {waited:?}");
+        holder.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_duplicate_build_gives_up_the_turn_without_blocking() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        std::fs::create_dir_all(&root).unwrap();
+        let long = BuildPlan {
+            system: BuildSystem::Go,
+            title: "p".into(),
+            steps: vec![BuildStep::new("sh", &["-c", "sleep 0.6"], &root, Format::Go)],
+        };
+        let holder_root = root.clone();
+        let holder = std::thread::spawn(move || {
+            run(&holder_root, &long, &CancellationToken::new(), &|_| {}).unwrap();
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let plan = BuildPlan {
+            system: BuildSystem::Go,
+            title: "p".into(),
+            steps: vec![BuildStep::new("sh", &["-c", "true"], &root, Format::Go)],
+        };
+        let started = Instant::now();
+        let error = run(&root, &plan, &cancel, &|_| {}).unwrap_err();
+        assert_eq!(error.kind, ide_core::error::ErrorKind::Cancelled);
+        assert!(started.elapsed() < Duration::from_millis(450), "cancelled without waiting: {:?}", started.elapsed());
+        holder.join().unwrap();
     }
 
     mod parking_lot_free {
@@ -2372,7 +2643,7 @@ mod tests {
         let root = tmp.path();
         write(root, "app/pom.xml", "<project/>");
         let model = reactor_model();
-        for (test, goal) in [(false, "compile"), (true, "test-compile")] {
+        for (test, goal) in [(false, "process-classes"), (true, "process-test-classes")] {
             // A normal launch is incremental: no `clean` (IDEA's Make, not Rebuild).
             let plan = launch_plan(root, &model, &root.join("app"), test, BuildKind::Build, &CancellationToken::new())
                 .unwrap();
@@ -2436,7 +2707,7 @@ mod tests {
         let plan = merged_launch_plan(root, &model, &modules(&["lib", "app", "lib"]), false, BuildKind::Build, &cancel)
             .unwrap();
         assert_eq!(plan.steps.len(), 1);
-        assert_eq!(plan.steps[0].args.last().unwrap(), "compile");
+        assert_eq!(plan.steps[0].args.last().unwrap(), "process-classes");
         assert_eq!(selection(plan), Some(("app,lib".into(), "-am".into(), 10)));
         // One module: exactly the single launch's step.
         let single = merged_launch_plan(root, &model, &modules(&["app"]), true, BuildKind::Rebuild, &cancel).unwrap();
@@ -2756,6 +3027,65 @@ mod tests {
         }
     }
 
+    /// The `dotnet` CLI only builds SDK-style projects: a legacy (non-SDK-style) project targets
+    /// the full .NET Framework, and the SDK's MSBuild dies in `GenerateResource` (MSB4216), so
+    /// build/publish plans reject it with an actionable error instead.
+    #[test]
+    fn dotnet_build_and_publish_reject_a_legacy_framework_project_with_an_actionable_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = concat!(
+            "<Project xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\" ToolsVersion=\"15.0\">",
+            "<PropertyGroup><TargetFrameworkVersion>v4.8</TargetFrameworkVersion><OutputType>WinExe</OutputType></PropertyGroup>",
+            "</Project>"
+        );
+        std::fs::create_dir_all(dir.path().join("Legacy")).unwrap();
+        let project = dir.path().join("Legacy/Legacy.csproj");
+        std::fs::write(&project, legacy).unwrap();
+        std::fs::write(dir.path().join("LegacyRoot.csproj"), legacy).unwrap();
+        for plan in [
+            super::dotnet_file_plan(&project, "build", true, &[]).map(|_| ()),
+            super::dotnet_file_plan(&project, "publish", false, &[]).map(|_| ()),
+            super::dotnet_steps(project.parent().unwrap(), BuildKind::Build, Some(&project)).map(|_| ()),
+            super::dotnet_steps(dir.path(), BuildKind::Build, None).map(|_| ()),
+        ] {
+            let err = plan.unwrap_err().to_string();
+            assert!(err.contains("MSBuild"), "{err}");
+            assert!(err.contains(".NET Framework"), "{err}");
+        }
+        // Both legacy markers alone reject too: the msbuild/2003 namespace, or a declared
+        // TargetFrameworkVersion without the namespace.
+        for (name, xml) in [
+            ("LegacyNamespace.csproj", "<Project xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\" />"),
+            (
+                "LegacyVersion.csproj",
+                "<Project><PropertyGroup><TargetFrameworkVersion>v4.8</TargetFrameworkVersion></PropertyGroup></Project>",
+            ),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, xml).unwrap();
+            assert!(super::dotnet_file_plan(&path, "build", true, &[]).is_err(), "{name}");
+        }
+        // NuGet-only commands stay on the dotnet CLI, where they work for legacy projects.
+        assert!(super::dotnet_file_plan(&project, "restore", true, &[]).is_ok());
+        // SDK-style, plain and hybrid projects keep building with dotnet.
+        for (name, xml) in [
+            ("Modern.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />"),
+            ("Plain.csproj", "<Project />"),
+            (
+                "Hybrid.csproj",
+                "<Project xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\" Sdk=\"Microsoft.NET.Sdk\" />",
+            ),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, xml).unwrap();
+            assert!(super::dotnet_file_plan(&path, "build", true, &[]).is_ok(), "{name}");
+            assert!(super::dotnet_steps(dir.path(), BuildKind::Build, Some(&path)).is_ok(), "{name}");
+        }
+        let sln = dir.path().join("Apps.sln");
+        std::fs::write(&sln, "").unwrap();
+        assert!(super::dotnet_steps(dir.path(), BuildKind::Build, None).is_ok(), "a solution still builds");
+    }
+
     #[test]
     fn dotnet_commands_run_on_one_solution_or_project_file() {
         use super::DotnetCommand;
@@ -2817,5 +3147,73 @@ mod tests {
         let failed = super::run(&root, &plan, &CancellationToken::new(), &|_| {}).unwrap();
         assert!(!failed.success);
         assert!(failed.messages.iter().any(|m| m.path.as_ref().is_some_and(|p| p.ends_with("Program.cs"))));
+    }
+
+    /// `t4` (dotnet-t4): the `T4` variable, else `PATH`, else `~/.dotnet/tools`. With `CI` set a missing
+    /// tool fails the test; elsewhere the test skips.
+    fn t4_program() -> Option<PathBuf> {
+        let exe = if cfg!(windows) { "t4.exe" } else { "t4" };
+        let found = std::env::var_os("T4")
+            .map(PathBuf::from)
+            .into_iter()
+            .chain(
+                std::env::var_os("HOME")
+                    .or_else(|| std::env::var_os("USERPROFILE"))
+                    .map(|h| Path::new(&h).join(".dotnet/tools").join(exe)),
+            )
+            .find(|p| p.is_file())
+            .or_else(|| {
+                std::process::Command::new("t4")
+                    .arg("--version")
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|_| "t4".into())
+            });
+        assert!(found.is_some() || std::env::var_os("CI").is_none(), "CI needs dotnet-t4 installed");
+        found
+    }
+
+    #[test]
+    fn t4_plan_runs_one_template() {
+        let dir = tempfile::tempdir().unwrap();
+        let template = dir.path().join("Model.tt");
+        std::fs::write(&template, "x").unwrap();
+        let plan = super::t4_plan(Path::new("/tools/t4"), &template).unwrap();
+        assert_eq!(plan.title, "t4 Model.tt");
+        assert_eq!(
+            (plan.steps[0].program.as_str(), plan.steps[0].args.as_slice()),
+            ("/tools/t4", &["Model.tt".to_owned()][..])
+        );
+        assert_eq!(plan.steps[0].cwd, dir.path());
+        std::fs::write(dir.path().join("Model.cs"), "x").unwrap();
+        assert!(super::t4_plan(Path::new("t4"), &dir.path().join("Model.cs")).is_err(), "only .tt templates");
+        assert!(super::t4_plan(Path::new("t4"), &dir.path().join("Gone.tt")).is_err());
+    }
+
+    /// Renders a template to the file its `output` directive names, and reports a failing one at the
+    /// template's own line.
+    #[test]
+    fn t4_renders_and_reports_errors_with_the_real_tool() {
+        let Some(program) = t4_program() else { return };
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let template = root.join("Model.tt");
+        std::fs::write(
+            &template,
+            "<#@ output extension=\".gen.cs\" #>\n<# for (int i = 0; i < 2; i++) { #>\nclass C<#= i #> {}\n<# } #>\n",
+        )
+        .unwrap();
+        let plan = super::t4_plan(&program, &template).unwrap();
+        let done = super::run(&root, &plan, &CancellationToken::new(), &|_| {}).unwrap();
+        assert!(done.success, "{:?}", done.messages);
+        let text = std::fs::read_to_string(root.join("Model.gen.cs")).unwrap();
+        assert!(text.contains("class C0 {}") && text.contains("class C1 {}"), "{text}");
+
+        std::fs::write(&template, "<# int x = \"s\"; #>\n").unwrap();
+        let failed = super::run(&root, &plan, &CancellationToken::new(), &|_| {}).unwrap();
+        assert!(!failed.success);
+        let at = failed.messages.iter().find(|m| m.path.as_deref() == Some(template.as_path()));
+        assert_eq!(at.and_then(|m| m.range).map(|r| r.start.line), Some(0), "{:?}", failed.messages);
     }
 }

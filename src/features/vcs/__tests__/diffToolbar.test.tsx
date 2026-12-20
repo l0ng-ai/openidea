@@ -4,7 +4,8 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import type { EditorInput } from "@/workbench/contributions";
 import { Chunk, getChunks } from "@codemirror/merge";
 import { StateEffect, Text } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
+import { EditorView, runScopeHandlers } from "@codemirror/view";
+import { completionStatus, currentCompletions, startCompletion } from "@codemirror/autocomplete";
 import { ContextMenuHost, iconMarkup } from "@/ui";
 
 const probe = vi.fn();
@@ -48,7 +49,13 @@ vi.mock("@/editor/api", async (importOriginal) => ({
       subscribeReadOnly: () => () => {},
       subscribeExternalChanges: () => () => {},
       extension: [],
-      context: () => ({ doc: 1, path, language: "plaintext", uiMode: null, readOnly: false }),
+      context: () => ({
+        doc: 1,
+        path,
+        language: path.endsWith(".ts") ? "typescript" : "plaintext",
+        uiMode: path.endsWith(".ts") ? "TypeScript" : null,
+        readOnly: false,
+      }),
       save: () => Promise.resolve(),
       release: () => {},
     }),
@@ -143,6 +150,20 @@ describe("Diff toolbar", () => {
     } finally {
       off();
     }
+  });
+
+  it("keeps options another viewer saved after this one opened when changing its own", async () => {
+    localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode: "split" }));
+    const mounted = render(<DiffEditor input={input} />);
+    await waitFor(() => expect(mounted.container.querySelectorAll(".cm-editor")).toHaveLength(2));
+    localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode: "split", imageMode: "swipe" }));
+    fireEvent.click(screen.getByRole("button", { name: "Unified Viewer" }));
+    expect(JSON.parse(localStorage.getItem("openidea.vcs.diffOptions")!)).toMatchObject({
+      mode: "unified",
+      imageMode: "swipe",
+    });
+    mounted.unmount();
+    localStorage.removeItem("openidea.vcs.diffOptions");
   });
 
   it("can start an embedded comparison side by side without overwriting saved viewer preferences", async () => {
@@ -278,6 +299,87 @@ describe("Diff toolbar", () => {
     } finally {
       mounted.unmount();
       off();
+    }
+  });
+
+  it("gives an editable diff side the editor's editing extensions, not a read-only pane", async () => {
+    const { registerEditorContribution } = await import("@/editor/api");
+    const marked = EditorView.contentAttributes.of({ "data-diff-edit": "1" });
+    const diffEditExtensions = vi.fn(() => marked);
+    const off = registerEditorContribution({ id: "test.diffEdit", extensions: () => [], diffEditExtensions });
+    texts.HEAD = "a";
+    working = "b";
+    const mounted = render(
+      <DiffEditor
+        input={diffInput({
+          path: "/p/a.ts",
+          left: { type: "rev", rev: "HEAD" },
+          right: { type: "worktree" },
+          mode: "split",
+        })}
+      />,
+    );
+    try {
+      await waitFor(() => expect(mounted.container.querySelectorAll(".cm-editor")).toHaveLength(2));
+      const [left, right] = mounted.container.querySelectorAll(".cm-content");
+      expect(left!.getAttribute("data-diff-edit")).toBeNull();
+      expect(right!.getAttribute("data-diff-edit")).toBe("1");
+      expect(diffEditExtensions).toHaveBeenCalledWith(
+        expect.objectContaining({ doc: 1, path: "/p/a.ts", language: "typescript" }),
+      );
+    } finally {
+      mounted.unmount();
+      off();
+    }
+  });
+
+  it("lists live templates in completion and expands them on Tab in an editable diff side", async () => {
+    const { registerEditorContribution } = await import("@/editor/api");
+    const { lspDoc } = await import("@/editor/lsp/lsp");
+    const { completionExtension } = await import("@/editor/lsp/completion");
+    const { templateEditorExtension } = await import("@/features/templates/editor");
+    const offs = [
+      registerEditorContribution({
+        id: "test.diffLsp",
+        extensions: () => [],
+        diffExtensions: (ctx) => lspDoc.of(ctx),
+        diffEditExtensions: () => [completionExtension()],
+      }),
+      registerEditorContribution({
+        id: "test.diffTemplates",
+        order: 90,
+        extensions: () => [],
+        diffEditExtensions: templateEditorExtension,
+      }),
+    ];
+    texts.HEAD = "a";
+    working = "log";
+    const mounted = render(
+      <DiffEditor
+        input={diffInput({
+          path: "/p/a.ts",
+          left: { type: "rev", rev: "HEAD" },
+          right: { type: "worktree" },
+          mode: "split",
+        })}
+      />,
+    );
+    try {
+      await waitFor(() => expect(mounted.container.querySelectorAll(".cm-editor")).toHaveLength(2));
+      const right = mounted.container.querySelectorAll<HTMLElement>(".cm-editor")[1]!;
+      const view = EditorView.findFromDOM(right)!;
+      view.dispatch({ selection: { anchor: 3 } });
+      startCompletion(view);
+      await vi.waitFor(() => expect(currentCompletions(view.state).map((option) => option.label)).toContain("log"));
+      expect(completionStatus(view.state)).toBe("active");
+      // CodeMirror ignores an accept right after the lookup opens.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(runScopeHandlers(view, new KeyboardEvent("keydown", { key: "Tab" }), "editor")).toBe(true);
+      await vi.waitFor(() => expect(view.state.doc.toString()).toBe("console.log();"));
+      expect(view.state.selection.main.head).toBe("console.log(".length);
+    } finally {
+      mounted.unmount();
+      offs.forEach((off) => off());
     }
   });
 

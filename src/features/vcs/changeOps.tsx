@@ -1,12 +1,14 @@
 /** Local change operations: commit, rollback, add, stash. */
-import { useEffect, useId, useState } from "react";
+import { Fragment, useEffect, useId, useState } from "react";
 import type { CommitApplyKind, CommitSelection, FileStatus, Stash } from "@/bindings";
 import { attachDocument } from "@/editor/api";
 import { executeAction } from "@/platform/actions";
-import { call, commands, IpcError, isTauri } from "@/platform/ipc";
+import { call, commands, IpcError, isCancelled, isTauri, nextRequestId } from "@/platform/ipc";
+import { commandSession } from "@/platform/hostCommands";
 import { Button, Checkbox, Dialog, Input, Radio, T } from "@/ui";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { upsertTaskSoon } from "@/workbench/tasks";
+import { deleteNotice, deleteToTrash } from "@/workbench/trashDelete";
 import { groupOf, remainingOverrides, renamedFromPath } from "./changes";
 import { runCommitChecks, runCommitModifications, syncCommitEdits } from "./commitChecks";
 import { commitTargetsGit, contributedCheckProblems, currentPlan, selectionOf } from "./commitSelection";
@@ -23,6 +25,7 @@ import { workflowSettings } from "@/platform/workflowSettings";
 import { useTodoSettings } from "@/platform/todo";
 import { todoFilterSelection } from "@/platform/todoFilterSelection";
 import { notifyFileOperation } from "@/platform/fileOps";
+import { hostTrash } from "@/platform/trash";
 import { useProject } from "@/platform/project";
 import { confirmDialog, openDialog } from "./dialogs";
 import { validateBranchName } from "./branchOps";
@@ -39,14 +42,25 @@ import { controlLabel, controlOperation } from "./operations";
 import { FileChecklist } from "./shelf";
 import { reloadLog } from "./logStore";
 import { closeCommittedDiffs } from "./committedDiffs";
-import { currentRepo, loadStashes, refreshNow, repoName, repoOf, rootOfKind, useVcs, vcsKindOf } from "./store";
+import {
+  currentRepo,
+  freezeLocalChanges,
+  loadStashes,
+  refreshNow,
+  repoName,
+  repoOf,
+  rootOfKind,
+  scheduleRefresh,
+  useVcs,
+  vcsKindOf,
+} from "./store";
 import styles from "./common.module.css";
 import rollbackStyles from "./RollbackDialog.module.css";
 import unstashStyles from "./UnstashDialog.module.css";
 import { tx, txTemplate } from "@/platform/i18n";
 import type { EarlierAmend } from "./amendTargets";
 import { inspectSubmoduleRollback } from "./submoduleRollback";
-import { bulkStagePaths, stashableRoots, stagingAreaOn } from "./staging";
+import { bulkStagePaths, hasIndex, isIntentToAdd, stashableRoots, stagingAreaOn } from "./staging";
 
 export function firstLine(message: string): string {
   return (
@@ -154,6 +168,14 @@ export async function checkCommitChanges(): Promise<void> {
 }
 
 let commitTaskSeq = 0;
+/** The in-flight Commit, so its progress Cancel can stop `vcs_commit` through `cancel_request`. */
+let activeCommit: { cancelled: boolean; request: number | null } | null = null;
+
+function cancelActiveCommit() {
+  if (!activeCommit) return;
+  activeCommit.cancelled = true;
+  if (activeCommit.request != null) void commands.cancelRequest(activeCommit.request).catch(() => {});
+}
 
 async function runCommitOperation(
   operation: "commit" | "check",
@@ -165,17 +187,22 @@ async function runCommitOperation(
   useCommit.setState({ operation });
   // The checks, hooks and commit show as one background task in the status bar, as in IDEA.
   const task = operation === "commit" ? { id: `vcs.commit:${++commitTaskSeq}`, title: tx("Committing…") } : null;
-  if (task) upsertTaskSoon({ ...task, message: null, fraction: null, done: false });
+  if (task) {
+    activeCommit = { cancelled: false, request: null };
+    upsertTaskSoon({ ...task, message: null, fraction: null, done: false, cancel: cancelActiveCommit });
+  }
   try {
     return await prepareAndCommit(operation === "check", onEmpty, requireSyncChecks);
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") return;
+    if (isCancelled(error)) return;
     const message = errorMessage(error);
     logConsole("err", message);
     notifications().notify({ group: "vcs", level: "error", title: message });
     return undefined;
   } finally {
     if (task) upsertTaskSoon({ ...task, message: null, fraction: 1, done: true });
+    activeCommit = null;
     useCommit.setState({ operation: null });
   }
 }
@@ -401,17 +428,24 @@ async function prepareAndCommit(
   const gitRoots = selection.repositories.map((r) => r.root || null).filter((root) => vcsKindOf(root) === "git");
   if (gitRoots.length && !(await ensureCommitIdentity(gitRoots, amend))) return undefined;
   if (!current()) return;
+  if (activeCommit?.cancelled) return undefined;
   const testTargets: { repo: string; id: string; replaced: string | null }[] = [];
   const committed = await runOp(
     amend ? "Amend commit" : "Commit",
     async () => {
       const commits: CommittedRepository[] = [];
       for (const repo of selection.repositories) {
+        if (activeCommit?.cancelled) throw new IpcError({ kind: "cancelled", message: "Cancelled" });
         const root = repo.root || null;
         const checkRoot = root ?? useVcs.getState().root;
         const replaced = amend && checkRoot ? (useVcs.getState().heads[checkRoot]?.headCommit ?? null) : null;
+        const request = nextRequestId();
+        if (activeCommit) activeCommit.request = request;
+        if (activeCommit?.cancelled) void commands.cancelRequest(request).catch(() => {});
         // oxlint-disable-next-line no-await-in-loop -- commits are ordered per repository: each reads its head just before committing, and results are collected in order
-        const id = await call(commands.vcsCommit(root, message.trim(), repo.options));
+        const id = await call(commands.vcsCommit(root, message.trim(), repo.options, request)).finally(() => {
+          if (activeCommit?.request === request) activeCommit.request = null;
+        });
         commits.push({ repo: root, id });
         if (postpone && checkRoot && projectIsOpen()) {
           if (staticChecks)
@@ -443,6 +477,7 @@ async function prepareAndCommit(
     },
     {
       onError: (_message, error) => {
+        if (isCancelled(error)) return true;
         const data = error instanceof IpcError ? error.data : null;
         if (draft.amendTarget && data?.type === "amendConflict" && projectIsOpen()) {
           offerAmendRecovery(data.commit, draft.amendTarget, projectIsOpen, () => {
@@ -507,11 +542,49 @@ function finishCommitDraft(
   });
 }
 
-/** Delete… on unversioned files in the Changes view, as in IDEA: they move to the Trash. */
+async function deleteMany(paths: string[], permanently: boolean) {
+  const session = commandSession();
+  if (session && !session.commands.includes("fs_delete_many")) return null;
+  const request = nextRequestId();
+  let cancelled = false;
+  const task = {
+    id: `vcs-delete-${request}`,
+    title: tx("Delete"),
+    message: null,
+    fraction: null,
+    cancel: () => {
+      cancelled = true;
+      void commands.cancelRequest(request);
+    },
+  };
+  upsertTaskSoon({ ...task, done: false });
+  try {
+    const errors = await call(commands.fsDeleteMany(paths, permanently, request));
+    return errors.map((error) => (error ? { error: new IpcError(error) } : { value: null }));
+  } catch (error) {
+    // The desktop advertises its own command list. Only a missing method guarantees nothing ran.
+    if (
+      session &&
+      commandSession() === session &&
+      error instanceof IpcError &&
+      (error.kind === "protocol" || error.kind === "unavailable") &&
+      error.message.includes("command fs_delete_many is not available remotely")
+    )
+      return cancelled ? [] : null;
+    throw error;
+  } finally {
+    upsertTaskSoon({ ...task, done: true });
+  }
+}
+
 /** Delete… in the Changes view: moves the files to the Trash (a tracked file then shows as deleted). */
 export async function deleteFiles(paths: readonly string[]) {
   if (!paths.length) return;
+  const session = commandSession();
   const question = paths.length === 1 ? tx`Delete '${baseName(paths[0]!)}'?` : tx`Delete ${paths.length} items?`;
+  const trash = await hostTrash();
+  if (commandSession() !== session) return;
+  const permanently = trash === "none";
   const ok = await confirmDialog({
     title: "Delete",
     okLabel: "Delete",
@@ -519,19 +592,35 @@ export async function deleteFiles(paths: readonly string[]) {
     message: (
       <>
         {question}
-        <br />
-        <T>Items are moved to the Trash.</T>
+        {deleteNotice(trash).map((line) => (
+          <Fragment key={line}>
+            <br />
+            {line}
+          </Fragment>
+        ))}
       </>
     ),
   });
-  if (!ok) return;
-  await runOp("Delete", async () => {
-    for (const path of paths) {
-      // oxlint-disable-next-line no-await-in-loop -- deletes and their notifications are issued per path so the UI reports them in selection order
-      await call(commands.fsDelete(path));
-      notifyFileOperation({ kind: "deleted", paths: [path] });
-    }
-  });
+  if (!ok || commandSession() !== session) return;
+  await runOp(
+    "Delete",
+    async () => {
+      const thaw = freezeLocalChanges();
+      const { deleted, failed } = await deleteToTrash(
+        paths,
+        (path, permanent) => call(commands.fsDelete(path, permanent)),
+        permanently,
+        deleteMany,
+      ).finally(() => {
+        thaw();
+        scheduleRefresh(0);
+      });
+      if (deleted.length) notifyFileOperation({ kind: "deleted", paths: deleted.map((item) => item.path) });
+      if (failed.length)
+        throw new Error(failed.map(({ path, error }) => `${baseName(path)}: ${errorMessage(error)}`).join("\n"));
+    },
+    { refresh: false },
+  );
 }
 
 /** Files the Rollback action applies to by default. */
@@ -554,6 +643,11 @@ export function rollbackCandidates(
   });
 }
 
+// Git stores an empty placeholder for intent-to-add. Restoring it would overwrite the working file.
+function rollbackKind(file: FileStatus) {
+  return isIntentToAdd(file) && hasIndex(file.path) ? "added" : effectiveKind(file);
+}
+
 /**
  * Paths to unstage and to discard for Rollback. A staged rename rolls back both
  * sides (the old file is restored); added files become unversioned after
@@ -568,11 +662,11 @@ export function rollbackPlan(
   for (const f of files) {
     const path = stripSlash(f.path);
     const from = f.staged === "renamed" ? renamedFromPath(f) : null;
-    if (f.staged) unstage.push(path, ...(from ? [from] : []));
+    const added = rollbackKind(f) === "added";
+    // Git removes the index entry first. An indexless working copy only needs unstage to keep the file.
+    if (f.staged || (added && (hasIndex(path) || !deleteAdded))) unstage.push(path, ...(from ? [from] : []));
     if (from) discard.push(path, from);
-    else if (effectiveKind(f) !== "added" || deleteAdded) discard.push(path);
-    // Added with no index to take it out of (a Subversion working copy's file): unscheduled, kept.
-    else if (!f.staged) unstage.push(path);
+    else if (!added || deleteAdded) discard.push(path);
   }
   return { unstage, discard };
 }
@@ -623,10 +717,10 @@ function RollbackDialog({
     return !plan || plan.indexPaths.length || (checkout && plan.worktree.length);
   });
   const normal = chosen.filter((file) => !submodules?.has(file.path));
-  const addedFiles = normal.some((file) => effectiveKind(file) === "added");
+  const addedFiles = normal.some((file) => rollbackKind(file) === "added");
   const counts = { added: 0, modified: 0, deleted: 0 };
   for (const file of chosen) {
-    const kind = scope === "unstaged" ? file.unstaged : effectiveKind(file);
+    const kind = scope === "unstaged" ? file.unstaged : rollbackKind(file);
     counts[kind === "added" || kind === "deleted" ? kind : "modified"]++;
   }
   const { added, modified, deleted } = counts;

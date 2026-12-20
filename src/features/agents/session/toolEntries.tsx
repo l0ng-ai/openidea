@@ -1,4 +1,4 @@
-import type { AgentEntry, AgentPlanItem } from "@/bindings";
+import type { AgentEntry, AgentPlanItem, AgentToolDiff } from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import { basename } from "@/platform/project";
 import { Icon, IconButton, Spinner, T, copyText, fileIconName } from "@/ui";
@@ -16,6 +16,7 @@ import { useRevealedText } from "../reveal";
 import { toolDuration, toolRun } from "../timeline";
 import { cancelTask, useAgents } from "../store";
 import { acceptTaskFile, openChangeDiff, rollbackTaskFile } from "./ChangesTab";
+import { EditPreview } from "./EditPreview";
 import { Fold } from "./Folds";
 import { liveTool } from "./conversationRows";
 import { commandTitle, type RowTask, shortTitle, useNow } from "./shared";
@@ -44,14 +45,18 @@ function thoughtPreview(text: string): string {
 }
 
 /** The agent's reasoning: open while it streams, folded after, as Settings › Agents › Chat says. */
-export function ThoughtEntry({
+export const ThoughtEntry = memo(function ThoughtEntry({
   task,
+  sessionKey,
+  entryIndex,
   text,
   took,
   working,
   onDiagramDrawn,
 }: {
   task: RowTask;
+  sessionKey?: string;
+  entryIndex?: number;
   text: string;
   /** How long the finished thought took, when its times are known. */
   took: number | null;
@@ -66,7 +71,7 @@ export function ThoughtEntry({
     if (working && open) onDiagramDrawn();
   }, [shown, working, open, onDiagramDrawn]);
   return (
-    <div className={clsx(styles.process, styles.thoughtEntry)}>
+    <div className={clsx(styles.process, styles.thoughtEntry)} data-entry-index={entryIndex}>
       <Fold
         className={clsx(styles.thought, thinking === "auto" && working && styles.thoughtLive)}
         open={open}
@@ -87,12 +92,21 @@ export function ThoughtEntry({
         }
       >
         <div className={styles.thoughtBody}>
-          <Markdown text={shown} streaming={working} cwd={task.cwd} onDiagramDrawn={onDiagramDrawn} />
+          <Markdown
+            text={shown}
+            streaming={working}
+            cwd={task.cwd}
+            projectRoot={task.projectRoot}
+            isolation={task.isolation}
+            sessionKey={sessionKey ?? task.id}
+            entryIndex={entryIndex}
+            onDiagramDrawn={onDiagramDrawn}
+          />
         </div>
       </Fold>
     </div>
   );
-}
+});
 
 /**
  * Where the title names `path`: the whitespace-delimited word that ends with its file name
@@ -129,7 +143,7 @@ function hunkNewLine(line: string): number | null {
 }
 
 /** Renders unified diff lines from tool output with theme diff tokens; falls back to plain output. */
-function InlineDiffOutput({ text, onOpenLine }: { text: string; onOpenLine?: (line: number) => void }) {
+export function InlineDiffOutput({ text, onOpenLine }: { text: string; onOpenLine?: (line: number) => void }) {
   const tx = useTx();
   const lines = text.split("\n");
   const looksLikeDiff = lines.some((l) => l.startsWith("@@ ") || l.startsWith("+++ ") || l.startsWith("--- "));
@@ -227,85 +241,74 @@ function SearchOutput({ text, cwd }: { text: string; cwd: string }) {
   );
 }
 
-export const ToolEntry = memo(function ToolEntry({
+export function EditCards({
   task,
+  diffs,
   entry,
+  entryIndex,
+  live = false,
+  isFailed = false,
 }: {
   task: RowTask;
-  entry: Extract<AgentEntry, { type: "tool" }>;
+  diffs: AgentToolDiff[];
+  entry?: Extract<AgentEntry, { type: "tool" }>;
+  entryIndex?: number;
+  live?: boolean;
+  isFailed?: boolean;
 }) {
-  const { expandToolOutput } = useAgentSettings();
   const tx = useTx();
-  const live = liveTool(entry);
-  const took = toolDuration(entry);
-  const run = entry.kind === "execute" ? toolRun(entry) : null;
-  // Commands lose the `cd <dir> &&` agents start them with; another folder shows as a tag.
-  const commandText = entry.command?.trim() || run?.command || null;
-  const fullTitle = (entry.kind === "execute" && commandText) || entry.title || entry.kind;
-  const { title, dir } =
-    entry.kind === "execute"
-      ? commandTitle(task, commandText, fullTitle)
-      : { title: shortTitle(task, entry.title || entry.kind), dir: null };
-  const isExecuteCard = entry.kind === "execute";
-  const isEditCard = entry.diffs.length > 0;
-  const isCard = isExecuteCard || isEditCard;
-  const isFailed = entry.status === "failed" || (run?.exitCode != null && run.exitCode !== 0);
-  const liveChanges = useAgents((s) => (isEditCard ? s.changes.get(task.id) : undefined));
-  const quietRef = useRef<HTMLDivElement>(null);
-  const hasQuietLocations = !isCard && entry.locations.length > 0;
-  useEffect(
-    () => (hasQuietLocations && quietRef.current ? referenceHover(quietRef.current) : undefined),
-    [hasQuietLocations],
-  );
+  const { expandToolOutput } = useAgentSettings();
+  const liveChanges = useAgents((s) => s.changes.get(task.id));
   const openLocation = (path: string, line?: number) =>
     openPathLink({
       path: isAbsolute(path) ? path : `${task.cwd}/${path}`,
       line,
     });
 
-  // Weight 2A: Edit card (rounded bordered card, file icon, diffstat, hover actions, inline diff body).
-  if (isEditCard) {
-    const primary = entry.diffs[0]!;
-    const primaryName = basename(primary.path);
-    const primaryFull = isAbsolute(primary.path) ? primary.path : `${task.cwd}/${primary.path}`;
-    const relFull = shortTitle(task, primary.path);
+  const renderEdit = (diff: AgentToolDiff, index: number) => {
+    const foldId = entry ? `edit:${entry.id}:${index}:${diff.path}` : `observed:${entryIndex}:${diff.path}`;
+    const output = index === diffs.length - 1 ? entry?.output : null;
+    const fileName = basename(diff.path);
+    const fullPath = isAbsolute(diff.path) ? diff.path : `${task.cwd}/${diff.path}`;
+    const openDiff = () => {
+      void openChangeDiff(task, fullPath);
+    };
+    const relFull = shortTitle(task, diff.path);
     const slash = relFull.lastIndexOf("/");
     const relDir = slash > 0 ? relFull.slice(0, slash) : "";
-    const liveChange = liveChanges?.find(
-      (c) => c.path === primary.path || c.path === primaryFull || c.relPath === relFull,
-    );
-    const canQuickReview = entry.diffs.length === 1 && !live && !isFailed && !!liveChange;
+    const liveChange = liveChanges?.find((c) => c.path === diff.path || c.path === fullPath || c.relPath === relFull);
+    const deleted = entry?.kind === "delete" || liveChange?.kind === "deleted";
+    const canQuickReview = !!entry && diffs.length === 1 && !live && !isFailed && !!liveChange;
     const cardHead = (
       <>
-        <Icon name={fileIconName(primaryName, primary.path)} size={14} className={styles.toolKindIcon} />
+        <Icon name={fileIconName(fileName, diff.path)} size={14} className={styles.toolKindIcon} />
         <button
           type="button"
           className={styles.toolCardFile}
-          title={primary.path}
+          title={diff.path}
           onClick={(e) => {
             e.preventDefault();
-            openLocation(primary.path);
+            if (deleted) openDiff();
+            else openLocation(diff.path);
           }}
         >
-          {primaryName}
+          {fileName}
         </button>
         {relDir && <span className={styles.toolCardDir}>{relDir}</span>}
-        {entry.diffs.map((d) => (
+        {(diff.added > 0 || diff.removed > 0) && (
           <button
-            key={d.path}
             type="button"
             className={styles.toolDiff}
-            title={d.path}
+            title={tx("Open Diff")}
             onClick={(e) => {
               e.preventDefault();
-              void openChangeDiff(task, d.path);
+              openDiff();
             }}
           >
-            {entry.diffs.length > 1 && <span className={styles.toolCardMultiName}>{basename(d.path)} </span>}
-            {d.added > 0 && <span className={styles.added}>+{d.added}</span>}{" "}
-            {d.removed > 0 && <span className={styles.removed}>−{d.removed}</span>}
+            {diff.added > 0 && <span className={styles.added}>+{diff.added}</span>}{" "}
+            {diff.removed > 0 && <span className={styles.removed}>−{diff.removed}</span>}
           </button>
-        ))}
+        )}
         <span className={styles.toolEnd}>
           {live && <Spinner size={10} className={styles.toolSpinner} label={tx("Running")} />}
           {!live && isFailed && <Icon name="error" size={12} className={styles.toolFailedIcon} />}
@@ -346,7 +349,7 @@ export const ToolEntry = memo(function ToolEntry({
               onClick={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                void openChangeDiff(task, primary.path);
+                openDiff();
               }}
             />
           </span>
@@ -354,31 +357,88 @@ export const ToolEntry = memo(function ToolEntry({
       </>
     );
     const cardClass = clsx(styles.process, styles.toolEntry, styles.toolCard, isFailed && styles.toolCardFailed);
-    if (!entry.output) {
-      return (
-        <div className={cardClass}>
-          <div className={styles.toolCardHeader}>{cardHead}</div>
-        </div>
-      );
-    }
+    const showOutput = output && output.trim() !== diff.preview?.patch.trim();
+    const body = diff.preview || showOutput;
     return (
-      <div className={cardClass}>
-        <Fold
-          className={styles.toolDetails}
-          open={live || expandToolOutput}
-          summary={
-            <summary className={styles.toolCardHeader}>
-              <Icon name="chevron-right" size={12} className={styles.toolChevron} />
-              {cardHead}
-            </summary>
-          }
-        >
-          <InlineDiffOutput
-            text={entry.output}
-            onOpenLine={entry.diffs.length === 1 ? (line) => openLocation(primary.path, line) : undefined}
-          />
-        </Fold>
+      <div className={cardClass} data-entry-index={entryIndex} key={foldId}>
+        {!body ? (
+          <div className={styles.toolCardHeader}>{cardHead}</div>
+        ) : (
+          <Fold
+            className={styles.toolDetails}
+            id={foldId}
+            open={expandToolOutput || (live && !!showOutput)}
+            summary={
+              <summary className={styles.toolCardHeader}>
+                <Icon name="chevron-right" size={12} className={styles.toolChevron} />
+                {cardHead}
+              </summary>
+            }
+          >
+            {diff.preview && (
+              <EditPreview path={fullPath} preview={diff.preview} openDiff={openDiff} deleted={deleted} />
+            )}
+            {showOutput && (
+              <InlineDiffOutput
+                text={output}
+                onOpenLine={diffs.length === 1 ? (line) => openLocation(diff.path, line - 1) : undefined}
+              />
+            )}
+          </Fold>
+        )}
       </div>
+    );
+  };
+  return <>{diffs.map(renderEdit)}</>;
+}
+
+export const ToolEntry = memo(function ToolEntry({
+  task,
+  entry,
+  entryIndex,
+}: {
+  task: RowTask;
+  entry: Extract<AgentEntry, { type: "tool" }>;
+  entryIndex?: number;
+}) {
+  const { expandToolOutput } = useAgentSettings();
+  const tx = useTx();
+  const live = liveTool(entry);
+  const took = toolDuration(entry);
+  const run = entry.kind === "execute" ? toolRun(entry) : null;
+  // Commands lose the `cd <dir> &&` agents start them with; another folder shows as a tag.
+  const commandText = entry.command?.trim() || run?.command || null;
+  const fullTitle = (entry.kind === "execute" && commandText) || entry.title || entry.kind;
+  const { title, dir } =
+    entry.kind === "execute"
+      ? commandTitle(task, commandText, fullTitle)
+      : { title: shortTitle(task, entry.title || entry.kind), dir: null };
+  const isExecuteCard = entry.kind === "execute";
+  const isEditCard = entry.diffs.length > 0;
+  const isCard = isExecuteCard || isEditCard;
+  const isFailed = entry.status === "failed" || (run?.exitCode != null && run.exitCode !== 0);
+  const quietRef = useRef<HTMLDivElement>(null);
+  const hasQuietLocations = !isCard && entry.locations.length > 0;
+  useEffect(
+    () => (hasQuietLocations && quietRef.current ? referenceHover(quietRef.current) : undefined),
+    [hasQuietLocations],
+  );
+  const openLocation = (path: string, line?: number) =>
+    openPathLink({
+      path: isAbsolute(path) ? path : `${task.cwd}/${path}`,
+      line,
+    });
+
+  if (isEditCard) {
+    return (
+      <EditCards
+        task={task}
+        diffs={entry.diffs}
+        entry={entry}
+        entryIndex={entryIndex}
+        live={live}
+        isFailed={isFailed}
+      />
     );
   }
 
@@ -434,13 +494,13 @@ export const ToolEntry = memo(function ToolEntry({
     );
     if (!commandText && !entry.output) {
       return (
-        <div className={cardClass}>
+        <div className={cardClass} data-entry-index={entryIndex}>
           <div className={styles.toolCardHeader}>{termHead}</div>
         </div>
       );
     }
     return (
-      <div className={cardClass}>
+      <div className={cardClass} data-entry-index={entryIndex}>
         <Fold
           className={styles.toolDetails}
           id={`command:${entry.id}`}
@@ -550,7 +610,7 @@ export const ToolEntry = memo(function ToolEntry({
   const className = clsx(styles.process, styles.toolEntry, !isCard && styles.toolQuiet);
   if (!entry.output)
     return (
-      <div ref={quietRef} className={className}>
+      <div ref={quietRef} className={className} data-entry-index={entryIndex}>
         <div className={styles.tool}>
           <span className={styles.toolChevronSpacer} aria-hidden="true" />
           {head}
@@ -558,7 +618,7 @@ export const ToolEntry = memo(function ToolEntry({
       </div>
     );
   return (
-    <div ref={quietRef} className={className}>
+    <div ref={quietRef} className={className} data-entry-index={entryIndex}>
       <Fold
         className={styles.toolDetails}
         open={live || expandToolOutput}
@@ -599,11 +659,15 @@ function SubagentStatusIcon({ status }: { status: SubagentEntry["status"] }) {
 /** A subagent in its parent's conversation: what it does, its latest step, what it was asked and answered. */
 export function SubagentCard({
   task,
+  sessionKey,
+  entryIndex,
   entry,
   onOpen,
   onDiagramDrawn,
 }: {
   task: RowTask;
+  sessionKey?: string;
+  entryIndex?: number;
   entry: SubagentEntry;
   onOpen: () => void;
   onDiagramDrawn: () => void;
@@ -685,6 +749,8 @@ export function SubagentCard({
               streaming={working}
               cwd={task.cwd}
               task={task}
+              sessionKey={sessionKey}
+              entryIndex={entryIndex}
               onDiagramDrawn={onDiagramDrawn}
             />
           </div>
@@ -695,9 +761,10 @@ export function SubagentCard({
 }
 
 /** Steps of an agent plan, shared between the inline fold and the composer activity drawer. */
-export function PlanList({ items }: { items: readonly AgentPlanItem[] }) {
+export function PlanList({ items, explanation }: { items: readonly AgentPlanItem[]; explanation?: string | null }) {
   return (
     <div className={styles.planList}>
+      {explanation && <div className={styles.planGoal}>{explanation}</div>}
       {items.map((item, i) => (
         <div
           // oxlint-disable-next-line react/no-array-index-key -- plan items can repeat; position is the identity
@@ -729,9 +796,11 @@ export function PlanList({ items }: { items: readonly AgentPlanItem[] }) {
 /** A quiet collapsible row for an agent's plan update, expandable to inspect every step. */
 export const PlanEntry = memo(function PlanEntry({
   items,
+  explanation,
   foldId,
 }: {
   items: readonly AgentPlanItem[];
+  explanation?: string | null;
   foldId?: string;
 }) {
   const tx = useTx();
@@ -740,7 +809,8 @@ export const PlanEntry = memo(function PlanEntry({
   const current =
     items.find((item) => item.status === "in_progress") ?? items.find((item) => item.status !== "completed") ?? null;
   const label = tx`Plan ${done}/${items.length}`;
-  const fullSummary = current ? `${label} · ${current.content}` : label;
+  const headline = explanation ?? current?.content ?? null;
+  const fullSummary = headline ? `${label} · ${headline}` : label;
   return (
     <div className={styles.toolEntry}>
       <Fold
@@ -751,13 +821,13 @@ export const PlanEntry = memo(function PlanEntry({
             <Icon name="chevron-right" size={12} className={styles.toolChevron} />
             <Icon name="todo" size={13} className={styles.toolKindIcon} />
             <span className={styles.planSummaryLabel}>{label}</span>
-            {current && (
+            {headline && (
               <>
                 <span className={styles.planSummarySep} aria-hidden="true">
                   ·
                 </span>
                 <span className={styles.planSummaryCurrent} title={fullSummary}>
-                  {current.content}
+                  {headline}
                 </span>
               </>
             )}
@@ -765,7 +835,7 @@ export const PlanEntry = memo(function PlanEntry({
         }
       >
         <div className={styles.planBody}>
-          <PlanList items={items} />
+          <PlanList items={items} explanation={explanation} />
         </div>
       </Fold>
     </div>

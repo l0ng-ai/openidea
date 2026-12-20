@@ -2,10 +2,11 @@ import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { snippet } from "@codemirror/autocomplete";
 import type { DbCompletion } from "@/platform/ipc";
-import { analyze, templateContexts, valuesSlot } from "./analyze";
+import { analyze, analyzeInserts, templateContexts, valuesSlot } from "./analyze";
 import { aliasFor, quoteIdent, sqlCandidates, type SqlCandidate } from "./complete";
+import { expandColumnList } from "./expand";
 import { identName, inLiteral, lex } from "./lexer";
-import { DATA_TYPES, statementStarters, type SqlDriver } from "./dialect";
+import { DATA_TYPES, isReserved, statementStarters, type SqlDriver } from "./dialect";
 import { bindParams, findParams, unbindRange } from "./params";
 import { SqlResolver } from "./resolve";
 import { jdbcDialect } from "../vendors";
@@ -67,6 +68,82 @@ const model: DbCompletion = {
     },
   ],
 };
+
+describe("Expand column list", () => {
+  function expand(sql: string, catalog = model, driver: SqlDriver = "sqlite") {
+    const text = sql.replace("|", "");
+    const change = expandColumnList(text, sql.indexOf("|"), driver, catalog);
+    return change && text.slice(0, change.from) + change.insert + text.slice(change.to);
+  }
+
+  it("expands the star on either side of the caret, in catalog order", () => {
+    expect(expand("SELECT |* FROM users")).toBe("SELECT id, email, name, created_at FROM users");
+    expect(expand("select distinct *| from main.products;")).toBe("select distinct id, title from main.products;");
+  });
+
+  it("keeps aliases and qualifies each side of a join", () => {
+    const from = ' FROM users AS "User Info" JOIN products p ON p.id = "User Info".id';
+    expect(expand("SELECT *|" + from)).toBe(
+      'SELECT "User Info".id, "User Info".email, "User Info".name, "User Info".created_at, p.id, p.title' + from,
+    );
+    expect(expand("SELECT 1, p.|*, 2" + from)).toBe("SELECT 1, p.id, p.title, 2" + from);
+  });
+
+  it("limits expansion to the current query block and statement", () => {
+    const sql = "SELECT * FROM users; SELECT * FROM orders WHERE EXISTS (SELECT *| FROM products)";
+    expect(expand(sql)).toBe(sql.replace("*|", "id, title"));
+    expect(expand("SELECT id, name FROM users UNION ALL SELECT *| FROM products")).toBe(
+      "SELECT id, name FROM users UNION ALL SELECT id, title FROM products",
+    );
+    expect(expand("INSERT INTO users (id, name) SELECT *| FROM products")).toBe(
+      "INSERT INTO users (id, name) SELECT id, title FROM products",
+    );
+  });
+
+  it("includes tables after a join condition in a mixed FROM list", () => {
+    const from = " FROM products p JOIN big_orders b ON p.id = b.id, products q";
+    expect(expand("SELECT *|" + from)).toBe("SELECT p.id, p.title, b.id, b.user_id, b.total, q.id, q.title" + from);
+  });
+
+  it("uses the active schema and quotes column names for the dialect", () => {
+    const catalog = {
+      ...model,
+      defaultSchema: "other",
+      tables: [...model.tables, { ...model.tables[0]!, schema: "other", columns: [col("order"), col("Full Name")] }],
+    };
+    expect(expand("SELECT u.*| FROM users u", catalog, "postgres")).toBe(
+      'SELECT u."order", u."Full Name" FROM users u',
+    );
+    expect(expand("SELECT *| FROM users", catalog, "mysql")).toBe("SELECT `order`, `Full Name` FROM users");
+    expect(expand("SELECT *| FROM main.users", catalog)).toBe("SELECT id, email, name, created_at FROM main.users");
+    expect(expand("SELECT *| FROM users", { ...catalog, defaultSchema: "" })).toBeNull();
+    expect(expand("SELECT *| FROM users", { ...catalog, defaultSchema: "missing" })).toBeNull();
+    expect(expand("SELECT *| FROM users", { ...model, tables: [{ ...model.tables[0]!, columns: [] }] })).toBeNull();
+  });
+
+  it.each([
+    "SELECT COUNT(*|) FROM users",
+    "SELECT 2 *| 3 FROM users",
+    "SELECT '*|' FROM users",
+    "SELECT /* *| */ id FROM users",
+    "SELECT *| FROM missing",
+    "SELECT *| FROM users JOIN missing ON true",
+    "SELECT *| FROM users JOIN",
+    "SELECT *| FROM users JOIN (SELECT id FROM products) ON true",
+    "SELECT *| FROM users u JOIN products u ON true",
+    "SELECT *| FROM users AS u(a, b, c, d)",
+    "WITH users AS (SELECT id FROM products) SELECT *| FROM users",
+    "SELECT x.*| FROM users u",
+    "SELECT *| FROM users JOIN orders USING (id)",
+    "SELECT *| FROM users NATURAL JOIN orders",
+    "SELECT *| EXCLUDE (name) FROM users",
+    "SELECT *| FROM (SELECT * FROM users) u",
+    "SELECT *| FROM users()",
+    "SELECT *| FROM users() u",
+  ])("leaves %s alone", (sql) => {
+    expect(expand(sql)).toBeNull();
+  });
+});
 
 /** Analysis at the `|` of `sql`. */
 function at(sql: string, driver: SqlDriver = "sqlite") {
@@ -142,6 +219,18 @@ describe("DuckDB SQL", () => {
     expect(labels(candidates)).not.toContain("email");
     expect(candidates.every((c) => c.kind === "column")).toBe(true);
     expect(labels(complete("select * excl| from orders", "jdbc"), "keyword")).not.toContain("exclude");
+  });
+
+  it("quotes SQL Server's reserved words, and only there", () => {
+    for (const word of ["Plan", "rule", "File", "Key", "Open", "User"]) {
+      expect(quoteIdent(word, "sqlServer"), word).toBe(`"${word}"`);
+      expect(isReserved(word, "sqlServer"), word).toBe(true);
+    }
+    expect(quoteIdent("plan", "postgres")).toBe("plan");
+    expect(isReserved("Plan", "postgres")).toBe(false);
+    // Called like functions, so no reserved words.
+    for (const word of ["COALESCE", "CONVERT", "NULLIF"]) expect(isReserved(word, "sqlServer"), word).toBe(false);
+    expect(quoteIdent("Name", "sqlServer")).toBe("Name");
   });
 
   it("completes table functions and preserves spelling of identifiers using DuckDB quoting", () => {
@@ -819,10 +908,85 @@ describe("live template contexts", () => {
   });
 });
 
+describe("INSERT SELECT column correspondence", () => {
+  const project = (sql: string, driver: SqlDriver = "postgres") =>
+    analyzeInserts(sql, driver).selects.map((s) => ({
+      target: s.fields.map((f) => f.text),
+      branches: s.branches.map((b) => b.map((f) => sql.slice(f.from, f.to))),
+    }));
+
+  it("uses expression boundaries, including aliases, commas in quoted strings, subqueries and DISTINCT ON", () => {
+    const sql = `WITH prep AS (SELECT 1) INSERT INTO dst ("Label", id, total, flags)
+      SELECT DISTINCT ON (x.id, x.kind) concat(x.name, ', ') AS display, (SELECT max(y) FROM nested), x.a*x.b, ARRAY[1,2]
+      FROM src x WHERE x.id > 0 RETURNING id`;
+    expect(project(sql)).toEqual([
+      {
+        target: ['"Label"', "id", "total", "flags"],
+        branches: [["concat(x.name, ', ') AS display", "(SELECT max(y) FROM nested)", "x.a*x.b", "ARRAY[1,2]"]],
+      },
+    ]);
+  });
+
+  it("pairs each positional set arm, and keeps statements and CTE definitions out of the mapping", () => {
+    const sql =
+      "INSERT INTO t(a,b) WITH z AS (SELECT p,q FROM x) SELECT q,p FROM z UNION ALL (SELECT n,m FROM y); SELECT a,b FROM t; INSERT INTO u(x) SELECT 12;";
+    expect(project(sql)).toEqual([
+      {
+        target: ["a", "b"],
+        branches: [
+          ["q", "p"],
+          ["n", "m"],
+        ],
+      },
+      { target: ["x"], branches: [["12"]] },
+    ]);
+    expect(
+      project("INSERT t(a,b) SELECT TOP (2) WITH TIES a IS DISTINCT FROM b, FORMAT(x, 'd') FROM s", "sqlServer")[0]
+        ?.branches,
+    ).toEqual([["a IS DISTINCT FROM b", "FORMAT(x, 'd')"]]);
+    expect(project("INSERT INTO t(a) (SELECT count(*) FROM s)")).toHaveLength(1);
+  });
+
+  it("avoids guessing wildcard expansion and name-based unions", () => {
+    for (const sql of [
+      "INSERT INTO t(a,b) SELECT s.*, 1 FROM s",
+      "INSERT INTO t(a,b) SELECT * FROM s",
+      "INSERT INTO t(a,b) SELECT x,y FROM s UNION ALL BY NAME SELECT y,x FROM r",
+      "INSERT INTO t(a) SELECT COLUMNS('x.*') FROM s",
+      "INSERT INTO t(a) VALUES(1)",
+    ])
+      expect(project(sql, "duckdb")).toEqual([]);
+  });
+});
+
 describe("VALUES parameter info", () => {
+  it("anchors one label per expression and stops before trailing clauses", () => {
+    const sql = `WITH src AS (SELECT 1) INSERT INTO s.t ("列", amount, active) VALUES
+      (/* cue */ 'a,;b', round(f(1, 2), 1), TRUE),
+      ('emoji 😀', ARRAY[1,2], DEFAULT) ON CONFLICT (amount) DO UPDATE SET amount = f(5, 6);
+      INSERT INTO t (c) SELECT * FROM (VALUES (9)) q;
+      INSERT INTO t (d, e) VALUES (13, `;
+    const lists = analyzeInserts(sql, "postgres").values;
+    expect(lists.map((l) => l.columns)).toEqual([
+      ["列", "amount", "active"],
+      ["d", "e"],
+    ]);
+    const points = lists.flatMap((l) => l.slots.map((s) => [s.index, s.value?.from ?? null]));
+    expect(points).toEqual([
+      [0, sql.indexOf("'a,;b'")],
+      [1, sql.indexOf("round")],
+      [2, sql.indexOf("TRUE")],
+      [0, sql.indexOf("'emoji")],
+      [1, sql.indexOf("ARRAY")],
+      [2, sql.indexOf("DEFAULT")],
+      [0, sql.indexOf("13")],
+      [1, null],
+    ]);
+    expect(valuesSlot(lists, sql.length)?.index).toBe(1);
+  });
   const slot = (sql: string) => {
     const pos = sql.indexOf("|");
-    return valuesSlot(sql.slice(0, pos) + sql.slice(pos + 1), pos, "sqlite");
+    return valuesSlot(analyzeInserts(sql.replace("|", ""), "sqlite").values, pos);
   };
   it("finds the column of the value at the caret", () => {
     expect(slot("insert into users (email, name) values ('a', |)")).toMatchObject({
@@ -914,6 +1078,72 @@ describe("resolve", () => {
     expect(at("users")).toMatchObject({ kind: "table", table: { name: "users" } });
     expect(at("u join")).toMatchObject({ kind: "alias", table: { name: "users" } });
     expect(at("user_id")).toMatchObject({ kind: "column", owner: "o", column: { dataType: "INTEGER" } });
+  });
+
+  it("ignores ClickHouse INSERT ... FORMAT inline data and bounds large single-statement resolution", () => {
+    const row = JSON.stringify({ id: 1, email: "a@example.com", nope: "x".repeat(900) });
+    const rows = Array.from({ length: 500 }, () => row).join("\n");
+    const chSql = `INSERT INTO users (id, email) FORMAT JSONEachRow\n${rows}`;
+    const t0 = performance.now();
+    const chProblems = new SqlResolver(chSql, "clickhouse", model).problems();
+    expect(performance.now() - t0).toBeLessThan(250);
+    expect(chProblems).toEqual([]);
+
+    const badCol = new SqlResolver('INSERT INTO users (missing_col) FORMAT JSONEachRow\n{"id":1}', "clickhouse", model)
+      .problems()
+      .map((p) => p.message);
+    expect(badCol).toEqual(["Unable to resolve column 'missing_col'"]);
+
+    const selProblems = new SqlResolver("SELECT nope FROM users FORMAT JSONEachRow", "clickhouse", model)
+      .problems()
+      .map((p) => p.message);
+    expect(selProblems).toEqual(["Unable to resolve column 'nope'"]);
+
+    const cteInsert = `WITH c AS (SELECT 1)) INSERT INTO users (id, email) FORMAT JSONEachRow\n${rows}`;
+    expect(new SqlResolver(cteInsert, "clickhouse", model).problems()).toEqual([]);
+
+    const formatAlias = new SqlResolver("INSERT INTO users SELECT 1 AS format FROM missing_table", "clickhouse", model)
+      .problems()
+      .map((p) => p.message);
+    expect(formatAlias).toEqual(["Unable to resolve table 'missing_table'"]);
+
+    const inputFn = new SqlResolver(
+      'INSERT INTO missing_tbl SELECT id FROM input(\'id Int32\') FORMAT JSONEachRow\n{"id":1,"nope":2}',
+      "clickhouse",
+      model,
+    )
+      .problems()
+      .map((p) => p.message);
+    expect(inputFn).toEqual(["Unable to resolve table 'missing_tbl'"]);
+
+    const csvSemicolons = new SqlResolver(
+      "INSERT INTO users (id, email) FORMAT CSV\n1;a@example.com\n2;b@example.com",
+      "clickhouse",
+      model,
+    ).problems();
+    expect(csvSemicolons).toEqual([]);
+
+    const heavySelect = `SELECT ${Array.from({ length: 4_000 }, () => "id").join(", ")} FROM users`;
+    const tName = performance.now();
+    const heavyResolver = new SqlResolver(heavySelect, "postgres", model);
+    expect(heavyResolver.problems()).toEqual([]);
+    expect(performance.now() - tName).toBeLessThan(500);
+    expect(heavyResolver.resolveAt(heavySelect.lastIndexOf("id") + 1)?.symbol).toMatchObject({
+      kind: "column",
+      name: "id",
+    });
+
+    const manyShort =
+      Array.from({ length: 4_000 }, () => "SELECT id FROM users;").join(" ") + " SELECT missing_col FROM users;";
+    const manyProblems = new SqlResolver(manyShort, "postgres", model).problems().map((p) => p.message);
+    expect(manyProblems).toEqual(["Unable to resolve column 'missing_col'"]);
+
+    const valueRow = "(1, 'a@example.com', 'User', '2026-01-01')";
+    const pgSql = `INSERT INTO users (id, email, name, created_at) VALUES ${Array.from({ length: 2000 }, () => valueRow).join(", ")};`;
+    const t1 = performance.now();
+    const pgProblems = new SqlResolver(pgSql, "postgres", model).problems();
+    expect(performance.now() - t1).toBeLessThan(250);
+    expect(pgProblems).toEqual([]);
   });
 });
 

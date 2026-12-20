@@ -15,6 +15,23 @@
   cursor: pointer;
 }
 
+/* The globe before a Spring mapping's path. */
+.urlIcon {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  height: 1lh;
+  margin: 0 var(--space-1) 0 0;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--fg-secondary);
+}
+.urlIcon:hover {
+  background: var(--bg-tree-hover);
+}
+
 /* Toolbar panel above `.http` files. */
 .toolbar {
   display: flex;
@@ -156,6 +173,13 @@
 .tabBody:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
+}
+.scriptSectionTitle {
+  margin: 0;
+  padding: var(--space-2) var(--space-2) 0;
+  font-size: var(--fs-small);
+  font-weight: var(--fw-code-bold);
+  color: var(--fg-secondary);
 }
 .pre {
   margin: 0;

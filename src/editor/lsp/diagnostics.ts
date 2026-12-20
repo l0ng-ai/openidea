@@ -11,11 +11,13 @@ import { forEachDiagnostic, linter, setDiagnostics, type Diagnostic as LintDiagn
 import type { Diagnostic, Severity } from "@/bindings";
 import { commands, ideEventsReady, isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { useRemote } from "@/platform/remote";
 import { publishLocalDiagnostics } from "@/platform/localDiagnostics";
 import { intentionsChanged, isLibraryPath, scrollbarMarks, shownAgain, type ScrollbarMark } from "@/editor/api";
 import { inlineBackground } from "@/editor/core/cm/inlineBg";
 import { rangeToOffsets } from "./positions";
 import { lspDoc } from "./lsp";
+import { javaUnresolvedTypeClass } from "./unresolvedTypes";
 import { highlightingLevelOf, setHighlightingLevel } from "@/editor/core/cm/localAppearance";
 import { showHint } from "./hint";
 import { editorPrefs } from "@/platform/editorSettings";
@@ -113,6 +115,13 @@ export function subscribeDiagnostics(path: string, l: Listener): () => void {
   };
 }
 
+function clearDiagnostics() {
+  if (!byPath.size && !stamps.size) return;
+  byPath.clear();
+  stamps.clear();
+  listeners.forEach((set) => set.forEach((l) => l()));
+}
+
 export function installDiagnosticsEvents(): () => void {
   const off = onIdeEvent("diagnostics", (e) => storeDiagnostics(e.path, e.source, e.items, true));
   // Diagnostics published before this window (re)loaded were missed: ask for them again.
@@ -124,7 +133,16 @@ export function installDiagnosticsEvents(): () => void {
   };
   if (useProject.getState().project) resend();
   const offProject = useProject.subscribe((s, prev) => {
-    if (s.project?.root !== prev.project?.root && s.project) resend();
+    if (s.project?.root === prev.project?.root) return;
+    clearDiagnostics();
+    if (s.project) resend();
+  });
+  const offRemote = useRemote.subscribe((s, prev) => {
+    const changedSession = s.session !== prev.session;
+    const lostConnection = s.lost !== null && prev.lost === null;
+    if (!prev.session || (!changedSession && !lostConnection)) return;
+    clearDiagnostics();
+    if (changedSession && s.session && useProject.getState().project) resend();
   });
   // Another inspection profile (or edits to it) re-filters every open file.
   const offProfile = subscribeInspectionProfile(() => listeners.forEach((set) => set.forEach((l) => l())));
@@ -132,6 +150,7 @@ export function installDiagnosticsEvents(): () => void {
     off();
     offProfile();
     offProject();
+    offRemote();
   };
 }
 
@@ -144,11 +163,13 @@ export interface EditorDiagnostic extends LintDiagnostic {
 /**
  * Backend diagnostics → lint diagnostics for `doc` (empty ranges widened to one character).
  * `place` gives an item's offsets in `doc` when its range refers to an earlier text.
+ * `extraClass` adds a language's own mark class beside the shared ones.
  */
 export function toLintDiagnostics(
   doc: Text,
   items: readonly Diagnostic[],
   place: (d: Diagnostic) => { from: number; to: number } = (d) => rangeToOffsets(doc, d.range),
+  extraClass?: (d: Diagnostic) => string | null,
 ): EditorDiagnostic[] {
   const out: EditorDiagnostic[] = items.map((d) => {
     let { from, to } = place(d);
@@ -161,6 +182,7 @@ export function toLintDiagnostics(
       d.unnecessary && "cm-lsp-unnecessary",
       d.deprecated && "cm-lsp-deprecated",
       isTypoStyled(d) && "cm-lsp-typo",
+      extraClass?.(d),
     ].filter(Boolean);
     return {
       from,
@@ -190,12 +212,16 @@ export interface ProblemMark extends ScrollbarMark {
   severity: Severity;
 }
 
+/** Unused code reported below a warning: only greyed out, not counted or marked (IDEA's Unused symbol). */
+export const isQuietUnused = (d: LintDiagnostic) =>
+  (d.severity === "hint" || d.severity === "info") && !!d.markClass?.includes("cm-lsp-unnecessary");
+
 /** Overview-lane (scrollbar) marks for diagnostics, errors on top. */
 export function diagnosticMarks(diags: readonly LintDiagnostic[]): ProblemMark[] {
   const out: ProblemMark[] = [];
   for (const d of diags) {
     const color = MARK_COLOR[d.severity];
-    if (!color || d.markClass?.includes("cm-lsp-unnecessary") || d.markClass?.includes("cm-lsp-typo")) continue;
+    if (!color || isQuietUnused(d) || d.markClass?.includes("cm-lsp-typo")) continue;
     out.push({
       from: d.from,
       to: d.to,
@@ -300,6 +326,8 @@ const diagnosticsSync = ViewPlugin.fromClass(
           this.view.state.doc,
           items.map(({ d }) => d),
           (d) => this.place(sourceOf.get(d)!, d),
+          // Java greys type references its server reports as unresolved.
+          this.view.state.facet(lspDoc)?.language === "java" ? javaUnresolvedTypeClass : undefined,
         );
         const tr = setDiagnostics(this.view.state, lint);
         this.view.dispatch({
@@ -326,6 +354,7 @@ const diagnosticsSync = ViewPlugin.fromClass(
 const errorEffect = {
   textDecoration: "var(--editor-error-decoration, underline wavy var(--danger))",
   WebkitTextDecoration: "var(--editor-error-decoration, underline wavy var(--danger))",
+  textDecorationThickness: "var(--editor-error-decoration-thickness, auto)",
   fontWeight: "var(--wave-error-bold, inherit)",
   fontStyle: "var(--wave-error-italic, inherit)",
   textDecorationSkipInk: "none",
@@ -335,6 +364,7 @@ const errorEffect = {
 const warningEffect = {
   textDecoration: "var(--editor-warning-decoration, underline wavy var(--warning))",
   WebkitTextDecoration: "var(--editor-warning-decoration, underline wavy var(--warning))",
+  textDecorationThickness: "var(--editor-warning-decoration-thickness, auto)",
   fontWeight: "var(--wave-warning-bold, inherit)",
   fontStyle: "var(--wave-warning-italic, inherit)",
   // Light schemes paint the warning as a background: fill the whole row like the selection
@@ -361,6 +391,7 @@ const lintTheme = EditorView.theme({
   ".cm-lintRange.cm-lsp-typo": {
     textDecoration: "var(--wave-typo-effect, underline wavy var(--wave-typo, var(--success)))",
     WebkitTextDecoration: "var(--wave-typo-effect, underline wavy var(--wave-typo, var(--success)))",
+    textDecorationThickness: "var(--wave-typo-effect-thickness, auto)",
     fontWeight: "var(--wave-typo-bold, inherit)",
     fontStyle: "var(--wave-typo-italic, inherit)",
     textDecorationSkipInk: "none",
@@ -378,17 +409,28 @@ const lintTheme = EditorView.theme({
   ".cm-lintRange.cm-lsp-deprecated": {
     textDecoration: "var(--fg-deprecated-effect, line-through var(--fg-deprecated, var(--fg-muted)))",
     WebkitTextDecoration: "var(--fg-deprecated-effect, line-through var(--fg-deprecated, var(--fg-muted)))",
+    textDecorationThickness: "var(--fg-deprecated-effect-thickness, auto)",
     fontWeight: "var(--fg-deprecated-bold, inherit)",
     fontStyle: "var(--fg-deprecated-italic, inherit)",
+  },
+  // A type reference a Java server reports as unresolved (a missing import) is muted grey over
+  // any syntax or semantic colour, like IDEA de-emphasises it; its error underline stays.
+  ".cm-lintRange.cm-lsp-unresolved-type": {
+    color: "var(--fg-unresolved, var(--fg-muted)) !important",
+  },
+  ".cm-lintRange.cm-lsp-unresolved-type *": {
+    color: "var(--fg-unresolved, var(--fg-muted)) !important",
   },
   // An error or warning on the same range (merged into one mark) keeps its underline.
   ".cm-lintRange-error.cm-lsp-typo, .cm-lintRange-error.cm-lsp-unnecessary": {
     textDecoration: "var(--editor-error-decoration, underline wavy var(--danger))",
     WebkitTextDecoration: "var(--editor-error-decoration, underline wavy var(--danger))",
+    textDecorationThickness: "var(--editor-error-decoration-thickness, auto)",
   },
   ".cm-lintRange-warning.cm-lsp-typo, .cm-lintRange-warning.cm-lsp-unnecessary": {
     textDecoration: "var(--editor-warning-decoration, underline wavy var(--warning))",
     WebkitTextDecoration: "var(--editor-warning-decoration, underline wavy var(--warning))",
+    textDecorationThickness: "var(--editor-warning-decoration-thickness, auto)",
   },
   // The active warning keeps its fill: it is an image now, which the transparent colour below
   // does not touch.

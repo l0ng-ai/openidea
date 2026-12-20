@@ -7,17 +7,36 @@
  * placeholders, typeset by the preview (`renderMath`). YAML front matter is shown
  * as a table of its top-level fields.
  */
-import { Marked, Renderer, type Token, type Tokens, type TokensList } from "marked";
+import { Marked, Renderer, type Token, type TokenizerObject, type Tokens, type TokensList } from "marked";
 import DOMPurify from "dompurify";
 import { mathExtension } from "@/editor/lsp/markdownMath";
 import { takeDetachedHtml } from "@/platform/detachedDocument";
 import { opensOtherShare } from "@/platform/paths";
 import { footnoteExtension, renderFootnotes } from "./footnotes";
+import { yieldPreviewWork } from "./previewTasks";
 
 export const ANCHOR_PREFIX = "user-content-";
 
-const escapeHtml = (s: string) =>
+export const escapeHtml = (s: string) =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/** Recognize only Live Preview's sized image form; preserve richer HTML as raw source. */
+export function sizedImageWidth(source: string): number | null {
+  const match = /^ {0,3}<img src="[^"<>\n]*" alt="[^"<>\n]*"(?: title="[^"<>\n]*")? width="([1-9]\d*)"\s*\/?>/.exec(
+    source,
+  );
+  if (!match) return null;
+  const width = Number(match[1]);
+  return Number.isSafeInteger(width) ? width : null;
+}
+
+// Keep these tags inline. Otherwise a leading <img> starts an HTML block
+// and Marked stops parsing the rest of the paragraph as Markdown.
+export const sizedImageTokenizer: TokenizerObject = {
+  html(src) {
+    return sizedImageWidth(src) === null ? false : undefined;
+  },
+};
 
 const FENCE_ATTR = "data-markdown-fence";
 export const markdownFenceMarker = Array.from(crypto.getRandomValues(new Uint32Array(4)), (value) =>
@@ -28,14 +47,29 @@ const listItemLines = new WeakMap<Tokens.ListItem, number>();
 
 export const isRenderedFence = (pre: HTMLElement): boolean => pre.hasAttribute(FENCE_ATTR);
 
-const marked = previewParser(markdownFenceMarker, false);
-const markedBreaks = previewParser(markdownFenceMarker, true);
+const previewParsers = new Map<string, Marked>();
 
-function previewParser(marker: string, breaks = false): Marked {
+function parserFor(source: string, marker = markdownFenceMarker, breaks = false): Marked {
+  // A missing delimiter in the whole input is also missing from nested blocks. Positive
+  // matches still use the normal rules, including delimiters inside literal code or HTML.
+  const blockMath = source.includes("$$") || source.includes("\\[");
+  const footnotes = source.includes("[^");
+  if (marker !== markdownFenceMarker) return previewParser(marker, breaks, blockMath, footnotes);
+  const key = `${breaks}:${blockMath}:${footnotes}`;
+  let parser = previewParsers.get(key);
+  if (!parser) {
+    parser = previewParser(marker, breaks, blockMath, footnotes);
+    previewParsers.set(key, parser);
+  }
+  return parser;
+}
+
+function previewParser(marker: string, breaks: boolean, blockMath: boolean, footnotes: boolean): Marked {
   const fenceStart = `<pre ${FENCE_ATTR}="${marker}">`;
   return new Marked({
     gfm: true,
     breaks,
+    tokenizer: sizedImageTokenizer,
     renderer: {
       listitem(item) {
         const line = listItemLines.get(item);
@@ -51,7 +85,7 @@ function previewParser(marker: string, breaks = false): Marked {
         return defaultRenderer.code(token).replace("<pre>", fenceStart);
       },
     },
-  }).use(mathExtension(), footnoteExtension(ANCHOR_PREFIX));
+  }).use(mathExtension({ blockStarts: blockMath }), footnoteExtension(ANCHOR_PREFIX, footnotes));
 }
 
 // Own instance: hooks must not leak into the hover / documentation renderer.
@@ -213,14 +247,15 @@ export type MarkdownMarkup = string | readonly MarkdownBlock[];
 function lexBlocks(body: string, parser: Marked): TokensList {
   // Marked repeatedly scans the remaining input for block boundaries. Keep the bytes of
   // standalone embedded images out of those scans and restore their URLs before rendering.
+  // Match destinations only so Marked parses the alt text, then validate the resulting tokens.
   const prefix = "openidea-embedded-image-";
   if (!body.includes(";base64,") || body.includes(prefix)) return parser.lexer(body);
   const urls: string[] = [];
   const compact = body.replace(
-    /^!\[\]\((data:image\/[\w.+-]+;base64,[A-Za-z0-9+/]{256,}={0,2})\)(?=[ \t]*\r?$)/gm,
+    /\]\((data:image\/[\w.+-]+;base64,[A-Za-z0-9+/]{256,}={0,2})\)(?=[ \t]*\r?$)/gm,
     (_, url: string) => {
       urls.push(url);
-      return `![](${prefix}${urls.length - 1})`;
+      return `](${prefix}${urls.length - 1})`;
     },
   );
   const tokens = parser.lexer(compact);
@@ -238,9 +273,9 @@ function lexBlocks(body: string, parser: Marked): TokensList {
 
 /** Top-level source ranges; an open HTML container groups its enclosed blocks. */
 export function parseMarkdownBlocks(text: string, marker = markdownFenceMarker, breaks = false): MarkdownBlock[] {
-  const parser = marker === markdownFenceMarker ? (breaks ? markedBreaks : marked) : previewParser(marker, breaks);
   const front = frontMatter(text);
   const body = front ? text.split("\n").slice(front.lines).join("\n") : text;
+  const parser = parserFor(body, marker, breaks);
   const tokens = lexBlocks(body, parser);
   const slugs = new Map<string, number>();
   let line = front?.lines ?? 0;
@@ -348,7 +383,7 @@ export function headingLine(text: string, anchor: string): number | null {
   const body = front ? text.split("\n").slice(front.lines).join("\n") : text;
   const slugs = new Map<string, number>();
   let line = front?.lines ?? 0;
-  for (const token of marked.lexer(body)) {
+  for (const token of parserFor(body).lexer(body)) {
     if (
       token.type === "heading" &&
       uniqueHeadingSlug(slugs, slugify((token as Token & { text: string }).text)) === want
@@ -381,27 +416,91 @@ export function markdownMarkupHtml(markup: MarkdownMarkup): string {
   return typeof markup === "string" ? markup : markup.map((b) => wrap(b.line, b.endLine, b.html)).join("");
 }
 
-export function createMarkdownMarkupRenderer(
-  options?: MarkdownRenderOptions,
-): (source: string | readonly MarkdownBlock[]) => MarkdownMarkup {
+export interface MarkdownMarkupRenderer {
+  (source: string | readonly MarkdownBlock[]): MarkdownMarkup;
+  renderAsync(source: readonly MarkdownBlock[], signal: AbortSignal): Promise<MarkdownMarkup>;
+}
+
+const SANITIZE_BATCH_BYTES = 48 * 1024;
+const SANITIZE_BATCH_BLOCKS = 128;
+
+function checkRenderAbort(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new DOMException("Markdown preview rendering was cancelled.", "AbortError");
+}
+
+export function createMarkdownMarkupRenderer(options?: MarkdownRenderOptions): MarkdownMarkupRenderer {
   const breaks = !!options?.breaks;
   // Sanitized wrapper contents by unsanitized block HTML; `null` for a block that leaks.
   let cache = new Map<string, string | null>();
-  return (source) => {
-    const all = typeof source === "string" ? parseMarkdownBlocks(source, markdownFenceMarker, breaks) : source;
-    const misses = [...new Set(all.map((b) => b.html).filter((html) => !cache.has(html)))];
-    for (const html of misses) if (PARSER_STATE.test(html)) cache.set(html, null);
-    if (misses.length && !all.some((b) => cache.get(b.html) === null)) sanitizeApart(misses, cache);
+  let generation = 0;
+  const prepare = (all: readonly MarkdownBlock[]) => {
+    const next = new Map(cache);
+    const misses = [...new Set(all.map((b) => b.html).filter((html) => !next.has(html)))];
+    for (const html of misses) if (PARSER_STATE.test(html)) next.set(html, null);
+    return { next, misses };
+  };
+  const finish = (
+    all: readonly MarkdownBlock[],
+    next: Map<string, string | null>,
+    job: number,
+    signal?: AbortSignal,
+  ): MarkdownMarkup => {
+    checkRenderAbort(signal);
     const kept = new Map<string, string | null>();
     for (const b of all) {
-      const clean = cache.get(b.html);
+      const clean = next.get(b.html);
       if (clean !== undefined) kept.set(b.html, clean);
     }
-    cache = kept;
-    const parts = all.map((b) => cache.get(b.html));
-    if (parts.some((part) => typeof part !== "string")) return sanitizeWhole(all);
-    return all.map((b, i) => ({ ...b, html: parts[i]! }));
+    const parts = all.map((b) => kept.get(b.html));
+    const markup = parts.some((part) => typeof part !== "string")
+      ? sanitizeWhole(all)
+      : all.map((b, i) => ({ ...b, html: parts[i]! }));
+    checkRenderAbort(signal);
+    if (job === generation) cache = kept;
+    return markup;
   };
+  const render = (source: string | readonly MarkdownBlock[]): MarkdownMarkup => {
+    const job = ++generation;
+    const all = typeof source === "string" ? parseMarkdownBlocks(source, markdownFenceMarker, breaks) : source;
+    const { next, misses } = prepare(all);
+    if (misses.length && !all.some((b) => next.get(b.html) === null)) sanitizeApart(misses, next);
+    return finish(all, next, job);
+  };
+  const renderAsync = async (all: readonly MarkdownBlock[], signal: AbortSignal): Promise<MarkdownMarkup> => {
+    checkRenderAbort(signal);
+    const job = ++generation;
+    const { next, misses } = prepare(all);
+    if (!all.some((b) => next.get(b.html) === null)) {
+      let index = 0;
+      while (index < misses.length) {
+        checkRenderAbort(signal);
+        const batch: string[] = [];
+        let bytes = 0;
+        while (index < misses.length && batch.length < SANITIZE_BATCH_BLOCKS) {
+          const html = misses[index]!;
+          // Budget UTF-16 storage; never cut an HTML block in the middle.
+          const size = html.length * 2;
+          if (batch.length && bytes + size > SANITIZE_BATCH_BYTES) break;
+          batch.push(html);
+          bytes += size;
+          index++;
+        }
+        sanitizeApart(batch, next);
+        if (batch.some((html) => typeof next.get(html) !== "string")) break;
+        if (index < misses.length) {
+          // oxlint-disable-next-line no-await-in-loop -- each batch yields before continuing the same render
+          await yieldPreviewWork(signal);
+        }
+      }
+    }
+    checkRenderAbort(signal);
+    if (all.some((b) => typeof next.get(b.html) !== "string")) {
+      // Broken isolation must retain the existing whole-document HTML parser semantics.
+      await yieldPreviewWork(signal);
+    }
+    return finish(all, next, job, signal);
+  };
+  return Object.assign(render, { renderAsync });
 }
 
 const WRAPPER_OPEN = '<div data-line="0" data-end-line="1">';
@@ -498,12 +597,29 @@ function decodeLenient(s: string): string {
   }
 }
 
+/** Normalizes an http(s) or protocol-relative image URL for opt-in remote loading, or null otherwise. */
+export function remoteImageUrl(source: string): { url: string; host: string } | null {
+  const src = source.trim();
+  if (!src || [...src].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) return null;
+  if (!/^https?:\/\//i.test(src) && !src.startsWith("//")) return null;
+  const candidate = src.startsWith("//") ? `https:${src}` : src;
+  try {
+    const parsed = new URL(candidate);
+    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.host) return null;
+    return { url: parsed.href, host: parsed.host };
+  } catch {
+    return null;
+  }
+}
+
 /** Where a link in the Markdown file `file` points. */
 export function resolveLink(file: string, href: string): LinkTarget | null {
   const h = href.trim();
   if (!h) return null;
   if (/^(https?|mailto):/i.test(h)) return { kind: "external", url: h };
   if (h.startsWith("#")) return { kind: "anchor", id: decodeLenient(h.slice(1)) };
+  // A draft has no filesystem location against which to resolve links or load media.
+  if (!file) return null;
   let rest = h;
   if (/^file:\/\//i.test(rest)) rest = rest.replace(/^file:\/\//i, "");
   else if (/^[a-z][a-z0-9+.-]*:/i.test(rest)) return null;
@@ -564,7 +680,10 @@ export function previewOffsetForLine(
 }
 
 /** Source line of the block at the top of a preview scrolled to `offset`: the first one if none is above it. */
-export function previewLineAtOffset(blocks: ReadonlyArray<{ line: number; top: number }>, offset: number): number {
+export function previewLineAtOffset(
+  blocks: ReadonlyArray<{ line: number; top: number; lineAtOffset?: (offset: number) => number | undefined }>,
+  offset: number,
+): number {
   // Read only the offsets needed for the lookup. Reading every block's layout on each
   // scroll frame stutters on dense previews, and cached offsets would miss later reflows.
   let lo = 0;
@@ -574,5 +693,6 @@ export function previewLineAtOffset(blocks: ReadonlyArray<{ line: number; top: n
     if (blocks[mid]!.top <= offset + 1) lo = mid + 1;
     else hi = mid;
   }
-  return blocks[Math.max(0, lo - 1)]?.line ?? 0;
+  const block = blocks[Math.max(0, lo - 1)];
+  return block?.lineAtOffset?.(offset) ?? block?.line ?? 0;
 }

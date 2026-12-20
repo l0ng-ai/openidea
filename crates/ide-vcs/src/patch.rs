@@ -80,6 +80,40 @@ pub(crate) fn working_patch_with_prefix(
     Ok((patch, crate::ops::parse_name_status(&names.stdout_str())))
 }
 
+fn patch_index(r: &Repo, worktree: BTreeSet<&String>) -> IdeResult<TempIndex> {
+    let index = TempIndex::new(r);
+    let env = index.env();
+    match std::fs::copy(r.gix()?.index_path(), index.path()) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            run_env(r.root(), &["read-tree", "--empty"], None, &env)?;
+        }
+        Err(error) => return Err(error.into()),
+    }
+
+    // An intent-to-add entry lets Git diff an untracked file against an absent index
+    // version, without staging its content or changing the user's index.
+    if !worktree.is_empty() {
+        let tracked = run_env(r.root(), &["ls-files", "--cached", "-z"], None, &env)?.stdout;
+        let tracked: HashSet<_> = tracked.split(|byte| *byte == 0).collect();
+        let untracked: Vec<_> = worktree
+            .into_iter()
+            .filter(|path| !tracked.contains(path.as_bytes()) && r.root().join(path).symlink_metadata().is_ok())
+            .cloned()
+            .collect();
+        if !untracked.is_empty() {
+            cli::run_paths_env(
+                r.root(),
+                &["--literal-pathspecs", "add", "--intent-to-add", "--"],
+                &untracked,
+                None,
+                &env,
+            )?;
+        }
+    }
+    Ok(index)
+}
+
 pub(crate) fn staging_patch(r: &Repo, entries: &[StagingPatchEntry], reverse: bool, prefix: &str) -> IdeResult<String> {
     use StagingPatchSide::{Both, Staged, Unstaged};
     let mut selected = BTreeMap::new();
@@ -101,38 +135,10 @@ pub(crate) fn staging_patch(r: &Repo, entries: &[StagingPatchEntry], reverse: bo
 
     let repo = r.gix()?;
     let head = r.head()?.1.unwrap_or_else(|| repo.object_hash().empty_tree().to_string());
-    let index = TempIndex::new(r);
-    let env = index.env();
-    match std::fs::copy(repo.index_path(), index.path()) {
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            run_env(r.root(), &["read-tree", "--empty"], None, &env)?;
-        }
-        Err(error) => return Err(error.into()),
-    }
-
-    // An intent-to-add entry lets Git diff an untracked file against an absent index
-    // version, without staging its content or changing the user's index.
     let worktree: BTreeSet<_> =
         selected.values().filter(|(side, _)| *side != Staged).flat_map(|(_, names)| names).collect();
-    if !worktree.is_empty() {
-        let tracked = run_env(r.root(), &["ls-files", "--cached", "-z"], None, &env)?.stdout;
-        let tracked: HashSet<_> = tracked.split(|byte| *byte == 0).collect();
-        let untracked: Vec<_> = worktree
-            .into_iter()
-            .filter(|path| !tracked.contains(path.as_bytes()) && r.root().join(path).symlink_metadata().is_ok())
-            .cloned()
-            .collect();
-        if !untracked.is_empty() {
-            cli::run_paths_env(
-                r.root(),
-                &["--literal-pathspecs", "add", "--intent-to-add", "--"],
-                &untracked,
-                None,
-                &env,
-            )?;
-        }
-    }
+    let index = patch_index(r, worktree)?;
+    let env = index.env();
 
     // Git swaps custom prefixes along with the endpoints under -R.
     let (a, b) = if reverse { ("b", "a") } else { ("a", "b") };
@@ -205,24 +211,40 @@ pub(crate) fn shelf_tree_patch_with_prefix(r: &Repo, base: &str, tree: &str, pre
     lossless_diff(r, &args, &[])
 }
 
-pub(crate) fn revisions_patch(r: &Repo, before: &str, after: &str, paths: &[PathBuf]) -> IdeResult<String> {
-    if [before, after].iter().any(|rev| rev.trim().is_empty() || rev.starts_with('-')) {
+pub(crate) fn revisions_patch(
+    r: &Repo,
+    before: Option<&str>,
+    after: Option<&str>,
+    paths: &[PathBuf],
+) -> IdeResult<String> {
+    let revisions = [before, after];
+    if revisions == [None, None] || revisions.iter().flatten().any(|rev| rev.trim().is_empty() || rev.starts_with('-'))
+    {
         return Err(IdeError::invalid("invalid revision"));
     }
     let paths = paths.iter().map(|path| r.given_rel_path(path)).collect::<IdeResult<Vec<_>>>()?;
     if paths.is_empty() || paths.iter().any(String::is_empty) {
         return Err(IdeError::invalid("no files selected"));
     }
-    let empty_tree = if before == EMPTY_TREE || after == EMPTY_TREE {
+    let empty_tree = if revisions.contains(&Some(EMPTY_TREE)) {
         r.gix()?.object_hash().empty_tree().to_string()
     } else {
         String::new()
     };
-    let before = if before == EMPTY_TREE { empty_tree.as_str() } else { before };
-    let after = if after == EMPTY_TREE { empty_tree.as_str() } else { after };
     let mut args = vec!["--literal-pathspecs", "diff", "--binary", "--full-index", "-M"];
     args.extend(DIFF_FORMAT);
-    args.extend([before, after, "--"]);
+    if before.is_none() {
+        // Git swaps the source and destination prefixes under -R.
+        args.extend(["-R", "--src-prefix=b/", "--dst-prefix=a/"]);
+    }
+    args.push("--ita-invisible-in-index");
+    args.extend(revisions.into_iter().flatten().map(|rev| if rev == EMPTY_TREE { empty_tree.as_str() } else { rev }));
+    args.push("--");
+    if revisions.contains(&None) {
+        // A scoped comparison can include untracked files.
+        let index = patch_index(r, paths.iter().collect())?;
+        return selected_diff(r, args, &paths, "", &index.env());
+    }
     selected_diff(r, args, &paths, "", &[])
 }
 
@@ -732,7 +754,8 @@ pub(super) fn git_path(p: &str) -> String {
 }
 
 fn strip_prefix(p: &str) -> Option<String> {
-    let p = if p.starts_with('"') { p } else { p.split('\t').next().unwrap_or(p) };
+    // Git escapes tabs inside quoted paths, but can still append a literal separator after the quote.
+    let p = p.split_once('\t').map_or(p, |(path, _)| path);
     if p == "/dev/null" {
         return None;
     }
@@ -786,7 +809,6 @@ pub(crate) fn parse_patch(patch: &str) -> Vec<PatchFile> {
                 .map(|(_, b)| git_path(&format!("\"{b}")))
                 .or_else(|| rest.rsplit_once(" b/").map(|(_, b)| b.to_string()))
                 .unwrap_or_else(|| rest.to_string());
-            let path = path.strip_prefix("b/").unwrap_or(&path).to_string();
             cur = Some(new_file(path));
             fresh_header = true;
         } else if let Some(rest) = line.strip_prefix("--- ") {
@@ -983,6 +1005,35 @@ diff --git a/gone b/gone\ndeleted file mode 100644\n--- a/gone\n+++ /dev/null\n@
         let files = parse_patch(plain);
         assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), vec!["one.txt", "two.txt"]);
         assert_eq!((files[1].added, files[1].removed), (1, 0));
+    }
+
+    #[test]
+    fn decodes_quoted_paths_before_the_patch_header_tab() {
+        let patch = "diff --git \"a/a \\303\\251.txt\" \"b/a \\303\\251.txt\"\n\
+                     --- \"a/a \\303\\251.txt\"\t\n\
+                     +++ \"b/a \\303\\251.txt\"\t\n\
+                     @@ -1 +1 @@\n-old\n+new\n";
+        let files = parse_patch(patch);
+        assert_eq!(files[0].path, "a é.txt");
+        assert_eq!(files[0].old_path, None);
+    }
+
+    #[test]
+    fn keeps_a_real_b_directory_after_the_git_prefix() {
+        let patch = r#"diff --git a/b/gone.txt b/b/gone.txt
+deleted file mode 100644
+--- a/b/gone.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-old
+diff --git "a/b/\303\251.bin" "b/b/\303\251.bin"
+new file mode 100644
+Binary files /dev/null and "b/b/\303\251.bin" differ
+"#;
+        let files = parse_patch(patch);
+        assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["b/gone.txt", "b/é.bin"]);
+        assert_eq!(files[0].kind, ChangeKind::Deleted);
+        assert!(files[1].binary);
     }
 
     #[test]

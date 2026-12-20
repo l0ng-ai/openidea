@@ -239,6 +239,15 @@ describe("completion helpers", () => {
   it("detects trigger characters", () => {
     expect(triggerCharacter("a.")).toBe(".");
     expect(triggerCharacter("..")).toBeNull();
+    expect(triggerCharacter('text="@string/', "xml")).toBe("/");
+    expect(triggerCharacter("</", "xml")).toBeNull();
+    expect(triggerCharacter('id="@+id/', "xml")).toBeNull();
+    expect(triggerCharacter("  android:", "xml")).toBe(":");
+    expect(triggerCharacter('android:gravity="', "xml")).toBe('"');
+    expect(triggerCharacter('android:gravity="top|', "xml")).toBe("|");
+    expect(triggerCharacter('app:srcCompat="', "xml")).toBeNull();
+    expect(triggerCharacter('android:gravity="', "html")).toBeNull();
+    expect(triggerCharacter('"@string/', "java")).toBeNull();
     expect(triggerCharacter("a::")).toBe(":");
     expect(triggerCharacter("a:")).toBeNull();
     expect(triggerCharacter("a->")).toBe(">");
@@ -431,6 +440,30 @@ describe("applying completions", () => {
     expect(runScopeHandlers(view, new KeyboardEvent("keydown", { key: "Tab" }), "editor")).toBe(true);
     const { from, to } = view.state.selection.main;
     expect(view.state.sliceDoc(from, to)).toBe("label");
+  });
+
+  it.each([true, false])("keeps the file's keywords out of an embedded fragment (in it: %s)", async (inside) => {
+    setInvokeRoute((cmd) => Promise.resolve(cmd === "lsp_completion" ? { items: [], isIncomplete: false } : null));
+    try {
+      const { view } = setup('q = "SELECT * FROM u|";', "", [completionExtension()]);
+      const sql: CompletionSource = () => ({ from: 19, options: [{ label: "users" }] });
+      view.dispatch({
+        effects: StateEffect.appendConfig.of([
+          lspDoc.of({ doc: 1 } as EditorDocContext),
+          EditorState.languageData.of(() => [
+            { autocomplete: ["uint", "ulong"], openideaCompletion: sql },
+            ...(inside ? [{ openideaEmbeddedAt: (_: EditorState, pos: number) => pos >= 5 && pos <= 20 }] : []),
+          ]),
+        ]),
+      });
+      startCompletion(view);
+      await vi.waitFor(() => expect(currentCompletions(view.state).map((c) => c.label)).toContain("users"));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const labels = currentCompletions(view.state).map((c) => c.label);
+      expect(labels).toEqual(inside ? ["users"] : ["uint", "ulong", "users"]);
+    } finally {
+      setInvokeRoute(null);
+    }
   });
 
   it("leaves an item its server inserts to the server, and puts the caret after what it inserted", async () => {
@@ -1110,6 +1143,7 @@ describe("insert parentheses", () => {
   const line = (text: string) => ({ from: 0, text });
   it("applies to plain callables only", () => {
     expect(callParens(item(), line("a.cr"), 2, 4)).toBe("inside");
+    expect(callParens(item(), line("a.cr𠮷"), 2, 4)).toBeNull();
     expect(callParens(item({ kind: "field" }), line("a.cr"), 2, 4)).toBeNull();
     expect(callParens(item({ isSnippet: true }), line("a.cr"), 2, 4)).toBeNull();
     expect(callParens(item({ insertText: "create()" }), line("a.cr"), 2, 4)).toBeNull();
@@ -1149,6 +1183,41 @@ describe("sort suggestions alphabetically", () => {
     expect(sortAlphabetically(result(["zeta", "Alpha", "beta"]), "al").options.map((o) => o.label)).toEqual(["Alpha"]);
   });
 
+  it("lists names that start with what was typed before matches in their middle", () => {
+    const sorted = sortAlphabetically(
+      result(["audio", "bdi", "datalist", "details", "dialog", "div", "linearGradient"]),
+      "di",
+    );
+    expect(sorted.options.map((o) => o.label)).toEqual([
+      "dialog",
+      "div",
+      "audio",
+      "bdi",
+      "datalist",
+      "details",
+      "linearGradient",
+    ]);
+    expect(
+      sortAlphabetically(result(["blockquote", "button", "feGaussianBlur", "feTurbulence"]), "bu").options.map(
+        (o) => o.label,
+      ),
+    ).toEqual(["button", "blockquote", "feGaussianBlur", "feTurbulence"]);
+  });
+
+  it("sorts CamelHumps starts alongside literal prefixes, ignoring leading underscores", () => {
+    const sorted = sortAlphabetically(result(["aGv", "getValue", "gvList", "_gv"]), "gv");
+    const names = sorted.options.map((o) => o.label);
+    expect(names.at(-1)).toBe("aGv");
+    expect(names.indexOf("getValue")).toBeLessThan(names.indexOf("gvList"));
+  });
+
+  it("ranks by the lookup text without highlighting its offsets in a different display label", () => {
+    const alias = { label: "getValue", displayLabel: "@getValue" };
+    const sorted = sortAlphabetically({ from: 0, options: [{ label: "budget" }, alias] }, "get");
+    expect(sorted.options[0]).toBe(alias);
+    expect(sorted.getMatch?.(alias)).toEqual([]);
+  });
+
   it("orders by the declaration's distance, nearest first", () => {
     const opts = [
       { label: "a_global", sortText: "12.9999.a_global", distance: 900 },
@@ -1160,6 +1229,24 @@ describe("sort suggestions alphabetically", () => {
     const sorted = sortByNearest({ from: 0, options: opts, validFor: /^\w*$/ }, "");
     // A candidate with no known declaration (a builtin) ranks after every measured one.
     expect(sorted.options.map((o) => o.label)).toEqual(["bar_arg", "z_param", "m_local", "a_global", "abs"]);
+  });
+
+  it("ranks exact and prefix matches above scattered middle fuzzy matches (#10076)", () => {
+    const opts = [
+      { label: "baseUserInfoService", type: "field", sortText: "0001", distance: 1 },
+      { label: "getCarInfo", type: "method", sortText: "0002", distance: 2 },
+      { label: "smsVerifyCode", type: "method", sortText: "0003", distance: 3 },
+      { label: "ifState", type: "variable", sortText: "0010", distance: 5 },
+      { label: "if", type: "keyword", sortText: "0099" },
+    ];
+    const sorted = sortByNearest({ from: 0, options: opts, validFor: /^\w*$/ }, "if");
+    expect(sorted.options.map((o) => o.label)).toEqual([
+      "if",
+      "ifState",
+      "smsVerifyCode",
+      "baseUserInfoService",
+      "getCarInfo",
+    ]);
   });
 
   it("keeps the server's own groups: a keyword argument beats an excluded library name", () => {

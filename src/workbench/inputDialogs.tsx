@@ -75,6 +75,14 @@ export interface PickItemsOptions {
    * set, since that asks for it outright.
    */
   filterFrom?: number;
+  /**
+   * Lists candidates for the typed query instead of a fixed list (a server's dynamic enum):
+   * the filter field always shows and `items` is ignored. May throw to show its message;
+   * an aborted fetch is retried with the next keystroke.
+   */
+  fetch?: (query: string, signal: AbortSignal) => Promise<PickItemsOptions["items"]>;
+  /** An error line above the list, e.g. the server's rejection of the answer being corrected. */
+  error?: string;
 }
 
 /**
@@ -83,6 +91,9 @@ export interface PickItemsOptions {
  * once the list is long enough to need it.
  */
 const FILTER_FROM = 15;
+
+/** How long a fetched pick waits after a keystroke before asking again; typing a word is one fetch. */
+const FILTER_DEBOUNCE_MS = 150;
 
 /**
  * How long a quick-pick waits after a keystroke before asking the plugin again. Short enough to
@@ -339,9 +350,35 @@ function PickDialog({ options, done }: { options: PickItemsOptions; done: (v: st
   const [active, setActive] = useState(0);
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
   const [query, setQuery] = useState("");
+  const [fetched, setFetched] = useState<PickItemsOptions["items"]>([]);
+  const [loading, setLoading] = useState(!!options.fetch);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   // A long list gets the field without asking; a short one keeps the arrows-only behaviour every
-  // existing caller has, so nothing changes for a dialog with five choices.
-  const filtering = options.filter ?? options.items.length >= (options.filterFrom ?? FILTER_FROM);
+  // existing caller has, so nothing changes for a dialog with five choices. A fetched list always
+  // filters: its entries only exist in answer to the query.
+  const filtering = options.fetch
+    ? true
+    : (options.filter ?? options.items.length >= (options.filterFrom ?? FILTER_FROM));
+  useEffect(() => {
+    const fetch = options.fetch;
+    if (!fetch) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const debounce = setTimeout(async () => {
+      try {
+        const items = await fetch(query, signal);
+        if (!signal.aborted) setFetched(items);
+      } catch (e) {
+        if (!signal.aborted) setFetchError(e instanceof Error ? e.message : String(e));
+      } finally {
+        if (!signal.aborted) setLoading(false);
+      }
+    }, FILTER_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(debounce);
+      controller.abort();
+    };
+  }, [options.fetch, query]);
   const toggle = (key: string) =>
     setChecked((prev) => {
       const next = new Set(prev);
@@ -351,6 +388,7 @@ function PickDialog({ options, done }: { options: PickItemsOptions; done: (v: st
   // A filtered pick keeps every item reachable by typing, so a checked item that the current
   // query hides is still returned; `picked` therefore reads `options.items`, not `items`.
   const items = useMemo(() => {
+    if (options.fetch) return fetched;
     if (!filtering || !query.trim()) return options.items;
     const q = query.trim();
     const needles = queryForms(q);
@@ -359,16 +397,24 @@ function PickDialog({ options, done }: { options: PickItemsOptions; done: (v: st
       const description = i.description;
       return !!description && needles.some((n) => fuzzyMatch(description, n));
     });
-  }, [filtering, options.items, query]);
+  }, [filtering, options.fetch, options.items, fetched, query]);
   // The selection returns to the first match as the query narrows, so Enter acts on what is shown.
   // Reset from the change that causes it rather than from an effect, which would render twice.
   const narrow = (value: string) => {
+    // Enter during the debounce must never submit the previous query's result.
+    if (options.fetch && value !== query) {
+      setFetched([]);
+      setLoading(true);
+      setFetchError(null);
+    }
     setQuery(value);
     setActive(0);
   };
-  const picked = options.multiple ? options.items.filter((i) => checked.has(i.key)).map((i) => i.key) : [];
+  const all = options.fetch ? fetched : options.items;
+  const picked = options.multiple ? all.filter((i) => checked.has(i.key)).map((i) => i.key) : [];
   const activeKey = items[active]?.key;
   const confirm = () => {
+    if (loading) return;
     if (options.multiple) return done(picked);
     if (activeKey !== undefined) done([activeKey]);
   };
@@ -399,13 +445,18 @@ function PickDialog({ options, done }: { options: PickItemsOptions; done: (v: st
         {
           label: tx("OK"),
           role: "default",
-          disabled: options.multiple ? false : activeKey === undefined,
+          disabled: loading || (!options.multiple && activeKey === undefined),
           onClick: confirm,
         },
         { label: t("common.cancel"), role: "cancel" },
       ]}
     >
       <div className={styles.form}>
+        {options.error && (
+          <div className={styles.error}>
+            {options.verbatim ? <Given>{options.error}</Given> : <T>{options.error}</T>}
+          </div>
+        )}
         {filtering && (
           <Input
             data-autofocus
@@ -428,12 +479,22 @@ function PickDialog({ options, done }: { options: PickItemsOptions; done: (v: st
             if (!options.multiple) return done([item.key]);
             if (e.type === "keydown") toggle(item.key);
           }}
-          rowHeight={options.items.some((i) => i.description) ? 36 : 24}
+          rowHeight={all.some((i) => i.description) ? 36 : 24}
           className={styles.list}
           aria-label={options.title}
           empty={
             <div className={styles.hint}>
-              {filtering && query.trim() ? <T>Nothing matches the filter</T> : <T>Nothing to choose from</T>}
+              {fetchError ? (
+                <div role="alert" className={styles.error}>
+                  <Given>{fetchError}</Given>
+                </div>
+              ) : loading ? (
+                <T>Loading…</T>
+              ) : filtering && query.trim() ? (
+                <T>Nothing matches the filter</T>
+              ) : (
+                <T>Nothing to choose from</T>
+              )}
             </div>
           }
           renderItem={(item, state) => (
@@ -524,7 +585,7 @@ function PathDialog({ options, done }: { options: HostPathOptions; done: (v: str
   useEffect(() => {
     const initial = options.defaultPath || root || "/";
     const start = root && !isAbsolute(initial) ? inDir(root, initial) : initial;
-    if (options.save) {
+    if (options.save && start !== root) {
       void visit(parentPath(start) ?? root ?? "/", nameOf(start));
       return;
     }
@@ -556,7 +617,7 @@ function PathDialog({ options, done }: { options: HostPathOptions; done: (v: str
       const kind = await call(commands.fsEntryKind(path));
       const folder = kind === "dir";
       if (options.directory) return folder ? done([path]) : setError(tx("Choose a folder"));
-      if (folder) return void visit(path);
+      if (folder && !options.allowDirectory) return void visit(path);
       if (
         !options.save ||
         (await confirm({
@@ -660,7 +721,7 @@ function PathDialog({ options, done }: { options: HostPathOptions; done: (v: str
           renderItem={(entry, state) => (
             <div className={`${state.active ? styles.activeRow : styles.row} ${styles.entry}`}>
               <Icon name={isDir(entry) ? "folder" : "file"} />
-              {options.multiple && (options.directory || !isDir(entry)) ? (
+              {options.multiple && (options.directory || options.allowDirectory || !isDir(entry)) ? (
                 <Checkbox
                   label={<Given>{entry.name}</Given>}
                   checked={selected.includes(entry.path)}

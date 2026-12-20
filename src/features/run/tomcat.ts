@@ -1,5 +1,6 @@
 import { Channel } from "@tauri-apps/api/core";
 import { call, commands, isCancelled, nextRequestId, type BuildEvent, type RunConfig } from "@/platform/ipc";
+import { isOpenable } from "@/platform/openUrl";
 import { tx } from "@/platform/i18n";
 import { resolveJavaLaunch } from "@/platform/javaLaunch";
 import { followLaunchBuild } from "@/workbench/contributions";
@@ -286,7 +287,9 @@ export async function syncTomcatOutputs(
   config: RunConfig,
   resourcesOnly: boolean,
   buildPolicy: "make" | "noBuild" = "make",
-): Promise<boolean> {
+): Promise<false | { classFiles: string[]; outputDirs: string[] }> {
+  const classFiles = new Set<string>();
+  const outputDirs = new Set<string>();
   const deployments = tomcatDeploymentConfigs(config);
   if (deployments.some((d) => (d.params?.deployment ?? "artifact") !== "artifact")) return false;
   const artifacts = await call(commands.runTomcatArtifacts());
@@ -309,8 +312,10 @@ export async function syncTomcatOutputs(
     // oxlint-disable-next-line no-await-in-loop
     if (!(await call(commands.runTomcatSync(deployment, artifact.module, info.classPaths, resourcesOnly))))
       return false;
+    for (const file of info.writtenClasses) classFiles.add(file);
+    for (const dir of info.outputDirs) outputDirs.add(dir);
   }
-  return true;
+  return { classFiles: [...classFiles], outputDirs: [...outputDirs] };
 }
 
 /**
@@ -319,12 +324,14 @@ export async function syncTomcatOutputs(
  */
 const TOMCAT_STARTUP_PATTERNS = [
   /Server startup in/i,
-  /服务器在\s*\[?\d[\d,.\s]*\]?\s*(?:毫秒|ms)/,
-  /服务在\s*\[?\d[\d,.\s]*\]?\s*(?:毫秒|ms)/,
-  /伺服器在\s*\[?\d[\d,.\s]*\]?\s*(?:毫秒|ms)/,
+  // "…毫秒内启动" / "[n]毫秒后服务器启动"; the same words end in 初始化 on the earlier init line.
+  /服务器在\s*\[?\d[\d,.\s]*\]?\s*(?:毫秒|ms)\s*内?\s*启动/,
+  /服务在\s*\[?\d[\d,.\s]*\]?\s*(?:毫秒|ms)\s*内?\s*启动/,
+  /伺服器在\s*\[?\d[\d,.\s]*\]?\s*(?:毫秒|ms)\s*內?\s*啟動/,
+  /\[?\d[\d,.\s]*\]?\s*(?:毫秒|ms)\s*后\s*服务器启动/,
   /サーバーは\s*\[?\d[\d,.\s]*\]?\s*ミリ秒で起動しました/,
   /サーバーの起動が完了しました/,
-  /서버가\s*\[?\d[\d,.\s]*\]?\s*(?:밀리초|ms)/,
+  /서버가\s*\[?\d[\d,.\s]*\]?\s*(?:밀리초|ms)[^\n]*시작/,
   /Le démarrage du serveur a pris\s*\[?\d/i,
   /Démarrage du serveur en\s*\[?\d/i,
   /Arranque del servidor en\s*\[?\d/i,
@@ -336,11 +343,13 @@ const TOMCAT_STARTUP_PATTERNS = [
 
 const TOMCAT_SEVERE_LEVEL = /\b(?:SEVERE|FATAL|ERROR)\b|严重|嚴重|致命|重大|GRAVE|SCHWERWIEGEND|심각/i;
 const TOMCAT_CATALINA_START = /\borg\.apache\.catalina\.startup\.Catalina\.start\b/;
+/** `Catalina.load` reports initialization, before the applications are deployed. */
+const TOMCAT_CATALINA_LOAD = /\borg\.apache\.catalina\.startup\.Catalina\.load\b/;
 const TOMCAT_DURATION = /\[\d[\d,.\s]*\]|\b\d[\d,.\s]*\s*(?:ms|millisecond|Millisekund|milisegundo|мс)/i;
 
 /** Whether `line` announces that Tomcat finished starting up (any JVM locale). */
 export function isTomcatStartupLine(line: string): boolean {
-  if (TOMCAT_SEVERE_LEVEL.test(line)) return false;
+  if (TOMCAT_SEVERE_LEVEL.test(line) || TOMCAT_CATALINA_LOAD.test(line)) return false;
   return (
     TOMCAT_STARTUP_PATTERNS.some((re) => re.test(line)) ||
     (TOMCAT_CATALINA_START.test(line) && TOMCAT_DURATION.test(line))
@@ -364,7 +373,7 @@ export function tomcatDeploymentUrl(
       ?.replace(/\.war$/i, "") ||
     "";
   const explicit = index === 0 ? config.params?.browserUrl?.trim() : undefined;
-  if (explicit) return explicit;
+  if (explicit && isOpenable(explicit)) return explicit;
   const context = contextPath || p.contextPath?.trim() || (name && name !== "ROOT" ? `/${name}` : "/");
   return `http://localhost:${port}${context === "/" ? "/" : `/${context.replace(/^\/+|\/+$/g, "")}/`}`;
 }

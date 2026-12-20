@@ -1,4 +1,5 @@
 import { tx, txPart } from "@/platform/i18n";
+import { useFormFactor } from "@/platform/formFactor";
 import { getAction, isActionEnabled } from "@/platform/actions";
 import { useContextKeys } from "@/platform/context";
 import { Icon, IconButton, Menu, SearchField, Spinner, type MenuItem } from "@/ui";
@@ -31,7 +32,7 @@ import { LogPathsEditor, chooseLogPaths } from "../PathFilterDialog";
 import { openExternalLog } from "../RevisionBrowser";
 import { currentRepo, repoName, useVcs, useVcsKind } from "../store";
 import { useDropdownMenu, useLogRepositories, useReadOnlyLog } from "./logHooks";
-import { fetchLogUsers, knownLogUsers } from "./logUsers";
+import { fetchLogUsers, groupLogUsers, knownLogUsers } from "./logUsers";
 import { toggle } from "./shared";
 
 // --- filters ----------------------------------------------------------------
@@ -100,13 +101,12 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
   const scope = useContext(LogIdContext);
   const shown = useGitLog((s) => s.shownLog);
   const active = !scope || scope === shown;
-  const logGeneration = useGitLog((s) => s.generation);
   const filters = useGitLog((s) => s.filters);
   const comparingBranches = useGitLog((s) => s.cherryHighlight?.unmatched === null);
   const commits = useGitLog((s) => s.commits);
   const selectedBranches = useVcs((s) => s.branches);
   const [branches, setBranches] = useState(selectedBranches);
-  const version = useVcs((s) => s.version);
+  const refsVersion = useVcs((s) => s.refsVersion);
   const root = useVcs((s) => s.root);
   // A Subversion log is searched by message or revision number (`123`, `r123`).
   const svn = useVcsKind() === "subversion";
@@ -122,7 +122,10 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
   const bookmarks = useGitLog((s) => s.bookmarks);
   const showBranches = useLogOptions((s) => s.showBranches);
   const comparison = useGitLog((s) => !!s.logTabs.find((t) => t.id === (scope ?? s.shownLog))?.comparison);
+  const [text, setText] = useState(filters.text);
+  const [branchAnchor, setBranchAnchor] = useState<HTMLElement | null>(null);
   useEffect(() => {
+    if (!branchAnchor) return;
     let live = true;
     const roots = filters.repositories?.length ? filters.repositories : repositories;
     void branchesByRepo(roots)
@@ -140,9 +143,7 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
     return () => {
       live = false;
     };
-  }, [repositories, filters.repositories, version, logGeneration]);
-  const [text, setText] = useState(filters.text);
-  const [branchAnchor, setBranchAnchor] = useState<HTMLElement | null>(null);
+  }, [branchAnchor, repositories, filters.repositories, refsVersion]);
   const [pathEditor, setPathEditor] = useState<{ roots: string[]; initial: string[] } | null>(null);
   const [pathsTrigger, setPathsTrigger] = useState<HTMLButtonElement | null>(null);
   const [overflowTrigger, setOverflowTrigger] = useState<HTMLButtonElement | null>(null);
@@ -159,21 +160,23 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
   };
   // Filters that do not fit move behind a chevron, like a toolbar's overflow.
   const groupRef = useRef<HTMLSpanElement>(null);
-  const [hiddenFrom, setHiddenFrom] = useState(Infinity);
+  const phone = useFormFactor((s) => s.formFactor === "phone");
+  const [firstOverflow, setFirstOverflow] = useState(Infinity);
+  const hiddenFrom = phone ? 0 : firstOverflow;
   useLayoutEffect(() => {
     const group = groupRef.current;
     if (!group) return;
     const measure = () => {
       const items = [...group.children] as HTMLElement[];
       const i = items.findIndex((el) => el.offsetLeft + el.offsetWidth > group.clientWidth + 1);
-      setHiddenFrom(i < 0 ? Infinity : i);
+      setFirstOverflow(i < 0 ? Infinity : i);
     };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(group);
     for (const el of group.children) ro.observe(el);
     return () => ro.disconnect();
-  }, [filters, repositories.length]);
+  }, [filters, repositories.length, phone]);
 
   // Keep the field in sync when filters change elsewhere (Show History, reveal).
   const [seen, setSeen] = useState(filters);
@@ -217,10 +220,12 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
     // Listing every author of a large history takes seconds: open with the authors known so far
     // (loaded commits and earlier lists) and let only Select… wait for the full list.
     const fetching = Promise.all(roots.map((repo) => fetchLogUsers(repo)));
+    // Newest first, so each person shows as the identity they last committed with.
+    const loaded = [...commits]
+      .sort((a, b) => (b.timeMs ?? 0) - (a.timeMs ?? 0))
+      .map((c) => authorLabel(c.author, c.email));
     const authorsOf = (users: readonly (readonly string[])[]) =>
-      [...new Set(users.flat().concat(commits.map((c) => authorLabel(c.author, c.email))))].sort((a, b) =>
-        a.localeCompare(b),
-      );
+      groupLogUsers([...loaded, ...users.flat()]).map((g) => g.label);
     const authors = authorsOf(roots.map((repo) => knownLogUsers(repo)));
     const recent: MenuItem[] = recentFilterValues("authors").map((authors) => ({
       verbatim: true,
@@ -357,8 +362,11 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
   ];
   const pathsIndex = logFilters.findIndex((f) => f.label === "Paths");
   const pathsMenuAnchor =
-    pathsMenu === pathsTrigger && hiddenFrom <= pathsIndex && overflowTrigger ? overflowTrigger : pathsMenu;
-  const hiddenActive = hiddenFrom < logFilters.length && logFilters.slice(hiddenFrom).some((f) => f.value);
+    pathsMenu && pathsMenu === pathsTrigger && hiddenFrom <= pathsIndex && overflowTrigger
+      ? overflowTrigger
+      : pathsMenu;
+  const hidden = logFilters.slice(hiddenFrom);
+  const hiddenActive = hidden.filter((f) => f.value);
 
   return (
     <div
@@ -395,21 +403,24 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
             },
           ]}
         />
-        <span ref={groupRef} className={styles.filterGroup}>
-          {logFilters.map((f, i) => (
-            <FilterButton
-              key={f.label}
-              {...f}
-              hidden={i >= hiddenFrom}
-              triggerRef={f.label === "Paths" ? setPathsTrigger : undefined}
-            />
-          ))}
-        </span>
-        {hiddenFrom < logFilters.length && (
+        {!phone && (
+          <span ref={groupRef} className={styles.filterGroup}>
+            {logFilters.map((f, i) => (
+              <FilterButton
+                key={f.label}
+                {...f}
+                hidden={i >= hiddenFrom}
+                triggerRef={f.label === "Paths" ? setPathsTrigger : undefined}
+              />
+            ))}
+          </span>
+        )}
+        {hidden.length > 0 && (
           <IconButton
             ref={setOverflowTrigger}
-            className={clsx(hiddenActive && styles.filterActive)}
-            icon="chevron-right"
+            className={clsx(hiddenActive.length > 0 && styles.filterActive)}
+            data-filter-count={phone && hiddenActive.length ? hiddenActive.length : undefined}
+            icon={phone ? "filter" : "chevron-right"}
             title="More Filters"
             size="small"
             aria-haspopup="menu"
@@ -421,13 +432,17 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
                 closePathsMenu();
                 return;
               }
-              menuBelow(
-                anchor,
-                logFilters.slice(hiddenFrom).map((f) => ({
+              menuBelow(anchor, [
+                ...hidden.map((f) => ({
                   label: f.value ? `${tx(f.label)}: ${f.value}` : f.label,
                   run: () => f.onOpen(anchor),
                 })),
-              );
+                ...(phone ? hiddenActive : []).map((f) => ({
+                  label: tx`Clear ${txPart(f.label)} filter`,
+                  icon: "close",
+                  run: f.onClear,
+                })),
+              ]);
             }}
           />
         )}
@@ -616,6 +631,8 @@ export function graphOptionsMenu(o: LogOptions): MenuItem[] {
 export function viewOptionsMenu(o: LogOptions): MenuItem[] {
   return [
     { kind: "header", label: "Show" },
+    // IDEA offers Root Names only when the log shows several repositories.
+    ...(useVcs.getState().roots.length > 1 ? [toggle("Root Names", o, "showRootNames")] : []),
     toggle("Compact References View", o, "compactRefs"),
     toggle("Tag Names", o, "tagNames"),
     toggle("Long Edges", o, "longEdges"),

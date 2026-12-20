@@ -1,6 +1,6 @@
 //! Saved PHP files -> `vendor/bin/phpstan analyse` -> `phpstan` diagnostics.
 
-use crate::ops::run::container::{PhpContainer, php_target};
+use crate::ops::run::container::{PhpSandbox, php_target};
 use ide_core::event::NotifyLevel;
 use ide_core::output_encoding::decode_tool_output;
 use ide_core::remote_settings::RunTarget;
@@ -178,13 +178,13 @@ impl Phpstan {
             let mut checks = checks.into_iter();
             while let Some(check) = checks.next() {
                 let started = std::time::Instant::now();
-                let (output, container) = match check.run {
+                let (output, target) = match check.run {
                     Ok(run) => {
                         let program = run.command.get_program().to_string_lossy().into_owned();
-                        let output = analyse(run.command, run.container.clone(), &cancel).await;
-                        (output.map(|o| o.map_err(|error| format!("Cannot run {program}: {error}"))), run.container)
+                        let output = analyse(run.command, run.target.clone(), &cancel).await;
+                        (output.map(|o| o.map_err(|error| format!("Cannot run {program}: {error}"))), run.target)
                     }
-                    // The run target's container can't be started as the settings describe it.
+                    // The run target can't be started as the settings describe it.
                     Err(text) => (Some(Err(text)), None),
                 };
                 let Some(output) = output.filter(|_| self.queue.lock().current(generation)) else {
@@ -227,8 +227,8 @@ impl Phpstan {
                     Ok(report) => {
                         let files = check.files.clone();
                         let results = tokio::task::spawn_blocking(move || {
-                            diagnostics(&files, report.files, &|name| match &container {
-                                Some(container) => container.php.local(name),
+                            diagnostics(&files, report.files, &|name| match &target {
+                                Some(target) => target.php.local(name),
                                 None => Some(PathBuf::from(name)),
                             })
                         })
@@ -317,21 +317,21 @@ struct Check {
 
 struct Run {
     command: Command,
-    /// PHP runs in a container run target: PHPStan names the files as the container does.
-    container: Option<Arc<Container>>,
+    /// PHP runs in a container or WSL run target: PHPStan names the files as the target does.
+    target: Option<Arc<TargetRun>>,
 }
 
-struct Container {
-    php: PhpContainer,
-    name: String,
+struct TargetRun {
+    php: PhpSandbox,
+    container: Option<String>,
 }
 
-/// The check of `files` in a new container of `target`, the run target PHP runs in.
-fn container_run(data_dir: &Path, root: &Path, s: &Settings, target: &RunTarget, files: &[PathBuf]) -> IdeResult<Run> {
-    let php = PhpContainer::open(data_dir, root, target)?;
+/// The check of `files` on `target`, the container or WSL run target PHP runs in.
+fn target_run(data_dir: &Path, root: &Path, s: &Settings, target: &RunTarget, files: &[PathBuf]) -> IdeResult<Run> {
+    let php = PhpSandbox::open(data_dir, root, target)?;
     let args = ide_sdk::php::phpstan_container_args(root, s, files, &|file| php.path(file))?;
-    let (command, name) = php.command(&php.path(root)?, &[], &args)?;
-    Ok(Run { command, container: Some(Arc::new(Container { php, name })) })
+    let (command, container) = php.command(&php.path(root)?, &[], &args)?;
+    Ok(Run { command, target: Some(Arc::new(TargetRun { php, container })) })
 }
 
 /// The runs that check `files`, and the files not checked, whose earlier diagnostics no longer
@@ -371,9 +371,9 @@ fn plan(
         unchecked.extend(skipped);
         let run = match php_target(&effective) {
             Some(target) => ide_sdk::php::has_phpstan(&root)
-                .then(|| container_run(data_dir, &root, &effective, &target, &files).map_err(|e| e.message)),
+                .then(|| target_run(data_dir, &root, &effective, &target, &files).map_err(|e| e.message)),
             None => ide_sdk::php::phpstan_command(&root, &effective, &files)
-                .map(|command| Ok(Run { command, container: None })),
+                .map(|command| Ok(Run { command, target: None })),
         };
         match run.filter(|_| !files.is_empty()) {
             Some(run) => checks.push(Check { root, files, run }),
@@ -386,14 +386,14 @@ fn plan(
 /// Runs `cmd` to its end; `None` when `cancel` fires first, which kills it, and removes its
 /// container: that outlives the docker CLI.
 async fn analyse(
-    mut cmd: Command,
-    container: Option<Arc<Container>>,
+    cmd: Command,
+    target: Option<Arc<TargetRun>>,
     cancel: &CancellationToken,
 ) -> Option<std::io::Result<Output>> {
     if cancel.is_cancelled() {
         return None;
     }
-    ide_core::process::prepare(&mut cmd);
+    let mut cmd = ide_core::process::prepare_tool_async(cmd, Some(cancel)).await.ok()?;
     ide_core::process::own_group(&mut cmd);
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut cmd = tokio::process::Command::from(cmd);
@@ -406,8 +406,10 @@ async fn analyse(
     // PHPStan may start workers of its own.
     let cancelled = async {
         cancel.cancelled().await;
-        if let Some(container) = container {
-            let _ = tokio::task::spawn_blocking(move || container.php.remove(&container.name)).await;
+        if let Some(target) = target
+            && let Some(name) = target.container.clone()
+        {
+            let _ = tokio::task::spawn_blocking(move || target.php.remove(&name)).await;
         }
         if let Some(pid) = pid {
             let _ = tokio::task::spawn_blocking(move || ide_core::process::kill_tree_of(pid)).await;
@@ -612,11 +614,11 @@ exit(1);
         let (mut checks, unchecked) = plan(&root, &base.join("config"), &base.join("data"), &settings, files);
         assert!(unchecked.is_empty(), "{unchecked:?}");
         let run = checks.pop().unwrap().run.unwrap();
-        let container = run.container.clone().expect("PHP runs in the container");
-        let output = analyse(run.command, run.container, &CancellationToken::new()).await.unwrap().unwrap();
+        let target = run.target.clone().expect("PHP runs in the container");
+        let output = analyse(run.command, run.target, &CancellationToken::new()).await.unwrap().unwrap();
         let (stdout, stderr) = (decode_tool_output(&output.stdout), decode_tool_output(&output.stderr));
         let report = parse(&stdout, &stderr).unwrap_or_else(|text| panic!("{text}"));
-        let out = diagnostics(std::slice::from_ref(&file), report.files, &|name| container.php.local(name));
+        let out = diagnostics(std::slice::from_ref(&file), report.files, &|name| target.php.local(name));
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].0, file, "the container's /workspaces/project/src/A.php is this file");
         let messages: Vec<&str> = out[0].1.iter().map(|d| d.message.as_str()).collect();
@@ -628,14 +630,14 @@ exit(1);
         let files = BTreeSet::from([file.clone()]);
         let (mut checks, _) = plan(&root, &base.join("config"), &base.join("data"), &settings, files);
         let run = checks.pop().unwrap().run.unwrap();
-        let name = run.container.as_ref().unwrap().name.clone();
+        let name = run.target.as_ref().unwrap().container.clone().unwrap();
         let cancel = CancellationToken::new();
         let stop = cancel.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(4)).await;
             stop.cancel();
         });
-        assert!(analyse(run.command, run.container, &cancel).await.is_none());
+        assert!(analyse(run.command, run.target, &cancel).await.is_none());
         let docker = ide_docker::docker_executable().unwrap();
         let left =
             Command::new(docker).args(["ps", "--all", "--quiet", "--filter"]).arg(format!("name={name}")).output();
@@ -1060,5 +1062,88 @@ exit(1);
         f.until("the next check", |f| f.diagnostics().len() == 1).await;
         assert_eq!(f.diagnostics()[0], (a.clone(), vec![Some("constant.notFound".to_string())]));
         f.checker.stop();
+    }
+
+    #[test]
+    fn wsl_target_builds_wsl_phpstan_command_and_maps_diagnostics_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join("vendor/bin")).unwrap();
+        std::fs::write(root.join("vendor/bin/phpstan"), "").unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let file = root.join("src/A.php");
+        std::fs::write(&file, "<?php\n").unwrap();
+
+        let target = RunTarget {
+            id: "wsl".into(),
+            name: "Ubuntu".into(),
+            kind: ide_core::remote_settings::RunTargetKind::Wsl,
+            distro: "Ubuntu-24.04".into(),
+            php: "/usr/bin/php8.3".into(),
+            ..Default::default()
+        };
+        let mut settings = Settings::default();
+        settings.run_targets.push(target.clone());
+        settings.languages.php.run_target = "wsl".into();
+
+        let data_dir = root.join("data");
+        #[cfg(windows)]
+        {
+            let run = target_run(&data_dir, &root, &settings, &target, std::slice::from_ref(&file)).unwrap();
+            assert_eq!(run.command.get_program(), ide_core::wsl::EXE);
+            let linux_root = ide_core::wsl::linux_path(&root, "Ubuntu-24.04").unwrap();
+            let linux_bin = format!("{linux_root}/vendor/bin/phpstan");
+            let linux_file = format!("{linux_root}/src/A.php");
+            let args: Vec<_> = run.command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+            assert_eq!(
+                args,
+                [
+                    "-d",
+                    "Ubuntu-24.04",
+                    "--cd",
+                    &linux_root,
+                    "--exec",
+                    "env",
+                    "XDEBUG_MODE=off",
+                    "/usr/bin/php8.3",
+                    &linux_bin,
+                    "analyse",
+                    "--error-format=json",
+                    "--no-progress",
+                    &linux_file,
+                ]
+            );
+            let target_run = run.target.unwrap();
+            assert_eq!(target_run.container, None);
+            assert_eq!(target_run.php.local(&linux_file), Some(file.clone()));
+        }
+        #[cfg(not(windows))]
+        {
+            let err = target_run(&data_dir, &root, &settings, &target, std::slice::from_ref(&file)).err().unwrap();
+            assert!(err.message.contains("WSL needs Windows"), "{}", err.message);
+        }
+
+        // On Windows an invalid WSL target surfaces a clean error in plan() instead of falling back
+        // to host PHP; elsewhere a WSL target does not apply and PHPStan runs here.
+        let config_dir = root.join("config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::create_dir_all(root.join(".openidea")).unwrap();
+        std::fs::write(
+            root.join(".openidea/settings.toml"),
+            "[[runTargets]]\nkind = \"wsl\"\nid = \"wsl\"\nname = \"Ubuntu\"\ndistro = \"\"\n\n\
+             [languages.php]\nrunTarget = \"wsl\"\n",
+        )
+        .unwrap();
+        let store = SettingsStore::load(&config_dir, Some(&root));
+        let (checks, unchecked) = plan(&root, &config_dir, &data_dir, &store, BTreeSet::from([file]));
+        assert!(unchecked.is_empty());
+        assert_eq!(checks.len(), 1);
+        if cfg!(windows) {
+            let err = checks[0].run.as_ref().err().unwrap();
+            assert!(err.contains("no WSL distribution"), "{err}");
+        } else {
+            let run = checks[0].run.as_ref().unwrap();
+            assert!(run.target.is_none(), "PHPStan runs here, not in WSL");
+        }
     }
 }

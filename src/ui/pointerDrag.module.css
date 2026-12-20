@@ -18,6 +18,14 @@
   user-select: none !important;
 }
 
+/* Pressing a tree row blurs the editor (the row takes focus) and CodeMirror hides an
+   unfocused editor's carets. Keep them visible while a drag is in flight: multi-caret
+   drops are aimed against them. The `.cm-editor` ancestor raises specificity above
+   CodeMirror's own `.cm-cursor { display: none }`. */
+.dragging :global(.cm-editor .cm-cursor) {
+  display: block;
+}
+
 .dragging.defaultCursor,
 .dragging.defaultCursor * {
   cursor: default !important;

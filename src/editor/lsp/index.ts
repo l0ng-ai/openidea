@@ -11,7 +11,12 @@ import { serverCodeLenses } from "./serverCodeLens";
  */
 import { historyGroupExtension } from "./historyGroup";
 import type { Extension } from "@codemirror/state";
-import { registerEditorContribution, type EditorDocContext, type WorkingCopyResolver } from "@/editor/api";
+import {
+  blockRangeFormatter,
+  registerEditorContribution,
+  type EditorDocContext,
+  type WorkingCopyResolver,
+} from "@/editor/api";
 import {
   registerEditorBanner,
   registerOverlay,
@@ -36,6 +41,7 @@ import { unimplementedFunctionsExtension } from "./semantic/cpp/unimplemented";
 import { autoImportExtension } from "./autoImport";
 import { jsxAttrValueExtension } from "./jsxAttrValue";
 import { docCommentStubExtension } from "./docCommentStub";
+import { formatBlockRange } from "./format";
 import { importsOnPasteExtension, registerImportsOnPasteActions } from "./importsOnPaste";
 import { installConfigurationNavigationEvents } from "./configurationNavigation";
 import { installAvailabilityEvents } from "./availability";
@@ -55,6 +61,9 @@ import {
   pythonStubGutter,
   registerNavigationActions,
   springAopGutter,
+  springEventGutter,
+  recursionGutter,
+  lambdaGutter,
   springBeanGutter,
 } from "@/editor/navigation";
 import {
@@ -93,6 +102,7 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
     autoImportExtension(),
     jsxAttrValueExtension(ctx.language),
     ...(ctx.language === "csharp" ? [docCommentStubExtension] : []),
+    blockRangeFormatter.of(formatBlockRange),
     importsOnPasteExtension(),
     unresolvedReferences(),
     syntaxErrorsExtension(),
@@ -123,8 +133,9 @@ export function cellLspExtensions(ctx: EditorDocContext): Extension[] {
 /**
  * A diff pane showing a file's open document: hover / quick docs, ⌘/Ctrl-click
  * navigation and semantic highlighting, so colours match the editor while
- * reviewing. Editing features stay with text editors; panes without a document
- * (revisions) get nothing from the semantic extension (`docOf` is null).
+ * reviewing. Editing features are added only to editable panes (see
+ * {@link editableDiffLspExtensions}); panes without a document (revisions) get
+ * nothing from the semantic extension (`docOf` is null).
  */
 export function diffLspExtensions(ctx: EditorDocContext): Extension[] {
   return [lspDoc.of(ctx), lspTheme, hintExtension(), hoverExtension(), navigationExtension(), semanticExtension(ctx)];
@@ -133,6 +144,23 @@ export function diffLspExtensions(ctx: EditorDocContext): Extension[] {
 /** A pane showing a past revision: ⌘/Ctrl-click and the navigation actions continue in the working copy. */
 export function revisionLspExtensions(target: WorkingCopyResolver): Extension[] {
   return [workingCopyTarget.of(target), workingCopyNavigation()];
+}
+
+/**
+ * An editable diff pane showing a file's open document: the editing features of
+ * a text editor on top of the diff pane's review features (completion, the
+ * live-template completion source, parameter info, auto-import and imports on
+ * paste, JSX attribute values).
+ */
+function editableDiffLspExtensions(ctx: EditorDocContext): Extension[] {
+  return [
+    signatureExtension(),
+    completionExtension(),
+    autoImportExtension(),
+    jsxAttrValueExtension(ctx.language),
+    ...(ctx.language === "csharp" ? [docCommentStubExtension] : []),
+    importsOnPasteExtension(),
+  ];
 }
 
 /** Above the dialog (`--z-dialog`), as a popup opened from it. */
@@ -159,6 +187,7 @@ export function activateDiffLsp(): () => void {
       order: 50,
       extensions: () => [],
       diffExtensions: diffLspExtensions,
+      diffEditExtensions: editableDiffLspExtensions,
     }),
     registerOverlay({ id: "editor-lsp.popups", component: LspPopups }),
   ];
@@ -176,6 +205,7 @@ export function activate(): () => void {
       extensions: lspExtensions,
       cellExtensions: cellLspExtensions,
       diffExtensions: diffLspExtensions,
+      diffEditExtensions: editableDiffLspExtensions,
       revisionExtensions: revisionLspExtensions,
       findPreviewExtensions: findPreviewLspExtensions,
     }),
@@ -184,8 +214,16 @@ export function activate(): () => void {
     registerEditorContribution({ id: "lsp.pythonStubs", order: 57, extensions: pythonStubGutter }),
     registerEditorContribution({ id: "lsp.springBeans", order: 58, extensions: springBeanGutter }),
     registerEditorContribution({ id: "lsp.springAop", order: 59, extensions: springAopGutter }),
+    registerEditorContribution({ id: "lsp.springEvents", order: 60, extensions: springEventGutter }),
+    registerEditorContribution({ id: "lsp.recursiveCalls", order: 61, extensions: recursionGutter }),
+    registerEditorContribution({ id: "lsp.lambdas", order: 62, extensions: lambdaGutter }),
     // After the templates (order 90): live template / postfix expansion keeps ⇥ first.
-    registerEditorContribution({ id: "lsp.parameterTab", order: 95, extensions: () => parameterTabKeys }),
+    registerEditorContribution({
+      id: "lsp.parameterTab",
+      order: 95,
+      extensions: () => parameterTabKeys,
+      diffEditExtensions: () => parameterTabKeys,
+    }),
     registerOverlay({ id: "editor-lsp.popups", component: LspPopups }),
     registerOverlay({ id: "editor-lsp.hierarchyDialog", component: HierarchyDialog }),
     registerOverlay({ id: "editor-lsp.changeSignatureDialog", component: ChangeSignatureDialog }),

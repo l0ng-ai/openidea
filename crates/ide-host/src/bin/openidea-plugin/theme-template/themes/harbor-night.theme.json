@@ -16,6 +16,7 @@
     "--bg-selected": "#22484b",
     "--bg-selected-strong": "#285a5d",
     "--bg-current-line": "#191e25",
+    "--bg-injected-fragment": "#2b2622",
     "--bg-debug-line": "#245a5c",
     "--bg-backdrop": "#1f252e",
     "--bg-input": "#14171c",
@@ -58,6 +59,7 @@
     // Vcs
     "--vcs-modified": "#82ede6",
     "--vcs-added": "#73bd79",
+    "--vcs-log-ref-remote": "#b78cf2",
     "--vcs-deleted": "#5f6f85",
     "--vcs-untracked": "#e88f89",
     "--vcs-ignored": "#d69a6b",
@@ -75,6 +77,22 @@
     "--diff-conflict-stripe": "#8f5247",
     "--diff-separator-wave": "var(--fg-subtle)",
     "--bg-log-current-branch": "color-mix(in srgb, var(--accent) 8%, var(--bg-app))",
+
+    // Repository colours
+    "--repo-color-1": "#865762",
+    "--repo-color-2": "#436946",
+    "--repo-color-3": "#5b53af",
+    "--repo-color-4": "#825845",
+    "--repo-color-5": "#389895",
+    "--repo-color-6": "#826a41",
+    "--repo-color-7": "#88458a",
+    "--repo-color-8": "#947259",
+    "--repo-color-9": "#178e63",
+    "--repo-color-10": "#583d7a",
+    "--repo-color-11": "#227985",
+    "--repo-color-12": "#875887",
+    "--repo-color-13": "#8c7b58",
+    "--repo-color-14": "#5a5d6b",
 
     // Shadows and window controls
     "--shadow-popup": "0 6px 20px rgba(0, 0, 0, 0.45)",

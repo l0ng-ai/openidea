@@ -43,12 +43,13 @@ export function groupLenses(
     }));
 }
 
-/** Attribute / annotation / decorator / doc comment lines that belong to the declaration below. */
-const PREFIX_LINE = /^\s*(#!?\[|@[\w.]|\/\/\/|\/\/!|\/\*\*|\*(?!\w)|\*\/)/;
+/** Attribute / annotation / decorator lines that belong to the declaration below. */
+const PREFIX_LINE = /^\s*(#!?\[|@[\w.])/;
 
 /**
- * Line start where a declaration's lens goes: above its attributes,
- * annotations and doc comments (`#[test]`, `@Test`, `/// docs`), like IDEA.
+ * Line start where a declaration's lens goes: above its attributes and
+ * annotations (`#[test]`, `@Test`), like IDEA — but below the declaration's
+ * documentation comments, which stay right above the code they describe.
  */
 export function declarationStart(state: EditorState, lineNumber: number): number {
   let n = lineNumber;
@@ -272,7 +273,8 @@ const lensTheme = EditorView.theme({
     display: "inline-block",
     width: "0",
     position: "relative",
-    lineHeight: "1",
+    height: "var(--openidea-editor-line-height, var(--lh-code))",
+    verticalAlign: "top",
     color: "var(--fg-inlay, var(--fg-muted))",
     WebkitUserSelect: "none",
     userSelect: "none",
@@ -280,7 +282,7 @@ const lensTheme = EditorView.theme({
   ".cm-openidea-lensInlineInner": {
     position: "absolute",
     left: "var(--openidea-hint-offset)",
-    bottom: "-2px",
+    top: "0",
     display: "flex",
     alignItems: "center",
     gap: "12px",
@@ -288,8 +290,7 @@ const lensTheme = EditorView.theme({
     // Pinned to the line, the hint may run past the editor's edge (IDEA clips it there); cap it so a
     // long one cannot stretch across the whole window first.
     maxWidth: "min(60ch, 50vw)",
-    // The box is 1em tall (the anchor's `lineHeight: 1`): clip only past the side, so a glyph that
-    // inks above or below its em box (CJK fallback fonts) still shows whole.
+    // Clip only past the side so tall fallback glyphs still show whole.
     overflowX: "clip",
     overflowY: "visible",
     pointerEvents: "auto",

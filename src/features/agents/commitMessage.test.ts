@@ -203,6 +203,11 @@ describe("askingChoices", () => {
     expect(askingChoices([codex])).toEqual([{ id: "mode", value: "read-only" }]);
   });
 
+  it("never takes Auto review, whose reviewer agent approves instead of asking", () => {
+    const codex = option("mode", "mode", ["auto", "auto-review", "full-access"], "full-access");
+    expect(askingChoices([codex])).toEqual([]);
+  });
+
   it("turns allow-all permissions and bypassed approvals off", () => {
     const options = [
       option("permissions", "perm", ["on", "off"], "on"),
@@ -447,6 +452,28 @@ describe("generateCommitMessage", () => {
     });
     await generateCommitMessage();
     expect(notified()).toEqual([expect.objectContaining({ level: "error", body: "not signed in" })]);
+    expect(backend.remove).toHaveBeenCalledWith("new", false, false);
+  });
+
+  it("reports an interrupted task instead of writing its partial output", async () => {
+    backend.entries.mockReturnValue(ok([{ type: "agent", text: "pi v1.8.0\n## Context\n- AGENTS.md" }]));
+    backend.create.mockImplementation((request: { provider: string }) => {
+      setTimeout(() => {
+        useAgents.setState((s) => ({
+          tasks: new Map(s.tasks).set(
+            "new",
+            task("new", request.provider, {
+              status: "ready",
+              interrupted: { reason: "networkTimeout", atMs: 1 },
+            }),
+          ),
+        }));
+      }, 0);
+      return ok(task("new", request.provider, { status: "starting" }));
+    });
+    await generateCommitMessage();
+    expect(backend.setMessage).not.toHaveBeenCalled();
+    expect(notified()).toEqual([expect.objectContaining({ level: "error", body: "The agent stopped" })]);
     expect(backend.remove).toHaveBeenCalledWith("new", false, false);
   });
 

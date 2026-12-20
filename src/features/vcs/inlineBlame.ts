@@ -17,7 +17,7 @@ import { call, commands, isTauri } from "@/platform/ipc";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { isUncommitted } from "./blame";
 import { committedPath } from "./changes";
-import { repoOf, statusOf, useVcs } from "./store";
+import { repoOf, statusOf, useVcs, vcsKindOf } from "./store";
 
 export function relativeBlameDate(timeMs: number | null, now = Date.now()): string {
   if (timeMs === null) return "";
@@ -67,28 +67,78 @@ export function inlineBlameSegments(line: BlameLine, now = Date.now()): BlameSeg
   ];
 }
 
-/** Only the current document version is retained, including its in-flight request. */
+/** A line as the backend's blame diff compares it (`blame_hunks`): Ignore Whitespaces drops blanks. */
+function diffKey(text: string, ignoreWhitespace: boolean): string {
+  return ignoreWhitespace ? text.replace(/[ \t\v\f]/g, "") : text;
+}
+
+interface HeadLines {
+  /** HEAD's lines as `diffKey` gives them; undefined when they need not be the backend's (not Git). */
+  lines: Set<string> | undefined;
+  ignoreWhitespace: boolean;
+}
+
+/**
+ * Only the current document version is retained, including its in-flight request. HEAD's lines
+ * are kept until the repository changes: the backend blames the text by diffing it with HEAD, so a
+ * line HEAD does not have is always uncommitted and typing it needs no new blame of the file.
+ */
 class BlameCache {
   private doc: Text | undefined;
   private pending: Promise<BlameLine[]> | undefined;
   private lines: BlameLine[] | undefined;
+  private head: Promise<HeadLines | null> | undefined;
+  /** Whether every committed line of the blames loaded so far is one of HEAD's lines. A clean
+      filter or `ident` can match lines HEAD has otherwise: then every version is blamed. */
+  private headComparable: boolean | undefined;
 
   clear() {
     this.doc = undefined;
     this.pending = undefined;
     this.lines = undefined;
+    this.head = undefined;
+    this.headComparable = undefined;
   }
 
-  get(doc: Text, load: () => Promise<BlameLine[]>): Promise<BlameLine[]> {
+  /** The blame of line `number` of `doc`, or undefined when it has none (HEAD lacks the file). */
+  async line(
+    doc: Text,
+    number: number,
+    loadHead: () => Promise<HeadLines | null>,
+    load: () => Promise<BlameLine[]>,
+  ): Promise<BlameLine | undefined> {
+    if (!this.head) {
+      const pending = loadHead();
+      this.head = pending;
+      // A failed read is retried by the next refresh.
+      pending.catch(() => {
+        if (this.head === pending) this.head = undefined;
+      });
+    }
+    const pendingHead = this.head;
+    const head = await pendingHead;
+    if (!head) return undefined;
+    const text = doc.line(number).text;
+    if (doc !== this.doc && this.headComparable && head.lines?.has(diffKey(text, head.ignoreWhitespace)) === false)
+      // The blame has no entry for the empty line after a final line break.
+      return number < doc.lines || text
+        ? { commit: "0".repeat(40), author: "Not Committed Yet", timeMs: Date.now(), summary: "" }
+        : undefined;
     if (doc !== this.doc || !this.pending) {
       this.doc = doc;
       this.lines = undefined;
       this.pending = load().then((lines) => {
         if (this.doc === doc) this.lines = lines;
+        if (this.head === pendingHead && this.headComparable !== false)
+          this.headComparable = lines.every(
+            (line, i) =>
+              isUncommitted(line) ||
+              (i < doc.lines && !!head.lines?.has(diffKey(doc.line(i + 1).text, head.ignoreWhitespace))),
+          );
         return lines;
       });
     }
-    return this.pending;
+    return (await this.pending)[number - 1];
   }
 
   /** The resolved blame for `doc`, when it is already loaded. */
@@ -234,13 +284,14 @@ export const inlineBlameTheme = {
     display: "inline-block",
     width: "0",
     position: "relative",
-    lineHeight: "1",
+    height: "var(--openidea-editor-line-height, var(--lh-code))",
+    verticalAlign: "top",
     userSelect: "none",
   },
   ".cm-vcs-inline-blame-inner": {
     position: "absolute",
     left: "3ch",
-    bottom: "-2px",
+    top: "0",
     whiteSpace: "nowrap",
     pointerEvents: "auto",
   },
@@ -250,6 +301,9 @@ export const inlineBlameTheme = {
     fontWeight: "var(--git-blame-author-bold, inherit)",
     fontStyle: "var(--git-blame-author-italic, inherit)",
     textDecoration: "var(--git-blame-author-effect, none)",
+    // WebKit takes a decoration with a style or colour only through the prefixed property.
+    WebkitTextDecoration: "var(--git-blame-author-effect, none)",
+    textDecorationThickness: "var(--git-blame-author-effect-thickness, auto)",
   },
   ".cm-vcs-inline-blame-date": {
     color: "var(--git-blame-date, var(--fg-inlay))",
@@ -257,6 +311,8 @@ export const inlineBlameTheme = {
     fontWeight: "var(--git-blame-date-bold, inherit)",
     fontStyle: "var(--git-blame-date-italic, inherit)",
     textDecoration: "var(--git-blame-date-effect, none)",
+    WebkitTextDecoration: "var(--git-blame-date-effect, none)",
+    textDecorationThickness: "var(--git-blame-date-effect-thickness, auto)",
   },
   ".cm-vcs-inline-blame-subject": {
     color: "var(--git-blame-subject, var(--fg-inlay))",
@@ -264,6 +320,8 @@ export const inlineBlameTheme = {
     fontWeight: "var(--git-blame-subject-bold, inherit)",
     fontStyle: "var(--git-blame-subject-italic, inherit)",
     textDecoration: "var(--git-blame-subject-effect, none)",
+    WebkitTextDecoration: "var(--git-blame-subject-effect, none)",
+    textDecorationThickness: "var(--git-blame-subject-effect-thickness, auto)",
   },
   ".cm-vcs-inline-blame-issue": {
     color: "var(--git-blame-issue, var(--fg-inlay))",
@@ -271,6 +329,8 @@ export const inlineBlameTheme = {
     fontWeight: "var(--git-blame-issue-bold, inherit)",
     fontStyle: "var(--git-blame-issue-italic, inherit)",
     textDecoration: "var(--git-blame-issue-effect, none)",
+    WebkitTextDecoration: "var(--git-blame-issue-effect, none)",
+    textDecorationThickness: "var(--git-blame-issue-effect-thickness, auto)",
   },
   // An empty line has no code to separate from: the label sits at the line start, so the
   // caret stays at column 0 instead of jumping past the gap (`stepPastLineEnd` sets left:0).
@@ -382,7 +442,6 @@ export function inlineBlame(ctx: EditorDocContext): Extension {
       }
 
       update(update: ViewUpdate) {
-        if (update.docChanged) this.cache.clear();
         if (update.docChanged || update.selectionSet) {
           this.line = undefined;
           // A caret move in a document whose blame is already loaded needs no git
@@ -410,15 +469,25 @@ export function inlineBlame(ctx: EditorDocContext): Extension {
         if (doc.lineAt(selection.main.from).number !== doc.lineAt(selection.main.to).number) return;
         const generation = this.generation;
         try {
-          const lines = await this.cache.get(doc, async () => {
-            // Blame also returns synthetic entries for paths absent from HEAD (ignored / new files).
-            const head = committedPath(statusOf(ctx.path), ctx.path);
-            if ((await call(commands.vcsFileAt(head, "HEAD"))) === null) return [];
-            return call(commands.vcsBlame(ctx.path, doc.toString(), null));
-          });
+          const line = await this.cache.line(
+            doc,
+            caret.number,
+            async () => {
+              // Blame also returns synthetic entries for paths absent from HEAD (ignored / new files).
+              const text = await call(commands.vcsFileAt(committedPath(statusOf(ctx.path), ctx.path), "HEAD"));
+              if (text === null) return null;
+              const { ignoreWhitespace } = workflowSettings().vcs.git.annotate;
+              const git = vcsKindOf(repoOf(ctx.path)) === "git";
+              const lines = git
+                ? new Set(text.split(/\r\n|\r|\n/).map((l) => diffKey(l, ignoreWhitespace)))
+                : undefined;
+              return { lines, ignoreWhitespace };
+            },
+            () => call(commands.vcsBlame(ctx.path, doc.toString(), null)),
+          );
           if (this.destroyed || generation !== this.generation || doc !== this.view.state.doc || !this.enabled())
             return;
-          this.line = lines[caret.number - 1];
+          this.line = line;
           if (this.line) {
             const widget = Decoration.widget({
               widget: new BlameWidget(

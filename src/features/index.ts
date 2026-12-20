@@ -17,6 +17,7 @@ import { activate as vcs } from "./vcs";
 import { activate as terminal } from "./terminal";
 import { activate as run } from "./run";
 import { activate as dotnet } from "./dotnet";
+import { activate as unity } from "./unity";
 import { activate as runAnything } from "./run-anything";
 import { activate as macros } from "./macros";
 import { activate as debuggerFeature } from "./debugger";
@@ -24,11 +25,13 @@ import { activate as coverage } from "./coverage";
 import { activate as colorPreview } from "./color-preview";
 import { activate as profiler } from "./profiler";
 import { activate as logcat } from "./logcat";
+import { activate as androidPreview } from "./android-preview";
 import { activate as buildTools } from "./build-tools";
 import { activate as build } from "./build";
 import { activate as templates } from "./templates";
 import { activate as todo } from "./todo";
 import { activate as settings } from "./settings";
+import { deferredSettingsPages } from "./deferredSettingsPages";
 import { activate as app } from "./app";
 import { activate as perf } from "./perf";
 import { activate as plugins } from "./plugins";
@@ -53,6 +56,7 @@ import { activate as rails } from "./rails";
 import { activate as aspnet } from "./aspnet";
 import { activate as thymeleaf } from "./thymeleaf";
 import { activate as jni } from "./jni";
+import { activate as xmlJava } from "./xml-java";
 import { activate as database } from "./database";
 import { activate as graphql } from "./graphql";
 import { activate as deployment } from "./deployment";
@@ -82,6 +86,7 @@ const features: Array<[string, Activate]> = [
   ["terminal", terminal],
   ["run", run],
   ["dotnet", dotnet],
+  ["unity", unity],
   ["run-anything", runAnything],
   ["macros", macros],
   ["debugger", debuggerFeature],
@@ -89,11 +94,13 @@ const features: Array<[string, Activate]> = [
   ["color-preview", colorPreview],
   ["profiler", profiler],
   ["logcat", logcat],
+  ["android-preview", androidPreview],
   ["build-tools", buildTools],
   ["build", build],
   ["templates", templates],
   ["todo", todo],
   ["settings", settings],
+  ...deferredSettingsPages,
   ["perf", perf],
   ["plugins", plugins],
   ["tools", tools],
@@ -117,6 +124,7 @@ const features: Array<[string, Activate]> = [
   ["aspnet", aspnet],
   ["thymeleaf", thymeleaf],
   ["jni", jni],
+  ["xml-java", xmlJava],
   ["database", database],
   ["graphql", graphql],
   ["deployment", deployment],
@@ -158,6 +166,7 @@ const PHONE_STARTUP = new Set([
   "search",
   "vcs",
   "settings",
+  ...deferredSettingsPages.map(([name]) => name),
   "database",
   "agents",
 ]);

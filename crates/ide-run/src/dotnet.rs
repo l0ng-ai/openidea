@@ -192,10 +192,18 @@ fn is_test_framework_package(id: &str) -> bool {
 #[serde(rename_all = "camelCase", default)]
 pub struct Profile {
     pub command_name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub executable_path: String,
     pub command_line_args: String,
     pub working_directory: String,
     pub application_url: String,
     pub environment_variables: BTreeMap<String, String>,
+}
+
+impl Profile {
+    pub(crate) fn is_executable(&self) -> bool {
+        self.command_name == "Executable" && !self.executable_path.trim().is_empty()
+    }
 }
 
 pub fn parse_profiles(json: &str) -> BTreeMap<String, Profile> {
@@ -208,7 +216,7 @@ pub fn parse_profiles(json: &str) -> BTreeMap<String, Profile> {
         .flatten()
         .filter_map(|(name, value)| {
             let profile: Profile = serde_json::from_value(value.clone()).ok()?;
-            (profile.command_name == "Project").then(|| (name.clone(), profile))
+            (profile.command_name == "Project" || profile.is_executable()).then(|| (name.clone(), profile))
         })
         .collect()
 }
@@ -253,6 +261,48 @@ pub(crate) fn profiles(project: &Path) -> BTreeMap<String, Profile> {
         .unwrap_or_default()
 }
 
+fn expand_project_macros(value: &str, project: &Path, directory: &Path) -> String {
+    static MACROS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\$\((MSBuildProjectDirectory|MSBuildProjectFullPath|ProjectDir)\)").unwrap()
+    });
+    MACROS
+        .replace_all(value, |capture: &regex::Captures<'_>| match &capture[1] {
+            "MSBuildProjectFullPath" => project.to_string_lossy().into_owned(),
+            "ProjectDir" => format!("{}{}", directory.display(), std::path::MAIN_SEPARATOR),
+            _ => directory.to_string_lossy().into_owned(),
+        })
+        .into_owned()
+}
+
+fn expand_environment_variables(value: &str, variables: &BTreeMap<String, String>) -> String {
+    let mut expanded = String::with_capacity(value.len());
+    let mut offset = 0;
+    while offset < value.len() {
+        if value.as_bytes()[offset] == b'%'
+            && let Some(end) = value[offset + 1..].find('%')
+            && end > 0
+        {
+            let name = &value[offset + 1..offset + 1 + end];
+            let replacement = if cfg!(windows) {
+                variables.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value)
+            } else {
+                variables.get(name)
+            };
+            if let Some(replacement) = replacement {
+                expanded.push_str(replacement);
+            } else {
+                expanded.push_str(&value[offset..offset + end + 2]);
+            }
+            offset += end + 2;
+            continue;
+        }
+        let ch = value[offset..].chars().next().unwrap();
+        expanded.push(ch);
+        offset += ch.len_utf8();
+    }
+    expanded
+}
+
 /// Resolves the selected profile afresh so changing project/profile never reuses stale values.
 pub fn resolve(root: &Path, mut config: RunConfig) -> IdeResult<RunConfig> {
     let params = &config.extras.params;
@@ -267,10 +317,23 @@ pub fn resolve(root: &Path, mut config: RunConfig) -> IdeResult<RunConfig> {
         Profile::default()
     } else {
         profiles(&project).remove(&profile_name).ok_or_else(|| {
-            IdeError::invalid(format!(".NET launch profile '{profile_name}' is missing or is not a Project profile"))
+            IdeError::invalid(format!(".NET launch profile '{profile_name}' is missing or not runnable"))
         })?
     };
+    let executable = profile.is_executable();
+    let inherited_env = executable.then(|| crate::resolved_env(root, &config)).transpose()?;
+    let expand = |value: String| {
+        if let Some(inherited_env) = &inherited_env {
+            let value = expand_environment_variables(&value, inherited_env);
+            expand_project_macros(&value, &project, dir)
+        } else {
+            value
+        }
+    };
     let mut env = profile.environment_variables;
+    for value in env.values_mut() {
+        *value = expand(value.clone());
+    }
     if !profile.application_url.is_empty() {
         env.insert("ASPNETCORE_URLS".into(), profile.application_url);
     }
@@ -279,17 +342,23 @@ pub fn resolve(root: &Path, mut config: RunConfig) -> IdeResult<RunConfig> {
     }
     env.extend(config.env);
     config.env = env;
-    config.cwd = Some(
-        config
-            .cwd
-            .map(|p| root.join(&*p))
-            .unwrap_or_else(|| {
-                if profile.working_directory.is_empty() { dir.into() } else { dir.join(&profile.working_directory) }
-            })
-            .into(),
-    );
+    let cwd = config.cwd.map(|p| root.join(&*p)).unwrap_or_else(|| {
+        let working = expand(profile.working_directory);
+        if working.is_empty() { dir.into() } else { dir.join(working) }
+    });
+    config.cwd = Some(cwd.clone().into());
+    config.extras.params.remove("profileExecutable");
+    if executable {
+        let host = expand(profile.executable_path.trim().to_owned());
+        let host = if host.contains(['/', '\\']) {
+            cwd.join(host)
+        } else {
+            crate::process::resolve_launch_executable(root, &config, &host)?
+        };
+        config.extras.params.insert("profileExecutable".into(), host.to_string_lossy().into_owned());
+    }
     config.extras.params.insert("project".into(), project.to_string_lossy().into_owned());
-    config.extras.params.insert("profileArgs".into(), profile.command_line_args);
+    config.extras.params.insert("profileArgs".into(), expand(profile.command_line_args));
     // Tells the run and debug consoles to look for the Aspire Dashboard's address.
     if parse_project_file(&project, &dunce::canonicalize(root)?).is_some_and(|p| p.aspire_host) {
         config.extras.params.insert("aspireHost".into(), "true".into());
@@ -299,9 +368,12 @@ pub fn resolve(root: &Path, mut config: RunConfig) -> IdeResult<RunConfig> {
     Ok(config)
 }
 
-/// Queries the evaluated output path, including AssemblyName, OutputPath and imported properties.
+/// Uses an Executable profile's host or queries MSBuild for the evaluated project output.
 pub async fn target_path(root: &Path, config: &RunConfig) -> IdeResult<String> {
     let params = &config.extras.params;
+    if let Some(host) = params.get("profileExecutable") {
+        return Ok(host.clone());
+    }
     let project = params.get("project").ok_or_else(|| IdeError::invalid("Select a .NET project"))?;
     let mut args = vec![
         "msbuild".to_owned(),
@@ -315,13 +387,16 @@ pub async fn target_path(root: &Path, config: &RunConfig) -> IdeResult<String> {
     }
     let mut command = std::process::Command::new(&config.command);
     command.args(args).current_dir(root);
-    ide_core::process::prepare(&mut command);
     if !config.extras.include_system_env {
+        ide_core::process::prepare(&mut command);
         command.env_clear();
     } else {
         command.envs(ide_core::process::shell_env_in(root));
     }
     command.envs(crate::resolved_env(root, config)?);
+    if config.extras.include_system_env {
+        command = ide_core::process::prepare_tool_async(command, None).await?;
+    }
     let mut command = tokio::process::Command::from(command);
     command.kill_on_drop(true);
     let output = tokio::time::timeout(std::time::Duration::from_secs(30), command.output())
@@ -336,7 +411,9 @@ pub async fn target_path(root: &Path, config: &RunConfig) -> IdeResult<String> {
     }
     let target = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     if target.is_empty() || !Path::new(&target).is_file() {
-        return Err(IdeError::invalid(".NET build output is missing; run dotnet build before debugging"));
+        return Err(IdeError::invalid(
+            ".NET build output is missing; run dotnet build before running, debugging or profiling",
+        ));
     }
     Ok(target)
 }

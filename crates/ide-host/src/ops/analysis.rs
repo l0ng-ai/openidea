@@ -211,7 +211,7 @@ pub async fn analysis_locate_duplicates(
     let result = blocking(move || {
         let files = files_in_scope(&project, &scope, &cancel)?;
         let loader = |p: &Path| load(&project, &languages, p);
-        Ok(ide_analysis::find_duplicates(&syntax, &files, &loader, &options, &cancel))
+        ide_analysis::find_duplicates(&syntax, &files, &loader, &options, &cancel)
     })
     .await;
     host.end_request(request);

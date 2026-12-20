@@ -1,39 +1,59 @@
 /** Command-line helpers shared by the terminal and External Tools. */
 
-/** Splits a command line (`/bin/zsh --login`, `-c "a b"`) into words, honouring quotes. */
-export function splitCommandLine(line: string): string[] {
-  const out: string[] = [];
-  let cur = "";
-  let quote: string | null = null;
-  let has = false;
-  for (let i = 0; i < line.length; i++) {
-    const c = line[i]!;
-    if (quote) {
-      if (c === quote) quote = null;
-      else if (c === "\\" && quote === '"' && i + 1 < line.length) cur += line[++i];
-      else cur += c;
-    } else if (c === '"' || c === "'") {
-      quote = c;
-      has = true;
-    } else if (c === "\\" && i + 1 < line.length) {
-      cur += line[++i];
-      has = true;
-    } else if (/\s/.test(c)) {
-      if (has || cur) out.push(cur);
-      cur = "";
-      has = false;
-    } else cur += c;
-  }
-  if (has || cur) out.push(cur);
-  return out;
-}
-
 /**
  * Splits a command line into arguments: whitespace, '…' and "…" quoting, backslash escapes.
  * `windowsPaths`: a backslash only escapes a quote, so `C:\dir\app.jar` stays as typed.
  */
 export function parseArgs(input: string, windowsPaths = false): string[] {
   return tokenizeArgs(input, windowsPaths, false);
+}
+
+/** Parses Windows argv quoting. The arguments field also accepts the single quotes it displays. */
+export function parseWindowsArgs(input: string, fieldQuotes = false): string[] {
+  const args: string[] = [];
+  const separator = fieldQuotes ? /\s/ : /[ \t]/;
+  let arg = "";
+  let started = false;
+  let quoted = false;
+  for (let i = 0; i < input.length;) {
+    const ch = input[i]!;
+    if (!quoted && separator.test(ch)) {
+      if (started) args.push(arg);
+      arg = "";
+      started = false;
+      i++;
+      continue;
+    }
+    started = true;
+    if (fieldQuotes && !quoted && ch === "'") {
+      const end = input.indexOf("'", i + 1);
+      arg += input.slice(i + 1, end < 0 ? undefined : end);
+      i = end < 0 ? input.length : end + 1;
+      continue;
+    }
+    const start = i;
+    while (input[i] === "\\") i++;
+    const slashes = i - start;
+    if (input[i] === '"') {
+      arg += "\\".repeat(Math.floor(slashes / 2));
+      if (slashes % 2 !== 0) arg += '"';
+      else if (quoted && input[i + 1] === '"') {
+        arg += '"';
+        i++;
+      } else quoted = !quoted;
+      i++;
+    } else if (slashes > 0) {
+      if (fieldQuotes && !quoted && input[i] === "'") {
+        arg += "\\".repeat(slashes - 1) + "'";
+        i++;
+      } else arg += "\\".repeat(slashes);
+    } else {
+      arg += ch;
+      i++;
+    }
+  }
+  if (started) args.push(arg);
+  return args;
 }
 
 /** Splits argument text without removing its quotes or escapes. */

@@ -18,7 +18,14 @@ import {
 import { promptText } from "./dialogs";
 import { focusedDiffNavigator } from "./diffNavigator";
 import { compareFilesData, displayPath } from "./compareData";
-import { showDirectoryComparison } from "./directoryCompareKind";
+import {
+  focusedDirectoryCompare,
+  isArchiveComparisonPath,
+  setWarnWhenDelete,
+  showDirectoryComparison,
+  warnWhenDelete,
+  type DirectoryOperationSetter,
+} from "./directoryCompareKind";
 import { commitLineTarget, EXCLUDE_COMMIT_LINES, INCLUDE_COMMIT_LINES, setCommitLineInclusion } from "./hunkInclusion";
 export { compareFilesData, displayPath } from "./compareData";
 import { openDiff, openVcsDiff, type DiffData } from "./diffInput";
@@ -51,7 +58,7 @@ export function clipboardDiffData(path: string, clipboard: string, selection: st
     path,
     swappable: true,
     title: selection !== null ? tx`Clipboard ↔ ${file} (selection)` : tx`Clipboard ↔ ${file}`,
-    left: { type: "text", text: clipboard, label: tx("From Clipboard") },
+    left: { type: "text", text: clipboard, label: tx("From Clipboard"), editable: true },
     right:
       selection !== null
         ? { type: "text", text: selection, label, labelDetail }
@@ -147,6 +154,27 @@ async function isDirectory(path: string): Promise<boolean> {
   }
 }
 
+/** A folder, or an archive (jar, zip…) that Compare Directories reads as one. */
+async function isComparableFolder(path: string): Promise<boolean> {
+  if (!isArchiveComparisonPath(path)) return isDirectory(path);
+  try {
+    return (await call(commands.fsEntryKind(path.split("!")[0]!))) === "file";
+  } catch {
+    return false;
+  }
+}
+
+/** The focused Compare Directories table's Set … operations (IDEA's DirDiff context menu). */
+const DIRECTORY_SETTERS: [id: string, title: string, setter: DirectoryOperationSetter][] = [
+  ["diff.dirs.setCopyToRight", "Set Copy to Right", "copyToRight"],
+  ["diff.dirs.setCopyToLeft", "Set Copy to Left", "copyToLeft"],
+  ["diff.dirs.setDelete", "Set Delete", "delete"],
+  ["diff.dirs.setDoNothing", "Set Do Nothing", "none"],
+  ["diff.dirs.setMirrorToRight", "Set Mirror to Right", "mirrorToRight"],
+  ["diff.dirs.setMirrorToLeft", "Set Mirror to Left", "mirrorToLeft"],
+  ["diff.dirs.setDefault", "Set Default", "default"],
+];
+
 async function pickDirectory(near: string): Promise<string | null> {
   if (isRemoteWindow() || !isTauri()) {
     const picked = await promptText({ title: "Compare With", label: "Directory path", initial: near, mono: true });
@@ -168,8 +196,11 @@ export function registerCompareActions(): () => void {
       when: "projectOpen",
       hidden: true,
       run: ({ arg }) => {
-        const data = arg as DiffData | undefined;
-        if (data && typeof data.path === "string" && data.left && data.right) return openDiff(data);
+        const data = arg as (DiffData & { preview?: boolean; focus?: boolean }) | undefined;
+        if (!data || typeof data.path !== "string" || !data.left || !data.right) return;
+        if (data.preview !== true) return openDiff(data);
+        const { preview, focus, ...diff } = data;
+        return openDiff(diff, { preview, focus });
       },
     },
     {
@@ -237,8 +268,12 @@ export function registerCompareActions(): () => void {
       description: "Swaps the left and right sides of the diff",
       category: "Diff",
       icon: "swap-panels",
-      when: "diffEditorFocus",
-      run: () => void focusedDiffNavigator()?.swapSides(),
+      when: "diffEditorFocus || vcsCompareFocus || directoryCompareFocus",
+      run: async ({ ctx }) => {
+        if (ctx.directoryCompareFocus && !ctx.diffEditorFocus) focusedDirectoryCompare()?.swapSides();
+        else if (ctx.vcsCompareFocus && !ctx.diffEditorFocus) (await import("./compareTool")).swapComparisonSides();
+        else focusedDiffNavigator()?.swapSides();
+      },
     },
     {
       id: "diff.showInExternalTool",
@@ -304,8 +339,87 @@ export function registerCompareActions(): () => void {
       title: "Jump to Source",
       category: "Diff",
       icon: "external-link",
-      when: "diffEditorFocus",
-      run: () => focusedDiffNavigator()?.jumpToSource(),
+      when: "diffEditorFocus || vcsCompareFocus || directoryCompareFocus",
+      run: async ({ ctx }) => {
+        if (ctx.directoryCompareFocus && !ctx.diffEditorFocus) focusedDirectoryCompare()?.jumpToSource();
+        else if (ctx.vcsCompareFocus && !ctx.diffEditorFocus) (await import("./compareTool")).jumpToComparisonSource();
+        else focusedDiffNavigator()?.jumpToSource();
+      },
+    },
+    {
+      // DirDiffMenu.SynchronizeDiff: the selected rows' operations.
+      id: "diff.dirs.synchronizeSelected",
+      title: "Synchronize Selected",
+      category: "Diff",
+      when: "directoryCompareFocus",
+      enabled: () => !!focusedDirectoryCompare()?.canSynchronize("selected"),
+      run: () => focusedDirectoryCompare()?.synchronize("selected"),
+    },
+    {
+      // DirDiffMenu.SynchronizeDiff.All
+      id: "diff.dirs.synchronizeAll",
+      title: "Synchronize All",
+      category: "Diff",
+      when: "directoryCompareFocus",
+      keyWhen: "directoryCompareFocus && !diffEditorFocus",
+      enabled: () => !!focusedDirectoryCompare()?.canSynchronize("all"),
+      run: () => focusedDirectoryCompare()?.synchronize("all"),
+    },
+    {
+      id: "diff.dirs.showDiff",
+      title: "Show Diff",
+      description: "Opens the selected file's diff in an editor tab",
+      category: "Diff",
+      icon: "diff",
+      hidden: true,
+      keymap: true,
+      when: "directoryCompareTableFocus",
+      keyWhen: "directoryCompareTableFocus",
+      enabled: () => !!focusedDirectoryCompare()?.canShowDiff(),
+      run: () => focusedDirectoryCompare()?.showDiff(),
+    },
+    {
+      id: "diff.dirs.compareNewFiles",
+      title: "Compare New Files with Each Other",
+      description: "Compares a file only on the left with one only on the right",
+      category: "Diff",
+      icon: "diff",
+      when: "directoryCompareFocus",
+      enabled: () => !!focusedDirectoryCompare()?.canCompareNewFiles(),
+      run: () => focusedDirectoryCompare()?.compareNewFiles(),
+    },
+    ...DIRECTORY_SETTERS.map(([id, title, setter]) => ({
+      id,
+      title,
+      category: "Diff",
+      when: "directoryCompareFocus",
+      enabled: () => !!focusedDirectoryCompare()?.canSetOperation(setter),
+      run: () => focusedDirectoryCompare()?.setOperation(setter),
+    })),
+    {
+      // Undoes the last change of the operations column, not a file change (the table takes ⌘Z / Ctrl+Z).
+      id: "diff.dirs.undoOperation",
+      title: "Undo Operation Change",
+      category: "Diff",
+      when: "directoryCompareFocus",
+      enabled: () => !!focusedDirectoryCompare()?.canUndoOperation(),
+      run: () => focusedDirectoryCompare()?.undoOperation(),
+    },
+    {
+      id: "diff.dirs.warnWhenDelete",
+      title: "Warn When Delete",
+      description: "Asks before Compare Directories deletes or overwrites files",
+      category: "Diff",
+      toggled: warnWhenDelete,
+      run: () => setWarnWhenDelete(!warnWhenDelete()),
+    },
+    {
+      id: "vcs.compare.refresh",
+      title: "Refresh Comparison",
+      category: "Git",
+      icon: "refresh",
+      when: "vcsCompareOpen",
+      run: async () => (await import("./compareTool")).useCompareTool.getState().refresh(),
     },
     {
       id: "diff.compareWith",
@@ -346,10 +460,10 @@ export function registerCompareActions(): () => void {
       category: "Diff",
       icon: "diff",
       when: "projectOpen",
-      keywords: ["diff", "folders", "compare folders"],
+      keywords: ["diff", "folders", "compare folders", "jar", "zip", "archives"],
       run: async ({ arg }) => {
         const paths = arg === undefined ? projectViewSelection() : argPaths(arg);
-        if (paths.length !== 2 || !(await isDirectory(paths[0]!)) || !(await isDirectory(paths[1]!)))
+        if (paths.length !== 2 || !(await isComparableFolder(paths[0]!)) || !(await isComparableFolder(paths[1]!)))
           return info("Select two directories to compare");
         showDirectoryComparison(paths[0]!, paths[1]!);
       },

@@ -22,6 +22,8 @@ pub mod scope;
 pub mod simulator;
 pub mod tomcat;
 mod utf8;
+#[cfg(windows)]
+mod windows_console;
 pub mod wrap;
 pub mod xcode;
 pub mod xcode_clean;
@@ -32,7 +34,9 @@ pub use detect::cmake::cache as cmake_cache;
 pub use detect::cmake::presets::{listed as cmake_listed_profiles, load as cmake_presets, profiles as cmake_profiles};
 pub use detect::cmake::toolchain as cmake_toolchain;
 pub use detect::cmake::{build_configs as cmake_build_configs, file_api as cmake_file_api, prepare as prepare_cmake};
-pub use process::{DetachedProcessKills, DirectStop, ProcessManager, StartOptions};
+pub use process::{CondaEnvironment, DetachedProcessKills, DirectStop, ProcessManager, RunClient, StartOptions};
+#[cfg(windows)]
+pub use windows_console::run_interrupt_helper;
 
 use ide_core::{IdeResult, RunId};
 use serde::{Deserialize, Serialize};
@@ -305,6 +309,11 @@ pub fn is_python_kind(kind: &str) -> bool {
     matches!(kind, "python" | "pytest" | "unittest" | "doctest" | "django-test" | "flask" | "fastapi" | "celery")
 }
 
+/// Whether the project at `root` lists no detected configuration of `kind` (see `detect`).
+pub fn hides_detected_kind(root: &Path, kind: &str) -> bool {
+    detect::hides_detected_kind(root, kind)
+}
+
 /// Detects configs from package.json scripts, Cargo.toml targets, build.gradle(.kts),
 /// pom.xml, go.mod, pyproject/pytest, Makefile.
 pub fn detect(root: &Path) -> Vec<RunConfig> {
@@ -348,9 +357,10 @@ pub fn detect_cmake(
 
 /// Like [`detect_with_cmake`], skipping subdirectories for which `skip_dir` returns `true`
 /// (user-excluded folders, Project Structure excludes, and detected linked worktrees).
+/// Pass `None` for `excluded_poms` to skip Maven discovery entirely.
 pub fn detect_with_cmake_skipping(
     root: &Path,
-    excluded_poms: &[PathBuf],
+    excluded_poms: Option<&[PathBuf]>,
     cmake: &ide_core::settings::CMakeSettings,
     toolchains: &[ide_core::settings::Toolchain],
     skip_dir: &dyn Fn(&Path) -> bool,
@@ -398,9 +408,9 @@ pub fn refresh_saved_cmake_profiles(saved: &mut [RunConfig], detected: &[RunConf
     }
 }
 
-/// Configurations of the Maven / Gradle builds a user linked in `dirs`, at any depth below `root` or outside it.
-pub fn detect_builds(root: &Path, dirs: &[PathBuf]) -> Vec<RunConfig> {
-    detect::detect_builds(root, dirs)
+/// Configurations of the Maven / Gradle builds a user linked explicitly, at any depth below `root` or outside it.
+pub fn detect_builds(root: &Path, maven: &[PathBuf], gradle: &[PathBuf]) -> Vec<RunConfig> {
+    detect::detect_builds(root, maven, gradle)
 }
 
 /// Reads `<root>/.openidea/run.toml`; a missing file yields no configs.

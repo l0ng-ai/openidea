@@ -207,27 +207,37 @@ impl Ledger {
 
     /// Compares what the plugin needs with what was granted.
     pub fn decide(&mut self, req: &Request<'_>) -> Decision {
+        self.decide_with_change(req).0
+    }
+
+    /// Like [`decide`](Self::decide), also reporting whether the ledger was mutated.
+    pub fn decide_with_change(&mut self, req: &Request<'_>) -> (Decision, bool) {
         let Some(grant) = self.grants.get_mut(&req.subject) else {
-            return Decision::NeedsConfirmation { new: req.required.clone(), first_time: true };
+            return (Decision::NeedsConfirmation { new: req.required.clone(), first_time: true }, false);
         };
-        if !req.required.iter().chain(&req.optional).any(|c| c == &Capability::NetAsk) {
+        let mut changed = false;
+        if !grant.net_hosts.is_empty() && !req.required.iter().chain(&req.optional).any(|c| c == &Capability::NetAsk) {
             grant.net_hosts.clear();
+            changed = true;
         }
-        retain_setting_hosts(grant, req);
+        if retain_setting_hosts(grant, req) {
+            changed = true;
+        }
         if !grant.confirmed {
-            return Decision::NeedsConfirmation { new: req.required.clone(), first_time: true };
+            return (Decision::NeedsConfirmation { new: req.required.clone(), first_time: true }, changed);
         }
         let new: Vec<Capability> = req.required.iter().filter(|c| !grant.has(c)).cloned().collect();
         if !new.is_empty() && !grant.ask_on_use {
-            return Decision::NeedsConfirmation { new, first_time: false };
+            return (Decision::NeedsConfirmation { new, first_time: false }, changed);
         }
         // Same or fewer needs: accept an update silently (plan 4.6).
         if grant.version != req.version || grant.package_hash != req.package_hash {
             grant.version = req.version.to_owned();
             grant.package_hash = req.package_hash.to_owned();
+            changed = true;
         }
         let granted = req.required.iter().chain(&req.optional).filter(|c| grant.has(c)).cloned().collect();
-        Decision::Allowed { granted, pending: new }
+        (Decision::Allowed { granted, pending: new }, changed)
     }
 
     /// Records the user's confirmation: `required` plus the accepted optional capabilities.
@@ -254,7 +264,8 @@ impl Ledger {
             let s = cap.to_string();
             if accepted_optional.contains(cap) {
                 grant.declined.remove(&s);
-            } else if !grant.granted.contains(&s) {
+            } else if !req.required.contains(cap) {
+                revoke_capability(grant, cap);
                 grant.declined.insert(s);
             }
         }
@@ -269,22 +280,7 @@ impl Ledger {
             grant.declined.remove(&s);
             grant.granted.insert(s)
         } else {
-            if let Capability::Net(host) = cap {
-                return grant.net_hosts.remove(host) | grant.granted.remove(&s);
-            }
-            if cap == &Capability::NetAsk {
-                grant.net_hosts.clear();
-            }
-            if matches!(cap, Capability::NetSetting { .. }) {
-                grant.setting_hosts.remove(&s);
-            }
-            if let Capability::Process(_) | Capability::JavaAgent = cap {
-                grant.binaries.remove(&s);
-                for binaries in grant.project_binaries.values_mut() {
-                    binaries.remove(&s);
-                }
-            }
-            grant.granted.remove(&s)
+            revoke_capability(grant, cap)
         }
     }
 
@@ -419,7 +415,31 @@ pub fn by_risk(caps: &[Capability]) -> Vec<(Risk, Vec<Capability>)> {
 
 /// Drops setting-derived hosts the manifest no longer asks for, like
 /// `net_hosts` are dropped when `net:ask` is removed.
-fn retain_setting_hosts(grant: &mut Grant, req: &Request<'_>) {
+fn revoke_capability(grant: &mut Grant, cap: &Capability) -> bool {
+    let s = cap.to_string();
+    if let Capability::Net(host) = cap {
+        return grant.net_hosts.remove(host) | grant.granted.remove(&s);
+    }
+    if cap == &Capability::NetAsk {
+        grant.net_hosts.clear();
+    }
+    if matches!(cap, Capability::NetSetting { .. }) {
+        grant.setting_hosts.remove(&s);
+    }
+    if let Capability::Process(_) | Capability::JavaAgent = cap {
+        grant.binaries.remove(&s);
+        for binaries in grant.project_binaries.values_mut() {
+            binaries.remove(&s);
+        }
+    }
+    grant.granted.remove(&s)
+}
+
+fn retain_setting_hosts(grant: &mut Grant, req: &Request<'_>) -> bool {
+    if grant.setting_hosts.is_empty() {
+        return false;
+    }
+    let before = grant.setting_hosts.len();
     let declared: Vec<String> = req
         .required
         .iter()
@@ -428,6 +448,7 @@ fn retain_setting_hosts(grant: &mut Grant, req: &Request<'_>) {
         .map(|c| c.to_string())
         .collect();
     grant.setting_hosts.retain(|cap, _| declared.contains(cap));
+    grant.setting_hosts.len() != before
 }
 
 /// Pins an explicitly selected executable, retaining a multicall shim's filename.
@@ -590,6 +611,26 @@ mod tests {
         // Revoking a required capability blocks loading again.
         assert!(l.set(&r3.subject, &Capability::EditorWrite, false));
         assert!(matches!(l.decide(&r3), Decision::NeedsConfirmation { .. }));
+    }
+
+    /// Startup saves the ledger only when a decision changed it.
+    #[test]
+    fn decide_reports_whether_the_grant_changed() {
+        let mut l = Ledger::in_memory();
+        let r = req("1.0.0", "h", &["net:ask"], &["net:setting:server"]);
+        assert!(!l.decide_with_change(&r).1, "no grant yet");
+        l.confirm(&r, &["net:setting:server".parse().unwrap()], BTreeMap::new());
+        assert!(!l.decide_with_change(&r).1, "same package");
+        assert!(l.decide_with_change(&req("1.1.0", "h2", &["net:ask"], &["net:setting:server"])).1, "update");
+
+        l.remember_net_host(&r.subject, "api.example.com");
+        l.remember_setting_host(&r.subject, &"net:setting:server".parse().unwrap(), "gitlab.example");
+        let without_ask = req("1.1.0", "h2", &[], &["net:setting:server"]);
+        assert!(l.decide_with_change(&without_ask).1, "net:ask hosts dropped");
+        assert!(!l.decide_with_change(&without_ask).1);
+        let without_setting = req("1.1.0", "h2", &[], &[]);
+        assert!(l.decide_with_change(&without_setting).1, "setting host dropped");
+        assert!(!l.decide_with_change(&without_setting).1);
     }
 
     #[test]
@@ -775,6 +816,38 @@ mod tests {
         // Granting again without a new hash does not bring the old one back.
         l.set(&r.subject, &cap, true);
         assert_eq!(l.pinned_binary(&r.subject, &cap), None);
+    }
+
+    #[test]
+    fn confirm_revokes_unchecked_optional_capabilities_and_clears_state() {
+        let mut l = Ledger::in_memory();
+        let net_ask = Capability::NetAsk;
+        let setting_cap: Capability = "net:setting:server".parse().unwrap();
+        let java_agent = Capability::JavaAgent;
+        let r = req("1.0.0", "h1", &["project.read"], &["net:ask", "net:setting:server", "java.agent"]);
+        let jar = BinaryGrant { path: "/plugins/p/agent.jar".into(), hash: "abc".into() };
+        l.confirm(
+            &r,
+            &[net_ask.clone(), setting_cap.clone(), java_agent.clone()],
+            [(java_agent.to_string(), jar)].into(),
+        );
+        assert!(l.remember_net_host(&r.subject, "api.example.com"));
+        assert!(l.remember_setting_host(&r.subject, &setting_cap, "jira.example.com"));
+
+        // On update/re-confirmation, unchecking all optional capabilities revokes them and clears pinned state.
+        let r2 = req("2.0.0", "h2", &["project.read"], &["net:ask", "net:setting:server", "java.agent"]);
+        l.confirm(&r2, &[], BTreeMap::new());
+        let grant = l.get(&r2.subject).unwrap();
+        assert!(grant.has(&Capability::ProjectRead));
+        assert!(!grant.has(&net_ask));
+        assert!(!grant.has(&setting_cap));
+        assert!(!grant.has(&java_agent));
+        assert!(grant.declined.contains("net:ask"));
+        assert!(grant.declined.contains("net:setting:server"));
+        assert!(grant.declined.contains("java.agent"));
+        assert!(grant.net_hosts.is_empty());
+        assert!(grant.setting_hosts.is_empty());
+        assert!(grant.binaries.is_empty());
     }
 
     #[test]

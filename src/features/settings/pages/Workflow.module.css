@@ -394,3 +394,17 @@
     inset 0 0 0 1px var(--focus-ring),
     0 0 0 1px var(--focus-ring);
 }
+
+@container settings-content (max-width: 480px) {
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .wide {
+    max-width: 100%;
+  }
+}
+
+:global(:root[data-form-factor="phone"]) .toolbar {
+  --size-icon-button-small: var(--h-list-row);
+  flex-wrap: wrap;
+}

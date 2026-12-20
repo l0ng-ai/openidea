@@ -130,27 +130,28 @@ export const bracketStyles = {
 
 /** The error stripe and scrollbar lane (cm/lanes.ts), also for the VCS viewers. */
 export const overviewStyles = {
-  "&.cm-openidea-withOverview": { "--cm-overview-width": "12px" },
+  // Separate horizontal tracks: 6px error stripe on the left, 10px vertical scrollbar track on the right (#9729).
+  "&.cm-openidea-withOverview": { "--cm-overview-width": "16px" },
   ".cm-openidea-overview": {
     position: "absolute",
     top: "0",
     right: "0",
     bottom: "0",
     width: "var(--cm-overview-width)",
+    // Minimum-height marks at the end of the file must stay above the horizontal scrollbar.
+    overflow: "hidden",
     cursor: "default",
     zIndex: "3",
   },
   ".cm-openidea-overviewMark": {
     position: "absolute",
-    left: "3px",
-    width: "6px",
-    minHeight: "3px",
+    left: "1px",
+    width: "5px",
     borderRadius: "1px",
     pointerEvents: "auto",
-    cursor: "pointer",
   },
-  ".cm-openidea-overviewMark-thin": { left: "4px", width: "4px", minHeight: "2px" },
-  ".cm-openidea-overviewMark-full": { left: "0", width: "100%", minHeight: "2px", borderRadius: "0" },
+  ".cm-openidea-overviewMark-thin": { left: "2px", width: "3px" },
+  ".cm-openidea-overviewMark-full": { left: "0", width: "6px", borderRadius: "0" },
   // The scrollbar thumb wins over the marks under it (cm/lanes.ts, #752).
   ".cm-openidea-overview-onThumb .cm-openidea-overviewMark": { pointerEvents: "none" },
   // The lane owns the scrollbar and its thumb (cm/lanes.ts): the native one is hidden so a press
@@ -165,13 +166,14 @@ export const overviewStyles = {
     background: "var(--scrollbar-thumb)",
     pointerEvents: "auto",
     cursor: "default",
+    zIndex: "1",
     willChange: "transform",
   },
   ".cm-openidea-overview-onThumb .cm-openidea-overviewThumb": { background: "var(--scrollbar-thumb-hover)" },
   ".cm-openidea-overviewCaret": {
     position: "absolute",
-    left: "2px",
-    right: "2px",
+    left: "1px",
+    width: "5px",
     height: "2px",
     pointerEvents: "none",
     background: "color-mix(in srgb, var(--fg) 30%, transparent)",
@@ -251,8 +253,13 @@ export const openideaTheme = EditorView.theme({
     caretColor: "var(--caret, var(--fg-strong))",
     cursor: "text",
   },
+  // CodeMirror's baseline-aligned 1em caret buffer can stretch tight lines. The buffer
+  // and the line-end anchors both need a full row for caret measurements.
+  ".cm-widgetBuffer": { verticalAlign: "top", height: "1lh" },
   // The right side also leaves room for the floating corner widgets (core/cm/cornerInset.ts).
-  ".cm-line": {
+  // Direct child path only so nested TextFields inside `.cm-lineInlay` widgets (e.g. inline PR
+  // review comments) do not inherit the host editor's line padding or corner inset (#10221).
+  "> .cm-scroller > .cm-content > .cm-line": {
     [LINE_INSET_VAR]: `${LINE_INSET}px`,
     padding: `0 calc(16px + var(--cm-corner-inset, 0px)) 0 var(${LINE_INSET_VAR})`,
   },
@@ -336,7 +343,6 @@ export const openideaTheme = EditorView.theme({
     top: "-6px",
     width: "12px",
     height: "12px",
-    cursor: "pointer",
     zIndex: "1",
   },
   ".cm-openidea-laneDeleted::after": {
@@ -356,7 +362,6 @@ export const openideaTheme = EditorView.theme({
     alignItems: "center",
     justifyContent: "center",
     color: "var(--fg-fold-marker, var(--fg-gutter))",
-    cursor: "pointer",
     transition: "opacity var(--dur-fast) var(--ease)",
   },
   ".cm-foldGutter .cm-openidea-foldOpen, .cm-foldGutter .cm-openidea-foldClosed": { display: "inline-flex" },
@@ -372,7 +377,6 @@ export const openideaTheme = EditorView.theme({
     border: "none",
     background: "none",
     color: "inherit",
-    cursor: "pointer",
   },
   ".cm-foldGutter button svg": { maxWidth: "100%" },
   ".cm-openidea-foldBottom svg": { transform: "rotate(180deg)" },
@@ -385,7 +389,7 @@ export const openideaTheme = EditorView.theme({
     borderRadius: "var(--radius-small)",
     padding: "0 5px",
     margin: "0 2px",
-    cursor: "pointer",
+    cursor: "default",
   },
   ".cm-foldPlaceholder.cm-foldCompact": { color: "var(--fg-editor)", padding: "0", margin: "0" },
   ".cm-foldPlaceholder:hover": { backgroundColor: "color-mix(in srgb, var(--fg-muted) 24%, transparent)" },
@@ -479,7 +483,7 @@ export const openideaTheme = EditorView.theme({
     borderBottom: "1px solid var(--editor-gutter-border)",
     boxShadow: "0 3px 6px -2px color-mix(in srgb, var(--fg-strong) 12%, transparent)",
     overflow: "hidden",
-    cursor: "pointer",
+    cursor: "default",
   },
   ".cm-openidea-stickyLine": { display: "flex", whiteSpace: "pre" },
   ".cm-openidea-stickyLine:hover": { backgroundColor: "var(--editor-caret-row)" },

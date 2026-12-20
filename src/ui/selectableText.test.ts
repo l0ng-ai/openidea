@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { copyMenuFor, copyText, selectableText } from "./selectableText";
+import { usePlatform } from "@/platform/platformInfo";
+import { copyMenuFor, copySelectionOnKeyDown, copyText, selectableText, textFieldMenuFor } from "./selectableText";
 
 function mount(html: string) {
   document.body.innerHTML = html;
@@ -126,5 +127,100 @@ describe("copyMenuFor", () => {
     document.execCommand = exec;
     await copyText("x");
     expect(exec).toHaveBeenCalledWith("copy");
+  });
+});
+
+describe("copyMenuFor in a detached tool window", () => {
+  it("offers Copy of the selection in the target's own document", () => {
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    const doc = frame.contentDocument!;
+    const pane = doc.body.appendChild(doc.createElement("pre"));
+    pane.textContent = "detached output";
+    doc.getSelection()!.selectAllChildren(pane);
+    expect(copyMenuFor(pane.firstChild)![0]).toMatchObject({ label: "Copy", disabled: false });
+  });
+});
+
+describe("copySelectionOnKeyDown", () => {
+  it("falls back to copying in the pane's own document when the clipboard API refuses", async () => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) },
+      configurable: true,
+    });
+    const main = mount(`<p id="main">main output</p>`).querySelector("#main")!;
+    window.getSelection()!.selectAllChildren(main);
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    const doc = frame.contentDocument!;
+    const pane = doc.body.appendChild(doc.createElement("pre"));
+    pane.textContent = "child output";
+    doc.getSelection()!.selectAllChildren(pane);
+    const mainCopy = vi.fn().mockReturnValue(true);
+    const childCopy = vi.fn().mockReturnValue(true);
+    document.execCommand = mainCopy;
+    doc.execCommand = childCopy;
+    copySelectionOnKeyDown({
+      key: "c",
+      ctrlKey: true,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      defaultPrevented: false,
+      nativeEvent: { isComposing: false } as KeyboardEvent,
+      target: pane,
+      currentTarget: pane,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    });
+    await vi.waitFor(() => expect(childCopy).toHaveBeenCalledWith("copy"));
+    expect(mainCopy).not.toHaveBeenCalled();
+  });
+
+  it("copies the selection of the pane's own document, as in a detached tool window", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    // A detached tool window shows its panel in a document of its own, with a selection of its own.
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    const doc = frame.contentDocument!;
+    const pane = doc.body.appendChild(doc.createElement("pre"));
+    pane.textContent = "detached output";
+    doc.getSelection()!.selectAllChildren(pane);
+    const copied = copySelectionOnKeyDown({
+      key: "c",
+      ctrlKey: true,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      defaultPrevented: false,
+      nativeEvent: { isComposing: false } as KeyboardEvent,
+      target: pane,
+      currentTarget: pane,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    });
+    expect(copied).toBe(true);
+    await Promise.resolve();
+    expect(writeText).toHaveBeenCalledWith("detached output");
+  });
+});
+
+describe("textFieldMenuFor shortcuts", () => {
+  const initialOs = usePlatform.getState().os;
+  afterEach(() => usePlatform.setState({ os: initialOs }));
+  const shortcuts = () => {
+    const input = document.createElement("input");
+    document.body.append(input);
+    const items = textFieldMenuFor(input) ?? [];
+    input.remove();
+    return items.flatMap((item) => ("shortcut" in item && item.shortcut ? [item.shortcut] : []));
+  };
+
+  it("labels Cut, Copy, Paste and Select All with Ctrl outside macOS", () => {
+    usePlatform.setState({ os: "windows" });
+    expect(shortcuts()).toEqual(["Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+A"]);
+  });
+
+  it("labels them with ⌘ on macOS", () => {
+    usePlatform.setState({ os: "macos" });
+    expect(shortcuts()).toEqual(["⌘X", "⌘C", "⌘V", "⌘A"]);
   });
 });

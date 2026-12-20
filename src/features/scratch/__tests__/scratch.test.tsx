@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { contributedIntentions, editorContributions } from "@/editor/api";
 import { lspDoc } from "@/editor/lsp/lsp";
 import { getAction } from "@/platform/actions";
-import { onIdeEvent } from "@/platform/ipc";
+import { IpcError, onIdeEvent } from "@/platform/ipc";
 import { IDEA_ACTIONS } from "@/platform/ideaActions";
 import { bindingsFor } from "@/platform/keymap";
 import { setLocale } from "@/platform/i18n";
@@ -223,6 +223,52 @@ describe("creating scratch files", () => {
     expect(files.has("/data/scratches/scratch_1.java")).toBe(true);
     expect(events).toEqual([["/data/scratches/scratch_1.java"]]);
     expect(opened).toEqual(["/data/scratches/scratch_1.java"]);
+  });
+
+  it("takes the next free name when the picked one is created meanwhile, as IDEA does", async () => {
+    const java = LANGS.find((l) => l.id === "java")!;
+    const exists = (p: string) => new IpcError({ kind: "alreadyExists", message: `${p} already exists` });
+    vi.spyOn(backend, "createFile").mockImplementation(async (p, text) => {
+      if (files.has(p)) throw exists(p);
+      files.add(p);
+      contents.set(p, text);
+    });
+    // The shortcut pressed twice in a row: both runs read the folder before either creates its file.
+    expect(await Promise.all([createScratch(java, "a"), createScratch(java, "b")])).toEqual([
+      "/data/scratches/scratch_1.java",
+      "/data/scratches/scratch_2.java",
+    ]);
+    expect(contents.get("/data/scratches/scratch_1.java")).toBe("a");
+    expect(contents.get("/data/scratches/scratch_2.java")).toBe("b");
+    // Another window creates scratch_3 between this run's listing and its create.
+    const listNames = backend.listNames;
+    vi.spyOn(backend, "listNames").mockImplementationOnce(async (dir) => {
+      const names = await listNames(dir);
+      files.add("/data/scratches/scratch_3.java");
+      return names;
+    });
+    expect(await createScratch(java)).toBe("/data/scratches/scratch_4.java");
+    expect(opened).toEqual([
+      "/data/scratches/scratch_1.java",
+      "/data/scratches/scratch_2.java",
+      "/data/scratches/scratch_4.java",
+    ]);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("reports an existing name it cannot see, and other failures, without retrying", async () => {
+    const create = vi.spyOn(backend, "createFile");
+    create.mockRejectedValueOnce(new IpcError({ kind: "alreadyExists", message: "scratch_1.java already exists" }));
+    create.mockRejectedValueOnce(new IpcError({ kind: "permissionDenied", message: "read-only scratches directory" }));
+    const java = LANGS.find((l) => l.id === "java")!;
+    expect(await createScratch(java)).toBeNull();
+    expect(await createScratch(java)).toBeNull();
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(opened).toEqual([]);
+    expect(notify.mock.calls.map(([n]) => n.body)).toEqual([
+      "scratch_1.java already exists",
+      "read-only scratches directory",
+    ]);
   });
 
   it("fills a new scratch from its language's template, caret in the body; others start empty", async () => {
@@ -510,6 +556,23 @@ describe("new scratch buffer", () => {
       title: "Cannot create scratch buffer",
       body: "scratch backend unavailable",
     });
+  });
+
+  it("opens a buffer another window created after the folder was read, and shows it in this window", async () => {
+    vi.spyOn(backend, "createFile").mockImplementation(async (p) => {
+      files.add(p);
+      throw new IpcError({ kind: "alreadyExists", message: `${p} already exists` });
+    });
+    const events: string[][] = [];
+    const off = onIdeEvent("fsChanged", (e) => void events.push(e.created));
+    try {
+      expect(await newScratchBuffer()).toBe("/data/scratches/buffer1.txt");
+    } finally {
+      off();
+    }
+    expect(opened).toEqual(["/data/scratches/buffer1.txt"]);
+    expect(events).toEqual([["/data/scratches/buffer1.txt"]]);
+    expect(notify).not.toHaveBeenCalled();
   });
 
   it("reports creation failures without opening the buffer or announcing a file", async () => {

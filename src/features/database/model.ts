@@ -18,8 +18,13 @@ export type Cell = string | null;
 
 /** Tab-separated values (Excel / IDEA "Copy"): NULL is empty, tabs / newlines become spaces. */
 export function toTsv(header: readonly string[] | null, rows: ReadonlyArray<readonly Cell[]>): string {
-  const clean = (v: Cell) => (v ?? "").replace(/[\t\r\n]+/g, " ");
-  const lines = rows.map((r) => r.map(clean).join("\t"));
+  const clean = (v: Cell) => {
+    const text = (v ?? "").replace(/[\t\r\n]+/g, " ");
+    // Paste treats a quote at the start of a field as the opening delimiter.
+    return text.startsWith('"') ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+  // A final empty record would look like a trailing newline to the paste reader.
+  const lines = rows.map((r, i) => (i === rows.length - 1 && r.length === 1 && !r[0] ? '""' : r.map(clean).join("\t")));
   if (header) lines.unshift(header.map(clean).join("\t"));
   return lines.join("\n");
 }
@@ -39,22 +44,24 @@ export function toCsv(header: readonly string[] | null, rows: ReadonlyArray<read
     const s = v ?? "";
     return /[",\t\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
-  const lines = rows.map((r) => r.map(field).join(","));
-  if (header) lines.unshift(header.map(field).join(","));
+  const record = (row: readonly Cell[]) => (row.length === 1 && !row[0] ? '""' : row.map(field).join(","));
+  const lines = rows.map(record);
+  if (header) lines.unshift(record(header));
   return lines.join("\r\n");
 }
 
 /** Rows of RFC 4180 text with separator `sep` (quoted fields, `""`, CR LF); a trailing newline adds no row. */
-export function parseDelimited(text: string, sep: string): string[][] {
-  return readDelimited(text, sep, false)!;
+export function parseDelimited(text: string, sep: string, skipBlankLines = false): string[][] {
+  return readDelimited(text, sep, false, skipBlankLines)!;
 }
 
-function readDelimited(text: string, sep: string, clipboardCsv: boolean): string[][] | null {
+function readDelimited(text: string, sep: string, clipboardCsv: boolean, skipBlankLines = false): string[][] | null {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = "";
   let quoted = false;
   let i = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  let recordStart = i;
   for (; i < text.length; i++) {
     const ch = text[i]!;
     if (quoted) {
@@ -73,15 +80,18 @@ function readDelimited(text: string, sep: string, clipboardCsv: boolean): string
       row.push(field);
       field = "";
     } else if (ch === "\n" || ch === "\r") {
+      if (!skipBlankLines || i > recordStart) {
+        row.push(field);
+        rows.push(row);
+      }
       if (ch === "\r" && text[i + 1] === "\n") i++;
-      row.push(field);
-      rows.push(row);
+      recordStart = i + 1;
       row = [];
       field = "";
     } else field += ch;
   }
   if (clipboardCsv && quoted) return null;
-  if (field !== "" || row.length) {
+  if (i > recordStart) {
     row.push(field);
     rows.push(row);
   }
@@ -98,11 +108,32 @@ export function parseGridPaste(text: string, selectedColumns: number): string[][
   return parseDelimited(text, "\t");
 }
 
-/** The separator of delimited text: tab when its first line has more tabs than commas or semicolons. */
+/** Count separators outside quoted fields in the first record, preferring commas on a tie. */
 export function guessSeparator(text: string): string {
-  const first = text.slice(0, text.search(/\r?\n|$/));
-  const count = (c: string) => first.split(c).length - 1;
-  return [",", "\t", ";"].reduce((best, c) => (count(c) > count(best) ? c : best), ",");
+  const counts = new Map([
+    [",", 0],
+    ["\t", 0],
+    [";", 0],
+  ]);
+  let quoted = false;
+  let fieldStart = true;
+  for (let i = text.charCodeAt(0) === 0xfeff ? 1 : 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (quoted) {
+      if (ch === '"' && text[i + 1] === '"') i++;
+      else if (ch === '"') quoted = false;
+    } else if (ch === "\r" || ch === "\n") break;
+    else if (counts.has(ch)) {
+      counts.set(ch, counts.get(ch)! + 1);
+      fieldStart = true;
+    } else {
+      quoted = fieldStart && ch === '"';
+      fieldStart = false;
+    }
+  }
+  let best = ",";
+  for (const [sep, count] of counts) if (count > counts.get(best)!) best = sep;
+  return best;
 }
 
 /**
@@ -119,7 +150,10 @@ export function importEdits(
   const target = (h: string) => columns.find((c) => c.toLowerCase() === h.trim().toLowerCase()) ?? null;
   const map: Array<string | null> = header
     ? (rows[0] ?? []).map(target)
-    : columns.slice(0, Math.max(0, ...rows.map((r) => r.length)));
+    : columns.slice(
+        0,
+        rows.reduce((width, row) => Math.max(width, row.length), 0),
+      );
   const body = header ? rows.slice(1) : rows;
   const edits: DbRowEdit[] = body
     .filter((r) => r.some((v) => v !== ""))
@@ -318,7 +352,7 @@ export type ConnectRemedy = "password" | "sshSecret" | "trustHostKey" | null;
 export function connectRemedy(
   kind: string | undefined,
   message: string,
-  source?: Pick<DataSource, "ssh">,
+  source?: Pick<DataSource, "ssh" | "auth">,
 ): ConnectRemedy {
   if (/^Unknown SSH host key/.test(message)) return "trustHostKey";
   if (kind !== "permissionDenied") return null;
@@ -327,7 +361,7 @@ export function connectRemedy(
   if (/^SSH authentication failed/.test(message))
     // With OpenSSH config + agent there is nothing to type unless a key is encrypted.
     return source?.ssh?.auth === "openSsh" ? null : "sshSecret";
-  if (message.startsWith("SSH ")) return null;
+  if (message.startsWith("SSH ") || source?.auth === "windows") return null;
   return "password";
 }
 

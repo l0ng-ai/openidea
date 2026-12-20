@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { EditorState } from "@codemirror/state";
+import { EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { cyclicExpandWord, expandCandidates, prefixStart } from "./wordCompletion";
 import type { OutlineItem } from "@/platform/ipc";
@@ -7,6 +7,7 @@ import {
   copyReferenceToClipboard,
   declaredName,
   propertiesKey,
+  propertiesKeyAt,
   pythonModulePath,
   qualifiedReference,
   referenceOffset,
@@ -176,6 +177,48 @@ describe("copy reference", () => {
     for (const line of ["", "   ", "# server.port=1", "! note"]) expect(propertiesKey(line)).toBeNull();
   });
 
+  it("copies the .properties key from any line of its entry, unicode escapes resolved", () => {
+    const doc = Text.of([
+      "greeting.text=Hello, \\",
+      "    world and \\",
+      "  everyone",
+      "after=1",
+      "# note \\",
+      "not.continued=2",
+      "path=C:\\\\",
+      "next.key=3",
+      "long.\\",
+      "   key = 4",
+      "caf\\u00e9\\u0020bar\\r\\f=5",
+      "bad\\u12=6",
+      "value=a \\",
+      "# still the value",
+      "\\",
+      "#hash.key=7",
+      "",
+    ]);
+    const keys = Array.from({ length: doc.lines }, (_, i) => propertiesKeyAt(doc, i + 1));
+    expect(keys).toEqual([
+      "greeting.text",
+      "greeting.text",
+      "greeting.text",
+      "after",
+      null,
+      "not.continued",
+      "path",
+      "next.key",
+      "long.key",
+      "long.key",
+      "caf\u00e9 bar\r\f",
+      null,
+      "value",
+      "value",
+      null,
+      null,
+      null,
+    ]);
+  });
+
   it("falls back to path:line", () => {
     expect(qualifiedReference({ ...base, language: "python", path: "/p/a.py", text: "", chain: [] })).toBe("a.py:5");
     expect(qualifiedReference({ ...base, language: "rust", path: "/p/src/a.rs", text: "", chain: [] })).toBe(
@@ -225,5 +268,7 @@ describe("copy reference", () => {
     expect(referenceOffset("  load_scoped(x)", 5, 5)).toBe(5);
     expect(referenceOffset("  load_scoped(x)", 0, 0)).toBeNull();
     expect(referenceOffset("  load_scoped(x)", 2, 16)).toBeNull();
+    expect(referenceOffset("𠮷野(x)", 0, 0)).toBe(0);
+    expect(referenceOffset("😀 x", 0, 0)).toBeNull();
   });
 });

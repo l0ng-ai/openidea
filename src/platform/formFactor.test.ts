@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { getContext } from "./context";
 import { classifyFormFactor, installFormFactor, useFormFactor } from "./formFactor";
 
@@ -25,12 +25,19 @@ describe("classifyFormFactor", () => {
 describe("installFormFactor", () => {
   const listeners = new Set<() => void>();
   let coarse = false;
+  let anyFine = false;
+  let anyHover = false;
   const win = Object.assign(Object.create(window) as Window, {
     innerWidth: 390,
     innerHeight: 844,
-    matchMedia: () => ({
+    matchMedia: (query: string) => ({
       get matches() {
-        return coarse;
+        const media: Record<string, boolean> = {
+          "(pointer: coarse)": coarse,
+          "(any-pointer: fine)": anyFine,
+          "(any-hover: hover)": anyHover,
+        };
+        return query.split(" and ").every((part) => media[part]);
       },
       addEventListener: (_: string, f: () => void) => listeners.add(f),
       removeEventListener: (_: string, f: () => void) => listeners.delete(f),
@@ -39,7 +46,10 @@ describe("installFormFactor", () => {
     removeEventListener: () => {},
   });
   const root = document.createElement("html");
-  afterEach(() => useFormFactor.setState({ formFactor: "desktop", touch: false }, true));
+  afterEach(() => {
+    coarse = anyFine = anyHover = false;
+    useFormFactor.setState({ formFactor: "desktop", touch: false }, true);
+  });
 
   it("mirrors the form factor on the root, the store and the context keys, and follows pointer changes", () => {
     const uninstall = installFormFactor(win, root);
@@ -58,5 +68,60 @@ describe("installFormFactor", () => {
 
     uninstall();
     expect(listeners.size).toBe(0);
+  });
+
+  it("switches a large touch screen (tablet / DeX) to desktop when a hovering mouse connects", () => {
+    const large = Object.defineProperties(Object.create(win) as Window, {
+      innerWidth: { value: 1180 },
+      innerHeight: { value: 820 },
+    });
+    coarse = true;
+    anyFine = true;
+    const uninstall = installFormFactor(large, root);
+    expect(useFormFactor.getState()).toEqual({ formFactor: "tablet", touch: true });
+    expect(root.hasAttribute("data-touch")).toBe(true);
+
+    anyHover = true;
+    for (const f of listeners) f();
+    expect(useFormFactor.getState()).toEqual({ formFactor: "desktop", touch: false });
+
+    anyHover = false;
+    for (const f of listeners) f();
+    expect(useFormFactor.getState()).toEqual({ formFactor: "tablet", touch: true });
+    uninstall();
+  });
+
+  it("keeps the phone layout on narrow touch screens and Android phones even with a hovering pointer", () => {
+    coarse = anyFine = anyHover = true;
+    const uninstallCoarse = installFormFactor(win, root);
+    expect(useFormFactor.getState()).toEqual({ formFactor: "phone", touch: true });
+    uninstallCoarse();
+
+    const agent = vi
+      .spyOn(navigator, "userAgent", "get")
+      .mockReturnValue(
+        "Mozilla/5.0 (Linux; Android 15; 24129PN74C) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.0.0 Mobile Safari/537.36",
+      );
+    coarse = false;
+    anyFine = anyHover = true;
+    const uninstallAndroid = installFormFactor(win, root);
+    try {
+      expect(useFormFactor.getState()).toEqual({ formFactor: "phone", touch: true });
+    } finally {
+      uninstallAndroid();
+      agent.mockRestore();
+    }
+  });
+
+  it("keeps the project switcher and phone tabs on iPhone even with a hovering pointer", () => {
+    const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (iPhone; CPU iPhone OS)");
+    coarse = anyFine = anyHover = true;
+    const uninstall = installFormFactor(win, root);
+    try {
+      expect(useFormFactor.getState()).toEqual({ formFactor: "phone", touch: true });
+    } finally {
+      uninstall();
+      agent.mockRestore();
+    }
   });
 });

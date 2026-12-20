@@ -81,6 +81,7 @@ beforeEach(() => {
     available: true,
     root: "/ws",
     roots: ROOTS,
+    branchRoots: {},
     repo: "/ws/a",
     remoteBusy: null,
     branch: null,
@@ -100,6 +101,21 @@ describe("fetchIncoming", () => {
     expect(await fetchIncoming(ROOTS, new Map())).toBe(true);
     expect(calls.map(({ root }) => root)).toEqual(ROOTS);
     expect(calls.every(({ background }) => background)).toBe(true);
+  });
+
+  it("fetches linked worktrees once per pass without collapsing separate clones", async () => {
+    useVcs.setState({ branchRoots: { "/ws/b-wt": "/ws/b" } });
+    const roots = ["/ws/b-wt", "/ws/c", "/ws/b"];
+    failing.add("origin");
+    const deferred = new Map<string, Set<string | null>>();
+    await fetchIncoming(roots, deferred);
+    await fetchIncoming(roots, deferred);
+    expect(calls.map(({ root, skip }) => [root, skip])).toEqual([
+      ["/ws/b", []],
+      ["/ws/c", []],
+      ["/ws/b", ["origin"]],
+      ["/ws/c", ["origin"]],
+    ]);
   });
 
   it("skips only the failed remote for one check and then retries it", async () => {
@@ -156,6 +172,7 @@ describe("installIncomingCheck", () => {
     const trackedTip = { tracking: { remote: "fork", branch: "release" }, commit: "old" };
     const pendingBranch = { branch: "main", trackedTip, advertisedCommit: "new" };
     observed[root] = [pendingBranch];
+    useVcs.setState({ branchRoots: { [root]: ROOTS[1]! } });
     useProject.setState({ settings: { vcs: { git: { incomingCheck: "check" } } } } as never);
     const dispose = installIncomingCheck();
     try {

@@ -64,10 +64,12 @@ import { canRevertResolved, gotoConflict, resolveAtCaret, revertResolved, showCo
 import { focusedDiffNavigator } from "./diffNavigator";
 import { diffBlamePane, toggleDiffBlame } from "./diffBlame";
 import { showDiffWindow } from "./DiffWindow";
+import type { DiffWindowMove } from "./diffPlacement";
 import { closeOpenDiffDialog } from "./diffDialog";
 import {
   taggedDiff,
   changeNodeDiffData,
+  isReviewDiff,
   openDiff,
   openVcsDiff,
   stagingGutterDiffData,
@@ -268,8 +270,11 @@ function changedPaths(arg: unknown): string[] {
 }
 
 function unstagedRollbackFiles(arg: unknown) {
-  if (!stagingAreaOn()) return [];
-  const paths = argPaths(arg) ?? (commitWindowFocused() ? useCommit.getState().unstagedSelection : []);
+  const explicit = argPaths(arg);
+  // Unstaged Changes rows exist under View Options › Group By Staging State without the
+  // staging area, and their menu action names its paths (#11265).
+  if (!stagingAreaOn() && !(useCommit.getState().groupByStaging && explicit?.length)) return [];
+  const paths = explicit ?? (commitWindowFocused() ? useCommit.getState().unstagedSelection : []);
   return [...new Set(paths)].flatMap((path) => {
     const file = statusOf(path);
     return file && canRestoreUnstaged(file) ? [file] : [];
@@ -348,13 +353,19 @@ async function showSourceDiff(source: DiffSource) {
 async function showSourceDiffInNewWindow(source: DiffSource) {
   const data = await source.diff?.();
   if (data) await movedToDiffWindow(data);
-  else if (source.show) await source.show();
+  else if (source.show) await source.show({ newWindow: true });
   else notifySelectChangedFile();
 }
 
-/** Opens `data`'s diff window and dismisses the front diff dialog it replaces. */
-async function movedToDiffWindow(data: DiffData) {
-  if (await showDiffWindow(data, () => void openDiff(data, { preview: true }))) closeOpenDiffDialog();
+function windowDiff(arg: unknown) {
+  return arg && typeof arg === "object" && "left" in arg && "right" in arg
+    ? (arg as DiffData)
+    : focusedDiffNavigator()?.viewer?.()?.data;
+}
+
+/** Dismiss the original dialog or tab only once its replacement window opens. */
+async function movedToDiffWindow(data: DiffData, onWindowOpened = closeOpenDiffDialog) {
+  if (await showDiffWindow(data, () => void openDiff(data, { preview: true }))) onWindowOpened();
 }
 /**
  * Like {@link selectedPaths}, but the Project view's selection counts only while the tree has
@@ -891,13 +902,21 @@ export function registerVcsActions(): () => void {
         // nothing rollbackable (unversioned files, stale paths), the checked changes are
         // instead — as IDEA's toolbar Rollback acts on the checked changes there.
         const focused = commitWindowFocused();
-        if (focused && stagingAreaOn() && !explicit?.length) {
-          const { unstagedSelection, selection } = useCommit.getState();
-          // A working copy's rows (no index, no unstaged side) roll back whole, as the toolbar's.
-          const others = unstagedSelection.length ? [] : selection.filter((path) => !hasIndex(path));
-          if (others.length) return showRollbackDialog(rollbackCandidates(others));
-          void executeAction(ROLLBACK_UNSTAGED, unstagedSelection);
-          return;
+        if (focused && !explicit?.length) {
+          const { unstagedSelection, selection, groupByStaging } = useCommit.getState();
+          if (stagingAreaOn()) {
+            // A working copy's rows (no index, no unstaged side) roll back whole, as the toolbar's.
+            const others = unstagedSelection.length ? [] : selection.filter((path) => !hasIndex(path));
+            if (others.length) return showRollbackDialog(rollbackCandidates(others));
+            void executeAction(ROLLBACK_UNSTAGED, unstagedSelection);
+            return;
+          }
+          // Grouping by staging state without the staging area still tells an Unstaged Changes
+          // row from a Staged Changes one: roll back only its working side (#11265).
+          if (groupByStaging && unstagedSelection.length) {
+            void executeAction(ROLLBACK_UNSTAGED, unstagedSelection);
+            return;
+          }
         }
         const sel = useCommit.getState().selection;
         const fromSel = focused && sel.length ? rollbackCandidates(sel) : null;
@@ -958,13 +977,18 @@ export function registerVcsActions(): () => void {
         // Several selected changed files (a changelist node) open as one diff chain,
         // as the modal interface does; a path that the tree lists once keeps its group.
         if (targets.length > 1 && targets.every((t) => typeof t !== "string")) {
-          await openVcsDiff({
-            ...withChain(
-              targets.map((t) => taggedDiff(tree, t)),
-              0,
-            ),
-            line,
-          });
+          // Next File steps through the chain in a preview tab: start in that same slot
+          // (#11358), like a single file's Show Diff below.
+          await openVcsDiff(
+            {
+              ...withChain(
+                targets.map((t) => taggedDiff(tree, t)),
+                0,
+              ),
+              line,
+            },
+            { preview: true },
+          );
           return;
         }
         for (const target of targets.slice(0, 5)) {
@@ -981,12 +1005,20 @@ export function registerVcsActions(): () => void {
       icon: "diff",
       when: VCS,
       keyWhen: "!editorTextFocus",
+      enabled: ({ arg }) => {
+        if (arg && typeof arg === "object" && "moveDiff" in arg) return !isReviewDiff((arg as DiffWindowMove).moveDiff);
+        const data = windowDiff(arg);
+        return !data || !isReviewDiff(data);
+      },
       run: ({ arg, ctx }) => {
-        const requested = arg && typeof arg === "object" && "left" in arg && "right" in arg ? (arg as DiffData) : null;
+        if (arg && typeof arg === "object" && "moveDiff" in arg) {
+          const { moveDiff, onWindowOpened } = arg as DiffWindowMove;
+          return movedToDiffWindow(moveDiff, onWindowOpened);
+        }
         // A view with changes of its own (two revisions, a shelf, a stash) shows its selection.
         const source = arg === undefined ? focusedDiffSource() : null;
         if (source) return showSourceDiffInNewWindow(source);
-        const viewed = requested ?? focusedDiffNavigator()?.viewer?.()?.data;
+        const viewed = windowDiff(arg);
         const paths = focusedSelection(arg, ctx);
         const path = paths[0];
         if (!viewed && arg === undefined && path && !statusOf(path)) return notifyNoLocalChanges(path);

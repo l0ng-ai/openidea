@@ -2,6 +2,53 @@ use super::*;
 use std::time::Duration;
 use tokio::io::{AsyncWriteExt, duplex};
 
+#[tokio::test(start_paused = true)]
+async fn a_slow_reader_can_receive_a_frame_that_outlasts_the_write_timeout() {
+    use tokio::io::AsyncReadExt;
+
+    const CHUNK: usize = 64 * 1024;
+    let (mut client, server) = duplex(CHUNK);
+    let (reader, writer) = tokio::io::split(server);
+    let peer = Peer::connect_bounded(reader, writer, Arc::new(NoopHandler), Duration::from_secs(1));
+    let payload = "x".repeat(8 * CHUNK);
+    peer.notify("event", &payload).unwrap();
+
+    let mut received = vec![0; payload.len()];
+    for chunk in received.chunks_mut(CHUNK) {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        client.read_exact(chunk).await.unwrap();
+    }
+    let mut stream = BufReader::new(received.as_slice().chain(client));
+    let body = framing::read_message(&mut stream).await.unwrap().unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["params"], payload);
+    peer.flush().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_blocked_writer_disconnects_even_while_input_is_open() {
+    let (_client, server) = duplex(1);
+    let (reader, writer) = tokio::io::split(server);
+    let timeout = Duration::from_secs(1);
+    let peer = Peer::connect_bounded(reader, writer, Arc::new(NoopHandler), timeout);
+    let start = tokio::time::Instant::now();
+    peer.notify("event", ()).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), peer.closed()).await.unwrap();
+    assert!(start.elapsed() >= timeout);
+    assert!(peer.flush().await.is_err());
+}
+
+#[tokio::test]
+async fn a_full_queue_disconnects_without_blocking_the_event_producer() {
+    let (_client, server) = duplex(1);
+    let (reader, writer) = tokio::io::split(server);
+    let peer = Peer::connect_bounded(reader, writer, Arc::new(NoopHandler), Duration::from_secs(60));
+    for _ in 0..WRITE_SLOTS {
+        peer.notify("event", ()).unwrap();
+    }
+    assert!(matches!(peer.notify("event", ()), Err(RpcError::Closed)));
+    tokio::time::timeout(Duration::from_secs(2), peer.closed()).await.unwrap();
+}
+
 mod framing_tests {
     use super::framing::*;
     use tokio::io::BufReader;
@@ -97,6 +144,18 @@ mod framing_tests {
         let (msgs, _) = read_with_noise(b"Content-Length: 2\r\nnot a header\r\n\r\n{}").await;
         let e = msgs.unwrap_err();
         assert!(e.to_string().contains("not a header"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn long_noise_line_before_the_first_message_is_skipped() {
+        let mut input = "x".repeat(20_000).into_bytes();
+        input.push(b'\n');
+        input.extend(b"Content-Length: 2\r\n\r\n{}");
+        let (msgs, noise) = read_with_noise(&input).await;
+        assert_eq!(msgs.unwrap(), vec![b"{}".to_vec()]);
+        assert_eq!(noise.len(), 1);
+        assert_eq!(noise[0].len(), 8 * 1024);
+        assert!(noise[0].chars().all(|c| c == 'x'));
     }
 
     #[tokio::test]

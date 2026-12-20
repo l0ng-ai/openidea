@@ -1,3 +1,4 @@
+import { lazyEditorExtension, registerEditorContribution } from "@/editor/api";
 import { executeAction, registerActions } from "@/platform/actions";
 import { basename, useProject } from "@/platform/project";
 import { fileIconName, lazyComponent } from "@/ui";
@@ -42,8 +43,11 @@ import {
 } from "./edit";
 import { isDotnetFormatPath, isDotnetProjectPath, isDotnetSolutionPath } from "./target";
 import { closePublish, openPublish } from "./publish";
-import { cancelEf, runEf, type EfCommand } from "./ef";
+import { cancelEf, type EfCommand } from "./ef";
+import { openEfDialog } from "./efDialogState";
 import { manageUserSecrets } from "./userSecrets";
+import { T4_RUN, isT4Template, runT4 } from "./t4";
+import { isVirtualUri } from "@/platform/virtualDocs";
 import { activateTree } from "./tree";
 import { assemblyActions } from "./assembly/actions";
 import { ASSEMBLY_KIND, assemblyInput, isAssemblyCandidate } from "./assembly/model";
@@ -58,8 +62,21 @@ const EF_ACTIONS: Array<[EfCommand, title: string, menu: string]> = [
   ["update", "Update Database (EF Core)…", "Update Database…"],
 ];
 
+/** Rider's Manage NuGet Packages: the NuGet window, switched to the given (or context) project. */
+async function managePackages(arg: unknown) {
+  toolWindowService().show(NUGET, true);
+  const path = await contextTarget(arg);
+  if (!path || !isDotnetProjectPath(path)) return;
+  // Joins the window's first scan instead of aborting it; a running install or build is not aborted either.
+  await ensureDotnetModel();
+  if (useDotnet.getState().busy) return;
+  if (useDotnet.getState().selected !== path) await selectDotnet(path);
+  if (useDotnet.getState().selected === path) await listPackages();
+}
+
 function projectToolItems(path: string): MenuItem[] {
   return [
+    { kind: "action", action: "dotnet.managePackages", arg: path },
     { kind: "action", action: "dotnet.publish", arg: path },
     {
       label: "Entity Framework Core",
@@ -76,6 +93,15 @@ function projectToolItems(path: string): MenuItem[] {
 
 export function activate() {
   const disposers = [
+    // Rider's unused types: a C# class no code outside itself uses is greyed out.
+    registerEditorContribution({
+      id: "dotnet.unusedTypes",
+      order: 60,
+      extensions: lazyEditorExtension(
+        (ctx) => ctx.language === "csharp" && !ctx.virtual,
+        () => import("./unusedTypes").then((m) => m.unusedTypesExtension),
+      ),
+    }),
     registerToolWindow({
       id: NUGET,
       title: "NuGet Packages",
@@ -197,8 +223,17 @@ export function activate() {
         title,
         category: "Build",
         when: "projectOpen && !build.running",
-        run: ({ arg }: { arg?: unknown }) => runEf(command, arg),
+        run: ({ arg }: { arg?: unknown }) => openEfDialog(command, arg),
       })),
+      {
+        id: T4_RUN,
+        title: "Run T4 Template",
+        category: "Build",
+        keywords: ["tt", "text template", "generate"],
+        when: "projectOpen && !build.running",
+        enabled: ({ arg }) => isT4Template(typeof arg === "string" ? arg : (maybeEditorService()?.activePath() ?? "")),
+        run: ({ arg }) => runT4(arg),
+      },
       {
         id: "dotnet.userSecrets",
         title: "Manage User Secrets",
@@ -216,6 +251,13 @@ export function activate() {
           const project = selectedProject()?.path;
           if (project && (await runAudit(project)) && selectedProject()?.path === project) await checkUpdates();
         },
+      },
+      {
+        id: "dotnet.managePackages",
+        title: "Manage NuGet Packages",
+        category: "Build",
+        when: "projectOpen",
+        run: ({ arg }) => managePackages(arg),
       },
       {
         id: "dotnet.packages",
@@ -348,6 +390,22 @@ export function activate() {
     registerOverlay({
       id: "dotnet.publish",
       component: lazyComponent(() => import("./PublishDialog").then((m) => m.PublishDialogHost)),
+    }),
+    registerOverlay({
+      id: "dotnet.ef",
+      component: lazyComponent(() => import("./EfDialog").then((m) => m.EfDialogHost)),
+    }),
+    // A `.tt` template in the editor, its tab or the project view runs with `t4`.
+    registerMenuGroup({
+      id: "dotnet.t4",
+      menus: ["editor", "editorTab", "projectView"],
+      order: 46,
+      items: (_menu, { paths, dirs }) => {
+        const path = paths.length === 1 && !dirs?.[0] ? paths[0]! : null;
+        return path && !isVirtualUri(path) && isT4Template(path) && useProject.getState().project
+          ? [{ kind: "action", action: T4_RUN, arg: path }]
+          : [];
+      },
     }),
     // #5635: discovered solutions and projects as Project view nodes.
     activateTree(),

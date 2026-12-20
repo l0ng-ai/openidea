@@ -230,11 +230,15 @@ pub enum EventKind {
     FileClosed,
     SettingsChanged,
     InputModeChanged,
+    /// The OS keyboard layout or IME open state changed (API 1.25):
+    /// JSON `{language, hkl, imeOpen}` (`Event::Other`, requires `events.input`).
+    InputMethodChanged,
     RunStarted,
     RunOutput,
     RunExited,
     TerminalExited,
     ContentTabAction,
+    DiffReviewAction,
     ExtensionsChanged,
     FileOpened,
     FileSaved,
@@ -257,23 +261,31 @@ pub enum EventKind {
     /// A Java debug session redefined classes through HotSwap (API 1.23):
     /// JSON `{session, config, classes, error}` (`Event::Other`).
     JavaClassesRedefined,
+    /// An agent provider's cached usage limits changed or were cleared (API 1.24):
+    /// JSON `{provider}` (`Event::Other`, requires `agents.limits`).
+    AgentLimitsChanged,
+    /// The native HTTP Client active environment changed in a window:
+    /// JSON `{path, environment}` (`Event::Other`, requires `events`).
+    HttpEnvironmentChanged,
     Scheduled,
     /// A timer the plugin set with `events.schedule` fired (API 1.21); delivered without subscribing.
     Timer,
 }
 
 impl EventKind {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 30] = [
         Self::DocumentChanged,
         Self::WebsocketReady,
         Self::FileClosed,
         Self::SettingsChanged,
         Self::InputModeChanged,
+        Self::InputMethodChanged,
         Self::RunStarted,
         Self::RunOutput,
         Self::RunExited,
         Self::TerminalExited,
         Self::ContentTabAction,
+        Self::DiffReviewAction,
         Self::ExtensionsChanged,
         Self::FileOpened,
         Self::FileSaved,
@@ -288,6 +300,8 @@ impl EventKind {
         Self::ProjectTreeExpanded,
         Self::BuildSynced,
         Self::JavaClassesRedefined,
+        Self::AgentLimitsChanged,
+        Self::HttpEnvironmentChanged,
         Self::Scheduled,
         Self::Timer,
     ];
@@ -299,11 +313,13 @@ impl EventKind {
             Self::FileClosed => "file-closed",
             Self::SettingsChanged => "settings-changed",
             Self::InputModeChanged => "input-mode-changed",
+            Self::InputMethodChanged => "input-method-changed",
             Self::RunStarted => "run-started",
             Self::RunOutput => "run-output",
             Self::RunExited => "run-exited",
             Self::TerminalExited => "terminal-exited",
             Self::ContentTabAction => "content-tab-action",
+            Self::DiffReviewAction => "diff-review-action",
             Self::ExtensionsChanged => "extensions-changed",
             Self::FileOpened => "file-opened",
             Self::FileSaved => "file-saved",
@@ -318,6 +334,8 @@ impl EventKind {
             Self::ProjectTreeExpanded => "project-tree-expanded",
             Self::BuildSynced => "build-synced",
             Self::JavaClassesRedefined => "java-classes-redefined",
+            Self::AgentLimitsChanged => "agent-limits-changed",
+            Self::HttpEnvironmentChanged => "http-environment-changed",
             Self::Scheduled => "scheduled",
             Self::Timer => "timer",
         }
@@ -331,14 +349,18 @@ impl EventKind {
     /// manifest declares).
     pub fn capability(self) -> Option<ide_extension::Capability> {
         match self {
-            Self::ActionPerformed | Self::InputModeChanged => Some(ide_extension::Capability::InputEvents),
+            Self::ActionPerformed | Self::InputModeChanged | Self::InputMethodChanged => {
+                Some(ide_extension::Capability::InputEvents)
+            }
             Self::RunOutput => Some(ide_extension::Capability::RunOutput),
+            Self::AgentLimitsChanged => Some(ide_extension::Capability::AgentsLimits),
             Self::Scheduled
             | Self::Timer
             | Self::RunStarted
             | Self::RunExited
             | Self::TerminalExited
             | Self::ContentTabAction
+            | Self::DiffReviewAction
             | Self::ExtensionsChanged => None,
             _ => Some(ide_extension::Capability::Events),
         }
@@ -487,6 +509,42 @@ pub struct PluginResolvableCompletionList {
     pub incomplete: bool,
 }
 
+/// One usage-limit window reported by an agent (API 1.24).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentUsageLimit {
+    pub window: String,
+    pub used_percent: f64,
+    pub resets_ms: Option<f64>,
+}
+
+/// Payload delivered to `agent-limits-changed` event subscribers (API 1.24).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentLimitsChangedEvent {
+    pub provider: String,
+}
+
+/// Payload delivered to `http-environment-changed` event subscribers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HttpEnvironmentChangedEvent {
+    pub path: String,
+    pub environment: Option<String>,
+}
+
+/// OS input-method state delivered to `input-method-changed` subscribers (API 1.25).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct InputMethodChangedEvent {
+    /// `CN` while a Chinese layout's IME is open, `EN` otherwise.
+    pub language: String,
+    /// Active keyboard layout, as 8 hex digits of its Win32 HKL value.
+    pub hkl: String,
+    /// Whether the IME is open.
+    pub ime_open: bool,
+}
+
 /// Stdout/stderr output chunk delivered to `run-output` event subscribers (API 1.21).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -508,11 +566,14 @@ pub enum WorkbenchEvent {
     RunExited(crate::RunExited),
     TerminalExited(crate::TerminalExited),
     ContentTabAction(crate::ContentTabAction),
+    DiffReviewAction(crate::DiffReviewEvent),
     FileClosed(String),
     SettingsChanged(Vec<String>),
     /// Ids of extension points the receiving plugin declares whose contributions changed.
     ExtensionsChanged(Vec<String>),
     InputModeChanged(InputMode),
+    /// The OS keyboard layout or IME open state changed (API 1.25).
+    InputMethodChanged(InputMethodChangedEvent),
     FileOpened(String),
     FileSaved(String),
     FilesChanged(FilesChanged),
@@ -536,6 +597,10 @@ pub enum WorkbenchEvent {
     },
     /// A Java debug session redefined classes through HotSwap (API 1.23).
     JavaClassesRedefined(JavaClassesRedefined),
+    /// An agent provider's cached usage limits changed or were cleared (API 1.24).
+    AgentLimitsChanged(AgentLimitsChangedEvent),
+    /// The native HTTP Client active environment changed for a file.
+    HttpEnvironmentChanged(HttpEnvironmentChangedEvent),
     Scheduled,
     /// A timer this plugin set with `events.schedule` fired (API 1.21): its id.
     Timer(String),
@@ -551,10 +616,12 @@ impl WorkbenchEvent {
             Self::RunExited(_) => EventKind::RunExited,
             Self::TerminalExited(_) => EventKind::TerminalExited,
             Self::ContentTabAction(_) => EventKind::ContentTabAction,
+            Self::DiffReviewAction(_) => EventKind::DiffReviewAction,
             Self::FileClosed(_) => EventKind::FileClosed,
             Self::SettingsChanged(_) => EventKind::SettingsChanged,
             Self::ExtensionsChanged(_) => EventKind::ExtensionsChanged,
             Self::InputModeChanged(_) => EventKind::InputModeChanged,
+            Self::InputMethodChanged(_) => EventKind::InputMethodChanged,
             Self::FileOpened(_) => EventKind::FileOpened,
             Self::FileSaved(_) => EventKind::FileSaved,
             Self::FilesChanged(_) => EventKind::FilesChanged,
@@ -568,6 +635,8 @@ impl WorkbenchEvent {
             Self::ProjectTreeExpanded(_) => EventKind::ProjectTreeExpanded,
             Self::BuildSynced { .. } => EventKind::BuildSynced,
             Self::JavaClassesRedefined(_) => EventKind::JavaClassesRedefined,
+            Self::AgentLimitsChanged(_) => EventKind::AgentLimitsChanged,
+            Self::HttpEnvironmentChanged(_) => EventKind::HttpEnvironmentChanged,
             Self::Scheduled => EventKind::Scheduled,
             Self::Timer(_) => EventKind::Timer,
         }
@@ -648,8 +717,10 @@ pub struct Limits {
     /// Edit-path calls still running after this are interrupted (the instance
     /// is rebuilt on next use).
     pub edit_hard: Duration,
-    /// Linear memory cap per plugin.
+    /// Total bytes across all linear memories of the plugin.
     pub memory_bytes: usize,
+    /// Total elements across all tables of the plugin.
+    pub table_elements: usize,
     /// Wait before restarting after a crash; doubles with each consecutive crash.
     pub restart_backoff: Duration,
     /// Consecutive crashes after which the plugin is stopped for the session.
@@ -667,6 +738,7 @@ impl Default for Limits {
             edit_soft: Duration::from_millis(50),
             edit_hard: Duration::from_millis(500),
             memory_bytes: 256 << 20,
+            table_elements: 1 << 20,
             restart_backoff: Duration::from_secs(1),
             max_failures: 3,
             idle_timeout: Some(Duration::from_secs(300)),
@@ -712,8 +784,8 @@ pub struct SyntaxFold {
     pub kind: String,
 }
 
-/// An HTTP request from a plugin (WIT `net.request`); headers may hold
-/// `{{secret:<name>}}` placeholders for the host to fill in.
+/// An HTTP request from a plugin (WIT `net.request`); headers and UTF-8 bodies
+/// may hold `{{secret:<name>}}` placeholders for the host to fill in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HttpRequest {
     pub method: String,
@@ -1219,8 +1291,12 @@ pub enum TabBadge {
 pub enum TabPlacement {
     #[default]
     Active,
+    SplitLeft,
     SplitRight,
     SplitBottom,
+    BesideLeft,
+    BesideRight,
+    BesideBottom,
 }
 
 /// A plugin-owned web editor tab (`views.open-web-tab`, API 1.23).
@@ -1231,6 +1307,7 @@ pub struct WebTab {
     pub key: String,
     pub title: String,
     pub icon: Option<String>,
+    pub icon_data: Option<String>,
     pub params: Option<String>,
     pub badge: Option<TabBadge>,
     pub badge_tooltip: Option<String>,
@@ -1244,8 +1321,11 @@ pub struct WebTab {
 pub struct WebTabPatch {
     pub title: Option<String>,
     pub icon: Option<String>,
+    pub icon_data: Option<String>,
     pub params: Option<String>,
     pub badge: Option<TabBadge>,
+    #[serde(default)]
+    pub badge_text: Option<String>,
     pub badge_tooltip: Option<String>,
 }
 
@@ -1334,6 +1414,11 @@ pub struct Decoration {
     /// declared commands as if from Find Action, then closes the card.
     #[serde(default)]
     pub actions: Vec<CardAction>,
+    /// An inline label (API 1.25 `set-labels`): drawn over the text at `range.start`
+    /// (an empty range) instead of marking it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub label: Option<String>,
 }
 /// Colors of a styled editor decoration (API 1.17).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -1420,6 +1505,47 @@ pub struct SdkInfo {
     pub source: String,
     pub home: Option<String>,
     pub active: bool,
+}
+
+/// Project Structure a plugin contributes (`project-structure.set`, API 1.24).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructureContribution {
+    pub source_roots: Vec<String>,
+    pub test_roots: Vec<String>,
+    pub resource_roots: Vec<String>,
+    pub test_resource_roots: Vec<String>,
+    pub excluded: Vec<String>,
+    pub libraries: Vec<StructureLibrary>,
+    pub modules: Vec<StructureModule>,
+}
+
+/// A library of a [`StructureContribution`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructureLibrary {
+    pub name: String,
+    pub classes: Vec<String>,
+    pub sources: Vec<String>,
+    pub javadocs: Vec<String>,
+    pub scope: String,
+}
+
+/// A module's JDK and language level in a [`StructureContribution`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructureModule {
+    pub path: String,
+    pub jdk: Option<String>,
+    pub language_level: Option<String>,
+    pub dependencies: Vec<StructureDependency>,
+}
+
+/// A module's dependency in a [`StructureContribution`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructureDependency {
+    /// `module` or `library`.
+    pub kind: String,
+    pub target: String,
+    pub scope: String,
+    pub exported: bool,
 }
 
 /// Origin of an artifact returned by `build.artifacts` (API 1.21).
@@ -1601,6 +1727,22 @@ pub struct PluginConnectedDataSource {
     pub driver: String,
     pub database: Option<String>,
 }
+/// One doc comment an editor is rendering (API 1.25).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenderedDoc {
+    pub path: std::path::PathBuf,
+    pub language: String,
+    /// `block` or `line`.
+    pub style: String,
+    /// Comment offsets in the document, `start` inclusive and `end` exclusive.
+    pub start: u32,
+    pub end: u32,
+    /// The comment verbatim, markers included.
+    pub text: String,
+    /// The HTML the IDE rendered from `text`.
+    pub html: String,
+}
+
 /// Summary of a table or view in a connected schema (API 1.21).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]

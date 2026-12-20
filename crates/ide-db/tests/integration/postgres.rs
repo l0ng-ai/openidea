@@ -193,6 +193,38 @@ async fn manager(tmp: &tempfile::TempDir) -> Option<DbManager> {
     Some(db)
 }
 
+#[tokio::test]
+async fn table_sizes_report_postgres_data_and_indexes() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp).await else { return Ok(()) };
+    let schema = format!("oi_sizes_{}'pg", uuid::Uuid::new_v4().simple());
+    let qualified = format!("\"{schema}\"");
+    let c = CancellationToken::new();
+    assert!(db.connected_table_sizes("p", &schema).await.is_err());
+    for sql in [
+        format!("CREATE SCHEMA {qualified}"),
+        format!("CREATE TABLE {qualified}.orders (id integer PRIMARY KEY, note text)"),
+        format!("INSERT INTO {qualified}.orders SELECT i, repeat('note', 64) FROM generate_series(1, 100) AS i"),
+        format!("CREATE INDEX ON {qualified}.orders (note)"),
+        format!("CREATE VIEW {qualified}.orders_view AS SELECT * FROM {qualified}.orders"),
+        format!("CREATE TABLE {qualified}.partitioned (id integer) PARTITION BY RANGE (id)"),
+    ] {
+        db.execute("p", &sql, 1, &c).await?;
+    }
+    let sizes = db.connected_table_sizes("p", &schema).await?;
+    assert_eq!(sizes.len(), 1, "{sizes:?}");
+    let size = &sizes[0];
+    assert_eq!(size.name, "orders");
+    let index_bytes = size.index_bytes.expect("orders has a known index size");
+    assert!(size.data_bytes > 0 && index_bytes > 0);
+    assert_eq!(size.total_bytes, size.data_bytes + index_bytes);
+    let relation = format!("{qualified}.orders").replace('\'', "''");
+    let expected = db.execute("p", &format!("SELECT pg_total_relation_size('{relation}')"), 1, &c).await?;
+    assert_eq!(expected.rows[0][0].as_deref(), Some(size.total_bytes.to_string().as_str()));
+    db.execute("p", &format!("DROP SCHEMA {qualified} CASCADE"), 1, &c).await?;
+    Ok(())
+}
+
 async fn create_schemas(db: &DbManager) {
     let c = CancellationToken::new();
     for (schema, tag) in [("oi_a", "from a"), ("oi_b", "from b")] {
@@ -715,6 +747,47 @@ async fn later_pages_continue_the_result_where_the_previous_page_stopped() -> Id
         db.release_result("p", query, None);
         assert_eq!(db.execute("p", "SELECT 1", 1, &c).await?.rows[0][0].as_deref(), Some("1"));
     }
+    Ok(())
+}
+
+/// With every pool slot checked out, cancel must not wait for another slot (see `Pool::cancel_query`).
+#[tokio::test]
+async fn cancelling_with_every_pool_slot_held_returns_promptly() -> IdeResult<()> {
+    use ide_core::error::ErrorKind;
+    use ide_db::{Held, Pool};
+    use std::time::{Duration, Instant};
+
+    let Some((host, port, user, password)) = server() else { return Ok(()) };
+    let source = DataSource { driver: DbDriver::Postgres, host, port: Some(port), user, ..Default::default() };
+    let pool = Pool::connect(&source, Some(&password), None).await?;
+    let monitor = Pool::connect(&source, Some(&password), None).await?;
+    let _blockers = [Held::acquire(&pool).await?, Held::acquire(&pool).await?, Held::acquire(&pool).await?];
+    let mut runner = Held::acquire(&pool).await?;
+    let stop = CancellationToken::new();
+    let marker = "oi_full_pool_cancel";
+    let slow = format!("SELECT pg_sleep(60) AS {marker}");
+    let activity = format!(
+        "SELECT count(*) FROM pg_stat_activity WHERE state = 'active' AND query LIKE '%{marker}%' \
+         AND query NOT LIKE '%pg_stat_activity%'"
+    );
+    let (outcome, cancel_at) = tokio::join!(runner.execute(&pool, &slow, 1, &stop), async {
+        for _ in 0..40 {
+            let live = monitor.rows(&activity, 1).await.unwrap();
+            if live[0][0].as_deref() == Some("1") {
+                let at = Instant::now();
+                stop.cancel();
+                return Some(at);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        stop.cancel();
+        None
+    });
+    let cancel_at = cancel_at.expect("the slow statement reached PostgreSQL before cancellation");
+    assert!(cancel_at.elapsed() < Duration::from_secs(4), "cancel waited {:?} for a pool slot", cancel_at.elapsed());
+    assert_eq!(outcome.unwrap_err().kind, ErrorKind::Cancelled);
+    let active = monitor.rows(&activity, 1).await?;
+    assert_eq!(active, [[Some("0".into())]]);
     Ok(())
 }
 

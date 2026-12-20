@@ -1,0 +1,484 @@
+/* Agent Observability (Level 1 Session Inspector + Level 2 Workspace Analytics).
+ * Strictly uses design tokens from src/styles/tokens.css — no colour literals. */
+
+.usageEditor {
+  composes: surface glassClear from "../../styles/BackgroundImage.module.css";
+  --background-image-surface: var(--bg-app);
+  --usage-inset: calc(var(--space-4) + var(--space-2));
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  height: 100%;
+  container-type: inline-size;
+  overflow: auto;
+  background-color: var(--background-image-surface);
+  color: var(--fg);
+  font-size: var(--fs-ui);
+}
+
+@container (max-width: 680px) {
+  .usageEditor > * {
+    --usage-inset: var(--space-4);
+  }
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) calc(var(--usage-inset) - var(--space-1-5));
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.headTitle {
+  flex: 1;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.scopeSelect {
+  max-width: 50%;
+  font-weight: 600;
+}
+
+.headActions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.kpiGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-3);
+  padding: var(--space-4) var(--usage-inset);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+@container (max-width: 850px) {
+  .kpiGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.kpi {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.kpiLabel {
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+
+.kpiVal {
+  font-weight: 600;
+  color: var(--fg-strong);
+  font-size: var(--fs-input-large);
+}
+
+.kpiSub {
+  font-size: var(--fs-tiny);
+  color: var(--fg-secondary);
+}
+
+.inspector .tabsBar {
+  flex: none;
+  height: calc(var(--h-tab) + var(--space-2));
+  padding: var(--space-1) max(var(--space-2), var(--usage-inset) - 10px);
+  border-bottom: 1px solid var(--border);
+}
+
+.tabCount {
+  font-size: var(--fs-tiny);
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.body {
+  flex: 1;
+  min-height: 160px;
+  overflow: auto;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-small);
+  text-align: left;
+}
+
+.table th,
+.table td {
+  height: var(--h-row);
+  padding: 0 var(--space-2);
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  text-align: inherit;
+  background: var(--bg-elev);
+  box-shadow: inset 0 -1px var(--border);
+  color: var(--fg-secondary);
+  font-weight: 500;
+}
+
+.table tr:not(.groupRow):hover td {
+  background: var(--bg-tree-hover);
+}
+
+.groupRow td {
+  font-weight: 600;
+  color: var(--fg-strong);
+  height: var(--h-tab);
+}
+
+.unusedRow td:not(:first-child) {
+  color: var(--fg-muted);
+}
+
+.table :is(th, td):first-child {
+  padding-left: var(--usage-inset);
+}
+
+.table :is(th, td):last-child {
+  padding-right: var(--usage-inset);
+}
+
+.table :is(.assetName, .monoCell) {
+  min-width: 110px;
+  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.monoCell {
+  font-family: var(--agent-font-code, var(--font-mono));
+}
+
+.table .numCell {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.table button {
+  height: calc(var(--h-row) - var(--space-1));
+  font-size: var(--fs-small);
+}
+
+.dangerText {
+  color: var(--danger);
+}
+
+.warningText {
+  color: var(--warning);
+}
+
+.waterfall {
+  padding: var(--space-4) var(--usage-inset);
+}
+
+.wfHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-1-5);
+  flex-wrap: wrap;
+}
+
+.wfTitle {
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+
+.wfLegend {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--fs-tiny);
+  color: var(--fg-muted);
+}
+
+.wfLegendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  white-space: nowrap;
+}
+
+.wfSwatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.swatchModel {
+  background: var(--accent);
+}
+.swatchTool {
+  background: var(--success);
+}
+.swatchWait {
+  background: var(--warning);
+}
+.swatchErr {
+  background: var(--danger);
+}
+.swatchSub {
+  background: var(--fg-muted);
+}
+
+.wfRow {
+  display: grid;
+  grid-template-columns: minmax(0, 32%) minmax(0, 1fr) 60px;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-row);
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: var(--fs-small);
+  text-align: left;
+}
+
+button.wfRow:focus {
+  background: var(--bg-selected);
+}
+
+button.wfRow:enabled:hover {
+  background: var(--bg-hover);
+}
+
+.wfRow:disabled {
+  opacity: 1;
+  color: var(--fg);
+}
+
+.wfAxis {
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  font-variant-numeric: tabular-nums;
+  border-bottom: 1px solid var(--border);
+}
+
+.wfTicks {
+  position: relative;
+  height: 1.4em;
+  white-space: nowrap;
+}
+
+.wfTicks span {
+  position: absolute;
+  transform: translateX(-50%);
+}
+
+.wfTicks span:first-child {
+  transform: none;
+}
+
+.wfTicks span:last-child {
+  transform: translateX(-100%);
+}
+
+@container (max-width: 680px) {
+  .wfTicks span:nth-child(even) {
+    display: none;
+  }
+}
+
+@container (max-width: 520px) {
+  .wfAxis .wfName {
+    display: none;
+  }
+  .wfRow {
+    grid-template-columns: minmax(0, 1fr) 60px;
+    gap: var(--space-1);
+    padding-block: var(--space-1);
+  }
+  .wfName {
+    grid-column: 1 / -1;
+  }
+}
+
+.wfName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wfNameIndent {
+  padding-left: var(--space-3);
+  color: var(--fg-secondary);
+}
+
+.wfTrack {
+  position: relative;
+  height: 12px;
+  border-radius: var(--radius-small);
+  background: var(--bg-elev);
+  overflow: hidden;
+}
+
+.wfBar {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  min-width: 3px;
+  border-radius: 2px;
+}
+
+.wfDur {
+  text-align: right;
+  font-size: var(--fs-tiny);
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.emptyPane {
+  padding: var(--space-4);
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+  text-align: center;
+}
+
+.inspector .provenanceBanner {
+  padding-inline: var(--usage-inset);
+}
+
+.provenanceBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1-5) var(--space-3);
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--warning) 8%, var(--bg-app));
+  color: var(--fg-secondary);
+  font-size: var(--fs-tiny);
+}
+
+.workspacePage {
+  overflow: hidden;
+}
+
+.workspaceToolbar {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+
+.workspaceToolbar .headActions {
+  margin-left: auto;
+}
+
+.workspaceScroll {
+  min-height: 0;
+  overflow: auto;
+}
+
+.workspaceKpis {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.workspaceGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.panel {
+  min-width: 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.panel:first-child {
+  border-right: 1px solid var(--border);
+}
+
+.fullWidth {
+  grid-column: 1 / -1;
+  border-bottom: none;
+}
+
+.panelHead {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-3) var(--usage-inset) var(--space-2);
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+
+.panelSub {
+  font-size: var(--fs-small);
+  font-weight: 400;
+  color: var(--fg-muted);
+}
+
+.tableScroll {
+  overflow: auto;
+  padding-bottom: var(--space-2);
+}
+
+.panel:not(.fullWidth) .tableScroll {
+  max-height: calc(21 * var(--h-row) + var(--space-2));
+}
+
+@container (max-width: 1180px) {
+  .workspaceGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .panel:first-child {
+    border-right: none;
+  }
+
+  .workspaceKpis {
+    grid-template-columns: repeat(auto-fit, minmax(min(172px, 100%), 1fr));
+  }
+}
+
+.shareBar {
+  display: inline-block;
+  width: 68px;
+  height: 6px;
+  margin-right: var(--space-2);
+  border-radius: 3px;
+  background: var(--bg-elev);
+  vertical-align: middle;
+  overflow: hidden;
+}
+
+.shareBarFill {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent);
+}

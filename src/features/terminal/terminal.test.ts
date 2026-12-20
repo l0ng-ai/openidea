@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SshConfigValid } from "@/platform/remoteSettings";
+import { sshItems } from "./TerminalView";
 import { FIT_SETTLE_MS, PROCESS_RESIZE_DELAY_MS, fitScheduler, settledResize } from "./fit";
 import { isAllowedIdeAction, isAllowedIdeShortcut, terminalKeyAction } from "./keys";
 import { matchCounter } from "./FindBar";
@@ -13,9 +15,9 @@ import {
   splitLayout,
   tabFullTitle,
   tabTitle,
-  trimMiddle,
   type TerminalTab,
 } from "./store";
+import { trimMiddle } from "./cli";
 import type { SessionSnapshot } from "./session";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
@@ -96,6 +98,26 @@ describe("terminal links", () => {
     ]);
     expect(loc(".\\main.go:5:2: undefined: x")).toEqual([[".\\main.go:5:2", ".\\main.go", 5, 2]]);
     expect(loc("D:/p/a/b.ts:4")).toEqual([["D:/p/a/b.ts:4", "D:/p/a/b.ts", 4, undefined]]);
+  });
+
+  it("keeps non-ASCII folder and file names in file locations", () => {
+    const loc = (text: string) =>
+      findTerminalLinks(text).map((l) => (l.kind === "file" ? [l.text, l.path, l.line, l.col] : l.text));
+    expect(loc("error at src/组件/App.tsx:12:5")).toEqual([["src/组件/App.tsx:12:5", "src/组件/App.tsx", 12, 5]]);
+    expect(loc("/home/me/проект/main.go:3")).toEqual([
+      ["/home/me/проект/main.go:3", "/home/me/проект/main.go", 3, undefined],
+    ]);
+    expect(loc("C:\\Users\\José\\app\\index.js:7:1")).toEqual([
+      ["C:\\Users\\José\\app\\index.js:7:1", "C:\\Users\\José\\app\\index.js", 7, 1],
+    ]);
+    expect(loc("~/项目/a.py:3")).toEqual([["~/项目/a.py:3", "~/项目/a.py", 3, undefined]]);
+    expect(loc("「docs/说明.md:8」")).toEqual([["docs/说明.md:8", "docs/说明.md", 8, undefined]]);
+    // The first name stays ASCII: CJK text runs into a path without a space.
+    expect(loc("在src/a.ts:3行")).toEqual([["src/a.ts:3", "src/a.ts", 3, undefined]]);
+    expect(loc("ファイルsrc/main.ts:10でエラー")).toEqual([["src/main.ts:10", "src/main.ts", 10, undefined]]);
+    expect(loc("见main.go:12")).toEqual([["main.go:12", "main.go", 12, undefined]]);
+    expect(loc("①src/a.ts:1")).toEqual([["src/a.ts:1", "src/a.ts", 1, undefined]]);
+    expect(loc("错误：src/a.ts:3，请检查")).toEqual([["src/a.ts:3", "src/a.ts", 3, undefined]]);
   });
 
   it("ignores plain numbers and URL ports", () => {
@@ -522,6 +544,19 @@ describe("terminalFont", () => {
   });
 });
 
+describe("new session menu", () => {
+  it("lists each saved SSH connection that has a host, by name or user@host", () => {
+    const config = (id: string, name: string, host: string) =>
+      ({ id, name, host, user: "deploy", port: null }) as unknown as SshConfigValid;
+    const items = sshItems([config("a", "Build box", "b1"), config("b", "", "b2"), config("c", "Draft", "")]);
+    expect(items).toMatchObject([
+      { action: "ssh.startSession", arg: "a", label: "Build box" },
+      { action: "ssh.startSession", arg: "b", label: "deploy@b2" },
+    ]);
+    expect(items).toHaveLength(2);
+  });
+});
+
 describe("terminal tab titles", () => {
   const tab: TerminalTab = {
     id: "t1",
@@ -559,6 +594,22 @@ describe("terminal tab titles", () => {
     expect(tabTitle(tab, snap(long))).toHaveLength(30);
     expect(tabTitle(tab, snap(long))).toBe(trimMiddle(long, 30));
     expect(tabFullTitle(tab, snap(long))).toBe(long);
+  });
+
+  it("can keep an SSH connection's name over the remote host's title", () => {
+    const ssh = snap("deploy@build-01: ~");
+    ssh.s1!.ssh = true;
+    expect(tabTitle(tab, ssh)).toBe("deploy@build-01: ~");
+    useProject.setState({
+      settings: { terminal: { keepSshTabName: true, appTitleAsTabName: "always" } } as unknown as Settings,
+    });
+    try {
+      expect(tabTitle(tab, ssh)).toBe("Local");
+      expect(tabFullTitle(tab, ssh)).toBe("Local");
+      expect(tabTitle(tab, snap("vim notes.md"))).toBe("vim notes.md");
+    } finally {
+      useProject.setState({ settings: null });
+    }
   });
 
   it("uses the program's title always or never, per Settings › Terminal", () => {

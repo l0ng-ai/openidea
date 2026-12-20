@@ -24,12 +24,14 @@ import {
 export type { ContainerPython, ProjectInterpreter, PythonPackage, Sdk, SdkKind, UserPathProblem };
 
 interface SdkCache {
+  /** Metadata from explicit file picks. A probe alone never adds an installation to a list. */
+  probed: Partial<Record<SdkKind, Sdk[]>>;
   byKind: Partial<Record<SdkKind, Sdk[]>>;
   loading: Partial<Record<SdkKind, boolean>>;
   errors: Partial<Record<SdkKind, string>>;
 }
 
-export const useSdks = create<SdkCache>(() => ({ byKind: {}, loading: {}, errors: {} }));
+export const useSdks = create<SdkCache>(() => ({ byKind: {}, probed: {}, loading: {}, errors: {} }));
 
 const inflight = new Map<SdkKind, Promise<Sdk[]>>();
 
@@ -62,11 +64,6 @@ export function detectSdks(kind: SdkKind, force = false): Promise<Sdk[]> {
     });
   inflight.set(kind, p);
   return p;
-}
-
-/** Drops an SDK (e.g. a JDK added by hand, then removed) from the cached list. */
-export function forgetSdk(kind: SdkKind, path: string) {
-  useSdks.setState((s) => ({ byKind: { ...s.byKind, [kind]: (s.byKind[kind] ?? []).filter((x) => x.path !== path) } }));
 }
 
 /** Adds an SDK (e.g. a just-created virtualenv) to the cached list. */

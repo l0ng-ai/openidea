@@ -18,12 +18,12 @@ export interface ColorMatch {
   to: number;
   text: string;
   format: ColorFormat;
-  /** A hex literal with its alpha first (`#AARRGGBB`, `#ARGB`), as XAML writes it. */
+  /** A hex literal in a language that writes alpha first, including when adding alpha to an opaque color. */
   argb?: boolean;
 }
 
 /** Style sheet languages: named colors and unquoted hex values are colors there. */
-const STYLE_SHEETS = new Set(["css", "scss", "sass", "less", "stylus", "postcss"]);
+export const STYLE_SHEETS = new Set(["css", "scss", "sass", "less", "stylus", "postcss"]);
 /** Markup that embeds style sheets (`<style>`, `style="…"`): unquoted hex values and names too. */
 const MARKUP = new Set(["html", "jinja-html", "vue", "svelte", "astro", "xml", "xhtml"]);
 export const isMarkupLanguage = (language: string): boolean => MARKUP.has(language);
@@ -34,7 +34,7 @@ const ALPHA_FIRST = new Set(["axaml"]);
 export function cssColor(color: ColorMatch): string {
   if (color.format === "int")
     return `#${(Number.parseInt(color.text.slice(2), 16) & 0xffffff).toString(16).padStart(6, "0")}`;
-  if (!color.argb) return color.text;
+  if (!color.argb || (color.text.length !== 5 && color.text.length !== 9)) return color.text;
   const digits = color.text.slice(1);
   const alpha = digits.length === 8 ? 2 : 1;
   return `#${digits.slice(alpha)}${digits.slice(0, alpha)}`;
@@ -44,16 +44,17 @@ const PROSE = new Set(["markdown", "mdx", "plaintext", "text", "restructuredtext
 
 const HEX = String.raw`#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![\w-])`;
 const NUMBER = String.raw`[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?`;
-const FUNCTION = String.raw`\b(?:rgba?|hsla?)\(\s*${NUMBER}(?:deg|%)?(?:\s*[,\s]\s*${NUMBER}%?){2}(?:\s*[,/]\s*${NUMBER}%?)?\s*\)`;
+const ANGLE = String.raw`(?:deg|grad|rad|turn)`;
+const FUNCTION = String.raw`\b(?:rgba?\(\s*${NUMBER}%?|hsla?\(\s*${NUMBER}${ANGLE}?)(?:\s*[,\s]\s*${NUMBER}%?){2}(?:\s*[,/]\s*${NUMBER}%?)?\s*\)`;
 /** Modern color syntaxes: `oklch()` and friends keep the three-component shape; `color()` needs a color space (or custom property) id and `color-mix()` the `in` keyword, so plain `color(…)` calls don't match. */
-const MODERN_FUNCTION = String.raw`\b(?:oklch|oklab|lch|lab|hwb)\(\s*${NUMBER}(?:deg|%)?(?:\s*[,\s]\s*${NUMBER}(?:%|deg)?){2}(?:\s*[,/]\s*${NUMBER}%?)?\s*\)`;
+const MODERN_FUNCTION = String.raw`\b(?:oklch|oklab|lch|lab|hwb)\(\s*${NUMBER}(?:${ANGLE}|%)?(?:\s*[,\s]\s*${NUMBER}(?:%|${ANGLE})?){2}(?:\s*[,/]\s*${NUMBER}%?)?\s*\)`;
 const SPACES = String.raw`(?:srgb(?:-linear)?|display-p3|a98-rgb|prophoto-rgb|rec2020|xyz(?:-d(?:50|65))?|--[\w-]+)`;
 const COLOR_FUNCTION = String.raw`\bcolor\(\s*${SPACES}\b[^()]*\)`;
 const MIX_FUNCTION = String.raw`\bcolor-mix\(\s*in\b(?:[^()]|\([^()]*\))*\)`;
 // No lookbehind (WebKit before 16.4 can't parse it): a name's preceding character is checked in code.
 const COLOR_RE = new RegExp(
   `${FUNCTION}|${MODERN_FUNCTION}|${COLOR_FUNCTION}|${MIX_FUNCTION}|${HEX}|[a-zA-Z]{3,20}(?![\\w(-])`,
-  "g",
+  "gi",
 );
 /** Before a name, these make it part of a selector, variable or longer word (`.red`, `$white`, `off-white`). */
 const NAME_PREFIX = /[\w.#$@-]/;
@@ -111,7 +112,7 @@ export function findColors(line: string, language: string, isColorName: (word: s
         continue;
       if (!isColorName(text)) continue;
     } else if (format === "hex" && !looseHex && !/["'`]$/.test(line.slice(0, from))) continue;
-    const argb = format === "hex" && ALPHA_FIRST.has(language) && (text.length === 5 || text.length === 9);
+    const argb = format === "hex" && ALPHA_FIRST.has(language);
     out.push(
       argb ? { from, to: from + text.length, text, format, argb } : { from, to: from + text.length, text, format },
     );

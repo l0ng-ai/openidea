@@ -537,7 +537,7 @@ impl Smoke {
             Indent::Spaces(n) => (n, true),
             Indent::Tabs => (4, false),
         };
-        let options = FormatOptions { tab_size, insert_spaces, on_save: false, tool: None };
+        let options = FormatOptions { tab_size, insert_spaces, on_save: false, tool: None, lsp_only: false };
         let text = self
             .retry("format", self.warm_up, || async {
                 let edits = ops::lsp::lsp_format(&self.host, WINDOW, doc, None, options.clone()).await;
@@ -920,8 +920,10 @@ async fn multimodule(language: &'static str, m: Modules, test: &'static str) {
     smoke.library_definition(m.library).await;
     let (symbol, to, files) = m.rename;
     smoke.rename(symbol, to, files).await;
-    ops::doc::doc_save_all(&smoke.host, WINDOW)
-        .await
+    smoke
+        .host
+        .project(WINDOW)
+        .and_then(|project| project.documents.save_all())
         .unwrap_or_else(|e| smoke.fail("rename", format_args!("saving: {e}")));
     for file in files {
         let on_disk = std::fs::read_to_string(smoke.path(file)).unwrap();
@@ -1021,7 +1023,7 @@ async fn typescript_import_style() {
     let set = async |key: &str, value: &str| {
         let scope = ide_workspace::settings::SettingsScope::Project;
         let key = format!("editor.codeStyle.languages.typescript.{key}");
-        ops::project::settings_set(&smoke.host, WINDOW, scope, key, value.into()).unwrap();
+        ops::project::settings_set(&smoke.host, WINDOW, scope, key, value.into()).await.unwrap();
         lsp.reconfigure().await;
     };
     let alpha = typed("src/app/main.ts", "export const ready", "alphaH");
@@ -1121,19 +1123,24 @@ async fn typescript_project_errors() {
         move || errors(file).is_some_and(|e| e.iter().any(|m| m.contains(text)))
     };
     let clear = |file: &'static str| move || errors(file).is_some_and(|e| e.is_empty());
-    let set = |on: bool| {
-        let scope = ide_workspace::settings::SettingsScope::Project;
-        ops::project::settings_set(
-            &smoke.host,
-            WINDOW,
-            scope,
-            "languages.typescript.watchProblems".into(),
-            on.to_string(),
-        )
-        .unwrap();
+    let host = smoke.host.clone();
+    let set = move |on: bool| {
+        let host = host.clone();
+        async move {
+            let scope = ide_workspace::settings::SettingsScope::Project;
+            ops::project::settings_set(
+                &host,
+                WINDOW,
+                scope,
+                "languages.typescript.watchProblems".into(),
+                on.to_string(),
+            )
+            .await
+            .unwrap();
+        }
     };
 
-    set(true);
+    set(true).await;
     wait("the first compilation", has("src/probe.ts", "not assignable")).await;
     wait("the solution's error", has("packages/app/index.ts", "not assignable to type 'string'")).await;
 
@@ -1156,7 +1163,7 @@ async fn typescript_project_errors() {
         move || errors("src/index.ts").is_some_and(|e| !e.is_empty() && !e.iter().any(|m| m.contains("formatMoney")));
     wait("index.ts fixed", fixed).await;
 
-    set(false);
+    set(false).await;
     wait("every error cleared", || {
         ["src/probe.ts", "src/index.ts", "packages/app/index.ts"].into_iter().all(|f| clear(f)())
     })
@@ -1490,6 +1497,36 @@ const KOTLIN: Checks = Checks {
 #[ignore = "language smoke: needs kotlin-lsp, a JDK and Gradle"]
 async fn kotlin() {
     smoke("kotlin", KOTLIN).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs fwcd kotlin-language-server, Android SDK 36, Gradle and JDKs 17 and 21"]
+async fn kotlin_android_classpath() {
+    const TEST: &str = "app/src/androidTest/kotlin/com/example/notes/MainActivityTest.kt";
+    const MAIN: &str = "app/src/main/kotlin/com/example/notes/Probe.kt";
+    let smoke = Smoke::open(
+        "kotlin",
+        "android-app",
+        &[
+            (".openidea/settings.toml", "[languageServers.kotlin-lsp]\nenabled = false\n"),
+            (MAIN, "package com.example.notes\nimport org.junit.Test\n"),
+        ],
+        Duration::from_secs(120),
+    )
+    .await
+    .named("kotlin_android_classpath");
+
+    // Wait for a real error to prove the service is reporting diagnostics.
+    let (doc, original) = smoke.doc(TEST).await;
+    let at = utf16_len(&original[..original.find("assertTrue(").unwrap()]);
+    smoke.replace(doc, at, at + utf16_len("assertTrue"), "assertTypo").await;
+    smoke.diagnostic(TEST, "assertTypo").await;
+    smoke.restore(doc, &original).await;
+    smoke.diagnostic_gone(TEST, "").await;
+
+    smoke.doc(MAIN).await;
+    smoke.diagnostic(MAIN, "Unresolved reference: junit").await;
 }
 
 const PHP: Checks = Checks {

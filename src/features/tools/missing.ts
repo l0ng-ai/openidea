@@ -8,9 +8,10 @@ import { executeAction } from "@/platform/actions";
 import { onIdeEvent } from "@/platform/ipc";
 import { notifications } from "@/workbench/contributions";
 import { expiredKey } from "./expired";
+import { VUE_LANGUAGE_SERVER } from "./serverChoice";
 import { jdkRequiredKey } from "./jdk";
 import { installTool, refreshTools, SETTINGS_PAGE_ID, toolByName, useTools } from "./store";
-import { tx } from "@/platform/i18n";
+import { tx, txTemplate } from "@/platform/i18n";
 
 export const missingKey = (name: string) => `lsp-missing-${name}`;
 
@@ -32,7 +33,24 @@ export async function promptInstall(
   if (!useTools.getState().loaded) await refreshTools();
   const tool = toolByName(name);
   const refactoring = typeof purpose === "object" ? purpose.refactoring : null;
-  if (!tool || !tool.canInstall || tool.status !== "missing" || (tool.companion && !refactoring)) return false;
+  if (!tool || tool.status !== "missing" || (tool.companion && !refactoring)) return false;
+  const key = missingKey(name);
+  if (!tool.canInstall) {
+    // An action the user invoked still says what it needs when the IDE can't install it here.
+    if (!refactoring) return false;
+    notifications().notify({
+      group: "tools",
+      level: "warning",
+      title: tx`${tool.displayName} is not installed`,
+      body: tool.unavailableReason
+        ? tx`${refactoring} needs ${tool.displayName}: ${tool.unavailableReason}`
+        : (tool.installHint ?? undefined),
+      key,
+      sticky,
+      actions: [{ label: "Language Servers…", run: () => void executeAction("file.settings", SETTINGS_PAGE_ID) }],
+    });
+    return true;
+  }
   const position = tool.alternatives.indexOf(name);
   if (position > 0 && tool.alternatives.slice(0, position).some((n) => offered.has(n))) return false;
   const formatter = purpose === "formatter" || tool.kind === "formatter";
@@ -47,8 +65,8 @@ export async function promptInstall(
         (!tool.alternatives.length || tool.alternatives.includes(t.name)) &&
         t.languages.some((l) => tool.languages.includes(l)),
     );
-  if (!formatter && !refactoring && served) return false;
-  const key = missingKey(name);
+  // vtsls and linters also handle .vue files, but neither supplies the Vue plugin.
+  if (!formatter && !refactoring && name !== VUE_LANGUAGE_SERVER && served) return false;
   const langs = tool.languages.length ? tool.languages.join(", ") : "these files";
   notifications().notify({
     group: "tools",
@@ -102,7 +120,7 @@ export function installServerReadyExpiry(): () => void {
 export function installServerWarningPrompts(): () => void {
   const prompted = new Set<string>();
   return onIdeEvent("languageServerWarning", (e) => {
-    const key = `lsp-warning-${e.name}-${e.installTool}`;
+    const key = e.installTool ? `lsp-warning-${e.name}-${e.installTool}` : `lsp-warning-${e.name}-${e.message}`;
     if (prompted.has(key)) return;
     prompted.add(key);
     void (async () => {
@@ -112,7 +130,7 @@ export function installServerWarningPrompts(): () => void {
         group: "lsp",
         level: "warning",
         title: e.name,
-        body: tx(e.message),
+        body: txTemplate(e.message),
         key,
         sticky: true,
         actions: [

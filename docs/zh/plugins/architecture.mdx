@@ -78,8 +78,11 @@ Web 视图和 Web 自定义编辑器运行在 `<iframe sandbox="allow-scripts">`
 | 命令、事件、activate、deactivate                      | 5 秒墙钟时间                                |
 | 开启了任务（`tasks.begin`）的调用                     | 60 秒；任务每次报告进度或检查取消时重新计时 |
 | 编辑器 provider（语法、补全、代码操作、导航、行标记） | 超过 50 ms 的结果被丢弃；500 ms 时中断调用  |
-| 内存                                                  | 256 MiB 线性内存                            |
+| 内存                                                  | 每个插件的所有线性内存合计 256 MiB          |
+| 表元素                                                | 每个插件的所有表合计 1,048,576 个元素       |
 | 空闲实例                                              | 5 分钟没有调用就回收                        |
+
+常规 Rust 组件不受影响。如果扩容会使表元素总数超出上限，插件就会在扩容时触发 trap。
 
 等待用户操作（选择器、输入框、确认框）的时间不计入时间限制。各个宿主函数还有自己的上限（文件大小、句柄数、响应大小等），详见 [`plugins/README.md`](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md)。
 

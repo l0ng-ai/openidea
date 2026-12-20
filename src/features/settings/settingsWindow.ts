@@ -36,7 +36,7 @@ import {
   useSettingsDialog,
 } from "./model/staging";
 import { trackRuntimeSettings } from "./runtime";
-import { installActionProxies, installEditorProxy } from "./window/bridge";
+import { installActionProxies, installEditorProxy, installNotificationForwarder } from "./window/bridge";
 
 /** Same event as `windows::LAUNCH_EVENT`: a pending launch (page) is waiting. */
 const LAUNCH_EVENT = "openidea://launch";
@@ -206,6 +206,7 @@ export function activateSettingsWindow(parent: string): () => void {
     installHistoryShortcuts(),
     installActionProxies(parent),
     installEditorProxy(parent),
+    installNotificationForwarder(parent),
     listenLaunch(bootstrap),
     installWindowKeys(),
     useSettingsDialog.subscribe((s, prev) => {

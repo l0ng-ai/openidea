@@ -1,18 +1,22 @@
-/** "hierarchy" tool window: call hierarchy (⌃⌥H) and type hierarchy (⌃H). */
+/** "hierarchy" tool window: call hierarchy (⌃⌥H), type hierarchy (⌃H) and method hierarchy (⇧⌘H). */
 import { openCodeLocation } from "@/editor/api";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { create } from "zustand";
 import { basename, relativePath, useProject } from "@/platform/project";
+import { useProjectRoots } from "@/platform/projectRoots";
+import { useScopeContext, type NamedScope } from "@/platform/scopes";
 import { useOccurrenceNavigator } from "@/workbench/contributions";
 import {
   EmptyState,
   IconButton,
+  Select,
   Spinner,
   SymbolBadge,
   Tabs,
   showContextMenu,
   Tree,
   badgeKind,
+  type SelectOption,
   type TreeHandle,
   type TreeRowState,
   T,
@@ -34,22 +38,59 @@ import {
   setDirection,
   useHierarchy,
   type HierarchyNode,
+  type HierarchyRoot,
+  type MethodPresence,
 } from "./hierarchy";
+import {
+  customHierarchyScope,
+  customHierarchyScopeName,
+  matchesHierarchyScope,
+  selectableCustomScopes,
+  setHierarchyScope,
+  useHierarchyScope,
+  type HierarchyScope,
+} from "./hierarchyScope";
+import type { HierarchyDirection } from "@/bindings";
 import styles from "./HierarchyView.module.css";
-import { tx } from "@/platform/i18n";
+import { tx, useTx } from "@/platform/i18n";
 
 type Node = { kind: "root"; id: string } | { kind: "item"; id: string; node: HierarchyNode };
 
+/** The name a tab shows: a method hierarchy's root is `Class.method`. */
+const rootLabel = (root: HierarchyRoot) =>
+  root.method ? `${root.name}.${root.method.replace(/\(.*$/, "")}` : root.name;
+
 const OPTIONS_KEY = "openidea.hierarchy.view.v1";
 
-/** Autoscroll to Source: selecting a node shows it in the editor (IDEA: off). Persisted. */
-export const useHierarchyOptions = create<{ autoscroll: boolean }>(() => {
+type HierarchyOptions = {
+  /** Autoscroll to Source: selecting a node shows it in the editor (IDEA: off). */
+  autoscroll: boolean;
+  /** Sort Alphabetically: each level by name instead of the language server's order (IDEA: off). */
+  sortAlphabetically: boolean;
+};
+const DEFAULT_OPTIONS: HierarchyOptions = { autoscroll: false, sortAlphabetically: false };
+
+/** The view's toggles. Persisted. */
+export const useHierarchyOptions = create<HierarchyOptions>(() => {
   try {
-    return { autoscroll: false, ...JSON.parse(globalThis.localStorage?.getItem(OPTIONS_KEY) ?? "{}") };
+    return { ...DEFAULT_OPTIONS, ...JSON.parse(globalThis.localStorage?.getItem(OPTIONS_KEY) ?? "{}") };
   } catch {
-    return { autoscroll: false };
+    return { ...DEFAULT_OPTIONS };
   }
 });
+
+const names = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+const byName = (a: HierarchyNode, b: HierarchyNode) =>
+  names.compare(a.item.name, b.item.name) ||
+  names.compare(a.item.detail ?? "", b.item.detail ?? "") ||
+  names.compare(a.item.path, b.item.path);
+/** Sorted copies by loaded level: levels arriving later don't re-sort the ones already shown. */
+const sortedLevels = new WeakMap<readonly HierarchyNode[], HierarchyNode[]>();
+function sortedLevel(level: readonly HierarchyNode[]): HierarchyNode[] {
+  let sorted = sortedLevels.get(level);
+  if (!sorted) sortedLevels.set(level, (sorted = [...level].sort(byName)));
+  return sorted;
+}
 
 useHierarchyOptions.subscribe((s) => {
   try {
@@ -64,7 +105,7 @@ export function HierarchyTabs() {
   const state = useHierarchy();
   const tabs = state.tabs.flatMap((tab) => {
     const h = tabHierarchy(state, tab);
-    return h.root ? [{ tab, label: hierarchyTitle(h.mode, h.direction, h.root.name) }] : [];
+    return h.root ? [{ tab, label: hierarchyTitle(h.mode, h.direction, rootLabel(h.root)) }] : [];
   });
   if (!tabs.length || state.active === null) return null;
   return (
@@ -101,12 +142,48 @@ export function HierarchyTabs() {
   );
 }
 
-function HierarchyToolbar() {
+const BUILTIN_SCOPE_OPTIONS: readonly SelectOption<HierarchyScope>[] = [
+  { value: "all", label: "All" },
+  { value: "production", label: "Production" },
+  { value: "test", label: "Tests" },
+  { value: "project", label: "Project Files" },
+  { value: "currentFile", label: "Current File" },
+];
+
+function HierarchyToolbar({
+  projectRoot,
+  scope,
+  customScopes,
+}: {
+  projectRoot: string;
+  scope: HierarchyScope;
+  customScopes: readonly NamedScope[];
+}) {
   const mode = useHierarchy((s) => s.mode);
   const direction = useHierarchy((s) => s.direction);
   const autoscroll = useHierarchyOptions((s) => s.autoscroll);
+  const sortAlphabetically = useHierarchyOptions((s) => s.sortAlphabetically);
+  const t = useTx();
+  const options = useMemo<SelectOption<HierarchyScope>[]>(
+    () => [
+      ...BUILTIN_SCOPE_OPTIONS,
+      ...(customScopes.length
+        ? [
+            { value: "custom:" as HierarchyScope, label: "Custom Scopes", section: true },
+            ...customScopes.map((s) => ({
+              value: customHierarchyScope(s.name),
+              label: s.name,
+              verbatim: true,
+              detail: s.pattern,
+              verbatimDetail: true,
+            })),
+          ]
+        : []),
+    ],
+    [customScopes],
+  );
   return (
-    <div className={styles.toolbar} role="toolbar" aria-label={tx("Hierarchy actions")}>
+    <div className={styles.toolbar} role="toolbar" aria-label={t("Hierarchy actions")}>
       <div className={styles.toolbarGroup}>
         <IconButton
           icon="arrow-up"
@@ -125,6 +202,14 @@ function HierarchyToolbar() {
           onClick={() => setDirection("outgoing")}
         />
       </div>
+      <IconButton
+        icon="sort"
+        size="small"
+        iconSize={16}
+        title="Sort Alphabetically"
+        pressed={sortAlphabetically}
+        onClick={() => useHierarchyOptions.setState({ sortAlphabetically: !sortAlphabetically })}
+      />
       <IconButton icon="refresh" size="small" iconSize={16} title="Refresh" onClick={refreshHierarchy} />
       <div className={styles.toolbarGroup}>
         <IconButton icon="arrow-up" action="navigate.prevOccurrence" size="small" iconSize={16} />
@@ -138,8 +223,23 @@ function HierarchyToolbar() {
           onClick={() => useHierarchyOptions.setState({ autoscroll: !autoscroll })}
         />
       </div>
+      <Select<HierarchyScope>
+        variant="ghost"
+        aria-label={t("Scope")}
+        title={t("Scope")}
+        className={styles.scope}
+        value={scope}
+        options={options}
+        onChange={(next) => setHierarchyScope(projectRoot, next)}
+      />
     </div>
   );
+}
+
+/** How a class relates to the method: a subtype without its own inherits it, a supertype without one lacks it. */
+function presenceLabel(presence: MethodPresence, direction: HierarchyDirection, method: string): string {
+  if (presence === "defines") return tx`defines ${method}`;
+  return direction === "outgoing" ? tx`inherits ${method}` : tx`doesn't declare ${method}`;
 }
 
 /** The tree mounts only the rows on screen: each loads its level ahead while it is shown. */
@@ -149,20 +249,46 @@ function PrefetchLevel({ node }: { node: HierarchyNode }) {
 }
 
 export function HierarchyView() {
-  const { mode, direction, root, children, failed, notes, loading, expanded, generation } = useHierarchy();
+  const { mode, direction, root, children, failed, notes, presence, loading, expanded, generation } = useHierarchy();
   const projectRoot = useProject((s) => s.project?.root ?? "");
+  const scopeCtx = useScopeContext();
+  // Subscribe to attached project roots so scope filtering updates if they finish loading later.
+  const attachedRoots = useProjectRoots((s) => s.attached);
+  const customScopes = useMemo(() => selectableCustomScopes(scopeCtx.scopes), [scopeCtx.scopes]);
+  const scope = useHierarchyScope(customScopes);
+  const t = useTx();
   const roots = useMemo<Node[]>(() => (root ? [{ kind: "root", id: ROOT_ID }] : []), [root]);
+  const scopeLabel = useMemo(() => {
+    const custom = customHierarchyScopeName(scope);
+    if (custom !== null) return custom;
+    const entry = BUILTIN_SCOPE_OPTIONS.find((opt) => opt.value === scope);
+    return entry ? t(entry.label) : "";
+  }, [scope, t]);
 
+  const sortAlphabetically = useHierarchyOptions((s) => s.sortAlphabetically);
+  const filterLevel = useCallback(
+    (list: readonly HierarchyNode[] | undefined): readonly HierarchyNode[] | undefined => {
+      if (!list || scope === "all") return list;
+      return list.filter((node) => matchesHierarchyScope(scope, node.item.path, scopeCtx, root?.path));
+    },
+    // `attachedRoots` updates attached-project root matching inside `matchesHierarchyScope`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [scope, scopeCtx, root?.path, attachedRoots],
+  );
   const getChildren = useCallback(
-    (n: Node): Node[] | undefined => children.get(n.id)?.map((c) => ({ kind: "item", id: c.id, node: c }) as Node),
-    [children],
+    (n: Node): Node[] | undefined => {
+      const level = children.get(n.id);
+      const ordered = sortAlphabetically && level ? sortedLevel(level) : level;
+      return filterLevel(ordered)?.map((c) => ({ kind: "item", id: c.id, node: c }) as Node);
+    },
+    [children, sortAlphabetically, filterLevel],
   );
   const isExpandable = useCallback(
     (n: Node) => {
-      const loaded = children.get(n.id);
+      const loaded = filterLevel(children.get(n.id));
       return loaded === undefined || loaded.length > 0;
     },
-    [children],
+    [children, filterLevel],
   );
   const tree = useRef<TreeHandle>(null);
   const targetOf = (n: Node) => {
@@ -185,24 +311,33 @@ export function HierarchyView() {
   if (!root)
     return (
       <EmptyState>
-        <T>Use Call Hierarchy (⌃⌥H) or Type Hierarchy (⌃H) on a symbol to see its hierarchy here</T>
+        <T>
+          Use Call Hierarchy (⌃⌥H), Type Hierarchy (⌃H) or Method Hierarchy (⇧⌘H) on a symbol to see its hierarchy here
+        </T>
       </EmptyState>
     );
 
+  const rawRootChildren = children.get(ROOT_ID);
+  const visibleRootChildren = filterLevel(rawRootChildren);
   const renderNode = (n: Node, _state: TreeRowState) => {
     if (n.kind === "root") {
       return (
         <span className={styles.row} title={`${root.name}\n${relativePath(projectRoot, root.path)}:${root.line + 1}`}>
           <SymbolBadge kind={mode === "call" ? "function" : "class"} />
           <span className={styles.name}>{root.name}</span>
+          {root.method && <span className={styles.muted}>{tx`defines ${root.method}`}</span>}
           {loading && <Spinner size={12} />}
           {failed.has(ROOT_ID) && (
             <span className={styles.error}>
               <T>failed to load</T>
             </span>
           )}
-          {!loading && !failed.has(ROOT_ID) && children.get(ROOT_ID)?.length === 0 && (
-            <span className={styles.muted}>{noneFoundLabel(mode, direction)}</span>
+          {!loading && !failed.has(ROOT_ID) && visibleRootChildren?.length === 0 && (
+            <span className={styles.muted}>
+              {rawRootChildren && rawRootChildren.length > 0
+                ? t`— none in ${scopeLabel}`
+                : noneFoundLabel(mode, direction)}
+            </span>
           )}
           {root.detail && <span className={styles.muted}>{root.detail}</span>}
           <span className={styles.muted}>
@@ -222,6 +357,9 @@ export function HierarchyView() {
         <SymbolBadge kind={badgeKind(item.kind, item.path)} />
         <span className={styles.name}>{item.name}</span>
         {calls > 1 && <span className={styles.muted}>{tx`(${calls} calls)`}</span>}
+        {mode === "method" && root.method && presence.has(n.id) && (
+          <span className={styles.muted}>{presenceLabel(presence.get(n.id)!, direction, root.method)}</span>
+        )}
         {n.node.recursion && (
           <span className={styles.muted}>
             <T>recursive</T>
@@ -247,7 +385,7 @@ export function HierarchyView() {
 
   return (
     <div className={styles.view}>
-      <HierarchyToolbar />
+      <HierarchyToolbar projectRoot={projectRoot} scope={scope} customScopes={customScopes} />
       {notes.has(ROOT_ID) && (
         <div className={styles.note} role="note">
           {notes.get(ROOT_ID)}
@@ -256,7 +394,7 @@ export function HierarchyView() {
       <div className={styles.body}>
         <Tree<Node>
           key={generation}
-          aria-label={mode === "call" ? "Call hierarchy" : "Type hierarchy"}
+          aria-label={mode === "call" ? "Call hierarchy" : mode === "method" ? "Method hierarchy" : "Type hierarchy"}
           horizontalScroll
           roots={roots}
           getKey={(n) => n.id}

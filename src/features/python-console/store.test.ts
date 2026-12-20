@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OutputChunk } from "@/platform/ipc";
 
 const ok = <T>(data: T) => Promise.resolve({ status: "ok" as const, data });
@@ -11,12 +11,26 @@ const ipc = vi.hoisted(() => ({
   command: "",
 }));
 
+const project = vi.hoisted(() => ({
+  listener: undefined as
+    | ((state: { project?: { root?: string } | null }, previous: { project?: { root?: string } | null }) => void)
+    | undefined,
+}));
+
 vi.mock("@tauri-apps/api/core", () => ({ Channel: class {} }));
 vi.mock("@/platform/auxWindow", () => ({ windowLabel: () => "main" }));
 vi.mock("@/workbench/contributions", () => ({ editorService: () => ({ activePath: () => null }) }));
 vi.mock("@/platform/project", () => ({
   dirname: (p: string) => p,
-  useProject: { getState: () => ({ project: { root: "/p" } }), subscribe: () => () => {} },
+  useProject: {
+    getState: () => ({ project: { root: "/p" } }),
+    subscribe: (listener: NonNullable<typeof project.listener>) => {
+      project.listener = listener;
+      return () => {
+        if (project.listener === listener) project.listener = undefined;
+      };
+    },
+  },
 }));
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
@@ -45,7 +59,17 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
   };
 });
 
-const { execute, installConsole, settingsModule, stopConsole, tail, useConsole } = await import("./store");
+const {
+  bufferedOutputUnits,
+  clearOutput,
+  execute,
+  installConsole,
+  restartConsole,
+  settingsModule,
+  stopConsole,
+  tail,
+  useConsole,
+} = await import("./store");
 const { request } = await import("./protocol");
 const settle = () => new Promise((r) => setTimeout(r, 0));
 const text = () =>
@@ -57,6 +81,7 @@ const text = () =>
 installConsole();
 beforeEach(() => {
   stopConsole();
+  clearOutput();
   ipc.started = null;
   ipc.stdin.mockClear();
   ipc.python = "/venv/bin/python";
@@ -79,7 +104,9 @@ it("reports an interpreter that exits before the start call returns", async () =
   await settle();
   ipc.exited({ run: 8, code: 1 });
   ipc.started!.resolve(8);
+  // The exit line is published with the next frame, after the start call's microtask.
   await settle();
+  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
   expect(useConsole.getState().status).toBe("stopped");
   expect(text()).toContain("exit code 1");
   expect(ipc.stdin).not.toHaveBeenCalled();
@@ -121,4 +148,160 @@ it("asks for an interpreter when there is none, local or in a container", async 
   await settle();
   expect(ipc.started).toBeNull();
   expect(useConsole.getState().noInterpreter).toBe(true);
+});
+
+const outputWrites = (calls: readonly unknown[][]) =>
+  calls.filter((call) => {
+    const partial = call[0];
+    return typeof partial === "object" && partial !== null && "output" in partial;
+  });
+
+async function startedChannel() {
+  execute("x = 1");
+  await settle();
+  const channel = ipc.started?.channel;
+  if (!channel?.onmessage) throw new Error("console channel was not started");
+  return channel;
+}
+
+/** Idle, with the queued statement finished and the output pane cleared. */
+async function reachIdle() {
+  const channel = await startedChannel();
+  channel.onmessage!({ kind: "stdout", text: '\x1e{"ready":{"version":"3.12.1","ipython":null}}\n' });
+  ipc.started!.resolve(7);
+  await settle();
+  channel.onmessage!({ kind: "stdout", text: '\x1e{"done":{"variables":[]}}\n' });
+  await settle();
+  clearOutput();
+  return channel;
+}
+
+function holdFrames() {
+  const frames: FrameRequestCallback[] = [];
+  vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+    frames.push(cb);
+    return frames.length;
+  });
+  vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+  return frames;
+}
+
+function runFrames(frames: FrameRequestCallback[]) {
+  const run = frames.splice(0);
+  for (const cb of run) cb(0);
+}
+
+describe("batched output", () => {
+  beforeEach(() => {
+    useConsole.setState({
+      status: "stopped",
+      header: null,
+      output: [],
+      variables: [],
+      noInterpreter: false,
+      history: [],
+    });
+  });
+  afterEach(() => {
+    clearOutput();
+    vi.restoreAllMocks();
+  });
+
+  it("publishes N stdout chunks from one frame in a single setState", async () => {
+    const channel = await startedChannel();
+    const frames = holdFrames();
+    const setState = vi.spyOn(useConsole, "setState");
+    const n = 8;
+    for (let i = 0; i < n; i++) channel.onmessage!({ kind: "stdout", text: `line ${i}\n` });
+    expect(outputWrites(setState.mock.calls)).toHaveLength(0);
+    expect(frames).toHaveLength(1);
+    runFrames(frames);
+    expect(outputWrites(setState.mock.calls)).toHaveLength(1);
+    expect(text()).toBe(Array.from({ length: n }, (_, i) => `line ${i}\n`).join(""));
+  });
+
+  it("keeps stdout, stderr, and echo in arrival order", async () => {
+    const channel = await reachIdle();
+    const frames = holdFrames();
+    channel.onmessage!({ kind: "stdout", text: "before\n" });
+    channel.onmessage!({ kind: "stderr", text: "warn\n" });
+    execute("next_line");
+    execute("after");
+    channel.onmessage!({ kind: "stdout", text: 'result\n\x1e{"done":{"variables":[]}}\n' });
+    runFrames(frames);
+    expect(useConsole.getState().output).toEqual([
+      { text: "before\n" },
+      { text: "warn\n", fg: "var(--ansi-red)" },
+      { text: ">>> next_line\n", fg: "var(--accent)" },
+      { text: "result\n" },
+      { text: ">>> after\n", fg: "var(--accent)" },
+    ]);
+  });
+
+  it("keeps the exact tail when one frame passes the cap", async () => {
+    const channel = await startedChannel();
+    const frames = holdFrames();
+    const head = "H".repeat(10);
+    const mid = "m".repeat(1_000_000);
+    const end = "END";
+    channel.onmessage!({ kind: "stdout", text: head });
+    channel.onmessage!({ kind: "stderr", text: mid });
+    channel.onmessage!({ kind: "stdout", text: end });
+    runFrames(frames);
+    const all = head + mid + end;
+    expect(text()).toBe(all.slice(-1_000_000));
+    expect(useConsole.getState().output).toEqual([
+      { text: mid.slice(-(1_000_000 - end.length)), fg: "var(--ansi-red)" },
+      { text: end },
+    ]);
+  });
+
+  it("discards output still waiting for a frame when cleared", async () => {
+    const channel = await startedChannel();
+    const frames = holdFrames();
+    channel.onmessage!({ kind: "stdout", text: "secret" });
+    clearOutput();
+    runFrames(frames);
+    expect(useConsole.getState().output).toEqual([]);
+  });
+
+  it("drops output still waiting for a frame when the console restarts", async () => {
+    const channel = await startedChannel();
+    const frames = holdFrames();
+    channel.onmessage!({ kind: "stdout", text: "secret" });
+    restartConsole();
+    runFrames(frames);
+    expect(text()).not.toContain("secret");
+    expect(useConsole.getState().output).toEqual([]);
+  });
+
+  it("does not grow a paused animation frame past the tail cap", async () => {
+    const channel = await startedChannel();
+    const frames = holdFrames();
+    channel.onmessage!({ kind: "stdout", text: "a".repeat(1_000_000) });
+    runFrames(frames);
+    expect(text()).toBe("a".repeat(1_000_000));
+    const chunk = "b".repeat(100_000);
+    for (let i = 0; i < 25; i++) channel.onmessage!({ kind: "stdout", text: chunk });
+    expect(
+      useConsole
+        .getState()
+        .output.map((s) => s.text)
+        .join(""),
+    ).toBe("a".repeat(1_000_000));
+    expect(bufferedOutputUnits()).toBeLessThanOrEqual(1_000_000);
+    expect(bufferedOutputUnits()).toBe(1_000_000);
+    runFrames(frames);
+    expect(text()).toBe("b".repeat(1_000_000));
+  });
+
+  it("drops output still waiting for a frame when the project changes", async () => {
+    const channel = await startedChannel();
+    const frames = holdFrames();
+    channel.onmessage!({ kind: "stdout", text: "secret" });
+    project.listener!({ project: { root: "/other" } }, { project: { root: "/p" } });
+    runFrames(frames);
+    expect(useConsole.getState()).toMatchObject({ status: "stopped", output: [], variables: [], header: null });
+    expect(text()).not.toContain("secret");
+  });
 });

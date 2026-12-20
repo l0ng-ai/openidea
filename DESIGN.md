@@ -283,6 +283,10 @@ Quiet and dependable. Components don't call attention to themselves, they behave
 - Rows are 24px (22px compact). The selection is a 4–5px rounded wash inset from the island edge, not a full-bleed bar.
 - A focused selection uses Selection Wash, and an unfocused one drops to a neutral grey. Hover is a faint translucent wash. Search matches use `--bg-search-match`.
 
+### Cursors
+
+- Rows, buttons, disclosure triangles and other controls keep the arrow cursor. The hand cursor is reserved for links, link-styled navigation or action text, and clickable editor gutter icons (navigation, run and action line markers).
+
 ### Popups, Menus and Dialogs
 
 - **Popups and menus:** `--bg-popup` with a 1px popup frame, 10px corners (`--radius-popup-large`) and the popup shadow.

@@ -28,7 +28,10 @@ function FocusedPage({ focus, consume }: SettingsPageFocus) {
 describe("settings pages", () => {
   it("groups and filters live templates", () => {
     const groups = groupTemplates(BUILTIN_TEMPLATES, "psvm");
-    expect(groups.map(([g]) => g)).toEqual(["Java"]);
+    expect(groups.map(([group, templates]) => [group, templates.map((t) => t.abbrev)])).toEqual([
+      ["Java", ["psvm"]],
+      ["Kotlin", ["psvma", "psvmo"]],
+    ]);
   });
 
   it("opens a live template for editing with the keyboard", async () => {
@@ -267,6 +270,33 @@ describe("settings pages", () => {
     expect(usePostfixSettings.getState().disabled).not.toContain("ts.if");
   });
 
+  it("adds, edits and removes a postfix template of the selected language", () => {
+    render(<PostfixPage />);
+    fireEvent.click(screen.getByRole("tab", { name: "Java" }));
+    expect(screen.getByRole("button", { name: "Remove Template" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Add Template" }));
+    const editor = screen.getByRole("region", { name: "Edit postfix template" });
+    fireEvent.change(within(editor).getByRole("textbox", { name: "Key" }), { target: { value: "new" } });
+    fireEvent.change(within(editor).getByRole("textbox", { name: "Template text" }), {
+      target: { value: "$EXPR$ $NAME$ = new $EXPR$();$END$" },
+    });
+    fireEvent.change(within(editor).getByRole("textbox", { name: "NAME expression" }), {
+      target: { value: "suggestVariableName()" },
+    });
+    expect(usePostfixSettings.getState().custom).toEqual([
+      expect.objectContaining({
+        group: "java",
+        key: "new",
+        body: "$EXPR$ $NAME$ = new $EXPR$();$END$",
+        variables: [{ name: "NAME", expression: "suggestVariableName()" }],
+      }),
+    ]);
+    expect(screen.getByRole("button", { name: ".new" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Remove Template" }));
+    expect(usePostfixSettings.getState().custom).toEqual([]);
+    expect(screen.queryByRole("region", { name: "Edit postfix template" })).toBeNull();
+  });
+
   it("renders file templates", () => {
     render(<FileTemplatesPage />);
     expect(screen.getByText("Kotlin Class/File")).toBeInTheDocument();
@@ -306,6 +336,15 @@ describe("settings pages", () => {
 });
 
 describe("dialogs", () => {
+  it("offers Exception inside New Java Class", () => {
+    render(<NewFileDialogHost />);
+    act(() => openNewFileDialog({ directory: "/p/src/main/java/com/acme" }));
+    expect(screen.queryByText("Exception")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("Java Class"));
+    expect(screen.getByText("Exception")).toBeInTheDocument();
+    expect(screen.getByText("Class")).toBeInTheDocument();
+  });
+
   it("shows the template chooser then the name step", () => {
     render(<NewFileDialogHost />);
     act(() => openNewFileDialog({ directory: "/p/src/main/kotlin/com/acme" }));

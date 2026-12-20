@@ -16,6 +16,7 @@ mod debugpy;
 mod disassembly;
 mod dotnet_symbols;
 mod exception_classes;
+mod frame_source;
 mod java_evaluate;
 pub mod jdwp;
 mod js_cdp;
@@ -181,6 +182,9 @@ pub struct DebugCapabilities {
     pub disassemble: bool,
     /// Steps can move by one instruction ([`DebugManager::step_instruction`]).
     pub instruction_stepping: bool,
+    /// `evaluate` takes the `clipboard` context: the whole value as Copy Value should put it.
+    #[serde(default)]
+    pub clipboard_context: bool,
 }
 
 /// Result of [`DebugManager::redefine_classes`].
@@ -285,6 +289,10 @@ pub struct StackFrame {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub module: Option<String>,
+    /// The adapter supplied this file through DAP `source`. Open it read-only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub adapter_source: bool,
     /// `path` is C# ILSpy decompiled from `module` (a read-only cache file).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[specta(optional)]
@@ -648,17 +656,27 @@ pub(crate) struct DebugServer {
     /// `None` for the loopback interface (an adapter inside a local process such as jdtls).
     pub host: Option<String>,
     pub port: u16,
+    /// [`DEBUG_SERVER_PREAMBLE`]: sent on connecting, before the first message.
+    pub preamble: Option<String>,
 }
+
+/// IDE-side launch attribute next to `debugServer`, never sent to the adapter: what the
+/// connection sends first (java-debug's session token, which the IDE asked jdtls for).
+pub const DEBUG_SERVER_PREAMBLE: &str = "__debugServerPreamble";
 
 /// Removes `debugServer` (VS Code's "connect to a running adapter" attribute) from the
 /// launch arguments: a port (`4711`, `"4711"`) on this machine, or `"host:port"` /
 /// `"[v6]:port"` of a remote one (`dlv --headless`, `debugpy --listen`).
 pub(crate) fn take_debug_server(arguments: &mut Value) -> IdeResult<Option<DebugServer>> {
+    let preamble = arguments
+        .as_object_mut()
+        .and_then(|o| o.remove(DEBUG_SERVER_PREAMBLE))
+        .and_then(|v| v.as_str().map(str::to_owned));
     let Some(v) = arguments.as_object_mut().and_then(|o| o.remove("debugServer")) else { return Ok(None) };
     let invalid = || IdeError::invalid(format!("invalid debugServer address: {v}"));
     let port_of = |p: u64| u16::try_from(p).ok().filter(|p| *p != 0);
     if let Some(p) = v.as_u64() {
-        return port_of(p).map(|port| Some(DebugServer { host: None, port })).ok_or_else(invalid);
+        return port_of(p).map(|port| Some(DebugServer { host: None, port, preamble })).ok_or_else(invalid);
     }
     let s = v.as_str().map(str::trim).ok_or_else(invalid)?;
     let (host, port) = match s.rsplit_once(':') {
@@ -669,7 +687,7 @@ pub(crate) fn take_debug_server(arguments: &mut Value) -> IdeResult<Option<Debug
         None => (None, s),
     };
     let port = port.trim().parse::<u64>().ok().and_then(port_of).ok_or_else(invalid)?;
-    Ok(Some(DebugServer { host, port }))
+    Ok(Some(DebugServer { host, port, preamble }))
 }
 
 /// A source served only through the `source` request whose `path` is no file, such as
@@ -709,6 +727,7 @@ pub(crate) fn frame_from(f: &Value) -> StackFrame {
             .map(str::to_owned),
         source_url: None,
         missing_source: None,
+        adapter_source: false,
         decompiled: false,
         module: None,
     }
@@ -835,6 +854,7 @@ pub(crate) fn capabilities_from(caps: &Value) -> DebugCapabilities {
         read_memory: has("supportsReadMemoryRequest"),
         disassemble: has("supportsDisassembleRequest"),
         instruction_stepping: has("supportsSteppingGranularity"),
+        clipboard_context: has("supportsClipboardContext"),
     }
 }
 
@@ -1204,6 +1224,7 @@ impl DebugManager {
         let debug_server = take_debug_server(&mut arguments)?;
         if let Some(server) = &debug_server {
             spec.server_host = server.host.clone();
+            spec.server_preamble = server.preamble.clone();
         }
         if config.adapter == "gdb" && config.request == "launch" && debug_server.is_none() {
             // GDB's DAP env replaces the entire inferior environment. Ordinary run overrides
@@ -1324,6 +1345,7 @@ impl DebugManager {
             cwd: PathBuf::new(),
             env: Vec::new(),
             server_host: None,
+            server_preamble: None,
             connect: None,
             pinned: None,
             resolve_lazy_variables: false,
@@ -1482,8 +1504,17 @@ impl DebugManager {
             parent,
         });
         if let Some(echo) = launch_echo {
-            session
-                .emit(ide_core::event::DebugEvent::Output { category: "console".into(), output: format!("{echo}\n") });
+            // A JVM the IDE starts itself: its console line waits for the command actually run.
+            if session.request == "launch"
+                && (session.adapter == adapter::JAVA_ANALYZER || kotlin::is_kotlin(&session.adapter))
+            {
+                *session.launch_echo.lock() = Some(echo);
+            } else {
+                session.emit(ide_core::event::DebugEvent::Output {
+                    category: "console".into(),
+                    output: format!("{echo}\n"),
+                });
+            }
         }
         tokio::spawn(session::event_loop(self.me.clone(), session.clone(), incoming));
 
@@ -1501,6 +1532,8 @@ impl DebugManager {
             _ = cancel.cancelled() => ConfigOutcome::Cancelled,
             result = self.configure(&session, arguments, launch_after_configuration) => ConfigOutcome::Done(result),
         };
+        // An adapter can finish or fail startup without ever requesting a terminal.
+        session.print_launch_echo(None);
         match configured {
             ConfigOutcome::Done(Ok(())) => Ok(id),
             ConfigOutcome::Stopped => Err(IdeError::cancelled()),
@@ -1538,9 +1571,17 @@ impl DebugManager {
                 .and_then(Value::as_str)
                 .map(PathBuf::from)
                 .unwrap_or_else(|| s.spec.cwd.clone());
-            let mirror = tokio::task::spawn_blocking(move || kotlin::SourceMirror::create(&project))
-                .await
-                .map_err(|e| IdeError::internal(e.to_string()))??;
+            // `sourceRoots` (an Android variant's source folders) replaces scanning the project.
+            let roots: Option<Vec<PathBuf>> = arguments
+                .get("sourceRoots")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(PathBuf::from).collect());
+            let mirror = tokio::task::spawn_blocking(move || match roots {
+                Some(roots) => kotlin::SourceMirror::for_source_roots(&project, &roots),
+                None => kotlin::SourceMirror::create(&project),
+            })
+            .await
+            .map_err(|e| IdeError::internal(e.to_string()))??;
             arguments["projectRoot"] = json!(mirror.root());
             *s.kotlin_mirror.lock() = Some(mirror);
         }
@@ -1774,6 +1815,7 @@ impl DebugManager {
         let removed = self.sessions.lock().remove(&s.id).is_some();
         self.order.lock().retain(|id| *id != s.id);
         if removed && !s.terminated.swap(true, Ordering::AcqRel) {
+            crate::session::report_stop_exit(s);
             s.emit(ide_core::event::DebugEvent::Terminated);
         }
     }
@@ -2080,8 +2122,7 @@ impl DebugManager {
         const MAX_FRAMES: u64 = 400;
         let session = self.session(s)?;
         session.check_thread(thread_id)?;
-        let java_stop =
-            (session.adapter == adapter::JAVA_ANALYZER).then(|| session.suspended.thread_ticket(thread_id)).flatten();
+        let stop = session.suspended.thread_ticket(thread_id);
         let request = |start: u64, levels: u64| {
             session.conn.request_timeout(
                 "stackTrace",
@@ -2124,7 +2165,12 @@ impl DebugManager {
             frame
         };
         let mut frames: Vec<StackFrame> = raw.iter().map(frame).collect();
-        if let Some(stop) = java_stop {
+        if let Some(top) = frames.first_mut() {
+            session.frame_sources.resolve(&session, thread_id, stop, top, &raw[0]["source"]).await;
+        }
+        if session.adapter == adapter::JAVA_ANALYZER
+            && let Some(stop) = stop
+        {
             session.java_evaluate_frames.lock().stack(&session, thread_id, stop, frames.iter().map(|f| f.id));
         }
         if session.adapter == dotnet_symbols::ADAPTER {
@@ -2664,6 +2710,13 @@ impl DebugManager {
         jvm_memory::session_heap_dump(session, dir, cancel).await
     }
 
+    /// The program session `s` debugs, from the adapter's `process` event; `None` before it
+    /// came or when the program ran elsewhere.
+    pub fn debuggee_pid(&self, s: DebugSessionId) -> IdeResult<Option<u32>> {
+        let session = self.session(s)?;
+        Ok(u32::try_from(session.debuggee_pid.load(Ordering::Acquire)).ok().filter(|&p| p > 0))
+    }
+
     /// `Thread.print -l` of the session's JVM, taking the session's class-table turn, and on JDK
     /// 21+ the JSON dump written into `json_dir`. A JVM the debugger holds suspended is asked
     /// only when it is 17 or later and its listener already runs: otherwise the request would hang
@@ -2896,6 +2949,11 @@ impl DebugManager {
                 tracing::debug!("debug session {id:?} did not stop: {e}");
             }
         }
+    }
+
+    /// Whether a live debug session was started from `root` or below.
+    pub fn has_live_under(&self, root: &Path) -> bool {
+        self.live_sessions().iter().any(|s| s.spec.cwd.starts_with(root))
     }
 
     /// Stops every debug session started from `root` or below — closing a project stops the

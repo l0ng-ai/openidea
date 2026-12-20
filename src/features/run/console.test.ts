@@ -110,6 +110,21 @@ describe("ConsoleModel", () => {
     m.append({ kind: "stdout", text: "c\n" });
     expect(texts(m)).toEqual(["c"]);
   });
+
+  it("clear() keeps a paused console paused, showing the post-clear output on resume (#11187)", () => {
+    const m = new ConsoleModel();
+    m.append({ kind: "stdout", text: "before\n" });
+    m.paused = m.lines;
+    m.clear();
+    expect(m.paused).toEqual([]);
+    expect(m.size).toBe(0);
+    // Output printed while paused keeps collecting (off screen).
+    m.append({ kind: "stdout", text: "after clear\n" });
+    expect(m.size).toBe(1);
+    expect(texts(m)).toEqual(["after clear"]);
+    m.paused = null;
+    expect(texts(m)).toEqual(["after clear"]);
+  });
 });
 
 describe("paletteColor", () => {

@@ -1,4 +1,4 @@
-package openidea:plugin@1.23.0;
+package openidea:plugin@1.25.0;
 
 /// Writes to the IDE log, tagged with the plugin id.
 interface log {
@@ -221,6 +221,13 @@ interface ui {
     /// the strings of its manifest and views are translated from
     /// `locales/<tag>.json`.
     locale: func() -> string;
+    /// Returns the HTTP Client environment selected in the calling window for
+    /// `path`, or the one selected there last when `path` is none.
+    http-environment: func(path: option<string>) -> option<string>;
+    /// Sets the active HTTP Client environment in the calling window for `path`
+    /// (or the active `.http` editor when `path` is none), syncing the native
+    /// `.http` toolbar dropdown immediately.
+    set-http-environment: func(path: option<string>, environment: option<string>) -> result<_, error>;
 }
 
 /// Persistent key-value storage of the plugin (survives restarts and idle

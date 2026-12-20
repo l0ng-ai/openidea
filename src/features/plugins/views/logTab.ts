@@ -50,12 +50,3 @@ export function logTabData(pluginId: string, view: string, value: object, length
     throw new Error(tx`Cannot start PTY: process:${program} capability not granted.`);
   return { pluginId, view, key: key as string | undefined, title, program, args: command, toggles };
 }
-
-/** Bound both line count and text size, including output with no newlines. */
-export function boundedLog(text: string): string {
-  let result = text.slice(-(1 << 20));
-  if (/^[\uDC00-\uDFFF]/.test(result)) result = result.slice(1);
-  const lines = result.split("\n");
-  if (lines.length > 5000) result = lines.slice(-5000).join("\n");
-  return result;
-}

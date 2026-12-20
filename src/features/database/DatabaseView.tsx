@@ -6,6 +6,7 @@
  * source to open its query console.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import type { DbDatabases, DbTableDetails } from "@/platform/ipc";
 import { executeAction } from "@/platform/actions";
 import { shortcutLabel } from "@/platform/keymap";
@@ -56,6 +57,7 @@ import {
   loadSchemas,
   loadSources,
   loadSourceFolders,
+  loadTableSizes,
   loadTables,
   moveSourcesToFolder,
   openConsole,
@@ -66,10 +68,11 @@ import {
   useDatabase,
   type Loaded,
 } from "./store";
+import { DB_COLUMNS_DRAG } from "./columnDrop";
 import { DB_VIEW_FOCUS, databaseTree, openTableData } from "./treeActions";
 import { newMenu, nodeMenu } from "./treeMenu";
 import styles from "./Database.module.css";
-import { formatMessage, tx, useTx } from "@/platform/i18n";
+import { formatMessage, tx, useI18n, useTx } from "@/platform/i18n";
 import { databaseRequest } from "./requests";
 
 const GROUP_LABELS: Record<Group, string> = {
@@ -117,6 +120,19 @@ const SEPARATE_FOLDERS: readonly Folder[] = [
   ...OTHERS,
 ];
 const SOURCE_DRAG = "application/x-openidea-db-sources";
+
+/** Ghost for a column drag: the dragged names only, one per line — not the full-width row. */
+function columnDragGhost(payload: string): HTMLElement {
+  const ghost = document.createElement("div");
+  ghost.className = styles.dragGhost!;
+  for (const name of JSON.parse(payload) as string[]) {
+    const line = document.createElement("div");
+    line.textContent = name;
+    ghost.appendChild(line);
+  }
+  return ghost;
+}
+
 /** IntelliJ lists data sources alphabetically, not in save order. */
 const byName = (a: { name?: string }, b: { name?: string }) => (a.name ?? "").localeCompare(b.name ?? "");
 
@@ -148,9 +164,42 @@ function groupSize(d: DbTableDetails, g: Group): number {
   return d.indexes.length;
 }
 
+const SIZE_UNITS = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"] as const;
+
+function sizeText(bytes: number, format: Intl.NumberFormat): string {
+  let unit = 0;
+  while (bytes >= 1024 && unit < SIZE_UNITS.length - 1) {
+    bytes /= 1024;
+    unit++;
+  }
+  return `${format.format(bytes)} ${SIZE_UNITS[unit]}`;
+}
+
 export function DatabaseView() {
   const t = useTx();
-  const st = useDatabase();
+  const locale = useI18n((s) => s.locale);
+  const sizeFormat = useMemo(() => new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }), [locale]);
+  // Only what the tree shows: query output, results and executions change on every streamed row.
+  const st = useDatabase(
+    useShallow((s) => ({
+      sources: s.sources,
+      folders: s.folders,
+      loaded: s.loaded,
+      foldersLoaded: s.foldersLoaded,
+      connected: s.connected,
+      databases: s.databases,
+      schemas: s.schemas,
+      tables: s.tables,
+      tableSizes: s.tableSizes,
+      details: s.details,
+      objects: s.objects,
+      separateProceduresAndFunctions: s.separateProceduresAndFunctions,
+      showTableComments: s.showTableComments,
+      showTableSizes: s.showTableSizes,
+      treeExpanded: s.treeExpanded,
+      treeReveal: s.treeReveal,
+    })),
+  );
   const folders = st.separateProceduresAndFunctions ? SEPARATE_FOLDERS : FOLDERS;
   const tree = useRef<TreeHandle>(null);
   const treeHost = useRef<HTMLDivElement>(null);
@@ -554,6 +603,47 @@ export function DatabaseView() {
     return out;
   };
 
+  useEffect(() => {
+    if (!st.showTableSizes) return;
+    const visitExpanded = (nodes: readonly Node[]) => {
+      for (const node of nodes) {
+        if (!st.treeExpanded.has(node.key)) continue;
+        if (node.kind === "schema") {
+          if (node.catalog === undefined && st.tables[tablesKey(node.id, node.schema)]?.status === "ok")
+            void loadTableSizes(node.id, node.schema);
+        } else if (node.kind === "sourceFolder" || node.kind === "source" || node.kind === "database") {
+          visitExpanded(children(node) ?? []);
+        }
+      }
+    };
+    visitExpanded(roots);
+  });
+
+  const tableSize = (n: Extract<Node, { kind: "table" }>) => {
+    if (!st.showTableSizes || n.catalog !== undefined) return undefined;
+    const sizes = st.tableSizes[tablesKey(n.id, n.schema)];
+    return sizes?.status === "ok" ? sizes.value.get(n.table.name) : undefined;
+  };
+
+  const tooltip = (n: Node): string | undefined => {
+    if (n.kind === "source") return n.source.comment || undefined;
+    if (n.kind !== "table") return undefined;
+    const comment = st.showTableComments ? n.table.comment?.trim() : undefined;
+    const size = tableSize(n);
+    if (!size) return comment || undefined;
+    const data = sizeText(size.dataBytes, sizeFormat);
+    const breakdown =
+      size.indexBytes === null
+        ? formatMessage(t("Data {data}"), { data })
+        : formatMessage(
+            sourceOf(n.id)?.driver === "postgres"
+              ? t("Data (including TOAST) {data} · Indexes {indexes}")
+              : t("Data {data} · Indexes {indexes}"),
+            { data, indexes: sizeText(size.indexBytes, sizeFormat) },
+          );
+    return [comment, breakdown].filter(Boolean).join("\n") || undefined;
+  };
+
   const label = (n: Node): string => {
     switch (n.kind) {
       case "workspace":
@@ -622,7 +712,7 @@ export function DatabaseView() {
         return d ? String(groupSize(d, n.group)) : undefined;
       }
       case "column":
-        return n.column.dataType;
+        return n.column.default ? `${n.column.dataType} = ${n.column.default}` : n.column.dataType;
       case "key":
         return `(${n.columns.join(", ")})`;
       case "foreignKey":
@@ -630,9 +720,9 @@ export function DatabaseView() {
       case "index":
         return `${n.index.unique ? "unique " : ""}(${n.index.columns.join(", ")})`;
       case "table": {
-        if (!st.showTableComments) return undefined;
-        const comment = n.table.comment?.replace(/\s+/g, " ").trim();
-        return comment || undefined;
+        const comment = st.showTableComments ? n.table.comment?.replace(/\s+/g, " ").trim() : undefined;
+        const size = tableSize(n);
+        return [size && sizeText(size.totalBytes, sizeFormat), comment].filter(Boolean).join(" · ") || undefined;
       }
       default:
         return undefined;
@@ -698,13 +788,7 @@ export function DatabaseView() {
           loadChildren={load}
           getIcon={(n) => icon(n)}
           getDetail={detail}
-          getTooltip={(n) =>
-            n.kind === "source"
-              ? n.source.comment || undefined
-              : n.kind === "table" && st.showTableComments
-                ? n.table.comment?.trim() || undefined
-                : undefined
-          }
+          getTooltip={tooltip}
           rowClassName={(n) =>
             n.kind === "sourceFolder" && dropFolder === n.folder.id ? styles.sourceFolderDrop : undefined
           }
@@ -718,9 +802,12 @@ export function DatabaseView() {
           speedSearchField
           horizontalScroll
           getDragData={(nodes) => {
+            const columns = nodes.flatMap((node) => (node.kind === "column" ? [node.column.name] : []));
+            if (columns.length) return { type: DB_COLUMNS_DRAG, payload: JSON.stringify(columns) };
             const ids = nodes.flatMap((node) => (node.kind === "source" ? [node.source.id ?? ""] : [])).filter(Boolean);
             return ids.length ? { type: SOURCE_DRAG, payload: JSON.stringify(ids) } : null;
           }}
+          getDragGhost={(data) => (data.type === DB_COLUMNS_DRAG ? columnDragGhost(data.payload) : null)}
           renderNode={(n: Node, state) => {
             const i = icon(n);
             const d = detail(n);
@@ -733,14 +820,8 @@ export function DatabaseView() {
                   ? styles.keyLabel
                   : styles.nodeLabel;
             const live = n.kind === "source" && [...st.connected].some((t) => splitTarget(t).id === n.source.id);
-            const title =
-              n.kind === "source"
-                ? n.source.comment || undefined
-                : n.kind === "table" && st.showTableComments
-                  ? n.table.comment?.trim() || undefined
-                  : undefined;
             return (
-              <span className={styles.nodeRow} title={title}>
+              <span className={styles.nodeRow} title={tooltip(n)}>
                 {i && (
                   <span className={styles.nodeIcon}>
                     <Icon name={i} size={16} />
@@ -784,6 +865,7 @@ export function DatabaseView() {
           onActivate={(n) => {
             if (n.kind === "workspace") void executeAction("db.queryWorkspace");
             else if (n.kind === "table") openTableData(n.id, n.schema, n.table.name, n.catalog);
+            else if (n.kind === "column") openTableData(n.id, n.schema, n.table, n.catalog, n.column.name);
             else if (n.kind === "source") void openConsole(n.source.id ?? "");
             else if (n.kind === "database" && n.catalog === undefined) void openConsole(n.id);
             else {

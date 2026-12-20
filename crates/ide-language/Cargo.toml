@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 dunce.workspace = true
 ide-core.workspace = true
+ide-unity.workspace = true
 ide-extension.workspace = true
 ide-text.workspace = true
 serde.workspace = true

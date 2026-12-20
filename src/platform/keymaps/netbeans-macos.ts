@@ -66,6 +66,7 @@ export const netbeansMacos: Record<string, string[]> = {
   // Clear IntelliJ defaults that conflict with NetBeans bindings above.
   "code.overrideMethods": [],
   "code.implementMethods": [],
+  "debug.jumpToTypeSource": [],
   "navigate.toggleBookmark1": [],
   "navigate.toggleBookmark2": [],
   "navigate.toggleBookmark3": [],
@@ -75,6 +76,7 @@ export const netbeansMacos: Record<string, string[]> = {
   "navigate.gotoBookmark3": [],
   "code.expressionTypeInfo": [],
   "localHistory.recentChanges": [],
+  "localHistory.showSelectionHistory": [],
   "python.console.executeSelection": [],
   "toolwindow.closeContent": ["Meta+W"],
   "debug.attachToProcess": [],

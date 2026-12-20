@@ -4,10 +4,11 @@
  */
 import {
   EditorSelection,
+  Facet,
   StateEffect,
   countColumn,
   StateField,
-  type EditorState,
+  EditorState,
   type Extension,
   type Transaction,
 } from "@codemirror/state";
@@ -21,6 +22,7 @@ import {
   syntaxTree,
 } from "@codemirror/language";
 import type { SyntaxNode } from "@lezer/common";
+import { deleteBracketPair } from "@codemirror/autocomplete";
 import { indentMore } from "@codemirror/commands";
 import { visibleColumn } from "./visibleColumn";
 import { lineLiteralAt, literalAt } from "./literals";
@@ -515,17 +517,87 @@ function insertedAnglePairs(tr: Transaction): Scope[] {
   });
   return out;
 }
+/** The `<` pairing rule of the document's language, set by `smartAngleBrackets`. */
+const angleRule = Facet.define<(state: EditorState, pos: number) => boolean>();
+
+/**
+ * Whether deleting the `<` before `gt` (a `>`) would leave `>` unmatched in its statement, as
+ * IDEA's `TypedHandlerUtil.computeBracesBalance`: from the last `;`, `{` or `}` it counts `<` up
+ * and `>` down, outside literals and `<<`, `<=`, `->`, `=>`, until a `;`, `{` or `}`.
+ */
+function unbalancedAngles(state: EditorState, gt: number): boolean {
+  const code = (p: number) => !inLiteral(state, p + 1);
+  let from = gt;
+  while (from > 0 && !(/[;{}]/.test(state.sliceDoc(from - 1, from)) && code(from - 1))) from--;
+  let balance = 0;
+  for (let p = from; p < state.doc.length; p++) {
+    const ch = state.sliceDoc(p, p + 1);
+    if (p === gt - 1 || !/[<>;{}]/.test(ch) || (p !== gt && !code(p))) continue;
+    if (ch !== "<" && ch !== ">") return false;
+    // Neighbours as they are once that `<` is gone.
+    const next = p + 1 === gt - 1 ? gt : p + 1;
+    const prev = p - 1 === gt - 1 ? gt - 2 : p - 1;
+    if (ch === "<") {
+      if (/[<=]/.test(state.sliceDoc(next, next + 1))) p = next;
+      else balance++;
+    } else if (!/[-=]/.test(state.sliceDoc(prev, prev + 1)) && --balance < 0) return true;
+  }
+  return false;
+}
+
+/**
+ * `closeBracketsKeymap`'s Backspace (`deleteBracketPair`), with `<` among the brackets while every
+ * caret in a `<>` sits in a pair `smartAngleBrackets` inserted, or where the language pairs `<` and
+ * its `>` has no other `<`, as IDEA's `JavaBackspaceHandler`.
+ */
+export const deletePairBackward: Command = (view) => {
+  const { state } = view;
+  const rule = state.facet(angleRule)[0];
+  const scopes = state.field(angleScopes, false) ?? [];
+  const inAngles = state.selection.ranges.filter((r) => r.empty && state.sliceDoc(r.head - 1, r.head + 1) === "<>");
+  // A pair the editor inserted goes regardless of the balance, which its insertion never checked,
+  // while its `angleScopes` record lives (typing `>` over it ends it).
+  const pair = (head: number) =>
+    scopes.some((s) => s.from === head && s.to === head) ||
+    // An include's `<>` is never a comparison; preprocessor lines hold no `;` to stop the scan.
+    includePosition(state, head - 1) ||
+    (!inLiteral(state, head - 1) && rule!(state, head - 1) && unbalancedAngles(state, head));
+  if (state.readOnly || !rule || !inAngles.length || !inAngles.every((r) => pair(r.head)))
+    return deleteBracketPair(view);
+  // Run it on a copy whose bracket list adds `<`; the real one also drives `<` pairing.
+  const conf = state.languageDataAt<{ brackets?: string[] }>("closeBrackets", state.selection.main.head)[0];
+  const brackets = [...(conf?.brackets ?? ["(", "[", "{", "'", '"']), "<"];
+  const copy = EditorState.create({
+    doc: state.doc,
+    selection: state.selection,
+    extensions: [
+      EditorState.allowMultipleSelections.of(true),
+      EditorState.languageData.of(() => [{ closeBrackets: { brackets } }]),
+    ],
+  });
+  return deleteBracketPair({
+    state: copy,
+    dispatch: (tr) =>
+      view.dispatch({
+        changes: tr.changes,
+        selection: tr.selection,
+        scrollIntoView: true,
+        userEvent: "delete.backward",
+      }),
+  });
+};
 
 /**
  * Smart Keys › Insert pair bracket, for `<`: pairs it where the language's
  * rule sees a type argument list start; typing `>` steps over the inserted
- * half (Tab-out goes through `PAIRS`). No rule, no pairing.
+ * half and Backspace deletes an empty pair (Tab-out goes through `PAIRS`). No rule, no pairing.
  */
 export function smartAngleBrackets(language: string | undefined): Extension {
   const isTypePosition = ANGLE_PAIR_RULES[language ?? ""];
   if (!isTypePosition) return [];
   return [
     angleScopes,
+    angleRule.of(isTypePosition),
     EditorView.inputHandler.of((view, _from, _to, text) => {
       const { state } = view;
       if (state.readOnly || state.selection.ranges.some((r) => !r.empty)) return false;
@@ -768,7 +840,11 @@ export function templateBrace(language: string): Extension {
     if (text !== "{" || from !== to || view.state.readOnly || !TEMPLATE_BRACE_LANGS.has(language)) return false;
     const { state } = view;
     if (state.sliceDoc(from - 1, from) !== "$" || state.sliceDoc(from, from + 1) === "}") return false;
-    if (literalAt(state, from - 1)?.kind !== "string" || !insideQuotes(state, from)) return false;
+    const lit = literalAt(state, from - 1);
+    if (lit?.kind !== "string" || !insideQuotes(state, from)) return false;
+    // `\${` in a JavaScript template is literal text, not an expression.
+    const js = language.startsWith("javascript") || language.startsWith("typescript");
+    if (js && /(^|[^\\])(\\\\)*\\$/.test(state.sliceDoc(lit.from, from - 1))) return false;
     view.dispatch({ changes: { from, insert: "{}" }, selection: { anchor: from + 1 }, userEvent: "input.type" });
     return true;
   });

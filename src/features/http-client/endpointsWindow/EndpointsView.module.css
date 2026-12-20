@@ -20,6 +20,11 @@
   flex: 1;
   min-height: 0;
 }
+.scope {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
 .spacer {
   flex: 1;
 }
@@ -47,7 +52,6 @@
   color: var(--fg-secondary);
   font: inherit;
   white-space: nowrap;
-  cursor: pointer;
 }
 .filterButton:hover:not(:disabled) {
   background: var(--bg-hover);
@@ -109,7 +113,8 @@
 
 /* `/photos/:id [GET]` … PhotosController */
 .endpoint {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 5fr) auto minmax(0, 2fr);
   align-items: center;
   gap: var(--space-1-5);
   flex: 1;
@@ -117,20 +122,20 @@
   white-space: nowrap;
 }
 .endpointIcon {
-  flex: none;
   color: var(--fg-muted);
 }
-.path {
-  flex: 0 1 auto;
-  min-width: 0;
+.path,
+.controller {
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .verb {
-  flex: none;
   font-family: var(--font-mono);
   font-size: var(--fs-small);
   font-weight: 600;
+}
+.endpoint .verb {
+  min-width: var(--endpoint-method-width);
 }
 .get {
   color: var(--info);
@@ -145,10 +150,6 @@
   color: var(--danger);
 }
 .controller {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
   color: var(--fg-muted);
 }
 

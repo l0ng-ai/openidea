@@ -92,12 +92,15 @@ it.each([undefined, false])(
 );
 
 describe("configuration types", () => {
-  it("runs a new Shell Script in a terminal, other new types in the plain console", () => {
+  it("runs a new Shell Script or npm configuration in a terminal, other new types in the plain console", () => {
     expect(newConfigOfType(typeFor("shell")!, []).emulateTerminal).toBe(true);
+    expect(newConfigOfType(typeFor("npm")!, []).emulateTerminal).toBe(true);
     expect(newConfigOfType(typeFor("jar-application")!, []).emulateTerminal).toBeUndefined();
     // A template that turned it off still wins.
     const template = { ...newConfigOfType(typeFor("shell")!, []), emulateTerminal: false };
     expect(newConfigOfType(typeFor("shell")!, [], template).emulateTerminal).toBe(false);
+    const npmTemplate = { ...newConfigOfType(typeFor("npm")!, []), emulateTerminal: false };
+    expect(newConfigOfType(typeFor("npm")!, [], npmTemplate).emulateTerminal).toBe(false);
   });
 
   it("shows the JAR fields, validates the path and edits shared working directory and environment", () => {
@@ -144,6 +147,10 @@ describe("configuration types", () => {
     fireEvent.click(screen.getByRole("button", { name: "Insert Macro…" }));
     fireEvent.click(screen.getByRole("menuitem", { name: /\$PROJECT_DIR\$/ }));
     expect(change.mock.calls.at(-1)?.[0]).toMatchObject({ cwd: "$PROJECT_DIR$/web" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Insert Macro…" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /\$ModuleFileDir\$/ }));
+    expect(change.mock.calls.at(-1)?.[0]).toMatchObject({ cwd: "$ModuleFileDir$/web" });
   });
 
   it("runs an Application with the chosen JRE and the classpath of the chosen module", () => {
@@ -1042,6 +1049,25 @@ describe("Run/Debug Configurations tree", () => {
     expect(moveConfig(configs, "b", -1).map((c) => c.id)).toEqual(["a", "b", "c", "d"]);
   });
 
+  it("expands and collapses folders with one click on the disclosure area", () => {
+    useRun.setState({ configs: [cfg("foldered", { kind: "npm", folder: "Web" })], loaded: true, editorOpen: true });
+    render(<EditConfigsOverlay />);
+    const folder = screen.getByRole("treeitem", { name: "Web" });
+    const disclosure = folder.querySelector("[aria-hidden='true']")!;
+    expect(folder).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(folder);
+    expect(folder).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(disclosure, { clientX: 0, detail: 1 });
+    expect(screen.getByRole("treeitem", { name: "Web" })).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(screen.getByRole("treeitem", { name: "Web" }).querySelector("[aria-hidden='true']")!, {
+      clientX: 0,
+      detail: 1,
+    });
+    expect(screen.getByRole("treeitem", { name: "Web" })).toHaveAttribute("aria-expanded", "true");
+    fireEvent.doubleClick(screen.getByRole("treeitem", { name: "Web" }), { clientX: 100 });
+    expect(screen.getByRole("treeitem", { name: "Web" })).toHaveAttribute("aria-expanded", "false");
+  });
+
   it("adds a configuration of the picked type and edits it", async () => {
     useRun.setState({ configs: [], loaded: true, editorOpen: true });
     render(<EditConfigsOverlay />);
@@ -1099,6 +1125,8 @@ describe("debug-only types (Remote JVM Debug)", () => {
     useRun.setState({ configs: [], loaded: true, editorOpen: true });
     render(<EditConfigsOverlay />);
     fireEvent.click(screen.getByRole("button", { name: "Add New Configuration" }));
+    // The list only renders the rows in view: find the type first.
+    fireEvent.change(await screen.findByLabelText("Search configuration types"), { target: { value: "Test Remote" } });
     fireEvent.click(await screen.findByText("Test Remote"));
     expect((screen.getByLabelText("Agent") as HTMLTextAreaElement).value).toBe("address=*:5005");
     fireEvent.change(screen.getByLabelText("Port"), { target: { value: "6006" } });
@@ -1219,5 +1247,36 @@ describe("detected plugin configurations in ConfigForm", () => {
     expect(termItem.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(termItem);
     expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ emulateTerminal: false }));
+  });
+});
+
+describe("Run/Debug Configuration pointer drag", () => {
+  it("moves a configuration between folders and the top level", () => {
+    const boot = cfg("boot", { kind: "spring-boot" });
+    const maven = cfg("maven", { kind: "maven" });
+    useRun.setState({ configs: [boot, maven], loaded: true, editorOpen: true });
+    render(<EditConfigsOverlay />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Create New Folder" }));
+
+    const drag = (source: HTMLElement, target: HTMLElement, pointerId: number) => {
+      fireEvent.pointerDown(source, { button: 0, pointerId, clientX: 5, clientY: 5 });
+      fireEvent.pointerMove(target, { buttons: 1, pointerId, clientX: 20, clientY: 20 });
+      if (target.dataset.runConfigDrop === "folder") expect(target.className).toContain("editItemDropTarget");
+      fireEvent.pointerUp(target, { button: 0, pointerId, clientX: 20, clientY: 20 });
+    };
+    const bootItem = screen.getByRole("treeitem", { name: /boot/ });
+    const tree = screen.getByRole("tree", { name: "Run configurations" });
+    drag(bootItem, tree, 1);
+    expect(screen.getByRole("treeitem", { name: /boot/ })).toHaveStyle({ paddingLeft: "34px" });
+
+    const topLevelBoot = screen.getByRole("treeitem", { name: /boot/ });
+    const folder = screen.getByRole("treeitem", { name: "New Folder" });
+    drag(topLevelBoot, folder, 2);
+    expect(screen.getByRole("treeitem", { name: /boot/ })).toHaveStyle({ paddingLeft: "50px" });
+
+    const mavenGroup = screen.getByRole("treeitem", { name: "Maven" });
+    drag(screen.getByRole("treeitem", { name: /boot/ }), mavenGroup, 3);
+    expect(screen.getByRole("treeitem", { name: /boot/ })).toHaveStyle({ paddingLeft: "34px" });
   });
 });

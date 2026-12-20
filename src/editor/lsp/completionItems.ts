@@ -198,9 +198,15 @@ export function identifierEnd(text: string, pos: number): number {
 export function triggerCharacter(before: string, language?: string): string | null {
   const last = before.slice(-1);
   if (last === ".") return before.slice(-2) === ".." ? null : ".";
-  if (last === ":") return before.slice(-2) === "::" ? ":" : null;
+  if (last === ":")
+    return before.slice(-2) === "::" || (language === "xml" && /(?:^|\s)android:$/.test(before)) ? ":" : null;
+  // Android resource XML: the enum, flag and boolean values of an `android:` attribute.
+  if (last === '"' || last === "|")
+    return language === "xml" && /(?:^|\s)android:\w+="(?:\w+\|)*$/.test(before) ? last : null;
   if (last === ">") return before.slice(-2) === "->" ? ">" : null;
   if (last === "@") return "@";
+  // Android resource XML: `@string/` lists the strings, though `/` is no word character.
+  if (last === "/") return language === "xml" && /["'>]@[\w.:]+\/$/.test(before) ? "/" : null;
   // In Java, `(` right after an annotation name asks the server for its attributes, like IDEA;
   // a method call's `(` does not open the popup.
   if (last === "(") return language === "java" && /@[\w$.]+\s*\($/.test(before) ? "(" : null;

@@ -7,7 +7,10 @@ export interface BreakpointEntry {
   line: number;
   enabled: boolean;
   condition: string | null;
+  /** A DAP log template (`text {expression}`): breakpoints from older versions and the MCP tool. */
   logMessage: string | null;
+  /** "Evaluate and log": one expression evaluated on every hit (it may assign), its value logged. */
+  logExpression?: string | null;
   hitCondition: string | null;
   /** Temporary line breakpoint (⌥⇧⌘F8): removed after the first hit. */
   temporary?: boolean;
@@ -44,6 +47,7 @@ export function makeBreakpoint(
     ...(props.temporary ? { temporary: true } : {}),
     ...(props.suspend === false ? { suspend: false } : {}),
     ...(props.logHit ? { logHit: true } : {}),
+    ...(props.logExpression ? { logExpression: props.logExpression } : {}),
   };
 }
 
@@ -56,12 +60,17 @@ export function hitMessage(path: string, line: number): string {
   return `Breakpoint reached at ${path.split(/[\\/]/).pop() ?? path}:${line + 1}`;
 }
 
-/** What a hit logs: the hit message and/or the "Evaluate and log" template, one per line. */
+/**
+ * What a hit logs, one per line, as DAP log templates: the hit message, the log template and the
+ * "Evaluate and log" expression (as `{expression}`).
+ */
 export function logParts(b: BreakpointEntry, path: string): string[] {
   const parts: string[] = [];
   if (b.logHit) parts.push(hitMessage(path, b.line));
   const msg = b.logMessage?.trim();
   if (msg) parts.push(msg);
+  const expr = b.logExpression?.trim();
+  if (expr) parts.push(`{${expr}}`);
   return parts;
 }
 
@@ -97,7 +106,13 @@ export function toggleLine(list: readonly BreakpointEntry[], line: number): Brea
 
 /** True when the breakpoint has a condition, hit condition or logs something. */
 export function isConditional(b: BreakpointEntry): boolean {
-  return !!(b.condition?.trim() || b.hitCondition?.trim() || b.logMessage?.trim() || b.logHit);
+  return !!(
+    b.condition?.trim() ||
+    b.hitCondition?.trim() ||
+    b.logMessage?.trim() ||
+    b.logExpression?.trim() ||
+    b.logHit
+  );
 }
 
 /**
@@ -158,6 +173,7 @@ export function sameEntries(a: readonly BreakpointEntry[], b: readonly Breakpoin
       x.enabled === y.enabled &&
       x.condition === y.condition &&
       x.logMessage === y.logMessage &&
+      (x.logExpression ?? null) === (y.logExpression ?? null) &&
       x.hitCondition === y.hitCondition &&
       !!x.temporary === !!y.temporary &&
       suspends(x) === suspends(y) &&

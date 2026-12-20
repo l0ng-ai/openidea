@@ -1,12 +1,25 @@
 /** Pick external sessions and import them as agent tasks. */
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
-import { Button, Dialog, Icon, List, SearchField, Spinner, T, listNavigate, rowSelectionMode, selectRow } from "@/ui";
+import {
+  Button,
+  Dialog,
+  Icon,
+  List,
+  SearchField,
+  Spinner,
+  T,
+  listNavigate,
+  rowSelectionMode,
+  selectRow,
+  tooltipAttrs,
+} from "@/ui";
 import { useRowHeight } from "@/ui/density";
 import { hasPrimaryModifier } from "@/platform/keymap";
 import { relativePath, useProject } from "@/platform/project";
 import { useTx } from "@/platform/i18n";
-import { age, providerIcon } from "./model";
+import { age } from "./model";
 import {
+  agentIcon,
   externalKey,
   forkExternalSessions,
   hideImportSessions,
@@ -15,6 +28,7 @@ import {
   useAgents,
 } from "./store";
 import styles from "./Agents.module.css";
+import { sessionTooltip } from "./sessionTooltip";
 
 const ROW = 24;
 
@@ -26,6 +40,7 @@ interface Row {
   cwd: string | null;
   folder: string;
   updatedMs: number;
+  createdMs: number | null;
   /** Open in another app, which would keep writing to it too. */
   inUse: boolean;
   /** Has a transcript to copy; a session an ACP agent lists can only be imported. */
@@ -87,6 +102,7 @@ function ImportSessionsDialog() {
         cwd: s.cwd ?? null,
         folder: folderOf(s.cwd ?? null, root),
         updatedMs: s.updatedMs ?? 0,
+        createdMs: s.createdMs ?? null,
         inUse: s.inUse,
         forkable: s.forkable,
       }))
@@ -273,8 +289,8 @@ function ImportSessionsDialog() {
                 </div>
               }
               renderItem={(r) => (
-                <span className={styles.chooserRow} title={r.cwd ? `${r.title}\n${r.cwd}` : r.title}>
-                  <Icon name={providerIcon(r.provider)} size={16} label={providerName(r.provider)} />
+                <span className={styles.chooserRow} {...tooltipAttrs(sessionTooltip(r, tx), undefined, true)}>
+                  <Icon name={agentIcon(r.provider, providers)} size={16} label={providerName(r.provider)} />
                   <span className={styles.title}>{r.title}</span>
                   {r.folder && <span className={styles.chooserFolder}>{r.folder}</span>}
                   {r.inUse && (

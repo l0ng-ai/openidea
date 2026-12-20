@@ -581,7 +581,8 @@ pub static TOOLS: &[ToolSpec] = &[
         display: "Svelte Language Server",
         kind: LanguageServer,
         commands: &["svelteserver"],
-        method: Method::Npm { packages: &["svelte-language-server", TYPESCRIPT] },
+        // `typescript-svelte-plugin`: vtsls loads it in Svelte projects (`.svelte` imports in TS/JS).
+        method: Method::Npm { packages: &["svelte-language-server", TYPESCRIPT, "typescript-svelte-plugin"] },
         fallback: None,
         version: V,
         homepage: "https://github.com/sveltejs/language-tools",
@@ -795,8 +796,15 @@ pub static TOOLS: &[ToolSpec] = &[
         display: "sqls",
         kind: LanguageServer,
         commands: &["sqls"],
-        method: Method::Go { module: "github.com/sqls-server/sqls@latest" },
-        fallback: None,
+        // `go install` needs a C compiler (its Oracle driver uses cgo), which Windows hosts rarely
+        // have: take the release build there and on Linux. Those are x64 only, and the macOS one
+        // would need Rosetta, so the other hosts keep building it.
+        method: Method::Release {
+            source: ReleaseSource::GitHub { repo: "sqls-server/sqls" },
+            assets: &[rule(Linux, X64, "sqls-linux-*.zip"), rule(Windows, X64, "sqls-windows-*.zip")],
+            locate: &["sqls"],
+        },
+        fallback: Some(Method::Go { module: "github.com/sqls-server/sqls@latest" }),
         version: Some(("sqls", &["--version"])),
         homepage: "https://github.com/sqls-server/sqls",
         needs: &[],
@@ -1519,6 +1527,54 @@ pub static TOOLS: &[ToolSpec] = &[
         homepage: "https://github.com/icsharpcode/ILSpy",
         needs: &[],
     },
+    // Runs T4 templates (`.tt`) in the Build window (the IDE runs it, not a server).
+    ToolSpec {
+        name: "t4",
+        display: "T4 (dotnet-t4)",
+        kind: Cli,
+        commands: &["t4"],
+        method: Method::DotnetTool { package: "dotnet-t4", prerelease: false, min_sdk: 0 },
+        fallback: None,
+        version: V,
+        homepage: "https://github.com/mono/t4",
+        needs: &[],
+    },
+    // Run with Profiler for .NET projects: CPU samples as a speedscope file.
+    ToolSpec {
+        name: "dotnet-trace",
+        display: "dotnet-trace",
+        kind: Cli,
+        commands: &["dotnet-trace"],
+        method: Method::DotnetTool { package: "dotnet-trace", prerelease: false, min_sdk: 8 },
+        fallback: None,
+        version: Some(("dotnet-trace", &["--version"])),
+        homepage: "https://github.com/dotnet/diagnostics",
+        needs: &[],
+    },
+    // .NET Counters of a running .NET program.
+    ToolSpec {
+        name: "dotnet-counters",
+        display: "dotnet-counters",
+        kind: Cli,
+        commands: &["dotnet-counters"],
+        method: Method::DotnetTool { package: "dotnet-counters", prerelease: false, min_sdk: 8 },
+        fallback: None,
+        version: V,
+        homepage: "https://github.com/dotnet/diagnostics",
+        needs: &[],
+    },
+    // Heap snapshots of a running .NET program.
+    ToolSpec {
+        name: "dotnet-gcdump",
+        display: "dotnet-gcdump",
+        kind: Cli,
+        commands: &["dotnet-gcdump"],
+        method: Method::DotnetTool { package: "dotnet-gcdump", prerelease: false, min_sdk: 8 },
+        fallback: None,
+        version: V,
+        homepage: "https://github.com/dotnet/diagnostics",
+        needs: &[],
+    },
     ToolSpec {
         name: "fsautocomplete",
         display: "FsAutoComplete (F#)",
@@ -1536,8 +1592,17 @@ pub static TOOLS: &[ToolSpec] = &[
 pub const PLUGIN_HOSTS: &[(&str, &str)] =
     &[("lombok", "jdtls"), ("css-modules-kit", "vtsls"), ("typescript-styled-plugin", "vtsls")];
 
-/// Command-line tools the IDE runs on one language's files, listed with that language.
-pub const LANGUAGE_CLIS: &[(&str, &str)] = &[("swiftlint", "Swift"), ("csharpier", "C#"), ("ilspycmd", "C#")];
+/// Command-line tools the IDE runs on one language's files or programs (dotnet-trace,
+/// dotnet-counters and dotnet-gcdump inspect a .NET program), listed with that language.
+pub const LANGUAGE_CLIS: &[(&str, &str)] = &[
+    ("swiftlint", "Swift"),
+    ("csharpier", "C#"),
+    ("ilspycmd", "C#"),
+    ("t4", "T4 Template"),
+    ("dotnet-trace", "C#"),
+    ("dotnet-counters", "C#"),
+    ("dotnet-gcdump", "C#"),
+];
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {
     TOOLS.iter().find(|t| t.name == name)
@@ -1592,12 +1657,31 @@ mod tests {
     #[test]
     fn every_release_tool_covers_mac_linux_windows() {
         for t in TOOLS {
-            if let Method::Release { assets, .. } = t.method {
+            // A platform without an asset installs through the fallback.
+            if let Method::Release { assets, .. } = t.method
+                && t.fallback.is_none()
+            {
                 for os in [Mac, Linux, Windows] {
                     assert!(assets.iter().any(|r| r.os == os), "{} has no {os:?} asset", t.name);
                 }
             }
         }
+    }
+
+    /// sqls' release zips are x64 builds for Linux, macOS and Windows; macOS and arm64 hosts
+    /// build it with `go install` instead.
+    #[test]
+    fn sqls_takes_the_release_build_on_x64_linux_and_windows() {
+        use crate::platform::{Platform, select_asset};
+        let spec = find("sqls").unwrap();
+        assert!(matches!(spec.fallback, Some(Method::Go { .. })));
+        let names = ["sqls-darwin-0.2.48.zip", "sqls-linux-0.2.48.zip", "sqls-windows-0.2.48.zip"];
+        let pick = |os, arch| select_asset(&names, spec.asset_rules(), Platform { os, arch });
+        assert_eq!(pick(Linux, X64), Some("sqls-linux-0.2.48.zip"));
+        assert_eq!(pick(Windows, X64), Some("sqls-windows-0.2.48.zip"));
+        assert_eq!(pick(Mac, Arm64), None);
+        assert_eq!(pick(Mac, X64), None);
+        assert_eq!(pick(Linux, Arm64), None);
     }
 
     #[test]

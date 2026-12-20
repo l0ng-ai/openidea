@@ -6,7 +6,7 @@ import { create } from "zustand";
 import type { Branch } from "@/bindings";
 import { executeAction, useActions } from "@/platform/actions";
 import { useContextKeys } from "@/platform/context";
-import { call, commands } from "@/platform/ipc";
+import { useFormFactor } from "@/platform/formFactor";
 import { useProject } from "@/platform/project";
 import { bindingsFor, normalizeBinding, registerKeyClaim, shortcutLabel, strokeOf } from "@/platform/keymap";
 import {
@@ -18,7 +18,7 @@ import {
   listNavigate,
   Menu,
   MenuList,
-  Popup,
+  PickerPopup,
   SearchField,
   firstSelectable,
   type MenuItem,
@@ -53,11 +53,13 @@ import {
   type RepoRow,
 } from "./repoBranches";
 import {
+  branchLines,
   currentRepo,
   currentRepoRoot,
   focusRepo,
   loadBranches,
   repoName,
+  tagLines,
   unfetchedBranch,
   useVcs,
   useVcsKind,
@@ -403,6 +405,7 @@ export function operationActions(op: InProgress | null, conflicts: number): Popu
 const NO_BRANCHES: readonly Branch[] = [];
 const INDENT = 16;
 const ROW_HEIGHT = 24;
+const PHONE_SECTION_HEIGHT = 28;
 const SEPARATOR_HEIGHT = 9;
 const listHeight = (rows: readonly { type: string; key: string }[], rowHeight: number) =>
   Math.min(
@@ -459,7 +462,7 @@ function BranchesPopup({ anchor, onClose }: { anchor: PopupAnchor; onClose: () =
   const root = useProject((s) => s.project?.root ?? null);
   useLayoutEffect(() => loadExpansion(root), [root]);
   return (
-    <Popup
+    <PickerPopup
       open
       anchor={anchor}
       onClose={onClose}
@@ -482,7 +485,7 @@ function BranchesPopup({ anchor, onClose }: { anchor: PopupAnchor; onClose: () =
           root={current !== selected ? (current ?? undefined) : undefined}
         />
       )}
-    </Popup>
+    </PickerPopup>
   );
 }
 
@@ -517,6 +520,7 @@ function useBranchSubmenu() {
 
 /** Search, actions and the branches of one repository (the selected one, or `root`). */
 function BranchesPanel({ onClose, actions: baseActions, worktreeFor, root, fallback, onBack }: BranchesPanelProps) {
+  const phone = useFormFactor((s) => s.formFactor === "phone");
   const rowHeight = useRowHeight(ROW_HEIGHT);
   const selected = useVcs((s) => s.repo);
   const live = root === undefined || selected === root;
@@ -531,19 +535,25 @@ function BranchesPanel({ onClose, actions: baseActions, worktreeFor, root, fallb
   );
   const [query, setQuery] = useState("");
   const recent = useMemo(() => recentBranches(root ?? selected), [root, selected]);
-  const [active, setActive] = useState(0);
+  const [active, setActive] = useState(phone ? -1 : 0);
   const { menuFor, setMenuFor, openTagMenu } = useBranchSubmenu();
   const listRef = useRef<HTMLDivElement>(null);
   const favoritesOf = useFavoriteBranchesOf();
   const favorites = useMemo(() => favoritesOf(root), [favoritesOf, root]);
   const [tags, setTags] = useState<string[]>([]);
+  const repoHasTags = useVcs((s) => s.repoHasTags);
+  const tagTarget = root ?? selected ?? currentRepo();
+  const visibleTags = useMemo(
+    () => (tagTarget && repoHasTags[tagTarget] === false ? [] : tags),
+    [tagTarget, repoHasTags, tags],
+  );
   useEffect(() => {
     if (live) void loadBranches().catch(() => undefined);
   }, [root, live]);
   useEffect(() => {
     if (!root || live || fallback) return;
     let active = true;
-    call(commands.vcsBranches(root)).then(
+    branchLines(root).then(
       (branches) => active && setFetched({ root, branches }),
       () => undefined,
     );
@@ -553,14 +563,15 @@ function BranchesPanel({ onClose, actions: baseActions, worktreeFor, root, fallb
   }, [root, live, fallback]);
   useEffect(() => {
     let live = true;
-    call(commands.vcsTags(root ?? currentRepo())).then(
+    if (tagTarget && repoHasTags[tagTarget] === false) return;
+    tagLines(tagTarget).then(
       (t) => live && setTags(t),
       () => live && setTags([]),
     );
     return () => {
       live = false;
     };
-  }, [root, selected, branches]);
+  }, [tagTarget, repoHasTags, branches]);
 
   const op = useVcs((s) => inProgress(root ? s.operations[root] : s.branch?.operation));
   const conflicts = useVcs((s) => s.status.filter((f) => f.unstaged === "conflicted").length);
@@ -568,11 +579,12 @@ function BranchesPanel({ onClose, actions: baseActions, worktreeFor, root, fallb
   const options = usePopupOptions();
   const [expanded, setOpen] = useExpanded("single", root);
   const rows = useMemo(
-    () => buildBranchRows(branches, recent, query, actions, favorites, tags, { ...options, expanded }),
-    [branches, recent, query, actions, favorites, tags, options, expanded],
+    () => buildBranchRows(branches, recent, query, actions, favorites, visibleTags, { ...options, expanded }),
+    [branches, recent, query, actions, favorites, visibleTags, options, expanded],
   );
   const isSection = (r: BranchRow) => r.type === "section";
-  const activeIndex = pickActive(rows, active, isSection, () => preferredBranchRow(rows, query));
+  const activeIndex =
+    phone && active < 0 ? -1 : pickActive(rows, active, isSection, () => preferredBranchRow(rows, query));
   const scoped = (items: MenuItem[]) => (root ? inRepo(root, items) : items);
 
   const closeAll = () => {
@@ -660,7 +672,7 @@ function BranchesPanel({ onClose, actions: baseActions, worktreeFor, root, fallb
     }
   };
 
-  const label = root ? `Search branches of ${repoName(root)}` : "Search branches and actions";
+  const label = root && !phone ? `Search branches of ${repoName(root)}` : "Search branches and actions";
   return (
     <>
       <div className={styles.search}>
@@ -685,6 +697,7 @@ function BranchesPanel({ onClose, actions: baseActions, worktreeFor, root, fallb
           items={rows}
           getKey={(r) => r.key}
           isSection={isSection}
+          sectionHeight={phone ? PHONE_SECTION_HEIGHT : undefined}
           sectionHeightOf={(r) => (r.type === "section" && !r.label ? SEPARATOR_HEIGHT : undefined)}
           renderSection={(r) =>
             r.type === "section" && r.label ? (
@@ -697,7 +710,7 @@ function BranchesPanel({ onClose, actions: baseActions, worktreeFor, root, fallb
           onActiveChange={setActive}
           onActivate={(_r, i) => activate(i)}
           focusable={false}
-          hoverSelects
+          hoverSelects={!phone}
           rowHeight={rowHeight}
           aria-label="Branches"
           className={styles.list}
@@ -724,7 +737,9 @@ function SubMenu({
   onClose: () => void;
 }) {
   return (
-    <Popup
+    <PickerPopup
+      phoneView="actions"
+      aria-label={label}
       open
       anchor={el}
       placement="right-start"
@@ -735,7 +750,7 @@ function SubMenu({
       className={styles.menuPopup}
     >
       <MenuList items={items} onDone={onClose} onCloseLevel={onClose} aria-label={label} />
-    </Popup>
+    </PickerPopup>
   );
 }
 
@@ -754,6 +769,7 @@ function MultiRepoPanel({
   roots: readonly string[];
   current: string | null;
 }) {
+  const phone = useFormFactor((s) => s.formFactor === "phone");
   const rowHeight = useRowHeight(ROW_HEIGHT);
   const branchRoots = useVcs((s) => s.branchRoots);
   const heads = useVcs((s) => s.heads);
@@ -764,7 +780,7 @@ function MultiRepoPanel({
   const recent = useMemo(() => recentBranches(current), [current]);
   const [tags, setTags] = useState<string[]>([]);
   const [query, setQuery] = useState("");
-  const [active, setActive] = useState(0);
+  const [active, setActive] = useState(phone ? -1 : 0);
   const [expanded, setOpen] = useExpanded("multi");
   const options = usePopupOptions();
   const sync = useWorkflowSettings((s) => s.vcs.git.syncBranchOperations);
@@ -788,7 +804,7 @@ function MultiRepoPanel({
   /** Back from a repository's submenu to the search field. */
   const closeRepoMenu = () => {
     setRepoMenu(null);
-    searchRef.current?.focus();
+    if (!phone) searchRef.current?.focus();
   };
 
   // Every repository's branches (common ones, submenus, search); refreshed after operations.
@@ -801,17 +817,23 @@ function MultiRepoPanel({
       live = false;
     };
   }, [roots, version]);
+  const repoHasTags = useVcs((s) => s.repoHasTags);
+  const visibleTags = useMemo(
+    () => (current && repoHasTags[current] === false ? [] : tags),
+    [current, repoHasTags, tags],
+  );
   useEffect(() => {
     let live = true;
-    if (current)
-      call(commands.vcsTags(current)).then(
+    if (current && repoHasTags[current] !== false) {
+      tagLines(current).then(
         (t) => live && setTags(t),
         () => live && setTags([]),
       );
+    }
     return () => {
       live = false;
     };
-  }, [current, version]);
+  }, [current, version, repoHasTags]);
 
   const repos = useMemo<RepoEntry[]>(
     () =>
@@ -852,13 +874,14 @@ function MultiRepoPanel({
         favorites,
         current,
         recent,
-        tags,
+        tags: visibleTags,
         sync,
       }),
-    [repos, all, query, actions, expanded, favorites, current, recent, tags, options, sync],
+    [repos, all, query, actions, expanded, favorites, current, recent, visibleTags, options, sync],
   );
   const isSection = (r: RepoRow) => r.type === "section" || r.type === "notice";
-  const activeIndex = pickActive(rows, active, isSection, () => preferredRepoRow(rows, query));
+  const activeIndex =
+    phone && active < 0 ? -1 : pickActive(rows, active, isSection, () => preferredRepoRow(rows, query));
 
   const closeAll = () => {
     setMenuFor(null);
@@ -1063,6 +1086,7 @@ function MultiRepoPanel({
           items={rows}
           getKey={(r) => r.key}
           isSection={isSection}
+          sectionHeight={phone ? PHONE_SECTION_HEIGHT : undefined}
           sectionHeightOf={(r) => (r.type === "section" && !r.label ? SEPARATOR_HEIGHT : undefined)}
           renderSection={(r) =>
             r.type === "notice" ? (
@@ -1079,10 +1103,10 @@ function MultiRepoPanel({
             )
           }
           activeIndex={activeIndex}
-          onActiveChange={hover}
+          onActiveChange={phone ? setActive : hover}
           onActivate={(_r, i) => activate(i)}
           focusable={false}
-          hoverSelects
+          hoverSelects={!phone}
           rowHeight={rowHeight}
           aria-label="Repositories and branches"
           className={styles.list}
@@ -1110,7 +1134,8 @@ function MultiRepoPanel({
       </div>
       {menuFor && <SubMenu {...menuFor} onClose={() => setMenuFor(null)} />}
       {repoMenu && (
-        <Popup
+        <PickerPopup
+          phoneView="detail"
           open
           anchor={repoMenu.el}
           placement="right-start"
@@ -1135,7 +1160,7 @@ function MultiRepoPanel({
             onClose={closeAll}
             onBack={closeRepoMenu}
           />
-        </Popup>
+        </PickerPopup>
       )}
     </>
   );

@@ -1,4 +1,4 @@
-package openidea:plugin@1.22.0;
+package openidea:plugin@1.24.0;
 
 interface workspace {
     use types.{error, location};
@@ -156,6 +156,13 @@ interface editor {
     /// These background edits are non-undoable and are not re-emitted as
     /// `document-changed` events.
     apply-edits-at: func(project: borrow<project>, path: string, version: u64, edits: list<text-edit>) -> result<u64, error>;
+
+    /// Ask for this plugin's line markers again in a trusted project (API 1.24).
+    /// A project-relative path targets one file. With none, refresh every editor
+    /// of a declared language. Requests are debounced and hidden tabs wait until
+    /// shown. Available from commands and background events. Returns invalid
+    /// without a line-markers declaration.
+    refresh-line-markers: func(project: borrow<project>, path: option<string>) -> result<_, error>;
 
     /// A file open in an editor.
     resource text-editor {
@@ -387,4 +394,72 @@ interface build {
     /// Deployable WAR modules from the build model and Project Structure › Artifacts
     /// definitions of this project (API 1.21). Trusted projects only; requires `build.read`.
     artifacts: func(project: borrow<project>) -> result<list<artifact-info>, error>;
+
+    /// A Maven plugin declared or inherited by a module (API 1.23).
+    record maven-plugin-info {
+        group-id: string,
+        artifact-id: string,
+        version: option<string>,
+        prefix: string,
+        goals: list<string>,
+    }
+
+    /// A Maven module in a project's build model (API 1.23).
+    record maven-project-info {
+        pom: string,
+        dir: string,
+        group-id: string,
+        artifact-id: string,
+        version: string,
+        packaging: string,
+        display-name: string,
+        parent: option<string>,
+        modules: list<string>,
+        aggregated: bool,
+        plugins: list<maven-plugin-info>,
+        profiles: list<string>,
+        synced: bool,
+        stale: bool,
+    }
+
+    /// One occurrence in a Maven module's dependency tree with coordinates and local JAR size (API 1.23).
+    record maven-dependency-node {
+        group: string,
+        artifact: string,
+        version: string,
+        kind: string,
+        classifier: option<string>,
+        scope: string,
+        optional: bool,
+        status: dependency-status,
+        requested-version: option<string>,
+        size-bytes: option<u64>,
+        parent: option<u32>,
+    }
+
+    /// Options for running or saving a Maven goal on a module (API 1.23).
+    record maven-run-request {
+        pom: string,
+        goals: list<string>,
+        debug: bool,
+        name: option<string>,
+        save-configuration: bool,
+    }
+
+    /// Maven modules of this project, from its POMs and last sync (API 1.23).
+    /// Trusted projects only; requires `build.read`.
+    maven-projects: func(project: borrow<project>) -> result<list<maven-project-info>, error>;
+
+    /// Full Maven dependency tree for `pom` (project-relative `pom.xml`), including
+    /// classifier, type, optional flag, and local repository artifact size (API 1.23).
+    /// Trusted projects only; requires `build.read`.
+    maven-dependencies: func(project: borrow<project>, pom: string) -> result<list<maven-dependency-node>, error>;
+
+    /// Triggers a Maven reload/sync in the invoking window (API 1.23).
+    /// Trusted projects only; requires `build.run`.
+    reload-maven: func() -> result<_, error>;
+
+    /// Runs, debugs, or saves a Maven goal configuration in the invoking window (API 1.23).
+    /// Trusted projects only; requires `build.run`.
+    run-maven: func(request: maven-run-request) -> result<_, error>;
 }

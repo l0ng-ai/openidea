@@ -24,6 +24,7 @@ fn export_command_snapshot() {
         let trust = match c.trust {
             TrustClass::Always => "always",
             TrustClass::OutsideRestricted => "outside_restricted",
+            TrustClass::OutsideProject => "outside_project",
             TrustClass::Trusted => "trusted",
         };
         let placement = match c.placement {

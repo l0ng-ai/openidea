@@ -28,13 +28,18 @@ import {
   hideSideToolWindows,
   hideToolWindow,
   jumpToLastToolWindow,
+  toggleAnchorToolWindows,
   lastUsedToolWindow,
+  openInActionId,
+  openInEnabled,
   resizeActiveToolWindow,
+  setToolWindowOpenIn,
   setToolWindowViewMode,
   toolWindowsRestorable,
   useToolWindowLayout,
   toggleMaximizeToolWindow,
   viewModeOf,
+  type ToolWindowSlot,
 } from "./store";
 
 /**
@@ -260,6 +265,30 @@ export function installToolWindowActions(): () => void {
       run: hideSideToolWindows,
     },
     {
+      id: "toolwindow.toggleLeft",
+      title: "Toggle Left Tool Windows",
+      category: "Window",
+      keywords: ["tool window", "left", "sidebar"],
+      when: "projectOpen && !popupOpen",
+      run: () => toggleAnchorToolWindows("left"),
+    },
+    {
+      id: "toolwindow.toggleRight",
+      title: "Toggle Right Tool Windows",
+      category: "Window",
+      keywords: ["tool window", "right", "sidebar"],
+      when: "projectOpen && !popupOpen",
+      run: () => toggleAnchorToolWindows("right"),
+    },
+    {
+      id: "toolwindow.toggleBottom",
+      title: "Toggle Bottom Tool Windows",
+      category: "Window",
+      keywords: ["tool window", "bottom", "panel"],
+      when: "projectOpen && !popupOpen",
+      run: () => toggleAnchorToolWindows("bottom"),
+    },
+    {
       // Close Content, as IDEA (⌘W / Ctrl+F4 in a tool window): the selected closable tab, else the window.
       id: "toolwindow.closeContent",
       title: "Close Tool Window Tab",
@@ -345,6 +374,32 @@ export function installToolWindowActions(): () => void {
       run: ({ arg }) => {
         const id = viewModeTarget(arg);
         if (id) setToolWindowViewMode(id, mode);
+      },
+    })),
+    // Stripe button › Open In (Settings › Appearance › Choose where tool windows open).
+    ...(
+      [
+        [null, "Open Tool Window Where Its Button Is"],
+        ["left", "Open Tool Window in Left Top"],
+        ["left-split", "Open Tool Window in Left Bottom"],
+        ["bottom", "Open Tool Window in Bottom Left"],
+        ["bottom-split", "Open Tool Window in Bottom Right"],
+        ["right-split", "Open Tool Window in Right Bottom"],
+        ["right", "Open Tool Window in Right Top"],
+      ] as const satisfies ReadonlyArray<readonly [ToolWindowSlot | null, string]>
+    ).map(([slot, title]): Action => ({
+      id: openInActionId(slot),
+      title,
+      category: "Window",
+      keywords: ["tool window", "open in", "area"],
+      enabled: () => openInEnabled(),
+      toggled: () => {
+        const id = viewModeTarget();
+        return !!id && (useToolWindowLayout.getState().placements[id]?.openIn ?? null) === slot;
+      },
+      run: ({ arg }) => {
+        const id = viewModeTarget(arg);
+        if (id) setToolWindowOpenIn(id, slot);
       },
     })),
     ...(["left", "right", "up", "down"] as const).map((dir): Action => ({

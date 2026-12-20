@@ -1,5 +1,6 @@
 import {
   memo,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -9,8 +10,11 @@ import {
   type MouseEvent,
 } from "react";
 import clsx from "clsx";
-import { useVirtualizer } from "@tanstack/react-virtual";
+import type { Range } from "@tanstack/react-virtual";
+import { isImeKey } from "@/platform/ime";
 import { copySelectionOnKeyDown, copyText } from "@/ui/selectableText";
+import { useConsoleSelection } from "@/ui/useConsoleSelection";
+import { useConsoleVirtualizer } from "@/ui/useConsoleVirtualizer";
 import { EmptyState, IconButton, showContextMenu, T, type MenuItem } from "@/ui";
 import { formatBinding, hasPrimaryModifier, hostBinding, registerKeyClaim } from "@/platform/keymap";
 import { tx } from "@/platform/i18n";
@@ -30,7 +34,7 @@ import {
 } from "@/ui/consoleRules";
 import { useConsoleLinks, useConsoleRules } from "@/workbench/contributions";
 import { ConsoleFindBar } from "@/ui/ConsoleFindBar";
-import { DEFAULT_FIND_OPTIONS, findInCutLines, marksByRow, type FindOptions, type FindResult } from "@/ui/consoleFind";
+import { AppendedFind, DEFAULT_FIND_OPTIONS, marksByRow, type FindOptions, type FindResult } from "@/ui/consoleFind";
 import {
   appendConsole,
   clearConsole,
@@ -50,9 +54,13 @@ import { debugConsoleUrl, openTarget, openUrl, runDirectory } from "@/features/r
 import { containerTarget } from "@/features/run/remote";
 import { mergeSegmentLinks, segmentLine, type SegmentLink, type SegmentMark } from "@/features/run/segments";
 import styles from "./DebugToolWindow.module.css";
-import { WidestColumns } from "@/platform/consoleColumns";
+import { textColumns, WidestColumns } from "@/platform/consoleColumns";
 
+// Keep the native field mounted (including its selection and IME composition) while scrolling.
+
+const EMPTY_LINE: ConsoleLine = { id: -1, category: "", text: "", spans: [] };
 const EMPTY_FIND: FindResult = { matches: [], overflow: false, invalid: false };
+const NO_LINES: readonly ConsoleLine[] = [];
 /** A full row without a line break was cut at MAX_LINE_LENGTH: the next row continues its line. */
 const cut = (line: ConsoleLine) => line.text.length >= MAX_LINE_LENGTH && !line.text.endsWith("\n");
 
@@ -85,7 +93,7 @@ const DebugLine = memo(
     const segments = segmentLine(spans, links, marks);
     const activate = (e: MouseEvent, link: SegmentLink) => {
       e.preventDefault();
-      if (window.getSelection()?.toString()) return;
+      if (e.currentTarget.ownerDocument.getSelection()?.toString()) return;
       if (link.kind === "plugin") {
         const text = line.text.slice(link.start, link.end);
         void executeAction(
@@ -186,6 +194,12 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
   const columns = useMemo(() => widest.measure(lines ?? []), [widest, lines]);
   const programmatic = useRef(false);
   const [input, setInput] = useState("");
+  const [pending, setPending] = useState("");
+  const [inline, setInline] = useState(false);
+  const prompt = useRef<HTMLInputElement>(null);
+  const program = interactive && readsProgramInput(session);
+  const last = lines?.at(-1);
+  const rowCount = (lines?.length ?? 0) + (program && (!last || last.text.endsWith("\n")) ? 1 : 0);
   const history = useRef<string[]>(readHistory("console"));
   const historyPos = useRef(-1);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -205,12 +219,27 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
   const revealing = useRef(false);
   const lastScrollTop = useRef(0);
 
-  const virtualizer = useVirtualizer({
-    count: lines?.length ?? 0,
+  // As in the Run console: a selection keeps its rows mounted and stops following new output, so
+  // scrolling or output arriving doesn't carry it away (#10666).
+  const { rangeExtractor: keepSelection } = useConsoleSelection(scroller, () => setFollow(false));
+  const rangeExtractor = useCallback(
+    (range: Range) => {
+      const rows = keepSelection(range);
+      // The program input sits on the last row: keep it mounted so it holds focus and typed text.
+      if (program && rows.at(-1) !== range.count - 1) rows.push(range.count - 1);
+      return rows;
+    },
+    [keepSelection, program],
+  );
+  const virtualizer = useConsoleVirtualizer({
+    following: () => follow,
+    count: rowCount,
+    rangeExtractor,
     getScrollElement: () => scroller.current,
     estimateSize: () => rowHeight,
     overscan: 30,
-    getItemKey: (i) => lines?.[i]?.id ?? i,
+    // Move the same input with the last row when output arrives, without losing focus.
+    getItemKey: (i) => (program && i === rowCount - 1 ? "prompt" : (lines?.[i]?.id ?? i)),
   });
 
   // Wrapping changes every row's height; the end is pinned again below.
@@ -218,16 +247,16 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
 
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (!el || !stick.current || !lines?.length) return;
+    if (!el || !stick.current || !rowCount) return;
     programmatic.current = true;
-    virtualizer.scrollToIndex(lines.length - 1, { align: "end" });
+    virtualizer.scrollToIndex(rowCount - 1, { align: "end" });
     el.scrollTop = el.scrollHeight;
     // Rows measured after this frame grow the content: pin the end once more.
     requestAnimationFrame(() => {
       if (stick.current) el.scrollTop = el.scrollHeight;
       requestAnimationFrame(() => (programmatic.current = false));
     });
-  }, [lines, virtualizer, follow, softWrap]);
+  }, [lines, rowCount, virtualizer, follow, softWrap]);
 
   const cwd = useMemo(
     () => runDirectory(session.launch?.cwd ?? session.runConfig?.cwd),
@@ -236,10 +265,12 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
   const module = session.runConfig?.module;
   const container = containerTarget(session.runConfig);
 
-  // Find (⌘F): search the whole buffer, not just the rendered rows.
+  // Find (⌘F): search the whole buffer, not just the rendered rows, from the line the search started at.
+  // Streamed output is searched only from the last line on.
+  const [appendedFind] = useState(() => new AppendedFind(cut));
   const found = useMemo(
-    () => (findOpen ? findInCutLines(lines ?? [], cut, query, findOptions) : EMPTY_FIND),
-    [findOpen, lines, query, findOptions],
+    () => (findOpen ? appendedFind.find(lines ?? NO_LINES, query, findOptions, findAnchor.current) : EMPTY_FIND),
+    [appendedFind, findOpen, lines, query, findOptions],
   );
   const activeIndex = found.matches.length ? Math.min(Math.max(activeMatchIndex, 0), found.matches.length - 1) : -1;
   const current = activeIndex >= 0 ? found.matches[activeIndex] : undefined;
@@ -339,11 +370,11 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
   });
 
   const submit = async () => {
-    if (readsProgramInput(session)) {
+    if (program) {
       // Like the Run console: the line as typed, empty or not, goes to the program.
-      setInput("");
+      setPending("");
       try {
-        await sendProgramInput(session, `${input}\n`);
+        await sendProgramInput(session, `${pending}\n`);
       } catch (err) {
         appendConsole(session.id, "stderr", `${err instanceof Error ? err.message : String(err)}\n`);
       }
@@ -384,11 +415,11 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (completion.onKeyDown(e)) return;
+    if (isImeKey(e.nativeEvent) || (!program && completion.onKeyDown(e))) return;
     if (e.key === "Enter") {
       e.preventDefault();
       void submit();
-    } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+    } else if (!program && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
       const h = history.current;
       if (!h.length) return;
       e.preventDefault();
@@ -400,11 +431,11 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
 
   /** Rows are virtualized, so "everything" is a selection of the container, not of the mounted rows. */
   const selectAll = () => {
-    if (inner.current) window.getSelection()?.selectAllChildren(inner.current);
+    if (inner.current) inner.current.ownerDocument.getSelection()?.selectAllChildren(inner.current);
   };
   const allSelected = () => {
     const el = inner.current;
-    const s = window.getSelection();
+    const s = el?.ownerDocument.getSelection();
     return (
       !!el &&
       !!s &&
@@ -419,21 +450,22 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
   /** The selected text; after Select All the whole buffer, including rows that are not mounted. */
   const selectedOutput = () => {
     if (allSelected()) return bufferText();
-    const s = window.getSelection();
     const el = scroller.current;
+    const s = el?.ownerDocument.getSelection();
     if (!s || !el || !s.anchorNode || !el.contains(s.anchorNode)) return "";
     return s.toString();
   };
   const selectedText = () => {
     const el = scroller.current;
-    const selection = window.getSelection();
+    const selection = el?.ownerDocument.getSelection();
     if (!el || !selection || !selection.anchorNode || !el.contains(selection.anchorNode)) return "";
     const text = selection.toString();
     return text && !text.includes("\n") ? text.trim() : "";
   };
 
   const onOutputKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.nativeEvent.isComposing) return;
+    if (isImeKey(e.nativeEvent)) return;
+    const editing = e.target === prompt.current;
     if (hasPrimaryModifier(e) && !e.altKey && !e.shiftKey) {
       const key = e.key.toLowerCase();
       if (key === "f") {
@@ -441,13 +473,20 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
         openFind();
         return;
       }
-      if (key === "a") {
+      if (!editing && key === "a") {
         e.preventDefault();
         selectAll();
         return;
       }
     }
-    copySelectionOnKeyDown(e, selectedOutput);
+    if (editing || copySelectionOnKeyDown(e, selectedOutput)) return;
+    if (!program || e.target !== e.currentTarget || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === "Enter" || e.key.length === 1) {
+      e.preventDefault();
+      prompt.current?.focus();
+      if (e.key === "Enter") void submit();
+      else setPending(pending + e.key);
+    }
   };
 
   const onContextMenu = (e: MouseEvent) => {
@@ -459,10 +498,10 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
         icon: "copy",
         shortcut: formatBinding(hostBinding("Meta+C")),
         disabled: !selection,
-        run: () => void copyText(selection),
+        run: () => void copyText(selection, scroller.current?.ownerDocument),
       },
       { label: "Select All", shortcut: formatBinding(hostBinding("Meta+A")), run: selectAll },
-      { label: "Copy All", run: () => void copyText(bufferText()) },
+      { label: "Copy All", run: () => void copyText(bufferText(), scroller.current?.ownerDocument) },
       { label: "Find…", icon: "search", shortcut: formatBinding(hostBinding("Meta+F")), run: openFind },
       { kind: "separator" },
       { label: "Clear All", icon: "trash", run: () => clearConsole(session.id) },
@@ -523,7 +562,17 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
             const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
             if (atEnd !== stick.current) setFollow(atEnd);
           }}
-          onContextMenu={onContextMenu}
+          onClick={(e) => {
+            if (!program || e.defaultPrevented || e.detail > 1 || selectedOutput()) return;
+            // Only a click on the prompt's row or on blank space goes to the input. A click in the
+            // output above leaves it where it is, so it doesn't jump to the end (#10666).
+            const row = e.target instanceof Element ? e.target.closest<HTMLElement>("[data-index]") : null;
+            if (row && Number(row.dataset.index) !== rowCount - 1) return;
+            prompt.current?.focus({ preventScroll: true });
+          }}
+          onContextMenu={(e) => {
+            if (e.target !== prompt.current) onContextMenu(e);
+          }}
           role="log"
           onKeyDown={onOutputKeyDown}
           aria-label={tx("Debug console")}
@@ -538,12 +587,18 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
             style={{ height: virtualizer.getTotalSize(), minWidth: softWrap ? undefined : `${columns}ch` }}
           >
             {virtualizer.getVirtualItems().map((item) => {
-              const l = lines?.[item.index];
+              const atPrompt = program && item.index === rowCount - 1;
+              const l = lines?.[item.index] ?? (atPrompt ? EMPTY_LINE : undefined);
               if (!l) return null;
-              // As in the Run console: a whole-line rule replaces the level colour.
+              // As in the Run console: a whole-line rule replaces the level colour, and a line the
+              // program coloured itself keeps its own colours.
               const ruled = matchConsoleRules(l.text, l.category, consoleRules);
               const pluginLinks = matchConsoleLinks(l.text, l.category, consoleLinks);
-              const color = ruled?.line ? ruled.line.fg : logLineColor(l.text, l.category, logColors);
+              const color = ruled?.line
+                ? ruled.line.fg
+                : l.spans.some((s) => s.fg)
+                  ? undefined
+                  : logLineColor(l.text, l.category, logColors);
               return (
                 <span
                   key={item.key}
@@ -562,6 +617,20 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
                     module={module}
                     container={container}
                   />
+                  {atPrompt && (
+                    <input
+                      ref={prompt}
+                      className={styles.programInput}
+                      style={{ width: `${inline ? textColumns(pending, 4) + 2 : 2}ch` }}
+                      value={inline ? pending : ""}
+                      onFocus={() => setInline(true)}
+                      onChange={(e) => setPending(e.target.value)}
+                      onKeyDown={onKeyDown}
+                      aria-label={tx("Input for the program (pause to evaluate)")}
+                      spellCheck={false}
+                      autoComplete="off"
+                    />
+                  )}
                 </span>
               );
             })}
@@ -577,22 +646,28 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
                 ref={inputRef}
                 className={styles.evalInput}
                 style={fontStyle}
-                onFocus={() => setConsoleHistoryBrowser(browseHistory)}
+                onFocus={() => {
+                  setInline(false);
+                  if (!program) setConsoleHistoryBrowser(browseHistory);
+                }}
                 onBlur={() => {
                   setConsoleHistoryBrowser(null);
                   completion.close();
                 }}
-                value={input}
+                value={program ? (inline ? "" : pending) : input}
                 onChange={(e) => {
-                  setInput(e.target.value);
-                  if (!readsProgramInput(session)) completion.onInput();
+                  if (program) setPending(e.target.value);
+                  else {
+                    setInput(e.target.value);
+                    completion.onInput();
+                  }
                 }}
                 onKeyDown={onKeyDown}
                 placeholder={
                   !isLive(session)
                     ? "Session finished"
-                    : readsProgramInput(session)
-                      ? "Input for the program (pause to evaluate)"
+                    : program
+                      ? tx("Input for the program (pause to evaluate)")
                       : "Evaluate in the debug console"
                 }
                 disabled={!isLive(session)}

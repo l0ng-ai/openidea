@@ -64,62 +64,7 @@ fn entry(entry: &str) -> (bool, &str) {
     (on, id.strip_prefix('?').unwrap_or(id).trim())
 }
 
-/// The `-P` and `-D` options of the `.mvn/maven.config` Maven reads before every run.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct MavenConfig {
-    profiles: Vec<String>,
-    properties: HashMap<String, String>,
-}
-
-impl MavenConfig {
-    /// The `maven.config` of a Maven run in `dir`: in the `.mvn` folder of the nearest folder
-    /// from `dir` up that has one, as the `mvn` script finds the build's base directory; else
-    /// where it would be created in `dir`.
-    pub(crate) fn file(dir: &Path) -> PathBuf {
-        let base = dir.ancestors().find(|d| !d.as_os_str().is_empty() && d.join(".mvn").is_dir());
-        base.unwrap_or(dir).join(".mvn").join("maven.config")
-    }
-
-    pub(crate) fn read(file: &Path) -> Self {
-        std::fs::read_to_string(file).map(|text| Self::parse(&text)).unwrap_or_default()
-    }
-
-    /// Since Maven 3.9 each line is one argument (`-P a` and `-P` followed by `a` both work);
-    /// lines starting with `#` are comments.
-    fn parse(text: &str) -> Self {
-        let mut config = Self::default();
-        let mut args = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'));
-        while let Some(arg) = args.next() {
-            if let Some(value) = option_value(arg, "-P", "--activate-profiles", &mut args) {
-                config.profiles.extend(value.split(',').map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned));
-            } else if let Some(value) = option_value(arg, "-D", "--define", &mut args) {
-                // `-Dname` alone sets it to `true`, as on the command line.
-                let (name, value) = value.split_once('=').unwrap_or((value, "true"));
-                config.properties.insert(name.trim().to_owned(), value.to_owned());
-            }
-        }
-        config
-    }
-}
-
-/// The value of the option `short` / `long` given in `arg` (`-Pa`, `-P a`, `--activate-profiles=a`)
-/// or as the next argument.
-fn option_value<'a>(
-    arg: &'a str,
-    short: &str,
-    long: &str,
-    args: &mut impl Iterator<Item = &'a str>,
-) -> Option<&'a str> {
-    let value = match arg.strip_prefix(long) {
-        Some(rest) if rest.is_empty() || rest.starts_with(['=', ' ', '\t']) => rest.trim_start_matches('='),
-        Some(_) => return None,
-        None => arg.strip_prefix(short)?,
-    };
-    match value.trim() {
-        "" => args.next(),
-        value => Some(value),
-    }
-}
+pub(crate) use ide_core::maven_config::MavenConfig;
 
 /// A profile's `<activation>`.
 #[derive(Clone, Debug, Default)]
@@ -187,6 +132,8 @@ pub(crate) struct Env<'a> {
     pub(crate) config: &'a MavenConfig,
     /// The folder of the project being built, also for the profiles its parents declare.
     pub(crate) basedir: &'a Path,
+    /// Maven 3.9 exposes the current module's packaging to property activation in parent POMs.
+    pub(crate) packaging: &'a str,
 }
 
 impl Env<'_> {
@@ -233,7 +180,7 @@ impl Env<'_> {
             .into_iter()
             .filter_map(|k| Some((k.to_owned(), system_property(k)?)))
             .collect();
-        props.extend(self.config.properties.iter().map(|(k, v)| (k.clone(), v.clone())));
+        self.config.apply_properties(&mut props);
         props.extend(properties.iter().cloned());
         let basedir = self.basedir.to_string_lossy().into_owned();
         props.insert("project.basedir".into(), basedir.clone());
@@ -260,7 +207,13 @@ impl Env<'_> {
         if name.is_empty() {
             return false;
         }
-        let actual = self.config.properties.get(name).cloned().or_else(|| system_property(name));
+        let actual = self
+            .config
+            .properties
+            .get(name)
+            .cloned()
+            .or_else(|| (name == "packaging").then(|| self.packaging.to_owned()))
+            .or_else(|| system_property(name));
         match p.value.as_deref().map(|v| interpolate(v, props)) {
             Some(value) => {
                 let (negated, value) = negation(&value);
@@ -399,7 +352,7 @@ mod tests {
         std::fs::create_dir(dir.path().join("present")).unwrap();
         let activation = ProfileActivation { jdk: Some(21), ..Default::default() };
         let config = MavenConfig::parse("-Dflavor=x\n-Dempty=\n");
-        let env = Env { activation: &activation, config: &config, basedir: dir.path() };
+        let env = Env { activation: &activation, config: &config, basedir: dir.path(), packaging: "jar" };
         let family = if cfg!(windows) {
             "windows"
         } else if cfg!(target_os = "macos") {
@@ -449,7 +402,7 @@ mod tests {
                 choices: choices.iter().map(|p| p.to_string()).collect(),
                 jdk: None,
             };
-            let env = Env { activation: &activation, config: &config, basedir: Path::new("/") };
+            let env = Env { activation: &activation, config: &config, basedir: Path::new("/"), packaging: "jar" };
             if implicit { env.implicit(&ps, &none) } else { env.select(&ps, &none, None) }
         };
         assert_eq!(select(&[], &[], false), [true, false]);

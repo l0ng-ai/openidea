@@ -201,7 +201,7 @@ describe("macOS user font resolver", () => {
     vi.resetModules();
     const invoke = vi.fn();
     vi.doMock("@tauri-apps/api/core", () => ({ isTauri: () => true, invoke }));
-    vi.doMock("./platformInfo", () => ({ guessOs: () => os }));
+    vi.doMock("./osInfo", () => ({ guessOs: () => os }));
     const canvases: HTMLCanvasElement[] = [];
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement) {
       const isConnected = () => this.isConnected;
@@ -351,18 +351,94 @@ describe("macOS user font resolver", () => {
     expect(fonts.uiFontFamily("User Font")).toBe('"User Font", var(--ui-platform-fonts, var(--ui-system-fonts))');
     expect(invoke).not.toHaveBeenCalled();
   });
+
+  it("loads base64 user font bundles on non-macOS mobile clients when enabled", async () => {
+    const { toBase64 } = await import("./base64");
+    const { fonts, invoke, registered } = await resolver(false, "linux");
+    const header = new TextEncoder().encode(JSON.stringify([{ weight: 400, style: "normal", offset: 0, length: 3 }]));
+    const bytes = new Uint8Array(4 + header.length + 3);
+    new DataView(bytes.buffer).setUint32(0, header.length, true);
+    bytes.set(header, 4);
+    bytes.set([7, 8, 9], 4 + header.length);
+    invoke.mockResolvedValue(toBase64(bytes));
+
+    fonts.setRemoteUserFonts(true, "desktop-a");
+    const family = fonts.monoFontFamily("MesloLGM Nerd Font Mono");
+    expect(family).toContain('"OpenIDEA User Font 0", "MesloLGM Nerd Font Mono"');
+    await fonts.fontsLoaded(family, 13);
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("user_font_data", { family: "MesloLGM Nerd Font Mono" });
+    expect(registered.map((f) => f.descriptors)).toEqual([{ weight: "400", style: "normal" }]);
+  });
+
+  it("suppresses user_font_data even on iOS/macOS UA when the remote backend does not serve it", async () => {
+    const { fonts, invoke } = await resolver(false, "macos");
+    fonts.setRemoteUserFonts(false, "direct-host");
+    expect(fonts.familyFaces("MesloLGM Nerd Font Mono")).toEqual(['"MesloLGM Nerd Font Mono"']);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("waits for the desktop catalog and fetches only one installed Nerd Font in remote mode", async () => {
+    const { fonts, invoke } = await resolver(false, "linux");
+    fonts.setRemoteUserFonts(true, "desktop-a");
+
+    fonts.uiIconFaces();
+    expect(fonts.nerdFontFaces().every((face) => !face.includes("OpenIDEA User Font"))).toBe(true);
+    expect(invoke).not.toHaveBeenCalled();
+
+    // Once the desktop catalog arrives, only the first installed Nerd Font is fetched.
+    const installed = [
+      "Inter",
+      "MesloLGS Nerd Font Propo",
+      "MesloLGM Nerd Font",
+      "MesloLGS Nerd Font",
+      "FiraCode Nerd Font",
+    ];
+    fonts.discoverNerdFonts(installed);
+    fonts.noteInstalledFonts(installed);
+    const faces = fonts.nerdFontFaces();
+    expect(fonts.uiIconFaces(installed)).toEqual(faces);
+    expect(faces).toEqual(['"OpenIDEA User Font 0"', '"MesloLGS Nerd Font"']);
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("user_font_data", { family: "MesloLGS Nerd Font" });
+
+    // Families absent from the desktop catalog skip user_font_data altogether.
+    expect(fonts.familyFaces("Not On Desktop")).toEqual(['"Not On Desktop"']);
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries after transient remote errors and resets cached aliases when switching desktops", async () => {
+    const { fonts, invoke } = await resolver(false, "linux");
+    fonts.setRemoteUserFonts(true, "desktop-a");
+    invoke.mockRejectedValueOnce({ kind: "unavailable", message: "disconnected" });
+
+    const first = fonts.monoFontFamily("MesloLGM Nerd Font Mono");
+    await fonts.fontsLoaded(first, 13);
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    // Evicted after transient error: next call retries.
+    const second = fonts.monoFontFamily("MesloLGM Nerd Font Mono");
+    await fonts.fontsLoaded(second, 13);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(second).toContain('"OpenIDEA User Font 1"');
+
+    // Switching to another desktop clears cached entries and allocates a fresh alias.
+    fonts.setRemoteUserFonts(true, "desktop-b");
+    const third = fonts.monoFontFamily("MesloLGM Nerd Font Mono");
+    await fonts.fontsLoaded(third, 13);
+    expect(invoke).toHaveBeenCalledTimes(3);
+    expect(third).toContain('"OpenIDEA User Font 2"');
+  });
 });
 
 describe("bundled mono face on Linux (#5770)", () => {
   afterEach(() => {
-    vi.doUnmock("./platformInfo");
+    vi.doUnmock("./osInfo");
     vi.resetModules();
     document.documentElement.style.removeProperty("--font-mono");
   });
 
   async function onLinux() {
     vi.resetModules();
-    vi.doMock("./platformInfo", () => ({ guessOs: () => "linux" }));
+    vi.doMock("./osInfo", () => ({ guessOs: () => "linux" }));
     return import("./fonts");
   }
 

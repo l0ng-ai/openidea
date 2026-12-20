@@ -1,3 +1,4 @@
+import { modelServices, type ModelServicesApi } from "@/workbench/modelServices";
 /** Agents of the ACP Registry: listing, install / update / remove (`agent_registry_*`). */
 import { open } from "@/platform/dialog";
 import { choosePath } from "@/platform/choosePath";
@@ -8,6 +9,7 @@ import type {
   AgentCliInstallResult,
   AgentCliOffer,
   AgentCliUpdateResult,
+  AgentExecutables,
   AgentLoginEvent,
   AgentModelCatalog,
   AgentProvider,
@@ -45,9 +47,16 @@ export interface CommandsBackend {
   previewCopilotModels?(account: string, model: string | null): Promise<AgentModelCatalog>;
   set(id: string, command: string | null): Promise<void>;
   setAdditionalArgs(id: string, args: string[]): Promise<void>;
+  modelServices?: ModelServicesApi;
   setEnv(id: string, env: Record<string, string>): Promise<void>;
   chooseExecutable(title: string, current?: string, location?: "desktop"): Promise<string | null>;
+  /** The installs agent `id`'s Executable can choose; probes each one's `--version`. */
+  executables?(id: string): Promise<AgentExecutables>;
   saveCustom(input: CustomAgentInput): Promise<void>;
+  /** Sets custom agent `id`'s icon file (`dark`: the one for dark themes); `null` clears it. */
+  setCustomIcon(id: string, dark: boolean, icon: string | null): Promise<void>;
+  /** An SVG or PNG file on the machine that runs the agents. */
+  chooseIcon(title: string, current?: string): Promise<string | null>;
   removeCustom(id: string): Promise<void>;
   importAcp(text: string): Promise<AcpImportOutcome[]>;
   pickAcpJson(): Promise<string | null>;
@@ -95,18 +104,30 @@ export const tauriCommands: CommandsBackend = {
     const picked = await open({ title, defaultPath: current || undefined, directory: false, multiple: false });
     return typeof picked === "string" ? picked : null;
   },
+  executables: (id) => call(commands.agentExecutables(id)),
   set: async (id, command) => {
     await call(commands.agentSetCommand(id, command));
   },
   setAdditionalArgs: async (id, args) => {
     await call(commands.agentSetAdditionalArgs(id, args));
   },
+  modelServices,
   setEnv: async (id, env) => {
     await call(commands.agentSetEnv(id, env));
   },
   saveCustom: async (input) => {
     await call(commands.agentCustomSave(input));
   },
+  setCustomIcon: async (id, dark, icon) => {
+    await call(commands.agentCustomSetIcon(id, dark, icon));
+  },
+  chooseIcon: (title, current) =>
+    choosePath({
+      title,
+      defaultPath: current,
+      directory: false,
+      filters: [{ name: tx("Image files"), extensions: ["svg", "png"] }],
+    }),
   removeCustom: async (id) => {
     await call(commands.agentCustomRemove(id));
   },

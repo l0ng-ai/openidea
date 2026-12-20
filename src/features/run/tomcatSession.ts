@@ -3,6 +3,13 @@ import { tx } from "@/platform/i18n";
 import { call, commands, isTauri, type RunConfig } from "@/platform/ipc";
 import { ConsoleModel } from "./console";
 import { buildTomcatArtifact, isTomcatStartupLine, tomcatDeploymentConfigs, tomcatDeploymentUrl } from "./tomcat";
+import {
+  tomcatDeployErrorDescriptor,
+  tomcatDeployingDescriptor,
+  tomcatFailedContext,
+  tomcatFinishedDeployment,
+  tomcatUndeployingContext,
+} from "./tomcatDeploymentLines";
 
 export type TomcatTabId = "server" | "deployment" | "localhost" | "catalina";
 export type TomcatLogKind = "catalina" | "localhost";
@@ -218,9 +225,9 @@ export function onTomcatOutputLine(sessionId: string, config: RunConfig, rawLine
     lines.push(line);
     earlyDeploymentLines.set(sessionId, lines);
   };
-  const deploying = /Deploying deployment descriptor \[.*?[/\\]([^/\\]+)\.xml\]/.exec(line);
-  if (deploying) {
-    const descriptor = deploying[1]!;
+  const deploying = tomcatDeployingDescriptor(line);
+  if (deploying !== undefined) {
+    const descriptor = deploying;
     rememberEarlyLine(descriptor);
     updateSession(sessionId, (cur) => {
       const target = cur.deployments.find((d) => d.descriptorName === descriptor);
@@ -236,12 +243,11 @@ export function onTomcatOutputLine(sessionId: string, config: RunConfig, rawLine
     return;
   }
 
-  const finished =
-    /Deployment of deployment descriptor \[.*?[/\\]([^/\\]+)\.xml\] has finished in \[([0-9,]+)\] ms/.exec(line);
+  const finished = tomcatFinishedDeployment(line);
   if (finished) {
-    const descriptor = finished[1]!;
+    const descriptor = finished.descriptor;
     rememberEarlyLine(descriptor);
-    const durationMs = parseMs(finished[2]!);
+    const durationMs = parseMs(finished.durationMs);
     updateSession(sessionId, (cur) => {
       const target = cur.deployments.find((d) => d.descriptorName === descriptor);
       if (!target || target.status === "failed") return cur;
@@ -259,10 +265,10 @@ export function onTomcatOutputLine(sessionId: string, config: RunConfig, rawLine
     return;
   }
 
-  const failed = /Error deploying deployment descriptor \[.*?[/\\]([^/\\]+)\.xml\]/.exec(line);
-  const failedContext = /Context \[([^\]]*)\] startup failed due to previous errors/.exec(line);
-  if (failed || failedContext) {
-    const descriptor = failed?.[1] ?? descriptorForContext(failedContext?.[1] || "/");
+  const failed = tomcatDeployErrorDescriptor(line);
+  const failedContext = tomcatFailedContext(line);
+  if (failed !== undefined || failedContext !== undefined) {
+    const descriptor = failed ?? descriptorForContext(failedContext || "/");
     rememberEarlyLine(descriptor);
     updateSession(sessionId, (cur) => {
       const target = cur.deployments.find((d) => d.descriptorName === descriptor);
@@ -278,9 +284,9 @@ export function onTomcatOutputLine(sessionId: string, config: RunConfig, rawLine
     return;
   }
 
-  const undeploying = /Undeploying context \[([^\]]*)\]/.exec(line);
-  if (undeploying) {
-    const ctx = undeploying[1] || "/";
+  const undeploying = tomcatUndeployingContext(line);
+  if (undeploying !== undefined) {
+    const ctx = undeploying || "/";
     rememberEarlyLine(descriptorForContext(ctx));
     updateSession(sessionId, (cur) => {
       const target = cur.deployments.find((d) => d.contextPath === ctx);

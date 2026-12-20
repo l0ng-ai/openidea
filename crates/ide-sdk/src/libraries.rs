@@ -20,7 +20,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 
 /// One SDK or library with its source folders (`< Python 3.12 (.venv) >`).
@@ -77,20 +78,22 @@ pub struct BuildDependency {
 /// toolchains (in parallel), so call it off the UI / command thread.
 /// `dependencies` (from the build model) are listed when their jars are in the local repositories.
 pub fn project_libraries(root: &Path, settings: &Settings, dependencies: &[BuildDependency]) -> Vec<LibraryGroup> {
-    project_libraries_stream(root, settings, dependencies, &CancellationToken::new(), &|_| {})
+    project_libraries_stream(root, settings, dependencies, &|_| false, &CancellationToken::new(), &|_| {})
 }
 
 /// Publishes each ecosystem independently; a failed or slow graph cannot hide other libraries.
+/// Package roots in directories `skip_dir` matches (the project's excluded folders) are not scanned.
 pub fn project_libraries_stream(
     root: &Path,
     settings: &Settings,
     dependencies: &[BuildDependency],
+    skip_dir: &dyn Fn(&Path) -> bool,
     cancel: &CancellationToken,
     on_groups: &(dyn Fn(Vec<LibraryGroup>) + Sync),
 ) -> Vec<LibraryGroup> {
     type Detect = fn(&Path, &Path, &Settings, &CancellationToken) -> Vec<LibraryGroup>;
     let detectors: [Detect; 6] = [python_groups, jdk_groups, node_groups, go_groups, ruby_groups, zig_groups];
-    let roots = library_project_roots(root, cancel);
+    let roots = library_project_roots(root, skip_dir, cancel);
     let settings = module_settings(root, settings);
     std::thread::scope(|s| {
         let handles: Vec<_> = detectors
@@ -172,11 +175,13 @@ pub fn project_libraries_stream(
     })
 }
 
-fn library_project_roots(root: &Path, cancel: &CancellationToken) -> Vec<PathBuf> {
-    use ide_core::project_roots::{
-        SEARCH_DEPTH, discover_matching_cancellable, expand_members, node_workspace_members,
-    };
-    let mut roots = discover_matching_cancellable(root, SEARCH_DEPTH, false, cancel, |dir| {
+fn library_project_roots(root: &Path, skip_dir: &dyn Fn(&Path) -> bool, cancel: &CancellationToken) -> Vec<PathBuf> {
+    use ide_core::project_roots::{SEARCH_DEPTH, discover_matching_skipping, expand_members, node_workspace_members};
+    // The walk itself never skips where it starts.
+    if skip_dir(root) {
+        return Vec::new();
+    }
+    let mut roots = discover_matching_skipping(root, SEARCH_DEPTH, false, cancel, skip_dir, |dir| {
         [
             "package.json",
             "pnpm-workspace.yaml",
@@ -231,7 +236,8 @@ fn library_project_roots(root: &Path, cancel: &CancellationToken) -> Vec<PathBuf
             members
                 .into_iter()
                 .map(|dir| ide_core::project_roots::resolve(&dir, Path::new("")))
-                .filter(|dir| !scanned.contains(dir)),
+                // A member is reached without walking its parents, which may be skipped.
+                .filter(|dir| !scanned.contains(dir) && !dir.ancestors().take_while(|a| *a != root).any(skip_dir)),
         );
     }
     roots.sort();
@@ -285,14 +291,23 @@ pub fn merge_groups(groups: Vec<LibraryGroup>) -> Vec<LibraryGroup> {
 /// Size and modification time of each manifest (`None`: missing).
 pub(crate) type Stamp = Vec<(PathBuf, Option<(SystemTime, u64)>)>;
 
-struct Cached {
+struct Cached<T> {
     /// Settings the result depends on.
     key: String,
     stamp: Stamp,
-    groups: Vec<LibraryGroup>,
+    groups: T,
 }
 
-static CACHE: LazyLock<Mutex<HashMap<(PathBuf, &'static str), Cached>>> = LazyLock::new(Default::default);
+type ProbeCache<T> = LazyLock<Mutex<HashMap<(PathBuf, &'static str), Cached<T>>>>;
+
+static CACHE: ProbeCache<Vec<LibraryGroup>> = LazyLock::new(Default::default);
+struct CargoWorkspaceTargets {
+    packages: Vec<PathBuf>,
+    by_source: HashMap<PathBuf, Vec<CargoTarget>>,
+}
+type CargoTargets = Arc<CargoWorkspaceTargets>;
+static CARGO_TARGETS: ProbeCache<CargoTargets> = LazyLock::new(Default::default);
+static CARGO_TARGETS_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 struct CachedWorkspace {
     stamp: Stamp,
@@ -391,7 +406,16 @@ fn all_watched(dirs: &[PathBuf]) -> bool {
     })
 }
 
+fn clear_cargo_targets(root: &Path) {
+    CARGO_TARGETS_GENERATION.fetch_add(1, Ordering::Relaxed);
+    CARGO_TARGETS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|(ws, _), _| !ws.starts_with(root) && !root.starts_with(ws));
+}
+
 fn clear_watched_caches(root: &Path) {
+    clear_cargo_targets(root);
     JAVA_SOURCES_CACHE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -448,6 +472,9 @@ pub fn invalidate_watched_paths(
     let cargo_changed = created.iter().any(|p| is_cargo_input(p) || p.is_dir())
         || modified.iter().any(|p| is_cargo_input(p))
         || !removed.is_empty();
+    if cargo_changed || created.iter().any(|p| p.extension().is_some_and(|e| e == "rs")) {
+        clear_cargo_targets(&root);
+    }
     if cargo_changed {
         FAILED_CARGO_CACHE.lock().unwrap_or_else(|e| e.into_inner()).retain(|ws, _| !ws.starts_with(&root));
         CARGO_WORKSPACE_CACHE
@@ -583,16 +610,27 @@ fn cached_optional(
     manifests: &[PathBuf],
     detect: impl FnOnce() -> Option<Vec<LibraryGroup>>,
 ) -> Option<Vec<LibraryGroup>> {
+    cached_probe(&CACHE, root, ecosystem, key, manifests, detect)
+}
+
+fn cached_probe<T: Clone>(
+    cache: &ProbeCache<T>,
+    root: &Path,
+    ecosystem: &'static str,
+    key: String,
+    manifests: &[PathBuf],
+    detect: impl FnOnce() -> Option<T>,
+) -> Option<T> {
     let id = (root.to_path_buf(), ecosystem);
     let now = stamp(manifests);
-    if let Some(c) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(&id)
+    if let Some(c) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&id)
         && c.key == key
         && c.stamp == now
     {
         return Some(c.groups.clone());
     }
     let groups = detect()?;
-    CACHE.lock().unwrap_or_else(|e| e.into_inner()).insert(id, Cached { key, stamp: now, groups: groups.clone() });
+    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(id, Cached { key, stamp: now, groups: groups.clone() });
     Some(groups)
 }
 
@@ -989,11 +1027,28 @@ fn idea_java_project(root: &Path) -> bool {
 }
 
 pub(crate) fn jdk_library(jdk: &crate::java::Jdk) -> Option<LibraryGroup> {
+    // IDEA lists an SDK by its full name (`< temurin-21 >`) and puts its modules/packages
+    // directly below it, with no JDK-home or src.zip container row in between.
     let name = jdk_name(&jdk.home).unwrap_or_else(|| format!("JDK {}", jdk.major));
-    let mut roots = named_roots(vec![(name.clone(), jdk.home.clone())]);
-    if let Some(src) = ["lib/src.zip", "src.zip"].iter().map(|r| jdk.home.join(r)).find(|p| p.is_file()) {
-        roots.push(LibraryRoot { name: "src.zip".into(), path: ide_vfs::archive_root(&src).into() });
-    }
+    let src = ["lib/src.zip", "src.zip"].iter().map(|r| jdk.home.join(r)).find(|p| p.is_file());
+    let roots = match src {
+        Some(src) => {
+            let mut modules: Vec<LibraryRoot> = ide_vfs::read_dir(&ide_vfs::archive_root(&src), &[])
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|e| e.kind == ide_vfs::EntryKind::Dir)
+                .map(|e| LibraryRoot { name: e.name.clone(), path: ide_vfs::archive_entry_path(&src, &e.name).into() })
+                .collect();
+            modules.sort_by(|a, b| a.name.cmp(&b.name));
+            if modules.is_empty() {
+                // An unreadable/empty src.zip still leaves the JDK home browsable.
+                named_roots(vec![(name.clone(), jdk.home.clone())])
+            } else {
+                modules
+            }
+        }
+        None => named_roots(vec![(name.clone(), jdk.home.clone())]),
+    };
     group(name, "jdk", roots)
 }
 
@@ -1012,7 +1067,7 @@ pub fn dependency_groups(root: &Path, s: &Settings, deps: &[BuildDependency]) ->
     }
     let maven_repo = crate::apply::maven_local_repository(root, s).or_else(crate::apply::default_maven_repository);
     // The home Gradle runs with, not just the one this process inherited.
-    let gradle_home = crate::apply::setting_path(root, &s.languages.java.gradle.user_home).or_else(gradle_user_home);
+    let gradle_home = crate::apply::gradle_user_home(root, s);
     let files: Vec<PathBuf> = JAVA_MANIFESTS.iter().map(|n| root.join(n)).collect();
     let key = format!("{maven_repo:?}\n{gradle_home:?}\n{deps:?}");
     let id = (root.to_path_buf(), "buildDependencies");
@@ -1058,12 +1113,6 @@ fn version_folders(d: &BuildDependency, maven_repo: Option<&Path>, gradle_home: 
     let gradle =
         gradle_home.map(|h| h.join("caches/modules-2/files-2.1").join(&d.group).join(&d.artifact).join(&d.version));
     maven.into_iter().chain(gradle).collect()
-}
-
-/// `$GRADLE_USER_HOME`, else `~/.gradle`: what Gradle uses when Settings › Gradle ›
-/// user home is empty.
-fn gradle_user_home() -> Option<PathBuf> {
-    std::env::var_os("GRADLE_USER_HOME").map(PathBuf::from).or_else(|| Some(crate::home_dir()?.join(".gradle")))
 }
 
 /// One `Maven: g:a:v` / `Gradle: g:a:v` group per dependency whose jar is in a
@@ -1114,7 +1163,7 @@ pub fn published_version_catalog(root: &Path, s: &Settings, coordinates: &str) -
         return None;
     }
     let file = format!("{}-{}.toml", d.artifact, d.version);
-    let gradle = crate::apply::setting_path(root, &s.languages.java.gradle.user_home).or_else(gradle_user_home);
+    let gradle = crate::apply::gradle_user_home(root, s);
     let cached = gradle.and_then(|home| {
         let dir = home.join("caches/modules-2/files-2.1").join(&d.group).join(&d.artifact).join(&d.version);
         let mut found: Vec<PathBuf> =
@@ -1227,6 +1276,186 @@ pub(crate) fn package_dependencies(package_json: &str) -> Vec<String> {
 }
 
 // ------------------------------------------------------------------ rust
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum CargoTargetKind {
+    Bin,
+    Example,
+    Test,
+    Bench,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CargoTarget {
+    pub kind: CargoTargetKind,
+    pub name: String,
+    pub package_name: String,
+    pub manifest_path: ide_core::IpcPath,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CargoTargetLookup {
+    pub targets: Vec<CargoTarget>,
+    /// Every candidate workspace was read; partial matches remain usable while a probe is retried.
+    pub complete: bool,
+}
+
+#[derive(Deserialize)]
+struct CargoTargetMetadata {
+    packages: Vec<CargoTargetPackage>,
+}
+
+#[derive(Deserialize)]
+struct CargoTargetPackage {
+    name: String,
+    manifest_path: PathBuf,
+    targets: Vec<CargoSourceTarget>,
+}
+
+#[derive(Deserialize)]
+struct CargoSourceTarget {
+    src_path: PathBuf,
+    name: String,
+    kind: Vec<String>,
+}
+
+/// Runnable Cargo targets whose entry point is `file`, in scope order. An empty lookup is
+/// authoritative only when the file belongs to a Cargo workspace. `None` lets callers fall back.
+pub fn cargo_targets_for_file(
+    scopes: &[(PathBuf, Settings)],
+    file: &Path,
+    cancel: &CancellationToken,
+) -> Option<CargoTargetLookup> {
+    use ide_core::project_roots::{SEARCH_DEPTH, discover_matching_skipping};
+
+    let canonical_file = canonical_or_owned(file);
+    let mut targets = Vec::new();
+    let mut nearest_read = false;
+    let mut complete = true;
+    for (root, settings) in scopes {
+        if cancel.is_cancelled() {
+            return None;
+        }
+        // Nested content roots are discovered with their own settings.
+        let skip = |dir: &Path| {
+            scopes.iter().any(|(other, _)| other != root && other.starts_with(root) && dir.starts_with(other))
+        };
+        let has_manifest = |dir: &Path| dir.join("Cargo.toml").is_file();
+        let nearest = file
+            .parent()?
+            .ancestors()
+            .take_while(|p| p.starts_with(root))
+            .find(|p| !skip(p) && has_manifest(p))
+            .map(Path::to_path_buf);
+        let dirs = discover_matching_skipping(root, SEARCH_DEPTH, false, cancel, skip, has_manifest);
+        if nearest.is_none() && dirs.is_empty() {
+            continue;
+        }
+        let bin = crate::apply::rust_bin(root, settings).map(|(bin, _)| bin);
+        let Some(cargo) = tool(bin, "cargo") else {
+            complete = false;
+            continue;
+        };
+        let mut seen = std::collections::HashSet::new();
+        let mut covered = std::collections::HashSet::new();
+        for dir in nearest.iter().chain(dirs.iter().filter(|dir| Some(*dir) != nearest.as_ref())) {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            if covered.contains(&canonical_or_owned(dir)) {
+                continue;
+            }
+            let workspace = canonical_or_owned(&cargo_workspace(dir, &cargo, cancel));
+            if !seen.insert(workspace.clone()) {
+                continue;
+            }
+            let Some(workspace_targets) = cargo_workspace_targets(&workspace, dir, &dirs, &cargo, settings, cancel)
+            else {
+                complete = false;
+                continue;
+            };
+            nearest_read |= Some(dir) == nearest.as_ref();
+            covered.extend(workspace_targets.packages.iter().cloned());
+            if let Some(matches) = workspace_targets.by_source.get(&canonical_file) {
+                for target in matches {
+                    if !targets.contains(target) {
+                        targets.push(target.clone());
+                    }
+                }
+            }
+        }
+    }
+    if cancel.is_cancelled() || (targets.is_empty() && !nearest_read) {
+        return None;
+    }
+    Some(CargoTargetLookup { targets, complete })
+}
+
+fn cargo_workspace_targets(
+    workspace: &Path,
+    dir: &Path,
+    dirs: &[PathBuf],
+    cargo: &Path,
+    settings: &Settings,
+    cancel: &CancellationToken,
+) -> Option<CargoTargets> {
+    // A result that finishes after the watcher invalidates it keeps its old cache key.
+    let generation = CARGO_TARGETS_GENERATION.load(Ordering::Relaxed);
+    let mut inputs = vec![cargo.to_path_buf(), workspace.join(".cargo/config.toml"), workspace.join(".cargo/config")];
+    for package in dirs.iter().map(|dir| canonical_or_owned(dir)).filter(|dir| dir.starts_with(workspace)) {
+        inputs.extend(CARGO_MANIFESTS.iter().map(|name| package.join(name)));
+    }
+    for dir in [workspace.to_path_buf(), canonical_or_owned(dir)] {
+        inputs.extend(CARGO_MANIFESTS.iter().map(|name| dir.join(name)));
+    }
+    inputs.sort_unstable();
+    inputs.dedup();
+    let query = || {
+        let json = query_in_cancellable(
+            cargo,
+            &["metadata", "--format-version", "1", "--no-deps", "--offline"],
+            workspace,
+            &[],
+            QUERY_TIMEOUT,
+            cancel,
+        )?;
+        let result: CargoTargetMetadata = serde_json::from_str(&json).ok()?;
+        let mut by_source: HashMap<PathBuf, Vec<CargoTarget>> = HashMap::new();
+        let mut packages = Vec::new();
+        for package in result.packages {
+            if let Some(dir) = package.manifest_path.parent() {
+                packages.push(canonical_or_owned(dir));
+            }
+            for target in package.targets {
+                let kind = target.kind.iter().find_map(|kind| match kind.as_str() {
+                    "bin" => Some(CargoTargetKind::Bin),
+                    "example" => Some(CargoTargetKind::Example),
+                    "test" => Some(CargoTargetKind::Test),
+                    "bench" => Some(CargoTargetKind::Bench),
+                    _ => None,
+                });
+                if let Some(kind) = kind {
+                    by_source.entry(canonical_or_owned(&target.src_path)).or_default().push(CargoTarget {
+                        kind,
+                        name: target.name,
+                        package_name: package.name.clone(),
+                        manifest_path: package.manifest_path.clone().into(),
+                    });
+                }
+            }
+        }
+        Some(Arc::new(CargoWorkspaceTargets { packages, by_source }))
+    };
+    if is_watched_path(workspace) {
+        let key = format!("{}\n{}\n{generation}", cargo.display(), settings.languages.rust.toolchain);
+        cached_probe(&CARGO_TARGETS, workspace, "cargo-targets", key, &inputs, query)
+    } else {
+        query()
+    }
+}
 
 /// `locked`: `cargo metadata --locked`, which fails instead of writing a Cargo.lock.
 fn rust_groups(
@@ -1683,6 +1912,106 @@ mod jdk_tests {
 }
 
 #[cfg(test)]
+mod cargo_target_tests {
+    use super::*;
+
+    #[test]
+    fn cargo_targets_include_a_sibling_packages_declared_source_path() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        for (dir, manifest) in [
+            (
+                "a",
+                "[package]\nname = 'a'\nversion = '0.1.0'\n[workspace]\n[[example]]\nname = 'shared'\npath = '../b/src/main.rs'\n",
+            ),
+            ("b", "[package]\nname = 'b'\nversion = '0.1.0'\n[workspace]\n"),
+        ] {
+            std::fs::create_dir_all(root.join(dir).join("src")).unwrap();
+            std::fs::write(root.join(dir).join("Cargo.toml"), manifest).unwrap();
+            std::fs::write(root.join(dir).join("src/main.rs"), "fn main() {}").unwrap();
+        }
+        let _watch = watch_library_root(root);
+        let scopes = [(root.to_path_buf(), Settings::default())];
+        let targets = cargo_targets_for_file(&scopes, &root.join("b/src/main.rs"), &CancellationToken::new()).unwrap();
+        assert!(targets.complete);
+        let mut actual: Vec<_> =
+            targets.targets.iter().map(|t| (t.package_name.as_str(), t.name.as_str(), t.kind)).collect();
+        actual.sort_by_key(|(package, _, _)| *package);
+        assert_eq!(actual, [("a", "shared", CargoTargetKind::Example), ("b", "b", CargoTargetKind::Bin)]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cargo_targets_keep_matches_when_an_attached_roots_toolchain_fails() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let project = tempfile::tempdir().unwrap();
+        let primary = project.path().join("primary");
+        let linked = project.path().join("linked");
+        for package in [&primary, &linked.join("nested")] {
+            std::fs::create_dir_all(package.join("src")).unwrap();
+            std::fs::write(package.join("Cargo.toml"), "[package]\nname = 'app'\nversion = '0.1.0'\n").unwrap();
+            std::fs::write(package.join("src/main.rs"), "fn main() {}").unwrap();
+        }
+        let cargo = linked.join("toolchain/bin/cargo");
+        std::fs::create_dir_all(cargo.parent().unwrap()).unwrap();
+        std::fs::write(&cargo, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut settings = Settings::default();
+        settings.languages.rust.toolchain = "toolchain".into();
+        let file = primary.join("src/main.rs");
+        let scopes = [(primary, Settings::default()), (linked, settings)];
+        let targets = cargo_targets_for_file(&scopes, &file, &CancellationToken::new()).unwrap();
+        assert!(!targets.complete);
+        assert_eq!(targets.targets.len(), 1);
+        assert_eq!(targets.targets[0].kind, CargoTargetKind::Bin);
+    }
+
+    #[test]
+    fn cargo_targets_follow_manifest_paths_and_refresh_after_manifest_edits() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/rust-cargo-targets");
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for relative in [
+            "Cargo.toml",
+            "src/bin/tool/main.rs",
+            "examples/aa/bb.rs",
+            "examples/disabled.rs",
+            "tests/declared/case.rs",
+            "tests/disabled.rs",
+            "benches/custom/run.rs",
+        ] {
+            let destination = root.join(relative);
+            std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
+            std::fs::copy(fixture.join(relative), destination).unwrap();
+        }
+        let _watch = watch_library_root(root);
+        let scopes = [(root.to_path_buf(), Settings::default())];
+        let cancel = CancellationToken::new();
+        let targets = |file: &str| cargo_targets_for_file(&scopes, &root.join(file), &cancel).unwrap().targets;
+        for (file, kind, name) in [
+            ("examples/aa/bb.rs", CargoTargetKind::Example, "bb"),
+            ("src/bin/tool/main.rs", CargoTargetKind::Bin, "tool"),
+            ("tests/declared/case.rs", CargoTargetKind::Test, "declared-test"),
+            ("benches/custom/run.rs", CargoTargetKind::Bench, "declared-bench"),
+        ] {
+            let found = targets(file);
+            assert_eq!(found.len(), 1, "{file}");
+            assert_eq!((found[0].kind, found[0].name.as_str()), (kind, name));
+            assert_eq!(found[0].package_name, "cargo-targets");
+            assert_eq!(&*found[0].manifest_path, canonical_or_owned(&root.join("Cargo.toml")));
+        }
+        assert!(targets("examples/disabled.rs").is_empty());
+        assert!(targets("tests/disabled.rs").is_empty());
+        let manifest = root.join("Cargo.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(&manifest, text.replace("name = \"bb\"", "name = \"renamed-example\"")).unwrap();
+        invalidate_watched_paths(root, &[], &[manifest], &[], false);
+        assert_eq!(targets("examples/aa/bb.rs")[0].name, "renamed-example");
+    }
+}
+
+#[cfg(test)]
 mod go_cache_tests {
     use super::*;
 
@@ -1698,7 +2027,7 @@ mod go_cache_tests {
             std::fs::create_dir_all(&member).unwrap();
             std::fs::write(member.join(marker), "").unwrap();
         }
-        let roots = library_project_roots(root, &CancellationToken::new());
+        let roots = library_project_roots(root, &|_| false, &CancellationToken::new());
         for member in ["packages/web", "crates/api", "go"] {
             assert!(roots.contains(&root.join("nested/very/deep").join(member)), "{member}");
         }
@@ -1730,7 +2059,7 @@ mod go_cache_tests {
         settings.languages.rust.stdlib = "stdlib".into();
         let cancel = CancellationToken::new();
         std::thread::scope(|scope| {
-            let task = scope.spawn(|| project_libraries_stream(root, &settings, &[], &cancel, &|_| {}));
+            let task = scope.spawn(|| project_libraries_stream(root, &settings, &[], &|_| false, &cancel, &|_| {}));
             let deadline = Instant::now() + Duration::from_secs(5);
             while !started.is_file() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(5));
@@ -1907,11 +2236,12 @@ mod go_cache_tests {
         let (tx, rx) = mpsc::channel();
         std::thread::scope(|scope| {
             let task = scope.spawn(|| {
-                project_libraries_stream(root, &settings, &deps, &cancel, &|g| {
+                project_libraries_stream(root, &settings, &deps, &|_| false, &cancel, &|g| {
                     tx.send(g).unwrap();
                 })
             });
-            let deadline = Instant::now() + Duration::from_secs(5);
+            // Generous: a loaded machine can take seconds to start the processes.
+            let deadline = Instant::now() + Duration::from_secs(30);
             let mut kinds = Vec::new();
             while Instant::now() < deadline
                 && !(kinds.contains(&"nodeModules".to_owned())
@@ -1922,12 +2252,14 @@ mod go_cache_tests {
                     kinds.extend(groups.into_iter().map(|g| g.kind));
                 }
             }
+            let cancelled = Instant::now();
             cancel.cancel();
             task.join().unwrap();
             assert!(started.is_file(), "cargo query should have started");
             assert!(kinds.contains(&"nodeModules".to_owned()));
             assert!(kinds.contains(&"maven".to_owned()));
-            assert!(Instant::now() < deadline, "cancellation should stop the graph query promptly");
+            // The fake cargo sleeps for 60 s: only cancellation ends the query this soon.
+            assert!(cancelled.elapsed() < Duration::from_secs(10), "cancellation should stop the graph query promptly");
         });
     }
 

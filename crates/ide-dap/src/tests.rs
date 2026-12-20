@@ -131,6 +131,7 @@ struct Script {
     child_request: Option<Value>,
     ignore_configuration_done: bool,
     source_path: Option<String>,
+    library_frame: Option<Value>,
     /// Fail each `stackTrace` request whose frames include this one (java-debug, one frame's source lookup throwing).
     failing_frame: Option<u64>,
     /// Report this process id in the adapter's `process` event (the program being debugged).
@@ -140,6 +141,10 @@ struct Script {
     /// Send one more output event right after the `terminated` event (a program still logging
     /// while it shuts down).
     output_after_terminate: bool,
+    /// Send `terminated` when the program whose pid was reported is gone, without `exited`
+    /// (java-debug after the IDE signals the JVM). Unix only: the script polls the pid with `kill`.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    terminated_when_debuggee_exits: bool,
     /// Advertise `supportsTerminateRequest` (java-debug does not, so Stop signals the program).
     supports_terminate: bool,
     /// Answer `setBreakpoints` with unverified breakpoints and no reason (LLDB before the code loads).
@@ -233,10 +238,12 @@ impl Default for Script {
             child_request: None,
             ignore_configuration_done: false,
             source_path: None,
+            library_frame: None,
             failing_frame: None,
             debuggee_pid: None,
             java_process_id: false,
             output_after_terminate: false,
+            terminated_when_debuggee_exits: false,
             supports_terminate: true,
             hold_set_breakpoints: 0,
             continued_after_stop: false,
@@ -530,13 +537,27 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
                         json!({"type": "event", "event": "process", "body": {"name": "prog", "systemProcessId": pid}})
                     };
                     send!(event);
+                    #[cfg(unix)]
+                    if script.terminated_when_debuggee_exits {
+                        let w = w.clone();
+                        tokio::spawn(async move {
+                            while unsafe { libc::kill(pid as i32, 0) } == 0 {
+                                tokio::time::sleep(Duration::from_millis(10)).await;
+                            }
+                            let event = json!({"type": "event", "seq": 999_998, "event": "terminated"});
+                            let _ = framing::write_message(&mut *w.lock().await, &serde_json::to_vec(&event).unwrap())
+                                .await;
+                        });
+                    }
                 }
                 send!(json!({"type": "event", "event": "output", "body": {"category": "stdout", "output": "hello\n"}}));
                 let two_threads =
                     script.java_resume_during_request.as_ref().is_some_and(|(command, _)| *command == "variables");
-                send!(
-                    json!({"type": "event", "event": "stopped", "body": {"reason": "breakpoint", "threadId": 1, "allThreadsStopped": !two_threads}})
-                );
+                let mut stop = json!({"reason": "breakpoint", "threadId": 1, "allThreadsStopped": !two_threads});
+                if script.library_frame.is_some() {
+                    stop["hitBreakpointIds"] = json!([1]);
+                }
+                send!(json!({"type": "event", "event": "stopped", "body": stop}));
                 if two_threads {
                     send!(
                         json!({"type": "event", "event": "stopped", "body": {"reason": "breakpoint", "threadId": 2, "allThreadsStopped": false}})
@@ -570,6 +591,13 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
                 } else {
                     ok!(msg, json!({"threads": [{"id": 1, "name": "MainThread"}]}));
                 }
+            }
+            "source" => ok!(msg, json!({"content": "package demo; public class OrderBook {}"})),
+            "stackTrace" if let Some(frame) = &script.library_frame => {
+                ok!(
+                    msg,
+                    json!({"stackFrames": [frame, {"id": 11, "name": "App.main", "line": 6, "source": {"path": "/p/App.java"}}]})
+                );
             }
             "stackTrace" if let Some(bad) = script.failing_frame => {
                 let start = msg["arguments"]["startFrame"].as_u64().unwrap();
@@ -1105,7 +1133,7 @@ async fn full_protocol_flow() {
 
     h.manager.resume(id, 1).await.unwrap();
     h.wait_event(|e| matches!(e, DebugEvent::Continued { thread_id: 1, .. })).await;
-    h.wait_event(|e| matches!(e, DebugEvent::Exited { code: 3 })).await;
+    h.wait_event(|e| matches!(e, DebugEvent::Exited { code: 3, .. })).await;
     h.wait_event(|e| matches!(e, DebugEvent::Terminated)).await;
     for _ in 0..100 {
         if h.manager.sessions(None).is_empty() {
@@ -1232,6 +1260,79 @@ async fn run_in_terminal_answers_cursor_position_queries() {
         })
         .collect();
     assert!(!output.contains("\x1b[6n"), "{output:?}");
+}
+
+/// java-analyzer starts the JVM through `runInTerminal`, with the classpath it shortened (an
+/// `@argfile` or a manifest jar): the console shows that line, not the one the launch planned.
+#[tokio::test]
+async fn java_analyzer_echo_is_the_command_line_actually_run() {
+    #[cfg(unix)]
+    let program: Vec<String> = vec!["sh".into(), "-c".into(), "echo started".into()];
+    #[cfg(windows)]
+    let program: Vec<String> = vec!["cmd".into(), "/c".into(), "echo started".into()];
+    let h = harness(Script { run_in_terminal: Some(program.clone()), ..Script::default() });
+    h.start(LaunchConfig {
+        adapter: crate::adapter::JAVA_ANALYZER.into(),
+        extra_json: Some(r#"{"__launchEcho": "java -cp a.jar;b.jar;c.jar Main"}"#.into()),
+        ..config()
+    })
+    .await
+    .unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Output { output, .. } if output.contains("started"))).await;
+    let console: Vec<String> = h
+        .events
+        .lock()
+        .iter()
+        .filter_map(|e| match e {
+            IdeEvent::Debug { event: DebugEvent::Output { category, output }, .. } if category == "console" => {
+                Some(output.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    let shown = crate::session::command_line_text(&program[0], &program[1..]);
+    assert_eq!(console, [format!("{shown}\n")]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn java_analyzer_echo_survives_failure_before_run_in_terminal() {
+    let h = harness(Script { startup_error: Some("could not launch JVM"), ..Script::default() });
+    let error = h
+        .start(LaunchConfig {
+            adapter: crate::adapter::JAVA_ANALYZER.into(),
+            extra_json: Some(r#"{"__launchEcho": "java -cp x Main"}"#.into()),
+            ..config()
+        })
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("could not launch JVM"), "{error}");
+    assert!(h.events.lock().iter().any(|e| matches!(
+        e,
+        IdeEvent::Debug { event: DebugEvent::Output { category, output }, .. }
+            if category == "console" && output == "java -cp x Main\n"
+    )));
+}
+
+/// An adapter that starts the program itself (java-debug) prints the planned line at once.
+#[tokio::test]
+async fn launch_echo_of_other_adapters_is_printed_at_start() {
+    let h = harness(Script::default());
+    h.start(LaunchConfig { extra_json: Some(r#"{"__launchEcho": "java -cp x Main"}"#.into()), ..config() })
+        .await
+        .unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Output { category, output } if category == "console" && output == "java -cp x Main\n"))
+        .await;
+}
+
+#[test]
+fn command_line_text_quotes_like_the_frontend() {
+    use crate::session::command_line_text;
+    let args = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        command_line_text("C:\\Program Files\\Java\\bin\\java.exe", &args(&["@C:\\t\\cp.argfile", "Main"])),
+        "\"C:\\\\Program Files\\\\Java\\\\bin\\\\java.exe\" @C:\\t\\cp.argfile Main"
+    );
+    assert_eq!(command_line_text("java", &args(&["", "a \"b\""])), "java \"\" \"a \\\"b\\\"\"");
 }
 
 #[test]
@@ -1826,8 +1927,8 @@ async fn sessions_deliver_events_to_their_owner_only() {
 
 #[test]
 fn debug_server_is_taken_from_launch_arguments() {
-    let local = |port| Some(DebugServer { host: None, port });
-    let remote = |host: &str, port| Some(DebugServer { host: Some(host.into()), port });
+    let local = |port| Some(DebugServer { host: None, port, preamble: None });
+    let remote = |host: &str, port| Some(DebugServer { host: Some(host.into()), port, preamble: None });
     let mut args = json!({"name": "x", "debugServer": 4711, "mainClass": "a.B"});
     assert_eq!(take_debug_server(&mut args).unwrap(), local(4711));
     assert!(args.get("debugServer").is_none());
@@ -1843,6 +1944,11 @@ fn debug_server_is_taken_from_launch_arguments() {
     assert!(take_debug_server(&mut json!({"debugServer": 70000})).is_err());
     assert!(take_debug_server(&mut json!({"debugServer": "host:"})).is_err());
     assert!(take_debug_server(&mut json!({"debugServer": "host:abc"})).is_err());
+    // java-debug's session token, which the IDE adds: sent on connecting, never to the adapter.
+    let mut args = json!({"debugServer": 4711, crate::DEBUG_SERVER_PREAMBLE: "JavaDebug-Auth: t\r\n\r\n"});
+    let server = take_debug_server(&mut args).unwrap().unwrap();
+    assert_eq!(server.preamble.as_deref(), Some("JavaDebug-Auth: t\r\n\r\n"));
+    assert_eq!(args, json!({}));
 }
 
 #[test]
@@ -2852,6 +2958,42 @@ async fn java_windows_source_paths_for_launch_and_attach() {
 }
 
 #[tokio::test]
+async fn library_frame_follows_the_hit_breakpoint_and_steps_on_its_own_thread() {
+    let frame = json!({"id": 10, "name": "OrderBook.place", "line": 14, "presentationHint": "subtle"});
+    let h = harness(Script { library_frame: Some(frame), ..Script::default() });
+    let file = PathBuf::from("/cache/java-analyzer/sources/src/1234567890abcdef/demo/OrderBook.java");
+    h.manager.set_breakpoints(&h.owner.key, file.clone(), vec![bp(13)]).await.unwrap();
+    let id = h.start(LaunchConfig { adapter: "java-analyzer".into(), ..config() }).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Stopped { .. })).await;
+    let frames = h.manager.stack_trace(id, 1).await.unwrap();
+    assert_eq!(frames[0].path.as_deref(), Some(file.as_path()));
+    assert_eq!(frames[0].line, 13);
+    assert!(frames[1].path.as_deref().unwrap().ends_with("App.java"));
+    assert!(h.manager.stack_trace(id, 2).await.unwrap()[0].path.is_none());
+    h.manager.step(id, 1, StepKind::Over).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Stopped { reason, .. } if reason == "step")).await;
+    assert_eq!(h.manager.stack_trace(id, 1).await.unwrap()[0].path.as_deref(), Some(file.as_path()));
+    h.manager.stop(id).await.unwrap();
+}
+
+#[tokio::test]
+async fn library_frame_without_a_breakpoint_reads_the_referenced_source_once() {
+    let frame = json!({"id": 10, "name": "OrderBook.place", "line": 14,
+        "source": {"name": "OrderBook.java", "sourceReference": 7, "origin": "orders-sources.jar"}});
+    let h = harness(Script { library_frame: Some(frame), ..Script::default() });
+    let id = h.start(LaunchConfig { adapter: "java-analyzer".into(), ..config() }).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Stopped { .. })).await;
+    let frames = h.manager.stack_trace(id, 1).await.unwrap();
+    let path = frames[0].path.as_deref().unwrap();
+    assert!(path.ends_with("OrderBook.java"));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "package demo; public class OrderBook {}");
+    assert_eq!(h.manager.stack_trace(id, 1).await.unwrap()[0].path, frames[0].path);
+    assert_eq!(requests(&h, "source").len(), 1);
+    assert_eq!(h.request("source")["arguments"]["sourceReference"], 7);
+    h.manager.stop(id).await.unwrap();
+}
+
+#[tokio::test]
 async fn java_stack_frames_without_breakpoints_normalize_windows_paths() {
     for (returned, expected) in [
         (r"C:\work\Other.java", "C:/work/Other.java"),
@@ -3163,6 +3305,45 @@ async fn a_second_stop_kills_the_program_instead_of_waiting() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(exited.load(Ordering::Acquire), "the second Stop killed the program");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stop_reports_the_signal_as_the_exit_when_the_adapter_sends_no_exited() {
+    let mut child = std::process::Command::new("python3").args(["-c", "import time; time.sleep(30)"]).spawn().unwrap();
+    let pid = child.id();
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    let h = harness(Script {
+        debuggee_pid: Some(pid),
+        supports_terminate: false,
+        continued_after_stop: true,
+        terminated_when_debuggee_exits: true,
+        ..Default::default()
+    });
+    let id = h.start(config()).await.unwrap();
+    let session = h.manager.session(id).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while session.debuggee_pid.load(Ordering::Acquire) != i64::from(pid) || session.suspended.get() {
+        assert!(Instant::now() < deadline, "the program never reached the running state");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    h.manager.stop(id).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Exited { code: 143, signal: Some(15) })).await;
+    h.wait_event(|e| matches!(e, DebugEvent::Terminated)).await;
+    let events = h.events.lock();
+    let debug: Vec<&DebugEvent> = events
+        .iter()
+        .filter_map(|e| match e {
+            IdeEvent::Debug { event, .. } => Some(event),
+            _ => None,
+        })
+        .collect();
+    let exited = debug.iter().position(|e| matches!(e, DebugEvent::Exited { code: 143, signal: Some(15) })).unwrap();
+    let terminated = debug.iter().position(|e| matches!(e, DebugEvent::Terminated)).unwrap();
+    assert!(exited < terminated, "exited must come before terminated: {debug:?}");
+    assert_eq!(debug.iter().filter(|e| matches!(e, DebugEvent::Exited { .. })).count(), 1);
 }
 
 #[cfg(unix)]
@@ -4221,6 +4402,10 @@ async fn stop_detaches_from_an_attached_program() {
     assert!(alive, "Stop killed the attached program");
     assert!(!h.commands().contains(&"terminate".to_owned()));
     assert_eq!(h.request("disconnect")["arguments"]["terminateDebuggee"], false);
+    assert!(
+        !h.events.lock().iter().any(|e| matches!(e, IdeEvent::Debug { event: DebugEvent::Exited { .. }, .. })),
+        "detaching from an attached program must not report its exit"
+    );
 }
 
 /// Xcode Debug: lldb-dap attaches to the app a run launched suspended. Stop ends the app through

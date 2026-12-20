@@ -1,5 +1,5 @@
 /** Actions of the project view (Find Action, keymap, other features via `executeAction`). */
-import { activeEditor, focusedCellEditor } from "@/editor/api";
+import { activeEditor, focusedCellEditor, libraryNavigationOrigin } from "@/editor/api";
 import { executeAction, getAction, registerActions, type Action } from "@/platform/actions";
 import { getContext } from "@/platform/context";
 import { call, commands } from "@/platform/ipc";
@@ -58,11 +58,13 @@ import {
   expandAll,
   expandSelected,
   hasVisibleSelection,
+  modeAvailable,
   modeShows,
-  reloadAll,
+  reloadProjectFromDisk,
   revealPath,
   setViewMode,
   setViewOption,
+  segmentTarget,
   showIndividualFolders,
   useProjectTree,
 } from "./store";
@@ -79,7 +81,7 @@ function nodesFrom(arg: unknown): ProjectNode[] {
   return paths.map((p) => {
     const key = model.keyOfPath.get(p);
     const n = key ? model.byKey.get(key) : undefined;
-    if (n && n.path === p) return n;
+    if (n) return segmentTarget(n, p);
     const dir = useProjectTree.getState().listings.has(p);
     return {
       key: p,
@@ -119,15 +121,24 @@ function showProjectView(focus: boolean) {
   }
 }
 
+/** The active tab's own spelling of its file's path: a file opened through a symlink is revealed there. */
+function activeTabPath(): string | null {
+  const editor = maybeEditorService();
+  return editor?.activeInput?.()?.path ?? editor?.activePath() ?? null;
+}
+
+/** The panes Select Opened File may switch to, in the order it tries them. */
+const PANES = ["project", "solution", "scratches"] as const;
+
 /** Selects `path` (default: the active editor's file) in the project view. */
 export function selectInProjectView(path?: string | null, focus = true, expand = false) {
-  const target = path ?? maybeEditorService()?.activePath() ?? null;
+  const target = path ?? activeTabPath();
   if (!target) return false;
-  // Hidden from the Project pane (Show Scratches and Consoles off), a scratch shows in its own pane.
-  if (!modeShows(target))
-    setViewMode(modeShows(target, "project") || !modeShows(target, "scratches") ? "project" : "scratches");
+  // Hidden from the Project pane (Show Scratches and Consoles off), a scratch shows in its own pane;
+  // a decompiled type of a .NET project shows under a project's Dependencies in the Solution pane.
+  if (!modeShows(target)) setViewMode(PANES.find((mode) => modeShows(target, mode)) ?? "project");
   showProjectView(focus);
-  return revealPath(target, focus, true, expand);
+  return revealPath(target, focus, { explain: true, expand, from: libraryNavigationOrigin(target) });
 }
 
 /**
@@ -136,8 +147,8 @@ export function selectInProjectView(path?: string | null, focus = true, expand =
  * menu groups), the navigation bar, Finder / Explorer and the terminal.
  */
 export function selectInTargets(path: string): MenuItem[] {
-  const { unity } = useProjectTree.getState();
-  const views: MenuItem[] = VIEW_MODES.filter(([mode]) => mode !== "unity" || unity).map(([mode, label]) => ({
+  const state = useProjectTree.getState();
+  const views: MenuItem[] = VIEW_MODES.filter(([mode]) => modeAvailable(state, mode)).map(([mode, label]) => ({
     label,
     disabled: !modeShows(path, mode),
     run: () => {
@@ -162,7 +173,7 @@ export function selectInTargets(path: string): MenuItem[] {
       performOnSelect: true,
     },
     ...menuGroupItems("selectIn", { paths: [path] }),
-    ...(getAction("navigate.navigationBar") && maybeEditorService()?.activePath() === path
+    ...(getAction("navigate.navigationBar") && activeTabPath() === path
       ? [{ kind: "action" as const, action: "navigate.navigationBar", label: "Navigation Bar" }]
       : []),
     ...(canRevealInFileManager()
@@ -239,8 +250,17 @@ export function registerProjectActions(): () => void {
     id: `project.option.${key}`,
     title: tx`Project View: ${txPart(label)}`,
     category: "View",
-    // IDEA's former name of Always Select Opened File.
-    keywords: ["project", "tree", "toggle", ...(key === "autoscrollFromSource" ? ["autoscroll from source"] : [])],
+    ...(key === "showUnityMetaWarnings" ? { when: "unity.project", visibleWhen: "unity.project" } : {}),
+    // Only the Solution pane has files its projects leave out.
+    ...(key === "showAllFiles" ? { enabled: () => useProjectTree.getState().mode === "solution" } : {}),
+    // IDEA's former names of Always Select Opened File and Open Files with Single Click.
+    keywords: [
+      "project",
+      "tree",
+      "toggle",
+      ...(key === "autoscrollFromSource" ? ["autoscroll from source"] : []),
+      ...(key === "singleClickOpen" ? ["autoscroll to source"] : []),
+    ],
     toggled: () => isToggled(key),
     run: () => flipToggle(key),
   }));
@@ -283,7 +303,7 @@ export function registerProjectActions(): () => void {
           return void selectInProjectView(path, true, !!opts?.expand);
         }
         const lead = leadNode();
-        const target = maybeEditorService()?.activePath() ?? (lead?.virtualFolder ? null : lead?.path);
+        const target = activeTabPath() ?? (lead?.virtualFolder ? null : lead?.path);
         if (target) showSelectIn(target);
       },
     },
@@ -742,7 +762,7 @@ export function registerProjectActions(): () => void {
       icon: "refresh",
       when: OPEN,
       keywords: ["synchronize", "refresh"],
-      run: reloadAll,
+      run: reloadProjectFromDisk,
     },
     ...toggles,
     ...modes,

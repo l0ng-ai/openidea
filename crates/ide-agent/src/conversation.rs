@@ -56,6 +56,39 @@ impl Conversation {
             .collect()
     }
 
+    /// Subagent cards, with the session whose timeline holds each one.
+    pub fn saved_subagent_cards(&self) -> Vec<(Session, AgentEntry)> {
+        let mut cards = Vec::new();
+        let mut take = |owner: Session, timeline: &Timeline| {
+            cards.extend(
+                timeline
+                    .entries
+                    .iter()
+                    .filter(|e| matches!(e, AgentEntry::Subagent { .. }))
+                    .cloned()
+                    .map(|entry| (owner.clone(), entry)),
+            );
+        };
+        take(None, &self.main);
+        for sub in &self.subagents {
+            take(Some(sub.id.clone()), &sub.timeline);
+        }
+        cards
+    }
+
+    /// Replaces the saved subagent conversations and cards, leaving the main transcript.
+    pub fn restore_subagents(&mut self, subagents: Vec<SavedSubagent>, cards: Vec<(Session, AgentEntry)>) {
+        self.subagents = subagents
+            .into_iter()
+            .map(|s| Subagent { id: s.id, parent: s.parent, timeline: Timeline::from_entries(s.entries) })
+            .collect();
+        for (owner, entry) in cards {
+            if let Some(timeline) = self.timeline_mut(&owner) {
+                timeline.upsert_subagent_card(entry);
+            }
+        }
+    }
+
     pub fn timeline(&self, session: &Session) -> Option<&Timeline> {
         match session {
             None => Some(&self.main),
@@ -203,6 +236,11 @@ impl Conversation {
         let keep: Vec<bool> = self.subagents.iter().map(|s| s.parent.is_some() || shown(self, &s.id)).collect();
         let mut keep = keep.into_iter();
         self.subagents.retain(|_| keep.next().unwrap_or(true));
+    }
+
+    /// Records permission wait latency onto the matching tool call in `session`.
+    pub fn record_permission_wait(&mut self, session: &Session, tool_call_id: &str, wait_ms: u32) -> Option<usize> {
+        self.timeline_mut(session)?.record_permission_wait(tool_call_id, wait_ms)
     }
 
     /// Settles what an ended turn of the task left open. Subagents work on (in the background),

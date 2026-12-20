@@ -97,7 +97,9 @@ impl Flow {
         let paths = files.iter().map(|f| self.root.join(f)).collect();
         ops::vcs::vcs_stage(&self.host, WINDOW, paths).await.unwrap();
         let options = CommitOptions { run_hooks: true, ..Default::default() };
-        ops::vcs::vcs_commit(&self.host, WINDOW, None, message.into(), options).await.unwrap()
+        ops::vcs::vcs_commit(&self.host, WINDOW, None, message.into(), options, ide_core::RequestId::next())
+            .await
+            .unwrap()
     }
 
     async fn head(&self) -> ide_vcs::Commit {

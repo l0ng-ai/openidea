@@ -2,7 +2,7 @@
 use super::api::{PluginApi, PromptEntry, Waiter};
 use super::{CommandAnswer, EventQueue, PluginEvent, PluginHost, WindowRequest};
 use ide_core::{CancellationToken, IdeError, IdeResult};
-use ide_plugin::{ContentTab, ContentTabReply, HostError, WorkbenchEvent};
+use ide_plugin::{ContentTab, ContentTabReply, HostError, WorkbenchEvent, validate_diff, validate_label};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -115,12 +115,6 @@ impl PluginRunOutputHandle {
     }
 }
 
-pub(super) fn label(value: &str, max: usize) -> Result<(), HostError> {
-    if value.is_empty() || value.encode_utf16().count() > max || value.chars().any(char::is_control) {
-        return Err(HostError::Invalid(format!("expected 1-{max} characters without controls")));
-    }
-    Ok(())
-}
 fn body(value: &str) -> Result<(), HostError> {
     if value.encode_utf16().count() > 1 << 20 || value.contains('\0') {
         return Err(HostError::Invalid("content too large or contains NUL".into()));
@@ -128,30 +122,30 @@ fn body(value: &str) -> Result<(), HostError> {
     Ok(())
 }
 pub(super) fn validate_tab(tab: &ContentTab) -> Result<(), HostError> {
-    label(&tab.key, 128)?;
-    label(&tab.title, 256)?;
+    validate_label(&tab.key, 128)?;
+    validate_label(&tab.title, 256)?;
     body(&tab.content)?;
     if let Some(name) = &tab.file_name {
-        label(name, 256)?;
+        validate_label(name, 256)?;
         if name.contains(['/', '\\']) {
             return Err(HostError::Invalid("file-name cannot contain separators".into()));
         }
     }
     if let Some(language) = &tab.language {
-        label(language, 64)?;
+        validate_label(language, 64)?;
     }
     if tab.actions.len() > 16 || tab.actions.iter().filter(|a| a.save).count() > 1 {
         return Err(HostError::Invalid("at most 16 actions and one Save action".into()));
     }
     let mut ids = std::collections::BTreeSet::new();
     for action in &tab.actions {
-        label(&action.id, 64)?;
-        label(&action.label, 128)?;
+        validate_label(&action.id, 64)?;
+        validate_label(&action.label, 128)?;
         if !ids.insert(&action.id) {
             return Err(HostError::Invalid("duplicate action id".into()));
         }
         if let Some(icon) = &action.icon {
-            label(icon, 128)?;
+            validate_label(icon, 128)?;
         }
     }
     Ok(())
@@ -165,50 +159,6 @@ pub(super) fn validate_reply(reply: &ContentTabReply) -> Result<(), HostError> {
     }
     if let Some(diff) = &reply.diff {
         validate_diff(diff)?;
-    }
-    Ok(())
-}
-
-/// Largest side of a plugin diff, in UTF-16 code units (earlier hosts allowed 1 MiB).
-pub(super) const MAX_DIFF_SIDE: usize = 8 << 20;
-
-fn diff_side(value: &str, side: &str) -> Result<(), HostError> {
-    if value.contains('\0') {
-        return Err(HostError::Invalid(format!("the {side} side of the diff contains NUL")));
-    }
-    if value.encode_utf16().count() > MAX_DIFF_SIDE {
-        return Err(HostError::Invalid(format!("diff too large: the {side} side is over {} MiB", MAX_DIFF_SIDE >> 20)));
-    }
-    Ok(())
-}
-
-pub(super) fn validate_diff(diff: &ide_plugin::ContentDiff) -> Result<(), HostError> {
-    validate_diff_parts([Some(&diff.left), Some(&diff.right)], [&diff.left_label, &diff.right_label], &diff.title)
-}
-
-/// A `None` side doesn't exist (an added or deleted file); at least one side does.
-pub(super) fn validate_file_diff(diff: &ide_plugin::FileDiff) -> Result<(), HostError> {
-    validate_diff_parts([diff.left.as_ref(), diff.right.as_ref()], [&diff.left_label, &diff.right_label], &diff.title)
-}
-
-fn validate_diff_parts(
-    sides: [Option<&String>; 2],
-    labels: [&Option<String>; 2],
-    title: &Option<String>,
-) -> Result<(), HostError> {
-    if sides.iter().all(Option::is_none) {
-        return Err(HostError::Invalid("a diff needs at least one side".into()));
-    }
-    for (value, side) in sides.into_iter().zip(["left", "right"]) {
-        if let Some(value) = value {
-            diff_side(value, side)?;
-        }
-    }
-    for value in labels.into_iter().flatten() {
-        label(value, 128)?;
-    }
-    if let Some(title) = title {
-        label(title, 256)?;
     }
     Ok(())
 }
@@ -328,7 +278,7 @@ impl PluginHost {
         plugin: &str,
         action: ide_plugin::ContentTabAction,
     ) -> IdeResult<()> {
-        let tabs = self.shared.content_tabs.lock();
+        let mut tabs = self.shared.content_tabs.lock();
         let tab = tabs
             .get(&(plugin.into(), client.into(), action.key.clone()))
             .ok_or_else(|| IdeError::not_found("unknown content tab"))?;
@@ -336,8 +286,16 @@ impl PluginHost {
             return Err(IdeError::invalid("unknown content action"));
         }
         body(&action.content).map_err(|e| IdeError::invalid(e.to_string()))?;
-        label(&action.request_id, 128).map_err(|e| IdeError::invalid(e.to_string()))?;
-        drop(tabs);
+        validate_label(&action.request_id, 128).map_err(|e| IdeError::invalid(e.to_string()))?;
+        let close = action.content.is_empty()
+            && tab.read_only
+            && tab.content.is_empty()
+            && self.shared.ui.items(super::ui_points::DOCUMENT_SESSIONS, Some(plugin)).iter().any(|rule| {
+                rule.decl["closeAction"] == action.action
+                    && tab.actions.iter().any(|a| rule.decl["loadAction"] == a.id && !a.save)
+                    && tab.actions.iter().any(|a| a.id == action.action && !a.save)
+                    && tab.actions.iter().any(|a| a.save)
+            });
         let mut pending = self.shared.content_requests.lock();
         pending.retain(|_, (_, created)| created.elapsed() < Duration::from_secs(15));
         if pending.keys().filter(|(p, w, _)| p == plugin && w == client).count() >= 32 {
@@ -345,10 +303,16 @@ impl PluginHost {
         }
         pending.insert((plugin.into(), client.into(), action.request_id.clone()), (action.key.clone(), Instant::now()));
         drop(pending);
+        // Release the slot only after accepting the close. Single-use session keys
+        // must not count against the per-window limit once the tab has gone.
+        if close {
+            tabs.remove(&(plugin.into(), client.into(), action.key.clone()));
+        }
+        drop(tabs);
         self.post_owned_event(plugin, client, WorkbenchEvent::ContentTabAction(action));
         Ok(())
     }
-    fn post_owned_event(&self, plugin: &str, client: &str, event: WorkbenchEvent) {
+    pub(super) fn post_owned_event(&self, plugin: &str, client: &str, event: WorkbenchEvent) {
         if self.shared.client_closed(client) {
             return;
         }
@@ -391,38 +355,122 @@ pub(super) fn configurations_declaration(
 }
 
 impl PluginHost {
+    /// Whether the caller is currently executing on `plugin`'s actor thread.
+    pub(crate) fn on_plugin_thread(&self, plugin: &str) -> bool {
+        let Ok(loaded) = self.get(plugin) else { return false };
+        loaded.runtime.lock().as_ref().is_some_and(|actor| actor.is_current_thread())
+    }
+
+    fn plugin_declares_run_configurations(&self, plugin: &str, root: &std::path::Path) -> bool {
+        if !self.shared.workspace().is_some_and(|w| w.trusted(root)) {
+            return false;
+        }
+        let Ok(loaded) = self.get(plugin) else { return false };
+        if loaded.dev_root.as_deref().is_some_and(|r| r != root) {
+            return false;
+        }
+        self.ui.items("runConfigurations", Some(plugin)).into_iter().any(|d| {
+            d.decl["files"]
+                .as_array()
+                .is_some_and(|files| files.iter().filter_map(|f| f.as_str()).any(|f| root.join(f).is_file()))
+        })
+    }
+
     /// Refreshes configuration exports on the same listing path as static detectors.
     pub fn refresh_run_configurations(&self, root: &std::path::Path) {
         if !self.shared.workspace().is_some_and(|w| w.trusted(root)) {
             return;
         }
+        let plugins = self.plugins.read();
         let owners: std::collections::BTreeSet<_> = self
             .ui
             .items("runConfigurations", None)
             .into_iter()
             .filter(|d| {
-                d.decl["files"]
-                    .as_array()
-                    .is_some_and(|files| files.iter().filter_map(|f| f.as_str()).any(|f| root.join(f).is_file()))
+                plugins.get(&d.plugin_id).is_some_and(|p| p.dev_root.as_deref().is_none_or(|r| r == root))
+                    && d.decl["files"]
+                        .as_array()
+                        .is_some_and(|files| files.iter().filter_map(|f| f.as_str()).any(|f| root.join(f).is_file()))
             })
             .map(|d| d.plugin_id)
             .collect();
+        drop(plugins);
         self.shared.run_configurations.write().retain(|(p, r), _| r != root || owners.contains(p));
         for plugin in owners {
-            let project = root.to_path_buf();
-            let invocation = ide_plugin::Invocation { workspace_root: Some(project.clone()), ..Default::default() };
-            let result = self.code_call(&plugin, invocation, "run-configurations", |rt, ctx| {
-                rt.run_configurations(
-                    ctx.workspace_root.unwrap().to_string_lossy().into_owned(),
-                    Duration::from_secs(2),
-                )
-            });
-            let Ok(items) = result else { continue };
-            if let Err(error) = validate_configurations(root, &items) {
-                tracing::warn!(%plugin, %error, "invalid run configurations");
+            self.refresh_plugin_run_configurations_unchecked(&plugin, root);
+        }
+    }
+
+    /// Refreshes a single plugin's dynamic run configurations for `root` if it declares matching
+    /// `runConfigurations` for that trusted project. Skips when already on `plugin`'s actor thread.
+    pub fn refresh_plugin_run_configurations(&self, plugin: &str, root: &std::path::Path) {
+        if !self.plugin_declares_run_configurations(plugin, root) {
+            self.shared.run_configurations.write().remove(&(plugin.to_owned(), root.to_path_buf()));
+            return;
+        }
+        if self.on_plugin_thread(plugin) {
+            return;
+        }
+        self.refresh_plugin_run_configurations_unchecked(plugin, root);
+    }
+
+    /// Populates `plugin`'s dynamic run configurations for `root` once if the cache is empty,
+    /// so `run.start` / `run.start-with-options` inside a subsequent plugin call resolves them
+    /// without needing a prior frontend listing or re-entering the plugin's actor thread.
+    pub(crate) fn ensure_run_configurations_cached(&self, plugin: &str, root: &std::path::Path) {
+        if self.ui.items("runConfigurations", Some(plugin)).is_empty() {
+            return;
+        }
+        if self.shared.run_configurations.read().contains_key(&(plugin.to_owned(), root.to_path_buf())) {
+            return;
+        }
+        self.refresh_plugin_run_configurations(plugin, root);
+    }
+
+    fn refresh_plugin_run_configurations_unchecked(&self, plugin: &str, root: &std::path::Path) {
+        let project = root.to_path_buf();
+        let invocation = ide_plugin::Invocation { workspace_root: Some(project.clone()), ..Default::default() };
+        let result = self.code_call(plugin, invocation, "run-configurations", |rt, ctx| {
+            rt.run_configurations(ctx.workspace_root.unwrap().to_string_lossy().into_owned(), Duration::from_secs(2))
+        });
+        let Ok(items) = result else { return };
+        if let Err(error) = validate_configurations(root, &items) {
+            tracing::warn!(%plugin, %error, "invalid run configurations");
+            return;
+        }
+        self.warn_unlisted_programs(plugin, root, &items);
+        self.shared.run_configurations.write().insert((plugin.to_owned(), project), items);
+    }
+
+    /// A configuration whose program has no `process:` grant is left out of the list. Says so once,
+    /// when a program first appears in the plugin's configurations for the project.
+    fn warn_unlisted_programs(
+        &self,
+        plugin: &str,
+        root: &std::path::Path,
+        items: &[ide_plugin::PluginRunConfiguration],
+    ) {
+        let before: std::collections::HashSet<String> = self
+            .shared
+            .run_configurations
+            .read()
+            .get(&(plugin.to_owned(), root.to_path_buf()))
+            .map(|old| old.iter().map(|c| c.program.clone()).collect())
+            .unwrap_or_default();
+        let mut warned = std::collections::HashSet::new();
+        for c in items {
+            if before.contains(&c.program)
+                || !warned.insert(c.program.as_str())
+                || super::run_detectors::program_pinned(&self.pins, &self.shared.project_pins, plugin, &c.program, root)
+            {
                 continue;
             }
-            self.shared.run_configurations.write().insert((plugin, project), items);
+            tracing::warn!(
+                %plugin,
+                config = %c.id,
+                program = %c.program,
+                "run configuration not listed: no approved `process:` grant for its program"
+            );
         }
     }
     /// Resolves only an owned plugin test configuration in the client's trusted project.
@@ -533,7 +581,7 @@ fn validate_configurations(
     }
     for c in items {
         ide_extension::validate_item_id(&c.id, "run configuration id").map_err(HostError::Invalid)?;
-        label(&c.name, 128)?;
+        validate_label(&c.name, 128)?;
         if !ids.insert(&c.id)
             || c.program.is_empty()
             || c.program.len() > 256
@@ -771,32 +819,8 @@ fn validate_plugin_run_args(args: &[String]) -> IdeResult<()> {
 }
 
 pub(super) fn is_loader_env(name: &str) -> bool {
-    let name = name.to_ascii_uppercase();
-    name.starts_with("LD_")
-        || name.starts_with("DYLD_")
-        || matches!(
-            name.as_str(),
-            "GCONV_PATH"
-                | "PYTHONSTARTUP"
-                | "GIT_SSH_COMMAND"
-                | "GIT_SSH"
-                | "GIT_EXEC_PATH"
-                | "GIT_CONFIG_PARAMETERS"
-                | "GIT_CONFIG_COUNT"
-                | "NODE_OPTIONS"
-                | "NODE_PATH"
-                | "PYTHONPATH"
-                | "PYTHONHOME"
-                | "RUBYOPT"
-                | "RUBYLIB"
-                | "PERL5OPT"
-                | "PERL5LIB"
-                | "JAVA_TOOL_OPTIONS"
-                | "_JAVA_OPTIONS"
-                | "JDK_JAVA_OPTIONS"
-                | "BASH_ENV"
-                | "ENV"
-        )
+    ide_extension::is_code_injection_env(name)
+        || matches!(name.to_ascii_uppercase().as_str(), "NODE_PATH" | "PYTHONPATH" | "RUBYLIB" | "PERL5LIB")
 }
 
 fn validate_plugin_run_env(env: &std::collections::BTreeMap<String, String>) -> IdeResult<()> {
@@ -1530,45 +1554,6 @@ impl PluginHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn diff(left: String, right: String) -> ide_plugin::ContentDiff {
-        ide_plugin::ContentDiff { left, right, left_label: None, right_label: None, title: None }
-    }
-
-    #[test]
-    fn diff_sides_up_to_the_limit_open_and_larger_ones_say_why() {
-        assert!(validate_diff(&diff("x".repeat(5 << 20), "y".repeat(MAX_DIFF_SIDE))).is_ok());
-        let err = validate_diff(&diff(String::new(), "y".repeat(MAX_DIFF_SIDE + 1))).unwrap_err();
-        assert!(
-            matches!(&err, HostError::Invalid(m) if m == "diff too large: the right side is over 8 MiB"),
-            "{err:?}"
-        );
-        assert!(
-            matches!(validate_diff(&diff("a\0".into(), String::new())), Err(HostError::Invalid(m)) if m.contains("NUL"))
-        );
-    }
-
-    #[test]
-    fn a_file_diff_may_miss_one_side_but_not_both() {
-        let side = |left: Option<&str>, right: Option<&str>| ide_plugin::FileDiff {
-            left: left.map(Into::into),
-            right: right.map(Into::into),
-            ..Default::default()
-        };
-        assert!(validate_file_diff(&side(None, Some("added\n"))).is_ok());
-        assert!(validate_file_diff(&side(Some("deleted\n"), None)).is_ok());
-        assert!(validate_file_diff(&side(Some(""), Some(""))).is_ok());
-        assert!(
-            matches!(validate_file_diff(&side(None, None)), Err(HostError::Invalid(m)) if m == "a diff needs at least one side")
-        );
-        let huge = "y".repeat(MAX_DIFF_SIDE + 1);
-        assert!(
-            matches!(validate_file_diff(&side(None, Some(&huge))), Err(HostError::Invalid(m)) if m == "diff too large: the right side is over 8 MiB")
-        );
-        assert!(
-            matches!(validate_file_diff(&side(Some("a\0"), None)), Err(HostError::Invalid(m)) if m.contains("NUL"))
-        );
-    }
 
     fn launch(
         env: Vec<(&str, &str)>,

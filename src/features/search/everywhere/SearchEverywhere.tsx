@@ -40,8 +40,10 @@ import {
   T,
 } from "@/ui";
 import { useFileDecoration } from "@/workbench/contributions";
+import { onLibraryRootsChanged } from "@/editor/api";
+import { isClassFile } from "@/platform/classFiles";
 import { highlightTokens, languageForPath, type CodeToken } from "@/editor/lsp/markdown";
-import { badgeKind, basename, openInListOrder, openLocation, projectRoot, relDir } from "../common/open";
+import { badgeKind, basename, openInListOrder, openLocation, projectRoot, relDir, relPath } from "../common/open";
 import { parseLocationQuery } from "../common/query";
 import { useFormFactor } from "@/platform/formFactor";
 import { setTextSearchOption, useFindPopup } from "../find/store";
@@ -236,6 +238,16 @@ function SearchEverywhereDialog() {
   );
   useEffect(
     () =>
+      includeNonProject
+        ? onLibraryRootsChanged(() => {
+            controller.invalidateLibraryFiles();
+            setFilesVersion((v) => v + 1);
+          })
+        : undefined,
+    [controller, includeNonProject],
+  );
+  useEffect(
+    () =>
       onEndpointsChanged(() => {
         controller.invalidateEndpoints();
         setEndpointVersion((v) => v + 1);
@@ -326,13 +338,11 @@ function SearchEverywhereDialog() {
   );
   const active = stableIndex(rows, sel.key, sel.lead, sel.moved);
   const activeRow = active >= 0 ? rows[active] : undefined;
-  // Rows still answer an older query (debounce / in-flight search): Enter must wait.
-  const settled =
-    !!snap &&
-    query === debounced &&
-    snap.query === debounced &&
-    snap.tab === tab &&
-    topResultSettled(snap.sections, mix);
+  const current = snap && query === debounced && snap.query === debounced && snap.tab === tab;
+  // Enter on a visible match needn't wait for slower providers. A section can
+  // still be showing the previous query until its first batch arrives.
+  const fresh = current && activeRow && "section" in activeRow && !snap.sections.get(activeRow.section)?.stale;
+  const settled = current && topResultSettled(snap.sections, mix);
   const pendingEnter = useRef<{ side: boolean } | null>(null);
   const opening = useRef(false);
 
@@ -487,9 +497,13 @@ function SearchEverywhereDialog() {
     ];
     items.push(
       { label: "Copy Path", run: () => copy(nativePath(row.path)) },
-      { label: "Copy Path from Project Root", run: () => copy(row.rel) },
+      // An archive entry's `rel` is its path inside the archive.
+      {
+        label: "Copy Path from Project Root",
+        run: () => copy(row.kind === "file" && row.archive ? relPath(row.path) : row.rel),
+      },
       ...(row.kind === "symbol" ? [{ label: "Copy Name", run: () => copy(row.name) }] : []),
-      ...(row.kind === "file" || row.kind === "text"
+      ...((row.kind === "file" && !row.archive) || row.kind === "text"
         ? [
             {
               label: "Find in Directory…",
@@ -541,7 +555,7 @@ function SearchEverywhereDialog() {
       else if (hasPrimaryModifier(e) && tab === "text")
         closeThen(() => void executeAction("find.inPath", { query: searchQuery.trim() }));
       else if (listing) activate(activeRow);
-      else if (!settled && !sel.moved) pendingEnter.current = { side: e.shiftKey };
+      else if (!fresh && !settled && !sel.moved) pendingEnter.current = { side: e.shiftKey };
       else activateSelection(e.shiftKey);
       return;
     }
@@ -901,7 +915,7 @@ function describe(row: SeRow | undefined): string {
     case "command":
       return "";
     case "action": {
-      if (isCustomTab(row.section)) return row.description ?? row.title;
+      if (row.run || isCustomTab(row.section)) return row.description ?? row.title;
       const a = getAction(row.id);
       const text = a?.description ?? (row.category ? `${row.category} | ${row.title}` : row.title);
       return `${text}  ·  ${translate`${formatBinding("Alt+Enter")} to assign a shortcut`}`;
@@ -923,7 +937,10 @@ function describe(row: SeRow | undefined): string {
 function previewOf(row: SeRow | undefined): { path: string; line: number; highlights: PreviewHighlight[] } | null {
   switch (row?.kind) {
     case "file":
-      return row.folder ? null : { path: row.path, line: row.line ?? 0, highlights: [] };
+      // A library `.class` is binary until its source is resolved, which opening it does.
+      return row.folder || (row.archive && isClassFile(row.path))
+        ? null
+        : { path: row.path, line: row.line ?? 0, highlights: [] };
     case "symbol":
       return {
         path: row.path,
@@ -1004,6 +1021,7 @@ function ResultRow({
           indices={row.nameIndices}
           line={row.line}
           folder={row.folder}
+          archive={row.archive}
         />
       );
     case "symbol":
@@ -1167,6 +1185,7 @@ function FileRow({
   indices,
   line,
   folder,
+  archive,
 }: {
   path: string;
   name: string;
@@ -1174,10 +1193,11 @@ function FileRow({
   indices: number[];
   line: number | null;
   folder?: boolean;
+  archive?: string;
 }) {
   const deco = useFileDecoration(path);
   const { icon } = useFilePresentation(path);
-  const origin = useLibrarySourceOrigin(path, !folder);
+  const origin = useLibrarySourceOrigin(path, !folder && !archive);
   const displayDir = origin ? sourceOriginContainer(origin) : dir;
   return (
     <>
@@ -1189,6 +1209,7 @@ function FileRow({
         </span>
         {displayDir && <ResultPath path={displayDir} className={styles.location} />}
       </span>
+      {archive && <span className={styles.right}>{archive}</span>}
     </>
   );
 }

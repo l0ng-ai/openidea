@@ -41,11 +41,12 @@ vi.mock("./store", async (orig) => ({
   ) => {
     h.onLine = options.onLine;
     h.launch = options.launch;
-    return { id: "s1" };
+    return useRun.getState().sessions[0];
   },
 }));
 
-import { debugWithAgent, isTestForkBanner } from "./javaDebug";
+import { debugPluginJava, debugWithAgent, isTestForkBanner } from "./javaDebug";
+import { useRun, type RunSession } from "./store";
 
 const mavenTest: RunConfig = {
   id: "t",
@@ -58,7 +59,19 @@ const mavenTest: RunConfig = {
   isTest: true,
 } as unknown as RunConfig;
 
+const running: RunSession = {
+  id: "s1",
+  config: mavenTest,
+  runId: 7,
+  status: "running",
+  exitCode: null,
+  startedAt: 1,
+  endedAt: null,
+  stdinClosed: false,
+};
+
 beforeEach(() => {
+  useRun.setState({ sessions: [running] });
   h.attached = [];
   h.onLine = null;
   h.launch = null;
@@ -123,4 +136,27 @@ describe("Gradle task debugging", () => {
     expect(h.launch!.args.at(-1)).toBe("--debug-jvm");
     expect(h.launch!.args.filter((a) => a === "--init-script").length).toBeLessThanOrEqual(1);
   });
+});
+
+it("attaches to new JVMs only while the originating run is active", async () => {
+  await debugWithAgent({ ...mavenTest, kind: "tomcat", isTest: false });
+  const listen = (port: number) => h.onLine!(`Listening for transport dt_socket at address: ${port}`);
+  listen(50101);
+  listen(50102);
+  useRun.setState({ sessions: [{ ...running, status: "stopping", stopped: true }] });
+  listen(50103);
+  useRun.setState({ sessions: [{ ...running, status: "finished" }] });
+  listen(50104);
+  useRun.setState({ sessions: [] });
+  listen(50105);
+  useRun.setState({ sessions: [{ ...running, runId: 8 }] });
+  listen(50106);
+  expect(h.attached).toEqual([50101, 50102]);
+});
+
+it("ignores a plugin JVM's first port announcement after Stop", async () => {
+  await debugPluginJava({ ...mavenTest, params: { __pluginJavaDebug: "{}" } });
+  useRun.setState({ sessions: [{ ...running, status: "stopping" }] });
+  h.onLine!("Listening for transport dt_socket at address: 50107");
+  expect(h.attached).toEqual([]);
 });

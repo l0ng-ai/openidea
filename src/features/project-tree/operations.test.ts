@@ -9,6 +9,7 @@ import {
   paste,
   refreshOsClipboard,
   revealablePath,
+  revealTargets,
   selectionAfterDelete,
   transfer,
   topLevelPaths,
@@ -112,7 +113,12 @@ describe("Unity asset selections", () => {
       "/p",
     );
     setProjectFsForTests(fs, "/p");
-    initProjectTree("/p", "Game", null, { editorVersion: "6000.0.1f1", projects: [], solutions: [] });
+    initProjectTree("/p", "Game", null, {
+      editorVersion: "6000.0.1f1",
+      projects: [],
+      solutions: [],
+      package: "installed",
+    });
     provideNotificationService({ notify });
     notify.mockClear();
     await loadDir("/p/Assets");
@@ -306,6 +312,14 @@ describe("OS file imports", () => {
     roots.mockReturnValue([]);
   });
 
+  it("skips Java parsing for a clipboard larger than one million characters", async () => {
+    setOsClipboardForTests({});
+    clipboardText.mockResolvedValueOnce("class Huge {}" + " ".repeat(1_000_000));
+    await paste("/p/target");
+    expect(fs.nodes.has("/p/target/Huge.java")).toBe(false);
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: "No files on the clipboard" }));
+  });
+
   it("says the clipboard is empty when it holds neither files nor an image", async () => {
     setOsClipboardForTests({});
     await paste("/p/target");
@@ -395,6 +409,22 @@ describe("project clipboard ownership", () => {
     closeFileRefactorDialog();
   });
 
+  it.each(["text", "files", "image", "empty"])("probes only clipboard types on focus (%s)", async (type) => {
+    const invoke = vi.fn(async (command: string) =>
+      command === "clipboard_file_list" ? [] : command === `clipboard_has_${type}`,
+    );
+    vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+    clipboardText.mockClear();
+    await refreshOsClipboard();
+    expect(clipboardText).not.toHaveBeenCalled();
+    expect(invoke.mock.calls.map(([command]) => command).sort()).toEqual([
+      "clipboard_has_files",
+      "clipboard_has_image",
+      "clipboard_has_text",
+    ]);
+    expect(canPaste()).toBe(type !== "empty");
+  });
+
   const cases = [false, true].flatMap((handedOff) =>
     ["same", "other", "empty", "error"].flatMap((osList) =>
       [false, true].flatMap((cut) => ["focus", "paste"].map((entry) => ({ handedOff, osList, cut, entry }))),
@@ -419,7 +449,7 @@ describe("project clipboard ownership", () => {
     expect(canPaste()).toBe(!(handedOff && osList === "empty"));
     // canPaste only consults cached state, even when called repeatedly by menus.
     canPaste();
-    expect(files).toHaveBeenCalledTimes(1);
+    expect(files).toHaveBeenCalledTimes(entry === "paste" || handedOff ? 1 : 0);
     if (entry === "paste") {
       if (osList === "other") {
         expect(fs.nodes.has("/p/target/other.txt")).toBe(true);
@@ -487,7 +517,7 @@ describe("project clipboard ownership", () => {
       else await paste("/p/target");
       expect(writeText).toHaveBeenCalledWith("/p/source.txt");
       expect(setFiles).not.toHaveBeenCalled();
-      expect(files).toHaveBeenCalledTimes(1);
+      expect(files).toHaveBeenCalledTimes(entry === "paste" || handedOff ? 1 : 0);
       expect(useProjectTree.getState().clipboard).toBe(stale ? null : clipboard);
       expect(canPaste()).toBe(true);
       if (entry === "paste") {
@@ -551,24 +581,24 @@ describe("project clipboard ownership", () => {
   });
 
   it("joins a refresh that is still reading instead of reading again", async () => {
-    let finish!: (paths: string[]) => void;
-    const files = vi.fn(
+    let finish!: (available: boolean) => void;
+    const hasFiles = vi.fn(
       () =>
-        new Promise<string[]>((r) => {
+        new Promise<boolean>((r) => {
           finish = r;
         }),
     );
-    setOsClipboardForTests({ files, hasFiles: async () => false, setFiles: async () => true });
+    setOsClipboardForTests({ hasFiles });
     const first = refreshOsClipboard();
     const second = refreshOsClipboard();
     expect(second).toBe(first);
-    await vi.waitFor(() => expect(files).toHaveBeenCalledTimes(1));
-    finish([]);
+    await vi.waitFor(() => expect(hasFiles).toHaveBeenCalledTimes(1));
+    finish(false);
     await first;
     // Settled: the next focus reads again.
     void refreshOsClipboard();
-    await vi.waitFor(() => expect(files).toHaveBeenCalledTimes(2));
-    finish([]);
+    await vi.waitFor(() => expect(hasFiles).toHaveBeenCalledTimes(2));
+    finish(false);
   });
 
   it("waits for the hand-off before reading the OS clipboard", async () => {
@@ -741,5 +771,34 @@ describe("revealablePath", () => {
       session: { target: { kind: "wsl", distro: "Ubuntu" }, root: "/p", host: "Ubuntu", os: "linux", commands: [] },
     });
     expect(revealablePath("/home/me/app")).toBe("/home/me/app");
+  });
+
+  it("replaces a library entry with its archive before translating the path", () => {
+    usePlatform.setState({ os: "macos" });
+    expect(revealablePath("/m2/lib.jar!/p/C.class")).toBe("/m2/lib.jar");
+  });
+});
+
+describe("revealTargets", () => {
+  const project = node("/p/src/Main.java");
+  const classes = [node("/m2/lib.jar!/p/A.class"), node("/m2/lib.jar!/p/B.class")];
+
+  it("keeps a real-only selection in one group", () => {
+    expect(revealTargets([project, node("/p/docs/README.md")])).toEqual([["/p/src/Main.java", "/p/docs/README.md"]]);
+  });
+
+  it("deduplicates entries of the same archive", () => {
+    expect(revealTargets(classes)).toEqual([["/m2/lib.jar"]]);
+  });
+
+  it("splits a mixed selection into real paths and archive containers", () => {
+    expect(revealTargets([project, ...classes, node("/other/tools.jar!/q/T.class")])).toEqual([
+      ["/p/src/Main.java"],
+      ["/m2/lib.jar", "/other/tools.jar"],
+    ]);
+  });
+
+  it("counts a path selected both as a jar and as an entry once, in the library group", () => {
+    expect(revealTargets([node("/m2/lib.jar"), ...classes])).toEqual([["/m2/lib.jar"]]);
   });
 });

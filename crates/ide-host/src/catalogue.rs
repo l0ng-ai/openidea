@@ -9,6 +9,9 @@ pub enum TrustClass {
     Always,
     /// With no project open, or in a trusted project.
     OutsideRestricted,
+    /// As `OutsideRestricted`, and in a window editing loose files (LightEdit), which has no
+    /// project either: only for commands that neither read nor run anything from the files' folder.
+    OutsideProject,
     /// Only in a trusted project.
     Trusted,
 }

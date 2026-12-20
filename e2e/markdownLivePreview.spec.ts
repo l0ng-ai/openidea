@@ -1,0 +1,309 @@
+import type { Page } from "@playwright/test";
+import { expect, openFromTree, test } from "./fixtures";
+
+const LIVE_SAMPLE = [
+  "# Getting started",
+  "",
+  "> Edit headings, lists, links, tables, math, and diagrams directly in place with TipTap WYSIWYG — strictly restricted to standard Markdown features.",
+  "",
+  "Format **bold**, *italic*, ~~strikethrough~~, `inline code`, and [OpenIDEA](https://example.com) with zero raw Markdown syntax.",
+  "",
+  "- [ ] Verify in-place table editing",
+  "- [x] Restrict toolbar to Markdown-only controls",
+  "",
+  "---",
+  "",
+  "## Interactive GFM Table",
+  "",
+  "| Dimension | OpenIDEA TipTap | Notes |",
+  "| :--- | :---: | ---: |",
+  "| **Editing model** | True WYSIWYG | Zero raw syntax |",
+  "| Tables | In-place cells | GFM alignment |",
+  "",
+  "## Math & Diagrams",
+  "",
+  "Inline formula $E = mc^2$ and display block:",
+  "",
+  "$$",
+  "\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}",
+  "$$",
+  "",
+  "```ts",
+  "export const livePreview = true;",
+  "```",
+  "",
+  "```mermaid",
+  "graph LR",
+  "  Markdown[Markdown File] --> TipTap[TipTap WYSIWYG]",
+  "```",
+  "",
+].join("\n");
+
+const EVIDENCE = process.env.EVIDENCE;
+const LINE_END_KEY = process.platform === "darwin" ? "Meta+ArrowRight" : "End";
+
+async function openSample(page: Page, sample: string) {
+  await openFromTree(page, "README.md");
+
+  await page.evaluate(async (doc) => {
+    const backendModule = "/src/editor/core/backend.ts";
+    const apiModule = "/src/editor/api.ts";
+    const { docBackend } = await import(/* @vite-ignore */ backendModule);
+    const { editorsFor } = await import(/* @vite-ignore */ apiModule);
+    const path = "/dev/acme-api/README.md";
+    docBackend().files.set(path, doc);
+    const ed = editorsFor(path)[0];
+    if (ed) {
+      ed.view.dispatch({
+        changes: { from: 0, to: ed.view.state.doc.length, insert: doc },
+        selection: { anchor: 0 },
+      });
+    }
+  }, sample);
+}
+
+test("supports strictly Markdown-compatible TipTap WYSIWYG in-place editing", async ({ workbench: page }) => {
+  await openSample(page, LIVE_SAMPLE);
+
+  if (EVIDENCE) {
+    await page.getByRole("button", { name: "Editor Only", exact: true }).click();
+    await page.screenshot({ path: `${EVIDENCE}/01-before-editor-only-light.png`, animations: "disabled" });
+  }
+
+  const liveBtn = page.getByRole("button", { name: "Live Preview", exact: true });
+  await expect(liveBtn).toBeVisible();
+  await liveBtn.click();
+  await expect(liveBtn).toHaveAttribute("aria-pressed", "true");
+
+  // TipTap WYSIWYG editor mounts in place with Markdown-only formatting toolbar.
+  const rich = page.locator("[data-markdown-rich-editor]");
+  await expect(rich).toBeVisible();
+  const toolbar = rich.getByRole("toolbar", { name: "Markdown formatting" });
+  await expect(toolbar).toBeVisible();
+  await expect(toolbar.getByRole("button", { name: "Bold", exact: true })).toBeVisible();
+  await expect(toolbar.getByRole("button", { name: /Underline|Highlight|Superscript|Subscript/i })).toHaveCount(0);
+
+  // Heading & blockquote render in place with zero `#` or `>` syntax even when clicked/selected.
+  const heading = rich.locator("h1");
+  await expect(heading).toHaveText("Getting started");
+  await heading.click();
+  await expect(heading).toHaveText("Getting started");
+  await expect(rich).not.toContainText("# Getting started");
+
+  // Edit heading text directly in place and verify no raw syntax appears.
+  await page.keyboard.press(LINE_END_KEY);
+  await page.keyboard.type(" with TipTap");
+  await expect(heading).toHaveText("Getting started with TipTap");
+
+  // Toggle task list checkbox interactively.
+  const firstCheckbox = rich.locator('ul[data-type="taskList"] input[type="checkbox"]').first();
+  await expect(firstCheckbox).not.toBeChecked();
+  await firstCheckbox.click();
+  await expect(firstCheckbox).toBeChecked();
+
+  // Click into the GFM table: contextual Table actions toolbar appears with alignment & row/col controls.
+  const table = rich.locator("table");
+  await table.scrollIntoViewIfNeeded();
+  await expect(table).toBeVisible();
+  // Row 0 is header (<th>), row 1 is "Editing model", row 2 is "Tables".
+  const targetCell = table.locator("tr").nth(2).locator("td").nth(1);
+  await targetCell.click();
+
+  const tableBar = rich.getByRole("toolbar", { name: "Table actions" });
+  await expect(tableBar).toBeVisible();
+
+  await page.keyboard.press(LINE_END_KEY);
+  await page.keyboard.type(" edited");
+
+  if (EVIDENCE) {
+    await rich
+      .locator('[class*="scroll"]')
+      .first()
+      .evaluate((el) => {
+        el.scrollTop = 0;
+      });
+    await page.screenshot({ path: `${EVIDENCE}/02-after-tiptap-live-light.png`, animations: "disabled" });
+  }
+
+  // Insert a row and align the active column right via the contextual table bar.
+  await tableBar.getByRole("button", { name: "Insert Row", exact: true }).click();
+  await expect(table.locator("tr")).toHaveCount(4);
+  await tableBar.getByRole("button", { name: "Align right", exact: true }).click();
+
+  // Math & Mermaid render inline.
+  await expect(rich.locator('[data-md-math="inline"] .katex')).toBeVisible();
+  await expect(rich.locator('[data-md-math="display"] .katex')).toBeVisible();
+  await expect(rich.locator("[data-md-mermaid-preview] svg")).toBeVisible();
+
+  for (const [mode, label] of [
+    ["inline", "Inline math TeX"],
+    ["display", "Display math TeX"],
+  ] as const) {
+    await rich.locator(`button:has([data-md-math="${mode}"])`).click();
+    const source = rich.getByLabel(label, { exact: true });
+    await expect(source).toBeFocused();
+    const textColor = await source.evaluate((field) => getComputedStyle(field).color);
+    await expect(source).toHaveCSS("caret-color", textColor);
+    const range = await source.evaluate((field: HTMLInputElement | HTMLTextAreaElement) => ({
+      start: field.selectionStart,
+      end: field.selectionEnd,
+      length: field.value.length,
+    }));
+    expect(range).toEqual({ start: range.length, end: range.length, length: range.length });
+    await source.press("Escape");
+    await expect(source).toHaveCount(0);
+    await expect(rich.locator(`button:has([data-md-math="${mode}"])`)).toBeFocused();
+  }
+
+  if (EVIDENCE) {
+    await rich.locator("[data-md-mermaid-preview]").scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `${EVIDENCE}/03-tiptap-math-mermaid-light.png`, animations: "disabled" });
+
+    await page.evaluate(async () => {
+      const themePath = "/src/workbench/theme.ts";
+      await (await import(/* @vite-ignore */ themePath)).setTheme("dark");
+    });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await expect(rich.locator("[data-md-mermaid-preview] svg")).toBeVisible();
+    await page.screenshot({ path: `${EVIDENCE}/05-tiptap-math-mermaid-dark.png`, animations: "disabled" });
+
+    await rich
+      .locator('[class*="scroll"]')
+      .first()
+      .evaluate((el) => {
+        el.scrollTop = 0;
+      });
+    await targetCell.click();
+    await expect(tableBar).toBeVisible();
+    await page.screenshot({ path: `${EVIDENCE}/04-after-tiptap-live-dark.png`, animations: "disabled" });
+
+    await page.evaluate(async () => {
+      const themePath = "/src/workbench/theme.ts";
+      await (await import(/* @vite-ignore */ themePath)).setTheme("light");
+    });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  }
+
+  // Switch back to Editor Only and verify clean standard GFM Markdown was synced back to CodeMirror.
+  await page.getByRole("button", { name: "Editor Only", exact: true }).click();
+  await expect(rich).toHaveCount(0);
+  const rawSource = await page.evaluate(async () => {
+    const apiModule = "/src/editor/api.ts";
+    const { editorsFor } = await import(/* @vite-ignore */ apiModule);
+    return editorsFor("/dev/acme-api/README.md")[0]?.view.state.doc.toString() ?? "";
+  });
+  expect(rawSource).toContain("# Getting started with TipTap");
+  expect(rawSource).toContain("- [x] Verify in-place table editing");
+  expect(rawSource).toContain("| Tables | In-place cells edited | GFM alignment |");
+  expect(rawSource).toContain("| :--- | ---: | ---: |");
+});
+
+test("resizes an image by its corner and retains the width across Markdown modes", async ({
+  workbench: page,
+  browserName,
+}) => {
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200"><rect width="400" height="200" fill="steelblue"/></svg>';
+  await openSample(page, `![Diagram](data:image/svg+xml;base64,${btoa(svg)})\n`);
+  const live = page.getByRole("button", { name: "Live Preview", exact: true });
+  await live.click();
+  const image = page.getByRole("img", { name: "Diagram" });
+  await expect(image).toHaveCSS("width", "400px");
+  await image.hover();
+  const handle = page.getByRole("slider", { name: "Image width (px)" });
+  await expect(handle).toHaveCSS("opacity", "1");
+  const box = (await handle.boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 100, y - 50, { steps: 5 });
+  await expect(image).toHaveCSS("width", "300px");
+  await page.mouse.up();
+  await page.keyboard.press("Meta+z");
+  await expect(image).toHaveCSS("width", "400px");
+  await page.keyboard.press("Meta+Shift+z");
+  await expect(image).toHaveCSS("width", "300px");
+
+  await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+  await expect(handle).toHaveCount(0);
+  await expect(image).toHaveCSS("width", "300px");
+  await expect(image).toHaveCSS("height", "150px");
+  await live.click();
+  await expect(image).toHaveCSS("width", "300px");
+  const tab = browserName === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
+  await page.getByRole("textbox", { name: "Rich Markdown editor" }).press(tab);
+  await expect(handle).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(image).toHaveCSS("width", "299px");
+  await handle.dblclick();
+  await expect(image).toHaveCSS("width", "400px");
+});
+
+test("matches Preview Only typography and block styling in Live Preview", async ({ workbench: page }) => {
+  const sample = [
+    "# `storage_bench` Workload & `Create Session`",
+    "",
+    "- **Author:** Alex Rivera (`alex@example.com`)",
+    "- **Code:** [`lib/blobfile`](https://example.com/blobfile) (commit `4f81dfeb`)",
+    "",
+    "> Blockquote comparing typography and spacing.",
+    "",
+    "| Metric | Value |",
+    "| :--- | ---: |",
+    "| **Latency** | `12.4 ms` |",
+    "",
+    "```ts",
+    "export const x = 1;",
+    "```",
+    "",
+  ].join("\n");
+
+  await openSample(page, sample);
+
+  const measure = async (rootSelector: string) =>
+    page.locator(rootSelector).evaluate((root) => {
+      const styleOf = (sel: string) => getComputedStyle(root.querySelector(sel)!);
+      const h1 = styleOf("h1");
+      const h1Code = styleOf("h1 code");
+      const strong = styleOf("li strong");
+      const code = styleOf("li code");
+      const link = styleOf("li a");
+      const list = styleOf("ul");
+      const items = [...root.querySelectorAll("ul > li")];
+      const itemPitch = Math.round(items[1]!.getBoundingClientRect().top - items[0]!.getBoundingClientRect().top);
+      const quote = styleOf("blockquote");
+      const th = styleOf("th");
+      const preCode = styleOf("pre code");
+      return {
+        h1: {
+          fontFamily: h1.fontFamily,
+          fontSize: h1.fontSize,
+          fontWeight: h1.fontWeight,
+          lineHeight: h1.lineHeight,
+          paddingBottom: h1.paddingBottom,
+        },
+        h1Code: { fontFamily: h1Code.fontFamily, fontSize: h1Code.fontSize, fontWeight: h1Code.fontWeight },
+        strong: { fontWeight: strong.fontWeight },
+        code: { fontFamily: code.fontFamily, fontSize: code.fontSize },
+        link: { textDecorationLine: link.textDecorationLine },
+        list: { paddingInlineStart: list.paddingInlineStart, itemPitch },
+        quote: { opacity: quote.opacity, paddingTop: quote.paddingTop, paddingBottom: quote.paddingBottom },
+        th: { fontSize: th.fontSize, fontWeight: th.fontWeight, paddingTop: th.paddingTop },
+        preCode: { fontSize: preCode.fontSize, lineHeight: preCode.lineHeight },
+      };
+    });
+
+  await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+  await expect(page.getByRole("document", { name: "Markdown preview" }).locator("h1")).toBeVisible();
+  const previewMetrics = await measure('[role="document"][aria-label="Markdown preview"]');
+
+  await page.getByRole("button", { name: "Live Preview", exact: true }).click();
+  await expect(page.locator("[data-markdown-rich-editor] h1")).toBeVisible();
+  const liveMetrics = await measure('[data-markdown-rich-editor] [role="textbox"][aria-label="Rich Markdown editor"]');
+
+  expect(liveMetrics).toEqual(previewMetrics);
+  expect(liveMetrics.h1.fontWeight).toBe("700");
+  expect(liveMetrics.strong.fontWeight).toBe("700");
+  expect(liveMetrics.link.textDecorationLine).toBe("none");
+});

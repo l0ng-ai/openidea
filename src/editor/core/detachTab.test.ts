@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EditorController, useTabs } from "./controller";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { registerSaveParticipant } from "@/editor/api";
+import { EditorController, fileKey, useTabs } from "./controller";
 import { createMemoryBackend } from "./backend";
 import { initialTabsState } from "./model/tabs";
 import { useProject } from "@/platform/project";
@@ -39,7 +40,13 @@ beforeEach(() => {
     status: "ok",
     data: { kind: "opened", label: "second" },
   });
-  vi.spyOn(light, "openLightweightEditor").mockResolvedValue("editor-main-1");
+  // Like the window: it reports the document it opened the file in.
+  vi.spyOn(light, "openLightweightEditor").mockImplementation(async (launch) => ({
+    label: "editor-main-1",
+    path: launch.path ?? "",
+    ok: true,
+    ...(launch.path ? { doc: ctrl.manager.get(launch.path)?.doc } : {}),
+  }));
 });
 afterEach(() => {
   ctrl?.stop();
@@ -65,7 +72,6 @@ describe("detachTab", () => {
     expect(light.openLightweightEditor).toHaveBeenCalledWith(
       { input: JSON.stringify({ kind: "chat", key: "chat:1", data: { id: 1 } }) },
       null,
-      "chat:1",
     );
   });
 
@@ -90,6 +96,53 @@ describe("detachTab", () => {
       null,
     );
     await vi.waitFor(() => expect(ctrl.manager.get(path)).toBeUndefined());
+  });
+
+  it("keeps unsaved changes when the lightweight editor opens another document at the tab's path", async () => {
+    useProject.setState({
+      project: { root: "/p", workspace: { projects: ["/p"] } } as never,
+      settings: { files: { autoSave: false } } as never,
+    });
+    const [t1, t2, link] = ["/p/t1.txt", "/p/t2.txt", "/p/link.txt"];
+    const backend = createMemoryBackend({ [t1]: "one\n", [t2]: "two\n" });
+    const open = backend.open.bind(backend);
+    // The host resolves the symlink to its current target.
+    let target = t1;
+    vi.spyOn(backend, "open").mockImplementation((p) => open(p === link ? target : p));
+    ctrl = new EditorController(backend);
+    ctrl.start();
+    await ctrl.openFile(t1, { focus: false });
+    await ctrl.openFile(link, { focus: false });
+    const [pane, id] = current();
+    const slot = ctrl.slotFor(id)!;
+    const model = slot.model;
+    await ctrl.closeInput(fileKey(t1));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    slot.dispatchLocal({ changes: { from: 0, insert: "edited " } });
+    target = t2;
+    // Like the window: it opens the tab's path and reports the document it got.
+    vi.mocked(light.openLightweightEditor).mockImplementation(async (launch) => ({
+      label: "editor-main-1",
+      path: launch.path!,
+      ok: true,
+      doc: (await backend.open(launch.path!)).id,
+    }));
+    expect(await ctrl.detachTab(pane, id)).toBe(true);
+    expect(hasTab(id)).toBe(false);
+    // Past the release, which waits for the typed text to reach the host before it closes.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await model.sync.whenIdle();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(backend.docs.get(model.doc)?.refs).toBe(1);
+    expect(ctrl.manager.byId.get(model.doc)).toBe(model);
+    expect(model.getMeta().dirty).toBe(true);
+    // Kept without a tab under its own path only: the link is looked up again when opened.
+    expect(ctrl.manager.get(link)).toBeUndefined();
+    await ctrl.manager.saveAll("explicit");
+    expect(backend.files.get(t1)).toBe("edited one\n");
+    await ctrl.openFile(link, { focus: false });
+    expect(ctrl.activeSlot!.model).not.toBe(model);
+    expect(ctrl.activeSlot!.currentState().doc.toString()).toBe("two\n");
   });
 
   it("keeps the tab when the lightweight editor fails to open", async () => {
@@ -137,6 +190,55 @@ describe("detachTab", () => {
     finish();
     expect(await result).toBe(true);
     expect(hasTab(id)).toBe(false);
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    "keeps the tab instead of saving over a file another program changed, deleted=%s",
+    async (deleted) => {
+      const backend = createMemoryBackend({ [path]: "original\n" });
+      ctrl = new EditorController(backend);
+      ctrl.start();
+      await ctrl.openFile(path, { focus: false });
+      const [pane, id] = current();
+      const model = ctrl.slotFor(id)!.model;
+      ctrl.slotFor(id)!.dispatchLocal({ changes: { from: 0, to: 8, insert: "edited" } });
+      if (deleted) backend.files.delete(path);
+      else backend.files.set(path, "external\n");
+      // The host refuses the write.
+      backend.autosave = vi.fn(async () => false);
+      notify.mockClear();
+      expect(await ctrl.detachTab(pane, id)).toBe(false);
+      expect(backend.files.get(path)).toBe(deleted ? undefined : "external\n");
+      expect(hasTab(id)).toBe(true);
+      expect(model.getMeta().dirty).toBe(true);
+      expect(commands.windowOpenFileInNewWindow).not.toHaveBeenCalled();
+      expect(ask).not.toHaveBeenCalled();
+      // The move says why it stopped, whatever became of the conflict's own notification.
+      expect(notify).toHaveBeenCalledWith(
+        expect.objectContaining({ level: "warning", key: `app.open:${path}`, userInitiated: true }),
+      );
+    },
+  );
+
+  it("runs the explicit save's participants once when nothing changed on disk", async () => {
+    const backend = createMemoryBackend({ [path]: "original\n" });
+    backend.autosave = vi.fn(async (doc) => {
+      await backend.save(doc);
+      return true;
+    });
+    const beforeSave = vi.fn(async () => {});
+    const off = registerSaveParticipant({ id: "detach-test", order: 1, beforeSave });
+    onTestFinished(off);
+    ctrl = new EditorController(backend);
+    ctrl.start();
+    await ctrl.openFile(path, { focus: false });
+    const [pane, id] = current();
+    ctrl.slotFor(id)!.dispatchLocal({ changes: { from: 0, to: 8, insert: "edited" } });
+    expect(await ctrl.detachTab(pane, id)).toBe(true);
+    expect(beforeSave).toHaveBeenCalledOnce();
+    expect(backend.autosave).toHaveBeenCalledOnce();
+    expect(backend.files.get(path)).toBe("edited\n");
     expect(ask).not.toHaveBeenCalled();
   });
 

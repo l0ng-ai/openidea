@@ -88,6 +88,7 @@ pub(crate) async fn discover(
     spec: ProviderSpec,
     cwd: std::path::PathBuf,
 ) -> Result<crate::catalogs::Discovered, String> {
+    let service_model = spec.service.as_ref().map(|s| s.model.clone());
     let spec = tokio::task::spawn_blocking({
         let cwd = cwd.clone();
         move || spec.resolve_for_launch(&cwd).prepare_node(&cwd)
@@ -111,7 +112,23 @@ pub(crate) async fn discover(
         peer.notify("initialized", Value::Null).map_err(|e| e.to_string())?;
         let mut models = list_models(&peer).await.map_err(|e| e.message)?;
         models.retain(|model| !model.hidden);
-        let mut settings = Settings::of(&json!({}), &models);
+        // What the user configured, as `config/read` reports it, so the options show it
+        // instead of catalog defaults. Old app-servers without the method, or a slow one,
+        // keep the defaults; the IDE's model service overrides the configured model.
+        let configured = tokio::time::timeout(
+            Duration::from_secs(3),
+            peer.request::<Value, Value>("config/read", json!({ "cwd": &cwd }), None),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|result| result.get("config").cloned())
+        .unwrap_or(Value::Null);
+        let mut result = translate::config_as_thread_result(&configured);
+        if let Some(model) = &service_model {
+            result["model"] = json!(model);
+        }
+        let mut settings = Settings::of(&result, &models);
         if settings.model.is_empty()
             && let Some(model) = models.first()
         {
@@ -134,7 +151,7 @@ pub(crate) async fn discover(
                 (model.id.clone(), levels)
             })
             .collect();
-        Ok(crate::catalogs::Discovered { config, commands: None, levels })
+        Ok(crate::catalogs::Discovered { resumed_without_models: false, config, commands: None, levels })
     })
     .await
     .map_err(|_| "Codex model discovery timed out".to_owned())?
@@ -227,10 +244,52 @@ struct State {
     threads: HashMap<String, Thread>,
     /// The last `account/rateLimits/updated` snapshot.
     rate_limits: Option<Value>,
+    /// Account updates can arrive before the thread/start reply has been processed.
+    pending_limits: Option<Value>,
     /// Project trust has been checked (and, when needed, asked about) on this connection.
     trust_checked: HashSet<String>,
     /// Codex exited.
     gone: bool,
+}
+
+impl State {
+    fn update_limits(&mut self, snapshot: &Value, partial: bool) -> Option<Value> {
+        if !snapshot.is_object() || snapshot["limitId"].as_str().is_some_and(|id| id != "codex") {
+            return None;
+        }
+        let mut merged = snapshot.clone();
+        if partial && let Some(previous) = &self.rate_limits {
+            for key in ["primary", "secondary", "planType"] {
+                if merged[key].is_null() && !previous[key].is_null() {
+                    merged[key] = previous[key].clone();
+                }
+            }
+        }
+        let plan = merged["planType"].as_str();
+        let mut windows = Vec::new();
+        for slot in ["primary", "secondary"] {
+            let w = &merged[slot];
+            let Some(used) = w["usedPercent"].as_f64() else { continue };
+            let name = match w["windowDurationMins"].as_u64() {
+                Some(300) => "five_hour".into(),
+                Some(10080) => "seven_day".into(),
+                Some(40320..=44640) => "monthly".into(),
+                Some(n) if n > 0 && n % 60 == 0 => format!("{}h", n / 60),
+                Some(n) if n > 0 => format!("{n}m"),
+                _ if slot == "secondary" => "seven_day".into(),
+                _ if matches!(plan, Some("free" | "go")) => "monthly".into(),
+                _ => "five_hour".into(),
+            };
+            windows.push(json!({"window": name, "usedPercent": used,
+                "resetsMs": w["resetsAt"].as_f64().map(|t| t * 1000.0)}));
+        }
+        if windows.is_empty() {
+            return None;
+        }
+        let update = json!({"sessionUpdate": crate::LIMITS_UPDATE, "limits": windows, "plan": plan});
+        self.rate_limits = Some(merged);
+        Some(update)
+    }
 }
 
 #[derive(Default)]
@@ -446,6 +505,19 @@ impl CodexShim {
             "session/fork" => self.fork_session(&params).await,
             "session/set_config_option" => self.set_config(&params).await,
             "session/prompt" => self.prompt(&params).await,
+            "_openidea/usage_limits" => {
+                let before = self.state.lock().rate_limits.clone();
+                let response = self.call("account/rateLimits/read", Value::Null).await?;
+                let snapshot = response
+                    .pointer("/rateLimitsByLimitId/codex")
+                    .filter(|s| s.is_object())
+                    .unwrap_or(&response["rateLimits"]);
+                let mut state = self.state.lock();
+                if state.rate_limits != before {
+                    return Ok(Value::Null);
+                }
+                Ok(state.update_limits(snapshot, false).unwrap_or_default())
+            }
             "_openidea/steer" => self.steer(&params).await,
             "_openidea/rollback" => self.rollback(&params).await,
             "_openidea/stop_task" => self.stop_task(&params).await,
@@ -470,7 +542,7 @@ impl CodexShim {
             "agentCapabilities": {
                 "loadSession": true,
                 "promptCapabilities": { "image": true, "audio": false, "embeddedContext": true },
-                "mcpCapabilities": { "http": false, "sse": false, "stdio": true },
+                "mcpCapabilities": { "http": true, "sse": false, "stdio": true },
                 "sessionCapabilities": { "fork": {}, "close": {}, "additionalDirectories": {} },
                 "_meta": { "openidea": { "rollback": true, "steer": true, "backgroundTasks": true } },
             },
@@ -542,6 +614,9 @@ impl CodexShim {
         t.settings = Some(settings);
         t.cwd = cwd;
         t.named = thread.get("name").and_then(Value::as_str).is_some_and(|n| !n.trim().is_empty());
+        if let Some(update) = state.pending_limits.take() {
+            self.emit(&id, update);
+        }
         (id, options)
     }
 
@@ -598,6 +673,9 @@ impl CodexShim {
             request["model"] = json!(s.model_slug(&models));
             request["approvalPolicy"] = json!(s.mode.approval_policy());
             request["sandbox"] = json!(s.mode.sandbox_mode());
+            if let Some(reviewer) = s.approvals_reviewer() {
+                request["approvalsReviewer"] = json!(reviewer);
+            }
         }
         let result = self.call("thread/fork", request).await?;
         let (id, options) = self.open_thread(&result, &models, settings);
@@ -634,7 +712,14 @@ impl CodexShim {
             .get_mut(session)
             .and_then(|t| t.settings.as_mut())
             .ok_or_else(|| invalid(format!("no session {session}")))?;
-        settings.set(&models, option, value).map_err(invalid)?;
+        if option == translate::MODEL
+            && crate::config::asks_for_unlisted_model(params)
+            && !models.iter().any(|m| m.id == value)
+        {
+            settings.set_unlisted_model(value);
+        } else {
+            settings.set(&models, option, value).map_err(invalid)?;
+        }
         Ok(json!({ "configOptions": translate::config_options(&models, settings) }))
     }
 
@@ -686,6 +771,9 @@ impl CodexShim {
                     request["model"] = json!(s.model_slug(&models));
                     request["approvalPolicy"] = json!(s.mode.approval_policy());
                     request["sandboxPolicy"] = s.mode.sandbox_policy();
+                    if let Some(reviewer) = s.approvals_reviewer() {
+                        request["approvalsReviewer"] = json!(reviewer);
+                    }
                     // Omit the default so older app-server versions keep accepting normal
                     // turns; selecting Plan opts into this newer request field.
                     if s.collaboration_mode == translate::PLAN_COLLABORATION_MODE
@@ -799,6 +887,8 @@ impl CodexShim {
             }
             BuiltinCommand::Logout => {
                 self.call("account/logout", Value::Null).await?;
+                self.state.lock().rate_limits = None;
+                self.emit(session, json!({ "sessionUpdate": crate::LIMITS_UPDATE, "limits": [], "signedOut": true }));
                 self.say(session, "Logged out from Codex account.");
             }
             BuiltinCommand::Goal => self.goal_command(session, &command.rest).await?,
@@ -1186,7 +1276,7 @@ impl CodexShim {
                 }
                 self.warning(message);
             }
-            "warning" => {
+            "warning" | "guardianWarning" => {
                 if let Some(message) = params.get("message").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
                     self.warning(message);
                 }
@@ -1264,7 +1354,17 @@ impl CodexShim {
                     t.error = params.get("error").cloned();
                 }
             }
-            "account/rateLimits/updated" => self.state.lock().rate_limits = params.get("rateLimits").cloned(),
+            "account/rateLimits/updated" => {
+                let mut state = self.state.lock();
+                if let Some(update) = state.update_limits(&params["rateLimits"], true) {
+                    let root = state.threads.iter().find(|(_, t)| t.parent.is_none() && t.settings.is_some());
+                    if let Some((session, _)) = root {
+                        self.emit(session, update);
+                    } else {
+                        state.pending_limits = Some(update);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -1799,6 +1899,9 @@ fn status_text(
         lines.push(format!("**Collaboration:** {}", settings.collaboration_mode));
         lines.push(format!("**Approval:** {}", settings.mode.approval_policy()));
         lines.push(format!("**Sandbox:** {}", settings.mode.sandbox_mode()));
+        if let Some(reviewer) = settings.approvals_reviewer() {
+            lines.push(format!("**Reviewer:** {reviewer}"));
+        }
     }
     if let Some(cwd) = cwd {
         lines.push(format!("**Directory:** {cwd}"));

@@ -99,7 +99,7 @@ async function retry(host: string, run: number, wait: (ms: number) => Promise<vo
     // Edited while waiting: the same applies.
     if (unsaved() > 0) return notifyLost(host, last);
     try {
-      // oxlint-disable-next-line no-await-in-loop -- an attempt must finish and fail before the next delayed retry; success returns immediately.
+      // oxlint-disable-next-line no-await-in-loop -- join an online/focus attempt already in flight, or finish this one, before the next delayed retry
       await reconnectRemote();
       return;
     } catch (e) {

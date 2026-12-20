@@ -199,19 +199,142 @@ fn compose_service_of(data_dir: &Path, root: &Path, target: &RunTarget) -> IdeRe
     Ok(service)
 }
 
-/// The Docker or Compose run target PHP runs in: **Run in target** of Settings › PHP, else the
-/// project's default target.
+/// The Docker, Compose or WSL run target PHP runs in: **Run in target** of Settings › PHP, else
+/// the project's default target. A WSL target counts on Windows only: elsewhere, such as for a
+/// teammate sharing the project's settings, PHP runs here as it would without one.
 pub(crate) fn php_target(settings: &ide_core::settings::Settings) -> Option<RunTarget> {
     let id = match settings.languages.php.run_target.trim() {
         "local" => return None,
         "" => settings.run.default_target.trim(),
         id => id,
     };
-    let container = |t: &&RunTarget| t.id == id && matches!(t.kind, RunTargetKind::Docker | RunTargetKind::Compose);
-    settings.run_targets.iter().find(container).cloned()
+    let supported = |t: &&RunTarget| {
+        t.id == id
+            && match t.kind {
+                RunTargetKind::Docker | RunTargetKind::Compose => true,
+                RunTargetKind::Wsl => cfg!(windows),
+                RunTargetKind::Ssh => false,
+            }
+    };
+    settings.run_targets.iter().find(supported).cloned()
 }
 
-/// A run target's containers for the tools of the project that PHP runs (PHPStan, PHP-CS-Fixer).
+/// A run target (Docker, Compose or WSL) for the tools of the project that PHP runs (PHPStan,
+/// PHP-CS-Fixer, Laravel Pint).
+pub(crate) enum PhpSandbox {
+    Container(PhpContainer),
+    Wsl(PhpWsl),
+}
+
+impl PhpSandbox {
+    pub(crate) fn open(data_dir: &Path, root: &Path, target: &RunTarget) -> IdeResult<Self> {
+        match target.kind {
+            RunTargetKind::Docker | RunTargetKind::Compose => {
+                Ok(Self::Container(PhpContainer::open(data_dir, root, target)?))
+            }
+            RunTargetKind::Wsl => Ok(Self::Wsl(PhpWsl::open(root, target)?)),
+            RunTargetKind::Ssh => {
+                Err(IdeError::invalid(format!("Run target '{}' is not supported for PHP tools", target.name)))
+            }
+        }
+    }
+
+    /// `file` as the target names it.
+    pub(crate) fn path(&self, file: &Path) -> IdeResult<String> {
+        match self {
+            Self::Container(c) => c.path(file),
+            Self::Wsl(w) => w.path(file),
+        }
+    }
+
+    /// The file here of a path the tool reports.
+    pub(crate) fn local(&self, path: &str) -> Option<PathBuf> {
+        match self {
+            Self::Container(c) => c.local(path),
+            Self::Wsl(w) => w.local(path),
+        }
+    }
+
+    /// The folder inside the target where a host temporary folder `dir` can be read and written,
+    /// and any container bind mounts needed to expose it.
+    pub(crate) fn temp_dir(&self, dir: &Path, mount: &str) -> IdeResult<(String, Vec<(PathBuf, String)>)> {
+        match self {
+            Self::Container(_) => Ok((mount.to_owned(), vec![(dir.to_path_buf(), mount.to_owned())])),
+            Self::Wsl(w) => Ok((w.path(dir)?, Vec::new())),
+        }
+    }
+
+    /// `php args` in the target, run in its folder `cwd`, and the container's name if one was
+    /// started (so cancellation or timeout can remove it).
+    pub(crate) fn command(
+        &self,
+        cwd: &str,
+        volumes: &[(PathBuf, String)],
+        args: &[String],
+    ) -> IdeResult<(std::process::Command, Option<String>)> {
+        match self {
+            Self::Container(c) => {
+                let (command, name) = c.command(cwd, volumes, args)?;
+                Ok((command, Some(name)))
+            }
+            Self::Wsl(w) => Ok((w.command(cwd, args)?, None)),
+        }
+    }
+
+    /// Stops a container tool: ending the docker CLI leaves its container running.
+    pub(crate) fn remove(&self, name: &str) {
+        if let Self::Container(c) = self {
+            c.remove(name);
+        }
+    }
+}
+
+/// A WSL run target for the tools of the project that PHP runs.
+pub(crate) struct PhpWsl {
+    target: RunTarget,
+    root: PathBuf,
+    linux_root: String,
+}
+
+impl PhpWsl {
+    fn open(root: &Path, target: &RunTarget) -> IdeResult<Self> {
+        if !cfg!(windows) {
+            return Err(IdeError::invalid(format!(
+                "Run target '{}' is a WSL distribution: WSL needs Windows",
+                target.name
+            )));
+        }
+        let distro = target.distro.trim();
+        if !ide_core::wsl::is_valid_distro(distro) {
+            return Err(IdeError::invalid(format!(
+                "Run target '{}' has no WSL distribution; choose one in Settings › Run Targets",
+                target.name
+            )));
+        }
+        let linux_root = ide_remote::wsl::project_root(target, root)?;
+        Ok(Self { target: target.clone(), root: root.to_path_buf(), linux_root })
+    }
+
+    fn path(&self, file: &Path) -> IdeResult<String> {
+        ide_remote::wsl::linux_file(file, &self.target, &self.root, &self.linux_root)
+    }
+
+    fn local(&self, path: &str) -> Option<PathBuf> {
+        ide_remote::wsl::local_file(path, &self.target, &self.root)
+    }
+
+    fn command(&self, cwd: &str, args: &[String]) -> IdeResult<std::process::Command> {
+        let mut command = std::process::Command::new(ide_core::wsl::EXE);
+        command
+            .args(ide_remote::wsl::php_tool_args(&self.target, cwd, args)?)
+            .env("WSL_UTF8", "1")
+            .current_dir(&self.root);
+        Ok(command)
+    }
+}
+
+/// A run target's containers for the tools of the project that PHP runs (PHPStan, PHP-CS-Fixer,
+/// Laravel Pint).
 pub(crate) struct PhpContainer {
     target: RunTarget,
     root: PathBuf,
@@ -397,4 +520,116 @@ fn unique() -> String {
     static COUNT: AtomicU32 = AtomicU32::new(0);
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     format!("{:x}-{}", secs & 0xff_ffff, COUNT.fetch_add(1, Ordering::Relaxed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ide_core::settings::Settings;
+
+    fn target(id: &str, kind: RunTargetKind) -> RunTarget {
+        RunTarget {
+            id: id.into(),
+            name: id.into(),
+            kind,
+            distro: if kind == RunTargetKind::Wsl { "Ubuntu-24.04".into() } else { String::new() },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn php_target_selects_docker_compose_and_wsl_but_not_ssh_or_local() {
+        let mut s = Settings {
+            run_targets: vec![
+                target("docker", RunTargetKind::Docker),
+                target("compose", RunTargetKind::Compose),
+                target("wsl", RunTargetKind::Wsl),
+                target("ssh", RunTargetKind::Ssh),
+            ],
+            ..Default::default()
+        };
+
+        for id in ["docker", "compose"] {
+            s.languages.php.run_target = id.into();
+            assert_eq!(php_target(&s).map(|t| t.id), Some(id.to_owned()));
+        }
+        // WSL only exists on Windows; elsewhere PHP runs here.
+        let wsl = cfg!(windows).then(|| "wsl".to_owned());
+        s.languages.php.run_target = "wsl".into();
+        assert_eq!(php_target(&s).map(|t| t.id), wsl);
+
+        s.languages.php.run_target = "ssh".into();
+        assert_eq!(php_target(&s), None);
+        s.languages.php.run_target = "missing".into();
+        assert_eq!(php_target(&s), None);
+
+        // Empty falls back to the project's default target; "local" overrides it.
+        s.languages.php.run_target = String::new();
+        s.run.default_target = "wsl".into();
+        assert_eq!(php_target(&s).map(|t| t.id), wsl);
+        s.run.default_target = "docker".into();
+        assert_eq!(php_target(&s).map(|t| t.id), Some("docker".to_owned()));
+
+        s.languages.php.run_target = "local".into();
+        assert_eq!(php_target(&s), None);
+
+        s.languages.php.run_target = String::new();
+        s.run.default_target = "ssh".into();
+        assert_eq!(php_target(&s), None);
+    }
+
+    #[test]
+    fn php_sandbox_handles_wsl_and_rejects_ssh() {
+        let data_dir = Path::new("data");
+        let ssh = target("ssh", RunTargetKind::Ssh);
+        let err = PhpSandbox::open(data_dir, Path::new(r"C:\work\proj"), &ssh).err().unwrap();
+        assert!(err.message.contains("not supported for PHP tools"), "{}", err.message);
+
+        let wsl = target("wsl", RunTargetKind::Wsl);
+        #[cfg(windows)]
+        {
+            let root = Path::new(r"C:\work\proj");
+            let sandbox = PhpSandbox::open(data_dir, root, &wsl).unwrap();
+            assert_eq!(sandbox.path(&root.join("src").join("A.php")).unwrap(), "/mnt/c/work/proj/src/A.php");
+            assert_eq!(sandbox.local("/mnt/c/work/proj/src/A.php"), Some(root.join("src").join("A.php")));
+
+            let (copy_dir, volumes) = sandbox.temp_dir(Path::new(r"C:\tmp\fix"), "/openidea-pint").unwrap();
+            assert_eq!(copy_dir, "/mnt/c/tmp/fix");
+            assert!(volumes.is_empty(), "WSL reads host temp folders directly without bind volumes");
+
+            let (cmd, container) =
+                sandbox.command("/mnt/c/work/proj", &volumes, &["vendor/bin/phpstan".into()]).unwrap();
+            assert_eq!(container, None);
+            assert_eq!(cmd.get_program(), ide_core::wsl::EXE);
+            let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+            assert_eq!(
+                args,
+                [
+                    "-d",
+                    "Ubuntu-24.04",
+                    "--cd",
+                    "/mnt/c/work/proj",
+                    "--exec",
+                    "env",
+                    "XDEBUG_MODE=off",
+                    "php",
+                    "vendor/bin/phpstan",
+                ]
+            );
+            assert!(cmd.get_envs().any(|(k, v)| k == "WSL_UTF8" && v == Some("1".as_ref())));
+
+            let no_distro = RunTarget { distro: String::new(), ..wsl.clone() };
+            let err = PhpSandbox::open(data_dir, root, &no_distro).err().unwrap();
+            assert!(err.message.contains("no WSL distribution"), "{}", err.message);
+
+            let err = PhpSandbox::open(data_dir, Path::new(r"\\server\share\proj"), &wsl).err().unwrap();
+            assert!(err.message.contains("set the project's Linux path"), "{}", err.message);
+        }
+
+        #[cfg(not(windows))]
+        {
+            let err = PhpSandbox::open(data_dir, Path::new("/work/proj"), &wsl).err().unwrap();
+            assert!(err.message.contains("WSL needs Windows"), "{}", err.message);
+        }
+    }
 }

@@ -59,22 +59,30 @@ export function currentFlutterDevice(state = useFlutterDevices.getState()): Flut
   return usable.find((d) => d.id === state.preferred) ?? usable[0] ?? null;
 }
 
+const VALUE_OPTIONS = new Set(["-t", "--target", "-d", "--device-id", "--flavor", "--dart-entrypoint-args"]);
+
+/** Keep option values with their flags. A Dart entrypoint argument can itself look like a Flutter flag. */
+export function flutterRunOptions(args: readonly string[]) {
+  const options: ([string] | [string, string])[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    options.push(VALUE_OPTIONS.has(arg) && i + 1 < args.length ? [arg, args[++i]!] : [arg]);
+  }
+  return options;
+}
+
 /** A `flutter run` command line: its entry point, its device and every other argument. */
 export function parseFlutterRun(args: readonly string[]) {
   let entry: string | null = null;
   let device: string | null = null;
   const rest: string[] = [];
-  for (let i = args[0] === "run" ? 1 : 0; i < args.length; i++) {
-    const arg = args[i]!;
-    const option = /^(?:-[td]|--(?:target|device-id)(?:=.*)?)$/.exec(arg)?.[0];
-    if (!option) {
-      rest.push(arg);
-      continue;
-    }
-    const at = option.indexOf("=");
-    const value = (at < 0 ? args[++i] : option.slice(at + 1)) || null;
-    if (option === "-t" || option.startsWith("--target")) entry = value;
-    else device = value;
+  for (const option of flutterRunOptions(args[0] === "run" ? args.slice(1) : args)) {
+    const [arg, value] = option;
+    if (arg === "-t" || arg === "--target") entry = value || null;
+    else if (arg.startsWith("--target=")) entry = arg.slice("--target=".length) || null;
+    else if (arg === "-d" || arg === "--device-id") device = value || null;
+    else if (arg.startsWith("--device-id=")) device = arg.slice("--device-id=".length) || null;
+    else rest.push(...option);
   }
   return { entry, device, rest };
 }
@@ -89,6 +97,32 @@ export function pinnedFlutterDevice(rc: RunConfig): string | null {
 /** The `-d` value for launching `rc`; null leaves the choice to `flutter`. */
 export function flutterDeviceFor(rc: RunConfig): string | null {
   return pinnedFlutterDevice(rc) ?? currentFlutterDevice()?.id ?? null;
+}
+
+/**
+ * Which device a run of `rc` occupies; null for anything but a Flutter run. Two runs of one
+ * configuration on different devices are not the same instance, so they run side by side.
+ */
+export function flutterInstanceKey(rc: RunConfig): string | null {
+  return rc.kind === "flutter" ? flutterDeviceFor(rc) : null;
+}
+
+/**
+ * `rc` fixed to the device it launches on, so that its session keeps to that device when another
+ * one is chosen in the toolbar. `from` is the configuration of the session being rerun: its device
+ * is used again while connected.
+ */
+export function onFlutterDevice(rc: RunConfig, from?: RunConfig): RunConfig {
+  if (rc.kind !== "flutter" || pinnedFlutterDevice(rc)) return rc;
+  const last = from && pinnedFlutterDevice(from);
+  // The toolbar recorded an exact ID. A prefix could now match a different device.
+  const device = last && usableFlutterDevices().some((d) => d.id === last) ? last : currentFlutterDevice()?.id;
+  return device ? { ...rc, args: [...rc.args, "-d", device] } : rc;
+}
+
+/** `a` and `b` would be the same instance of one configuration: one id, and for Flutter one device. */
+export function sameRunInstance(a: RunConfig, b: RunConfig): boolean {
+  return a.id === b.id && flutterInstanceKey(a) === flutterInstanceKey(b);
 }
 
 /** What `flutter -d <query>` matches: an id or name, in full or by its start. */

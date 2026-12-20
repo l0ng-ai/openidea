@@ -274,6 +274,7 @@ export async function scriptMenuItems(entry: ScriptEntry, path: string, content:
     );
   }
   const label = matched?.name ?? `${pm} run ${entry.name}`;
+  const isTest = isTestScript(entry.name);
   const config = matched ?? {
     id: `context:npm:${dir || "root"}:${entry.name}`,
     name: label,
@@ -283,28 +284,33 @@ export async function scriptMenuItems(entry: ScriptEntry, path: string, content:
     cwd: dir || null,
     env: {},
     detected: true,
-    isTest: isTestScript(entry.name),
+    isTest,
     debugAdapter: "js-debug",
+    ...(isTest ? {} : { emulateTerminal: true }),
   };
-  return [
+  return entryMenuItems(config, !!matched);
+}
+
+export function entryMenuItems(config: RunConfig, saved: boolean, debug = true): MenuItem[] {
+  const items: MenuItem[] = [
     {
-      label: tx`Run '${label}'`,
+      label: tx`Run '${config.name}'`,
       preserveLabelEnd: true,
       icon: "run",
       shortcut: shortcutLabel("run.runContext"),
-      run: () =>
-        matched
-          ? void executeAction("run.runConfig", matched.id)
-          : void executeAction("run.runConfig", { config, temporary: true }),
+      run: () => void executeAction("run.runConfig", saved ? config.id : { config, temporary: true }),
     },
-    {
-      label: tx`Debug '${label}'`,
+  ];
+  if (debug) {
+    items.push({
+      label: tx`Debug '${config.name}'`,
       preserveLabelEnd: true,
       icon: "debug",
       shortcut: shortcutLabel("run.debugContext"),
       run: () => void executeAction("run.debugConfig", config),
-    },
-  ];
+    });
+  }
+  return items;
 }
 
 interface Placed extends ScriptEntry {
@@ -355,7 +361,7 @@ export function npmGutter(ctx: EditorDocContext): Extension {
 
 /**
  * Run ▶ icons on the entries `entries` finds in files matching `file`; a click opens `menu`.
- * Shared by `package.json` scripts and `launchSettings.json` profiles.
+ * Shared by scripts, Make targets, Markdown commands and launch profiles.
  */
 export function entryGutter(
   ctx: EditorDocContext,

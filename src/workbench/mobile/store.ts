@@ -1,19 +1,24 @@
 /**
- * Which page the phone shell shows. The bottom bar has fixed pages (Agents,
- * Editor, Git, Database) and More, which lists every other tool window; one of
- * those opens as a page of its own (`tool:<id>`).
+ * The phone shows one page at a time, reached from the bottom bar or More.
  *
  * The shell follows the tool window layout: whatever shows a tool window (an
  * action, a link in another view) turns to its page, and opening a file turns to
  * the editor, shown over the page it was opened from. So features keep calling
  * `toolWindowService().show(id)` and the editor service as on the desktop.
  */
+import { createContext, type ReactNode } from "react";
 import { create } from "zustand";
 import { useToolWindowLayout } from "../toolwindows/store";
 import { maybeEditorService } from "../contributions";
-import { recordPageUse } from "./tabs";
+import { useMobileTabs } from "./tabs";
 
 export type MobilePage = "agents" | "editor" | "git" | "database" | "more" | `tool:${string}`;
+
+export const PhoneControls = createContext<{
+  project: ReactNode;
+  notices: ReactNode;
+  covered: boolean;
+} | null>(null);
 
 /** Tool windows with a page of their own in the bottom bar. Git shows Commit and the log. */
 export const PAGE_OF_TOOL_WINDOW: Readonly<Record<string, MobilePage>> = {
@@ -54,8 +59,14 @@ interface MobileShellState {
   pushed: string | null;
 }
 
+function initialPage(): MobilePage {
+  const { tabs } = useMobileTabs.getState();
+  if (tabs.includes("editor")) return "editor";
+  return tabs.includes("tool:project") ? "tool:project" : (tabs[0] ?? "more");
+}
+
 export const useMobileShell = create<MobileShellState>(() => ({
-  page: "editor",
+  page: initialPage(),
   gitView: "commit",
   returnTo: null,
   pushed: null,
@@ -64,7 +75,6 @@ export const useMobileShell = create<MobileShellState>(() => ({
 export function setMobilePage(page: MobilePage) {
   const s = useMobileShell.getState();
   if (s.page !== page || s.returnTo) useMobileShell.setState({ page, returnTo: null, pushed: null });
-  if (s.page !== page) recordPageUse(page);
 }
 
 /** Shows the editor over the current page for tab `key` (`opened`: a tab that was not open before). */
@@ -91,7 +101,6 @@ let closing = 0;
 function followToolWindow(id: string) {
   const page = pageOfToolWindow(id);
   if (page === "git") {
-    if (useMobileShell.getState().page !== "git") recordPageUse(page);
     useMobileShell.setState({ page, gitView: id as GitView });
   } else setMobilePage(page);
 }
@@ -112,10 +121,13 @@ export function installMobileShellFollow(): () => void {
       return;
     }
     let open = new Set((editor.openTabs?.() ?? []).map((t) => t.input.key));
-    offEditor = editor.onActiveInputChange((input) => {
-      if (input && !closing) pushEditor(input.key, !open.has(input.key));
-      open = new Set((editor.openTabs?.() ?? []).map((t) => t.input.key));
-    });
+    offEditor = editor.onActiveInputChange(
+      (input, source) => {
+        if (input && !closing && source !== "restore") pushEditor(input.key, !open.has(input.key));
+        open = new Set((editor.openTabs?.() ?? []).map((t) => t.input.key));
+      },
+      { includeReselect: true },
+    );
   };
   follow();
   return () => {

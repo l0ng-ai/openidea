@@ -26,14 +26,15 @@ export function shortTime(time: string): string {
   return time.length > 6 ? time.slice(6) : time;
 }
 
-/** Lines at or above `min`, then only those the query accepts (see `query.ts`). */
+/** Lines at or above `min`, then only those the query accepts (see `query.ts`); `mine` is `package:mine`. */
 export function filterLines<T extends LogcatLine>(
   lines: LineSequence<T>,
   min: LogcatLevel,
   query: string,
+  mine: readonly string[] = [],
 ): LineSequence<T> {
   const floor = LEVELS.indexOf(min);
-  const filter = compileQuery(query);
+  const filter = compileQuery(query, mine);
   if (floor === 0 && !query.trim()) return lines;
   const kept: T[] = [];
   for (const line of lines) {

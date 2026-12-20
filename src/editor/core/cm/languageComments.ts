@@ -1,0 +1,167 @@
+/**
+ * IntelliJ IDEA's language injection comments: `// language=SQL`, `/* language=JSON *\/` or, in hosts that
+ * comment with `#`, `# language=sql` right before a declaration, assignment, return or argument parses the
+ * string literal that follows as that language. Literals joined with `+` count as one fragment.
+ *
+ * The id is IDEA's (`SQL`, `JSON`, `RegExp`…) or any editor language name or alias, matched loosely.
+ */
+import { LanguageDescription, ParseContext, syntaxTree, type Language } from "@codemirror/language";
+import type { CompletionSource } from "@codemirror/autocomplete";
+import type { Input, NestedParse, Parser, SyntaxNode, SyntaxNodeRef } from "@lezer/common";
+
+/** A mode by `LanguageDescription` name or alias, with the tag patches of a file in that language. */
+export type LanguageResolver = (name: string) => Language | LanguageDescription | null;
+
+export interface CommentHost {
+  /** Nodes a language comment can stand right before. */
+  targets: ReadonlySet<string>;
+  /** String literal nodes. */
+  literals: ReadonlySet<string>;
+  /** Expressions whose literals form one fragment (`"select …" + "from …"`). */
+  joins: ReadonlySet<string>;
+  /** Nodes not searched for the literal: bodies of nested functions and classes. */
+  opaque: ReadonlySet<string>;
+  /** The literal's text without quotes, substitutions and escapes. */
+  content(literal: SyntaxNode, input: Input): { from: number; to: number }[];
+  /** The host's own embedded languages (JPQL and SpEL in Java), by lowercase id. */
+  own?: (id: string) => Parser | null;
+}
+
+const COMMENTS = new Set(["LineComment", "BlockComment", "Comment"]);
+
+const LANGUAGE_COMMENT = /^(?:\/\/|\/\*+|#)\s*language\s*=\s*([\w.+#-]+)/;
+
+/** IDEA's ids that are not an editor language name or alias. */
+const IDEA_IDS: Record<string, string> = {
+  genericsql: "SQL",
+  mariadb: "MariaDB SQL",
+  tsql: "MS SQL",
+  sqlserver: "MS SQL",
+  oracle: "PLSQL",
+  shellscript: "Shell",
+};
+
+/** The ids completed after `language=`. */
+export const LANGUAGE_IDS = [
+  "SQL",
+  "PostgreSQL",
+  "MySQL",
+  "MariaDB",
+  "SQLite",
+  "TSQL",
+  "PLSQL",
+  "JSON",
+  "YAML",
+  "XML",
+  "HTML",
+  "CSS",
+  "JavaScript",
+  "TypeScript",
+  "GraphQL",
+  "Markdown",
+  "Shell",
+  "Groovy",
+  "Kotlin",
+  "Java",
+  "Python",
+  "Lua",
+  "TOML",
+];
+
+/** The id a `language=` comment names. */
+function commentLanguageId(comment: SyntaxNode, input: Input): string | null {
+  return LANGUAGE_COMMENT.exec(input.read(comment.from, Math.min(comment.to, comment.from + 200)))?.[1] ?? null;
+}
+
+const ESCAPE = /\\(?:u\{[0-9a-fA-F]+\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|[0-7]{1,3}|[\s\S])/g;
+
+/** A one-character-quoted literal's text between its quotes, without escape sequences. */
+export function quotedContent(literal: SyntaxNode, input: Input): { from: number; to: number }[] {
+  const raw = input.read(literal.from, literal.to);
+  const from = literal.from + 1;
+  const to = raw.length >= 2 && raw.endsWith(raw[0]!) ? literal.to - 1 : literal.to;
+  const out: { from: number; to: number }[] = [];
+  let start = from;
+  for (const m of input.read(from, to).matchAll(ESCAPE)) {
+    const at = from + m.index;
+    if (at > start) out.push({ from: start, to: at });
+    start = at + m[0].length;
+  }
+  if (to > start) out.push({ from: start, to });
+  return out;
+}
+
+/** The parser for a mode; a mode still loading skips until it is ready, then the editor parses again. */
+function modeParser(mode: Language | LanguageDescription): Parser {
+  if (!(mode instanceof LanguageDescription)) return mode.parser;
+  return mode.support ? mode.support.language.parser : ParseContext.getSkippingParser(mode.load());
+}
+
+function firstLiteral(node: SyntaxNode, host: CommentHost): SyntaxNode | null {
+  if (host.literals.has(node.name)) return node;
+  if (host.opaque.has(node.name)) return null;
+  for (let child = node.firstChild; child; child = child.nextSibling) {
+    if (COMMENTS.has(child.name)) continue;
+    const found = firstLiteral(child, host);
+    if (found) return found;
+  }
+  return null;
+}
+
+function joinedLiterals(node: SyntaxNode, host: CommentHost, out: SyntaxNode[] = []): SyntaxNode[] {
+  if (host.literals.has(node.name)) out.push(node);
+  else if (host.joins.has(node.name))
+    for (let child = node.firstChild; child; child = child.nextSibling) joinedLiterals(child, host, out);
+  return out;
+}
+
+/** The `language=` comment right before a node: its id and the literals of the fragment that follows. */
+export function commentFragment(
+  ref: SyntaxNodeRef,
+  input: Input,
+  host: CommentHost,
+): { id: string; literals: SyntaxNode[] } | null {
+  // Called for every node on each parse: rule out the rest before materializing the node.
+  if (!host.targets.has(ref.name)) return null;
+  const node = ref.node;
+  const comment = node.prevSibling;
+  if (!comment || !COMMENTS.has(comment.name)) return null;
+  const id = commentLanguageId(comment, input);
+  if (!id) return null;
+  let literal = firstLiteral(node, host);
+  if (!literal) return null;
+  while (literal.parent && literal.parent.from >= node.from && host.joins.has(literal.parent.name))
+    literal = literal.parent;
+  return { id, literals: joinedLiterals(literal, host) };
+}
+
+/** The nested parse for a node right after a `language=` comment, mounted on that node. */
+export function commentInjection(host: CommentHost, resolve: LanguageResolver) {
+  return (ref: SyntaxNodeRef, input: Input): NestedParse | null => {
+    const fragment = commentFragment(ref, input, host);
+    if (!fragment) return null;
+    const { id } = fragment;
+    const overlay = fragment.literals.flatMap((l) => host.content(l, input));
+    if (!overlay.length) return null;
+    const lower = id.toLowerCase();
+    const own = host.own?.(lower);
+    if (own) return { parser: own, overlay };
+    const mode = resolve(IDEA_IDS[lower] ?? id);
+    return mode ? { parser: modeParser(mode), overlay } : null;
+  };
+}
+
+/** Completes the language id after `language=` in a comment. */
+export function languageIdCompletion(ids: readonly string[]): CompletionSource {
+  return (ctx) => {
+    const node = syntaxTree(ctx.state).resolveInner(ctx.pos, -1);
+    if (!COMMENTS.has(node.name)) return null;
+    const typed = /^(?:\/\/|\/\*+|#)\s*language\s*=\s*([\w.+#-]*)$/.exec(ctx.state.sliceDoc(node.from, ctx.pos))?.[1];
+    if (typed === undefined) return null;
+    return {
+      from: ctx.pos - typed.length,
+      options: ids.map((label) => ({ label, type: "constant" })),
+      validFor: /^[\w.+#-]*$/,
+    };
+  };
+}

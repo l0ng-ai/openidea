@@ -17,7 +17,7 @@ import { copySelectionOnKeyDown } from "@/ui/selectableText";
 import { useSelectionVisibility } from "@/ui/useSelectionBoundary";
 import { spanStyle } from "@/ui/ansi";
 import clsx from "clsx";
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { LocalChangesView, StashContent, tabItems, useStashTabCounts } from "./CommitView";
 import styles from "./GitLog.module.css";
 import { WorktreesPanel } from "./WorktreesPanel";
@@ -55,8 +55,25 @@ import {
 import { branchesByRepo } from "./multiRoot";
 import { stripSlash } from "./model";
 import { clearConsole, useVcsConsole } from "./ops";
-import { loadBranches, refreshNow, useAnyGit, useVcs } from "./store";
+import { loadBranches, refreshNow, useAnyGit, useVcs, vcsKindOf } from "./store";
 import { UnavailableReposBanner } from "./UnavailableReposBanner";
+
+/** Tab between the log's main widgets. Fields, toolbars and the ends keep native traversal. */
+function onLogTab(e: KeyboardEvent<HTMLDivElement>) {
+  if (e.key !== "Tab" || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.nativeEvent.isComposing) return;
+  const panes = Array.from(
+    e.currentTarget.querySelectorAll<HTMLElement>(
+      `.${styles.branchTree} [role="tree"], [data-vcs-log-commits], .${styles.fileTree} [role="tree"]`,
+    ),
+  );
+  const index = panes.findIndex((pane) => pane === e.target);
+  if (index < 0) return;
+  const next = panes[index + (e.shiftKey ? -1 : 1)];
+  if (!next) return;
+  e.preventDefault();
+  e.stopPropagation();
+  next.focus({ preventScroll: true });
+}
 
 /** The Git window's tabs (they depend on the commit interface) and the one shown. */
 function useGitTabs() {
@@ -205,10 +222,49 @@ export function LogView() {
     };
   }, [historyPath]);
   const branchesLoaded = useVcs((s) => s.branchesLoaded);
+  const statusLoaded = useVcs((s) => s.statusLoaded);
+  const storeLoading = useVcs((s) => s.loading);
+  const serverRefsKeys = useVcs((s) => s.serverRefsKeys);
+  const repoRefsVersion = useVcs((s) => s.repoRefsVersion);
+  const kinds = useVcs((s) => s.kinds);
+  const heads = useVcs((s) => s.heads);
+  const gitRepos = repo.filter((r) => (kinds[r] ?? vcsKindOf(r)) === "git");
+  const trackedByServer = !readOnly && gitRepos.length > 0 && gitRepos.every((r) => serverRefsKeys[r] !== undefined);
+  const serverRefsToken = trackedByServer
+    ? repo
+        .map((r) =>
+          (kinds[r] ?? vcsKindOf(r)) === "git"
+            ? `${r}:${serverRefsKeys[r]}#${repoRefsVersion[r] ?? 0}`
+            : `${r}:head=${heads[r]?.head ?? ""}`,
+        )
+        .join("\n")
+    : null;
+  const repoKey = `${root ?? ""}\0${repo.join("\n")}`;
   const lastRefs = useRef<string | null>(null);
   const allRefs = useRef<string | null>(null);
+  const lastServerToken = useRef<{ repoKey: string; token: string } | null>(null);
   const externalRefs = useRef<string | null>(null);
   useEffect(() => {
+    if (readOnly) {
+      allRefs.current = null;
+      lastServerToken.current = null;
+      return;
+    }
+    if (serverRefsToken !== null) {
+      allRefs.current = null;
+      const prev = lastServerToken.current;
+      if (prev && prev.repoKey === repoKey && prev.token !== serverRefsToken) {
+        const { branch, branches, heads } = useVcs.getState();
+        lastRefs.current = refsSignature(branch, branches) + JSON.stringify(heads);
+        invalidateLogDetails(repo);
+        void reloadLog({ preserve: true }, scope ?? undefined);
+      }
+      lastServerToken.current = { repoKey, token: serverRefsToken };
+      return;
+    }
+    lastServerToken.current = null;
+    // Wait for the initial vcsRoots scan so we do not issue legacy vcsLogRefs before refsVersion arrives.
+    if (!statusLoaded && storeLoading) return;
     let live = true;
     void Promise.all([
       branchesByRepo(repo),
@@ -222,28 +278,53 @@ export function LogView() {
           void reloadLog({ preserve: true }, scope ?? undefined);
         }
         allRefs.current = signature;
-        if (readOnly) externalRefs.current = JSON.stringify(refs.map(([, value]) => value));
       })
       .catch(() => undefined);
     return () => {
       live = false;
     };
-  }, [repo, refsVersion, readOnly, scope]);
+  }, [repo, repoKey, refsVersion, serverRefsToken, readOnly, scope, statusLoaded, storeLoading]);
   useEffect(() => {
     if (!readOnly) return;
     let live = true;
-    const timer = setInterval(() => {
-      void Promise.all(repo.map((root) => call(commands.vcsLogRefs(root))))
-        .then((refs) => {
-          if (!live) return;
-          const signature = JSON.stringify(refs);
-          if (externalRefs.current && externalRefs.current !== signature) {
+    let externalVersion: string | null = null;
+    let refsVersionSupported = typeof commands.vcsRefsVersion === "function";
+    externalRefs.current = null;
+    const poll = async () => {
+      if (refsVersionSupported) {
+        let unsupported = false;
+        const versions = await Promise.all(
+          repo.map((root) =>
+            call(commands.vcsRefsVersion(root)).catch(() => {
+              unsupported = true;
+              return null;
+            }),
+          ),
+        );
+        if (!live) return;
+        if (!unsupported && versions.every((v) => v !== null)) {
+          const sig = JSON.stringify(versions);
+          if (externalVersion !== null && externalVersion !== sig) {
             invalidateLogDetails(repo);
             void reloadLog({ preserve: true }, scope ?? undefined);
           }
-          externalRefs.current = signature;
-        })
-        .catch(() => undefined);
+          externalVersion = sig;
+          return;
+        }
+        if (unsupported) refsVersionSupported = false;
+      }
+      const refs = await Promise.all(repo.map((root) => call(commands.vcsLogRefs(root))));
+      if (!live) return;
+      const signature = JSON.stringify(refs);
+      if (externalRefs.current !== null && externalRefs.current !== signature) {
+        invalidateLogDetails(repo);
+        void reloadLog({ preserve: true }, scope ?? undefined);
+      }
+      externalRefs.current = signature;
+    };
+    void poll().catch(() => undefined);
+    const timer = setInterval(() => {
+      void poll().catch(() => undefined);
     }, 5000);
     return () => {
       live = false;
@@ -257,6 +338,7 @@ export function LogView() {
   useEffect(() => {
     lastRefs.current = null;
     allRefs.current = null;
+    if (!scope || scope === useGitLog.getState().shownLog) initLogBranchFilter();
     const state = logState(scope ?? undefined);
     if (mounted.current || !state.loading) void reloadLog({ preserve: state.commits.length > 0 }, scope ?? undefined);
     mounted.current = true;
@@ -279,6 +361,7 @@ export function LogView() {
   // HEAD or a branch tip moved (commit, undo, reset, rebase, fetch…): reload (keeps the selection).
   useEffect(() => {
     if (!active) return;
+    if (serverRefsToken !== null) return;
     const { branch, branches, branchesLoaded } = useVcs.getState();
     if (!branchesLoaded) return;
     const refs = refsSignature(branch, branches) + JSON.stringify(useVcs.getState().heads);
@@ -286,7 +369,7 @@ export function LogView() {
     lastRefs.current = refs;
     if (previous !== null && previous !== refs && useGitLog.getState().commits.length)
       void reloadLog({ preserve: true });
-  }, [version, active]);
+  }, [version, active, serverRefsToken]);
 
   if (historyPath && historyPath === filePath)
     return (
@@ -337,9 +420,10 @@ export function LogView() {
     <SplitGroup
       key={showBranches ? "branches" : "no-branches"}
       orientation="horizontal"
+      onKeyDown={onLogTab}
       id={showBranches ? "git-log" : "git-log-no-branches"}
       storageKey={`openidea.vcs.logSplit.${comparison ? "compare" : showBranches ? "branches" : "noBranches"}.${showDetails ? "details" : "noDetails"}`}
-      className={styles.split}
+      className={clsx(styles.split, styles.logPanes)}
     >
       {showBranches && (
         <>
@@ -375,6 +459,8 @@ export function LogView() {
                     disabled={vcsLoading}
                     onClick={() => {
                       void refreshNow();
+                      // Drops worktrees Git removed; the backend's VcsChanged refreshes again when it does.
+                      void call(commands.vcsRefreshRoots()).catch(() => undefined);
                       void executeAction("project.refresh");
                     }}
                   >

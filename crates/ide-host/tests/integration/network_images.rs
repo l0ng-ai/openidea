@@ -4,7 +4,7 @@
 //! loopback.
 
 use ide_core::NullSink;
-use ide_host::ops::bytes::fs_read_image;
+use ide_host::ops::bytes::{fs_image_size, fs_read_image};
 use ide_host::{Host, HostConfig};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -37,7 +37,12 @@ fn images_on_a_share_are_read_only_where_a_project_is_open() {
         runtime: runtime.handle().clone(),
         project_environment: false,
     });
-    let read = |path: PathBuf| runtime.block_on(fs_read_image(&host, path));
+    let read = |path: PathBuf| {
+        let size = runtime.block_on(fs_image_size(&host, path.clone()));
+        let image = runtime.block_on(fs_read_image(&host, path));
+        assert_eq!(size.is_ok(), image.is_ok(), "the size and the image follow the same rule");
+        image
+    };
 
     let in_project = over_smb("127.0.0.1", &root.join("docs/a.png"));
     let beside_project = over_smb("127.0.0.1", &local.join("outside.png"));

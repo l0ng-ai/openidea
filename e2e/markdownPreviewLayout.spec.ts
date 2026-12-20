@@ -464,7 +464,8 @@ test("copies fenced Markdown code with hover or keyboard in both preview layouts
 
   const preview = page.getByRole("document", { name: "Markdown preview" });
   const copies = preview.getByRole("button", { name: /^(Copy Code|Copied!)$/ });
-  const readClipboard = () => page.evaluate(() => navigator.clipboard.readText());
+  // Windows clipboard reads expose CRLF; keep all code whitespace except that platform newline spelling.
+  const readClipboard = () => page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\r\n/g, "\n"));
   await expect(copies).toHaveCount(4);
   await expect(preview.locator("pre")).toHaveCount(6);
   await page.mouse.move(0, 0);
@@ -905,4 +906,119 @@ test("a chord bound to Replace stays out of the Markdown preview", async ({ work
   await page.locator(".cm-content").click();
   await playChord();
   await expect(replace).toBeVisible();
+});
+
+test("Select All and Copy follow the focused Markdown preview across tabs", async ({ context, workbench: page }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const preview = page.getByRole("document", { name: "Markdown preview" });
+  const assertCopy = async (label: string) => {
+    await preview.getByRole("heading", { name: label, exact: true }).click();
+    await expect(preview).toBeFocused();
+    await page.keyboard.press("Meta+A");
+    await expect
+      .poll(() => page.evaluate(() => document.getSelection()?.toString().replace(/\s+/g, " ").trim()))
+      .toBe(label + " End.");
+    // The workbench keymap is faked as macOS, but Copy is a native browser shortcut.
+    await page.keyboard.press("ControlOrMeta+C");
+    await expect
+      .poll(() => page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\s+/g, " ").trim()))
+      .toBe(label + " End.");
+  };
+  for (const [name, label] of [
+    ["first.md", "First preview"],
+    ["second.md", "Second preview"],
+  ] as const) {
+    await page.evaluate(
+      async ({ name, label }) => {
+        const backendPath = "/src/editor/core/backend.ts";
+        const servicePath = "/src/workbench/contributions.ts";
+        const { docBackend } = await import(backendPath);
+        const { editorService } = await import(servicePath);
+        const path = `/dev/acme-api/${name}`;
+        docBackend().files.set(path, `# ${label}\n\nEnd.`);
+        await editorService().openFile(path);
+      },
+      { name, label },
+    );
+    await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+    await assertCopy(label);
+  }
+  await page.getByRole("tab", { name: /first\.md/ }).click();
+  await assertCopy("First preview");
+});
+
+test("restores the reading position when a block above it grows after reopening", async ({ workbench: page }) => {
+  const source = [
+    "# Reading position",
+    "",
+    "A paragraph preceding the equations.",
+    "",
+    "$$",
+    "\\sum_{k=1}^{n} k = \\frac{n(n+1)}{2}",
+    "$$",
+    "",
+    ...Array.from({ length: 12 }, (_, i) => `Paragraph ${i + 1}. A few lines of text before the section.\n`),
+    "## 2. Target section",
+    "",
+    "The reader closes and reopens the tab here.",
+    "",
+    ...Array.from({ length: 30 }, (_, i) => `Paragraph ${i + 1}. Some text after the section.\n`),
+  ].join("\n");
+  const path = "/dev/acme-api/reading-position.md";
+  await page.evaluate(
+    async ({ path, source }) => {
+      const backend = "/src/editor/core/backend.ts",
+        service = "/src/workbench/contributions.ts";
+      const { docBackend } = await import(/* @vite-ignore */ backend);
+      const { editorService } = await import(/* @vite-ignore */ service);
+      docBackend().files.set(path, source);
+      await editorService().openFile(path);
+    },
+    { path, source },
+  );
+  await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+  const preview = page.getByRole("document", { name: "Markdown preview" });
+  const target = preview.locator("#user-content-2-target-section");
+  await expect(target).toHaveCount(1);
+  await expect(preview).toHaveAttribute("aria-busy", "false");
+  const top = await preview.evaluate((el) => {
+    const h = el.querySelector("#user-content-2-target-section")!;
+    el.scrollTop += h.getBoundingClientRect().top - el.getBoundingClientRect().top - 80;
+    return el.scrollTop;
+  });
+  await page.evaluate(async (path) => {
+    const live = "/src/features/viewers/markdown/live.ts";
+    const { useLiveMarkdown } = await import(/* @vite-ignore */ live);
+    (window as Window & { savedPreviewPosition?: () => number | undefined }).savedPreviewPosition = () =>
+      useLiveMarkdown.getState()[path]?.previewTop;
+  }, path);
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        (window as Window & { savedPreviewPosition?: () => number | undefined }).savedPreviewPosition?.(),
+      ),
+    )
+    .toBe(top);
+  const tab = page.getByRole("tab", { name: "reading-position.md", exact: true });
+  await tab.locator("..").getByRole("button", { name: "Close Tab" }).click();
+  await expect(tab).toHaveCount(0);
+  await page.evaluate(async (path) => {
+    const service = "/src/workbench/contributions.ts";
+    const { editorService } = await import(/* @vite-ignore */ service);
+    await editorService().openFile(path);
+  }, path);
+  await expect(target).toHaveCount(1);
+  await expect(preview).toHaveAttribute("aria-busy", "false");
+  const offset = () =>
+    preview.evaluate(
+      (el) =>
+        el.querySelector("#user-content-2-target-section")!.getBoundingClientRect().top -
+        el.getBoundingClientRect().top,
+    );
+  await expect.poll(async () => Math.abs((await offset()) - 80)).toBeLessThan(2);
+  await preview.evaluate((el) => {
+    const block = el.querySelector<HTMLElement>("[data-preview-blocks] > [data-line]")!;
+    block.style.minHeight = `${block.offsetHeight + 300}px`;
+  });
+  await expect.poll(async () => Math.abs((await offset()) - 80)).toBeLessThan(2);
 });

@@ -182,3 +182,24 @@ describe("Docker run containers in the Services tool window", () => {
     expect(dockerComposeType.exited).toBeUndefined();
   });
 });
+
+describe("Docker option fields", () => {
+  it("keeps the backslashes a shell keeps inside double quotes", () => {
+    vi.mocked(hostOs).mockReturnValue("linux");
+    const p = { ...imageParams, detach: "true", runOptions: String.raw`-e "PATTERN=\d+" --label 'a\b'` };
+    expect(dockerImageType.commandLine(p)?.command).toContain(String.raw`-e 'PATTERN=\d+' --label 'a\b' registry`);
+  });
+
+  it("keeps a quoted Windows path as typed", () => {
+    vi.mocked(hostOs).mockReturnValue("windows");
+    const p = {
+      ...dockerfileParams,
+      detach: "true",
+      buildOptions: String.raw`--secret "id=key,src=C:\keys\a b.txt"`,
+      runOptions: String.raw`-v "D:\my data:/more"`,
+    };
+    const command = dockerfileType.commandLine(p)?.command;
+    expect(command).toContain(String.raw`--secret "id=key,src=C:\keys\a b.txt" "docker files"`);
+    expect(command).toContain(String.raw`-v "D:\my data:/more" sample/app:latest`);
+  });
+});

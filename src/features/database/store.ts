@@ -2,9 +2,12 @@
  * Database tools state: data sources, connection status, the introspection
  * cache of the tree, query consoles (file → data source) and their results.
  */
+import { readDesktopText } from "@/platform/desktopFiles";
 import { executeAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
+import { hasMachineRoute } from "@/platform/tauriCore";
+import { commandSession, hostSupports } from "@/platform/hostCommands";
 import { Channel } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import {
@@ -30,6 +33,7 @@ import {
   type DbTableDetails,
   type DbTableInfo,
   type DbTableKind,
+  type DbTableSize,
   type DbVisibilityChange,
   type DbTableGrant,
   type RequestId,
@@ -62,7 +66,7 @@ import {
   targetOf,
 } from "./model";
 import { nodeTarget, tableFolder, type DbNode } from "./nodes";
-import { SQL_LANGUAGE } from "./sqlLanguage";
+import { MANAGED_CONSOLE_PATH, SQL_LANGUAGE } from "./sqlLanguage";
 import { TABLE_KIND, type TableRef } from "./tableInput";
 import type { DiagramData } from "./erDiagram";
 import type { ExportData, ExportFormat } from "./export";
@@ -131,6 +135,16 @@ export async function setInEditorResults(on: boolean): Promise<void> {
   useProject.setState({ settings });
 }
 
+/** Database › Alternate row colors: data grids shade every second row. */
+export function alternateRowColors(settings: unknown = useProject.getState().settings): boolean {
+  return (settings as { database?: { alternateRowColors?: unknown } } | null)?.database?.alternateRowColors === true;
+}
+
+export async function setAlternateRowColors(on: boolean): Promise<void> {
+  const settings = await call(commands.settingsSet("global", "database.alternateRowColors", JSON.stringify(on)));
+  useProject.setState({ settings });
+}
+
 /** One line of the consoles' Output log (IDEA's Database Console output). */
 export interface OutputLine {
   id: number;
@@ -179,6 +193,7 @@ export type DialogState =
   | { kind: "params"; names: string[]; resolve: (values: Record<string, string> | null) => void }
   /** Export Data of a result or table page; `source` names it (`main.customers`). */
   | { kind: "export"; data: ExportData; source: string; format?: ExportFormat }
+  | { kind: "ddlPreview"; text: string }
   /** Browse Query History of target `id`; Paste goes to console `path`. */
   | { kind: "history"; id: string; path: string | null }
   /** Import Data from File into a table. */
@@ -213,7 +228,7 @@ export interface ConsoleExecution {
   active: { index: number; startedAt: number } | null;
 }
 
-export type StatementProgress = Exclude<ExecutionEvent, { type: "done" }>;
+export type StatementProgress = Extract<ExecutionEvent, { type: "started" | "completed" }>;
 
 interface DatabaseState {
   sources: DataSource[];
@@ -232,6 +247,7 @@ interface DatabaseState {
   schemas: Record<string, Loaded<string[]>>;
   /** `${id}\u0000${schema}` → tables. */
   tables: Record<string, Loaded<DbTableInfo[]>>;
+  tableSizes: Record<string, Loaded<ReadonlyMap<string, DbTableSize>>>;
   /** `${id}\u0000${schema}\u0000${table}` → columns / indexes. */
   details: Record<string, Loaded<DbTableDetails>>;
   /** `${id}\u0000${schema}\u0000${table}` (+catalog) → DDL text, prefetched so Go to DDL opens at once. */
@@ -250,6 +266,7 @@ interface DatabaseState {
   consoleSchemas: Record<string, string>;
   separateProceduresAndFunctions: boolean;
   showTableComments: boolean;
+  showTableSizes: boolean;
   completion: Record<string, DbCompletion>;
   results: ResultTab[];
   /** Results shown in the editor under their statements (In-Editor Results), oldest first. */
@@ -306,7 +323,7 @@ function readConsoleSchemas(): Record<string, string> {
 }
 
 function consoleTargetFromPath(path: string, sources: readonly DataSource[]): string | null {
-  const folder = /(?:^|[\\/])consoles[\\/]db[\\/]([^\\/]+)[\\/]console(?:_\d+)?\.sql$/i.exec(path)?.[1];
+  const folder = MANAGED_CONSOLE_PATH.exec(path)?.[1];
   if (!folder) return null;
   const source = sources.find((candidate) => {
     const id = candidate.id ?? "";
@@ -317,16 +334,20 @@ function consoleTargetFromPath(path: string, sources: readonly DataSource[]): st
   return database ? `${source.id}:${database}` : source.id;
 }
 
-function readViewOptions(): Pick<DatabaseState, "separateProceduresAndFunctions" | "showTableComments"> {
+function readViewOptions(): Pick<
+  DatabaseState,
+  "separateProceduresAndFunctions" | "showTableComments" | "showTableSizes"
+> {
   try {
     const raw = localStorage.getItem(VIEW_OPTIONS_KEY);
     const value = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
     return {
       separateProceduresAndFunctions: value.separateProceduresAndFunctions === true,
       showTableComments: value.showTableComments !== false,
+      showTableSizes: value.showTableSizes === true,
     };
   } catch {
-    return { separateProceduresAndFunctions: false, showTableComments: true };
+    return { separateProceduresAndFunctions: false, showTableComments: true, showTableSizes: false };
   }
 }
 
@@ -343,6 +364,7 @@ export const useDatabase = create<DatabaseState>(() => ({
   catalogs: {},
   schemas: {},
   tables: {},
+  tableSizes: {},
   details: {},
   ddl: {},
   objects: {},
@@ -411,10 +433,18 @@ export function toggleShowTableComments() {
   saveViewOptions();
 }
 
+export function toggleShowTableSizes() {
+  useDatabase.setState((state) => ({ showTableSizes: !state.showTableSizes }));
+  saveViewOptions();
+}
+
 function saveViewOptions() {
-  const { separateProceduresAndFunctions, showTableComments } = useDatabase.getState();
+  const { separateProceduresAndFunctions, showTableComments, showTableSizes } = useDatabase.getState();
   try {
-    localStorage.setItem(VIEW_OPTIONS_KEY, JSON.stringify({ separateProceduresAndFunctions, showTableComments }));
+    localStorage.setItem(
+      VIEW_OPTIONS_KEY,
+      JSON.stringify({ separateProceduresAndFunctions, showTableComments, showTableSizes }),
+    );
   } catch {
     // Per-viewer convenience only.
   }
@@ -496,10 +526,14 @@ function sourceMetadataKey(source: DataSource | undefined): string | undefined {
   return JSON.stringify([connection, metadata]);
 }
 
-function jdbcSchemaRuleKey(source: DataSource): string | undefined {
+function completionScopeKey(source: DataSource): string | undefined {
+  if (source.driver !== "jdbc" && source.driver !== "mysql") return undefined;
   const rules = source.introspection;
-  if (rules?.allSchemas !== false) return undefined;
-  return JSON.stringify([...new Set(rules.schemas?.map((pattern) => pattern.trim()).filter(Boolean))].sort());
+  const patterns = (names?: string[]) => [...new Set(names?.map((name) => name.trim()).filter(Boolean))].sort();
+  return JSON.stringify([
+    rules?.allSchemas === false ? patterns(rules.schemas) : null,
+    source.driver === "mysql" && rules?.allDatabases === false ? patterns(rules.databases) : null,
+  ]);
 }
 
 export async function loadSources(): Promise<void> {
@@ -517,12 +551,12 @@ export async function loadSources(): Promise<void> {
       const next = sources.find((s) => s.id === old.id);
       const id = old.id ?? "";
       if (sourceMetadataKey(old) !== sourceMetadataKey(next)) forget(id);
-      else if (old.driver === "jdbc" && next && jdbcSchemaRuleKey(old) !== jdbcSchemaRuleKey(next)) {
+      else if (next && completionScopeKey(old) !== completionScopeKey(next)) {
         staleCompletionSources.add(id);
       }
     }
     if (staleCompletionSources.size) {
-      // JDBC completion uses the source's schema rules. Raw names and live sessions do not.
+      // JDBC and MySQL completion use the source's schema rules. Raw names and live sessions do not.
       for (const target of completionLoads.keys()) {
         if (staleCompletionSources.has(splitTarget(target).id)) completionLoads.delete(target);
       }
@@ -556,7 +590,7 @@ export async function loadSourceFolders(): Promise<void> {
   if (!useProject.getState().project) return;
   const current = projectRequest();
   try {
-    const folders = await call(commands.dbSourceFolders());
+    const folders = hostSupports("db_source_folders") ? await call(commands.dbSourceFolders()) : [];
     if (current()) useDatabase.setState({ folders, foldersLoaded: true });
   } catch (e) {
     if (!current()) return;
@@ -696,6 +730,7 @@ function forget(id: string) {
       schemas: dropKeys(s.schemas),
       completion: dropKeys(s.completion),
       tables: dropKeys(s.tables),
+      tableSizes: dropKeys(s.tableSizes),
       details: dropKeys(s.details),
       ddl: dropKeys(s.ddl),
       objects: dropKeys(s.objects),
@@ -741,6 +776,8 @@ export async function saveSource(
 }
 
 export async function saveSourceVisibility(id: string, available: string[], change: DbVisibilityChange): Promise<void> {
+  if (!hostSupports("db_save_source_visibility"))
+    throw new Error(tx("Update the remote OpenIDEA server to edit visibility from the tree."));
   const current = projectRequest();
   try {
     await call(commands.dbSaveSourceVisibility(id, available, change));
@@ -1023,14 +1060,14 @@ export function consoleDecorations(s: Pick<DatabaseState, "consoles" | "sources"
     if (!source) continue;
     const tint = colorVar(source.color);
     // db_console_path and db_consoles own this directory, including already saved consoles.
-    const match = /[\\/]consoles[\\/]db[\\/][^\\/]+[\\/](console(?:_\d+)?)\.sql$/i.exec(path);
+    const match = MANAGED_CONSOLE_PATH.exec(path);
     if (match) {
       const folder = path.replace(/[\\/]console(?:_\d+)?\.sql$/i, "");
       const root = folder.replace(/[\\/][^\\/]+$/, "");
       const name = source.name || id;
       const label = database ? `${name}: ${database}` : name;
       const icon = sourceIcon(source);
-      out.set(path, { tint, tabTitle: `${match[1]} [${label}]`, tabIcon: icon });
+      out.set(path, { tint, tabTitle: `${match[2]} [${label}]`, tabIcon: icon });
       out.set(folder, { label, icon });
       roots.add(root);
     } else if (tint) out.set(path, { tint });
@@ -1157,7 +1194,7 @@ export async function refresh(id: string, levels = loadedLevels(id)): Promise<vo
   await Promise.all(details.filter((d) => valid(d[0]) && exists(...d)).map((d) => loadDetails(...d)));
 }
 
-function metadataRequest(id: string, cache: "databases" | "schemas" | "tables" | "details", key = id) {
+function metadataRequest(id: string, cache: "databases" | "schemas" | "tables" | "details" | "tableSizes", key = id) {
   const current = databaseRequest(id);
   const loading = { status: "loading" as const };
   useDatabase.setState((s) => ({ ...s, [cache]: { ...s[cache], [key]: loading } }));
@@ -1220,6 +1257,25 @@ export async function loadTables(id: string, schema: string, catalog?: string): 
   } catch (e) {
     if (!current()) return;
     useDatabase.setState((s) => ({ tables: { ...s.tables, [key]: { status: "error", message: message(e) } } }));
+  }
+}
+
+export async function loadTableSizes(id: string, schema: string): Promise<void> {
+  const state = useDatabase.getState();
+  const key = tablesKey(id, schema);
+  const driver = sourceById(id)?.driver;
+  if (state.tableSizes[key] || !state.connected.has(id) || (driver !== "postgres" && driver !== "mysql")) return;
+  const current = metadataRequest(id, "tableSizes", key);
+  try {
+    const sizes = await call(commands.dbTableSizes(id, schema));
+    if (!current()) return;
+    const value = new Map(sizes.map((size) => [size.name, size]));
+    useDatabase.setState((s) => ({ tableSizes: { ...s.tableSizes, [key]: { status: "ok", value } } }));
+  } catch (error) {
+    if (!current()) return;
+    useDatabase.setState((s) => ({
+      tableSizes: { ...s.tableSizes, [key]: { status: "error", message: message(error) } },
+    }));
   }
 }
 
@@ -1404,6 +1460,7 @@ const consoleScopes = new Map<string, ConsoleScope>();
 const closingConsoles = new Map<string, Promise<unknown>>();
 const pendingExplains = new Map<string, RequestId>();
 const stopResultDelivery = new Map<RequestId, () => void>();
+const cancelWaiters = new Map<RequestId, Set<() => void>>();
 const incompleteResultDelivery = Symbol("incomplete SQL result delivery");
 const streamingResultTabs = new Set<number>();
 
@@ -1488,6 +1545,10 @@ useProject.subscribe((state, previous) => {
   consoleScopes.clear();
   closingConsoles.clear();
   pendingExplains.clear();
+  for (const waiters of cancelWaiters.values()) {
+    for (const abort of [...waiters]) abort();
+  }
+  cancelWaiters.clear();
   lastUsed.clear();
   if (useDatabase.getState().pausedConsoleMetadata.size) useDatabase.setState({ pausedConsoleMetadata: new Set() });
 });
@@ -1835,6 +1896,7 @@ function withConsoleConnection<T>(
   id: string,
   path: string | undefined,
   op: (console: string | null, manual: boolean | null) => Promise<T>,
+  request?: RequestId,
 ) {
   const current = databaseRequest(id);
   return withConnection(id, async () => {
@@ -1843,16 +1905,99 @@ function withConsoleConnection<T>(
     const key = consoleScopeKey(id, path);
     // A reopened editor waits for the previous session's release before using the same path.
     const closing = closingConsoles.get(key);
-    if (closing) await closing;
+    if (closing) await raceCancel(request, closing);
     if (!current()) throw new IpcError({ kind: "cancelled", message: tx("Cancelled") });
     const scope = openConsoleScope(id, path);
-    await scope.modeRequest;
+    await raceCancel(request, scope.modeRequest);
     if (!current() || scope.retired) throw new IpcError({ kind: "cancelled", message: tx("Cancelled") });
     const manual = driver === "postgres" ? consoleUsesManualCommit(useDatabase.getState(), id, path) : null;
-    if (manual) await ensureConsoleManual(scope, current);
+    if (manual) await raceCancel(request, ensureConsoleManual(scope, current));
     if (scope.retired) throw new IpcError({ kind: "cancelled", message: tx("Cancelled") });
     return op(path, manual);
   });
+}
+
+async function streamExecution<T>(opts: {
+  request: RequestId;
+  commandName: string;
+  current: () => boolean;
+  onEvent: (event: Exclude<ExecutionEvent, { type: "done" }>) => void;
+  onStatementCancelled?: () => void;
+  onIncompleteDelivery: () => T;
+  invoke: (channel: Channel<ExecutionEvent>) => Promise<unknown>;
+  onFallback: () => Promise<T>;
+  finish: () => T;
+}): Promise<T> {
+  const {
+    request,
+    commandName,
+    current,
+    onEvent,
+    onStatementCancelled,
+    onIncompleteDelivery,
+    invoke,
+    onFallback,
+    finish,
+  } = opts;
+  const session = commandSession();
+  let received = false;
+  let runningStatement = false;
+  let acknowledged = false;
+  let stopRequested = false;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  let resolveDone!: (result: Error | typeof incompleteResultDelivery | null) => void;
+  const done = new Promise<Error | typeof incompleteResultDelivery | null>((resolve) => {
+    resolveDone = resolve;
+  });
+  const waitForDelivery = () => {
+    clearTimeout(timeout);
+    timeout = setTimeout(() => resolveDone(incompleteResultDelivery), RESULT_DELIVERY_TIMEOUT_MS);
+  };
+  const channel = new Channel<ExecutionEvent>();
+  channel.onmessage = (event) => {
+    received = true;
+    if (event.type === "done") {
+      if (event.error?.kind === "cancelled" && runningStatement) onStatementCancelled?.();
+      resolveDone(event.error ? new IpcError(event.error) : null);
+      return;
+    }
+    runningStatement = event.type === "started";
+    onEvent(event);
+    if (acknowledged) waitForDelivery();
+  };
+  stopResultDelivery.set(request, () => {
+    stopRequested = true;
+    if (acknowledged) resolveDone(incompleteResultDelivery);
+  });
+  try {
+    // Large channel frames can arrive after the reply. Bound only this delivery wait.
+    await invoke(channel);
+    acknowledged = true;
+    waitForDelivery();
+    const result = await done;
+    if (result === incompleteResultDelivery) return onIncompleteDelivery();
+    if (result) throw result;
+    return finish();
+  } catch (error) {
+    // An older remote dispatcher rejects the missing command before it executes any SQL.
+    if (
+      !received &&
+      current() &&
+      session &&
+      commandSession() === session &&
+      error instanceof IpcError &&
+      error.kind === "protocol" &&
+      error.message === `command ${commandName} is not available remotely`
+    ) {
+      if (stopRequested) throw new IpcError({ kind: "cancelled", message: tx("Cancelled") });
+      return onFallback();
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+    stopResultDelivery.delete(request);
+    channel.onmessage = () => {};
+  }
 }
 
 async function run(
@@ -1875,79 +2020,58 @@ async function run(
   // Only a query that is safe to run again has its cells cut: the whole value is read by running it again.
   const driver = sourceById(id)?.driver ?? "sqlite";
   const cellLimit = statements.every((s) => isReadOnlyQuery(s.text, driver)) ? CELL_LIMIT : null;
-  const outcomes = await withConsoleConnection(id, path, async (console, manual) => {
-    const execute = async () => {
-      progress?.emit({ type: "started", index: 0 });
-      const outcomes = await call(
-        commands.dbExecute(request, id, statements, skip, maxRows, schema || null, cellLimit, console, manual),
-      ).catch((error: unknown) => {
-        if (isCancelled(error)) progress?.onStatementCancelled();
-        throw error;
+  const outcomes = await withConsoleConnection(
+    id,
+    path,
+    async (console, manual) => {
+      const execute = async () => {
+        progress?.emit({ type: "started", index: 0 });
+        const outcomes = await call(
+          commands.dbExecute(request, id, statements, skip, maxRows, schema || null, cellLimit, console, manual),
+        ).catch((error: unknown) => {
+          if (isCancelled(error)) progress?.onStatementCancelled();
+          throw error;
+        });
+        outcomes.forEach((outcome, index) => progress?.emit({ type: "completed", index, outcome }));
+        return outcomes;
+      };
+      if (!progress || statements.length === 1 || !hostSupports("db_execute_stream")) return execute();
+      const outcomes: DbStatementOutcome[] = [];
+      return streamExecution({
+        request,
+        commandName: "db_execute_stream",
+        current: progress.current,
+        onEvent: (event) => {
+          if (event.type === "started" || event.type === "completed") {
+            if (event.type === "completed") outcomes.push(event.outcome);
+            progress.emit(event);
+          }
+        },
+        onStatementCancelled: progress.onStatementCancelled,
+        onIncompleteDelivery: () => {
+          progress.onIncompleteDelivery();
+          return outcomes;
+        },
+        invoke: (channel) =>
+          call(
+            commands.dbExecuteStream(
+              request,
+              id,
+              statements,
+              maxRows,
+              schema || null,
+              cellLimit,
+              channel,
+              console,
+              manual,
+            ),
+          ),
+        onFallback: execute,
+        finish: () => outcomes,
       });
-      outcomes.forEach((outcome, index) => progress?.emit({ type: "completed", index, outcome }));
-      return outcomes;
-    };
-    if (!progress || statements.length === 1) return execute();
-    const outcomes: DbStatementOutcome[] = [];
-    let received = false;
-    let runningStatement = false;
-    let acknowledged = false;
-    let stopRequested = false;
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    let finish!: (result: Error | typeof incompleteResultDelivery | null) => void;
-    const done = new Promise<Error | typeof incompleteResultDelivery | null>((resolve) => (finish = resolve));
-    const waitForDelivery = () => {
-      clearTimeout(timeout);
-      timeout = setTimeout(() => finish(incompleteResultDelivery), RESULT_DELIVERY_TIMEOUT_MS);
-    };
-    const channel = new Channel<ExecutionEvent>();
-    channel.onmessage = (event) => {
-      received = true;
-      if (event.type === "done") {
-        if (event.error?.kind === "cancelled" && runningStatement) progress.onStatementCancelled();
-        finish(event.error ? new IpcError(event.error) : null);
-        return;
-      }
-      runningStatement = event.type === "started";
-      if (event.type === "completed") outcomes.push(event.outcome);
-      progress.emit(event);
-      if (acknowledged) waitForDelivery();
-    };
-    stopResultDelivery.set(request, () => {
-      stopRequested = true;
-      if (acknowledged) finish(incompleteResultDelivery);
-    });
-    try {
-      // Large channel frames can arrive after the reply. Bound only this delivery wait.
-      await call(
-        commands.dbExecuteStream(request, id, statements, maxRows, schema || null, cellLimit, channel, console, manual),
-      );
-      acknowledged = true;
-      waitForDelivery();
-      const result = await done;
-      if (result === incompleteResultDelivery) progress.onIncompleteDelivery();
-      else if (result) throw result;
-      return outcomes;
-    } catch (error) {
-      // An older remote dispatcher rejects the missing command before it executes any SQL.
-      if (
-        !received &&
-        progress.current() &&
-        isRemoteWindow() &&
-        error instanceof IpcError &&
-        error.kind === "protocol" &&
-        error.message === "command db_execute_stream is not available remotely"
-      ) {
-        if (stopRequested) throw new IpcError({ kind: "cancelled", message: tx("Cancelled") });
-        return execute();
-      }
-      throw error;
-    } finally {
-      clearTimeout(timeout);
-      stopResultDelivery.delete(request);
-      channel.onmessage = () => {};
-    }
-  });
+    },
+    request,
+  );
   if (!current()) return outcomes;
   // A failed statement can have found the session dead; the backend then dropped it.
   if (outcomes.some((o) => o.error)) void syncDropped(id, path);
@@ -1988,18 +2112,173 @@ export async function runSql(id: string, texts: string[], schema?: string, path?
 }
 
 /**
- * Runs `texts` on target `id` and counts them: how many statements ran and how
- * many failed. Like `runSql`, every statement and its outcome reaches the Output console.
+ * Runs SQL script `filePath` on `id` directly in the backend without loading its text into JS,
+ * streaming progress and capped previews to Output. Falls back to the legacy path on older remote hosts.
  */
-export async function runStatements(id: string, texts: string[]): Promise<{ ran: number; failed: number }> {
-  const statements = texts.map((t) => {
-    const text = t.trim().replace(/;$/, "");
-    return { from: 0, to: text.length, text };
-  });
-  const outcomes = await run(id, statements, nextRequestId());
-  const failed = outcomes.filter((o) => o.error).length;
-  // Count what actually ran: a truncated outcome list must not overstate `ran`.
-  return { ran: outcomes.length - failed, failed };
+export async function runScriptFileOn(
+  id: string,
+  filePath: string,
+  schema?: string,
+  options?: { localDesktopFile?: boolean },
+): Promise<{
+  ran: number;
+  failed: number;
+  prepared: boolean;
+  incomplete?: boolean;
+  cancelled?: boolean;
+  error?: string;
+}> {
+  const request = nextRequestId();
+  const current = databaseRequest(id);
+  const wasConnected = useDatabase.getState().connected.has(id);
+  let logConnected = !wasConnected;
+  let totalStatements = 0;
+  let ran = 0;
+  let failed = 0;
+  let prepared = false;
+  let schemaChanged = false;
+  let hadError = false;
+  let incomplete = false;
+  let incompleteMessage: string | undefined;
+  let runningStatement = false;
+  let legacyCancelled = false;
+
+  const ownsRun = () => current() && useDatabase.getState().running[filePath] === request;
+  const execution: ConsoleExecution = { startedAt: Date.now(), statements: 1, active: null };
+  const prev = useDatabase.getState().running[filePath];
+  if (prev) cancelExecution(prev);
+  useDatabase.setState((s) => ({
+    running: { ...s.running, [filePath]: request },
+    executions: { ...s.executions, [filePath]: execution },
+  }));
+
+  const ensureNotCancelled = () => {
+    if (legacyCancelled || !ownsRun()) throw new IpcError({ kind: "cancelled", message: tx("Cancelled") });
+  };
+
+  const runLegacyScript = async () => {
+    ensureNotCancelled();
+    const text = options?.localDesktopFile
+      ? await readDesktopText(filePath)
+      : await call(commands.fsReadText(filePath));
+    ensureNotCancelled();
+    const parsed = await call(commands.dbStatements(id, text, 0, text.length, null));
+    ensureNotCancelled();
+    prepared = true;
+    totalStatements = parsed.length;
+    if (!parsed.length) return;
+    const outcomes = await call(
+      commands.dbExecute(request, id, parsed, 0, useDatabase.getState().maxRows, schema || null, null, null, null),
+    );
+    const batchFailed = outcomes.filter((o) => o.error).length;
+    ran += outcomes.length - batchFailed;
+    failed += batchFailed;
+    if (batchFailed) hadError = true;
+    if (outcomes.some((o) => changesSchema(id, o))) schemaChanged = true;
+    useDatabase.setState((s) => outcomeUpdates(s, id, schema, outcomes, logConnected, filePath));
+    logConnected = false;
+  };
+
+  try {
+    await withConnection(id, async () => {
+      if ((options?.localDesktopFile && isRemoteWindow()) || !hostSupports("db_execute_file_stream")) {
+        stopResultDelivery.set(request, () => {
+          legacyCancelled = true;
+        });
+        try {
+          await runLegacyScript();
+        } finally {
+          stopResultDelivery.delete(request);
+        }
+        return;
+      }
+      await streamExecution({
+        request,
+        commandName: "db_execute_file_stream",
+        current,
+        onEvent: (event) => {
+          if (!ownsRun()) return;
+          if (event.type === "prepared") {
+            prepared = true;
+            totalStatements = event.total;
+            execution.statements = Math.max(event.total, 1);
+            useDatabase.setState((s) =>
+              s.running[filePath] === request ? { executions: { ...s.executions, [filePath]: { ...execution } } } : s,
+            );
+          } else if (event.type === "started") {
+            runningStatement = true;
+            execution.active = { index: event.index, startedAt: Date.now() };
+            useDatabase.setState((s) =>
+              s.running[filePath] === request ? { executions: { ...s.executions, [filePath]: { ...execution } } } : s,
+            );
+          } else {
+            runningStatement = false;
+            if (event.outcome.error) {
+              failed++;
+              hadError = true;
+            } else {
+              ran++;
+              if (changesSchema(id, event.outcome)) schemaChanged = true;
+            }
+            const shouldLogConnected = logConnected;
+            logConnected = false;
+            useDatabase.setState((s) => outcomeUpdates(s, id, schema, [event.outcome], shouldLogConnected, filePath));
+          }
+        },
+        onStatementCancelled: () => {
+          runningStatement = true;
+        },
+        onIncompleteDelivery: () => {
+          incomplete = true;
+          incompleteMessage = tx("SQL result delivery was incomplete. The final execution status is unknown.");
+          log("info", incompleteMessage, undefined, filePath);
+          hadError = true;
+        },
+        invoke: (channel) =>
+          call(
+            commands.dbExecuteFileStream(
+              request,
+              id,
+              filePath,
+              useDatabase.getState().maxRows,
+              schema || null,
+              null,
+              channel,
+            ),
+          ),
+        onFallback: runLegacyScript,
+        finish: () => undefined,
+      });
+    });
+    if (current()) {
+      if (hadError) void syncDropped(id);
+      if (schemaChanged) void refresh(id);
+    }
+    return { ran, failed, prepared, ...(incomplete ? { incomplete: true, error: incompleteMessage } : {}) };
+  } catch (error) {
+    if (isCancelled(error) || legacyCancelled) {
+      if (current()) log("info", "Cancelled", undefined, filePath);
+      if (runningStatement && current()) void syncDropped(id);
+      return { ran, failed, prepared, cancelled: true };
+    }
+    const msg = message(error);
+    if (current()) log("error", `[${targetLabel(id)}] ${msg}`, undefined, filePath);
+    return {
+      ran,
+      failed: prepared ? failed + Math.max(0, totalStatements - ran - failed) : failed,
+      prepared,
+      error: msg,
+    };
+  } finally {
+    useDatabase.setState((s) => {
+      if (s.running[filePath] !== request) return s;
+      const running = { ...s.running };
+      delete running[filePath];
+      const executions = { ...s.executions };
+      delete executions[filePath];
+      return { running, executions };
+    });
+  }
 }
 
 /**
@@ -2108,12 +2387,14 @@ export async function openDdl(id: string, schema: string, name: string, catalog?
     const cached = useDatabase.getState().ddl[key];
     const [text, console] = await Promise.all([
       cached !== undefined ? cached : withConnection(id, () => call(commands.dbDdl(id, schema, name))),
-      call(commands.dbConsolePath(id)),
+      hasMachineRoute() ? null : call(commands.dbConsolePath(id)),
     ]);
     if (cached === undefined) useDatabase.setState((s) => ({ ddl: { ...s.ddl, [key]: text } }));
+    const ddl = readableDdl(text, sourceById(id)?.driver);
+    if (console === null) return openDialog({ kind: "ddlPreview", text: ddl });
     const safe = (s: string) => s.replace(/[^\w.-]+/g, "_");
     const path = console.replace(/[^\\/]*$/, `${safe(schema)}.${safe(name)}.sql`);
-    await writeDdl(path, readableDdl(text, sourceById(id)?.driver));
+    await writeDdl(path, ddl);
     bindConsole(path, id);
     // Reload on the generated file needs the table it came from; the path cannot be parsed back
     // into one (`safe` above is lossy).
@@ -2233,7 +2514,12 @@ export async function executeConsole(
     onStart?.(statements);
     if (!inline) revealDatabaseResults(path);
     const pageSize = useDatabase.getState().maxRows;
-    const schema = consoleSchema(path) || (await loadCompletion(id))?.defaultSchema || "";
+    const source = sourceById(id);
+    const schema =
+      consoleSchema(path) ||
+      (source?.driver === "clickhouse"
+        ? source.options?.defaultSchema?.trim() || source.database?.trim() || ""
+        : ((await raceCancel(request, loadCompletion(id)))?.defaultSchema ?? ""));
     if (!ownsRun() || (wasOpen && !editor?.openPaths?.()?.includes(path))) return [];
     let logConnected = !useDatabase.getState().connected.has(id);
     let runNumber: number | undefined;
@@ -2397,7 +2683,7 @@ async function consoleStatements(
   to: number,
   confirmUnsafe?: ConfirmUnsafe,
 ): Promise<SqlStatement[]> {
-  const statements: SqlStatement[] = await call(commands.dbStatements(id, text, from, to));
+  const statements: SqlStatement[] = await call(commands.dbStatements(id, text, from, to, null));
   if (!statements.length) return [];
   const driver = sourceById(id)?.driver ?? "sqlite";
   const bound = await withParams(statements, driver);
@@ -2511,8 +2797,9 @@ export async function openObjectDdl(id: string, schema: string, kind: DbObjectKi
   try {
     const [text, console] = await Promise.all([
       withConnection(id, () => call(commands.dbObjectDdl(id, schema, kind, name))),
-      call(commands.dbConsolePath(id)),
+      hasMachineRoute() ? null : call(commands.dbConsolePath(id)),
     ]);
+    if (console === null) return openDialog({ kind: "ddlPreview", text });
     const safe = (s: string) => s.replace(/[^\w.-]+/g, "_");
     const path = console.replace(/[^\\/]*$/, `${safe(schema)}.${safe(name)}.sql`);
     await call(commands.dbExportFile(path, text));
@@ -2822,8 +3109,37 @@ export function cancelConsole(path: string) {
   if (r) cancelExecution(r);
 }
 
+function raceCancel<T>(request: RequestId | undefined, promise: Promise<T>): Promise<T> {
+  if (!request) return promise;
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => {
+      cleanup();
+      reject(new IpcError({ kind: "cancelled", message: tx("Cancelled") }));
+    };
+    const cleanup = () => {
+      const set = cancelWaiters.get(request);
+      set?.delete(abort);
+      if (set?.size === 0) cancelWaiters.delete(request);
+    };
+    let set = cancelWaiters.get(request);
+    if (!set) cancelWaiters.set(request, (set = new Set()));
+    set.add(abort);
+    promise.then(
+      (value) => {
+        cleanup();
+        resolve(value);
+      },
+      (error: unknown) => {
+        cleanup();
+        reject(error);
+      },
+    );
+  });
+}
+
 function cancelExecution(request: RequestId) {
   stopResultDelivery.get(request)?.();
+  for (const abort of [...(cancelWaiters.get(request) ?? [])]) abort();
   void commands.cancelRequest(request);
 }
 

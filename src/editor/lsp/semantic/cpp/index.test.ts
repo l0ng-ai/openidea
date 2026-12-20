@@ -48,6 +48,6 @@ describe("C++ namespace semantic tokens", () => {
   });
 
   it("leaves other languages' namespace colouring unchanged", () => {
-    expect(token("namespace", ["defaultLibrary"], "rust")).toEqual(["cm-sem-namespace", "cm-sem-builtin"]);
+    expect(token("namespace", ["defaultLibrary"], "lua")).toEqual(["cm-sem-namespace", "cm-sem-builtin"]);
   });
 });
