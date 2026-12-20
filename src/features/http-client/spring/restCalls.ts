@@ -1,7 +1,7 @@
 /** RestTemplate / WebClient calls whose URL is one string literal; URLs built
  * from variables or concatenation need dataflow and are not followed. */
 import { literal, MAX_NAVIGATION_SOURCE, VERBS, type HttpShape } from "./feign";
-import { allClasses, parseSource, tokenize, type SourceFile, type Tok } from "./source";
+import { allClasses, parseSource, tokenize, type Method, type SourceFile, type Tok } from "./source";
 
 const TEMPLATE = new Map([
   ["getForObject", "GET"],
@@ -27,11 +27,17 @@ const MAP_TYPE =
   /^(?:[\w.]*\.)?(?:Map|HashMap|LinkedHashMap|TreeMap|SortedMap|NavigableMap|ConcurrentMap|ConcurrentHashMap|Hashtable|Properties|MutableMap)(?:<.*>)?\??$/;
 
 /**
- * Whether `receiver.put(…)` at `at` writes to a map: the declaration in scope (the enclosing
+ * Whether bare `receiver.put(…)` at `at` writes to a map: the declaration in scope (the enclosing
  * method's parameters, then the enclosing classes' fields, then top-level ones) is a JDK or Kotlin
  * map. The body naming it otherwise may declare a local or lambda parameter, so that keeps the call.
  */
-function writesMap(file: SourceFile, toks: Tok[], at: number, receiver: string): boolean {
+function writesMap(
+  file: SourceFile,
+  toks: Tok[],
+  at: number,
+  receiver: string,
+  named: Map<Method, Map<string, number>>,
+) {
   const offset = toks[at]!.start;
   const around = (s: { start: number; end: number }) => s.start <= offset && offset <= s.end;
   const classes = allClasses(file)
@@ -41,11 +47,18 @@ function writesMap(file: SourceFile, toks: Tok[], at: number, receiver: string):
     .filter(around)
     .sort((a, b) => b.start - a.start)[0];
   if (!method) return false;
+  let names = named.get(method);
+  if (!names) {
+    names = new Map();
+    for (let i = 0; i < toks.length; i++) {
+      const t = toks[i]!;
+      if (t.start < method.start || t.end > method.end || t.kind !== "id" || toks[i + 1]?.text === ".") continue;
+      names.set(t.text, (names.get(t.text) ?? 0) + 1);
+    }
+    named.set(method, names);
+  }
   const param = method.params.find((p) => p.name === receiver);
-  const named = toks.filter(
-    (t, i) => t.start >= method.start && t.end <= method.end && t.text === receiver && toks[i + 1]?.text !== ".",
-  ).length;
-  if (named > (param ? 1 : 0)) return false;
+  if ((names.get(receiver) ?? 0) > (param ? 1 : 0)) return false;
   const declared =
     param ??
     [...classes.flatMap((c) => [...c.fields, ...c.ctorParams]), ...file.fields].find((d) => d.name === receiver);
@@ -94,6 +107,7 @@ export function restCalls(text: string): RestCall[] {
   const toks = tokenize(text);
   const result: RestCall[] = [];
   let file: SourceFile | undefined;
+  const named = new Map<Method, Map<string, number>>();
   for (let i = 1; i < toks.length; i++) {
     const name = toks[i]!.text;
     if (toks[i]!.kind !== "id" || toks[i - 1]!.text !== ".") continue;
@@ -121,7 +135,9 @@ export function restCalls(text: string): RestCall[] {
         found &&
         name === "put" &&
         receiver?.kind === "id" &&
-        writesMap((file ??= parseSource(text)), toks, i, receiver.text)
+        // `this.cache` or `other.cache` is a member this check does not resolve: kept.
+        toks[i - 3]?.text !== "." &&
+        writesMap((file ??= parseSource(text)), toks, i, receiver.text, named)
       )
         found = null;
     }

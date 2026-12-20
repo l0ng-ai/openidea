@@ -325,7 +325,10 @@ class Billing(val web: WebClient, val rest: RestClient) {
       },
     });
     for (let i = 0; i < 300; i++)
-      files.set(`/p/users/src/main/java/Noise${i}.java`, `class Noise${i} { RestTemplate r; void f() { log("/x"); } }`);
+      files.set(
+        `/p/b/src/main/java/Noise${i}.java`,
+        `class Noise${i} { RestTemplate r; void f() { log("/users/7"); } }`,
+      );
     files.set("/p/b/src/main/kotlin/Calls.kt", 'fun lookup(web: WebClient) = web.get().uri("/users/7").retrieve()');
     files.set(
       "/lib/src/main/java/Outside.java",
@@ -370,6 +373,32 @@ class Billing(val web: WebClient, val rest: RestClient) {
       paths: ["/p/a/src/main/java/Calls.java", "/p/b/src/main/kotlin/K.kt"],
     });
     expect(new RegExp(first!.pattern).test('String s = "/users/1";')).toBe(false);
+  });
+
+  it("checks another service against its unsaved controller, whatever order the calls come in", async () => {
+    files.set(admin, server.replace("/users/{userId}", "/users/1"));
+    vi.mocked(commands.springRouteSources).mockResolvedValue({
+      status: "ok",
+      data: [
+        { path: users, text: server },
+        { path: admin, text: server.replace("/users/{userId}", "/other") },
+      ],
+    });
+    _emitEditorEvent({ type: "docChanged", doc: 9, path: admin, baseVersion: 1, version: 2, changes: [] });
+    const calls = "/p/a/src/main/java/Calls.java";
+    for (const [a, b] of [
+      ["1", "2"],
+      ["2", "1"],
+    ]) {
+      files.set(
+        calls,
+        `class Calls { RestTemplate r;
+  String get${a}() { return r.getForObject("http://admin/users/${a}", String.class); }
+  String get${b}() { return r.getForObject("http://admin/users/${b}", String.class); } }`,
+      );
+      // oxlint-disable-next-line no-await-in-loop -- each order is a separate lookup
+      expect(await lookup()).toMatchObject({ complete: true, targets: [{ name: "Calls.get2", possible: true }] });
+    }
   });
 
   it("marks the answer incomplete when a candidate or an endpoint cannot be read", async () => {

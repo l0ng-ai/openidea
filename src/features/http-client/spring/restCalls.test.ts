@@ -113,6 +113,10 @@ class Calls(private val rest: RestTemplate) {
         `class K { val client = mutableMapOf<String, String>(); fun f() { val client = RestTemplate(); client.put("/users/7", "v") } }`,
       ),
     ).toEqual(["/users/7"]);
+    // A qualified receiver is not resolved: kept.
+    expect(
+      urls(`class C { RestTemplate client; void f(Map<String, String> client) { this.client.put("/users/7", "v"); } }`),
+    ).toEqual(["/users/7"]);
     // A subclass of RestTemplate, and other methods on a map-typed name, are kept.
     expect(
       urls(

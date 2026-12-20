@@ -108,6 +108,8 @@ function lookupScope(source: string, superseded: () => boolean = () => false) {
   return {
     project,
     incomplete: false,
+    /** Sources read in this lookup, so one checked again for another call is read once. */
+    texts: new Map<string, Promise<string | null>>(),
     stale: () => superseded() || started !== epoch || key !== projectKey(useProject.getState().project),
   };
 }
@@ -138,8 +140,10 @@ async function* currentMappings<T>(
   for (const path of open.slice(0, TARGET_LIMIT)) paths.add(path);
   for (const path of [...paths].sort()) {
     if (scope.stale()) return;
+    let pending = scope.texts.get(path);
+    if (!pending) scope.texts.set(path, (pending = read(path).catch(() => null)));
     // oxlint-disable-next-line no-await-in-loop -- yields one parsed file at a time; staleness is checked before and after the read
-    const text = await read(path).catch(() => null);
+    const text = await pending;
     if (scope.stale()) return;
     if (text === null || text.length > MAX_NAVIGATION_SOURCE) {
       scope.incomplete = true;
@@ -223,16 +227,11 @@ async function clientsIn(scope: Scope, source: string, controller: MappedMethod)
     if (confirmed.length === TARGET_LIMIT) break;
   }
   if (confirmed.length < TARGET_LIMIT && !scope.stale()) {
-    const [files, controllers] = await Promise.all([
-      callerFiles(scope, controller),
-      controllerIndex(scope.project.root),
-    ]);
-    // Go to Declaration falls back to every service for a host no module is named after: asked
-    // once per host and set of endpoints the call matches, whatever its literal values.
+    const files = await callerFiles(scope, controller);
+    // Go to Declaration falls back to every service for a host no module is named after.
     const reached = new Map<string, Promise<boolean>>();
     const reaches = (rest: RestCall) => {
-      const endpoints = controllers.flatMap((e, i) => (callsEndpoint(rest, e) ? [i] : []));
-      const key = JSON.stringify([rest.service, rest.methods, endpoints]);
+      const key = JSON.stringify([rest.service, rest.methods, rest.paths]);
       let found = reached.get(key);
       if (!found) {
         found = restTargetsIn(scope, rest).then((ts) =>
@@ -420,7 +419,11 @@ function clientItem(target: FeignLocation): ListPopupItem {
 
 export async function navigateFeign(direction: "endpoint" | "clients", arg?: unknown): Promise<void> {
   const requested = arg as { path?: unknown; offset?: unknown } | undefined;
-  const editor = typeof requested?.path === "string" ? editorsFor(requested.path)[0] : activeEditor();
+  const active = activeEditor();
+  const editor =
+    typeof requested?.path === "string"
+      ? (editorsFor(requested.path).find((e) => e === active) ?? editorsFor(requested.path)[0])
+      : active;
   if (!editor || editor.ctx.virtual || !["java", "kotlin"].includes(editor.ctx.language)) return;
   const view = editor.view,
     before = view.state.doc;
