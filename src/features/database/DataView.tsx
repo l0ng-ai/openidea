@@ -8,6 +8,7 @@ import { writeClipboardText } from "@/platform/clipboard";
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -36,7 +37,7 @@ import {
   type MenuItem,
 } from "@/ui";
 import { EXPORT_FORMATS, SQL_FORMATS, exportData, selectionWhere, type ExportData, type ExportFormat } from "./export";
-import { boundRange, Grid, type CopyFormat, type GridColumn, type GridProps, type GridRange } from "./Grid";
+import { boundRange, Grid, rangeRows, type CopyFormat, type GridColumn, type GridProps, type GridRange } from "./Grid";
 import type { Cell } from "./model";
 import {
   AGGREGATE_ROWS,
@@ -250,6 +251,11 @@ export interface DataViewProps extends Pick<
   /** The side panel shown (`null`: hidden). */
   panel: DataPanel | null;
   onPanelChange: (panel: DataPanel | null) => void;
+  /**
+   * The selected rows, as `rowMenu` gets them (the loaded rows), for the owner's toolbar (Delete Rows): called when
+   * they change or a new callback comes, and with none when the grid unmounts.
+   */
+  onSelectedRowsChange?: (rows: number[]) => void;
   /** Plain ⌘C's copy format (the toolbar's extractor; TSV by default). */
   copyFormat?: CopyFormat;
   /** The toolbar's extractor, also offered in the grid's context menu with the whole table to copy. */
@@ -337,6 +343,17 @@ export function DataView(props: DataViewProps) {
   }, [revealCell]);
   const shown = order ? order.length : rowCount;
   const activeRange = useMemo(() => boundRange(range, shown, columns.length), [range, shown, columns.length]);
+  const { onSelectedRowsChange } = props;
+  const selectedRows = useMemo(
+    () => (activeRange ? rangeRows(activeRange).map((r) => (order ? order[r]! : r)) : []),
+    [activeRange, order],
+  );
+  // The owner passes a new callback when what it can do with the rows changes, so it hears the same rows again.
+  useEffect(() => onSelectedRowsChange?.(selectedRows), [selectedRows, onSelectedRowsChange]);
+  // Without the grid nothing is selected: the owner's toolbar must not act on rows it no longer shows. Cleared on
+  // unmount only, since clearing before each report would re-render the owner on every selection move.
+  const clearSelectedRows = useEffectEvent(() => onSelectedRowsChange?.([]));
+  useEffect(() => () => clearSelectedRows(), []);
   const extractor = props.extractor;
   const copySelectedCells =
     extractor && SQL_FORMATS.has(extractor.value)

@@ -240,6 +240,13 @@ function boundSelection(sel: Sel | null, rowCount: number, colCount: number): Se
   return { r0: lead, c0: 0, r1: lead, c1: lastCol, ...(rest.length ? { rows: rest } : {}) };
 }
 
+/** The rows of a selection, top to bottom: its block's rows and the whole rows ⌘/Ctrl-click added. */
+export function rangeRows(range: Pick<GridRange, "top" | "bottom" | "rows">): number[] {
+  const block = Array.from({ length: range.bottom - range.top + 1 }, (_, i) => range.top + i);
+  if (!range.rows?.length) return block;
+  return [...new Set([...range.rows, ...block])].sort((a, b) => a - b);
+}
+
 /** Keeps a reported `GridRange` inside `rowCount × colCount` before `Grid`'s effect syncs it. */
 export function boundRange(range: GridRange | null, rowCount: number, colCount: number): GridRange | null {
   if (!range || rowCount <= 0 || colCount <= 0) return null;
@@ -489,13 +496,7 @@ export function Grid(props: GridProps) {
     return (r >= n.top && r <= n.bottom && c >= n.left && c <= n.right) || !!sel.rows?.includes(r);
   };
 
-  const selectedRows = (): number[] => {
-    if (!sel) return [];
-    const n = norm(sel);
-    const block = Array.from({ length: n.bottom - n.top + 1 }, (_, i) => n.top + i);
-    if (!sel.rows?.length) return block;
-    return [...new Set([...sel.rows, ...block])].sort((a, b) => a - b);
-  };
+  const selectedRows = (): number[] => (sel ? rangeRows({ ...norm(sel), rows: sel.rows }) : []);
   const selectedCols = (): number[] => {
     if (!sel) return [];
     const n = norm(sel);
