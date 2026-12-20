@@ -34,6 +34,7 @@ import {
   HIBERNATE_TAB_MINUTES_LIMITS,
   IDLE_LIMITS,
   PROJECT_COLOR_STRENGTH,
+  RECENT_PROJECTS_LIMIT,
   TREE_STICKY_MAX_ROWS,
   type Antialiasing,
   type BackgroundImageAnchor,
@@ -1113,6 +1114,22 @@ function IdleSaveRow() {
   );
 }
 
+function RecentProjectsLimitRow() {
+  const [limit, setLimit] = useSetting<number>("general.recentProjectsLimit");
+  const matched = useLabelMatch("Keep recent projects");
+  return (
+    <div className={clsx(styles.fontRow, matched && styles.matched)} data-search-match={matched || undefined}>
+      <SearchLabel text="Keep recent projects" />
+      <span className={styles.idleDuration}>
+        <NumberInput value={limit} onChange={setLimit} {...RECENT_PROJECTS_LIMIT} integer aria-label="Recent projects limit" />
+        <span className={clsx(limit !== 0 && styles.disabled)}>
+          <T>0 = the default of 30</T>
+        </span>
+      </span>
+    </div>
+  );
+}
+
 function FileSynchronizationRow() {
   const labelId = useId();
   return (
@@ -1483,6 +1500,12 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
         title: "Project",
         options: [
           { kind: "toggle", key: "general.reopenLastProject", label: "Reopen projects on startup" },
+          {
+            kind: "custom",
+            label: "Keep recent projects",
+            keywords: ["recent projects", "limit", "welcome"],
+            component: RecentProjectsLimitRow,
+          },
           {
             kind: "custom",
             label: "Open project in",
