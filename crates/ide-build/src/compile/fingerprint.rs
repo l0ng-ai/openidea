@@ -287,6 +287,11 @@ impl LaunchFingerprint {
         LaunchFingerprint { version: 2, parameters, files }
     }
 
+    /// Whether an input path present in the previous fingerprint disappeared from the current one.
+    pub fn has_removed_input(&self, current: &Self) -> bool {
+        self.files.keys().any(|path| !current.files.contains_key(path))
+    }
+
     /// Folders (relative to the project) of the Maven projects whose POM is an input.
     pub(super) fn project_dirs(&self) -> impl Iterator<Item = &Path> {
         self.files

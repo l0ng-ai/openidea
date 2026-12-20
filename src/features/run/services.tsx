@@ -94,8 +94,6 @@ function configItems(items: readonly ServiceTreeItem[] | undefined): ServiceTree
   return (items ?? []).flatMap((item) => (item.key.startsWith(FOLDER_PREFIX) ? (item.children ?? []) : [item]));
 }
 const STORAGE_KEY = "openidea.services.runTypes:";
-/** Docker run kinds whose containers/deployments are already shown under the Docker provider in Services. */
-const DOCKER_PROVIDER_KINDS: ReadonlySet<string> = new Set(["docker-compose", "docker-dockerfile", "docker-image"]);
 /** Run configuration kinds shown in Services by default when no saved Services type list exists yet. */
 const DEFAULT_SERVICE_TYPES: readonly string[] = ["spring-boot", "tomcat"];
 // ---------------------------------------------------------------------------
@@ -276,10 +274,10 @@ async function pickForKind(kind: string) {
 /**
  * How many services the window lists are running: one per configuration (a run
  * and its attached debugger are one service), hidden configurations excluded.
- * Docker kinds are left out: their containers show under the Docker provider.
+ * The Docker provider's containers are not counted, so a Docker run counts once.
  */
 export function runningServiceCount(): number | null {
-  const kinds = currentTypes().filter((kind) => !DOCKER_PROVIDER_KINDS.has(kind));
+  const kinds = currentTypes();
   if (!kinds.length) return null;
   const hidden = currentHidden();
   const executions = serviceSessions(useRun.getState().sessions, useDebugRunSessions.getState().serviceSessions);
@@ -383,9 +381,8 @@ export function runServiceItems(
 ): ServiceTreeItem[] {
   const executions = serviceSessions(sessions, debug);
   const latest = currentServiceSessions(executions);
-  const kinds = added.filter((kind) => !DOCKER_PROVIDER_KINDS.has(kind));
   const shown = (s: ServiceSession) => liveServiceSession(s) || !removed(s.config.id);
-  return kinds.flatMap((kind) => {
+  return added.flatMap((kind) => {
     const entries: RunConfig[] = configs.filter((c) => c.kind === kind);
     for (const s of latest.values())
       if (s.config.kind === kind && shown(s) && !entries.some((c) => c.id === s.config.id)) entries.push(s.config);
@@ -1166,9 +1163,7 @@ function addMenu(): MenuItem[] {
   const added = currentTypes();
   const used = [...new Set(useRun.getState().configs.map((c) => c.kind))];
   const known = [...KIND_OPTIONS.map((o) => o.value), ...useRunConfigTypes.getState().types.keys()];
-  const kinds = [...new Set([...used, ...known])].filter(
-    (k) => k !== "compound" && !DOCKER_PROVIDER_KINDS.has(k) && !added.includes(k),
-  );
+  const kinds = [...new Set([...used, ...known])].filter((k) => k !== "compound" && !added.includes(k));
   /** A leaf item: the type's own label; grouped types live in their group's submenu. */
   const item = (kind: string): MenuItem => ({
     label: useRunConfigTypes.getState().types.get(kind)?.label ?? kindLabel(kind),

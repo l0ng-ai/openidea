@@ -86,6 +86,10 @@
 .bar .actions {
   min-width: var(--phone-hit, 44px);
 }
+.bar button {
+  width: var(--phone-hit, 44px);
+  height: var(--phone-hit, 44px);
+}
 .panel {
   flex: 1;
   min-height: 0;
@@ -120,7 +124,7 @@
   padding: var(--space-4);
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-3);
 }
 .form > * {
   flex: none;
@@ -134,22 +138,28 @@
 .manualEntry label {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
+  gap: var(--space-1-5);
 }
 .pairPrimary {
-  gap: var(--space-3);
+  /* The manual toggle's touch target extends past it; keep it off the scan button's. */
+  gap: var(--space-2);
 }
 .scanButton,
 .manualToggle {
   width: 100%;
-  min-height: var(--phone-hit, 44px);
   height: auto;
-  padding-block: var(--space-2);
-  font-size: 15px;
   font-weight: 500;
   border-radius: var(--radius-control);
 }
+.scanButton {
+  min-height: var(--phone-hit, 44px);
+  padding-block: var(--space-2);
+  font-size: var(--fs-ui);
+}
 .manualToggle {
+  min-height: 34px;
+  padding-block: var(--space-1);
+  font-size: var(--fs-small);
   color: var(--link);
   --icon-color: currentColor;
 }
@@ -197,13 +207,14 @@
 }
 .bottom {
   padding: var(--space-3);
+  border-top: 1px solid var(--border);
 }
 .form h2,
 .empty h2 {
   margin: 0;
-  font-size: 17px;
+  font-size: 15px;
   font-weight: 600;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.01em;
   color: var(--fg-strong);
 }
 .panel p,
@@ -279,8 +290,10 @@
   border-top-right-radius: 0;
 }
 .directory {
+  min-height: var(--phone-hit, 44px);
   padding: var(--space-1) var(--space-2) var(--space-1) var(--space-4);
   gap: var(--space-1-5);
+  border-radius: var(--radius-selection);
 }
 .choice > span {
   flex: 1;

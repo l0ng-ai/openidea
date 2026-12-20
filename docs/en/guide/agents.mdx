@@ -145,7 +145,7 @@ Tasks are saved per project and survive restarts. When the agent supports resumi
 
 **Install CLI** shows the npm command for supported built-in agents before running it. The command runs as your user on the project host, which can be your computer, an SSH host, a WSL distribution, or a dev container. Node.js and npm must be available there. OpenIDEA installs the CLI into its own data directory without needing sudo and enables **Sign In…** once it finds the executable. For agents without **Install CLI**, use the agent vendor's installer on the project host.
 
-In **Settings › Agents › Providers**, click **Add Provider** and choose a preset. For New API, paste the channel connection JSON or enter the gateway root and key manually. The preset adds `/v1` for OpenAI requests. For other providers, enter the base URL shown below. Use HTTPS or local HTTP on the project host. **Advanced** sets protocol-specific path prefixes and the timeout for tests.
+In **Settings › Agents › Providers**, click **Add Provider** and choose a preset. For New API, paste the channel connection JSON or enter the gateway root and key manually. The preset adds `/v1` for OpenAI requests. For other providers, enter the base URL shown below. Use HTTPS, or HTTP on the project host or local network. **Advanced** sets protocol-specific path prefixes and the timeout for tests.
 
 **Test Connection** lists models without sending a prompt. Pick an ID from the list or enter it manually, then click **Add model**. Choose each model’s protocol to match the provider and CLI. A gateway can serve multiple protocols at one address. **Test model** asks for confirmation before sending a short prompt that may incur charges.
 

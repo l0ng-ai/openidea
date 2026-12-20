@@ -17,14 +17,12 @@ import { executeAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { pluginsBackend } from "./backend";
 import { trackIconTheme } from "./iconThemes";
-import { pluginIconName } from "./pluginIcon";
 import { defineBuiltinUiPoints } from "./points";
 import { handleRuntimeEvent, refreshEventKinds, startRuntimeUi } from "./runtimeUi";
 import {
   compareVersions,
   grantPlugin,
   isLive,
-  runPluginCommand,
   refreshPlugins,
   setActivePluginTheme,
   syncPluginsAcrossWindows,
@@ -136,24 +134,6 @@ export function handlePluginEvent(e: PluginEvent) {
     case "updatesAvailable":
       announceUpdates(e.updates);
       break;
-    case "notification": {
-      const plugin = usePlugins.getState().plugins.find((p) => p.id === e.pluginId);
-      const name = plugin?.name ?? e.pluginId;
-      const icon = e.level === "info" && plugin?.icon ? pluginIconName(e.pluginId, plugin.icon) : undefined;
-      notifications().notify({
-        group: "plugins",
-        level: e.level,
-        ...(icon ? { icon } : {}),
-        title: e.title || name,
-        body: e.body || undefined,
-        verbatim: true,
-        actions: e.actions.map((a) => ({
-          label: a.label,
-          run: () => void runPluginCommand(e.pluginId, a.command, a.argument),
-        })),
-      });
-      break;
-    }
     case "themeChanged":
       setActivePluginTheme(e.theme);
       break;

@@ -9,7 +9,6 @@
 
 .paired {
   background: transparent;
-  --h-tab: var(--phone-hit);
 }
 .paired .appBar {
   min-height: calc(var(--phone-hit) + var(--space-2));

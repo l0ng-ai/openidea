@@ -2070,6 +2070,19 @@ pub fn plan_open(paths: Vec<(PathBuf, bool)>, windows: &[(String, Holds)]) -> Ve
     steps
 }
 
+/// [`plan_open`], or with `new_window` (`--new-window`) the files in a LightEdit window of their own.
+fn plan_targets(paths: Vec<(PathBuf, bool)>, windows: &[(String, Holds)], new_window: bool) -> Vec<OpenStep> {
+    if !new_window {
+        return plan_open(paths, windows);
+    }
+    let (dirs, files): (Vec<_>, Vec<_>) = paths.into_iter().partition(|(_, is_dir)| *is_dir);
+    let mut steps = plan_open(dirs, windows);
+    if !files.is_empty() {
+        steps.push(OpenStep::New(None, files.into_iter().map(|(file, _)| file).collect()));
+    }
+    steps
+}
+
 fn path_launch_of(project: Option<PathBuf>, files: Vec<PathBuf>) -> Launch {
     Launch {
         project: project.map(Into::into),
@@ -2120,10 +2133,10 @@ fn resolve(paths: Vec<PathBuf>) -> Vec<(PathBuf, bool)> {
 /// see [`plan_open`]; the focused window is the preferred free one.
 #[cfg(target_os = "macos")]
 pub fn open_paths(app: &AppHandle, paths: Vec<PathBuf>) {
-    open_paths_at(app, paths, &[]);
+    open_paths_at(app, paths, &[], false);
 }
 
-fn open_paths_at(app: &AppHandle, paths: Vec<PathBuf>, positions: &[FilePosition]) {
+fn open_paths_at(app: &AppHandle, paths: Vec<PathBuf>, positions: &[FilePosition], new_window: bool) {
     let (existing, missing): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| path.exists());
     if !missing.is_empty() {
         let paths = missing.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join("\n");
@@ -2136,7 +2149,7 @@ fn open_paths_at(app: &AppHandle, paths: Vec<PathBuf>, positions: &[FilePosition
     let preferred = target_window(app).map(|w| w.label().to_owned());
     if let Err(error) = run_open_at(
         app,
-        plan_open(resolve(existing), &window_holds_with_dormant(app, preferred.as_deref())),
+        plan_targets(resolve(existing), &window_holds_with_dormant(app, preferred.as_deref()), new_window),
         positions,
         false,
     ) {
@@ -2399,7 +2412,11 @@ fn dispatch_cli(app: &AppHandle, args: Vec<String>, cwd: String) {
         Ok(Some(launch)) => {
             let preferred = target_window(app).map(|w| w.label().to_owned());
             let positions = launch.positions.clone();
-            let plan = plan_cli_launch(launch, &window_holds_with_dormant(app, preferred.as_deref()));
+            let plan = plan_cli_launch(
+                launch,
+                &window_holds_with_dormant(app, preferred.as_deref()),
+                cli::opens_in_new_window(&args),
+            );
             if let Err(error) = run_open_at(app, plan, &positions, true) {
                 report_cli_error(app, error);
             }
@@ -2419,12 +2436,12 @@ fn focus_any(app: &AppHandle) {
 }
 
 /// Opens the installed command's targets, carrying each file's position with its launch.
-pub fn open_targets(app: &AppHandle, targets: Vec<ide_cli::Target>) {
+pub fn open_targets(app: &AppHandle, targets: Vec<ide_cli::Target>, new_window: bool) {
     if targets.is_empty() {
-        return focus_any(app);
+        return if new_window { spawn_window(app, None) } else { focus_any(app) };
     }
     let positions = target_positions(&targets);
-    open_paths_at(app, targets.into_iter().map(|t| t.path).collect(), &positions);
+    open_paths_at(app, targets.into_iter().map(|t| t.path).collect(), &positions, new_window);
 }
 
 fn target_positions(targets: &[ide_cli::Target]) -> Vec<FilePosition> {
@@ -2472,7 +2489,7 @@ fn open_diff_files_at(app: &AppHandle, diff: DiffFilesLaunch, wait_for_window: b
 }
 
 /// An explicit project owns the requested files, including sources outside its root.
-fn plan_cli_launch(launch: Launch, windows: &[(String, Holds)]) -> Vec<OpenStep> {
+fn plan_cli_launch(launch: Launch, windows: &[(String, Holds)], new_window: bool) -> Vec<OpenStep> {
     let files: Vec<_> = launch.files.into_iter().map(|f| f.0).collect();
     let Some(project) = launch.project else {
         if let Some(remote) = launch.remote {
@@ -2486,7 +2503,7 @@ fn plan_cli_launch(launch: Launch, windows: &[(String, Holds)]) -> Vec<OpenStep>
                 },
             }];
         }
-        return plan_open(files.into_iter().map(|f| (f, false)).collect(), windows);
+        return plan_targets(files.into_iter().map(|f| (f, false)).collect(), windows, new_window);
     };
     plan_open(vec![(project.0, true)], windows)
         .into_iter()
@@ -2525,18 +2542,62 @@ fn drain_cli(app: &AppHandle) {
 /// Next / Previous Window (⌘` / ⇧⌘` on macOS) on every OS: steps through every window, not just
 /// project windows, so a diff opened in a new window can be reached. Project windows count even
 /// when hidden (a background tab of a window group: [`focus`] selects it); any other window only
-/// while it is shown.
+/// while it is shown. On macOS `general.cycleWindowsOnCurrentDesktop` leaves out the windows on
+/// other desktops. Main thread only.
 pub fn cycle(app: &AppHandle, current: &str, forward: bool) {
     let windows = app.webview_windows();
-    let order = window_cycle_order(
-        windows
-            .iter()
-            .filter(|(label, w)| auxiliary_parent(label).is_none() || w.is_visible().unwrap_or(false))
-            .map(|(label, _)| label.as_str()),
-    );
+    let current_desktop_only = cfg!(target_os = "macos")
+        && app
+            .try_state::<AppState>()
+            .is_some_and(|s| s.global_settings.effective().general.cycle_windows_on_current_desktop);
+    let candidates: Vec<CycleWindow> = windows
+        .iter()
+        .map(|(label, w)| CycleWindow {
+            label,
+            visible: w.is_visible().unwrap_or(false),
+            #[cfg(target_os = "macos")]
+            on_desktop: current_desktop_only && crate::macos::on_active_space(w),
+            #[cfg(not(target_os = "macos"))]
+            on_desktop: false,
+        })
+        .collect();
+    let order = window_cycle_order(cycle_candidates(&candidates, current, current_desktop_only, |a, b| {
+        crate::window_groups::in_same_group(app, a, b)
+    }));
     if let Some(w) = cycle_target(&order, current, forward).and_then(|l| windows.get(&l)) {
         focus(w);
     }
+}
+
+struct CycleWindow<'a> {
+    label: &'a str,
+    /// On screen, if only on another desktop; not minimized, hidden or a background tab.
+    visible: bool,
+    on_desktop: bool,
+}
+
+/// The windows [`cycle`] steps through. With `current_desktop_only`, a background tab is where the
+/// shown tab of its group is, and `current` always stays, as the place to step from.
+fn cycle_candidates<'a>(
+    windows: &[CycleWindow<'a>],
+    current: &str,
+    current_desktop_only: bool,
+    same_group: impl Fn(&str, &str) -> bool,
+) -> Vec<&'a str> {
+    let here = |label: &str| {
+        windows.iter().any(|w| w.visible && w.on_desktop && (w.label == label || same_group(w.label, label)))
+    };
+    windows
+        .iter()
+        .filter(|w| {
+            if current_desktop_only {
+                w.label == current || here(w.label)
+            } else {
+                auxiliary_parent(w.label).is_none() || w.visible
+            }
+        })
+        .map(|w| w.label)
+        .collect()
 }
 
 /// The order window cycling steps through: each project window followed by its auxiliary windows
@@ -2613,6 +2674,11 @@ pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWi
     let parent = app.get_webview_window(&parent_label).ok_or_else(|| IdeError::not_found("no parent window"))?;
     let mut config = window_config(app)?;
     config.label = label.clone();
+    // Labels are reused (`settings-<parent>`): a window closed here released its pending prompt,
+    // and the next one opening under the same label must be able to ask again.
+    if let Some(state) = app.try_state::<AppState>() {
+        state.plugins.reopen_client(&label);
+    }
     config.title = aux.title.into();
     // Frameless on Windows and Linux like project windows (tauri.<os>.conf.json): the page draws
     // the title bar in the app theme instead of a system caption that follows the OS theme.
@@ -4073,6 +4139,67 @@ mod tests {
         assert_eq!(cycle_target(&order, "diff-main-42", false).as_deref(), Some("main"));
     }
 
+    /// Steps from `current` among `(label, visible, on the current desktop)`; `project-1` and
+    /// `project-2` are tabs of one window group.
+    fn step(windows: &[(&str, bool, bool)], current: &str, only: bool, forward: bool) -> Option<String> {
+        let windows: Vec<_> =
+            windows.iter().map(|&(label, visible, on_desktop)| CycleWindow { label, visible, on_desktop }).collect();
+        let group = ["project-1", "project-2"];
+        let order = window_cycle_order(cycle_candidates(&windows, current, only, |a, b| {
+            group.contains(&a) && group.contains(&b)
+        }));
+        cycle_target(&order, current, forward)
+    }
+
+    #[test]
+    fn window_cycling_can_stay_on_the_current_desktop() {
+        let windows = [("main", true, true), ("project-3", true, false), ("project-4", true, true)];
+        for forward in [true, false] {
+            assert_eq!(step(&windows, "main", true, forward).as_deref(), Some("project-4"));
+            assert_eq!(step(&windows, "project-4", true, forward).as_deref(), Some("main"));
+            // The only window on its desktop, e.g. in full screen.
+            assert_eq!(step(&[("main", true, true), ("project-3", true, false)], "main", true, forward), None);
+        }
+        assert_eq!(step(&windows, "main", false, true).as_deref(), Some("project-3"));
+        assert_eq!(step(&windows, "project-4", false, false).as_deref(), Some("project-3"));
+    }
+
+    #[test]
+    fn window_cycling_on_the_current_desktop_finds_a_group_by_its_shown_tab() {
+        for on_desktop in [false, true] {
+            // AppKit's answer for the background tab doesn't matter.
+            let here = [("main", true, true), ("project-1", true, true), ("project-2", false, on_desktop)];
+            assert_eq!(step(&here, "project-1", true, true).as_deref(), Some("project-2"));
+            assert_eq!(step(&here, "main", true, false).as_deref(), Some("project-2"));
+            let elsewhere = [("main", true, true), ("project-1", true, false), ("project-2", false, on_desktop)];
+            assert_eq!(step(&elsewhere, "main", true, true), None);
+            assert_eq!(step(&elsewhere, "main", false, true).as_deref(), Some("project-1"));
+        }
+    }
+
+    #[test]
+    fn window_cycling_on_the_current_desktop_skips_minimized_and_hidden_windows() {
+        let windows = [
+            ("main", true, true),
+            ("diff-main-1", true, true),
+            ("diff-main-2", true, false),
+            ("project-3", false, true),
+        ];
+        assert_eq!(step(&windows, "main", true, true).as_deref(), Some("diff-main-1"));
+        assert_eq!(step(&windows, "diff-main-1", true, true).as_deref(), Some("main"));
+        assert_eq!(step(&windows, "diff-main-1", false, true).as_deref(), Some("diff-main-2"));
+        assert_eq!(step(&windows, "main", false, false).as_deref(), Some("project-3"));
+    }
+
+    /// The menu acts on the last focused window, which may be minimized or on another desktop.
+    #[test]
+    fn window_cycling_on_the_current_desktop_steps_from_a_window_that_is_not_there() {
+        let windows = [("main", true, true), ("project-3", false, false), ("project-4", true, true)];
+        assert_eq!(step(&windows, "project-3", true, true).as_deref(), Some("project-4"));
+        assert_eq!(step(&windows, "project-3", true, false).as_deref(), Some("main"));
+        assert_eq!(step(&[("project-3", false, false), ("project-5", true, false)], "project-3", true, true), None);
+    }
+
     /// The diff window was once unreachable because cycling listed project windows only. Every
     /// label stays in the order, whatever its kind, so a new kind of window can't be skipped.
     #[test]
@@ -4304,11 +4431,39 @@ mod tests {
             ("main".into(), Holds::Project(PathBuf::from("/package-cache"))),
             ("project-1".into(), Holds::Project(project.clone())),
         ];
-        assert_eq!(plan_cli_launch(launch(), &windows), vec![OpenStep::Files("project-1".into(), vec![file.clone()])]);
-        assert_eq!(plan_cli_launch(launch(), &[]), vec![OpenStep::New(Some(project.clone()), vec![file.clone()])]);
         assert_eq!(
-            plan_cli_launch(launch(), &[("main".into(), Holds::Nothing)]),
+            plan_cli_launch(launch(), &windows, false),
+            vec![OpenStep::Files("project-1".into(), vec![file.clone()])]
+        );
+        assert_eq!(
+            plan_cli_launch(launch(), &[], false),
+            vec![OpenStep::New(Some(project.clone()), vec![file.clone()])]
+        );
+        assert_eq!(
+            plan_cli_launch(launch(), &[("main".into(), Holds::Nothing)], false),
             vec![OpenStep::Launch("main".into(), Box::new(launch()))]
+        );
+    }
+
+    #[test]
+    fn new_window_keeps_files_out_of_open_windows() {
+        let (file, dir) = (PathBuf::from("/notes/todo.md"), PathBuf::from("/app"));
+        let windows = vec![
+            ("main".into(), Holds::Project(dir.clone())),
+            ("project-1".into(), Holds::LightEdit),
+            ("project-2".into(), Holds::Nothing),
+        ];
+        let launch = || path_launch_of(None, vec![file.clone()]);
+        let own_window = OpenStep::New(None, vec![file.clone()]);
+        assert_eq!(
+            plan_cli_launch(launch(), &windows, false),
+            vec![OpenStep::Files("main".into(), vec![file.clone()])]
+        );
+        assert_eq!(plan_cli_launch(launch(), &windows, true), vec![own_window]);
+        // A folder still focuses the window that has it open.
+        assert_eq!(
+            plan_targets(vec![(dir, true), (file.clone(), false)], &windows, true),
+            vec![OpenStep::Focus("main".into()), OpenStep::New(None, vec![file])]
         );
     }
 
