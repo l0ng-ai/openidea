@@ -4714,7 +4714,6 @@
   "Agent": "代理",
   "Isolation": "隔離方式",
   "Opens the New Task page; a string `arg` pre-fills the task description.": "開啟「新增任務」頁面；字串 `arg` 會預先填入任務描述。",
-  "Adds the editor selection (or the file) as an @ reference to the agent message typed last; a string[] `arg` sends those paths.": "將編輯器選取範圍（或檔案）作為 @ 引用新增到最近輸入的代理訊息中；string[] 型別的 `arg` 會傳送這些路徑。",
   "Files are checked by their language servers; files without one are skipped.": "檔案由各自的語言伺服器檢查；沒有語言伺服器的檔案將被跳過。",
   "Files are cleaned up by their language servers and saved; files without one are skipped.": "檔案由各自的語言伺服器清理並儲存；沒有語言伺服器的檔案將被跳過。",
   "Code Cleanup cancelled after {done} of {length} files": "程式碼清理已在處理 {done}/{length} 個檔案後取消",

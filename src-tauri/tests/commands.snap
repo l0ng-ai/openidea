@@ -992,6 +992,7 @@ syntax_structural_ranges                     always             project_host bin
 syntax_support                               always             project_host bindings sync
 system_font_families                         always             desktop      bindings async
 system_probe_hotkeys                         always             desktop      bindings sync
+term_agents                                  always             project_host bindings async
 term_attach                                  always             project_host bindings async
 term_available_shells                        always             project_host bindings sync
 term_default_shell                           always             project_host bindings sync

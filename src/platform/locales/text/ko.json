@@ -3709,7 +3709,6 @@
   "Agent": "에이전트",
   "Isolation": "격리",
   "Opens the New Task page; a string `arg` pre-fills the task description.": "새 작업 페이지를 엽니다. 문자열 `arg`는 작업 설명을 미리 채웁니다.",
-  "Adds the editor selection (or the file) as an @ reference to the agent message typed last; a string[] `arg` sends those paths.": "편집기 선택 영역(또는 파일)을 마지막으로 입력한 에이전트 메시지에 @ 참조로 추가합니다. string[] `arg`는 해당 경로를 보냅니다.",
   "Files are checked by their language servers; files without one are skipped.": "파일은 각 언어 서버로 검사됩니다. 언어 서버가 없는 파일은 건너뜁니다.",
   "Files are cleaned up by their language servers and saved; files without one are skipped.": "파일은 각 언어 서버로 정리된 후 저장됩니다. 언어 서버가 없는 파일은 건너뜁니다.",
   "Code Cleanup cancelled after {done} of {length} files": "코드 정리가 파일 {length}개 중 {done}개 처리 후 취소되었습니다",

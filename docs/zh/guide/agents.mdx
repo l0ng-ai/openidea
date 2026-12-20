@@ -123,6 +123,7 @@ agent 运行过一个任务后，新任务会以它自动批准所有操作的�
 ### 从编辑器提供上下文
 
 - 编辑器和项目视图右键菜单中的 **发送给 Agent** 会把选区或选中的文件作为 `@` 引用加到你最近输入的消息中。它默认没有快捷键，可以在 **设置 › 按键映射** 中分配。
+- **发送给 Agent** 也可以发给在 [终端](/zh/guide/terminal) 标签页中运行的 agent 命令行工具：Claude Code、Codex、Gemini CLI、Qwen Code、OpenCode、GitHub Copilot CLI 或 Cursor 的 `cursor-agent`。它把引用（`@src/app.ts`，有选区时为 `@src/app.ts#L10-25`）输入到 agent 的输入框中，不按回车，并把焦点移到该终端。路径相对于 agent 的工作目录。有多个目标时，从弹出列表中选择，上次使用的排在最前面。在 `tmux`、SSH 标签页或其他会隐藏 agent 的程序中运行的 agent 不会列出。
 - agent 接受内嵌文件时，256 KB 以内的引用文件会直接嵌入提示词。
 - 打开 [内置 MCP 服务器](/zh/guide/mcp) 后，每个任务都会把 OpenIDEA 的工具作为 MCP 服务器提供给 agent，让它可以使用 IDE 的搜索、符号查询、问题列表、运行配置等功能。
 

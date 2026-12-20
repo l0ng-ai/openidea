@@ -5066,7 +5066,6 @@
   "Agent": "Агент",
   "Isolation": "Изоляция",
   "Opens the New Task page; a string `arg` pre-fills the task description.": "Открывает страницу новой задачи; строка `arg` предварительно заполняет описание задачи.",
-  "Adds the editor selection (or the file) as an @ reference to the agent message typed last; a string[] `arg` sends those paths.": "Добавляет выделенный фрагмент редактора (или файл) как @-ссылку к последнему набранному сообщению агента; массив string[] `arg` отправляет эти пути.",
   "Files are checked by their language servers; files without one are skipped.": "Файлы проверяются их языковыми серверами; файлы без языкового сервера пропускаются.",
   "Files are cleaned up by their language servers and saved; files without one are skipped.": "Файлы очищаются их языковыми серверами и сохраняются; файлы без языкового сервера пропускаются.",
   "Code Cleanup cancelled after {done} of {length} files": "Очистка кода отменена после обработки {done} из {length} файлов",
