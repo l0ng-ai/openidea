@@ -68,6 +68,7 @@ beforeEach(() => {
     const pattern = new RegExp(query.pattern);
     for (const [path, text] of files) {
       if (!roots.some((r) => path.startsWith(`${r}/`)) || !/\.(java|kt|kts)$/.test(path)) continue;
+      if (query.scope.kind === "files" && !query.scope.paths.includes(path)) continue;
       const matches = text
         .split("\n")
         .flatMap((line, i) => (pattern.test(line) ? [{ line: i, text: line, textOffset: 0, ranges: [] }] : []));
@@ -312,7 +313,7 @@ class Billing(val web: WebClient, val rest: RestClient) {
       path: orders,
       range: { start: { line: 4, col: line.indexOf("http://") }, end: { line: 4, col: line.indexOf('", String') } },
     });
-    expect(commands.searchStart).toHaveBeenCalledTimes(1);
+    expect(commands.searchStart).toHaveBeenCalledTimes(2);
     expect(commands.springRouteSources).toHaveBeenCalledTimes(1);
   });
 
@@ -344,35 +345,57 @@ class Billing(val web: WebClient, val rest: RestClient) {
     expect((await clients()).map((t) => [t.name, t.path])).toEqual([["lookup", "/p/b/src/main/kotlin/Calls.kt"]]);
   });
 
-  it("only offers search hits whose literal is a call's first argument", async () => {
-    files.set(
-      "/p/a/src/main/java/Noise.java",
-      'class Noise { RestTemplate r; String s = "hello"; void f() { log("x", "/users/1"); } }',
-    );
+  it("finds calls with a comment before the URL or the URL on the next line, and only in files naming a client", async () => {
     files.set(
       "/p/a/src/main/java/Calls.java",
       `class Calls {
   RestTemplate r;
-  void f() {
-    r.getForObject(
+  String a() { return r.getForObject(/* id */ "http://users/users/1", String.class); }
+  String b() { return r.getForObject("/users/{userId}", String.class); }
+  String c() {
+    return r.getForObject(
         "http://users/users/1?full=true", String.class);
   }
 }`,
     );
-    await clients();
-    const pattern = new RegExp(vi.mocked(commands.searchStart).mock.calls[0]![1].pattern);
-    expect(
-      ['  "hello";', 'log("x", "/users/1")', 'r.getForObject("http://users/orders/1", S.class)'].some((l) =>
-        pattern.test(l),
-      ),
-    ).toBe(false);
-    for (const line of [
-      'r.getForObject("/users/{id}", S.class)',
-      '        "http://users/users/1?full=true", String.class);',
-      'uri("/users/7")',
-    ])
-      expect(pattern.test(line)).toBe(true);
-    expect((await clients()).map((t) => t.name)).toEqual(["Calls.f"]);
+    files.set(
+      "/p/b/src/main/kotlin/K.kt",
+      'class K(val r: RestTemplate) { fun d() = r.getForObject<User>("/users/1") }',
+    );
+    files.set("/p/c/src/main/java/Plain.java", 'class Plain { String s = "/users/1"; }');
+    expect((await clients()).map((t) => t.name)).toEqual(["Calls.a", "Calls.c", "Calls.b", "K.d"]);
+    const [first, second] = vi.mocked(commands.searchStart).mock.calls.map((c) => c[1]);
+    expect(second!.scope).toEqual({
+      kind: "files",
+      paths: ["/p/a/src/main/java/Calls.java", "/p/b/src/main/kotlin/K.kt"],
+    });
+    expect(new RegExp(first!.pattern).test('String s = "/users/1";')).toBe(false);
+  });
+
+  it("marks the answer incomplete when a candidate or an endpoint cannot be read", async () => {
+    files.set(clientPath, client);
+    const calls = "/p/a/src/main/java/Calls.java";
+    files.set(
+      calls,
+      'class Calls { RestTemplate r; void f() { r.getForObject("http://payments/users/1", String.class); } }',
+    );
+    const big = "/p/b/src/main/java/Big.java";
+    files.set(
+      big,
+      `class Big { RestTemplate r; void f() { r.getForObject("/users/1", String.class); } }${" ".repeat(200_000)}`,
+    );
+    expect(await lookup()).toMatchObject({ complete: false, targets: [{ name: "Client.find" }, { name: "Calls.f" }] });
+    files.delete(big);
+    expect((await lookup()).complete).toBe(true);
+    const read = vi.mocked(commands.fsReadText).getMockImplementation()!;
+    vi.mocked(commands.fsReadText).mockImplementation(async (path) =>
+      path === admin ? { status: "error", error: { kind: "io", message: "unreadable", detail: null } } : read(path),
+    );
+    // The other service's endpoint could not be checked: the call stays, as a possible match.
+    expect(await lookup()).toMatchObject({
+      complete: false,
+      targets: [{ name: "Client.find" }, { name: "Calls.f", possible: true }],
+    });
   });
 
   it("keeps Feign results and reports an incomplete search when the search fails or stops", async () => {

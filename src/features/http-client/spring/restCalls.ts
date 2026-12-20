@@ -1,7 +1,7 @@
 /** RestTemplate / WebClient calls whose URL is one string literal; URLs built
  * from variables or concatenation need dataflow and are not followed. */
 import { literal, MAX_NAVIGATION_SOURCE, VERBS, type HttpShape } from "./feign";
-import { allClasses, parseSource, tokenize, type Tok } from "./source";
+import { allClasses, parseSource, tokenize, type SourceFile, type Tok } from "./source";
 
 const TEMPLATE = new Map([
   ["getForObject", "GET"],
@@ -23,18 +23,33 @@ export interface RestCall extends HttpShape {
   service: string | null;
 }
 
-const CLIENT_TYPE = /^(?:[\w.]*\.)?(?:RestTemplate|RestOperations|TestRestTemplate)\??$/;
+const MAP_TYPE =
+  /^(?:[\w.]*\.)?(?:Map|HashMap|LinkedHashMap|TreeMap|SortedMap|NavigableMap|ConcurrentMap|ConcurrentHashMap|Hashtable|Properties|MutableMap)(?:<.*>)?\??$/;
 
-/** Names only ever declared with a type other than RestTemplate's (`Map cache`), whose `cache.put("/x", v)` is no request. */
-function otherReceivers(text: string): Set<string> {
-  const file = parseSource(text);
-  const declared = [
-    ...file.fields,
-    ...file.methods.flatMap((m) => m.params),
-    ...allClasses(file).flatMap((c) => [...c.fields, ...c.ctorParams, ...c.methods.flatMap((m) => m.params)]),
-  ].filter((d) => d.type);
-  const clients = new Set(declared.filter((d) => CLIENT_TYPE.test(d.type)).map((d) => d.name));
-  return new Set(declared.filter((d) => !clients.has(d.name)).map((d) => d.name));
+/**
+ * Whether `receiver.put(…)` at `at` writes to a map: the declaration in scope (the enclosing
+ * method's parameters, then the enclosing classes' fields, then top-level ones) is a JDK or Kotlin
+ * map. The body naming it otherwise may declare a local or lambda parameter, so that keeps the call.
+ */
+function writesMap(file: SourceFile, toks: Tok[], at: number, receiver: string): boolean {
+  const offset = toks[at]!.start;
+  const around = (s: { start: number; end: number }) => s.start <= offset && offset <= s.end;
+  const classes = allClasses(file)
+    .filter(around)
+    .sort((a, b) => b.start - a.start);
+  const method = [...file.methods, ...classes.flatMap((c) => c.methods)]
+    .filter(around)
+    .sort((a, b) => b.start - a.start)[0];
+  if (!method) return false;
+  const param = method.params.find((p) => p.name === receiver);
+  const named = toks.filter(
+    (t, i) => t.start >= method.start && t.end <= method.end && t.text === receiver && toks[i + 1]?.text !== ".",
+  ).length;
+  if (named > (param ? 1 : 0)) return false;
+  const declared =
+    param ??
+    [...classes.flatMap((c) => [...c.fields, ...c.ctorParams]), ...file.fields].find((d) => d.name === receiver);
+  return !!declared && MAP_TYPE.test(declared.type);
 }
 
 /** `HttpMethod.X` written from `from` up to the next `,` or `)`, and that index. */
@@ -78,7 +93,7 @@ export function restCalls(text: string): RestCall[] {
   if (text.length > MAX_NAVIGATION_SOURCE || !/RestTemplate|WebClient|RestClient/.test(text)) return [];
   const toks = tokenize(text);
   const result: RestCall[] = [];
-  let others: Set<string> | undefined;
+  let file: SourceFile | undefined;
   for (let i = 1; i < toks.length; i++) {
     const name = toks[i]!.text;
     if (toks[i]!.kind !== "id" || toks[i - 1]!.text !== ".") continue;
@@ -102,7 +117,13 @@ export function restCalls(text: string): RestCall[] {
       const exchange = name === "exchange" && toks[open + 2]?.text === "," ? verb(toks, open + 3)[0] : null;
       const receiver = toks[i - 2];
       if (open > 0 && toks[open]?.text === "(") found = call(toks, open + 1, TEMPLATE.get(name) ?? exchange);
-      if (found && receiver?.kind === "id" && (others ??= otherReceivers(text)).has(receiver.text)) found = null;
+      if (
+        found &&
+        name === "put" &&
+        receiver?.kind === "id" &&
+        writesMap((file ??= parseSource(text)), toks, i, receiver.text)
+      )
+        found = null;
     }
     if (found) result.push(found);
   }

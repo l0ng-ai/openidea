@@ -39,13 +39,19 @@ class UserController {
         .map(([path, text]) => ({ path, text }));
     // Find in Files over the fixture: the query's regex per line, Java and Kotlin sources.
     window.__ipc.handlers.search_start = ({ query, onEvent }) => {
-      const pattern = new RegExp((query as { pattern: string }).pattern);
+      // Other features' searches use Rust regex syntax; they find nothing here.
+      let pattern: RegExp | null = null;
+      try {
+        pattern = new RegExp((query as { pattern: string }).pattern);
+      } catch {
+        // Not JavaScript syntax: no file matches.
+      }
       setTimeout(() => {
-        for (const [path, text] of files) {
+        for (const [path, text] of pattern ? files : []) {
           if (!/\.(java|kt|kts)$/.test(path)) continue;
           const matches = text
             .split("\n")
-            .flatMap((line, i) => (pattern.test(line) ? [{ line: i, text: line, ranges: [], textOffset: 0 }] : []));
+            .flatMap((line, i) => (pattern!.test(line) ? [{ line: i, text: line, ranges: [], textOffset: 0 }] : []));
           if (matches.length) window.__ipc.send(onEvent, { type: "file", file: { path, relPath: path, matches } });
         }
         window.__ipc.send(onEvent, {
@@ -258,63 +264,78 @@ test("one possible client requires a choice and a changed workspace invalidates 
   await expect(page.locator(".cm-content").last()).toContainText("interface UserClient");
 });
 
-test("an older Find Clients lookup answered late does not replace a newer one", async ({ workbench: page }) => {
-  await page.evaluate(async () => {
-    const backend = "/src/editor/core/backend.ts";
-    const api = "/src/editor/api.ts";
-    const actions = "/src/platform/actions.ts";
-    const contributions = "/src/workbench/contributions.ts";
-    const root = "/dev/acme-api";
-    const files: Map<string, string> = (await import(backend)).docBackend().files;
-    const controller = `${root}/users/src/main/java/UserController.java`;
-    files.set(
-      controller,
-      files
-        .get(controller)!
-        .replace("}\n}", '}\n    @GetMapping("/latest")\n    String latest() { return "latest"; }\n}'),
-    );
-    files.set(
-      `${root}/client/src/main/java/LatestClient.java`,
-      files
-        .get(`${root}/client/src/main/java/UserClient.java`)!
-        .replace("UserClient", "LatestClient")
-        .replace("/users/{id}", "/latest"),
-    );
-    files.set(
-      `${root}/client/src/main/java/LatestAny.java`,
-      files
-        .get(`${root}/client/src/main/java/UserClient.java`)!
-        .replace("UserClient", "LatestAny")
-        .replace('"users"', '"${SERVICE}"')
-        .replace("/users/{id}", "/latest"),
-    );
-    const search = window.__ipc.handlers.search_start!;
-    let first = true;
-    window.__ipc.handlers.search_start = (args) => {
-      if (!first) return search(args);
-      first = false;
-      // Answered only when released, as a slow project search is.
-      return new Promise((resolve) => {
-        (window as unknown as { releaseSearch: () => void }).releaseSearch = () => resolve(search(args));
-      });
-    };
-    await (await import(contributions)).editorService().openFile(controller);
-    const view = (await import(api)).activeEditor().view;
-    const at = (text: string) => view.dispatch({ selection: { anchor: view.state.doc.toString().indexOf(text) } });
-    const { executeAction } = await import(actions);
-    at('return "users"');
-    void executeAction("http.findFeignClients");
-    at('return "latest"');
-    await executeAction("http.findFeignClients");
+for (const split of [false, true])
+  test(`an older Find Clients lookup answered late does not replace a newer one${split ? " from a split editor" : ""}`, async ({
+    workbench: page,
+  }) => {
+    await page.evaluate(async (split) => {
+      const backend = "/src/editor/core/backend.ts";
+      const api = "/src/editor/api.ts";
+      const actions = "/src/platform/actions.ts";
+      const contributions = "/src/workbench/contributions.ts";
+      const root = "/dev/acme-api";
+      const files: Map<string, string> = (await import(backend)).docBackend().files;
+      const controller = `${root}/users/src/main/java/UserController.java`;
+      files.set(
+        controller,
+        files
+          .get(controller)!
+          .replace("}\n}", '}\n    @GetMapping("/latest")\n    String latest() { return "latest"; }\n}'),
+      );
+      files.set(
+        `${root}/client/src/main/java/LatestClient.java`,
+        files
+          .get(`${root}/client/src/main/java/UserClient.java`)!
+          .replace("UserClient", "LatestClient")
+          .replace("/users/{id}", "/latest"),
+      );
+      files.set(
+        `${root}/client/src/main/java/LatestAny.java`,
+        files
+          .get(`${root}/client/src/main/java/UserClient.java`)!
+          .replace("UserClient", "LatestAny")
+          .replace('"users"', '"${SERVICE}"')
+          .replace("/users/{id}", "/latest"),
+      );
+      const search = window.__ipc.handlers.search_start!;
+      let first = true;
+      window.__ipc.handlers.search_start = (args) => {
+        if (!first || (args.query as { pattern: string }).pattern !== "RestTemplate|WebClient|RestClient")
+          return search(args);
+        first = false;
+        // Answered only when released, as a slow project search is.
+        return new Promise((resolve) => {
+          (window as unknown as { releaseSearch: () => void }).releaseSearch = () => resolve(search(args));
+        });
+      };
+      await (await import(contributions)).editorService().openFile(controller);
+      const { activeEditor } = await import(api);
+      const at = (text: string) => {
+        const view = activeEditor().view;
+        view.dispatch({ selection: { anchor: view.state.doc.toString().indexOf(text) } });
+      };
+      const { executeAction } = await import(actions);
+      const firstView = activeEditor().view;
+      at('return "users"');
+      void executeAction("http.findFeignClients");
+      // The first lookup is waiting on its project search before the second starts.
+      while (!(window as unknown as { releaseSearch?: () => void }).releaseSearch)
+        await new Promise((r) => setTimeout(r, 20));
+      if (split) {
+        await executeAction("editor.splitRight");
+        if (activeEditor().view === firstView) throw new Error("the split did not open a second editor");
+      }
+      at('return "latest"');
+      await executeAction("http.findFeignClients");
+    }, split);
+    const picker = page.getByRole("dialog", { name: "Clients" });
+    await expect(picker.getByRole("option")).toHaveCount(2);
+    await expect(picker.getByRole("option").first()).toContainText("LatestClient.find");
+    await page.evaluate(() => (window as unknown as { releaseSearch: () => void }).releaseSearch());
+    await page.waitForTimeout(500);
+    await expect(picker.getByRole("option").first()).toContainText("LatestClient.find");
+    await expect(page.locator(".cm-content").last()).toContainText("class UserController");
   });
-  const picker = page.getByRole("dialog", { name: "Clients" });
-  await expect(picker.getByRole("option")).toHaveCount(2);
-  await expect(picker.getByRole("option").first()).toContainText("LatestClient.find");
-  await page.evaluate(() => (window as unknown as { releaseSearch: () => void }).releaseSearch());
-  await page.waitForTimeout(500);
-  await expect(picker.getByRole("option").first()).toContainText("LatestClient.find");
-  await expect(page.locator(".cm-content").last()).toContainText("class UserController");
-});
 
 test("Go to Declaration on a RestTemplate URL opens the endpoint of the named service", async ({ workbench: page }) => {
   await page.evaluate(async () => {
