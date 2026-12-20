@@ -310,6 +310,38 @@ describe("parallel model comparison", () => {
     expect(ipcMocks.notify).not.toHaveBeenCalled();
   });
 
+  it("keeps a carried slot's explicit effort choice", async () => {
+    // The popup stores a slot's reasoning effort beside its model in `slot.config`. The carry
+    // maps each slot through `buildTargetRequest`, which resolves per-model options from the
+    // draft's thought levels: a carried draft has none, so the explicit choice must survive.
+    const batchId = "batch-effort";
+    const t1 = makeBatchTask("t1", batchId, 0, 2, "Claude Code · opus-4.6");
+    const t2 = makeBatchTask("t2", batchId, 1, 2, "Claude Code · sonnet-4.6");
+    ipcMocks.createBatch.mockResolvedValue(ok({ batchId, tasks: [t1, t2], failures: [] } satisfies AgentBatchCreated));
+    await act(async () => {
+      await startCarriedTask({
+        prompt: { text: "Compare the two approaches", images: [] } as never,
+        provider: "claude",
+        config: [],
+        isolation: "local",
+        base: null,
+        worktreePath: null,
+        mcpOverrides: {},
+        skillOverrides: {},
+        memoryOverrides: null,
+        idle: false,
+        swarm: false,
+        compareTargets: [
+          { provider: "claude", config: { model: "opus-4.6", effort: "high" } },
+          { provider: "claude", config: { model: "sonnet-4.6", effort: "low" } },
+        ],
+        compareJudge: null,
+      } as never);
+    });
+    const sent = ipcMocks.createBatch.mock.calls[0]![0] as NewAgentBatch;
+    expect(sent.targets.map((t) => t.config.find((c) => c.id === "effort")?.value)).toEqual(["high", "low"]);
+  });
+
   it("refuses a carried comparison whose model this window no longer offers", async () => {
     // A launch carried from another window names a model this window's provider list does
     // not hold. The snapshot mapping used to post it anyway; it must refuse, and say why.

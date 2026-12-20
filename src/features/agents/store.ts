@@ -2441,11 +2441,20 @@ function buildTargetRequest(
 ): NewAgentBatchTarget | null {
   const providers = useAgents.getState().providers;
   const provider = providers.find((p) => p.id === providerId);
-  const slotDraft: Draft = {
+  const base: Draft = {
     ...draft,
     provider: providerId,
     config: slotConfig,
   };
+  // A slot keeps its model and its per-model choices (effort, tier) in one flat map; the draft
+  // keeps the per-model half under `thoughtLevels[model]`, so seed it before resolving.
+  const slotModel = draftConfig(provider, base).find((o) => o.category === "model")?.current;
+  const slotDraft: Draft = slotModel
+    ? {
+        ...base,
+        thoughtLevels: { ...base.thoughtLevels, [slotModel]: { ...base.thoughtLevels?.[slotModel], ...slotConfig } },
+      }
+    : base;
   const options = draftConfig(provider, slotDraft);
   if (
     options.some(
@@ -2455,7 +2464,7 @@ function buildTargetRequest(
   ) {
     return null;
   }
-  const config = sessionChoices(options, providerDefaults(providerId).service_tier);
+  const config = sessionChoices(options, slotConfig.service_tier ?? providerDefaults(providerId).service_tier);
   return {
     provider: providerId,
     config,
