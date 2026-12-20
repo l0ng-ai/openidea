@@ -229,6 +229,9 @@ impl ToolRegistry for Registry {
         let trusted = self.lists_as_trusted(root)?;
         Ok(tools_for(&self.0, root, trusted))
     }
+    fn has_attached_projects(&self, root: &Path) -> bool {
+        !tool::trusted_attachments(&self.0.trust, root).is_empty()
+    }
     fn tools_without_project(&self) -> Vec<ide_mcp::Tool> {
         tools_for(&self.0, Path::new(""), true)
     }
