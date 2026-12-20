@@ -879,7 +879,7 @@ async function gotoResolved(
     const own = contributedAtAll<ContributedDefinition>(view.state, CONTRIBUTED_DEFINITION, offset);
     const anyHandled = async (index: number): Promise<boolean> => {
       if (index >= own.length) return false;
-      return (await own[index]!(view, offset)) || anyHandled(index + 1);
+      return (await own[index]!(view, offset, superseded)) || (!superseded() && anyHandled(index + 1));
     };
     if (await anyHandled(0)) return;
     if (showPhpConstructDocumentation(view, offset)) return;
@@ -1651,10 +1651,17 @@ const linkPlugin = ViewPlugin.fromClass(
         // segment of a class name in Spring XML): underline what they answer instead.
         if (target.guess !== undefined) {
           const docAt = view.state.doc;
+          const epochAt = navigationEpoch();
+          const version = this.probeVersion;
           void contributedNavigation(view, target.guess)
             .then((match) => {
               const pos = this.last ? view.posAtCoords(this.last, false) : null;
-              if (!match || this.disposed || view.state.doc !== docAt || pos == null) return;
+              const stale =
+                this.disposed ||
+                this.probeVersion !== version ||
+                view.state.doc !== docAt ||
+                navigationEpoch() !== epochAt;
+              if (!match || stale || pos == null) return;
               if (match.from <= pos && pos <= match.to) this.set({ from: match.from, to: match.to, info: null });
             })
             .catch(() => {});

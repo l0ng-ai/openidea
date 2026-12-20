@@ -6,6 +6,7 @@
 import type { EditorView } from "@codemirror/view";
 import { packageLibraryRoots } from "@/editor/api";
 import { call, commands, type RootKind } from "@/platform/ipc";
+import type { RootFolder } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
 import { attachedProjectOf, currentRoots, projectRelative } from "@/platform/projectRoots";
 
@@ -50,13 +51,19 @@ export function packageRoots(path: string, text: string): string[] {
   return other ? [root, other] : [root];
 }
 
-/** The roots of `kinds` (by default source and test) of every module of the project, as absolute paths. */
-export function projectSourceRoots(kinds: readonly RootKind[] = ["source", "test"]): string[] {
-  const project = useProject.getState().project;
-  if (!project) return [];
-  return currentRoots()
+/**
+ * The roots of `kinds` (by default source and test) of every module of the project, or of
+ * `roots` relative to `base` (an attached project's own), as absolute paths.
+ */
+export function projectSourceRoots(
+  kinds: readonly RootKind[] = ["source", "test"],
+  base: string | null = useProject.getState().project?.root ?? null,
+  roots: readonly RootFolder[] = currentRoots(),
+): string[] {
+  if (!base) return [];
+  return roots
     .filter((r) => kinds.includes(r.kind))
-    .map((r) => (/^(?:[A-Za-z]:)?\//.test(r.path) ? r.path : r.path ? `${project.root}/${r.path}` : project.root));
+    .map((r) => (/^(?:[A-Za-z]:)?\//.test(r.path) ? r.path : r.path ? `${base}/${r.path}` : base));
 }
 
 /** The package segment of a Java file at `offset`, if any. */

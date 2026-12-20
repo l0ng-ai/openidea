@@ -19,8 +19,17 @@ import { docOf } from "@/editor/lsp/lsp";
 import { caretAnchor, openPopup } from "@/editor/lsp/popupStore";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
-import { call, commands, type Location } from "@/platform/ipc";
-import { isTestFile, projectRelative } from "@/platform/projectRoots";
+import { call, commands, type Location, type RootKind } from "@/platform/ipc";
+import { isTestPath } from "@/platform/languageSettings";
+import { useProject } from "@/platform/project";
+import {
+  attachedProjectOf,
+  currentDetectedRoots,
+  currentRoots,
+  projectRelative,
+  useProjectRoots,
+} from "@/platform/projectRoots";
+import { projectScopeForPath } from "@/ui/folderPresentation";
 import { gitRevisionOf } from "@/platform/virtualDocs";
 import { isJavaXml, javaSegmentAt, type NameSegment } from "./names";
 
@@ -49,11 +58,20 @@ async function findClasses(name: string): Promise<Location[]> {
     .map((s) => s.location);
 }
 
-/** Source roots a package of the XML file at `path` is looked for in: a test file also sees the tests. */
+/**
+ * The source roots of the project holding the XML file at `path` (an attached project has its
+ * own): a test file also sees the tests. None outside the projects.
+ */
 function rootsFor(path: string): string[] {
-  return projectSourceRoots(
-    isTestFile(path) ? ["source", "resources", "test", "testResources"] : ["source", "resources"],
-  );
+  const project = useProject.getState().project;
+  const state = useProjectRoots.getState();
+  if (!project || (projectRelative(path) === null && !attachedProjectOf(path))) return [];
+  const attached = state.root === project.root ? state.attached : [];
+  const scope = projectScopeForPath(path, project.root, currentRoots(), currentDetectedRoots(), attached);
+  const base = scope.ownerRoot ?? project.root;
+  const test = path.startsWith(`${base}/`) && isTestPath(scope.ownerRoots, path.slice(base.length + 1));
+  const kinds: RootKind[] = test ? ["source", "resources", "test", "testResources"] : ["source", "resources"];
+  return projectSourceRoots(kinds, base, scope.ownerRoots);
 }
 
 const findDir = (roots: readonly string[], name: string, within: string | null = null) =>
@@ -65,7 +83,7 @@ const findDir = (roots: readonly string[], name: string, within: string | null =
  * is nowhere, so a dotted value that names no package (`db.properties`) is no reference.
  */
 async function packageDirs(path: string, segment: NameSegment, all: boolean): Promise<string[]> {
-  const roots = projectRelative(path) === null ? [] : rootsFor(path);
+  const roots = rootsFor(path);
   if (await findDir(roots, segment.within)) {
     const dirs = all
       ? await Promise.all(roots.map((root) => findDir([root], segment.name)))
@@ -122,11 +140,12 @@ export function activate(): () => void {
     id: "xml-java.navigation",
     extensions: (ctx) => {
       if (ctx.virtual || ctx.language !== "xml") return [];
-      const definition: ContributedDefinition = async (view, pos) => {
+      const definition: ContributedDefinition = async (view, pos, superseded) => {
         const path = eligible(view);
         const segment = path ? segmentAt(view.state, pos) : null;
         if (!path || !segment || segment.type) return false;
         const dirs = await packageDirs(path, segment, true);
+        if (superseded?.()) return true;
         if (!dirs.length) return false;
         selectPackage(view, pos, dirs);
         return true;

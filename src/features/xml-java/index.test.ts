@@ -7,6 +7,7 @@ import { resetNavigationModifier } from "@/platform/navigationModifier";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { useProjectRoots } from "@/platform/projectRoots";
+import { validateProjectStructure } from "@/platform/languageSettings";
 
 const fsFindPackageDir = vi.hoisted(() => vi.fn<typeof commands.fsFindPackageDir>());
 const lspGoto = vi.hoisted(() => vi.fn<typeof commands.lspGoto>());
@@ -48,6 +49,7 @@ const CLASSES: WorkspaceSymbol[] = [
   sym("Outer", "com.acme.web", "/p/app/src/main/java/com/acme/web/Outer.java"),
   sym("Inner", "com.acme.web.Outer", "/p/app/src/main/java/com/acme/web/Outer.java", 4),
   sym("HomeServlet", "com.other", "/p/app/src/main/java/com/other/HomeServlet.java"),
+  sym("Main", "com.acme.web", "/p/app/src/main/java/com/acme/web/Main.java"),
   sym("DriverManagerDataSource", "org.springframework.jdbc.datasource", `${SPRING}/DriverManagerDataSource.class`),
 ];
 function sym(name: string, container: string, path: string, line = 2): WorkspaceSymbol {
@@ -64,6 +66,7 @@ const BEANS = [
   '  <bean id="ds" class="org.springframework.jdbc.datasource.DriverManagerDataSource"/>',
   '  <context:component-scan base-package="com.acme.svc, com.acme.web"/>',
   '  <bean id="missing" class="com.acme.web.Missing"/>',
+  '  <bean id="main" class="com.acme.web.Main"/>',
   '  <property name="location" value="db.properties"/>',
   "  <!-- com.acme.web.HomeServlet -->",
   "</beans>",
@@ -240,6 +243,76 @@ describe("Java names in Spring and web.xml files", () => {
     await gotoTargets(view, "definition", at(line, segment));
     expect(select).not.toHaveBeenCalled();
     expect(openFile).not.toHaveBeenCalled();
+  });
+
+  it("does nothing on a commented-out bean", async () => {
+    view.destroy();
+    view = open(
+      BEANS.replace(
+        '<bean id="home" class="com.acme.web.HomeServlet"/>',
+        '<!-- <bean id="home" class="com.acme.web.HomeServlet"/> -->',
+      ),
+    );
+    await gotoTargets(view, "definition", at('id="home"', "web"));
+    await gotoTargets(view, "definition", at('id="home"', "HomeServlet"));
+    expect(select).not.toHaveBeenCalled();
+    expect(openFile).not.toHaveBeenCalled();
+  });
+
+  it("looks in the source roots of the attached project holding the file", async () => {
+    PACKAGES["/w/core/src/main/java"] = ["com/acme/web"];
+    useProjectRoots.setState({
+      attached: [
+        {
+          root: "/w/core",
+          name: "core",
+          detected: [{ path: "src/main/java", kind: "source", detectedFrom: "pom.xml" }],
+          structure: validateProjectStructure(undefined),
+        } as never,
+      ],
+    });
+    try {
+      view.destroy();
+      view = open(BEANS, "/w/core/src/main/resources/beans.xml");
+      await gotoTargets(view, "definition", at("base-package", "web"));
+      expect(select).toHaveBeenCalledExactlyOnceWith("/w/core/src/main/java/com/acme/web");
+    } finally {
+      delete PACKAGES["/w/core/src/main/java"];
+    }
+  });
+
+  it("does not select a package once the user has moved on", async () => {
+    let answer = () => {};
+    const found = fsFindPackageDir.getMockImplementation()!;
+    fsFindPackageDir.mockImplementation(
+      (...args) => new Promise((resolve) => (answer = () => resolve(found(...args)))),
+    );
+    const going = gotoTargets(view, "definition", at("base-package", "web"));
+    await vi.waitFor(() => expect(fsFindPackageDir).toHaveBeenCalled());
+    view.dispatch({ changes: { from: 0, insert: " " } });
+    fsFindPackageDir.mockImplementation(found);
+    answer();
+    await going;
+    expect(select).not.toHaveBeenCalled();
+    expect(rows()).toEqual([]);
+  });
+
+  it("drops a late segment answer once the modifier is released", async () => {
+    let answer = () => {};
+    lspWorkspaceSymbols.mockImplementation(
+      (_, query) =>
+        new Promise((resolve) => {
+          answer = () => resolve({ status: "ok", data: CLASSES.filter((s) => s.name === query) });
+        }),
+    );
+    const offset = at('id="main"', "Main");
+    mouse("mousemove", offset);
+    await vi.waitFor(() => expect(lspWorkspaceSymbols).toHaveBeenCalled());
+    view.contentDOM.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: offset }));
+    await vi.waitFor(() => expect(underlined()).toBeNull());
+    answer();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(underlined()).toBeNull();
   });
 
   it("leaves other XML files alone", async () => {
