@@ -2950,6 +2950,22 @@ export function composerReferenceContext() {
   return { key, task, roots };
 }
 
+/** The task (null: New Task) "Send to Agent" adds to; null when no agent task or message is in use. */
+export function agentMessageTarget(): { task: AgentTask | null } | null {
+  const { task } = composerReferenceContext();
+  const { tasks, homeOpen } = useAgents.getState();
+  const home = composerDraft(HOME);
+  const used =
+    homeOpen ||
+    !!home.text.trim() ||
+    home.files.length > 0 ||
+    [...tasks.values()].some((t) => t.status !== "archived") ||
+    !!editorService()
+      .openTabs?.()
+      .some((tab) => tab.input.kind === HOME_KIND);
+  return task || used ? { task } : null;
+}
+
 /**
  * Adds `@file` references (with an optional line range) to the composer on show (else the one
  * typed in last) and shows it: IDEA-style "send this to the chat". Paths resolve like the

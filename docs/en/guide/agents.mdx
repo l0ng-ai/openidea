@@ -123,6 +123,7 @@ Drag the pane's left edge to resize it. The width applies to every task and is r
 ### Context from the editor
 
 - **Send to Agent** in the editor and Project view context menus adds the selection or the selected files as `@` references to the message you typed last. It has no default shortcut; assign one in **Settings › Keymap**.
+- **Send to Agent** also reaches an agent CLI running in a [Terminal](/en/guide/terminal) tab: Claude Code, Codex, Gemini CLI, Qwen Code, OpenCode, GitHub Copilot CLI or Cursor's `cursor-agent`. It types the reference (`@src/app.ts`, or `@src/app.ts#L10-25` for a selection) into the agent's input without pressing Enter and moves the focus there. Paths are relative to the directory the agent works in. When there are several targets, choose one from the popup; the one you used last comes first. An agent inside `tmux`, an SSH tab, or another program that hides it from the terminal is not listed.
 - Referenced files up to 256 KB are embedded in the prompt when the agent accepts embedded files.
 - When the [built-in MCP server](/en/guide/mcp) is on, every task is given OpenIDEA's tools as an MCP server, so the agent can use the IDE's search, symbol lookup, problems, run configurations and more.
 
