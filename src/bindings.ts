@@ -3240,6 +3240,12 @@ export const commands = {
 	termStoreImage: (id: TerminalId, data: IpcBytes, mime: string) => typedError<string, IdeError>(__TAURI_INVOKE("term_store_image", { id, data, mime })),
 	termWrite: (id: TerminalId, data: string) => typedError<null, IdeError>(__TAURI_INVOKE("term_write", { id, data })),
 	/**
+	 *  Highlighting of a text that is not an open document (a diff side, another revision), as
+	 *  an editor of `path` colours it: the language detected for `path` and the text's first
+	 *  line, then its grammar, a plugin's syntax provider or the built-in parser.
+	 */
+	textHighlights: (path: string, text: string) => typedError<SyntaxHighlights, IdeError>(__TAURI_INVOKE("text_highlights", { path, text })),
+	/**
 	 *  Settings › Toolchains: which executable each tool of `toolchain` resolves to, and its version.
 	 *  Only `--version` runs; the settings are IDE-wide, so no project needs to be trusted.
 	 */

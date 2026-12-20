@@ -1004,6 +1004,7 @@ term_resize                                  always             project_host bin
 term_spawn                                   always             project_host bindings async
 term_store_image                             always             project_host bindings async
 term_write                                   always             project_host bindings sync
+text_highlights                              always             project_host bindings async
 toolchain_check                              always             project_host bindings async
 toolchains_detect                            always             project_host bindings async
 tools_download_update                        outside_restricted project_host bindings async
