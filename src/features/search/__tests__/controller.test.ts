@@ -48,7 +48,7 @@ describe("SeController", () => {
       indices: [],
     });
 
-    it("lists them only with non-project items, after the project's files and .class entries last", async () => {
+    it("lists them only with non-project items, by score with the project's files and .class entries last", async () => {
       const findLibraryFiles = vi.fn(async () => [lib("app.properties", 10), lib("com/demo/App.class", 50)]);
       const { c, last } = setup({
         findFiles: async () => [
@@ -81,6 +81,34 @@ describe("SeController", () => {
         undefined,
         "demo-1.0.jar",
       ]);
+    });
+
+    it("matches the query as typed in the archives before dropping its wildcards", async () => {
+      const { c, last } = setup({
+        findFiles: async (q) => (q === "foo.txt" ? [fm("foo.txt")] : []),
+        findLibraryFiles: async (q) => (q === "foo*.txt" ? [lib("foo*.txt", 1)] : []),
+      });
+      c.run({ query: "foo*.txt", tab: "files", includeNonProject: true, extra: {} });
+      await flush();
+      expect(
+        last()
+          .sections.get("files")
+          ?.items.map((i) => i.key),
+      ).toEqual(["f:/m2/demo-1.0.jar!/foo*.txt"]);
+    });
+
+    it("lists a file of an archive before a project folder of the same score", async () => {
+      const { c, last } = setup({
+        findDirs: async () => [{ ...fm("config"), relPath: "config/", score: 5 }],
+        findLibraryFiles: async () => [lib("config", 5)],
+      });
+      c.run({ query: "config", tab: "files", includeNonProject: true, extra: {} });
+      await flush();
+      expect(
+        last()
+          .sections.get("files")
+          ?.items.map((i) => i.key),
+      ).toEqual(["f:/m2/demo-1.0.jar!/config", "d:/p/config"]);
     });
 
     it("shows the project's files before the archives have been read", async () => {

@@ -40,6 +40,7 @@ import {
   T,
 } from "@/ui";
 import { useFileDecoration } from "@/workbench/contributions";
+import { onLibraryRootsChanged } from "@/editor/api";
 import { highlightTokens, languageForPath, type CodeToken } from "@/editor/lsp/markdown";
 import { badgeKind, basename, openInListOrder, openLocation, projectRoot, relDir } from "../common/open";
 import { parseLocationQuery } from "../common/query";
@@ -230,6 +231,14 @@ function SearchEverywhereDialog() {
       onIdeEvent("indexState", (e) => {
         if (e.indexing) return;
         controller.invalidateFiles();
+        setFilesVersion((v) => v + 1);
+      }),
+    [controller],
+  );
+  useEffect(
+    () =>
+      onLibraryRootsChanged(() => {
+        controller.invalidateLibraryFiles();
         setFilesVersion((v) => v + 1);
       }),
     [controller],

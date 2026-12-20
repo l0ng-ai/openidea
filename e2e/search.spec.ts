@@ -367,8 +367,6 @@ test("Files with All Places lists a dependency jar's entries with the jar's name
   await stubDesktop(page);
   await page.evaluate(async (root) => {
     const jar = "/m2/org/demo/demo-core/1.0/demo-core-1.0.jar";
-    const apiPath = "/src/editor/api.ts";
-    (await import(/* @vite-ignore */ apiPath)).setLibraryRoots("externalLibraries", [`${jar}!`]);
     const hit = (path: string, relPath: string, score: number) => ({ path, relPath, score, indices: [] });
     window.__ipc.handlers.find_files = () => [
       hit(`${root}/src/main/resources/demo.yml`, "src/main/resources/demo.yml", 90),
@@ -390,6 +388,15 @@ test("Files with All Places lists a dependency jar's entries with the jar's name
   await dialog.getByRole("button", { name: "Search scope" }).click();
   await page.getByRole("option", { name: "All Places" }).click();
   const entry = rows.filter({ hasText: "demo.properties" });
+  await expect(rows.filter({ hasText: "demo.yml" })).toBeVisible();
+  await expect(entry).toHaveCount(0);
+  // External Libraries list the jar after the search ran: the results follow.
+  await page.evaluate(async () => {
+    const apiPath = "/src/editor/api.ts";
+    (await import(/* @vite-ignore */ apiPath)).setLibraryRoots("externalLibraries", [
+      "/m2/org/demo/demo-core/1.0/demo-core-1.0.jar!",
+    ]);
+  });
   await expect(entry).toContainText("demo-core-1.0.jar");
   await expect(rows.nth(1)).toContainText("demo.properties");
   await entry.click();
