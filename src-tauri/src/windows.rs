@@ -2070,6 +2070,19 @@ pub fn plan_open(paths: Vec<(PathBuf, bool)>, windows: &[(String, Holds)]) -> Ve
     steps
 }
 
+/// [`plan_open`], or with `new_window` (`--new-window`) the files in a LightEdit window of their own.
+fn plan_targets(paths: Vec<(PathBuf, bool)>, windows: &[(String, Holds)], new_window: bool) -> Vec<OpenStep> {
+    if !new_window {
+        return plan_open(paths, windows);
+    }
+    let (dirs, files): (Vec<_>, Vec<_>) = paths.into_iter().partition(|(_, is_dir)| *is_dir);
+    let mut steps = plan_open(dirs, windows);
+    if !files.is_empty() {
+        steps.push(OpenStep::New(None, files.into_iter().map(|(file, _)| file).collect()));
+    }
+    steps
+}
+
 fn path_launch_of(project: Option<PathBuf>, files: Vec<PathBuf>) -> Launch {
     Launch {
         project: project.map(Into::into),
@@ -2120,10 +2133,10 @@ fn resolve(paths: Vec<PathBuf>) -> Vec<(PathBuf, bool)> {
 /// see [`plan_open`]; the focused window is the preferred free one.
 #[cfg(target_os = "macos")]
 pub fn open_paths(app: &AppHandle, paths: Vec<PathBuf>) {
-    open_paths_at(app, paths, &[]);
+    open_paths_at(app, paths, &[], false);
 }
 
-fn open_paths_at(app: &AppHandle, paths: Vec<PathBuf>, positions: &[FilePosition]) {
+fn open_paths_at(app: &AppHandle, paths: Vec<PathBuf>, positions: &[FilePosition], new_window: bool) {
     let (existing, missing): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| path.exists());
     if !missing.is_empty() {
         let paths = missing.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join("\n");
@@ -2136,7 +2149,7 @@ fn open_paths_at(app: &AppHandle, paths: Vec<PathBuf>, positions: &[FilePosition
     let preferred = target_window(app).map(|w| w.label().to_owned());
     if let Err(error) = run_open_at(
         app,
-        plan_open(resolve(existing), &window_holds_with_dormant(app, preferred.as_deref())),
+        plan_targets(resolve(existing), &window_holds_with_dormant(app, preferred.as_deref()), new_window),
         positions,
         false,
     ) {
@@ -2399,7 +2412,11 @@ fn dispatch_cli(app: &AppHandle, args: Vec<String>, cwd: String) {
         Ok(Some(launch)) => {
             let preferred = target_window(app).map(|w| w.label().to_owned());
             let positions = launch.positions.clone();
-            let plan = plan_cli_launch(launch, &window_holds_with_dormant(app, preferred.as_deref()));
+            let plan = plan_cli_launch(
+                launch,
+                &window_holds_with_dormant(app, preferred.as_deref()),
+                cli::opens_in_new_window(&args),
+            );
             if let Err(error) = run_open_at(app, plan, &positions, true) {
                 report_cli_error(app, error);
             }
@@ -2419,12 +2436,12 @@ fn focus_any(app: &AppHandle) {
 }
 
 /// Opens the installed command's targets, carrying each file's position with its launch.
-pub fn open_targets(app: &AppHandle, targets: Vec<ide_cli::Target>) {
+pub fn open_targets(app: &AppHandle, targets: Vec<ide_cli::Target>, new_window: bool) {
     if targets.is_empty() {
-        return focus_any(app);
+        return if new_window { spawn_window(app, None) } else { focus_any(app) };
     }
     let positions = target_positions(&targets);
-    open_paths_at(app, targets.into_iter().map(|t| t.path).collect(), &positions);
+    open_paths_at(app, targets.into_iter().map(|t| t.path).collect(), &positions, new_window);
 }
 
 fn target_positions(targets: &[ide_cli::Target]) -> Vec<FilePosition> {
@@ -2472,7 +2489,7 @@ fn open_diff_files_at(app: &AppHandle, diff: DiffFilesLaunch, wait_for_window: b
 }
 
 /// An explicit project owns the requested files, including sources outside its root.
-fn plan_cli_launch(launch: Launch, windows: &[(String, Holds)]) -> Vec<OpenStep> {
+fn plan_cli_launch(launch: Launch, windows: &[(String, Holds)], new_window: bool) -> Vec<OpenStep> {
     let files: Vec<_> = launch.files.into_iter().map(|f| f.0).collect();
     let Some(project) = launch.project else {
         if let Some(remote) = launch.remote {
@@ -2486,7 +2503,7 @@ fn plan_cli_launch(launch: Launch, windows: &[(String, Holds)]) -> Vec<OpenStep>
                 },
             }];
         }
-        return plan_open(files.into_iter().map(|f| (f, false)).collect(), windows);
+        return plan_targets(files.into_iter().map(|f| (f, false)).collect(), windows, new_window);
     };
     plan_open(vec![(project.0, true)], windows)
         .into_iter()
@@ -4304,11 +4321,39 @@ mod tests {
             ("main".into(), Holds::Project(PathBuf::from("/package-cache"))),
             ("project-1".into(), Holds::Project(project.clone())),
         ];
-        assert_eq!(plan_cli_launch(launch(), &windows), vec![OpenStep::Files("project-1".into(), vec![file.clone()])]);
-        assert_eq!(plan_cli_launch(launch(), &[]), vec![OpenStep::New(Some(project.clone()), vec![file.clone()])]);
         assert_eq!(
-            plan_cli_launch(launch(), &[("main".into(), Holds::Nothing)]),
+            plan_cli_launch(launch(), &windows, false),
+            vec![OpenStep::Files("project-1".into(), vec![file.clone()])]
+        );
+        assert_eq!(
+            plan_cli_launch(launch(), &[], false),
+            vec![OpenStep::New(Some(project.clone()), vec![file.clone()])]
+        );
+        assert_eq!(
+            plan_cli_launch(launch(), &[("main".into(), Holds::Nothing)], false),
             vec![OpenStep::Launch("main".into(), Box::new(launch()))]
+        );
+    }
+
+    #[test]
+    fn new_window_keeps_files_out_of_open_windows() {
+        let (file, dir) = (PathBuf::from("/notes/todo.md"), PathBuf::from("/app"));
+        let windows = vec![
+            ("main".into(), Holds::Project(dir.clone())),
+            ("project-1".into(), Holds::LightEdit),
+            ("project-2".into(), Holds::Nothing),
+        ];
+        let launch = || path_launch_of(None, vec![file.clone()]);
+        let own_window = OpenStep::New(None, vec![file.clone()]);
+        assert_eq!(
+            plan_cli_launch(launch(), &windows, false),
+            vec![OpenStep::Files("main".into(), vec![file.clone()])]
+        );
+        assert_eq!(plan_cli_launch(launch(), &windows, true), vec![own_window]);
+        // A folder still focuses the window that has it open.
+        assert_eq!(
+            plan_targets(vec![(dir, true), (file.clone(), false)], &windows, true),
+            vec![OpenStep::Focus("main".into()), OpenStep::New(None, vec![file])]
         );
     }
 
