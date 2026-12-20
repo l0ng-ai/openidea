@@ -124,15 +124,15 @@ struct CancelBridge {
 }
 
 impl CancelBridge {
-    fn get() -> &'static Self {
-        static BRIDGE: LazyLock<CancelBridge> = LazyLock::new(|| {
-            let bridge = CancelBridge { entries: Mutex::new(Vec::new()), wake: Condvar::new() };
-            let _ = std::thread::Builder::new().name("openidea-vcs-cancel".into()).spawn(|| {
-                let bridge = &*BRIDGE;
+    fn get() -> &'static Arc<Self> {
+        static BRIDGE: LazyLock<Arc<CancelBridge>> = LazyLock::new(|| {
+            let bridge = Arc::new(CancelBridge { entries: Mutex::new(Vec::new()), wake: Condvar::new() });
+            let worker = bridge.clone();
+            let _ = std::thread::Builder::new().name("openidea-vcs-cancel".into()).spawn(move || {
                 loop {
-                    let mut list = bridge.entries.lock().unwrap_or_else(|p| p.into_inner());
+                    let mut list = worker.entries.lock().unwrap_or_else(|p| p.into_inner());
                     while list.is_empty() {
-                        list = bridge.wake.wait(list).unwrap_or_else(|p| p.into_inner());
+                        list = worker.wake.wait(list).unwrap_or_else(|p| p.into_inner());
                     }
                     list.retain(|(token, action)| match action {
                         CancelAction::Flag(weak) => match weak.upgrade() {
@@ -161,7 +161,7 @@ impl CancelBridge {
                     if list.is_empty() {
                         continue;
                     }
-                    let _ = bridge.wake.wait_timeout(list, CANCEL_POLL).unwrap_or_else(|p| p.into_inner());
+                    let _ = worker.wake.wait_timeout(list, CANCEL_POLL).unwrap_or_else(|p| p.into_inner());
                 }
             });
             bridge
@@ -207,14 +207,16 @@ struct StatusFlightKey {
 
 struct ActiveRun {
     live_waiters: AtomicUsize,
+    cancellable: bool,
     cancel: CancellationToken,
     result: Mutex<Option<IdeResult<Vec<FileStatus>>>>,
 }
 
 impl ActiveRun {
-    fn new(waiters: usize) -> Arc<Self> {
+    fn new(waiters: usize, cancellable: bool) -> Arc<Self> {
         Arc::new(Self {
             live_waiters: AtomicUsize::new(waiters),
+            cancellable,
             cancel: CancellationToken::new(),
             result: Mutex::new(None),
         })
@@ -229,6 +231,7 @@ impl ActiveRun {
 
 struct QueuedBatch {
     waiters: usize,
+    all_cancellable: bool,
     promoted: Option<Arc<ActiveRun>>,
 }
 
@@ -299,7 +302,7 @@ impl StatusFlights {
         &self,
         key: StatusFlightKey,
         cancel: Option<&CancellationToken>,
-        f: impl FnOnce(&CancellationToken) -> IdeResult<Vec<FileStatus>>,
+        f: impl FnOnce(Option<&CancellationToken>) -> IdeResult<Vec<FileStatus>>,
     ) -> IdeResult<Vec<FileStatus>> {
         if cancel.is_some_and(CancellationToken::is_cancelled) {
             return Err(IdeError::cancelled());
@@ -308,7 +311,7 @@ impl StatusFlights {
         let run = {
             let mut state = flight.state.lock().unwrap_or_else(|p| p.into_inner());
             if state.active.is_none() {
-                let run = ActiveRun::new(1);
+                let run = ActiveRun::new(1, cancel.is_some());
                 state.active = Some(run.clone());
                 drop(state);
                 return Self::execute_leader(&flight, &run, cancel, f);
@@ -316,9 +319,15 @@ impl StatusFlights {
             // Join (or create) the single queued batch that will start after `active` finishes.
             let batch = state
                 .queued
-                .get_or_insert_with(|| Arc::new(Mutex::new(QueuedBatch { waiters: 0, promoted: None })))
+                .get_or_insert_with(|| {
+                    Arc::new(Mutex::new(QueuedBatch { waiters: 0, all_cancellable: true, promoted: None }))
+                })
                 .clone();
-            batch.lock().unwrap_or_else(|p| p.into_inner()).waiters += 1;
+            {
+                let mut b = batch.lock().unwrap_or_else(|p| p.into_inner());
+                b.waiters += 1;
+                b.all_cancellable &= cancel.is_some();
+            }
 
             loop {
                 if let Some(promoted) = batch.lock().unwrap_or_else(|p| p.into_inner()).promoted.clone() {
@@ -342,7 +351,7 @@ impl StatusFlights {
                     if let Some(promoted) = b.promoted.clone() {
                         break promoted;
                     }
-                    let run = ActiveRun::new(b.waiters);
+                    let run = ActiveRun::new(b.waiters, b.all_cancellable);
                     b.promoted = Some(run.clone());
                     drop(b);
                     if state.queued.as_ref().is_some_and(|q| Arc::ptr_eq(q, &batch)) {
@@ -386,11 +395,12 @@ impl StatusFlights {
         flight: &RepoFlight,
         run: &Arc<ActiveRun>,
         caller_cancel: Option<&CancellationToken>,
-        f: impl FnOnce(&CancellationToken) -> IdeResult<Vec<FileStatus>>,
+        f: impl FnOnce(Option<&CancellationToken>) -> IdeResult<Vec<FileStatus>>,
     ) -> IdeResult<Vec<FileStatus>> {
-        let _leader_alive = caller_cancel.map(|token| CancelBridge::register_leader(token, run));
+        let _leader_alive =
+            if run.cancellable { caller_cancel.map(|token| CancelBridge::register_leader(token, run)) } else { None };
         let mut guard = LeaderGuard { flight, run, finished: false };
-        let result = f(&run.cancel);
+        let result = f(run.cancellable.then_some(&run.cancel));
         *run.result.lock().unwrap_or_else(|p| p.into_inner()) = Some(result.clone());
         guard.finished = true;
         drop(guard);
@@ -417,7 +427,7 @@ pub(crate) fn status_cancellable(r: &Repo, cancel: Option<&CancellationToken>) -
         cli_status: cli_mode,
         execution_allowed: crate::execution_allowed(),
     };
-    STATUS_FLIGHTS.run(key, cancel, |flight_cancel| status_uncached(r, &ignored, cli_mode, Some(flight_cancel)))
+    STATUS_FLIGHTS.run(key, cancel, |flight_cancel| status_uncached(r, &ignored, cli_mode, flight_cancel))
 }
 
 fn status_uncached(
@@ -1870,6 +1880,7 @@ mod tests {
                 let (flights, key, entered, token) = (&flights, key.clone(), entered.clone(), leader_cancel.clone());
                 move || {
                     flights.run(key, Some(&token), |flight_cancel| {
+                        let flight_cancel = flight_cancel.expect("cancellable leader receives flight token");
                         entered.wait();
                         while !flight_cancel.is_cancelled() {
                             std::thread::sleep(Duration::from_millis(5));
