@@ -52,7 +52,7 @@ impl Fixture {
     }
 
     async fn request(&self, id: RequestId) -> AgentStatusline {
-        agent_statusline(&self.host, "main", self.task.clone(), None, id).await.unwrap()
+        agent_statusline(&self.host, "main", self.task.clone(), id).await.unwrap()
     }
 
     fn finished(&self) {
@@ -81,7 +81,7 @@ async fn disabled() {
 async fn restricted_project() {
     let f = Fixture::new("claude").await;
     f.host.set_project_trust(&f.project().root, false, false).await.unwrap();
-    let err = agent_statusline(&f.host, "main", f.task.clone(), None, RequestId(1)).await.unwrap_err();
+    let err = agent_statusline(&f.host, "main", f.task.clone(), RequestId(1)).await.unwrap_err();
     assert_eq!(err.kind, ErrorKind::Unavailable);
     f.not_run();
 }
@@ -93,7 +93,7 @@ async fn another_projects_task_is_unknown() {
     fs::create_dir(&root).unwrap();
     f.host.open_project("other", &root).unwrap();
     f.host.set_project_trust(&root, true, false).await.unwrap();
-    let err = agent_statusline(&f.host, "other", f.task.clone(), None, RequestId(1)).await.unwrap_err();
+    let err = agent_statusline(&f.host, "other", f.task.clone(), RequestId(1)).await.unwrap_err();
     assert_eq!(err.kind, ErrorKind::NotFound);
     f.not_run();
 }
@@ -123,8 +123,6 @@ async fn line_and_refresh_interval() {
     let project = f.project();
     let input: serde_json::Value = serde_json::from_slice(&fs::read(project.root.join("input.json")).unwrap()).unwrap();
     assert_eq!(input["cwd"], serde_json::json!(project.root));
-    let result = agent_statusline(&f.host, "main", f.task.clone(), Some(5000), RequestId(2)).await.unwrap();
-    assert_eq!(result.text.as_deref(), Some("\x1b[32m1000\x1b[0m"));
     f.finished();
 }
 

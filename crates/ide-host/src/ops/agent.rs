@@ -1141,7 +1141,6 @@ pub async fn agent_statusline(
     host: &Host,
     window: &str,
     task_id: String,
-    columns: Option<u32>,
     request_id: RequestId,
 ) -> IdeResult<AgentStatusline> {
     let project = host.project(window)?;
@@ -1174,7 +1173,7 @@ pub async fn agent_statusline(
             command: config.command,
             cwd: task.cwd.into_path_buf(),
             stdin_json,
-            columns: columns.unwrap_or(80).clamp(1, 1000),
+            columns: run::COLUMNS,
             timeout: run::DEFAULT_TIMEOUT,
             env: Vec::new(),
         };

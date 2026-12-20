@@ -372,7 +372,7 @@ export const commands = {
 	 */
 	agentSkillsSetMode: (name: string, scope: McpScope, mode: AgentSkillMode) => typedError<AgentSkillState_Serialize[], IdeError>(__TAURI_INVOKE("agent_skills_set_mode", { name, scope, mode })),
 	/**  Reads and runs Claude Code's status line on the project host. */
-	agentStatusline: (taskId: string, columns: number | null, requestId: RequestId) => typedError<AgentStatusline, IdeError>(__TAURI_INVOKE("agent_statusline", { taskId, columns, requestId })),
+	agentStatusline: (taskId: string, requestId: RequestId) => typedError<AgentStatusline, IdeError>(__TAURI_INVOKE("agent_statusline", { taskId, requestId })),
 	/**  Stops one of the task's background tasks. */
 	agentStopBackground: (task: string, background: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_stop_background", { task, background })),
 	/**

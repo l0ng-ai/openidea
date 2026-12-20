@@ -8,6 +8,8 @@ use tokio::process::{Child, Command};
 use tokio::time::Instant;
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
+/// The strip is one line of unknown width; scripts that size their output read this.
+pub const COLUMNS: u32 = 80;
 pub const MAX_STDOUT_BYTES: usize = 4096;
 
 pub struct RunSpec {
