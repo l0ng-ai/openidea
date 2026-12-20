@@ -141,7 +141,8 @@
   gap: var(--space-1-5);
 }
 .pairPrimary {
-  gap: var(--space-1-5);
+  /* The manual toggle's touch target extends past it; keep it off the scan button's. */
+  gap: var(--space-2);
 }
 .scanButton,
 .manualToggle {
@@ -151,7 +152,7 @@
   border-radius: var(--radius-control);
 }
 .scanButton {
-  min-height: 40px;
+  min-height: var(--phone-hit, 44px);
   padding-block: var(--space-2);
   font-size: var(--fs-ui);
 }
@@ -289,7 +290,7 @@
   border-top-right-radius: 0;
 }
 .directory {
-  min-height: var(--h-list-row, 36px);
+  min-height: var(--phone-hit, 44px);
   padding: var(--space-1) var(--space-2) var(--space-1) var(--space-4);
   gap: var(--space-1-5);
   border-radius: var(--radius-selection);
@@ -366,9 +367,10 @@
   border-radius: var(--radius-control);
 }
 .pathBar {
-  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-1) var(--space-2) var(--space-3);
   border-bottom: 1px solid var(--border);
-  gap: var(--space-1-5);
+  /* Adjacent icon buttons keep separate fingertip targets. */
+  gap: var(--space-3);
 }
 .pathBar > :first-child {
   flex: 1;

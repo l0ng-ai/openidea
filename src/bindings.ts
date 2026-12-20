@@ -709,7 +709,7 @@ export const commands = {
 	coveragePrepare: (config: RunConfig_Deserialize) => typedError<CoveragePrepared_Serialize, IdeError>(__TAURI_INVOKE("coverage_prepare", { config })),
 	/**  Every Cucumber source of the project (its folder and the content roots outside it). */
 	cucumberSources: () => typedError<StepSource[], IdeError>(__TAURI_INVOKE("cucumber_sources")),
-	/**  Cucumber sources among `paths`, for a save that may have changed steps. */
+	/**  The Cucumber sources among `paths`, without walking the project. */
 	cucumberSourcesFor: (paths: string[]) => typedError<StepSource[], IdeError>(__TAURI_INVOKE("cucumber_sources_for", { paths })),
 	dbApplyEdits: (id: string, schema: string, table: string, edits: DbRowEdit[]) => typedError<number | null, IdeError>(__TAURI_INVOKE("db_apply_edits", { id, schema, table, edits })),
 	dbApproveDucklakeSource: (source: DataSource_Deserialize) => typedError<null, IdeError>(__TAURI_INVOKE("db_approve_ducklake_source", { source })),

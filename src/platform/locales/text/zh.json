@@ -14922,6 +14922,7 @@
   "Scan a QR code from OpenIDEA on your computer or server. No account required.": "扫描电脑或服务器上 OpenIDEA 提供的二维码。无需注册账号。",
   "Where do I find my QR code?": "在哪里获取二维码？",
   "Connect Directly": "设为直连",
+  "Connect directly to {remoteName}": "直接连接 {remoteName}",
   "Currently routed through {label}, which must stay online. Connect directly to access a host independently.": "当前经由 {label} 中转，需要保持其在线。设为直连后，手机可独立访问该主机。",
   "Remote hosts via this computer": "通过此电脑访问的远程主机",
   "Open Project": "打开项目",

@@ -767,7 +767,7 @@ export function ContextMenuHost() {
         phoneView="actions"
         phoneBack={false}
         open
-        aria-label={label}
+        aria-label={phone ? label : undefined}
         anchor={menu.centered ? "center" : { x: menu.x, y: menu.y }}
         placement="bottom-start"
         offset={2}

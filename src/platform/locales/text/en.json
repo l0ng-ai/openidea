@@ -8112,6 +8112,7 @@
   "Scan a QR code from OpenIDEA on your computer or server. No account required.": "Scan a QR code from OpenIDEA on your computer or server. No account required.",
   "Where do I find my QR code?": "Where do I find my QR code?",
   "Connect Directly": "Connect Directly",
+  "Connect directly to {remoteName}": "Connect directly to {remoteName}",
   "Currently routed through {label}, which must stay online. Connect directly to access a host independently.": "Currently routed through {label}, which must stay online. Connect directly to access a host independently.",
   "Remote hosts via this computer": "Remote hosts via this computer",
   "Open Project": "Open Project",
