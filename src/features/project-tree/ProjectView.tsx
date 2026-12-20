@@ -1143,13 +1143,17 @@ export function ProjectView() {
     setExpanded(next);
   }, []);
 
+  // Avoid opening the same file twice when mouseDown changes selection and click follows.
+  const openedOnSelection = useRef<string | null>(null);
+
   const onSelectionChange = useCallback((next: Set<string>, lead: ProjectNode | null, reason?: "contextMenu") => {
     setSelection(next, lead?.key ?? null);
     const { options: o } = useProjectTree.getState();
+    const preview = previewTabEnabled();
     if (
       reason === "contextMenu" ||
       revealing.current ||
-      !o.autoscrollToSource ||
+      (!o.singleClickOpen && !preview) ||
       !lead ||
       lead.dir ||
       isArchiveNode(lead) ||
@@ -1158,7 +1162,9 @@ export function ProjectView() {
       next.size !== 1
     )
       return;
-    const opts = { preview: previewTabEnabled(), focus: false, external: false };
+    if (opensExternally(lead.path)) return;
+    openedOnSelection.current = lead.key;
+    const opts = { preview, focus: false, external: false };
     void openClassRow(lead, opts);
   }, []);
 
@@ -1234,8 +1240,13 @@ export function ProjectView() {
       return;
     }
     if (opensExternally(node.path)) return;
-    if (!o.singleClickOpen && !previewTabEnabled()) return;
-    const opts = { preview: o.singleClickOpen ? undefined : true, focus: false };
+    if (openedOnSelection.current === node.key) {
+      openedOnSelection.current = null;
+      return;
+    }
+    const preview = previewTabEnabled();
+    if (!o.singleClickOpen && !preview) return;
+    const opts = { preview, focus: false };
     void openClassRow(node, opts);
   }, []);
 
@@ -1247,7 +1258,10 @@ export function ProjectView() {
   }, []);
 
   const onRowPointerDown = useCallback((node: ProjectNode, e: ReactPointerEvent) => {
-    if (e.button === 0) dragged.current = false;
+    if (e.button === 0) {
+      dragged.current = false;
+      openedOnSelection.current = null;
+    }
     if (
       e.button !== 0 ||
       (e.pointerType === "touch" && e.currentTarget.closest("[data-mobile-shell]")) ||

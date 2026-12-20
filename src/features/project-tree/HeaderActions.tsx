@@ -119,11 +119,10 @@ const APPEARANCE_OPTIONS: Array<[ToggleOption, string]> = [
 const FOLDERS_FIRST: [ToggleOption, string] = ["foldersFirst", "Sort Folders First"];
 
 const BEHAVIOR_OPTIONS: Array<[ToggleOption, string]> = [
-  ["autoscrollFromSource", "Always Select Opened File"],
-  ["autoscrollToSource", "Autoscroll to Source"],
-  ["singleClickOpen", "Open Files with Single Click"],
-  ["singleClickExpand", "Expand Directories with Single Click"],
   ["previewTab", "Enable Preview Tab"],
+  ["singleClickOpen", "Open Files with Single Click"],
+  ["singleClickExpand", "Open Directories with Single Click"],
+  ["autoscrollFromSource", "Always Select Opened File"],
 ];
 
 const META_WARNINGS: [ToggleOption, string] = ["showUnityMetaWarnings", "Show Missing Meta Warnings"];
