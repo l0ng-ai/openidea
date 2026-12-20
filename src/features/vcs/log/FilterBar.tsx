@@ -198,10 +198,13 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
   const selectBranches = async () => {
     setBranchAnchor(null);
     const real = branchNames();
+    // Every branch of the selected repositories plus the filter's own choices: a selected name
+    // stays in the list (marked when missing) so its check mark still shows the current filter.
     const offered = [
       ...new Set([
         "HEAD",
         ...real,
+        ...filters.branches,
         ...recentFilterValues("branches").flat(),
         ...recentFilterValues("range").filter((s): s is string => !!s),
       ]),
