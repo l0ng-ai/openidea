@@ -233,7 +233,7 @@ export function ReferencedText({ text, cwd, names }: { text: string; cwd: string
         if (block.kind === "quote")
           return (
             // oxlint-disable-next-line react/no-array-index-key -- quotes can repeat; position is the identity
-            <div key={n} className={styles.quote}>
+            <div key={n} className={styles.quote} dir="auto">
               {block.text}
             </div>
           );
