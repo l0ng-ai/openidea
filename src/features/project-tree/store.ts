@@ -229,6 +229,11 @@ interface ProjectTreeState {
   outlines: ReadonlyMap<string, readonly OutlineItem[]>;
   /** Project/workspace roots whose directory cannot currently be read (unmounted volume, etc.). */
   unavailableRoots: ReadonlySet<string>;
+  /**
+   * The listings come from the remote tree cache and are being read again (#8677): when they
+   * were saved (null when the cache does not say). File operations wait for the live tree.
+   */
+  cached: { savedAtMs: number | null } | null;
 }
 
 const EMPTY_UNAVAILABLE: ReadonlySet<string> = new Set();
@@ -287,6 +292,7 @@ export const useProjectTree = create<ProjectTreeState>(() => ({
   scopeFiles: [],
   outlines: new Map(),
   unavailableRoots: EMPTY_UNAVAILABLE,
+  cached: null,
 }));
 
 function readMode(): ViewMode {
@@ -632,7 +638,7 @@ interface Expansion {
 let activeExpansion: Expansion | undefined;
 type ListingBatch = "reload" | "visible";
 interface InflightRead {
-  promise: Promise<void>;
+  promise: Promise<boolean>;
   batch?: ListingBatch;
   expansion?: Expansion;
   /** Set when `readDir` is called. A slot wait has not snapshotted the folder yet. */
@@ -750,7 +756,36 @@ export function initProjectTree(
     dropTarget: null,
     outlines: new Map(),
     unavailableRoots: EMPTY_UNAVAILABLE,
+    cached: null,
   });
+}
+
+/**
+ * Shows the listings a remote window saved last time for `root` (the current root) and reads
+ * them again in one batch; the live listings replace them in place, keeping expansion and
+ * selection. Resolves once the live tree is shown; a folder that cannot be re-read keeps the
+ * tree cached (read-only) instead of leaving it half live.
+ */
+export async function showCachedListings(
+  root: string,
+  listings: ReadonlyMap<string, readonly FileEntry[]>,
+  expanded: ReadonlySet<string>,
+  savedAtMs: number | null,
+): Promise<void> {
+  if (get().root !== root || listings.size === 0) return;
+  const gen = generation;
+  const merged = new Map(get().listings);
+  for (const [path, entries] of listings) if (!merged.has(path)) merged.set(path, entries);
+  set({ listings: merged, expanded: new Set([...get().expanded, ...expanded]), cached: { savedAtMs } });
+  let refreshed = false;
+  try {
+    refreshed = await reloadLoadedDirs([...listings.keys()]);
+  } catch {
+    // A transport error mid-reload can leave the tree a mix of cached and live data.
+  }
+  // The read-only guard stays until every cached folder was re-read.
+  if (!refreshed || gen !== generation) return;
+  if (get().cached) set({ cached: null });
 }
 
 /** Expansion of the modes not shown (each pane keeps its own, like IDEA's). */
@@ -1270,8 +1305,8 @@ function flushVisibleListings() {
   flushPending("visible");
 }
 
-/** Loads (or reloads) one folder. Concurrent calls for the same folder share a request. */
-export function loadDir(path: string, force = false): Promise<void> {
+/** Loads (or reloads) one folder. Concurrent calls for the same folder share a request. Resolves false when the listing may still be stale: the read failed or was superseded. */
+export function loadDir(path: string, force = false): Promise<boolean> {
   return load(path, force);
 }
 
@@ -1281,13 +1316,13 @@ export function loadVisibleDirs(paths: readonly string[]) {
   for (const path of paths) if (!activeExpansion?.paths.has(path)) void load(path, false, batch);
 }
 
-function load(path: string, force: boolean, batch?: ListingBatch, expansion?: Expansion): Promise<void> {
+function load(path: string, force: boolean, batch?: ListingBatch, expansion?: Expansion): Promise<boolean> {
   const s = get();
   const { root, listings, unavailableRoots } = s;
-  if (!root || isGroupKey(path)) return Promise.resolve();
+  if (!root || isGroupKey(path)) return Promise.resolve(true);
   if (!force && unavailableRoots.size > 0 && !isProjectRoot(path, s) && isPathUnavailable(path, unavailableRoots))
-    return Promise.resolve();
-  if (!force && listings.has(path)) return Promise.resolve();
+    return Promise.resolve(true);
+  if (!force && listings.has(path)) return Promise.resolve(true);
   const gen = generation;
   const running = inflight.get(path);
   if (running) {
@@ -1298,21 +1333,22 @@ function load(path: string, force: boolean, batch?: ListingBatch, expansion?: Ex
       running.batch = batch;
     }
     if (batch) return running.promise;
-    return running.promise.then(() => {
+    return running.promise.then((ok) => {
       if (gen === generation && pending.get(path)?.batch === "visible") flushVisibleListings();
+      return ok;
     });
   }
   const buffered = pending.get(path);
   if (!force && buffered && (!buffered.expansion || buffered.expansion === activeExpansion)) {
-    if (batch) return Promise.resolve();
+    if (batch) return Promise.resolve(true);
     if (buffered.batch === "visible") {
       buffered.expansion = undefined;
       flushVisibleListings();
-      return Promise.resolve();
+      return Promise.resolve(true);
     }
   }
   const reload = listings.has(path);
-  const request: InflightRead = { promise: Promise.resolve(), batch, expansion, started: false, reread: false };
+  const request: InflightRead = { promise: Promise.resolve(false), batch, expansion, started: false, reread: false };
   const isCurrent = () => gen === generation && (!request.expansion || request.expansion === activeExpansion);
   const timer = reload
     ? undefined
@@ -1327,7 +1363,7 @@ function load(path: string, force: boolean, batch?: ListingBatch, expansion?: Ex
         return projectFs(root).readDir(path);
       };
       const entries = await (batch === "reload" || expansion ? withReadSlot(read) : read());
-      if (!entries || !isCurrent()) return;
+      if (!entries || !isCurrent()) return false;
       const recovered = get().unavailableRoots.has(path);
       if (recovered) clearRootUnavailable(path);
       if (request.batch) {
@@ -1349,26 +1385,29 @@ function load(path: string, force: boolean, batch?: ListingBatch, expansion?: Ex
           if (request.batch === "reload") await next;
         }
       }
+      return true;
     } catch (e) {
-      if (!isCurrent()) return;
+      if (!isCurrent()) return false;
       pending.delete(path);
       const s = get();
       if (e instanceof IpcError && (e.kind === "notFound" || e.kind === "invalidInput")) {
         if (isProjectRoot(path, s)) {
           markRootUnavailable(path);
           if (!s.listings.has(path)) set({ listings: new Map(s.listings).set(path, []) });
-          return;
+          return false;
         }
-        if (isPathUnavailable(path, s.unavailableRoots)) return;
+        if (isPathUnavailable(path, s.unavailableRoots)) return false;
         const listings = new Map(s.listings);
         dropListings(listings, [path]);
         const expanded = new Set([...s.expanded].filter((k) => !isSameOrInside(pathOfKey(k), path) || k === s.root));
         set({ listings, expanded });
         if (path === s.root) set({ listings: new Map(listings).set(path, []) });
-      } else {
-        console.warn(`project view: cannot read ${path}`, e);
-        putListing(path, s.listings.get(path) ?? []);
+        // The folder is gone on the server: dropping it reconciles the tree, not a failure.
+        return true;
       }
+      console.warn(`project view: cannot read ${path}`, e);
+      putListing(path, s.listings.get(path) ?? []);
+      return false;
     } finally {
       clearTimeout(timer);
       if (gen === generation) {
@@ -1392,9 +1431,9 @@ function isRecursiveFolder(entry: FileEntry): boolean {
   return entry.kind === "dir" && !entry.ignored && !entry.excluded;
 }
 
-/** Re-reads `paths` as one batch: project roots first so unavailable roots protect cached children, then readable subfolders. */
-async function reloadDirs(paths: readonly string[]) {
-  if (!paths.length) return;
+/** Re-reads `paths` as one batch: project roots first so unavailable roots protect cached children, then readable subfolders. Resolves false when a listing may still be stale. */
+async function reloadDirs(paths: readonly string[]): Promise<boolean> {
+  if (!paths.length) return true;
   const gen = generation;
   const projectRoots = projectRootsOf(get());
   const roots: string[] = [];
@@ -1403,14 +1442,20 @@ async function reloadDirs(paths: readonly string[]) {
     if (projectRoots.includes(p)) roots.push(p);
     else children.push(p);
   }
+  let ok = true;
   if (roots.length) {
-    await Promise.all(roots.map((p) => load(p, true, "reload")));
-    if (gen !== generation) return;
+    const results = await Promise.all(roots.map((p) => load(p, true, "reload")));
+    if (gen !== generation) return false;
+    ok = results.every(Boolean);
   }
   const unavailable = get().unavailableRoots;
   const readable = unavailable.size > 0 ? children.filter((p) => !isPathUnavailable(p, unavailable)) : children;
-  if (readable.length) await Promise.all(readable.map((p) => load(p, true, "reload")));
+  if (readable.length) {
+    const results = await Promise.all(readable.map((p) => load(p, true, "reload")));
+    ok = ok && results.every(Boolean);
+  }
   if (gen === generation) flushPending("reload");
+  return ok;
 }
 
 /** Applies a backend `fsChanged` event: reloads affected loaded folders only. */
@@ -1552,8 +1597,8 @@ export async function reloadUnavailableRoots() {
   if (roots.length) await reloadDirs(roots);
 }
 
-/** Re-reads the folders among `dirs` the tree has loaded; the rest stay unread. */
-export async function reloadLoadedDirs(dirs: readonly string[]) {
+/** Re-reads the folders among `dirs` the tree has loaded; the rest stay unread. Resolves false when a listing may still be stale. */
+export async function reloadLoadedDirs(dirs: readonly string[]): Promise<boolean> {
   flushVisibleListings();
   const { listings, unavailableRoots } = get();
   const targets = new Set<string>();
@@ -1567,7 +1612,7 @@ export async function reloadLoadedDirs(dirs: readonly string[]) {
       }
     }
   }
-  await reloadDirs([...targets]);
+  return reloadDirs([...targets]);
 }
 
 /**
@@ -1585,13 +1630,15 @@ export async function reloadArchiveDirs() {
 export async function reloadAll() {
   flushVisibleListings();
   const { listings, unavailableRoots } = get();
-  if (unavailableRoots.size === 0) {
-    await reloadDirs([...listings.keys()]);
-    return;
-  }
-  await reloadDirs(
-    [...listings.keys()].filter((p) => unavailableRoots.has(p) || !isPathUnavailable(p, unavailableRoots)),
-  );
+  const gen = generation;
+  const dirs =
+    unavailableRoots.size === 0
+      ? [...listings.keys()]
+      : [...listings.keys()].filter((p) => unavailableRoots.has(p) || !isPathUnavailable(p, unavailableRoots));
+  const ok = await reloadDirs(dirs);
+  // A fully successful manual reload also ends the cached read-only state: it is the retry
+  // path for an attach refresh that failed and left the tree cached.
+  if (ok && gen === generation && get().cached) set({ cached: null });
 }
 
 /**
@@ -2276,9 +2323,9 @@ export function modeShows(path: string, mode = get().mode): boolean {
   }
 }
 
-/** Whether `path` lies in read-only library sources, an archive or an unavailable root. */
+/** Whether `path` lies in read-only library sources, an archive or an unavailable root, or the tree is still cached. */
 export function isReadOnlyPath(path: string): boolean {
-  if (isGroupKey(path) || isArchiveEntryPath(path)) return true;
+  if (isGroupKey(path) || isArchiveEntryPath(path) || get().cached) return true;
   if (isLibKey(path)) {
     const node = currentModel().byKey.get(path);
     return node ? !!node.readOnly : true;
