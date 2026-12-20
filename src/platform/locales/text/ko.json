@@ -3993,7 +3993,6 @@
   "Compact Middle Packages": "중간 패키지 압축",
   "Sort Folders First": "폴더 먼저 정렬",
   "Open Files with Single Click": "클릭 한 번으로 파일 열기",
-  "Expand Directories with Single Click": "한 번 클릭으로 디렉터리 펼치기",
   "Enable Preview Tab": "미리 보기 탭 사용",
   "Analyze Dependencies…": "종속성 분석…",
   "Shows a Maven module's dependency tree, version conflicts and where each library comes from": "Maven 모듈의 종속성 트리, 버전 충돌 및 각 라이브러리의 출처를 표시합니다",

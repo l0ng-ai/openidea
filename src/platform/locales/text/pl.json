@@ -3901,7 +3901,6 @@
   "Compact Middle Packages": "Kompaktuj pakiety pośrednie",
   "Sort Folders First": "Sortuj najpierw foldery",
   "Open Files with Single Click": "Otwieraj pliki pojedynczym kliknięciem",
-  "Expand Directories with Single Click": "Rozwijaj katalogi pojedynczym kliknięciem",
   "Enable Preview Tab": "Włącz kartę podglądu",
   "Analyze Dependencies…": "Analizuj zależności…",
   "Shows a Maven module's dependency tree, version conflicts and where each library comes from": "Wyświetla drzewo zależności modułu Maven, konflikty wersji oraz źródło pochodzenia każdej biblioteki",

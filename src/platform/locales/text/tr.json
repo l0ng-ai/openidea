@@ -6541,7 +6541,6 @@
   "Compact Middle Packages": "Ortadaki Paketleri Sıkıştır",
   "Sort Folders First": "Önce Klasörleri Sırala",
   "Open Files with Single Click": "Tek Tıklamayla Dosyaları Aç",
-  "Expand Directories with Single Click": "Tek Tıklamayla Dizinleri Genişlet",
   "Enable Preview Tab": "Önizleme Sekmesini Etkinleştir",
   "Analyze Dependencies…": "Bağımlılıkları Analiz Et…",
   "Shows a Maven module's dependency tree, version conflicts and where each library comes from": "Maven modülünün bağımlılık ağacını, sürüm çakışmalarını ve her kütüphanenin kaynağını gösterir",

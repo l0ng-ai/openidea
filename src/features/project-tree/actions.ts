@@ -253,8 +253,14 @@ export function registerProjectActions(): () => void {
     ...(key === "showUnityMetaWarnings" ? { when: "unity.project", visibleWhen: "unity.project" } : {}),
     // Only the Solution pane has files its projects leave out.
     ...(key === "showAllFiles" ? { enabled: () => useProjectTree.getState().mode === "solution" } : {}),
-    // IDEA's former name of Always Select Opened File.
-    keywords: ["project", "tree", "toggle", ...(key === "autoscrollFromSource" ? ["autoscroll from source"] : [])],
+    // IDEA's former names of Always Select Opened File and Open Files with Single Click.
+    keywords: [
+      "project",
+      "tree",
+      "toggle",
+      ...(key === "autoscrollFromSource" ? ["autoscroll from source"] : []),
+      ...(key === "singleClickOpen" ? ["autoscroll to source"] : []),
+    ],
     toggled: () => isToggled(key),
     run: () => flipToggle(key),
   }));
