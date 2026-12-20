@@ -38,6 +38,8 @@ const MAX_KEY: usize = 256;
 /// Most status bar items per plugin.
 const MAX_STATUS_ITEMS: usize = 8;
 const MAX_CONTEXT_KEYS: usize = 100;
+/// Actions on one decoration's hover card (API 1.25; 4 before).
+const MAX_CARD_ACTIONS: usize = 8;
 /// Most diff text of a pending commit, all files together.
 const MAX_COMMIT_DIFF: usize = 1 << 20;
 /// How long a window may take to describe its pending commit (it saves editors first).
@@ -5381,9 +5383,13 @@ impl PluginApi {
             .iter_mut()
             .for_each(|d| d.colors = d.colors.take().filter(|c| c.foreground.is_some() || c.background.is_some()));
         // Hover-card actions (API 1.21): bounded, and each command must be one the plugin declares.
+        // Up to 4 are buttons; API 1.25 allows 8, the card showing those past 3 in a More Actions menu.
         for item in &items {
+            if item.actions.len() > MAX_CARD_ACTIONS {
+                return Err(HostError::Invalid(format!("at most {MAX_CARD_ACTIONS} actions per decoration")));
+            }
             if item.actions.len() > 4 {
-                return Err(HostError::Invalid("at most 4 actions per decoration".into()));
+                self.require_api("more than 4 actions per decoration", 25)?;
             }
             for a in &item.actions {
                 if a.label.is_empty() || a.label.len() > 64 || a.label.chars().any(char::is_control) {

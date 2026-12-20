@@ -1830,7 +1830,9 @@ plugin snapshot changed since the card was placed (or last republished) does not
 undeclared command fails the call. A `label` is 1–64 bytes without control characters, a
 `tooltip` at most 256 bytes, an `argument` at most 4 KiB; `icon` is a registered icon name or
 a declared manifest SVG path. Set ids, limits and `clear_decorations` are shared with
-`set_decorations`.
+`set_decorations`. With `^1.25` an item takes up to 8 actions: the card shows up to 4 as
+buttons and, with more, the first 3 and a **More Actions** button whose menu lists the rest
+in order. More than 4 actions under an older `engines.openidea` fail the call.
 
 API 1.25 adds `set_inline_labels`: short labels drawn at a `position` over the text, for
 jump labels such as EasyMotion's. A label covers the characters under it instead of pushing

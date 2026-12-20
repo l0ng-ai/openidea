@@ -2533,8 +2533,8 @@ pub mod current {
         })
     }
     fn check_card_actions(actions: &[CardAction]) -> Result<(), Error> {
-        if actions.len() > 4 {
-            return Err(Error::Invalid("at most 4 actions per decoration".into()));
+        if actions.len() > 8 {
+            return Err(Error::Invalid("at most 8 actions per decoration".into()));
         }
         for a in actions {
             if a.label.is_empty() || a.label.len() > 64 || a.label.chars().any(char::is_control) {
