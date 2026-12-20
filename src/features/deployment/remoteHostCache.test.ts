@@ -211,6 +211,28 @@ describe("ensureRoot with a cache", () => {
     expect(state().folderErrors["/zone/logs"]).toBeUndefined();
   });
 
+  it("a folder expanded while connecting is read once the root resolves, before the reload finishes", async () => {
+    let connect!: () => void;
+    ipc.root.mockReturnValue(new Promise((resolve) => (connect = () => resolve(ok({ root: "/zone", mappings: [] })))));
+    ipc.read.mockResolvedValue(ok(savedCache()));
+    let releaseRoot!: () => void;
+    ipc.list.mockImplementation((_c: unknown, path: string) =>
+      path === "/zone"
+        ? new Promise((r) => (releaseRoot = () => r(ok(live["/zone"]!))))
+        : Promise.resolve(ok(live[path] ?? [])),
+    );
+    const done = ensureRoot(server);
+    await vi.waitFor(() => expect(state().cached).not.toBeNull());
+    const expanding = loadFolder(server, "/zone/logs");
+    connect();
+    await expanding;
+    expect(ipc.list.mock.calls.map((c) => c[1])).toContain("/zone/logs");
+    expect(state().cached).not.toBeNull();
+    releaseRoot();
+    await done;
+    expect(state().cached).toBeNull();
+  });
+
   it("is not used for a direct SSH target", async () => {
     ipc.read.mockResolvedValue(ok(savedCache()));
     ipc.resolve.mockResolvedValue(ok("/home/me"));
@@ -313,6 +335,13 @@ it("opening a file on a tree that failed to connect retries, then says it is not
   expect(ipc.root).toHaveBeenCalledTimes(2);
   expect(ipc.open).not.toHaveBeenCalled();
   expect(ipc.notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Not connected" }));
+});
+
+it("opening a file on a tree that was never connected starts a connection first", async () => {
+  ipc.open.mockResolvedValue(ok("/tmp/a.txt"));
+  await openRemote(server, file("/zone/data/a.txt"));
+  expect(ipc.root).toHaveBeenCalledTimes(1);
+  expect(ipc.open).toHaveBeenCalledTimes(1);
 });
 
 it("saves the live tree once it replaces a cached one", async () => {

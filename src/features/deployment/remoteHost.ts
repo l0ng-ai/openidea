@@ -46,6 +46,8 @@ export function sourceKey(target: RemoteHostLike) {
 const tree = (id: string) => useDeployment.getState().trees[id] ?? EMPTY_TREE;
 
 const connecting = new Map<string, Promise<void>>();
+/** Resolves when a running connection first resolves the root, before its cached reload finishes. */
+const rootReady = new Map<string, { promise: Promise<void>; resolve: () => void }>();
 const connectionKey = (target: RemoteHostTarget) => `${target.id}\0${sourceKey(target)}`;
 
 function sortEntries(entries: RemoteEntry[]): RemoteEntry[] {
@@ -66,9 +68,10 @@ const isCached = (target: RemoteHostLike) => tree(toRemoteHostTarget(target).id)
 async function whenLive(targetLike: RemoteHostLike): Promise<boolean> {
   const target = toRemoteHostTarget(targetLike);
   const source = sourceKey(target);
-  const live = (t: RemoteTreeState) => t.source === source && t.cached === null && t.error === null;
-  const now = tree(target.id);
-  if (now.cached === null && now.error === null) return true;
+  // Live means the root has actually resolved: a tree that was never connected
+  // (root still null) must join a connection, not go straight to the backend.
+  const live = (t: RemoteTreeState) => t.source === source && t.root !== null && t.cached === null && t.error === null;
+  if (live(tree(target.id))) return true;
   // Not connected (or still connecting): join or start a connection first.
   await ensureRoot(target);
   if (live(tree(target.id))) return true;
@@ -98,11 +101,12 @@ async function loadFolders(target: RemoteHostTarget, paths: string[]) {
   await Promise.all(Array.from({ length: Math.min(RELOAD_CONCURRENCY, paths.length) }, worker));
 }
 
-/** Lists `path`; while a cached tree connects, waits for the connection first. */
+/** Lists `path`; while a cached tree connects, waits only until the root resolves, not for
+ * the whole cached reload, so an expanded folder is read as soon as the server answers. */
 export async function loadFolder(targetLike: RemoteHostLike, path: string) {
   const target = toRemoteHostTarget(targetLike);
-  const running = connecting.get(connectionKey(target));
-  if (running && tree(target.id).cached) await running;
+  const ready = rootReady.get(connectionKey(target));
+  if (ready && tree(target.id).cached) await ready.promise;
   await readFolder(target, path);
 }
 
@@ -137,18 +141,27 @@ export function ensureRoot(targetLike: RemoteHostLike, force = false): Promise<v
   const running = connecting.get(key);
   // A cached tree's running connection reads everything again anyway: join it.
   if (running && (!force || tree(target.id).cached)) return running;
-  const run = connect(target, force).finally(() => {
-    if (connecting.get(key) === run) connecting.delete(key);
+  let resolveReady!: () => void;
+  const ready = { promise: new Promise<void>((resolve) => (resolveReady = resolve)), resolve: resolveReady };
+  rootReady.set(key, ready);
+  const run = connect(target, force, resolveReady).finally(() => {
+    if (connecting.get(key) === run) {
+      connecting.delete(key);
+      if (rootReady.get(key) === ready) rootReady.delete(key);
+    }
   });
   connecting.set(key, run);
   return run;
 }
 
-async function connect(target: RemoteHostTarget, force: boolean) {
+async function connect(target: RemoteHostTarget, force: boolean, onRootReady: () => void) {
   const source = sourceKey(target);
   if (tree(target.id).source !== source) patchTree(target.id, { ...EMPTY_TREE, source });
   const current = tree(target.id);
-  if (current.root && !force && current.listings[current.root] && !current.cached) return;
+  if (current.root && !force && current.listings[current.root] && !current.cached) {
+    onRootReady();
+    return;
+  }
   patchTree(target.id, { error: null });
   // Only Deployment servers keep a cached tree; a direct SSH target loads live.
   const seed =
@@ -178,10 +191,12 @@ async function connect(target: RemoteHostTarget, force: boolean) {
     if (shown.cached && shown.root !== resolved.root) {
       // The server's root moved since the cache was saved: start over from the live root.
       patchTree(target.id, { ...EMPTY_TREE, source, ...resolved });
+      onRootReady();
       await readFolder(target, resolved.root);
       return;
     }
     patchTree(target.id, resolved);
+    onRootReady();
     if (!shown.cached) {
       await readFolder(target, resolved.root);
       return;
@@ -191,6 +206,7 @@ async function connect(target: RemoteHostTarget, force: boolean) {
     if (after.source === source && !after.error) patchTree(target.id, { cached: null });
   } catch (e) {
     await seed;
+    onRootReady();
     if (tree(target.id).source !== source) return;
     patchTree(target.id, { error: errorText(e) });
   }
