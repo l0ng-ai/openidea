@@ -6941,7 +6941,7 @@
   "Use Django Template": "Use Django Template",
   "Use Driver": "Use Driver",
   "Use Flutter Device": "Use Flutter Device",
-  "Use HTTPS or local HTTP. Omit credentials, query and fragment.": "Use HTTPS or local HTTP. Omit credentials, query and fragment.",
+  "Use HTTPS or local/LAN HTTP. Omit credentials, query and fragment.": "Use HTTPS or local/LAN HTTP. Omit credentials, query and fragment.",
   "Use Local Branch": "Use Local Branch",
   "Use Name <email>. Leave blank to keep the original author.": "Use Name <email>. Leave blank to keep the original author.",
   "Use Project JDK": "Use Project JDK",
