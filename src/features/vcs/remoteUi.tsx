@@ -1,5 +1,5 @@
 /** Update Project and Push dialogs. */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   Branch,
   BranchInfo,
@@ -18,8 +18,9 @@ import { tx, txPart } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { workflowSettings, type UpdateMethod } from "@/platform/workflowSettings";
 import { notifications } from "@/workbench/contributions";
-import { Button, Checkbox, Dialog, List, Radio, Select, Spinner, T, Tree } from "@/ui";
+import { Button, Checkbox, Dialog, List, Radio, Select, Spinner, T, Tree, type TreeHandle } from "@/ui";
 import { ask } from "@/workbench/messages";
+import { activeRepository } from "./activeRepository";
 import { isProtectedBranch } from "./branches";
 import { validateBranchName } from "./branchOps";
 import { isDialogOpen, openDialog } from "./dialogs";
@@ -604,8 +605,11 @@ function MultiPushDialog({
   const [expanded, setExpanded] = useState<Set<string>>(
     () => new Set(repositories ?? (only === undefined ? [] : [only])),
   );
-  // The selected row: a repository shows all its outgoing changes, a commit its own.
-  const [shown, setShown] = useState<PushNode | null>(null);
+  // The selected row's key: a repository shows all its outgoing changes, a commit its own.
+  const [selection, setSelection] = useState<{ root: string; commit: string | null } | null>(null);
+  const tree = useRef<TreeHandle>(null);
+  // One current repository for the initial ticks and the selected row, as IntelliJ's PushController.
+  const [current] = useState(activeRepository);
   const [loadErrors, setLoadErrors] = useState<Array<{ root: string; message: string }>>([]);
   const [project] = useState(() => useProject.getState().project);
   const [force, setForce] = useState(false);
@@ -665,7 +669,6 @@ function MultiPushDialog({
       setRepos(list);
       // Push all checks what has outgoing commits, plus a new branch of the current repository;
       // Push… from one repository checks it unless it is up to date.
-      const current = currentRepo();
       setChecked(
         new Set(
           list
@@ -685,7 +688,7 @@ function MultiPushDialog({
       alive = false;
       for (const request of requests) void commands.cancelRequest(request).catch(() => undefined);
     };
-  }, [roots, only, repositories, selected, selectedBranch, review]);
+  }, [roots, only, repositories, selected, selectedBranch, review, current]);
 
   const toggle = (root: string) =>
     setChecked((prev) => {
@@ -864,14 +867,35 @@ function MultiPushDialog({
     repo,
     children: outgoingOf(repo).map((commit) => ({ key: `${repo.root}:${commit.id}`, repo, commit })),
   }));
+  // Read from the latest nodes; a commit missing while its repository's commits reload shows
+  // its repository until it is back.
+  const shownNode = selection ? nodes.find((n) => n.repo.root === selection.root) : undefined;
+  const shown =
+    (selection?.commit && shownNode?.children?.find((n) => n.commit?.id === selection.commit)) || shownNode || null;
+  // Like IntelliJ's PushController: Push for the whole project selects the current repository (or
+  // the first); Push for given repositories selects one that is included and has commits, the
+  // current one first. Through the tree, so its keyboard lead follows.
+  const candidates =
+    only === undefined && !repositories && !selected
+      ? nodes
+      : nodes.filter((n) => n.children?.length && (only !== undefined || checked.has(n.repo.root)));
+  const preselect = !shownNode
+    ? ((candidates.find((n) => n.repo.root === current) ?? candidates[0])?.key ?? null)
+    : // A selected commit gone once its repository's commits have reloaded: select its repository.
+      selection?.commit && !shown?.commit && outgoing?.key === outgoingKey
+      ? shownNode.key
+      : null;
+  useLayoutEffect(() => {
+    if (preselect) tree.current?.reveal(preselect);
+  }, [preselect]);
 
   const shownRepo = shown?.repo ?? (only !== undefined ? (repos?.[0] ?? null) : null);
   const repoCommits = shownRepo ? outgoingOf(shownRepo) : EMPTY_PUSH_COMMITS;
-  const shownCommits = useMemo(
-    () =>
-      shown?.commit && repoCommits.some((commit) => commit.id === shown.commit?.id) ? [shown.commit] : repoCommits,
-    [shown, repoCommits],
-  );
+  const shownCommitId = shown?.commit?.id;
+  const shownCommits = useMemo(() => {
+    const commit = shownCommitId && repoCommits.find((c) => c.id === shownCommitId);
+    return commit ? [commit] : repoCommits;
+  }, [shownCommitId, repoCommits]);
   const {
     diff,
     show: showDiff,
@@ -939,8 +963,9 @@ function MultiPushDialog({
             onKeyDown={(e) => {
               // Space on a selected repository row includes or excludes it, as its checkbox does.
               const target = e.target as HTMLElement;
-              if (e.key !== " " || e.metaKey || e.ctrlKey || e.altKey || only !== undefined) return;
-              if (!shown || shown.commit || target.closest("input, button, textarea, [contenteditable]")) return;
+              if (e.defaultPrevented || e.key !== " " || e.metaKey || e.ctrlKey || e.altKey || only !== undefined)
+                return;
+              if (!shown || selection?.commit || target.closest("input, button, textarea, [contenteditable]")) return;
               e.preventDefault();
               toggle(shown.repo.root);
             }}
@@ -982,7 +1007,10 @@ function MultiPushDialog({
                 }
                 selected={new Set(shown ? [shown.key] : [])}
                 multiSelect={false}
-                onSelectionChange={(_sel, lead) => setShown(lead)}
+                onSelectionChange={(_sel, lead) =>
+                  setSelection(lead ? { root: lead.repo.root, commit: lead.commit?.id ?? null } : null)
+                }
+                handleRef={tree}
                 rowHeight={rowHeight}
                 aria-label="Outgoing commits"
                 className={styles.boxList}
