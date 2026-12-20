@@ -229,8 +229,12 @@ impl Timeline {
             let file = field("file_path");
             let command = field("command").or_else(|| field("cmd"));
             let pattern = field("pattern");
+            // A call that also carries new text writes the file rather than reading it.
+            let writes = ["content", "new_string", "old_string", "edits"]
+                .iter()
+                .any(|key| raw.and_then(|r| r.get(*key)).is_some());
             if let Some(file) = file {
-                *kind = "read".into();
+                *kind = if writes { "edit" } else { "read" }.into();
                 let path = crate::tool_diff::agent_path(file);
                 if !locs.contains(&path) {
                     locs.push(path);
@@ -740,12 +744,12 @@ mod tests {
 
         t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "call_2", "title": "pwsh", "kind": "other",
             "rawInput": {"command": "Get-Content hello.txt", "description": "Read hello.txt using Get-Content"}}));
-        assert!(matches!(&t.entries[0], AgentEntry::Tool { kind, command: Some(c), description: Some(d), .. }
+        assert!(matches!(&t.entries[1], AgentEntry::Tool { kind, command: Some(c), description: Some(d), .. }
             if kind == "execute" && c.contains("Get-Content hello.txt") && d == "Read hello.txt using Get-Content"));
 
         t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "call_3", "title": "glob", "kind": "other",
             "rawInput": {"pattern": "src/**/*.rs"}}));
-        assert!(matches!(&t.entries[0], AgentEntry::Tool { title, kind, .. }
+        assert!(matches!(&t.entries[2], AgentEntry::Tool { title, kind, .. }
             if title == "src/**/*.rs" && kind == "search"));
 
         // An unrecognizable other call stays generic instead of being guessed at.
@@ -754,10 +758,16 @@ mod tests {
         assert!(matches!(&t.entries[3], AgentEntry::Tool { title, kind, locations, .. }
             if title == "mcp__x__run" && kind == "other" && locations.is_empty()));
 
+        // A call that writes the file it names is an edit, not a read.
+        t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "call_6", "title": "write",
+            "kind": "other", "rawInput": {"file_path": "out.txt", "content": "hi"}}));
+        assert!(matches!(&t.entries[4], AgentEntry::Tool { title, kind, .. }
+            if title == "out.txt" && kind == "edit"));
+
         // A provider that titles its read call properly keeps its title.
         t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "call_5", "title": "Reading README",
             "kind": "other", "rawInput": {"file_path": "README.md"}}));
-        assert!(matches!(&t.entries[4], AgentEntry::Tool { title, kind, .. }
+        assert!(matches!(&t.entries[5], AgentEntry::Tool { title, kind, .. }
             if title == "Reading README" && kind == "read"));
     }
 
