@@ -32,6 +32,7 @@ export default defineConfig({
         "commitMessageGuide.spec.ts",
         "paneHighlightDrag.spec.ts",
         "customEditorTabSplit.spec.ts",
+        "markdownLazyImages.spec.ts",
         "markdownPreviewSelection.spec.ts",
         "selectionDomDuringDrag.spec.ts",
         "agentSelectionDrag.spec.ts",

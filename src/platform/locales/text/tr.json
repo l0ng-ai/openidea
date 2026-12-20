@@ -6264,7 +6264,6 @@
   "Agent": "Ajan",
   "Isolation": "Yalıtım",
   "Opens the New Task page; a string `arg` pre-fills the task description.": "Yeni Görev sayfasını açar; string türünde bir `arg` görev açıklamasını önceden doldurur.",
-  "Adds the editor selection (or the file) as an @ reference to the agent message typed last; a string[] `arg` sends those paths.": "Düzenleyici seçimini (veya dosyayı) son yazılan ajan mesajına @ başvurusu olarak ekler; string[] türünde bir `arg` bu yolları gönderir.",
   "Files are checked by their language servers; files without one are skipped.": "Dosyalar dil sunucularıyla denetlenir; dil sunucusu olmayanlar atlanır.",
   "Files are cleaned up by their language servers and saved; files without one are skipped.": "Dosyalar dil sunucularıyla temizlenip kaydedilir; dil sunucusu olmayanlar atlanır.",
   "Code Cleanup cancelled after {done} of {length} files": "Kod Temizleme {length} dosyanın {done} tanesinden sonra iptal edildi",
