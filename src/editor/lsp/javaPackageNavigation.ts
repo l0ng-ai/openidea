@@ -5,7 +5,8 @@
  */
 import type { EditorView } from "@codemirror/view";
 import { packageLibraryRoots } from "@/editor/api";
-import { call, commands } from "@/platform/ipc";
+import { call, commands, type RootKind } from "@/platform/ipc";
+import type { RootFolder } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
 import { attachedProjectOf, currentRoots, projectRelative } from "@/platform/projectRoots";
 
@@ -16,6 +17,16 @@ export interface PackageSegment {
   within: string;
 }
 
+/**
+ * The index of the first segment of a dotted Java name that names a type (an empty one, as in
+ * `a.b.*`, ends the package too): the first capitalised one, else the last when `lastIsType`
+ * (an import, a class name), else none (-1).
+ */
+export function firstTypeSegment(segments: readonly string[], lastIsType: boolean): number {
+  const type = segments.findIndex((part) => !part || /^[A-Z]/.test(part));
+  return type >= 0 ? type : lastIsType ? segments.length - 1 : -1;
+}
+
 /** The package segment at `col` of a `package` / `import` line; null on a type. */
 export function packageSegmentAt(line: string, col: number): PackageSegment | null {
   const m = /^\s*(package|import)(\s+static)?\s+([\w.]+)/.exec(line);
@@ -24,8 +35,8 @@ export function packageSegmentAt(line: string, col: number): PackageSegment | nu
   const all = name.split(".");
   // An import's last segment, and everything from a capitalised one on, name a type or its
   // member: the server's to answer. `a.b.*` and an unfinished `a.b.` end with an empty segment.
-  const type = all.findIndex((part) => !part || /^[A-Z]/.test(part));
-  const parts = all.slice(0, type >= 0 ? type : m[1] === "import" ? -1 : undefined);
+  const type = firstTypeSegment(all, m[1] === "import");
+  const parts = all.slice(0, type >= 0 ? type : undefined);
   let at = m[0].length - name.length;
   for (let i = 0; i < parts.length; i++) {
     const end = at + parts[i]!.length;
@@ -50,13 +61,19 @@ export function packageRoots(path: string, text: string): string[] {
   return other ? [root, other] : [root];
 }
 
-/** The source and test roots of every module of the project, as absolute paths. */
-function projectSourceRoots(): string[] {
-  const project = useProject.getState().project;
-  if (!project) return [];
-  return currentRoots()
-    .filter((r) => r.kind === "source" || r.kind === "test")
-    .map((r) => (/^(?:[A-Za-z]:)?\//.test(r.path) ? r.path : r.path ? `${project.root}/${r.path}` : project.root));
+/**
+ * The roots of `kinds` (by default source and test) of every module of the project, or of
+ * `roots` relative to `base` (an attached project's own), as absolute paths.
+ */
+export function projectSourceRoots(
+  kinds: readonly RootKind[] = ["source", "test"],
+  base: string | null = useProject.getState().project?.root ?? null,
+  roots: readonly RootFolder[] = currentRoots(),
+): string[] {
+  if (!base) return [];
+  return roots
+    .filter((r) => kinds.includes(r.kind))
+    .map((r) => (/^(?:[A-Za-z]:)?\//.test(r.path) ? r.path : r.path ? `${base}/${r.path}` : base));
 }
 
 /** The package segment of a Java file at `offset`, if any. */
