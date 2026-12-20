@@ -44,7 +44,8 @@ const xml = await languages.find((l) => l.name === "XML")!.load();
 const PACKAGES: Record<string, string[]> = {
   "/p/app/src/main/java": ["com/acme/web", "com/acme/svc"],
   "/p/core/src/main/java": ["com/acme/svc"],
-  "/p/app/src/test/java": ["com/acme/web"],
+  "/p/app/src/test/java": ["com/acme/web", "com/acme/testsupport"],
+  "/p/app/src/main/resources": ["com/acme/mapper"],
 };
 const SPRING = "/m2/spring-jdbc.jar!";
 const CLASSES: WorkspaceSymbol[] = [
@@ -220,6 +221,45 @@ describe("Java names in Spring and web.xml files", () => {
     await gotoTargets(view, "definition", at("base-package", "web"));
     expect(select).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(rows()).toHaveLength(2));
+  });
+
+  it.each([
+    [
+      "a package only the tests have, from a main file",
+      "com.acme.testsupport",
+      "testsupport",
+      "/p/app/src/test/java/com/acme/testsupport",
+    ],
+    [
+      "the resources' package when no source root has it",
+      "com.acme.mapper",
+      "mapper",
+      "/p/app/src/main/resources/com/acme/mapper",
+    ],
+  ])("selects %s", async (_, pkg, segment, dir) => {
+    view.destroy();
+    view = open(BEANS.replace("com.acme.svc, com.acme.web", pkg));
+    await gotoTargets(view, "definition", at("base-package", segment));
+    expect(select).toHaveBeenCalledExactlyOnceWith(dir);
+  });
+
+  it("prefers the source root over the resources holding the same package", async () => {
+    PACKAGES["/p/app/src/main/resources"]!.push("com/acme/web");
+    try {
+      await gotoTargets(view, "definition", at("base-package", "web"));
+      expect(select).toHaveBeenCalledExactlyOnceWith("/p/app/src/main/java/com/acme/web");
+    } finally {
+      PACKAGES["/p/app/src/main/resources"]!.pop();
+    }
+  });
+
+  it("opens an annotation type, which JDT LS reports as a property", async () => {
+    lspWorkspaceSymbols.mockResolvedValue({
+      status: "ok",
+      data: [{ ...sym("Main", "com.acme.web", "/p/app/src/main/java/com/acme/web/Main.java"), kind: "property" }],
+    });
+    await gotoTargets(view, "definition", at('id="main"', "Main"));
+    expect(openFile).toHaveBeenCalledWith("/p/app/src/main/java/com/acme/web/Main.java", expect.anything());
   });
 
   it("reads a container with the archive first, and opens a declaration two servers report once", async () => {

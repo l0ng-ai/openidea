@@ -17,6 +17,16 @@ export interface PackageSegment {
   within: string;
 }
 
+/**
+ * The index of the first segment of a dotted Java name that names a type (an empty one, as in
+ * `a.b.*`, ends the package too): the first capitalised one, else the last when `lastIsType`
+ * (an import, a class name), else none (-1).
+ */
+export function firstTypeSegment(segments: readonly string[], lastIsType: boolean): number {
+  const type = segments.findIndex((part) => !part || /^[A-Z]/.test(part));
+  return type >= 0 ? type : lastIsType ? segments.length - 1 : -1;
+}
+
 /** The package segment at `col` of a `package` / `import` line; null on a type. */
 export function packageSegmentAt(line: string, col: number): PackageSegment | null {
   const m = /^\s*(package|import)(\s+static)?\s+([\w.]+)/.exec(line);
@@ -25,8 +35,8 @@ export function packageSegmentAt(line: string, col: number): PackageSegment | nu
   const all = name.split(".");
   // An import's last segment, and everything from a capitalised one on, name a type or its
   // member: the server's to answer. `a.b.*` and an unfinished `a.b.` end with an empty segment.
-  const type = all.findIndex((part) => !part || /^[A-Z]/.test(part));
-  const parts = all.slice(0, type >= 0 ? type : m[1] === "import" ? -1 : undefined);
+  const type = firstTypeSegment(all, m[1] === "import");
+  const parts = all.slice(0, type >= 0 ? type : undefined);
   let at = m[0].length - name.length;
   for (let i = 0; i < parts.length; i++) {
     const end = at + parts[i]!.length;

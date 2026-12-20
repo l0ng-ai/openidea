@@ -51,10 +51,11 @@ async function findClasses(name: string): Promise<Location[]> {
 }
 
 /**
- * The source roots of the project holding the XML file at `path` (an attached project has its
- * own): a test file also sees the tests. None outside the projects.
+ * The roots to look for a package in, best first, of the project holding the XML file at `path`
+ * (an attached project has its own): the sources (and tests, for a test file), then its other
+ * roots. None outside the projects.
  */
-function rootsFor(path: string): string[] {
+function rootsFor(path: string): string[][] {
   const project = useProject.getState().project;
   const state = useProjectRoots.getState();
   if (!project || (projectRelative(path) === null && !attachedProjectOf(path))) return [];
@@ -62,18 +63,22 @@ function rootsFor(path: string): string[] {
   const scope = projectScopeForPath(path, project.root, currentRoots(), currentDetectedRoots(), attached);
   const base = scope.ownerRoot ?? project.root;
   const test = path.startsWith(`${base}/`) && isTestPath(scope.ownerRoots, path.slice(base.length + 1));
-  const kinds: RootKind[] = test ? ["source", "resources", "test", "testResources"] : ["source", "resources"];
-  return projectSourceRoots(kinds, base, scope.ownerRoots);
+  const first: RootKind[] = test ? ["source", "test"] : ["source"];
+  const rest = (["source", "test", "resources", "testResources"] as const).filter((kind) => !first.includes(kind));
+  return [projectSourceRoots(first, base, scope.ownerRoots), projectSourceRoots(rest, base, scope.ownerRoots)];
 }
 
 const findDir = (roots: readonly string[], name: string, within: string | null = null) =>
   roots.length ? call(commands.fsFindPackageDir([...roots], name, within)).catch(() => null) : Promise.resolve(null);
 
-/** The folders of the segment's package, as for a Java import: one per source root that has it, else the libraries'. */
+/** The folders of the segment's package: one per root of the first tier that has it, else the libraries'. */
 async function packageDirs(path: string, segment: NameSegment): Promise<string[]> {
-  const dirs = await Promise.all(rootsFor(path).map((root) => findDir([root], segment.name)));
-  const own = [...new Set(dirs.filter((d): d is string => !!d))];
-  if (own.length) return own;
+  for (const roots of rootsFor(path)) {
+    // oxlint-disable-next-line no-await-in-loop -- a later tier only when the earlier one has no folder
+    const dirs = await Promise.all(roots.map((root) => findDir([root], segment.name)));
+    const own = [...new Set(dirs.filter((d): d is string => !!d))];
+    if (own.length) return own;
+  }
   const dir = await findDir(packageLibraryRoots(), segment.name, segment.within);
   return dir ? [dir] : [];
 }

@@ -1406,7 +1406,7 @@ function linkAt(view: EditorView, x: number, y: number): { from: number; to: num
   // A reference a contributed definition reads (a class name in Spring XML) is no path to guess at.
   for (const definition of contributedAtAll<ContributedDefinition>(view.state, CONTRIBUTED_DEFINITION, pos)) {
     const own = definition.referenceAt?.(view.state, pos);
-    if (own) return { ...own, link: false };
+    if (own) return { from: own.from, to: own.to, link: false };
   }
   const text = textReference(view.state.doc, pos);
   if (text) return { from: text.from, to: text.to, link: true };

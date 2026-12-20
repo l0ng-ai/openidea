@@ -2,6 +2,7 @@
 import { syntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
 import type { Tree } from "@lezer/common";
+import { firstTypeSegment } from "@/editor/lsp/javaPackageNavigation";
 import { JAVA_NAME } from "@/editor/refactor/signature";
 
 /** Spring bean definitions and the servlet deployment descriptor (or a fragment of it). */
@@ -88,12 +89,11 @@ export function javaSegmentAt(state: EditorState, pos: number, tree: Tree = synt
 
 function segmentOf(name: string, start: number, pos: number, packages: boolean): NameSegment | null {
   const parts = name.split(/(?=[.$])/);
-  // As for a Java import (`packageSegmentAt`), a class field's last segment and those from the
-  // first capitalised one on name types (`Outer.Inner`), as do those after `$`; a package list
-  // (`base-package`) names packages only.
-  const last = parts.findLastIndex((part, i) => i === 0 || part.startsWith("."));
-  const capital = parts.findIndex((part) => /^[$]|^\.?[A-Z]/.test(part));
-  const type = packages ? -1 : capital < 0 ? last : Math.min(capital, last);
+  // A class field splits as a Java import does (`Outer$Inner` is one segment there, a type from
+  // its start); a package list (`base-package="com.ACME.web"`) names packages only.
+  const dotted = firstTypeSegment(name.split("."), true);
+  let dot = -1;
+  const type = packages ? -1 : parts.findIndex((part) => (dot += part.startsWith("$") ? 0 : 1) >= dotted);
   const within = (type < 0 ? parts : parts.slice(0, type)).join("");
   let at = start;
   for (let i = 0; i < parts.length; i++) {

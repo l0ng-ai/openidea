@@ -45,6 +45,28 @@ describe("Java names in Spring and web.xml files", () => {
     expect(seg(beans('<bean class="com.acme.服務"/>'), "服務")).toMatchObject({ name: "com.acme.服務", type: true });
   });
 
+  it.each([
+    "class",
+    "type",
+    "key-type",
+    "value-type",
+    "implement-interface",
+    "default-impl",
+    "expected-type",
+    "proxy-interface",
+    "factory-class",
+  ])("reads a class in the %s attribute", (attribute) => {
+    expect(seg(beans(`<x ${attribute}="com.acme.Foo"/>`), "Foo")).toMatchObject({ name: "com.acme.Foo", type: true });
+  });
+
+  it.each(["servlet-class", "filter-class", "listener-class", "exception-type"])(
+    "reads a class in the text of %s",
+    (element) => {
+      const web = `<web-fragment>\n<${element}>com.acme.Foo</${element}>\n</web-fragment>`;
+      expect(seg(web, "Foo")).toMatchObject({ name: "com.acme.Foo", type: true });
+    },
+  );
+
   it("knows the files by their root element, with a namespace prefix or a DOCTYPE", () => {
     const bean = '<bean class="com.acme.Foo"/>';
     expect(seg(`<beans:beans xmlns:beans="x">${bean}</beans:beans>`, "acme")).not.toBeNull();
