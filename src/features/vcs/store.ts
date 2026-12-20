@@ -952,6 +952,19 @@ export function cachedGitBranches(repo: string | null): Branch[] | undefined {
   return undefined;
 }
 
+/**
+ * Synchronously returns cached Git tags for `repo` if valid for the current ref state. Tags are
+ * kept apart from branches so a stale branch name can be told from a tag of the same shape.
+ */
+export function cachedGitTags(repo: string | null): string[] | undefined {
+  const resolved = cacheRepoKey(repo);
+  if (!resolved) return undefined;
+  const key = refCacheKey(resolved);
+  if (key === undefined) return undefined;
+  const cached = gitTagsCache.get(resolved);
+  return cached?.key === key ? cached.tags : undefined;
+}
+
 /** Most recently known branches for `repo`, used for non-blocking UI enrichment (menus, ref labels). */
 export function knownGitBranches(repo: string | null): Branch[] | undefined {
   const exact = cachedGitBranches(repo);

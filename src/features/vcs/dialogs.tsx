@@ -311,8 +311,8 @@ export interface ChooseManyOptions {
   customLabel?: string;
   okLabel?: string;
   /**
-   * Offered values the caller knows are gone: struck through, cleared and unselectable, so a stale
-   * choice stays visible for diagnosis instead of vanishing from the list.
+   * Offered values the caller knows are gone: struck through and muted but still selectable, so a
+   * stale choice stays visible for diagnosis instead of vanishing from the list.
    */
   unavailable?: ReadonlySet<string>;
 }
@@ -346,7 +346,7 @@ function ChooseManyDialog(props: ChooseManyOptions & { onDone: (r: string[] | nu
   const [query, setQuery] = useState("");
   // A value the caller offers but no longer has is kept in the selection: it stays part of the
   // filter until something that can confirm it is gone drops it, so narrowing the list to another
-  // repository or another branch cannot silently lose it. It is only drawn unselectable.
+  // repository or another branch cannot silently lose it. It is only drawn struck through.
   const [checked, setChecked] = useState(() => new Set(initial.filter((v) => options.includes(v))));
   const [custom, setCustom] = useState(() => initial.filter((v) => !options.includes(v)).join(", "));
   const q = query.trim().toLowerCase();

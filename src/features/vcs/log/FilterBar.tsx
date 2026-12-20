@@ -16,6 +16,8 @@ import {
   ME,
   dateRangeLabel,
   goToRef,
+  holdsName,
+  isPlainBranchRef,
   openLogTab,
   recentFilterValues,
   recentLogFilters,
@@ -204,14 +206,15 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
         ...recentFilterValues("range").filter((s): s is string => !!s),
       ]),
     ];
-    // Anything offered beyond HEAD and the branches git reports was remembered or handed in by a
-    // caller. Show it struck through instead of dropping it, so a stale choice stays diagnosable.
-    const present = new Set(["HEAD", ...real]);
+    // A remembered plain branch name git no longer reports is struck through so the stale choice
+    // stays diagnosable, while patterns, exclusions, ranges, hashes and tag forms are left alone.
+    const present = new Set(real);
+    const branchRef = (ref: string) => isPlainBranchRef(ref) && !/^(?:refs\/)?tags\//.test(ref);
     const r = await chooseMany({
       title: "Filter by Branch",
       options: offered,
       initial: filters.branches,
-      unavailable: new Set(offered.filter((o) => !present.has(o))),
+      unavailable: new Set(offered.filter((o) => branchRef(o) && !holdsName(present, "branches", o))),
       customLabel: "Branches, patterns, exclusions or ranges (comma-separated):",
     });
     if (r) setLogBranches(r);

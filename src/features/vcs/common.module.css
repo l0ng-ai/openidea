@@ -150,8 +150,8 @@
 .fileRow:hover {
   background: var(--bg-hover);
 }
-/* A choice the caller offers but knows is gone: struck through, muted and unselectable. The text
-   sits in the last span of the Checkbox's <label>, which is where `className` lands. */
+/* A choice the caller offers but knows is gone: struck through and muted, still selectable. The
+   text sits in the last span of the Checkbox's <label>, which is where `className` lands. */
 .gone > span:last-child {
   color: var(--fg-muted);
   text-decoration: line-through;

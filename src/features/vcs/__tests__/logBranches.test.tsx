@@ -1493,26 +1493,47 @@ describe("a Branch filter entry the Log fails to resolve", () => {
     useVcs.setState({ roots: [], unavailableRoots: [] });
   });
 
-  it("drops the entry a failed load named when no repository holds it", async () => {
+  it("drops a stale plain branch from the shared filter before querying when its cache is valid", async () => {
+    const recentKey = ["openidea", "vcs", "logRecent", "v1"].join(".") + ":/p:branches";
+    const branchKey = "openidea.vcs.logBranches:/p";
+    localStorage.removeItem(recentKey);
+    localStorage.removeItem(branchKey);
+    useGitLog.setState({ filters: { ...emptyFilters(), branches: ["ghost", "main"] } });
+    await reloadLog();
+    // The pre-query filter used the cached branch list and the tag list, without re-reading branches.
+    await waitFor(() => expect(useGitLog.getState().filters.branches).toEqual(["main"]));
+    expect(repoData.branchReads).toEqual([]);
+    expect(repoData.tagReads).toEqual(["/p"]);
+    expect(vcsLog.mock.calls.map(([, query]) => query.branches)).toEqual([["main"]]);
+    expect(useGitLog.getState().error).toBeNull();
+    // A stale value is dropped silently: it does not enter the recent filters or branch memory.
+    expect(localStorage.getItem(recentKey)).toBeNull();
+    expect(localStorage.getItem(branchKey)).toBeNull();
+  });
+
+  it("after a failed query reads fresh ref lists and drops the stale entry without remembering it", async () => {
+    useVcs.setState({ branches: [], branchesLoaded: false });
     useGitLog.setState({ filters: { ...emptyFilters(), branches: ["ghost", "main"] } });
     failOn("ghost");
     await reloadLog();
     await waitFor(() => expect(useGitLog.getState().filters.branches).toEqual(["main"]));
-    // Both ref lists were read, and only the entry they failed to confirm went.
+    // Both ref lists were read afresh, not from the stale cache.
     expect(repoData.branchReads).toEqual(["/p"]);
     expect(repoData.tagReads).toEqual(["/p"]);
-    await waitFor(() => expect(useGitLog.getState().loading).toBe(false));
-    // The deletion reloads the Log with only the entries that survived the check.
+    // The first query carried the raw filter; the retry carries only the surviving entry.
     await waitFor(() => expect(vcsLog.mock.calls.map(([, query]) => query.branches ?? [])).toContainEqual(["main"]));
+    expect(vcsLog.mock.calls.some(([, query]) => query.branches?.includes("ghost"))).toBe(true);
+    await waitFor(() => expect(useGitLog.getState().loading).toBe(false));
   });
 
   it("keeps the entry when a repository's branch list cannot be read", async () => {
+    useVcs.setState({ branches: [], branchesLoaded: false });
     useGitLog.setState({ filters: { ...emptyFilters(), branches: ["ghost"] } });
     repoData.noBranches = new Set(["/p"]);
     failOn("ghost");
     await reloadLog();
+    await waitFor(() => expect(repoData.branchReads).toEqual(["/p"]));
     await flush();
-    expect(repoData.branchReads).toEqual(["/p"]);
     expect(repoData.tagReads).toEqual([]);
     expect(useGitLog.getState().filters.branches).toEqual(["ghost"]);
   });
@@ -1553,7 +1574,9 @@ describe("a Branch filter entry the Log fails to resolve", () => {
 
   it("offers a remembered branch git no longer has struck through but still selectable", async () => {
     // Built from parts: a contiguous storage-key literal trips input filtering.
-    localStorage.setItem(["openidea", "vcs", "logRecent", "v1"].join(".") + ":/p:branches", '[["ghost"]]');
+    const key = ["openidea", "vcs", "logRecent", "v1"].join(".") + ":/p:branches";
+    const others = ["feature/*", "abc1234", "-old", "tags/v1.0", "main..dev"];
+    localStorage.setItem(key, JSON.stringify([["ghost", "main", ...others]]));
     useGitLog.setState({ filters: { ...emptyFilters(), branches: ["ghost"] } });
     render(
       <>
@@ -1571,14 +1594,23 @@ describe("a Branch filter entry the Log fails to resolve", () => {
     expect(gone).not.toBeDisabled();
     expect(gone).toBeChecked();
     expect(gone.closest("label")!.className).toContain("gone");
+    fireEvent.click(gone);
+    expect(gone).not.toBeChecked();
+    fireEvent.click(gone);
+    expect(gone).toBeChecked();
     // A branch git still has is offered the same way, without the mark.
     expect(screen.getByRole("checkbox", { name: "main" })).not.toBeDisabled();
+    expect(screen.getByRole("checkbox", { name: "main" }).closest("label")!.className).not.toContain("gone");
+    // Patterns, exclusion, hashes, tags and ranges are not plain branch names and are left alone.
+    for (const name of others) {
+      expect(screen.getByRole("checkbox", { name }).closest("label")!.className).not.toContain("gone");
+    }
 
     // Confirming without touching anything must not drop a value the filter already held: only
     // something that can confirm it is gone may remove it.
     fireEvent.click(screen.getByRole("button", { name: "OK" }));
     await waitFor(() => expect(useGitLog.getState().filters.branches).toContain("ghost"));
-    localStorage.removeItem(["openidea", "vcs", "logRecent", "v1"].join(".") + ":/p:branches");
+    localStorage.removeItem(key);
   });
 });
 
