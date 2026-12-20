@@ -171,7 +171,7 @@ const EXECUTORS: Record<
     label: (name) => tx`Profile '${name}' Live Objects`,
     action: "run.profileLiveObjects",
     order: 22,
-    supports: liveObjectProfilerSupports,
+    supports: (c) => liveObjectProfilerSupports(c),
   },
 };
 
