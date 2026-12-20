@@ -339,10 +339,11 @@ impl Syntax {
         sfc::script_regions(tree, text)
     }
 
-    /// Highlighting from the grammar's own query, or the built-in parser for
-    /// languages without a grammar; `None` without either.
+    /// Highlighting from the grammar's own query, a plugin's syntax provider, or the
+    /// built-in parser for languages without a grammar; `None` without any of them.
     pub fn highlights(&self, lang: &LanguageId, text: &str) -> Option<SyntaxHighlights> {
         self.analyze(lang, text, |g, tree, text| Some(highlight::highlights(g.highlight_query()?, tree, text)))
+            .or_else(|| external::highlights(lang, text))
             .or_else(|| self.builtin_highlights(lang, text))
             .map(SyntaxHighlights::new)
     }

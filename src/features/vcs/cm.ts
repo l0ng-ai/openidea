@@ -42,7 +42,7 @@ import { editorBaseKeymap, embeddedEditorKeys } from "@/editor/core/cm/baseKeyma
 import { imeSyllableSpaces } from "@/editor/core/cm/imeCommit";
 import { openideaHighlightStyle } from "@/editor/core/cm/highlight";
 import { inlineBackground } from "@/editor/core/cm/inlineBg";
-import { languageDescriptionFor, languagesForPath, loadSupport } from "@/editor/core/cm/languages";
+import { languageAndModeFor, languagesForPath, loadSupport } from "@/editor/core/cm/languages";
 import { occurrenceSearch } from "@/editor/core/cm/editing";
 import { findExtension } from "@/editor/core/cm/find";
 import { overviewLane } from "@/editor/core/cm/lanes";
@@ -64,6 +64,8 @@ import {
 import { fileTabSizeExtension } from "@/editor/core/fileTabSize";
 import { editorPrefs } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
+import { call, commands } from "@/platform/ipc";
+import { setSyntaxHighlights, syntaxHighlightField } from "@/editor/core/cm/syntaxHighlight";
 import { getDiffInsights, hasInnerFragments } from "./diffOptions";
 
 /** IDEA's change types (TextDiffType): both sides have text, only the new side, only the old side. */
@@ -727,7 +729,59 @@ export const documentTooltips: Extension = tooltips({
 /** The first line of a side's text, which decides hashbang-only scripts' language. */
 export const firstLineOf = (text: string): string => text.slice(0, text.search(/\r?\n|$/));
 
-const extLangCache = new Map<string, LanguageSupport | null>();
+/** A language without a CodeMirror mode, coloured by the backend (`backendHighlights`). */
+const BACKEND = Symbol("backend highlights");
+const extLangCache = new Map<string, LanguageSupport | null | typeof BACKEND>();
+
+/** Texts past this stay uncoloured rather than being sent to the backend after every edit. */
+const MAX_BACKEND_HIGHLIGHT_CHARS = 2_000_000;
+const backendHighlighting = new Map<string, Extension>();
+
+/**
+ * The colours an editor of `path` gets from the backend when its language has no CodeMirror
+ * mode (a plugin's syntax provider, a grammar-only language): asked for the pane's own text
+ * (`text_highlights`), and again a moment after it changes.
+ */
+function backendHighlights(path: string): Extension {
+  let extension = backendHighlighting.get(path);
+  if (extension) return extension;
+  extension = [
+    syntaxHighlightField,
+    ViewPlugin.define((view) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let ticket = 0;
+      let shown = false;
+      const request = () => {
+        const mine = ++ticket;
+        const doc = view.state.doc;
+        if (doc.length > MAX_BACKEND_HIGHLIGHT_CHARS) return;
+        void call(commands.textHighlights(path, doc.toString())).then(
+          (highlights) => {
+            if (mine !== ticket || (!shown && !highlights.data.length)) return;
+            shown = true;
+            view.dispatch({ effects: setSyntaxHighlights.of(highlights) });
+          },
+          () => {},
+        );
+      };
+      request();
+      return {
+        update(u: ViewUpdate) {
+          if (!u.docChanged) return;
+          clearTimeout(timer);
+          timer = setTimeout(request, 300);
+        },
+        destroy() {
+          clearTimeout(timer);
+          ticket++;
+        },
+      };
+    }),
+  ];
+  if (backendHighlighting.size > 100) backendHighlighting.clear();
+  backendHighlighting.set(path, extension);
+  return extension;
+}
 
 function cacheExt(path: string, firstLine?: string | null): string | null {
   if (firstLine?.startsWith("#!")) return null;
@@ -738,9 +792,11 @@ function cacheExt(path: string, firstLine?: string | null): string | null {
 }
 
 /** Synchronously returns a previously resolved language for `path`'s extension, if cached. */
-export function cachedLanguageFor(path: string, firstLine?: string | null): LanguageSupport | null | undefined {
+export function cachedLanguageFor(path: string, firstLine?: string | null): Extension | null | undefined {
   const ext = cacheExt(path, firstLine);
-  return ext !== null && extLangCache.has(ext) ? extLangCache.get(ext) : undefined;
+  if (ext === null || !extLangCache.has(ext)) return undefined;
+  const cached = extLangCache.get(ext)!;
+  return cached === BACKEND ? backendHighlights(path) : cached;
 }
 
 /**
@@ -748,15 +804,16 @@ export function cachedLanguageFor(path: string, firstLine?: string | null): Lang
  * File Type, File Types patterns, hashbangs, framework modes, then the extension) through
  * the editor's pipeline (`loadSupport`): the same modes, tag patches and `data-language`
  * attribute, so colours match. `firstLine` is the shown text's (`firstLineOf`); without it
- * the file's own counts.
+ * the file's own counts. A language without a mode is coloured by the backend, as its editor is.
  */
-export function languageFor(path: string, firstLine?: string | null): Promise<LanguageSupport | null> {
+export async function languageFor(path: string, firstLine?: string | null): Promise<Extension | null> {
   const ext = cacheExt(path, firstLine);
-  return languageDescriptionFor(path, firstLine ?? undefined)
-    .then((desc) => (desc ? loadSupport(desc) : null))
-    .then((support) => {
-      if (ext !== null) extLangCache.set(ext, support);
-      return support;
-    })
-    .catch(() => null);
+  try {
+    const { language, desc } = await languageAndModeFor(path, firstLine ?? undefined);
+    const support = desc ? await loadSupport(desc) : language && language !== "plaintext" ? BACKEND : null;
+    if (ext !== null) extLangCache.set(ext, support);
+    return support === BACKEND ? backendHighlights(path) : support;
+  } catch {
+    return null;
+  }
 }

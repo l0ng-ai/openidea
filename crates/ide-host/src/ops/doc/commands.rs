@@ -242,6 +242,23 @@ pub async fn doc_highlights(host: &Host, window: &str, doc: DocId) -> IdeResult<
     .await
 }
 
+/// Highlighting of a text that is not an open document (a diff side, another revision), as
+/// an editor of `path` colours it: the language detected for `path` and the text's first
+/// line, then its grammar, a plugin's syntax provider or the built-in parser.
+#[command(trust = always)]
+pub async fn text_highlights(host: &Host, window: &str, path: PathBuf, text: String) -> IdeResult<SyntaxHighlights> {
+    let project = host.project(window)?;
+    let syntax = host.syntax();
+    blocking(move || {
+        if text.len() > ide_language::MAX_PARSE_BYTES {
+            return Ok(SyntaxHighlights::default());
+        }
+        let language = project.documents.language_of(&path, Some(text.lines().next().unwrap_or_default())).language;
+        Ok(syntax.highlights(&language, &text).unwrap_or_default())
+    })
+    .await
+}
+
 /// Python class facts for the inheritance inspections: tree-sitter, no language server.
 #[command(trust = always)]
 pub async fn doc_python_facts(host: &Host, window: &str, doc: DocId) -> IdeResult<ide_language::PythonFacts> {
@@ -332,4 +349,5 @@ ide_command::domain!(
     doc_set_line_ending,
     history_content,
     history_list,
+    text_highlights,
 );
