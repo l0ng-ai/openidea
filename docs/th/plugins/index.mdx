@@ -1,0 +1,69 @@
+---
+title: "ภาพรวม"
+description: "สิ่งที่ปลั๊กอิน OpenIDEA ทำได้ ประเภทของปลั๊กอินทั้งสองแบบ และสถานะปัจจุบันของ Plugin API"
+---
+
+ปลั๊กอินของ OpenIDEA ใช้สำหรับขยายความสามารถของ IDE ด้วยคำสั่ง ฟีเจอร์ของตัวแก้ไขโค้ด หน้าต่างเครื่องมือ ธีม ไอคอน และภาษาต่างๆ ปลั๊กอินคือโฟลเดอร์ที่มีไฟล์ manifest ชื่อ `plugin.toml` หากปลั๊กอินมีโค้ด โค้ดนั้นจะเป็น WebAssembly component ที่ทำงานใน sandbox ซึ่งสามารถทำได้เฉพาะสิ่งที่ผู้ใช้อนุญาตเท่านั้น
+
+<Warning>
+  ระบบปลั๊กอินยังอยู่ในสถานะ **preview** หน้า **Settings › Plugins** จะแสดงป้าย **Preview** โดยที่ API
+  และปลั๊กอินอาจมีการเปลี่ยนแปลงได้ API เวอร์ชันที่เผยแพร่แล้วจะเพิ่มขึ้นเท่านั้น ดังนั้นปลั๊กอินที่สร้างสำหรับ API 1.0
+  จะยังคงโหลดได้ใน IDE เวอร์ชัน 1.x ถัดไป (ดู [เวอร์ชันของ API](/th/plugins/versioning))
+</Warning>
+
+## สิ่งที่ปลั๊กอินทำได้
+
+- เพิ่ม **คำสั่ง (commands)** คำสั่งเหล่านี้จะกลายเป็น action ของ IDE โดยจะแสดงใน Find Action และ Search Everywhere สามารถกำหนดคีย์ลัด และนำไปวางในเมนู แถบเครื่องมือหลัก และแถบสถานะได้
+- อ่านและแก้ไขไฟล์โปรเจกต์รวมถึงตัวแก้ไขโค้ดที่กำลังโฟกัสอยู่ ตอบสนองต่อเหตุการณ์ของ workbench (การเปิดหรือบันทึกไฟล์ การเปลี่ยนแปลง VCS การรัน action) และรันงานเบื้องหลังพร้อมตัวแสดงความคืบหน้า
+- ให้บริการ **ฟีเจอร์ของตัวแก้ไขโค้ด (editor features)** สำหรับภาษาใดก็ได้ เช่น completion, inline completion, quick fixes, navigation, hover, inlay hints, semantic highlighting, diagnostics ขณะพิมพ์, formatting, code lenses, gutter markers และอื่นๆ
+- แสดง **หน้าต่างเครื่องมือ (tool windows)** และ **ตัวแก้ไขแบบกำหนดเอง (custom editors)** ทั้งแบบ declarative (trees, lists, forms, tables) หรือเป็นหน้าเว็บที่ทำงานใน sandbox
+- เพิ่ม **run configurations**, ตัวแยกวิเคราะห์ผลการทดสอบ (test result parsers) และ run targets, **แหล่งข้อมูลฐานข้อมูล (database sources)** และ **เครื่องมือ MCP (MCP tools)** สำหรับเซิร์ฟเวอร์ MCP ในตัว
+- เรียกใช้เว็บเซอร์วิส เก็บข้อมูลลับใน keychain ของระบบ เก็บข้อมูลในพื้นที่จัดเก็บของตนเอง และรันโปรแกรมที่ผู้ใช้อนุญาต
+- เพิ่ม **หน้าการตั้งค่า (settings pages)**, **เทมเพลตไฟล์ (file templates)**, **snippets**, **ธีม (themes)**, **ธีมไอคอนไฟล์ (file icon themes)** และ **ภาษา (languages)**
+
+## ปลั๊กอินสองประเภท
+
+| ประเภท      | ประกอบด้วย                                                                                                               | ต้องมีโค้ดหรือไม่ |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------ | ----------------- |
+| Data-only   | ไฟล์ manifest และไฟล์ข้อมูล: ธีม, ธีมไอคอน, คำนิยามภาษา, เมนู, คีย์ลัด, การตั้งค่า, เทมเพลตไฟล์, snippets, run detectors | ไม่               |
+| Code plugin | รายการข้างต้นทั้งหมดรวมกับ WebAssembly component (`wasm = "dist/plugin.wasm"`)                                           | ใช่               |
+
+ส่วนเสริมที่ประกาศไว้จะทำงานทันทีที่เปิดใช้งานปลั๊กอิน ก่อนที่จะมีการโหลดโค้ดใดๆ: คำสั่งจะปรากฏใน Find Action, สามารถใช้งานธีมได้, และมีหน้าการตั้งค่าปรากฏขึ้น โค้ดจะถูกโหลดเมื่อจำเป็นต้องใช้งานครั้งแรกเท่านั้น (เช่น เมื่อรันคำสั่ง เมื่อเปิดไฟล์ของภาษาที่ประกาศไว้ เป็นต้น) และจะถูกยกเลิกการโหลดอีกครั้งหลังจากไม่มีการใช้งานเป็นเวลา 5 นาที
+
+Code plugin คือ WebAssembly component ที่มุ่งเป้าไปที่ world ชื่อ `plugin` ใน [`wit/`](https://github.com/l0ng-ai/openidea/tree/main/wit) Rust SDK ([`sdk/rust/openidea-plugin`](https://github.com/l0ng-ai/openidea/tree/main/sdk/rust/openidea-plugin)) เป็นวิธีที่รองรับอย่างเป็นทางการในการเขียนปลั๊กอิน นอกจากนี้ภาษาใดก็ตามที่มีเครื่องมือสำหรับ component-model (`componentize-py`, `jco componentize`, TinyGo) ก็สามารถสร้างให้ตรงกับ world เดียวกันได้
+
+## เวอร์ชันของ API
+
+|                          |                                                       |
+| ------------------------ | ----------------------------------------------------- |
+| API ล่าสุดที่เผยแพร่แล้ว | **1.23.0** มาพร้อมกับ OpenIDEA 0.1.60                 |
+| กำลังพัฒนา               | **1.24.0** บน branch `main` วางแผนไว้สำหรับรีลีสถัดไป |
+| รูปแบบของแพ็กเกจ WIT     | `openidea:plugin@<version>`                           |
+
+ประกาศ API ที่ปลั๊กอินของคุณต้องการด้วย `engines.openidea` ในไฟล์ manifest เช่น `engines.openidea = "^1.4"`
+
+## แหล่งที่มาของปลั๊กอิน
+
+- **Marketplace:** **Settings › Plugins** จะแสดงรายการปลั๊กอินที่ติดตั้งไว้ก่อน ตามด้วยปลั๊กอินจาก [registry](https://github.com/l0ng-ai/openidea-plugins) ดู [เผยแพร่ไปยัง Marketplace](/th/plugins/publishing/marketplace)
+- **Disk:** **Install Plugin from Disk…** (สำหรับโฟลเดอร์) หรือ **Install Plugin from Package File…** (สำหรับไฟล์ `.oiplugin` หรือ `.zip`) ในเมนูรูปเฟืองของ **Settings › Plugins**
+- **Linked folders:** คำสั่ง `openidea-plugin link` จะโหลดโฟลเดอร์ที่คุณกำลังพัฒนาอยู่โดยไม่ต้องติดตั้ง
+- **Project plugins:** แพ็กเกจใน `<project>/.openidea/plugins/<name>/` จะโหลดเฉพาะในโปรเจกต์ที่เชื่อถือได้เท่านั้น หลังจากที่คุณอนุมัติสิทธิ์ของปลั๊กอินแล้ว
+
+## ขั้นตอนถัดไป
+
+<CardGroup cols={2}>
+  <Card title="เริ่มต้นใช้งานอย่างรวดเร็ว" href="/th/plugins/quickstart">
+    สร้างโครงร่าง คอมไพล์ และรันปลั๊กอินได้ในไม่กี่นาที
+  </Card>
+  <Card title="สถาปัตยกรรมและ Sandbox" href="/th/plugins/architecture">
+    วิธีการทำงานของโค้ดปลั๊กอินและข้อจำกัดต่างๆ
+  </Card>
+  <Card title="Manifest" href="/th/plugins/manifest">
+    รายละเอียดทุกฟิลด์ของ `plugin.toml`
+  </Card>
+  <Card title="เผยแพร่ไปยัง Marketplace" href="/th/plugins/publishing/marketplace">
+    นำปลั๊กอินของคุณขึ้นรายการผ่าน registry
+  </Card>
+</CardGroup>
+
+คู่มือฉบับเต็มและเป็นแหล่งอ้างอิงหลักคือ [`plugins/README.md`](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md) ใน repository

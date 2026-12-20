@@ -1,0 +1,78 @@
+---
+title: "Go"
+description: "Go code intelligence ด้วย gopls, การตั้งค่า GOROOT และ Build tags, การตั้งค่า go run และ go test และการดีบักด้วย Delve"
+---
+
+OpenIDEA ใช้ `gopls` สำหรับ Go code intelligence, รันและทดสอบโมดูลด้วยคำสั่ง `go` และดีบักด้วย Delve ไฟล์ `go.mod` และ `go.work` ก็ได้รับการไฮไลต์และให้บริการจาก `gopls` เช่นกัน สำหรับภาษาอื่น ๆ ดูได้ที่ [ตารางสรุปการรองรับภาษา](/th/languages/index)
+
+## Language server
+
+`gopls` ให้บริการกับไฟล์ `.go`, `go.mod` และ `go.work` โดย Workspace จะเริ่มต้นที่ `go.work` ที่ใกล้ที่สุด มิฉะนั้นจะใช้ `go.mod` ที่ใกล้ที่สุด และเปิดใช้งาน Semantic highlighting จาก `gopls` แล้ว
+
+หากยังไม่มี `gopls` OpenIDEA จะแสดงการแจ้งเตือน **gopls is not installed** พร้อมปุ่ม **Install** คุณยังสามารถติดตั้งได้ที่ **Settings › Languages & Frameworks › Language Servers** หรือเลือก `gopls` ของคุณเองจากที่นั่น IDE จะติดตั้งด้วยคำสั่ง `go install golang.org/x/tools/gopls@latest` ลงในโฟลเดอร์เครื่องมือของตัวเอง ดังนั้นต้องมี Go อยู่บน `PATH` หากมี `gopls` อยู่บน `PATH` แล้ว ระบบจะใช้งานทันที
+
+## การตั้งค่า
+
+### Go SDK
+
+**Settings › Languages & Frameworks › Go** มีการตั้งค่า 3 รายการ:
+
+- **GOROOT**: Go SDK ที่ `gopls` และ Configuration ของ `go run` / `go test` ใช้งาน ค่า **Default** จะใช้ `go` บน `PATH` แต่หากโปรเจกต์ปักหมุดเวอร์ชัน Go ไว้สำหรับ mise หรือ asdf ระบบจะใช้ชุดติดตั้งนั้นแทน
+- **Project GOPATH**: หากเว้นว่างจะใช้ค่าจาก `go env GOPATH`
+- **Format with gofumpt**: ให้ `gopls` จัดรูปแบบด้วย [gofumpt](https://github.com/mvdan/gofumpt) ซึ่งเป็น gofmt ที่เข้มงวดขึ้น เมื่อสั่ง Reformat Code (ตั้งค่า `gofumpt` ของ gopls) ปิดเป็นค่าเริ่มต้น
+
+รายการ GOROOT จะแสดง SDK ทั้งหมดที่ IDE ค้นพบ: `go` บน `PATH`, `/usr/local/go`, ชุดติดตั้งจาก Homebrew และ `/usr/lib/go`, SDK ใน `~/sdk` (ติดตั้งด้วย `golang.org/dl`), Toolchain ที่ Go ดาวน์โหลดเอง (`~/go/pkg/mod/golang.org/toolchain@…`) และชุดติดตั้งจาก mise และ asdf
+
+### Build tags
+
+**Settings › Languages & Frameworks › Build Tags** ใช้กำหนด Build constraints ให้กับโปรเจกต์: **Operating System**, **Architecture**, **Go Version**, **Compiler** (`gc` หรือ `gccgo`), **CGO**, **Custom Tags** และ **Experiments** ค่าเหล่านี้จะถูกส่งไปยัง `gopls` (เป็น Build flags และ Environment) รวมถึงนำไปใช้กับ Configuration ของ `go run`, `go test` และการดีบัก โดย Configuration ของ Go สามารถเปิดใช้ **Use all custom build tags** ได้
+
+### Go modules
+
+**Settings › Languages & Frameworks › Go Modules** มีตัวเลือก **Enable vendoring support automatically** และช่องสำหรับ `GOPROXY`, `GOPRIVATE`, `GOFLAGS`, `GONOPROXY`, `GONOSUMDB`, `GOSUMDB`, `GOMODCACHE`, `GOTOOLCHAIN` และ `GOWORK` ช่องที่เว้นว่างจะสืบทอดค่าจาก Environment ค่าเหล่านี้จะถูกส่งต่อไปยัง `gopls` และคำสั่ง `go`
+
+คลิกขวาที่ `go.mod` (ในมุมมอง Project, แท็บ Editor หรือในตัว Editor) เพื่อเลือก **Go Mod Tidy** และ **Download Go Modules** และคลิกขวาที่ `go.work` เพื่อเลือก **Sync Go Workspace** และ **Add Directory to Go Workspace…** ส่วนไฟล์ `.go` มีคำสั่ง **Go Generate File** และ **Go Generate Package**
+
+GOROOT และ Module cache จะแสดงอยู่ใต้ **External Libraries** ในมุมมอง Project
+
+## Run และ Test
+
+OpenIDEA จะตรวจจับ Run configuration สำหรับแต่ละโมดูล (ทุก `go.mod` ในโปรเจกต์ หรือโมดูลที่ระบุใน `go.work`):
+
+| Configuration         | เงื่อนไข                        |
+| --------------------- | ------------------------------- |
+| `go run .`            | Root ของโมดูลเป็นแพ็กเกจ `main` |
+| `go run ./cmd/<name>` | `cmd/<name>` เป็นแพ็กเกจ `main` |
+| `go test ./...`       | สร้างให้เสมอ                    |
+
+ใน Editor จะมีไอคอนที่แถบ Gutter สำหรับรันหรือดีบัก `func main` ของแพ็กเกจ `main`, ฟังก์ชัน `Test…`, `Benchmark…`, `Example…` และ `Fuzz…` รวมถึง Subtest ที่ประกาศด้วย `t.Run` หรือ `b.Run` บรรทัด `//go:generate` จะมีไอคอนของตัวเองเช่นกัน ผลลัพธ์เทสต์ (ทั้งแบบปกติและ `-v`) จะแสดงใน Test tree โดยจัดกลุ่มตามแพ็กเกจ และสามารถกด **Rerun Failed Tests** เพื่อรันเฉพาะรายการที่ล้มเหลว
+
+ประเภท Configuration แบบ **Go Build** และ **Go Test** ใน **Run › Edit Configurations…** ให้คุณกำหนด **Run kind** (directory, file หรือ package), เป้าหมาย, **Pattern** ของเทสต์, **Go tool arguments**, **Program arguments** และสำหรับ Build จะมี **Output directory** และ **Run after build** ดูเพิ่มเติมได้ที่ [Run configurations](/th/guide/run) และ [Testing](/th/guide/testing)
+
+| Action                      | macOS | Windows / Linux  |
+| --------------------------- | ----- | ---------------- |
+| Run Context Configuration   | `⌃⇧R` | `Ctrl+Shift+F10` |
+| Debug Context Configuration | `⌃⇧D` | ไม่มี            |
+| Build Project               | `⌘F9` | `Ctrl+F9`        |
+
+**Build Project** จะรัน `go build ./...` ในแต่ละโมดูล (แต่ละโมดูลของ `go.work`) ส่วน **Rebuild Project** จะเพิ่ม `-a` เข้าไป Error จากคอมไพเลอร์จะส่งไปยังหน้าต่างเครื่องมือ Build และใน Editor สำหรับ **Run with Coverage** บน `go test` จะใช้ `-coverprofile` ของ Go เอง ดูเพิ่มเติมได้ที่ [Coverage](/th/guide/coverage)
+
+## การดีบัก
+
+การดีบักภาษา Go ใช้ Delve (`dlv dap`) หากยังไม่ได้ติดตั้งเมื่อคุณเริ่มเซสชันดีบัก OpenIDEA จะเสนอให้ติดตั้งด้วยคำสั่ง `go install github.com/go-delve/delve/cmd/dlv@latest` ลงในโฟลเดอร์เครื่องมือของ IDE ทั้ง Configuration แบบ `go run` และ `go test` ที่ตรวจจับได้ รวมถึงไอคอนที่แถบ Gutter สามารถดีบักได้ทั้งหมด
+
+- **Attach to Process…** (`⌥⇧F5` / `Ctrl+Alt+F5`) จะแสดงโปรเซส Go บนเครื่องภายใต้ **Go (Delve)**
+- Configuration แบบ **Go Remote** ใช้เชื่อมต่อกับ Delve server (`dlv --headless`, Delve 1.7.3 ขึ้นไป) บนเครื่องนี้หรือเครื่องอื่น พร้อมการจับคู่ Path ของ Root ระหว่างเครื่อง Local และ Remote โดยในฟอร์มจะแสดงคำสั่งสำหรับรันฝั่ง Remote ให้ด้วย
+- Configuration แบบ `go run` หรือ `go test` ที่ตั้งค่า **Run on** เป็นโฮสต์ SSH หรือ Target แบบ Docker / Compose จะดีบักบนปลายทางนั้น: โปรแกรมจะเริ่มทำงานใต้ `dlv debug` / `dlv test` ด้วย Headless server บนพอร์ตที่ Forward หรือ Publish ไว้ แล้ว Debugger จะ Attach พร้อม Map โฟลเดอร์โปรเจกต์ให้ (สำหรับ `go test` ต้องระบุเป็นแพ็กเกจเดียว ไม่ใช่ `./...`) หากโฮสต์หรือ Image ยังไม่มี `dlv` ระบบจะติดตั้งให้ด้วย `go install` ก่อน
+
+<Tip>
+  บน macOS Delve อาจต้องเปิด Developer Mode ก่อนจึงจะดีบักได้: ให้รัน `sudo DevToolsSecurity -enable` หนึ่งครั้ง
+</Tip>
+
+ดูเรื่อง Breakpoint และการ Step ได้ที่ [Debugging](/th/guide/debugging)
+
+## ข้อจำกัด
+
+- `gopls` และ Delve ติดตั้งด้วย `go install` ซึ่งจำเป็นต้องมี Go อยู่บน `PATH` หากไม่มี Go ให้ติดตั้งเองแล้วไปเลือกไบนารีใน **Settings › Languages & Frameworks › Language Servers**
+- Profiler ยังไม่รองรับโปรแกรมภาษา Go
+- ไอคอนที่แถบ Gutter มาจากการสแกนไฟล์แบบเบา ไม่ได้มาจาก `gopls` เทสต์ที่สร้างด้วยวิธีที่ไม่ปกติอาจไม่มีไอคอนแสดง แต่ยังคงรันผ่าน `go test` ได้ตามปกติ

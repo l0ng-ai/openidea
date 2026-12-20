@@ -1,0 +1,220 @@
+---
+title: "Python"
+description: "ระบบวิเคราะห์โค้ด Python ด้วย basedpyright และ Ruff, การตรวจจับ interpreter และ virtualenv, การรัน pytest และ Django และการดีบักด้วย debugpy"
+---
+
+OpenIDEA รองรับการแก้ไข Python ผ่าน language server สำหรับตรวจสอบชนิดข้อมูล (ค่าเริ่มต้นคือ basedpyright) และในโปรเจกต์ที่ตั้งค่า Ruff จะมีเซิร์ฟเวอร์ Ruff ทำงานควบคู่กัน IDE จะค้นหา interpreter และ virtualenv ของคุณ รันสคริปต์, pytest และเทสต์ Django ด้วย interpreter ของโปรเจกต์ รวมถึงดีบักด้วย debugpy สำหรับภาษาอื่น ๆ ดู [ตารางสรุปภาษาที่รองรับ](/th/languages/index)
+
+## Language server
+
+ไฟล์ Python (`.py`, `.pyi`, `.pyw`, `SConstruct`, `SConscript` และไฟล์ที่มี shebang `python`) จะให้บริการโดยตัวตรวจสอบชนิดข้อมูลทีละหนึ่งตัว ร่วมกับ Ruff:
+
+| เซิร์ฟเวอร์  | บทบาท                                                                                    | ติดตั้งด้วย               |
+| ------------ | ---------------------------------------------------------------------------------------- | ------------------------- |
+| basedpyright | ตัวตรวจสอบชนิดข้อมูลค่าเริ่มต้น: การเติมโค้ด, การนำทาง, hover, การแจ้งเตือน, refactoring | pip ใน virtualenv ส่วนตัว |
+| Pyright      | ใช้เฉพาะเมื่อยังไม่ได้ติดตั้ง basedpyright                                               | npm                       |
+| ty           | ใช้เฉพาะเมื่อยังไม่ได้ติดตั้งทั้งสองตัวข้างต้น                                           | pip ใน virtualenv ส่วนตัว |
+| Pyrefly      | ใช้เฉพาะเมื่อยังไม่ได้ติดตั้งตัวใด ๆ ข้างต้น                                             | pip ใน virtualenv ส่วนตัว |
+| Ruff         | Lint, จัดรูปแบบโค้ด, จัดเรียง import, แก้ไขทั้งหมด                                       | pip ใน virtualenv ส่วนตัว |
+
+basedpyright จะเริ่มทำงานในโหมดตรวจสอบชนิดข้อมูล `standard` แทนค่าเริ่มต้นที่เข้มงวดกว่าของตัวมันเอง อย่างไรก็ตาม ส่วน `[tool.basedpyright]` ใน `pyproject.toml` หรือไฟล์ `pyrightconfig.json` ในโปรเจกต์ยังคงมีผลเหนือกว่า
+
+Ruff จะเริ่มทำงานเฉพาะสำหรับไฟล์ที่อยู่ภายใต้การตั้งค่า Ruff: `ruff.toml`, `.ruff.toml` หรือ `pyproject.toml` ที่มีตาราง `[tool.ruff]` เนื่องจาก basedpyright ไม่มีตัวจัดรูปแบบโค้ด การจัดรูปแบบจึงมาจาก Ruff
+
+การย้ายหรือเปลี่ยนชื่อโมดูลหรือแพ็กเกจในมุมมอง Project โดยเปิด **Search for references** จะอัปเดตคำสั่ง `import` และ `from … import` ที่อ้างถึงโมดูลนั้น รวมถึง relative import ในหน้าตัวอย่างเดียวกันกับการย้าย เนื่องจาก basedpyright ไม่รองรับการย้ายไฟล์ IDE จึงค้นหา import เหล่านี้เองจาก syntax tree เมื่อการเปลี่ยนชื่อทำให้ชื่อที่ import ผูกไว้นั้นเปลี่ยนไป คำสั่ง import จะคงชื่อเดิมไว้เป็น alias: เช่น `from pkg import models` จะกลายเป็น `from pkg import domain as models` ส่วนชื่อโมดูลในสตริง (`importlib.import_module("pkg.models")`, `mock.patch("pkg.models.Task")`) จะไม่ถูกอัปเดต
+
+หากต้องการเลือกตัวตรวจสอบชนิดข้อมูลด้วยตัวเอง ให้เปิด **Settings › Languages & Frameworks › Language Servers** เลือกเซิร์ฟเวอร์ใดตัวหนึ่งในสี่ตัว แล้วเปลี่ยน **Language server for Python** โดย **Automatic** จะใช้ตัวแรกที่ติดตั้งไว้ตามลำดับข้างต้น หรือคุณสามารถเลือกเซิร์ฟเวอร์เฉพาะตัวหรือ **None** ได้
+
+## การตั้งค่า
+
+### การติดตั้งเซิร์ฟเวอร์
+
+เมื่อคุณเปิดไฟล์ Python และยังไม่มีเซิร์ฟเวอร์ OpenIDEA จะแสดงการแจ้งเตือนเช่น **basedpyright is not installed** พร้อมปุ่ม **Install** คุณยังสามารถติดตั้ง ติดตั้งใหม่ หรือชี้ไปยังไฟล์ปฏิบัติการของคุณเองได้ใน **Settings › Languages & Frameworks › Language Servers**
+
+- basedpyright, ty, Pyrefly และ Ruff จะถูกติดตั้งลงใน virtualenv ส่วนตัวภายในโฟลเดอร์ tools ของ IDE โดย IDE จะใช้ uv เมื่อพบใน `PATH` มิฉะนั้นจะใช้ `python3 -m venv` จึงต้องมี Python 3 หรือ uv ติดตั้งไว้
+- Pyright ติดตั้งด้วย npm จึงต้องมี Node.js
+- ไม่มีการติดตั้งสิ่งใดลงใน environment ของโปรเจกต์คุณ
+
+โฟลเดอร์ tools อยู่ในไดเรกทอรีข้อมูลเครื่อง ดู [ไดเรกทอรีข้อมูลและบันทึก](/th/reference/data-directories)
+
+### Interpreters และ virtualenvs
+
+Project interpreter จะถูกเลือกตามลำดับต่อไปนี้:
+
+1. interpreter ที่ตั้งค่าไว้ใน **Settings › Languages & Frameworks › Python Interpreter**
+2. virtualenv ในโปรเจกต์: `.venv`, `venv`, `env` หรือ `.env` (โฟลเดอร์ที่มี `pyvenv.cfg`) หรือสภาพแวดล้อม pixi ใน `.pixi/envs/`
+3. สภาพแวดล้อม Pipenv สำหรับ `Pipfile` ที่ใกล้ที่สุด รวมถึงตัวที่เลือกโดยไฟล์ `.venv` หรือ `PIPENV_CUSTOM_VENV_NAME`
+4. สภาพแวดล้อม `default` ของโปรเจกต์ที่มีการตั้งค่า Hatch เมื่อ Hatch ได้สร้างไว้แล้ว
+5. เวอร์ชัน Python ที่โปรเจกต์ระบุไว้สำหรับ mise หรือ asdf (`mise.toml`, `.tool-versions` และไฟล์ตั้งค่าอื่นของ mise)
+
+รายการ interpreter ในหน้านั้นยังแสดงสิ่งที่ IDE ตรวจพบบนเครื่องด้วย: `VIRTUAL_ENV` ที่กำลังใช้งาน, virtualenv ที่สร้างโดย virtualenvwrapper, pipenv และ Poetry, สภาพแวดล้อม Hatch, เวอร์ชัน pyenv, Python ที่ติดตั้งโดย uv, mise และ asdf, สภาพแวดล้อม conda (Miniconda, Anaconda, Miniforge, Mambaforge, micromamba และทุก env ที่ `conda env list` แสดง) รวมถึงไฟล์ปฏิบัติการ `python` บน `PATH`
+
+interpreter ที่เลือกจะถูกส่งไปยัง basedpyright และ Pyright (`python.pythonPath`) และ virtualenv ของมันจะถูกตั้งเป็น `VIRTUAL_ENV` สำหรับ language server และ run configuration
+
+รายการ **Python Interpreter** ในแถบสถานะจะแสดง interpreter ปัจจุบัน คลิกเพื่อสลับ หรือเพื่อเปิด **Add New Interpreter…** และ **Interpreter Settings…**
+
+### เส้นทางของ Interpreter (Interpreter paths)
+
+**Settings › Languages & Frameworks › Python › All Interpreters › Show Paths for Selected Interpreter** จะแสดง `sys.path` ของ interpreter และให้คุณเพิ่มโฟลเดอร์นอกโปรเจกต์เข้าไปได้ เช่น โค้ดของไลบรารีที่ใช้ร่วมกัน โฟลเดอร์ที่เพิ่มจะถูกบันทึกแยกตาม interpreter ในการตั้งค่า IDE จึงมีผลกับทุกโปรเจกต์ที่ใช้ interpreter ตัวนั้น basedpyright และ Pyright จะได้รับเป็น `extraPaths` ส่วนการรัน การดีบัก การทดสอบ และ Python Console จะได้รับผ่าน `PYTHONPATH` และจะแสดงรายการอยู่ใต้ **External Libraries** เมื่อรันโปรแกรม ระบบจะค้นหาในพาธเหล่านี้ก่อนรายการของ interpreter เอง โฟลเดอร์ที่ไม่มีอยู่แล้วจะถูกทำเครื่องหมายว่า missing และข้ามไป เช่นเดียวกับพาธที่ `PYTHONPATH` ไม่รองรับ (ไม่ใช่ absolute path หรือมีตัวคั่นในชื่อ) โฟลเดอร์ที่อยู่ภายในโปรเจกต์จะไม่ถูกแสดงใต้ External Libraries เพื่อให้ไฟล์ในนั้นยังแก้ไขได้ตามปกติ รายการของ interpreter เองไม่สามารถลบออกได้ และ Docker หรือ Compose run target จะไม่มีพาธของตัวเองให้แก้ไข
+
+### Docker หรือ Compose run target เป็น Interpreter
+
+เมื่อ dependency ของโปรเจกต์ติดตั้งอยู่เฉพาะในอิมเมจ ให้เลือก Docker หรือ Docker Compose [run target](/th/guide/remote/containers#docker-and-docker-compose-run-targets) เป็น interpreter: รายการ interpreter และแถบสถานะจะแสดง target เหล่านั้นเคียงข้างกับ interpreter บนเครื่อง
+
+- **ตัวแก้ไขโค้ด (Editor)**: IDE จะรัน Python ของ target หนึ่งครั้งในคอนเทนเนอร์ใหม่ (ข้าม entrypoint ของอิมเมจและ dependency ของเซอร์วิส) แล้วคัดลอกโฟลเดอร์ของ `sys.path` ที่อยู่นอก standard library และโปรเจกต์ เช่น `site-packages` มายังแคชด้วย `docker cp` จากนั้น basedpyright และ Pyright จะได้รับสำเนานั้นเป็น `extraPaths` พร้อมกับ virtualenv เปล่าที่ IDE สร้างขึ้นเป็น interpreter เพื่อไม่ให้แพ็กเกจบนเครื่องปะปนเข้ามา หากไม่มี Python ใด ๆ บนเครื่องนี้เลย เซิร์ฟเวอร์จะได้รับ `extraPaths` เพียงอย่างเดียวและใช้ standard library stubs ที่ติดมาในตัว สำเนาที่คัดลอกมาจะแสดงใต้ **External Libraries** แพ็กเกจ stub ที่ติดตั้งใน virtualenv นั้น เช่น `django-types` จะมีลำดับความสำคัญก่อนสำเนา จึงใช้งานได้โดยไม่ต้องแก้ไขตัวอิมเมจหรือโปรเจกต์ virtualenv นี้ใช้ร่วมกันระหว่างโปรเจกต์ที่ใช้ run target ที่มีเวอร์ชัน Python เดียวกัน ในโปรเจกต์ Django ที่ยังไม่มี `django-types` แบนเนอร์บนไฟล์ Python จะเสนอให้ติดตั้งลงในนั้น
+- **การสร้างอิมเมจใหม่ (Rebuilds)**: สำเนาจะผูกกับตัวอิมเมจ: เมื่อเปิดโปรเจกต์หรือเลือก interpreter อิมเมจที่สร้างใหม่จะได้สำเนาใหม่ ปุ่มรีเฟรชในรายการแพ็กเกจจะทำการคัดลอกใหม่อีกครั้ง
+- **การรัน (Run)**: run configuration ของ Python ที่ไม่ได้กำหนด run target ของตัวเอง จะรันบน target นั้น
+- **แพ็กเกจ (Packages)**: รายการจะอ่านจากสำเนาและเป็นแบบอ่านอย่างเดียว: หากต้องการเปลี่ยนให้แก้ไขอิมเมจหรือ requirements แล้วสร้างใหม่ จากนั้นคัดลอกอีกครั้ง ไม่มีการติดตั้งสิ่งใดลงในคอนเทนเนอร์
+
+ไฟล์ `pyrightconfig.json` หรือส่วน `[tool.basedpyright]` / `[tool.pyright]` ที่มี `extraPaths` ของตัวเองจะใช้แทนที่พาธที่คัดลอกมา เวอร์ชัน Python ของ interpreter จะอิงจาก virtualenv เปล่า ซึ่งนำมาจาก Python บนเครื่องที่มีเวอร์ชันเดียวกันเมื่อมีอยู่
+
+### Python ใน WSL เป็น Interpreter
+
+บน Windows ที่ใช้ WSL หน้าต่าง **Add Python Interpreter** จะมีตัวเลือก **WSL**: เลือก **Distribution** และ **Python interpreter** (ที่พบใน `PATH`, ใน `/usr/bin` และ `/usr/local/bin`, ของ pyenv และ `.venv` / `venv` ของโปรเจกต์ หรือพิมพ์พาธอื่นได้) กด **OK** เพื่อเพิ่ม WSL [run target](/th/guide/remote/ssh#run-a-windows-project-in-wsl) พร้อม Python นั้นและตั้งเป็น project interpreter
+
+- **ตัวแก้ไขโค้ด (Editor)**: IDE จะรัน Python นั้นหนึ่งครั้งใน distribution เพื่ออ่าน `sys.path` จากนั้น basedpyright และ Pyright จะอ่านโฟลเดอร์เหล่านั้นโดยตรงผ่าน `\\wsl.localhost\<distribution>` (ไม่มีการคัดลอก) โดยมี virtualenv เปล่าบนเครื่องเป็น interpreter เช่นเดียวกับ Docker target และแสดงใต้ **External Libraries**
+- **การรัน (Run)**: run configuration ของ Python ที่ไม่ได้กำหนด run target ของตัวเองจะรันใน distribution นั้น
+- **แพ็กเกจ (Packages)**: รายการเป็นแบบอ่านอย่างเดียว: ให้ติดตั้งแพ็กเกจใน WSL แล้วโหลดรายการใหม่
+
+### การสร้างสภาพแวดล้อม (Environment)
+
+ใน **Settings › Languages & Frameworks › Python Interpreter** เลือก **Add Python Interpreter** แล้วเลือก **Interpreter type**:
+
+- **Virtualenv Environment**: `python -m venv` จาก base interpreter ที่คุณเลือก
+- **uv Environment**: `uv venv <location> --python <base>` (ต้องมี uv บน `PATH`)
+- **Poetry Environment**: `poetry env use <base>` ในโปรเจกต์
+- **Pipenv Environment**: `pipenv --python <base>` ในโปรเจกต์ (ต้องมี pipenv บน `PATH`) Pipenv จะสร้าง `Pipfile` เมื่อโปรเจกต์ยังไม่มี และนำเข้า `requirements.txt` หากมีอยู่ เมื่อเลือก **Install packages from Pipfile** ระบบจะรัน `pipenv install --dev` ต่อให้ หากโปรเจกต์มีสภาพแวดล้อมอยู่แล้วจะนำกลับมาใช้ซ้ำ; หากสภาพแวดล้อมเดิมสร้างบน Python เวอร์ชันอื่นที่ไม่ตรงกับ base interpreter ระบบจะไม่เปลี่ยนแปลงอะไรและแจ้งในหน้าต่าง (ลบออกด้วย `pipenv --rm` เพื่อเริ่มใหม่)
+- **Hatch Environment** ใช้ได้เมื่อโปรเจกต์มี `hatch.toml` หรือตาราง `[tool.hatch]` ใน `pyproject.toml` เลือกสภาพแวดล้อมเพื่อรัน `hatch env create <environment>` ในโปรเจกต์ Hatch ต้องอยู่บน `PATH` และจะได้รับ base interpreter ผ่าน `HATCH_PYTHON` Hatch จะใช้สภาพแวดล้อมที่มีอยู่เดิมซ้ำ หากเวอร์ชัน Python ไม่ตรงกับ base interpreter หน้าต่างจะรายงานความไม่ตรงกัน ให้ลบสภาพแวดล้อมด้วย `hatch env remove <environment>` เพื่อสร้างใหม่ รายการ interpreter จะแสดง `Hatch: <project>` สำหรับ `default` และ `Hatch: <project>:<environment>` สำหรับตัวอื่น ๆ รวมถึงสภาพแวดล้อมที่พาธกำหนดเองซึ่ง `hatch env find` รายงาน
+- **Conda Environment**: `conda create -n <name>` ในไดเรกทอรี envs ของ conda ตามเวอร์ชัน Python ที่เลือก
+
+คุณยังสามารถเลือก interpreter หรือโฟลเดอร์สภาพแวดล้อมที่มีอยู่แล้วได้ interpreter ใหม่จะกลายเป็น project interpreter ทันที
+
+### แพ็กเกจ (Packages)
+
+หน้าเดียวกันนี้จะแสดงรายการแพ็กเกจที่ติดตั้งใน interpreter ที่เลือก คุณสามารถค้นหา, **Install** แพ็กเกจตามชื่อ, **Upgrade** และ **Uninstall** ได้ โดย IDE จะใช้ pip ของ interpreter นั้น หรือใช้ `uv pip` สำหรับสภาพแวดล้อมที่ไม่มี pip (ตามรูปแบบที่ uv สร้าง) คอลัมน์ **Latest** จะทำเครื่องหมายแพ็กเกจที่มีเวอร์ชันใหม่กว่า: หลังจากโหลดรายการแล้ว IDE จะสอบถามเครื่องมือเดียวกัน (`pip list --outdated` หรือ `uv pip list --outdated`) ดังนั้นคำตอบจึงมาจาก index ที่เครื่องมือนั้นตั้งค่าไว้ (การตั้งค่า pip สำหรับ pip, การตั้งค่า uv สำหรับ uv) และเป็นเวอร์ชันใหม่สุดที่ interpreter สามารถติดตั้งได้ เมื่อไม่สามารถติดต่อ index สำหรับทุกแพ็กเกจ หรือการตรวจสอบใช้เวลานานกว่าสองนาที หน้าจอจะแจ้งว่าการตรวจสอบล้มเหลวแทนการแสดงรายการที่อาจขาดข้อมูลอัปเกรด
+
+หน้าต่างเครื่องมือ **Python Packages** (**View | Tool Windows** หรือ Find Action) จัดการแพ็กเกจชุดเดียวกันข้างโค้ดของคุณ โดยแสดงรายการที่ติดตั้งอยู่และทำเครื่องหมายสิ่งที่อัปเกรดได้ พิมพ์ในช่องค้นหาเพื่อกรองรายการ; โปรเจกต์บน PyPI ที่ชื่อมีข้อความนั้นและยังไม่ได้ติดตั้งจะแสดงใต้ **PyPI** โดยแสดงชื่อที่ตรงกันทุกตัวอักษรก่อน ตามด้วยชื่อที่ขึ้นต้นด้วยข้อความนั้น เลือกแพ็กเกจเพื่อดูสรุปและเวอร์ชันทั้งหมด จากนั้นคลิก **Install** (เวอร์ชันใหม่สุดที่เข้ากับ interpreter หรือเวอร์ชันที่คุณเลือก), **Upgrade** หรือ **Uninstall** หน้าต่างนี้จะจัดการ interpreter ที่ใช้รันไฟล์ปัจจุบันที่เปิดอยู่ (ใน workspace จะเป็น virtualenv ของสมาชิกนั้น) และแสดงพาธให้เห็น เนื่องจาก PyPI ไม่มี Search API การค้นหาจึงทำงานบนสำเนารายชื่อโปรเจกต์ของ PyPI: การค้นหาครั้งแรกจะดาวน์โหลดรายชื่อนั้น (ประมาณ 10 MB) มาไว้ในแคชของ IDE และจะอัปเดตเมื่อค้นหาในวันถัดไป การค้นหาบนสำเนาไม่ได้ส่งข้อมูลออกไปภายนอก จนกว่าสำเนาจะโหลดเสร็จหรือเมื่อดาวน์โหลดไม่ได้ ระบบยังค้นหาโปรเจกต์ด้วยชื่อที่ตรงกันทุกตัวอักษรได้อยู่ ระบบจะค้นหาเฉพาะ pypi.org ไม่ค้นหาใน private index ที่ตั้งค่าไว้สำหรับ pip แม้การติดตั้งจริงจะใช้การตั้งค่าของ pip ก็ตาม การค้นหาชื่อที่ตรงกันทุกตัวอักษรจะส่งสิ่งที่คุณพิมพ์ไปยัง pypi.org; ส่วนชื่อของแพ็กเกจที่ติดตั้งแล้วจะถูกส่งเฉพาะเมื่อคุณคลิก **Show PyPI Details** เมื่อ pip หรือ uv ถูกตั้งค่าให้ติดตั้งจาก index อื่น การค้นหาชื่อตรงและการแสดงผลค้นหาจะรอจนกว่าคุณจะคลิก **Search PyPI for …** เนื่องจากแพ็กเกจส่วนตัวอาจมีชื่อซ้ำกับแพ็กเกจสาธารณะ
+
+เมื่อมีรายละเอียดแพ็กเกจจาก PyPI แผงด้านข้างจะแสดงลิงก์ของโปรเจกต์ (หน้า PyPI, โฮมเพจ, เอกสาร, ซอร์สโค้ด, …) และคำอธิบายจาก PyPI: เรนเดอร์เป็น Markdown เมื่อรองรับ มิฉะนั้นแสดงเป็นข้อความธรรมดา ลิงก์จะเปิดในเบราว์เซอร์ รูปภาพในคำอธิบาย (ป้าย badge, ภาพหน้าจอ) มาจากเว็บอื่นเช่น GitHub จึงจะโหลดและส่งคำขอไปยังเว็บเหล่านั้นเฉพาะเมื่อคุณคลิก **Load Images**
+
+ปุ่ม **+** บนแถบเครื่องมือใช้ติดตั้งแพ็กเกจจากแหล่งอื่น: **Install from Version Control…** รับ URL ของ repository (`git+https://…`; URL แบบ `https://`, `ssh://` หรือ `git@host:path` จะติดตั้งด้วย Git), **Install from Disk…** รับไดเรกทอรีโปรเจกต์ ไฟล์ wheel หรือไฟล์ source archive; พาธแบบ relative จะอ้างอิงเทียบกับโปรเจกต์ และหากใส่ชื่ออย่างเดียวจะถือเป็นโฟลเดอร์ ไม่ใช่แพ็กเกจ PyPI เมื่อเลือก **Install as editable (-e)** ไดเรกทอรีโปรเจกต์จะถูกติดตั้งในโหมด editable เพื่อให้การแก้ไขซอร์สโค้ดมีผลทันทีโดยไม่ต้องติดตั้งใหม่ เฉพาะไดเรกทอรีบนเครื่องเท่านั้นที่ทำ editable ได้: หากต้องการแก้ไขโค้ดจาก repository ให้โคลนลงมาแล้วติดตั้งจากดิสก์
+
+ตัวเลือกอื่น ๆ ในหน้านี้:
+
+- **Activate virtualenv** (ส่วน **Terminal**): เซสชันเทอร์มินัลใหม่จะรันสคริปต์ activate ของ virtualenv ให้อัตโนมัติ
+- **Documentation string format** (ส่วน **Docstrings**): Plain, reStructuredText, Epytext, NumPy หรือ Google การพิมพ์ `"""` แล้วกด Enter ใต้ `def` หรือ `class` จะแทรกโครงร่าง docstring ตามรูปแบบนั้น (พารามิเตอร์, ค่าที่คืนกลับ, ข้อยกเว้นที่โยน) และเน้นสีแท็กกับคีย์เวิร์ดของ docstring ภายในนั้น เมื่อเคอร์เซอร์อยู่ที่ชื่อฟังก์ชัน กด **Alt+Enter** (macOS: **⌥↵**) › **Insert a documentation string stub** จะแทรกโครงร่างเดียวกันทันทีหลังส่วนหัวของฟังก์ชัน พร้อมวางเคอร์เซอร์ที่ส่วนสรุป คำสั่งนี้จะไม่แสดงหากฟังก์ชันนั้นมี docstring อยู่แล้ว
+
+### การจัดรูปแบบโค้ด
+
+**Reformat Code** (`⌘⌥L` / `Ctrl+Alt+L`) ใช้ Ruff ใน **Settings › Languages & Frameworks › Ruff** คุณสามารถกำหนดพาธของ Ruff, ไดเรกทอรีการตั้งค่า, **Formatting provider** (**Automatic (language server first)** หรือ Ruff) และ **Format on save** หากไม่ได้กำหนดไดเรกทอรีการตั้งค่า Ruff จะอ่าน `pyproject.toml` (`[tool.ruff]`), `ruff.toml` หรือ `.ruff.toml` ที่ใกล้ที่สุด เมื่อทั้งโปรเจกต์และการตั้งค่าผู้ใช้ไม่มีไฟล์เหล่านี้ Ruff จะจัดรูปแบบด้วยระยะเยื้องและความยาวบรรทัดที่ตัวแก้ไขโค้ดใช้อยู่: จาก `.editorconfig` ของไฟล์ (`indent_size`, `indent_style`, `max_line_length`) ตามด้วยค่า indent, ตัวอักษร tab และ hard wrap ที่คุณตั้งใน **Settings › Editor › Code Style › Python** ค่าใดที่ไม่ได้ตั้งไว้ทั้งสองที่ จะไม่ถูกส่งไป ทำให้ Ruff ใช้ค่าเริ่มต้นของตัวเอง (เว้นวรรค 4 ช่อง, 88 คอลัมน์)
+
+**Fix safe lint issues on save** ปิดเป็นค่าเริ่มต้น และจะรัน `ruff check --fix-only` บนข้อความ Python ปัจจุบันที่ยังไม่บันทึกก่อนที่จะเขียนลงดิสก์ โดยจะใช้เฉพาะการแก้ไขที่ปลอดภัยของ Ruff ไม่จัดรูปแบบโค้ด เคารพการยกเว้นไฟล์ของโปรเจกต์ และไม่ขึ้นกับ formatting provider หรือตัวเลือกจัดรูปแบบเมื่อบันทึกใด ๆ สามารถเปิด **Fix Ruff safe lint issues** ภายใต้ **Settings › Version Control › Commit › Commit Checks** (หรือใน **Commit Options**) เพื่อรันการแก้ไขเดียวกันบนไฟล์ Python ที่จะ commit ทุกไฟล์ก่อนสร้าง commit โดยการ commit บางส่วนจะยังคงกันไฟล์ที่ไม่ถูกเลือกไว้
+
+Black จะจัดรูปแบบแทน Ruff ภายใต้ `pyproject.toml` ที่มีตาราง `[tool.black]` หรือใช้ทุกที่เมื่อตั้ง **Formatting provider** เป็น Black ใน **Settings › Languages & Frameworks › Black formatter** Black จะอ่านตัวเลือก `[tool.black]` เอง IDE จะรัน `black` จากสภาพแวดล้อมของ project interpreter, มิฉะนั้นใช้ตัวที่อยู่ในโฟลเดอร์ tools หรือบน `PATH`; เมื่อไม่มีติดตั้งเลย Reformat Code จะเสนอให้ติดตั้งให้ **Reformat with Black** ใน Find Action จะจัดรูปแบบด้วย Black ไม่ว่าโปรเจกต์จะตั้งค่าอะไรไว้ Black จะทำงานเมื่อบันทึกหากเปิด **Run on save** ของตัวมันเองหรือเปิด **Format on save** ของตัวแก้ไขโค้ด หากไม่มี `[tool.black]` (ค้นหาตามวิธีของ Black: ข้าม `pyproject.toml` ที่ไม่มีตารางนี้ขึ้นไปจนถึง root ของ repository) หรือการตั้งค่าผู้ใช้ Black จะใช้ความยาวบรรทัดตามที่ระบุข้างต้นเช่นกัน ไฟล์ที่การตั้งค่า Black ยกเว้นไว้ (`force-exclude`) จะไม่ถูกเปลี่ยนแปลง และ Black รุ่นก่อน 23.11 จะจัดรูปแบบทั้งไฟล์แทนที่จะทำเฉพาะส่วนที่เลือก
+
+**Optimize Imports** (`⌃⌥O` / `Ctrl+Alt+O`) จัดเรียง import ภายใต้การตั้งค่า Ruff เซิร์ฟเวอร์ Ruff จะเป็นผู้ทำและปล่อย import ที่ไม่ได้ใช้ไว้ตามเดิม (fix-all ของ Ruff จะลบออกให้) นอกเหนือจากนั้น IDE จะรัน `ruff check --extend-select I --fixable I,F401 --fix` บนไฟล์ ซึ่งจะลบ import ที่ไม่ได้ใช้ออกด้วย เว้นแต่กฎ Ruff ของคุณจะยกเว้น F401 โดยต้องมี Ruff ติดตั้งไว้ เช่นเดียวกันกับ Optimize imports on save, ก่อน commit และใน Code Cleanup
+
+**Rearrange Code** (ใน Find Action หรือเมนู Code) จัดเรียงเมธอดของทุกคลาสในไฟล์: `__new__`, `__init__` และ `__post_init__`, dunder methods อื่น ๆ, public methods, `_protected` และ `__private` ตามลำดับ โดยแต่ละกลุ่มยังคงลำดับเดิมไว้ docstring และแอตทริบิวต์ของคลาสที่อยู่ก่อนเมธอดแรกจะอยู่กับที่; เมธอดจะย้ายพร้อมกับ decorator และบรรทัดคอมเมนต์ที่อยู่เหนือมันโดยตรง และนิยามที่ใช้ชื่อเดียวกัน (property กับ setter, `@overload` stubs) จะย้ายไปด้วยกัน คลาสจะไม่ถูกจัดเรียงหากการย้ายอาจเปลี่ยนการทำงาน: มีคำสั่งอื่น คอมเมนต์เดี่ยว หรือเครื่องหมาย `# region` / `# fmt: off` แทรกระหว่างเมธอด หรือมี decorator, default value หรือ annotation ที่อ้างถึงชื่อเมธอดอื่นในคลาส ไฟล์ที่มี syntax error จะไม่ถูกจัดเรียง
+
+## การรันและทดสอบ
+
+OpenIDEA ตรวจจับ run configuration ในโฟลเดอร์ที่มี `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini`, `manage.py` หรือ virtualenv ของโปรเจกต์:
+
+| การตั้งค่า            | เมื่อใด                                                                                                                                                              |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `python -m <package>` | แพ็กเกจใน root ของโปรเจกต์หรือ `src/` มีไฟล์ `__main__.py`                                                                                                           |
+| `pytest`              | โปรเจกต์ใช้ pytest: มี `pytest.ini`, `tox.ini`, `conftest.py`, `[tool:pytest]` ใน `setup.cfg`, มี pytest ใน `pyproject.toml` หรือไฟล์ requirements หรือในสภาพแวดล้อม |
+| `manage.py runserver` | มีไฟล์ `manage.py` (Django)                                                                                                                                          |
+| `manage.py test`      | มีไฟล์ `manage.py` (เทสต์ Django)                                                                                                                                    |
+
+เครื่องมือจะรันผ่านตัวจัดการของโปรเจกต์: `uv run` เมื่อมี `uv.lock`, `poetry run` เมื่อมี `poetry.lock`, `pdm run` เมื่อมี `pdm.lock`, เครื่องมือของ `.venv` หรือ `venv`, หรือ `pixi run` สำหรับสภาพแวดล้อม pixi เมื่อคุณเลือก interpreter ในการตั้งค่า การตั้งค่ารันจะใช้ตัวนั้นโดยตรง
+
+เมื่อ interpreter นั้นเป็นของสภาพแวดล้อม conda การรัน การทดสอบ และการดีบักจะได้รับค่าที่ `conda activate` กำหนดให้: `CONDA_PREFIX`, `CONDA_DEFAULT_ENV` และโฟลเดอร์ของสภาพแวดล้อมที่ด้านหน้าสุดของ `PATH` (บน Windows จะรวม `Library\bin` ซึ่งเก็บ DLL ที่แพ็กเกจอย่าง numpy โหลดด้วย) ทั้งนี้สคริปต์ `etc/conda/activate.d` ของสภาพแวดล้อมจะไม่ถูกรัน ดังนั้นตัวแปรที่สคริปต์เหล่านั้นตั้ง (เช่น `GDAL_DATA` หรือ `JAVA_HOME`) จะไม่มี; ให้เพิ่มลงในตัวแปรสภาพแวดล้อมของ run configuration เอง
+
+ในตัวแก้ไขโค้ด ไอคอนที่ gutter สามารถรันหรือดีบัก:
+
+- บล็อก `if __name__ == "__main__":` ของไฟล์
+- ฟังก์ชัน `test_*` และคลาส `Test*` ของ pytest
+- คลาสย่อยของ `unittest.TestCase` และเมธอดเทสต์ของมัน
+
+ไฟล์เทสต์สามารถรันด้วย pytest ได้แม้โปรเจกต์จะไม่ได้ประกาศการตั้งค่าเทสต์ไว้ (`python -m pytest` ด้วย project interpreter ดังนั้นต้องมี pytest ติดตั้งอยู่ในนั้น) ในโปรเจกต์ Django เทสต์ `TestCase` ยังรันด้วย `manage.py test` ได้ด้วย ผลลัพธ์ของ pytest และตัวรัน unittest ของ Django จะแสดงในแผนผังการทดสอบ ซึ่ง **Rerun Failed Tests** จะรันเฉพาะส่วนที่ล้มเหลว
+
+คุณยังสามารถสร้างการตั้งค่า **Python** (สคริปต์หรือโมดูล), **pytest** และ **Django tests** ได้ใน **Run › Edit Configurations…** ดู [Run configurations](/th/guide/run) และ [การทดสอบ](/th/guide/testing)
+
+| คำสั่ง                      | macOS | Windows / Linux  |
+| --------------------------- | ----- | ---------------- |
+| Run Context Configuration   | `⌃⇧R` | `Ctrl+Shift+F10` |
+| Debug Context Configuration | `⌃⇧D` | ไม่มี            |
+
+Run with Coverage ใช้ coverage.py ใน project interpreter และ Profile ใช้ yappi, py-spy หรือ cProfile ใน standard library เมื่อขาดเครื่องมือใด IDE จะแจ้งให้ทราบและเสนอคำสั่งติดตั้ง (เช่น `uv add --dev coverage` ในโปรเจกต์ uv) ดู [Coverage](/th/guide/coverage) และ [Profiler](/th/guide/profiler)
+
+Jupyter notebooks (`.ipynb`) รันบน Python interpreter; ดู [Notebooks](/th/guide/notebook)
+
+### กราฟ (Plots)
+
+กราฟ matplotlib จากการรัน การดีบัก และ Python Console จะส่งไปยังหน้าต่างเครื่องมือ **Plots** (ด้านขวา) แทนหน้าต่างของ matplotlib เอง: `plt.show()` จะเพิ่มกราฟที่เปิดอยู่ทั้งหมด และ `Figure.show()` จะเพิ่มกราฟนั้น หน้าต่างนี้เก็บกราฟล่าสุดไว้ 100 รูป; คุณสามารถบันทึกเป็น PNG คัดลอกไปยังคลิปบอร์ด หรือลบทิ้งได้
+
+- การรันที่กำหนด `MPLBACKEND` เองจะยังคงใช้ backend ของตัวเอง รวมถึงค่าที่สืบทอดมาจาก login shell หรือ `.envrc` ของโปรเจกต์ แต่บรรทัด `backend:` ใน `matplotlibrc` จะถูกเขียนทับ
+- ระบบหา backend ของ IDE ผ่าน `PYTHONPATH` ดังนั้นโปรเซสลูกที่ตัด `PYTHONPATH` ทิ้งแต่ยังเก็บ `MPLBACKEND` ไว้ (`python -I` หรือ `subprocess` ที่แทนที่ `env`) จะไม่สามารถ import ได้; ให้ยกเลิกการตั้งค่า `MPLBACKEND` สำหรับโปรเซสนั้น
+- ปิดการใช้งานได้ที่ **Show plots in tool window** ใน **Settings › Languages & Frameworks › Python Interpreter**
+
+## การดีบัก
+
+การดีบัก Python ใช้ debugpy หากยังไม่ได้ติดตั้งเมื่อคุณเริ่มเซสชันดีบัก OpenIDEA จะเสนอให้ติดตั้งให้ IDE จะเก็บสำเนาส่วนตัวของ debugpy ไว้ในโฟลเดอร์ tools และโหลดเข้าไปยัง interpreter ใดก็ตามที่รันโปรแกรมของคุณ คุณจึงไม่จำเป็นต้องติดตั้ง debugpy ในสภาพแวดล้อมของโปรเจกต์
+
+- สามารถดีบักสคริปต์, โมดูล `python -m` และ console scripts เช่น `pytest` หรือ `uvicorn` ได้ โปรแกรมที่เริ่มผ่าน `uv run`, `poetry run`, `pdm run`, `pipenv run`, `hatch run` หรือ `rye run` จะรันในสภาพแวดล้อมของตัวจัดการนั้น
+- การดีบัก `manage.py` จะเปิดใช้งานการรองรับ Django ใน debugpy ให้อัตโนมัติ
+- การตั้งค่าที่รันบน SSH, Docker หรือ Compose run target สามารถดีบักบน target นั้นได้: โปรแกรมจะเริ่มภายใต้ debugpy บน target และ debugger จะแนบเข้าไปโดยจับคู่โฟลเดอร์โปรเจกต์กับโฟลเดอร์บน target บนโฮสต์ SSH ตัว debugpy จะฟังบน loopback interface ของโฮสต์และ IDE จะเชื่อมต่อผ่านการเชื่อมต่อ SSH เมื่อ interpreter ของโฮสต์ไม่มี debugpy ตัว IDE จะอัปโหลดสำเนาของตัวเองไปที่ `~/.openidea/debug` บนโฮสต์ (หนึ่งครั้งต่อ debugpy หนึ่งเวอร์ชัน) เช่นเดียวกับ `debugpy --listen` ผู้ใช้อื่นบนโฮสต์สามารถเชื่อมต่อพอร์ตนั้นได้จนกว่า debugger จะแนบเข้าไปเสร็จ
+- **Attach to Process…** (`⌥⇧F5` / `Ctrl+Alt+F5`) แสดงรายการโปรเซส Python บนเครื่องภายใต้ **Python (debugpy)**
+- การตั้งค่า **Python Remote Debug (debugpy)** ใช้แนบกับโปรเซสที่เริ่มด้วย `python -m debugpy --listen` บนเครื่องนี้หรือเครื่องอื่น พร้อมการจับคู่ root ระหว่างเครื่องและปลายทาง
+- การตั้งค่า **Python Debug Server** ทำงานในทิศทางตรงกันข้าม: IDE จะเป็นฝ่ายรอรับการเชื่อมต่อ และโปรแกรมจะเชื่อมเข้ามาด้วย `import debugpy; debugpy.connect(("localhost", 5678)); debugpy.wait_for_client()` ซึ่งใช้ได้จากคอนเทนเนอร์หรือเครื่องอื่นด้วย ให้ติดตั้ง debugpy เวอร์ชันเดียวกับ debugger ของ IDE ในที่ที่โปรแกรมรัน; คอนโซล Debug จะเตือนเมื่อเวอร์ชันต่างกัน การตั้งค่า `attach` ที่มี `"listen"` ของ VS Code จะถูกนำเข้าเป็นการตั้งค่านี้; โดย `listen.host` `0.0.0.0` คือจุดที่ VS Code bind จึงถูกนำเข้าเป็น `localhost` สำหรับโปรแกรมในคอนเทนเนอร์หรือเครื่องอื่น ให้ตั้งค่าชื่อโฮสต์ของ IDE เป็นแอดเดรสที่โปรแกรมนั้นติดต่อถึง เช่น `host.docker.internal`
+
+ตัวเลือก:
+
+- **Settings › Build, Execution, Deployment › Python Debugger**: **Attach to subprocess automatically while debugging** และ **Gevent compatible**
+- **Settings › Build, Execution, Deployment › Debugger › Stepping**: **Do not step into library scripts** (`justMyCode` ของ debugpy)
+
+ดู [การดีบัก](/th/guide/debugging) สำหรับ breakpoint, การ step โค้ด และหน้าต่างเครื่องมือดีบัก
+
+## การรองรับเฟรมเวิร์ก
+
+Django มีการตั้งค่า `manage.py runserver` และ `manage.py test`, รูปแบบการตั้งค่า **Django tests** (target, settings module, options), การรันเทสต์ `TestCase` เดี่ยวจาก gutter และโหมด Django ในตัวดีบัก เฟรมเวิร์กอื่น ๆ รันเหมือนสคริปต์หรือ console script ทั่วไป ยกเว้น Flask และ FastAPI ด้านล่าง
+
+### Flask และ FastAPI
+
+การตั้งค่า **Flask server** จะรัน `python -m flask run` โดยกำหนด `FLASK_APP` และ `FLASK_DEBUG` ซึ่ง Flask ทุกเวอร์ชันอ่านได้: **Application** คือค่า `FLASK_APP` (โมดูลหรือไฟล์ และสามารถระบุตัวแอปหรือ factory ได้ เช่น `hello:create_app()`; หากปล่อยว่างจะค้นหา `app.py` หรือ `wsgi.py`), **Debug mode** ตั้งค่า `FLASK_DEBUG=1` (ตัว reloader และ debugger ในเบราว์เซอร์) ส่วน **Host**, **Port** และ **Additional options** จะส่งไปยัง `flask run` การตั้งค่า **FastAPI** จะรัน `python -m uvicorn <module:app>` พร้อม **Reload on code changes** (`--reload`), **Host**, **Port** และตัวเลือก uvicorn เพิ่มเติม ทั้งคู่ใช้ตัวเลือก Interpreter ของการตั้งค่า Python และดีบักด้วย debugpy; breakpoint ในเทมเพลต Jinja2 ใช้งานได้ภายใต้ Flask
+
+ภายใต้ตัวดีบัก Flask จะรันด้วย `--no-debugger` เพื่อให้ข้อยกเว้นส่งถึง debugpy แทน debugger ในเบราว์เซอร์ เมื่อใช้ reloader คำขอจะถูกจัดการโดยโปรเซสลูก: breakpoint จะหยุดที่นั่นเมื่อเปิด **Attach to subprocess automatically while debugging** (ค่าเริ่มต้น ภายใต้ **Settings › Build, Execution, Deployment › Python Debugger**); หากปิดไว้ การดีบักจะรันโดยไม่มี reloader (`--no-reload`, ไม่มี `--reload`)
+
+ไฟล์ระดับบนสุดอย่าง `app.py`, `wsgi.py`, `main.py` หรือ `app/main.py` (รวมถึงใต้ `src/`) ที่กำหนด `Flask(...)` หรือ `FastAPI(...)` (หรือ `flask.Flask(...)`, `fastapi.FastAPI(...)`) ให้กับตัวแปรระดับโมดูล จะถูกตรวจจับการตั้งค่าเหล่านี้อัตโนมัติ (`flask run` พร้อม `FLASK_APP=app`, `uvicorn app.main:app --reload`) แอปที่สร้างภายในฟังก์ชัน factory จะไม่ถูกตรวจจับ ให้เพิ่มการตั้งค่าด้วยตัวเอง ทั้งนี้การตรวจจับไม่ได้ตรวจสอบว่าติดตั้ง Flask หรือ uvicorn ไว้หรือไม่
+
+### เทมเพลต Django
+
+ไฟล์ HTML และไฟล์ข้อความในโฟลเดอร์ `templates` ของโปรเจกต์ Django (โปรเจกต์ที่มี `manage.py` อยู่เหนือขึ้นไป) จะเปิดเป็นไฟล์ **Django Template**: แท็กเทมเพลต ตัวแปร ฟิลเตอร์ และคอมเมนต์จะได้รับการเน้นสีไวยากรณ์ซ้อนบน HTML และแท็กบล็อก (`{% block %}`, `{% if %}`, `{% for %}`, `{% with %}` และแท็กอื่น ๆ ของ Django และไลบรารี contrib) สามารถพับ (fold), ย่อหน้าเนื้อหา และเน้นสีแท็กปิดคู่กันได้ การพิมพ์ `{%`, `{{` หรือ `{#` จะปิดคู่ให้อัตโนมัติ การพิมพ์แท็กบล็อกเสร็จจะเพิ่มแท็กปิดให้ และ `{% end` จะเติมแท็กปิดของบล็อกที่เปิดอยู่ **Comment with Line Comment** จะใส่แต่ละบรรทัดใน `{# … #}` ของตัวเอง และ **Comment with Block Comment** ข้ามหลายบรรทัดจะใช้ `{% comment %}` ส่วน HTML language server และ Emmet จะทำงานในส่วน markup ระหว่างแท็กเหล่านั้น
+
+เมื่อติดตั้ง **Django Template LSP** (`djlsp` จาก **Settings › Languages & Frameworks › Language Servers**) แท็กเทมเพลต ฟิลเตอร์ ชื่อเทมเพลต (`{% extends %}`, `{% include %}`), static files และ URL names ของโปรเจกต์จะเติมคำอัตโนมัติ แสดงเอกสารประกอบเมื่อ hover และ **Go to Declaration** จะเปิดเทมเพลตหรือซอร์สโค้ด Python ของแท็กนั้น โดยอ่านข้อมูลจากการรัน Django ด้วย project interpreter จึงต้องติดตั้ง Django ไว้ในนั้น
+
+ไฟล์ HTML ในตำแหน่งอื่นที่มีแท็ก Django จะแสดงแบนเนอร์ให้สลับเป็น Django Template หรือคงไว้เป็น HTML โดยการเลือกใดก็ตามจะบันทึกเป็น **Override File Type** ของไฟล์นั้น
+
+### เทมเพลต Jinja2
+
+ไฟล์ `.jinja`, `.jinja2` และ `.j2` จะเปิดเป็นเทมเพลต Jinja2 นามสกุลก่อนหน้านั้นจะเป็นตัวกำหนดสิ่งที่อยู่ระหว่างแท็ก: `page.html.j2`, `base.html.jinja` และชื่อ `.html.*` / `.htm.*` อื่น ๆ จะเป็นไฟล์ **Jinja2 HTML** ส่วนชื่ออื่นใด (`nginx.conf.j2`, `values.yaml.jinja2`, `base.jinja`) จะเป็น **Jinja2 Template** แบบข้อความธรรมดา แท็ก นิพจน์ ฟิลเตอร์ และคอมเมนต์จะได้รับการเน้นสีไวยากรณ์ คำสั่งบล็อก (`{% block %}`, `{% if %}`, `{% for %}`, `{% macro %}` และอื่น ๆ) สามารถพับและย่อหน้าเนื้อหาได้ พร้อมเติมคำสำหรับแท็ก ฟิลเตอร์ และ test ของ Jinja การพิมพ์ `%` ระหว่างวงเล็บปีกกาจะสร้าง `{% %}` ส่วน **Comment with Line Comment** และ **Comment with Block Comment** ใช้ `{# … #}` ในไฟล์ Jinja2 HTML ส่วน markup จะได้รับการเน้นสีด้วย แท็กจะปิดและเปลี่ยนชื่อคู่กัน และ HTML language server กับ Emmet จะทำงานระหว่างแท็กเทมเพลต การดีบัก Python จะหยุดที่ breakpoint ได้ในทั้งสองแบบ หากต้องการเปิดไฟล์อื่นเป็นเทมเพลต Jinja2 เช่น `base.jinja` ที่เก็บ HTML ให้ใช้ **Override File Type** ของไฟล์นั้น
+
+ไฟล์ `.html` ใต้โฟลเดอร์ `templates` จะเปิดเป็น Jinja2 HTML ด้วยเช่นกันเมื่อโปรเจกต์ระบุ `flask`, `quart`, `fastapi`, `starlette` หรือ `jinja2` ไว้ใน `pyproject.toml`, `requirements*.txt`, `Pipfile`, `setup.cfg` หรือ `setup.py` ในโฟลเดอร์ที่ใกล้ที่สุดเหนือขึ้นไป (โฟลเดอร์ที่ระบุ `django` หรือมี `package.json` หรือ `.git` จะสิ้นสุดการค้นหา) โปรเจกต์ Django (`manage.py`) จะคงไว้เป็นเทมเพลต Django และ **Override File Type** มีผลเหนือกว่าทั้งสองกรณี
+
+ในเทมเพลต Jinja2 ชื่อเทมเพลตของ `{% extends %}`, `{% include %}`, `{% import %}` และ `{% from %}` จะเติมคำอัตโนมัติ และ ⌘-click / **Go to Declaration** จะเปิดไฟล์นั้น เช่นเดียวกับชื่อใน `render_template`, `stream_template`, `get_template`, `select_template` และ `TemplateResponse` ของ Python รวมถึง `render(request, …)`, `render_to_string` และ `template_name` ของ Django ชื่อจะค้นหาเทียบกับโฟลเดอร์ `templates` ของไฟล์เองก่อน จากนั้นจึงดูโฟลเดอร์ที่ใกล้ที่สุด; โดยไม่อ่าน `template_folder` แบบกำหนดเอง
+
+### Celery
+
+การตั้งค่า **Celery** (**Run › Edit Configurations…**) จะรัน worker ด้วยคำสั่ง `python -m celery -A <app> worker` พร้อม Celery Beat scheduler เมื่อเปิด **Run Beat scheduler** (`-B`) ในโหมด **Enqueue task** จะส่งหนึ่ง task ไปยัง broker ด้วย `celery call`: โดยระบุโมดูลและชื่อของ task, อาร์กิวเมนต์เป็นรายการ JSON และคีย์เวิร์ดอาร์กิวเมนต์เป็นออบเจกต์ JSON ค่า **Parameters** จะต่อท้ายคำสั่ง (`--loglevel INFO`, `-P solo`) ทั้งสองแบบรันบน project interpreter และสามารถดีบักได้; breakpoint ใน task จะหยุดในโปรเซส pool ของ worker เมื่อเปิด **Attach to subprocess automatically while debugging**
+
+- เมื่อ **Celery app** ว่างไว้ task จะถูกส่งโดยใช้โมดูลของตัวมันเองเป็น app (`-A proj.tasks`) ส่วน task ที่ประกาศด้วย `@shared_task` ในโมดูลที่ไม่ได้ import ตัว app จำเป็นต้องตั้งค่า **Celery app** (`proj`)
+- บน Windows ตัว prefork pool ค่าเริ่มต้นไม่ทำงาน: ให้เพิ่ม `-P solo` ใน **Parameters** นอกจากนี้ Celery ยังปฏิเสธ `-B` บน Windows ด้วย จึงต้องรัน Beat แยกเป็นโปรเซสของตัวเอง (`celery -A proj beat`) แทนการใช้ **Run Beat scheduler**
+- โปรเซส pool แต่ละตัวที่ตัวดีบักแนบเข้าไปจะแสดงเป็นเซสชันดีบักแยกกัน หากใช้ `-P solo` ตัว task จะรันในโปรเซส worker เอง จึงมีเพียงเซสชันเดียว
+
+## ข้อจำกัด
+
+- รันตัวตรวจสอบชนิดข้อมูลได้ครั้งละหนึ่งตัวเท่านั้น Ruff จะรันเฉพาะในโปรเจกต์ที่มีการตั้งค่า Ruff
+- ระบบวิเคราะห์โค้ดและการแจ้งเตือนข้อผิดพลาดมาจาก language server; IDE ไม่มีการวิเคราะห์โค้ด Python ของตัวเอง
+- Coverage และ profiling ต้องมี coverage.py (และ yappi หรือ py-spy สำหรับ profiler ที่ดีกว่า) ในสภาพแวดล้อมของคุณ; IDE ไม่ได้เก็บสำเนาของเครื่องมือเหล่านี้ไว้เอง
+- ไอคอนรันที่ gutter มาจากการสแกนตามบรรทัด ดังนั้นโครงสร้างเทสต์ที่ไม่ปกติอาจไม่ได้รับไอคอน แต่ยังสามารถรันผ่านการตั้งค่า pytest ได้ตามปกติ

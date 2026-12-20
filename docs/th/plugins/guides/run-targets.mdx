@@ -1,0 +1,341 @@
+---
+title: "Run targets"
+description: "เพิ่ม run configuration, แปลงผลลัพธ์การทดสอบเป็น test tree, สั่งรันจากโค้ด, ครอบการรันในคอนเทนเนอร์ด้วย run target และรันโปรแกรมที่ได้รับอนุญาต"
+---
+
+ทุกสิ่งที่ปลั๊กอินรันจะผ่าน capability `process:<program>`: ผู้ใช้เป็นผู้อนุญาตโปรแกรม,
+IDE จะปักหมุด (pin) ด้วยพาธแบบสัมบูรณ์และ content hash และตรวจสอบซ้ำก่อนเริ่มรันทุกครั้ง นอกจากนั้น ปลั๊กอินยังสามารถ:
+
+| เป้าหมาย                                                           | ใช้งาน                                                            | API        |
+| ------------------------------------------------------------------ | ----------------------------------------------------------------- | ---------- |
+| เสนอคำสั่งตายตัวเมื่อโปรเจกต์มีไฟล์บ่งชี้ (marker file)            | `[[contributes.runDetectors]]` (ไม่ต้องเขียนโค้ด)                 | 1.0        |
+| คำนวณ configuration ของโปรเจกต์ด้วยโค้ด                            | `[[contributes.runConfigurations]]` + export `run-configurations` | 1.4        |
+| กำหนด environment และ debugger ให้กับ configuration                | export `launch-configurations`                                    | 1.9        |
+| ตั้งค่าโหมดเอาต์พุตเริ่มต้นเป็น PTY หรือแบบ pipe ให้ configuration | export `execution-configurations` / `runDetectors.outputMode`     | 1.18       |
+| ทำ completion ในช่อง Arguments ของ configuration ของตัวเอง         | export `run-configuration-completion`                             | 1.18       |
+| แปลงเอาต์พุตการทดสอบเป็น test tree ของ IDE                         | export `test-results`, `framework = "plugin"`                     | 1.4        |
+| สั่งรัน configuration ของตัวเองจากคำสั่ง                           | `host::start_run` / `host::start_run_with_options` (WIT `run`)    | 1.4 / 1.18 |
+| ทำให้ทุกการรันของโปรเจกต์ผ่านตัวครอบ (เช่น DDEV, คอนเทนเนอร์)      | `host::register_run_target` (WIT `run-targets`)                   | 1.4        |
+| ตรวจสอบ runtime ของตัวครอบก่อนเปิดรันแต่ละครั้ง                    | export `run-target-validation`                                    | 1.5        |
+| รันโปรแกรมและอ่านเอาต์พุต                                          | `Project::run_process`, `host::run_command`, `host::start`        | 1.0 / 1.3  |
+
+## Run detectors
+
+Run detector คือ configuration แบบคงที่ซึ่งจะถูกเสนอในโปรเจกต์ที่มีไฟล์บ่งชี้อย่างน้อยหนึ่งไฟล์อยู่ที่ root:
+
+```toml
+[[contributes.runDetectors]]
+id = "forge-test"
+name = "forge test"
+files = ["foundry.toml"]     # เสนอในโปรเจกต์ที่มีไฟล์ใดๆ เหล่านี้อยู่ที่ root
+command = "forge"            # โปรแกรมเดียว; กลายเป็น capability process:forge
+args = ["test"]
+test = true                  # ผลลัพธ์จะส่งไปยัง test tree
+# framework = "plugin"       # API 1.4: แปลงเอาต์พุตด้วย export test-results
+```
+
+Configuration นี้จะปรากฏในรายการที่ตรวจพบเมื่อ `process:<command>` ได้รับอนุญาต
+และจะเริ่มรันโปรแกรมที่ได้รับอนุมัติ ไม่จำเป็นต้องเขียนโค้ด
+
+## Configuration จากโค้ด
+
+เมื่อ configuration ขึ้นอยู่กับเนื้อหาของโปรเจกต์ (เช่น สคริปต์ใน `package.json`)
+ให้ประกาศไฟล์บ่งชี้และ export `run-configurations`:
+
+```toml
+engines.openidea = "^1.4"
+
+[capabilities]
+required = ["process:openidea-example-tests"]
+
+[[contributes.runConfigurations]]
+files = ["example.tests"]   # ไฟล์บ่งชี้ 1–16 ไฟล์; export จะถูกเรียกถามเมื่อมีไฟล์เหล่านี้อยู่เท่านั้น
+```
+
+```rust
+use openidea_plugin::{PluginRunConfiguration, RunConfigurations, register_plugin};
+
+impl RunConfigurations for TestRunner {
+    fn configurations(&mut self, _root: &str) -> Vec<PluginRunConfiguration> {
+        vec![PluginRunConfiguration {
+            id: "tests".into(),
+            name: "Example tests".into(),
+            program: "openidea-example-tests".into(),   // ชื่อ process: ที่ประกาศและได้รับอนุญาตแล้ว
+            test: true,
+            framework: Some("plugin".into()),
+            ..Default::default()
+        }]
+    }
+}
+
+register_plugin!(TestRunner, run_configurations);
+```
+
+`PluginRunConfiguration` แต่ละตัวมี `id`, `name`, `program`, `args`, `cwd` เสริมที่ต้องอยู่ภายในโปรเจกต์,
+`test` และ `framework` เสริม ให้คืนค่ารายการทั้งหมดสำหรับ root ของโปรเจกต์ โดยจะถูกรีเฟรชเมื่อมีการลิสต์ configuration
+โฮสต์เก็บได้สูงสุด 1,000 รายการ / 4 MiB, จะคงรายการที่ถูกต้องล่าสุดไว้หาก export ล้มเหลว
+และจะไม่เสนอรายการที่โปรแกรมยังไม่ได้รับอนุมัติ export นี้ทำงานโดยไม่มีหน้าต่างจึงไม่สามารถเปิด prompt ถามผู้ใช้ได้
+
+## Environment และ debugger
+
+ตั้งแต่ API 1.9 เป็นต้นมา ให้ export `launch-configurations` แทน (`LaunchConfigurations` ลงทะเบียนเป็น
+`launch_configurations`) เพื่อกำหนด environment และ debugger ให้กับแต่ละ configuration
+IDE จะใช้ตัวนี้เมื่อ component export ทั้งสองแบบ
+
+```rust
+use openidea_plugin::{Debugger, LaunchConfigurations, PluginLaunchConfiguration, PluginRunConfiguration};
+
+impl LaunchConfigurations for Functions {
+    fn launch_configurations(&mut self, _root: &str) -> Vec<PluginLaunchConfiguration> {
+        vec![PluginLaunchConfiguration {
+            config: PluginRunConfiguration {
+                id: "func".into(),
+                name: "Functions host".into(),
+                program: "func".into(),
+                args: vec!["start".into(), "--dotnet-isolated-debug".into()],
+                ..Default::default()
+            },
+            env: vec![("FUNCTIONS_WORKER_RUNTIME".into(), "dotnet-isolated".into())],
+            debugger: Some(Debugger::AttachChild { kind: "dotnet".into(), command_contains: None }),
+        }]
+    }
+}
+
+register_plugin!(Functions, launch_configurations);
+```
+
+- `env` เพิ่มตัวแปรได้สูงสุด 64 ตัวเข้าสู่ environment ของการรัน เช่นเดียวกับคำสั่ง `process`
+  ทำได้แค่เพิ่มเท่านั้น: ชื่อที่มีอยู่แล้วใน environment ของ IDE เอง (`PATH`, …) จะทำให้ทั้งรายการไม่ถูกต้อง
+- `debugger: None` คงค่าเริ่มต้นไว้: Debug จะอนุมาน debugger จากไฟล์ซอร์สโค้ดใน `args`
+- `Debugger::Launch { language }` สั่งรัน `program` ภายใต้ debugger ของภาษานั้น (`[debugger]` ของภาษานั้น)
+  สำหรับโปรแกรมที่อาร์กิวเมนต์ไม่ได้ระบุชื่อไฟล์ซอร์สโค้ด
+- `Debugger::AttachChild { kind, command_contains }` ทำให้ Debug รัน configuration เหมือนกับ Run
+  แล้ว attach เข้ากับโปรเซสแรกของชนิดนั้น (`dotnet`, `node`, `python`, `go` หรือ `native`
+  เหมือนใน Attach to Process) ที่การรันนั้นสร้างขึ้น โดยอาจกรองเฉพาะโปรเซสที่ command line มี `command_contains`
+  เฉพาะโปรเซสของการรันนั้นเท่านั้นที่จะถูกพิจารณา IDE จะรอระหว่างที่ยังรันอยู่ได้สูงสุด 1 นาที
+  หากไม่พบโปรเซสที่ตรงกัน การรันจะดำเนินต่อไปโดยไม่มี debugger
+
+## ผลลัพธ์การทดสอบ (Test results)
+
+เมื่อกำหนด `framework = "plugin"` (บน detector หรือบน configuration ที่ส่งคืน) IDE จะส่งเอาต์พุตของการรันไปยัง export
+`test-results` ให้ลงทะเบียน `test_results` และ implement `TestResults`:
+
+```rust
+use openidea_plugin::{PluginTestEvent, TestFailed, TestPassed, TestResults, TestStart};
+
+impl TestResults for TestRunner {
+    fn parse(&mut self, _config: &str, chunk: &str) -> Vec<PluginTestEvent> {
+        self.pending.push_str(chunk);           // chunk อาจไม่ได้จบด้วยทั้งบรรทัด
+        let mut events = vec![];
+        while let Some(end) = self.pending.find('\n') {
+            let line: String = self.pending.drain(..=end).collect();
+            let Some((kind, name)) = line.trim().split_once(' ') else { continue };
+            let id = name.to_owned();
+            match kind {
+                "start" => events.push(PluginTestEvent::TestStarted(TestStart { id, parent: None, name: name.into(), location: None })),
+                "pass" => events.push(PluginTestEvent::Passed(TestPassed { id, duration_ms: None })),
+                "fail" => events.push(PluginTestEvent::Failed(TestFailed {
+                    id, duration_ms: None, message: "failed".into(), expected: None, actual: None, location: None,
+                })),
+                _ => {}
+            }
+        }
+        events
+    }
+
+    fn select_tests(&mut self, config: &str, tests: &[Vec<String>]) -> Option<Vec<String>> {
+        // argv ทดแทนทั้งหมดเพื่อรันเฉพาะเทสต์เหล่านี้; None เมื่อไม่รองรับ
+        (config == "tests" && tests.iter().all(|p| p.len() == 1)).then(|| tests.iter().map(|p| p[0].clone()).collect())
+    }
+}
+```
+
+- `parse(config, chunk)` จะได้รับ ID แบบสั้นของ configuration และ chunk ของเอาต์พุตตามลำดับ
+  ซึ่งไม่จำเป็นต้องลงท้ายด้วยการขึ้นบรรทัดใหม่ จึงควรเก็บส่วนที่ยังไม่จบบรรทัดค้างไว้ระหว่างการเรียก
+- Event ที่มี: `SuiteStarted`, `TestStarted`, `Passed`, `Failed` (พร้อม `expected` / `actual` สำหรับการเปรียบเทียบ),
+  `Skipped`, `Output` โดย Test ID มีขอบเขตเฉพาะในการรันนั้น และ parent ต้องมีอยู่ก่อนแล้ว
+  ตำแหน่ง (location) เป็นพาธสัมบูรณ์ในโปรเจกต์ บรรทัดแบบ 0-based คอลัมน์แบบ UTF-16 และระยะเวลาเป็นมิลลิวินาที
+- แต่ละรอบทำงานภายใต้งบประมาณเวลาของ editor provider และส่งคืนได้สูงสุด 10,000 events / 4 MiB
+  หาก parser หายไป ล้มเหลว หรือส่งค่าไม่ถูกต้อง การรันนั้นจะสลับไปใช้ parser ในตัวแทน
+- `select_tests(config, tests)` รับพาธชื่อจาก test tree (จาก parent suite ไปยัง test ตามที่แสดงใน tree)
+  และคืนค่าลิสต์อาร์กิวเมนต์**ทั้งหมด**ที่ใช้รันเฉพาะเทสต์เหล่านั้น ทำให้ปุ่ม **Rerun Failed Tests**
+  และ **Run** / **Debug** บนรายการใน test tree ใช้งานได้ ค่าเริ่มต้นคืนค่า `None` (ไม่รองรับการเลือก)
+
+## สั่งรันจากโค้ด
+
+`host::start_run(config, &args, debug)` (API 1.4) เริ่มรัน configuration หนึ่งของปลั๊กอินนี้
+(ID ของ detector หรือตัวที่ export ส่งคืน; ใช้ได้ทั้ง ID แบบสั้นหรือ `plugin:<plugin-id>:<config-id>`)
+ใน tool window **Run** ของหน้าต่างที่เรียก โดยต่อท้ายด้วย `args`
+เมธอดจะคืนค่า operation ID และจะมี event `run-exited` พร้อม `{id, config, status, killed}` ตามมา
+ซึ่งส่งตรงไปยังปลั๊กอินเจ้าของแม้ไม่ได้สมัครรับไว้ ปลั๊กอิน test runner
+ที่ปุ่ม gutter ส่งชื่อเทสต์เป็นอาร์กิวเมนต์สามารถเขียนได้แบบนี้:
+
+```rust
+fn run_command(&mut self, _id: &str, _ctx: &Invocation, arg: Option<&str>) -> Result<Option<String>, Error> {
+    let args = arg.into_iter().map(str::to_owned).collect::<Vec<_>>();
+    host::start_run("tests", &args, false).map(Some)
+}
+```
+
+IDE จะจัดการ Stop, Rerun และการจัดการ target เอง พร้อมตรวจสอบโปรแกรมที่ได้รับอนุญาตตอนเปิดรันและตอนรันซ้ำ
+โหมด Debug จะใช้ debugger ของไฟล์ซอร์สโค้ดที่ระบุในอาร์กิวเมนต์ (หรือตัวที่เลือกไว้ใน configuration ที่บันทึกไว้)
+และจะคืนค่า `invalid` หากไม่มี เรียกใช้ได้เฉพาะจากคำสั่งหรือ event เท่านั้น ไม่สามารถเรียกจาก activation หรือ provider ได้
+
+### เอาต์พุตแบบ Pipe เทียบกับ PTY (API 1.18)
+
+โดยค่าเริ่มต้น run configuration ของปลั๊กอินจะใช้ pipe ของ `stdout` และ `stderr` แยกกันใน Run console
+(`OutputMode::Pipes`) รวมถึงปลั๊กอินทั้งหมดก่อน 1.18 ปลั๊กอินบน API 1.18+ สามารถ:
+
+- ประกาศ `outputMode = "pty"` บนรายการ `[[contributes.runDetectors]]` ที่ไม่ใช่ test หรือ export
+  `execution-configurations` (`ExecutionConfigurations` ลงทะเบียนเป็น `execution_configurations`)
+  เพื่อกำหนด `output_mode` ต่อ `PluginExecutionConfiguration`
+- ส่งค่าแทนที่ต่อการรันผ่าน `host::start_run_with_options(config, &args, &RunStartOptions { debug, output_mode })`
+
+ลำดับความสำคัญตอนเริ่มรัน: ค่าที่ผู้ใช้บันทึกทับไว้ใน **Run | Edit Configurations…** ชนะค่า
+`output_mode` ต่อการเรียก และชนะค่าเริ่มต้นที่ปลั๊กอินตั้งไว้ ส่วนผสมที่ไม่อนุญาต
+(configuration แบบ `test`, การเปิดแบบ `debug` ที่ขอใช้ `Pty`, remote run targets และ
+การ redirect ไฟล์เข้า `stdin`) จะถูกปฏิเสธด้วย `Invalid`
+
+## การทำ completion ให้กับอาร์กิวเมนต์
+
+Export `run-configuration-completion` (`RunConfigurationCompletion` ลงทะเบียนเป็น
+`run_configuration_completion`) เพื่อทำ completion ในช่อง Arguments ของ configuration ของคุณใน
+**Run | Edit Configurations…** เช่น ชื่อ task สำหรับ task runner
+IDE จะส่ง ID ของ configuration, `field = "arguments"`, ข้อความ และ UTF-16 caret offset ขณะผู้ใช้พิมพ์
+(หรือกด Ctrl+Space) แต่ละรายการจะแทนที่ช่วง UTF-16 ที่ระบุไว้ ดังนั้นตัวเลือกอื่น ค่าในเครื่องหมายคำพูด
+และอาร์กิวเมนต์หลัง `--` จะยังคงอยู่ตามที่พิมพ์ ให้ตอบจากสิ่งที่ปลั๊กอินรู้อยู่แล้ว: IDE เก็บไว้ 200 รายการ
+และทิ้งคำตอบที่ช้ากว่า 300 ms หรือคำตอบสำหรับข้อความที่เปลี่ยนไปแล้ว
+
+<Note>
+  Pseudo-terminal (PTY) ทั่วไปจะรวม `stdout` และ `stderr` เข้าเป็นสตรีมเอาต์พุตเดียว และอาจเปลี่ยนพฤติกรรมการบัฟเฟอร์,
+  การรับอินพุต และการทำงานของเทอร์มินัล (การขึ้นบรรทัดใหม่, echo และ ANSI control sequences)
+</Note>
+
+## Run targets
+
+Run target คือตัวครอบ (wrapper) ที่มีขอบเขตระดับโปรเจกต์: ทุกการรัน, การทดสอบ, สคริปต์ และการรัน interpreter
+ที่เลือกใช้มันจะถูกเขียนคำสั่งใหม่ให้วิ่งผ่านโปรแกรมที่ปลั๊กอินเป็นเจ้าของ เช่น `ddev`, `lando`
+หรือ container CLI โดย target จะปรากฏใน **Settings › Build, Execution, Deployment › Run
+Targets** และในตัวเลือก **Run on** ของทุก run configuration พร้อมป้ายชื่อปลั๊กอินกำกับ
+
+```rust
+use openidea_plugin::{PluginRunTarget, host};
+
+let project = ctx.project().ok_or("Open a project first")?;
+host::register_run_target(&project, &PluginRunTarget {
+    id: "ddev".into(),
+    name: "DDEV".into(),
+    program: "ddev".into(),                                   // ต้องใช้ process:ddev
+    args: vec!["exec".into()],
+    workdir_args: vec!["--dir={cwd}".into(), "--".into()],
+    container_root: Some("/var/www/html".into()),
+    commands: vec![("composer".into(), vec!["composer".into()])],
+})?;
+```
+
+### วิธีสร้าง command line
+
+โฮสต์สร้าง argv โดยตรงโดยไม่ผ่าน shell:
+
+- กรณีไม่มี override: `program + args + workdir_args + command + command arguments`
+- กรณีมี override ที่ชื่อตรงกับชื่อโปรแกรมของคำสั่ง (basename ที่ตัด `.exe`, `.cmd` หรือ `.bat` ออก):
+  `program + override + workdir_args + command arguments` โดย override จะแทนที่**ทั้ง** `args`
+  และชื่อคำสั่ง ดังนั้นจึงต้องรวมชื่อเครื่องมือเองไว้ด้วย
+
+จาก target ด้านบน `php x.php` ที่รันจาก `public/` จะกลายเป็น
+`ddev exec --dir=/var/www/html/public -- php x.php` และ `composer install` จะกลายเป็น
+`ddev composer --dir=/var/www/html/public -- install`
+
+- แต่ละองค์ประกอบใน `workdir_args` สามารถใส่ `{cwd}` ซึ่งจะถูกแทนที่ด้วยไดเรกทอรีทำงานของ configuration
+  ที่แมปภายใต้ `container_root` หากไม่มี `container_root` หรือไดเรกทอรีทำงานอยู่นอกโปรเจกต์ `workdir_args` ทั้งหมดจะถูกตัดออก
+  หากไม่ระบุ `workdir_args` ตัวครอบจะเป็นผู้จัดการไดเรกทอรีเอง
+- เมื่อตั้งค่า `container_root` พาธของโปรเจกต์ใน argv จะถูกแมปไว้ภายใต้พาธนั้น ส่วนพาธเครื่องมือแบบสัมบูรณ์บนเครื่องที่อยู่นอกโปรเจกต์
+  จะเหลือเพียง basename ของเครื่องมือ
+- โปรเซสตัวครอบจะเริ่มทำงานในไดเรกทอรีทำงาน**บนเครื่อง**ของ configuration เสมอ เพื่อให้เครื่องมืออย่าง DDEV
+  หาโปรเจกต์ของตัวเองเจอ ทั้ง configuration env และไฟล์ env จะถูกส่งไปถึงตัวครอบ ส่วนการส่งต่อเข้าไปในคอนเทนเนอร์เป็นหน้าที่ของตัวครอบ
+
+**ไดเรกทอรีทำงานต่อคำสั่ง** (API 1.5) `host::register_run_target_with_overrides`
+รับ `PluginRunTargetWithOverrides` ซึ่ง `commands` เป็น `PluginCommandOverride { name, args, workdir_args }`
+โดย `workdir_args: None` จะสืบทอดลิสต์ของ target, `Some(vec![])` จะละเว้นไป และ `Some(args)` จะใช้แทนที่สำหรับคำสั่งนั้น:
+
+```rust
+use openidea_plugin::PluginCommandOverride;
+
+PluginCommandOverride { name: "composer".into(), args: vec!["composer".into()], workdir_args: Some(vec![]) }
+```
+
+ด้วยวิธีนี้ `composer install` จะกลายเป็น `ddev composer install` ขณะที่ `php x.php` ยังคงเป็น
+`ddev exec --dir=/var/www/html/public -- php x.php`
+
+### การเลือก target
+
+การลงทะเบียนจะไม่เปลี่ยนค่าที่เลือกไว้ การลงทะเบียนครั้งแรกจะถามหน้าต่างของโปรเจกต์ว่า
+_"Use `<name>` for running PHP / Node / Composer in this project?"_ พร้อมปุ่ม **Use** และ
+**Not now**; คำตอบจะถูกจำไว้แยกตามโปรเจกต์ ปลั๊กอิน และ target id การเลือก **Use** จะตั้งให้เป็น
+default run target ของโปรเจกต์และเป็นตัวเลือก run-target สำหรับ PHP และ Node นอกจากนี้ Interpreter
+ยังมีตัวเลือก **Run in target** ใน Settings (default run target, **Local machine** หรือ target ที่ระบุชื่อ)
+โดย target ที่กำหนดชัดเจนต่อ configuration จะมีผลชนะเสมอ
+
+### กฎและข้อจำกัด
+
+- การเปิดรันแต่ละครั้งจะตรวจสอบความน่าเชื่อถือของโปรเจกต์ (project trust), สิทธิ์ process ของตัวครอบ และการปักหมุดไฟล์ปฏิบัติการ
+  (รวมถึงตัวเลือกไฟล์ปฏิบัติการต่อโปรเจกต์ที่ตั้งไว้ใน **Settings › Plugins**)
+- การดีบักบน target ของปลั๊กอินจะคืนค่า `invalid`; ส่วน language server, การค้นหาเครื่องมือ และการตรวจสอบเวอร์ชันยังคงทำงานบนเครื่อง
+- Target ที่หายไปจะทำให้การรันล้มเหลวแทนที่จะแอบรันบนเครื่อง
+- สูงสุด 32 targets ต่อปลั๊กอินและโปรเจกต์, 64 command overrides, 256 อาร์กิวเมนต์ต่อคำนำหน้า
+  (ตัวละ 16 KiB) และข้อมูลเมตา 256 KiB ต่อการลงทะเบียน
+- Target จะยังคงอยู่แม้ปลั๊กอินถูก idle reclaim แต่การหยุด, ปิดใช้งาน, โหลดใหม่ หรือถอนการติดตั้งปลั๊กอินจะถอด target ออก
+  `host::unregister_run_target(&project, id)` ใช้ลบ target หนึ่งตัว ในโปรเจกต์ระยะไกล การลงทะเบียนและการรันจะเกิดขึ้นบน server
+
+### การตรวจสอบความพร้อมก่อนเปิดรัน (API 1.5)
+
+Export `run-target-validation` เพื่อตรวจสอบสถานะ runtime ของตัวครอบก่อนเริ่ม Run หรือ Test ทันที:
+
+```rust
+use openidea_plugin::{RunTargetLaunch, RunTargetValidation, register_plugin};
+
+impl RunTargetValidation for MyPlugin {
+    fn validate(&mut self, project: &str, _target_id: &str, _launch: &RunTargetLaunch) -> Result<(), String> {
+        if runtime_is_running(project) { Ok(()) } else { Err("Project runtime is stopped".into()) }
+    }
+}
+register_plugin!(MyPlugin, run_target_validation);
+```
+
+`RunTargetLaunch` ประกอบด้วย `operation` (`Run` หรือ `Test`), `program` เปล่าที่กำลังถูกครอบ และ `cwd` แบบสัมบูรณ์บนเครื่อง;
+อาร์กิวเมนต์และ environment จะไม่ถูกส่งมา `Err(message)` จะปฏิเสธการเปิดรันผ่านเส้นทางข้อผิดพลาดปกติ
+โดยนำหน้าด้วยชื่อปลั๊กอิน (สูงสุด 4096 ไบต์) การ trap หรือหมดเวลา (ค่าเริ่มต้น 5 วินาที) ก็จะปฏิเสธการเปิดรันเช่นกัน
+ปลั๊กอินที่ไม่มี export นี้จะยังคงเปิดรันได้ตามเดิม
+
+## การรันโปรแกรม
+
+| ฟังก์ชัน                                                       | สิ่งที่ทำ                                                                                                                    |
+| -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `Project::run_process(program, &args, stdin)`                  | รันโปรแกรมที่ปักหมุดไว้ใน root ของโปรเจกต์แล้วรอ: `{ status, stdout, stderr }`, อย่างละไม่เกิน 4 MiB                         |
+| `host::run_command(&Command, Some(&project), stdin)`           | API 1.3: เหมือนกัน แต่เพิ่มตัวแปร environment ได้ด้วย `Command::env`                                                         |
+| `host::run_captured(&Command, Some(&project), stdin, options)` | API 1.15: กำหนดขีดจำกัดเอาต์พุตได้ (สูงสุด 128 MiB ต่อสตรีม); แจ้งข้อผิดพลาดชัดเจนหาก stdout หรือ stderr เกินขีดจำกัด        |
+| `host::start(&Command, Some(&project))`                        | API 1.3: `Child` ที่รันค้างไว้: `poll`, `write`, `close_stdin`, `wait`, `kill` สูงสุด 8 ตัว                                  |
+| `host::start_stream(&Command, Some(&project), options)`        | API 1.15: สตรีมมิ่งแบบไม่สูญเสียข้อมูลพร้อม backpressure และบัฟเฟอร์จำกัดขนาด โดยจบด้วยข้อผิดพลาดชัดเจนเมื่อขนาดรวมเกินกำหนด |
+| `host::open_terminal(title, program, &args)`                   | แท็บ Terminal ที่รันโปรแกรมนั้น (ดู [Views](/th/plugins/guides/views))                                                       |
+
+```rust
+use openidea_plugin::host::{self, Command};
+
+let project = ctx.project().ok_or("Open a project first")?;
+let out = host::run_command(&Command::new("forge").arg("build").env("FOUNDRY_PROFILE", "ci"), Some(&project), None)?;
+```
+
+- เฉพาะโปรแกรมที่ปักหมุดไว้ของสิทธิ์ `process:` เท่านั้นที่จะรันได้ และต้องอยู่ในโปรเจกต์ที่เชื่อถือได้
+  ในโปรเจกต์ระยะไกล ระบบจะค้นหาและรันโปรแกรมบน server
+- รายการ environment ทำได้เพียงเพิ่มตัวแปร: ชื่อที่มีอยู่แล้วใน environment ที่เตรียมไว้ (รวมถึง `PATH` จาก login-shell)
+  จะเกิดข้อผิดพลาด สูงสุด 64 รายการ
+- การเรียกจะถูกยกเลิกพร้อมกับ task หรือการเรียก และถูก kill เมื่อหมดเวลา; หากมีงานที่ช้าให้รันภายใน `host::begin_task`
+  การ drop `Child` จะ kill โปรเซส และหากปลั๊กอินถูกปิดใช้งานหรือ reclaim โปรเซสลูกทั้งหมดจะถูกจบการทำงาน
+- `poll` และ `wait` ของ `Child` จะคืนค่าสิ่งที่พิมพ์ออกมาตั้งแต่การอ่านครั้งล่าสุด `status` จะมากับ chunk ที่มีเอาต์พุตส่วนสุดท้าย
+  ดังนั้นให้อ่านจนกว่าค่านี้จะถูกตั้ง สำหรับคำสั่งที่เริ่มด้วย `start` เอาต์พุตที่ยังไม่ได้อ่านจะเก็บเฉพาะ 1 MiB สุดท้ายต่อสตรีม (tail mode)
+  สำหรับการสตรีมแบบไม่สูญเสียข้อมูลหัวแถวและไม่มี race condition ให้ใช้ `start_stream` ร่วมกับ `ProcessOptions`
+  (ค่าเริ่มต้นคือบัฟเฟอร์ 256 KiB ต่อสตรีมพร้อม OS pipe backpressure และขีดจำกัดรวม 32 MiB)
+- เมื่อคำสั่งมีเอาต์พุตเกินขีดจำกัดใน `run_process`, `run_command` หรือ `run_captured` หรือเมื่อเอาต์พุตรวมของสตรีมเกินเพดานใน
+  `start_stream` IDE จะสร้างข้อผิดพลาดอย่างชัดเจนแทนที่จะแอบตัดทอน `stdout` หรือ `stderr`
+- ใน **Settings › Plugins** ผู้ใช้สามารถเลือกไฟล์ปฏิบัติการสำหรับสิทธิ์ `process:` ได้ทั้งแบบ global หรือรายโปรเจกต์
+  โดยปลั๊กอินยังคงเรียกด้วยชื่อโปรแกรมที่ประกาศไว้เหมือนเดิม

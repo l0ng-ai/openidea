@@ -1,0 +1,231 @@
+---
+title: "เอกสารอ้างอิงการตั้งค่า"
+description: "ตำแหน่งที่ OpenIDEA จัดเก็บการตั้งค่า วิธีผสานไฟล์ระดับโกลบอลและระดับโปรเจกต์ หน้าต่าง Settings และคีย์ที่ใช้บ่อยพร้อมค่าเริ่มต้น"
+---
+
+การตั้งค่าส่วนใหญ่แก้ไขได้ง่ายที่สุดผ่านหน้าต่าง Settings (ดูที่ [Settings](/th/guide/settings)) หน้านี้จะอธิบายไฟล์เบื้องหลังสำหรับการแก้ไข แชร์ หรือเขียนสคริปต์จัดการการตั้งค่า
+
+## ไฟล์และลำดับชั้น
+
+การตั้งค่าจะถูกรวมจากสามชั้น โดยแต่ละชั้นจะเขียนทับค่าจากชั้นก่อนหน้า:
+
+1. ค่าเริ่มต้นในตัวโปรแกรม (Built-in defaults)
+2. ไฟล์ระดับโกลบอล `settings.toml` ในไดเรกทอรีการตั้งค่า:
+   - macOS: `~/Library/Application Support/ai.l0ng.openidea/settings.toml`
+   - Windows: `%APPDATA%\ai.l0ng.openidea\settings.toml`
+   - Linux: `~/.config/ai.l0ng.openidea/settings.toml`
+3. ไฟล์ระดับโปรเจกต์ `<project>/.openidea/settings.toml` ซึ่งจะถูกเขียนเมื่อคุณบันทึกหน้าตั้งค่าโดยเลือก **This project**
+
+แต่ละไฟล์จะเก็บเฉพาะค่าที่แตกต่างจากชั้นที่อยู่ด้านล่าง ตาราง (table) จะผสานกันทีละคีย์ ส่วนค่าเดี่ยวหรืออาร์เรย์ในชั้นที่สูงกว่าจะแทนที่ชั้นล่างทั้งหมด (เช่น การตั้งค่า `files.exclude` ในโปรเจกต์จะแทนที่รายการระดับโกลบอลทั้งหมด)
+
+การตั้งค่าบางอย่างจะถูกข้ามเมื่ออยู่ในไฟล์ระดับโปรเจกต์: `mcpServer`, ชุดสีที่นำเข้า (`editor.customSchemes`) และ `agents.newTaskApprovals` ใช้ได้ในระดับโกลบอลเท่านั้น ส่วนความเชื่อถือโปรเจกต์ (Project trust) จะไม่อ่านจากไฟล์ตั้งค่า
+
+ไฟล์ระดับโปรเจกต์ไม่สามารถผ่อนปรนขอบเขตสิ่งที่ Coding Agent ทำได้: `agentSecurity.allowedCommands` และ `agents.defaults` ใช้ได้ในระดับโกลบอลเท่านั้น และ `agentSecurity.blockedCommands` ในโปรเจกต์จะเป็นการเพิ่มเข้าในรายการระดับโกลบอลแทนการแทนที่ ส่วนเซิร์ฟเวอร์ MCP ใน `agents.mcpServers` ของโปรเจกต์จะปิดอยู่เสมอจนกว่าคุณจะเปิดใช้งานใน **Settings › Agents › MCP › External Servers** และต้องเปิดใหม่อีกครั้งหลังจากคำนิยามของเซิร์ฟเวอร์เปลี่ยนไป
+
+## รูปแบบไฟล์
+
+ไฟล์ใช้รูปแบบ TOML โดยคีย์ใช้ชื่อแบบ camelCase ตามด้านล่าง และจัดกลุ่มด้วยส่วน (section):
+
+```toml
+keymap = "intellij-windows"
+
+[appearance]
+theme = "dark"
+zoom = 110
+
+[editor]
+fontFamily = "JetBrains Mono"
+fontSize = 14
+
+[files]
+exclude = ["**/.git", "**/node_modules", "**/target", "**/dist"]
+```
+
+- OpenIDEA จะรักษาหมายเหตุ (comments) และการจัดรูปแบบของคุณไว้เมื่อเขียนไฟล์
+- หากไฟล์ไม่สามารถแปลงรูปแบบได้ หรือค่ามีชนิดข้อมูลไม่ถูกต้อง ไฟล์นั้นทั้งไฟล์จะถูกข้ามและเขียนคำเตือนลงใน[ไฟล์บันทึก](/th/reference/data-directories#logs) โดยชั้นการตั้งค่าอื่นจะยังคงมีผล
+- OpenIDEA จะอ่านไฟล์เมื่อหน้าต่างโหลดการตั้งค่า หลังจากแก้ไขไฟล์ด้วยตนเอง ให้รีสตาร์ต OpenIDEA (หรือเปิดโปรเจกต์ใหม่) เพื่อให้มั่นใจว่าระบบนำค่าใหม่ไปใช้แล้ว
+
+## หน้าต่างการตั้งค่า (Settings pages)
+
+| กลุ่ม                        | หน้าตั้งค่า                                                                                                                                                                                                                                                                                                                                                                     |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Appearance & Behavior        | Appearance; System Settings (Language and Region, Date Formats, HTTP Proxy, Updates); Notifications                                                                                                                                                                                                                                                                             |
+| Keymap                       | Keymap                                                                                                                                                                                                                                                                                                                                                                          |
+| Editor                       | General (Auto Import, Appearance, Breadcrumbs, Code Completion, Code Folding, Editor Tabs, Gutter Icons, Inline Completion, Postfix Completion, Rich-Text Copy, Smart Keys, Sticky Lines); Code Editing; Font; Color Scheme; Code Style; Inspections; Natural Languages (Spelling); File and Code Templates; File Encodings; Live Templates; File Types; Inlay Hints; TODO; Vim |
+| Plugins                      | Plugins                                                                                                                                                                                                                                                                                                                                                                         |
+| Version Control              | Commit; Confirmation; Directory Mappings; Issue Navigation; Log; Shelf; Git; GitHub                                                                                                                                                                                                                                                                                             |
+| Build, Execution, Deployment | CMake; Gradle; Maven; Console; Debugger (Data Views, Stepping); Python Debugger; Run/Debug; Run Targets; Deployment (Options)                                                                                                                                                                                                                                                   |
+| Languages & Frameworks       | Language Servers; Go (Build Tags, Go Modules); Java; Markdown; Node.js; PHP; Python Interpreter; Prettier; oxfmt; Biome; dprint; Ruff; Black formatter; Ruby; Rust; TypeScript; Unity                                                                                                                                                                                           |
+| Tools                        | Agents (Chat); Terminal; Actions on Save; External Tools; SSH Configurations; MCP Server                                                                                                                                                                                                                                                                                        |
+| Security                     | Project Trust                                                                                                                                                                                                                                                                                                                                                                   |
+
+ปลั๊กอินที่ติดตั้งไว้สามารถเพิ่มหน้าตั้งค่าได้ และธีมไอคอนไฟล์ที่มีตัวเลือกก็จะเพิ่มหน้าตั้งค่าของตนเองหนึ่งหน้า การตั้งค่าของปลั๊กอินจะเก็บไว้ใต้ `[plugins.<plugin-id>]`
+
+## คีย์ที่ใช้บ่อย
+
+### ระดับบนสุด (Top level)
+
+| คีย์              | ค่าเริ่มต้น                                              | คำอธิบาย                                                                                                                                                       |
+| ----------------- | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `keymap`          | `intellij-macos` บน macOS, `intellij-windows` บนระบบอื่น | คีย์แมปที่ใช้งานอยู่: `intellij-macos`, `intellij-windows`, `vscode-macos`, `vscode-windows`, `eclipse-macos`, `eclipse-windows` หรือ id ของคีย์แมปที่กำหนดเอง |
+| `keymapOverrides` | ว่าง                                                     | Action id → รายการแป้นพิมพ์ลัดที่กำหนดทับคีย์แมปที่มาพร้อมโปรแกรม; รายการว่างหมายถึงยกเลิกการผูกปุ่ม ดูที่ [Keymaps](/th/guide/keymap)                         |
+| `customKeymaps`   | ว่าง                                                     | คีย์แมปที่คุณสร้างขึ้น: `name`, `parent`, `overrides`                                                                                                          |
+
+### `[general]`
+
+Settings › Appearance & Behavior › System Settings เว้นแต่ระบุไว้เป็นอย่างอื่น
+
+| คีย์                         | ค่าเริ่มต้น    | คำอธิบาย                                                                                                                                                                                  |
+| ---------------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reopenLastProject`          | `true`         | **Reopen projects on startup** — เปิดโปรเจกต์ล่าสุดอีกครั้งเมื่อเริ่มโปรแกรม                                                                                                              |
+| `openProjectIn`              | `"ask"`        | ตำแหน่งที่ **Open…** ใช้เปิดโปรเจกต์เมื่อมีโปรเจกต์อื่นเปิดอยู่: `ask`, `new` (หน้าต่างใหม่), `same` (หน้าต่างเดิม) หรือ `tab` (รวมทุกโปรเจกต์ที่เปิดเป็นแท็บในหน้าต่างโปรเจกต์ที่มีอยู่) |
+| `closeRemoteWindow`          | `"ask"`        | สิ่งที่เกิดขึ้นกับแบ็กเอนด์เมื่อปิดหน้าต่างพัฒนาแบบรีโมต: `ask`, `keep` (ปล่อยให้ทำงานต่อ) หรือ `stop` กำหนดค่าได้จาก **Don't ask again** ในกล่องโต้ตอบนั้น หรือใน **Remote Development** |
+| `defaultProjectDirectory`    | `""`           | โฟลเดอร์เริ่มต้นของกล่องโต้ตอบ Open และ Clone หากเว้นว่างจะใช้ค่าเริ่มต้นของระบบปฏิบัติการ                                                                                                |
+| `saveOnIdle` / `idleSeconds` | `false` / `15` | **Save files if the IDE is idle for** — บันทึกไฟล์อัตโนมัติเมื่อไม่ได้ใช้งาน IDE ตามจำนวนวินาทีที่กำหนด                                                                                   |
+| `confirmExit`                | `true`         | **Confirm before exiting the IDE** — ยืนยันก่อนออกจาก IDE                                                                                                                                 |
+| `closeWithoutWelcome`        | `false`        | **Close the window instead of showing the Welcome screen** — ปิดหน้าต่างแทนการแสดงหน้า Welcome                                                                                            |
+| `closeTabsWithWindow`        | `false`        | **Close all editor tabs when the window closes** — ปิดแท็บตัวแก้ไขทั้งหมดเมื่อปิดหน้าต่าง                                                                                                 |
+| `powerSaveMode`              | `false`        | **File › Power Save Mode** — ปิดป๊อปอัปอัตโนมัติและการไฮไลต์ในพื้นหลัง                                                                                                                    |
+| `autoCheckUpdates`           | `true`         | **Check for updates automatically** — ตรวจสอบการอัปเดตอัตโนมัติ (หน้า Updates)                                                                                                            |
+| `updateSource`               | `"auto"`       | **Update source** — แหล่งอัปเดต: `auto`, `github` หรือ `cnb`                                                                                                                              |
+| `dateFormat.overrideSystem`  | `false`        | **Override system date and time format** — กำหนดรูปแบบวันที่และเวลาเองแทนระบบ (หน้า Date Formats)                                                                                         |
+| `dateFormat.pattern`         | `"dd.MM.yyyy"` | รูปแบบวันที่ด้วย `dd`, `MM`, `MMM`, `yy`, `yyyy`                                                                                                                                          |
+| `dateFormat.use24Hour`       | `true`         | ใช้รูปแบบเวลา 24 ชั่วโมง                                                                                                                                                                  |
+| `dateFormat.pretty`          | `true`         | แสดงเวลาแบบอ่านง่าย เช่น "Today", "Yesterday", "5 min ago" (ในรายการที่มีเวลา ส่วนในแถบ annotate จะแสดงเฉพาะวัน)                                                                          |
+
+### `[appearance]`
+
+Settings › Appearance & Behavior › Appearance เว้นแต่ระบุไว้เป็นอย่างอื่น
+
+| คีย์                                         | ค่าเริ่มต้น          | คำอธิบาย                                                                                                                                                                  |
+| -------------------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `theme`                                      | `"light"`            | `light` (Islands Light), `dark` (Islands Dark), `dark-hc` (High Contrast), `solarized-light`, `solarized-dark` หรือธีมจากปลั๊กอินในรูปแบบ `plugin:<plugin-id>/<theme-id>` |
+| `syncWithOs`                                 | `false`              | **Sync with OS** — ซิงก์ธีมตามระบบปฏิบัติการ                                                                                                                              |
+| `preferredLightTheme` / `preferredDarkTheme` | `"light"` / `"dark"` | ธีมที่ใช้ร่วมกับ **Sync with OS**                                                                                                                                         |
+| `accent`                                     | `"#3871e1"`          | **Accent color** — สีเน้นหลัก                                                                                                                                             |
+| `fileIconTheme`                              | `""`                 | ธีมไอคอนไฟล์จากปลั๊กอินในรูปแบบ `<plugin-id>/<theme-id>` หากเว้นว่างจะใช้ไอคอนในตัว                                                                                       |
+| `zoom`                                       | `100`                | **Zoom** — การซูมเป็นเปอร์เซ็นต์ (50 ถึง 300)                                                                                                                             |
+| `useCustomFont`                              | `false`              | **Use custom font** — ใช้ฟอนต์กำหนดเองตามค่า `uiFontFamily` และ `uiFontSize`                                                                                              |
+| `uiFontFamily` / `uiFontSize`                | `"Inter"` / `13`     | ฟอนต์ของส่วนติดต่อผู้ใช้ (UI)                                                                                                                                             |
+| `uiFontFallback`                             | `""`                 | **UI fallback font** — ฟอนต์สำรองของ UI                                                                                                                                   |
+| `contrastScrollbars`                         | `false`              | **Use contrast scrollbars** — ใช้แถบเลื่อนที่เห็นชัดขึ้น                                                                                                                  |
+| `redGreenVision`                             | `false`              | **Adjust colors for red-green vision deficiency** — ปรับสีสำหรับผู้มีภาวะตาบอดสีแดง-เขียว                                                                                 |
+| `backgroundImage`                            | `opacity: 15`        | **Background Image** — ภาพพื้นหลัง: `path` (ว่าง = ไม่มี), `opacity` (0–100), `fill` (`scale` / `plain` / `tile`), `anchor` (`center`, `top-left`, …)                     |
+| `compactMode`                                | `false`              | **Compact mode** — โหมดกะทัดรัด                                                                                                                                           |
+| `showMainToolbar` / `showStatusBar`          | `true` / `true`      | **Show main toolbar**, **Show status bar** — แสดงแถบเครื่องมือหลักและแถบสถานะ                                                                                             |
+| `showProjectTabs`                            | `true`               | **Show project window tabs** — แสดงแท็บหน้าต่างโปรเจกต์                                                                                                                   |
+| `showProjectWindowRail`                      | `false`              | **Show open project windows in the sidebar** — แสดงหน้าต่างโปรเจกต์ที่เปิดอยู่ในแถบด้านข้าง                                                                               |
+| `navigationBar`                              | `"statusBar"`        | **Navigation bar** — ตำแหน่งแถบนำทาง: `top`, `statusBar` หรือ `hidden`                                                                                                    |
+| `mainMenuStyle`                              | `"hamburger"`        | **Main menu** — รูปแบบเมนูหลัก: `hamburger` หรือ `merged` (รวมกับแถบเครื่องมือหลัก)                                                                                       |
+| `ideAntialiasing` / `editorAntialiasing`     | `"greyscale"`        | การลบรอยหยักตัวอักษร: `subpixel`, `greyscale` หรือ `none`                                                                                                                 |
+| `locale`                                     | `"en"`               | **Language** (หน้า Language and Region): `en`, `zh`, `ko`, `fr`, `pl`, `pt`, `es`                                                                                         |
+
+### `[editor]`
+
+| คีย์                                     | ค่าเริ่มต้น                      | คำอธิบาย                                                                                                              |
+| ---------------------------------------- | -------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `fontFamily` / `fontSize` / `lineHeight` | `"JetBrains Mono"` / `13` / `22` | Editor › Font                                                                                                         |
+| `ligatures`                              | `false`                          | **Enable ligatures** — เปิดใช้งานอักขระเชื่อม (ligatures)                                                             |
+| `onlyMonospacedFonts`                    | `true`                           | **Show only monospaced fonts** — แสดงเฉพาะฟอนต์ความกว้างคงที่ในตัวเลือกฟอนต์ของ Editor › Font และ Terminal            |
+| `fallbackFont`                           | `""`                             | **Fallback font** — ฟอนต์สำรอง                                                                                        |
+| `fontWeight` / `boldFontWeight`          | `400` / `700`                    | **Main font weight**, **Bold font weight** — น้ำหนักฟอนต์หลักและฟอนต์ตัวหนา                                           |
+| `colorScheme`                            | `"theme-default"`                | ชุดสีของตัวแก้ไข; `theme-default` จะอ้างอิงตามธีม UI หรือระบุเป็น id ของธีมหรือชุดสีที่นำเข้า                         |
+| `semanticHighlighting`                   | `false`                          | **Semantic highlighting** (Color Scheme › Language Defaults) — การไฮไลต์เชิงความหมาย                                  |
+| `rainbowBrackets`                        | `false`                          | **Rainbow brackets** (Color Scheme › Language Defaults) — วงเล็บสีรุ้ง                                                |
+| `rainbowBracketKinds`                    | ทั้งหมดยกเว้น `angle`            | ชนิดวงเล็บที่ลงสี: `round`, `square`, `curly` และ `angle` (type arguments และ markup tags)                            |
+| `rainbowBracketColors`                   | `3`                              | จำนวนสีที่สลับตามระดับความลึกของวงเล็บ (2–5)                                                                          |
+| `tabSize` / `insertSpaces`               | `4` / `true`                     | ขนาดแท็บเริ่มต้น และกำหนดว่าจะใช้ช่องว่างแทนการเยื้องด้วยแท็บหรือไม่                                                  |
+| `softWrap`                               | `true`                           | ตัดบรรทัดอัตโนมัติ (soft-wrap) สำหรับไฟล์ที่ตรงกับ `general.softWrapFiles` (ค่าเริ่มต้น `*.md; *.txt; *.rst; *.adoc`) |
+| `showWhitespace`                         | `false`                          | **Show whitespaces** — แสดงสัญลักษณ์ช่องว่าง                                                                          |
+| `stickyScroll`                           | `true`                           | **Show sticky lines while scrolling** — แสดงบรรทัดส่วนหัวค้างไว้ขณะเลื่อน                                             |
+| `inlayHints`                             | `true`                           | แสดง inlay hints                                                                                                      |
+| `formatOnSave`                           | `false`                          | จัดรูปแบบโค้ดอัตโนมัติเมื่อบันทึก (Tools › Actions on Save)                                                           |
+
+ใน **Editor › General**, `maxCodeInsightFileSizeMb` จะกำหนดขนาดไฟล์สูงสุดที่ยังเปิดใช้งานการไฮไลต์วากยสัมพันธ์และฟีเจอร์ของ Language Server ได้ ค่าเริ่มต้นคือ 5 MiB ให้ระบุเป็นจำนวนเต็มตั้งแต่ 1 ถึง 50 แล้วเปิดไฟล์ใหม่อีกครั้ง ตัวอย่างเช่น ตั้งค่า `maxCodeInsightFileSizeMb = 10` ใน `[editor]` เพื่อเปิดใช้การไฮไลต์ในไฟล์ Go ที่ถูกสร้างขึ้นอัตโนมัติขนาด 9 MiB
+
+ตารางย่อย เช่น `[editor.general]`, `[editor.appearance]`, `[editor.completion]`, `[editor.tabs]`, `[editor.codeStyle]` และ `[editor.encodings]` จะเก็บตัวเลือกของหน้าต่าง Editor ที่ตรงกัน
+
+`[editor.encodings.mappings]` ในไฟล์ `.openidea/settings.toml` ของโปรเจกต์ใช้กำหนดการเข้ารหัสอักขระเฉพาะไฟล์หรือโฟลเดอร์ คีย์คือพาธแบบสัมพัทธ์เทียบกับโปรเจกต์โดยคั่นด้วย `/` การเลือก encoding ในแถบสถานะจะเพิ่มไฟล์เข้ามาที่นี่ หรือหลังจากกด **Convert** เมื่อบันทึกไฟล์แล้ว
+
+```toml
+[editor.encodings.mappings]
+"src/main/java" = "iso-8859-15"   # ทุกไฟล์ในโฟลเดอร์นี้
+"web/legacy/index.jsp" = "windows-1252"
+```
+
+ค่าเฉพาะของไฟล์จะมีลำดับความสำคัญเหนือกว่า `.editorconfig` ส่วนค่าของโฟลเดอร์จะมีผลในกรณีที่ `.editorconfig` ไม่ได้กำหนด `charset` และจะมีลำดับเหนือกว่า encoding ของโปรเจกต์ โดยโฟลเดอร์ที่อยู่ใกล้ที่สุดจะเป็นตัวกำหนดผล รายการที่ระบุ encoding ไม่รู้จักหรือมีพาธอยู่นอกโปรเจกต์จะถูกข้ามไป
+
+### `[files]`
+
+| คีย์                     | ค่าเริ่มต้น                                   | คำอธิบาย                                                                                                                             |
+| ------------------------ | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `autoSave`               | `true`                                        | **Save files when switching to a different application or a built-in terminal** — บันทึกไฟล์เมื่อสลับไปยังแอปอื่นหรือเทอร์มินัลในตัว |
+| `syncOnFocus`            | `true`                                        | **Synchronize external changes when switching to the IDE window** — ซิงก์การเปลี่ยนแปลงจากภายนอกเมื่อสลับกลับมายังหน้าต่าง IDE       |
+| `exclude`                | `["**/.git", "**/node_modules", "**/target"]` | **Exclude patterns** (Editor › File Types) — แพตเทิร์น glob ที่ซ่อนจากแผนผังโปรเจกต์และข้ามระหว่างการค้นหาและการจัดทำดัชนี           |
+| `ignoredNames`           | รายการในตัวโปรแกรม                            | **Ignore files and folders** — ชื่อไฟล์และโฟลเดอร์ที่ซ่อนทุกที่ เช่น `.DS_Store`                                                     |
+| `trimTrailingWhitespace` | `true`                                        | ลบช่องว่างท้ายบรรทัดเมื่อบันทึก                                                                                                      |
+| `ensureFinalNewline`     | `true`                                        | ลงท้ายทุกไฟล์ที่บันทึกด้วยการขึ้นบรรทัดใหม่                                                                                          |
+| `localHistoryDays`       | `5`                                           | **Keep local history for** — จำนวนวันที่เก็บประวัติการแก้ไขภายในเครื่อง (เฉพาะวันที่มีการเปลี่ยนแปลง)                                |
+| `localHistoryMaxMb`      | `512`                                         | **Maximum local history size per project** — ขนาดสูงสุดของประวัติการแก้ไขภายในเครื่องต่อโปรเจกต์ ในหน่วย MB                          |
+
+### `[notifications]`
+
+| คีย์                        | ค่าเริ่มต้น     | คำอธิบาย                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| --------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `balloons`                  | `true`          | **Display balloon notifications** — แสดงการแจ้งเตือนแบบบอลลูน                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `sound`                     | `false`         | **Play sound** — เล่นเสียงแจ้งเตือน                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `systemNotifications`       | `true`          | **Enable system notifications** — เมื่อแสดงบอลลูนและไม่มีหน้าต่าง OpenIDEA ใดโฟกัสอยู่ หัวข้อและข้อความเดียวกันจะถูกส่งไปยังศูนย์แจ้งเตือนของระบบปฏิบัติการด้วย เปิดเป็นค่าเริ่มต้น (เฉพาะฝั่งไคลเอนต์/เครื่องนี้เท่านั้น) การคลิกจะโฟกัสหน้าต่างที่สร้างการแจ้งเตือน ส่วนปุ่มการกระทำของบอลลูนยังคงอยู่ใน IDE **Windows:** การคลิกจะถูกรายงานเฉพาะขณะที่ toast ยังอยู่บนหน้าจอ ไม่รวมหลังจากย้ายเข้าไปใน Action Center แล้ว `permission_state` บนเดสก์ท็อปจะรายงานเป็น Granted เสมอโดยไม่แสดงหน้าต่างขอสิทธิ์จากระบบปฏิบัติการ ซึ่งไม่ได้ยืนยันว่า Do Not Disturb หรือการตั้งค่าการแจ้งเตือนของระบบอนุญาตให้แสดงผล |
+| `terminalCompletion`        | `"longRunning"` | **Notify when a terminal command finishes** — แจ้งเตือนเมื่อคำสั่งในเทอร์มินัลจบการทำงาน: `off`, `longRunning` (เฉพาะคำสั่งที่รันอย่างน้อย `terminalThresholdSeconds`) หรือ `all` โดยจะแจ้งเตือนเฉพาะคำสั่งในแท็บเทอร์มินัลที่ไม่ได้มองเห็นอยู่ คำสั่งที่หยุดด้วย Ctrl-C การเปิดเชลล์ และคำสั่งที่ใช้เวลาสั้นจะไม่แจ้งเตือน ส่วนการจบด้วยรหัสที่ไม่ใช่ศูนย์จะรายงานรหัสนั้นด้วย (เฉพาะฝั่งไคลเอนต์/เครื่องนี้เท่านั้น)                                                                                                                                                                                              |
+| `terminalThresholdSeconds`  | `10`            | ระยะเวลาที่คำสั่งต้องรันถึงจึงจะนับว่าเป็นคำสั่งที่ใช้เวลานาน (long-running)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `groups.<group-id>.display` | `"balloon"`     | รูปแบบป๊อปอัปต่อกลุ่ม: `balloon`, `sticky` หรือ `none`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `groups.<group-id>.log`     | `true`          | แสดงรายการแจ้งเตือนในหน้าต่างเครื่องมือ Notifications ด้วย                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+
+### `[terminal]`
+
+Settings › Tools › Terminal
+
+| คีย์                                     | ค่าเริ่มต้น        | คำอธิบาย                                                                           |
+| ---------------------------------------- | ------------------ | ---------------------------------------------------------------------------------- |
+| `shellPath`                              | `""`               | บรรทัดคำสั่งของเชลล์; หากเว้นว่างจะเปิด login shell ของคุณ                         |
+| `startDirectory`                         | `""`               | ไดเรกทอรีเริ่มต้น; หากเว้นว่างคือรากของโปรเจกต์ พาธสัมพัทธ์จะอ้างอิงจากรากโปรเจกต์ |
+| `env`                                    | ว่าง               | ตัวแปรสภาพแวดล้อมเพิ่มเติม                                                         |
+| `tabName`                                | `"Local"`          | ชื่อของแท็บใหม่                                                                    |
+| `useEditorFont`                          | `true`             | ใช้ฟอนต์เดียวกับตัวแก้ไข; มิฉะนั้นจะใช้ `fontFamily`, `fontSize`, `lineHeight`     |
+| `overrideIdeShortcuts`                   | `true`             | ให้เชลล์รับปุ่มที่เป็นแป้นพิมพ์ลัดของ IDE ด้วย                                     |
+| `escapeToEditor`                         | `false`            | ปุ่ม Escape ย้ายโฟกัสไปยังตัวแก้ไขแทนที่จะส่งไปยังเชลล์                            |
+| `optionAsMeta`                           | `false`            | ใช้ปุ่ม Option เป็น Meta (macOS)                                                   |
+| `copyOnSelection` / `pasteOnMiddleClick` | `false` / `true`   | พฤติกรรมของคลิปบอร์ด                                                               |
+| `cursorShape` / `cursorBlink`            | `"block"` / `true` | รูปทรงเคอร์เซอร์: `block`, `underline` หรือ `bar`                                  |
+
+### `[proxy]`
+
+Settings › Appearance & Behavior › System Settings › HTTP Proxy ใช้สำหรับการดาวน์โหลดของตัว IDE เอง ตัวอัปเดต และ HTTP client; เมื่อใช้พร็อกซีแบบกำหนดเอง โปรเซสที่ IDE เปิดขึ้นจะได้รับตัวแปร `HTTP_PROXY`, `HTTPS_PROXY` และ `NO_PROXY`
+
+| คีย์                     | ค่าเริ่มต้น    | คำอธิบาย                                                                                               |
+| ------------------------ | -------------- | ------------------------------------------------------------------------------------------------------ |
+| `mode`                   | `"auto"`       | `none` (เชื่อมต่อตรง), `auto` (ใช้ค่า `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` ของระบบ) หรือ `manual` |
+| `kind`                   | `"http"`       | `http` หรือ `socks`                                                                                    |
+| `host` / `port`          | `""` / `80`    | ที่อยู่พร็อกซี                                                                                         |
+| `noProxy`                | `""`           | โฮสต์ที่เชื่อมต่อตรงโดยไม่ผ่านพร็อกซี คั่นด้วยจุลภาค; `*` แทนตัวอักษรใดๆ                               |
+| `authenticate` / `login` | `false` / `""` | ข้อมูลรับรองพร็อกซี โดยรหัสผ่านจะเก็บไว้ในระบบบันทึกรหัสผ่าน ไม่ได้เก็บใน `settings.toml`              |
+
+### ส่วนอื่นๆ
+
+| คีย์                                             | คำอธิบาย                                                                                                                                                |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `[actionsOnSave]`                                | `optimizeImports`, `rearrange`, `cleanup` (Tools › Actions on Save)                                                                                     |
+| `[mcpServer]`                                    | `enabled`, `backgroundProjects` และตัวเลือกที่เกี่ยวข้อง (Agents › MCP › IDE Server, ระดับโกลบอลเท่านั้น) ดูที่ [MCP server](/th/guide/mcp)             |
+| `[agents]`                                       | ข้อมูลที่ส่วนหัวของงาน Agent แสดง (Agents › General)                                                                                                    |
+| `[languages]`                                    | Interpreter, SDK และตัวเลือกตามภาษา เช่น `[languages.java]`, `[languages.python]`, `[languages.go]`                                                     |
+| `[languages.ruff]`                               | Ruff `path`, `configurationDirectory`, `languages`, `prefer`, การจัดรูปแบบ `runOnSave` และการแก้ไขอัตโนมัติแบบปลอดภัย `fixOnSave` (ค่าเริ่มต้น `false`) |
+| `[vcs.commit]`                                   | การตรวจสอบและการปรับแก้ก่อนคอมมิต รวมถึง `fixOnCommit` สำหรับการแก้ lint แบบปลอดภัยด้วย Ruff (ค่าเริ่มต้น `false`)                                      |
+| `[languageServers]`                              | แยกตามชื่อ Language Server: ตัวเลือกการเปิดใช้งานและโปรโตคอล หรือกำหนดเซิร์ฟเวอร์เพิ่มเติมที่นี่                                                        |
+| `[tools]`                                        | Language Server และ Debug Adapter ตามตำแหน่งที่คุณเลือก แยกตามชื่อคำสั่ง                                                                                |
+| `[vcs]`, `[console]`, `[debugger]`, `[run]`      | หน้าตั้งค่า Version Control, Console, Debugger และ Run/Debug                                                                                            |
+| `[inspections]`, `[spelling]`                    | Editor › Inspections, Editor › Natural Languages › Spelling                                                                                             |
+| `[ssh]`, `[deployment]`, `runTargets`, `[cmake]` | SSH Configurations, Deployment, Run Targets, CMake                                                                                                      |
+| `[projectStructure]`                             | โฟลเดอร์ Source, Test, Resource, Excluded และไฟล์ที่ถูกยกเว้น (Project Structure)                                                                       |
+| `externalTools`                                  | รายการใน Tools › External Tools                                                                                                                         |
+| `[plugins.<plugin-id>]`                          | การตั้งค่าที่ปลั๊กอินประกาศไว้                                                                                                                          |
+
+รายการคีย์ทั้งหมดและค่าเริ่มต้นอยู่ในซอร์สโค้ด: [`crates/ide-core/src/settings.rs`](https://github.com/l0ng-ai/openidea/blob/main/crates/ide-core/src/settings.rs) และไฟล์ `*_settings.rs` อื่นๆ ที่อยู่ข้างเคียง

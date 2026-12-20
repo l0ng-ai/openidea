@@ -1,0 +1,136 @@
+---
+title: "ความอัจฉริยะด้านโค้ด (Code intelligence)"
+description: "การเติมโค้ด การนำทาง การค้นหาการใช้งาน เอกสารประกอบ ลำดับชั้นและโครงสร้าง รวมถึงที่มาของข้อมูลทั้งหมด"
+---
+
+## ที่มาของข้อมูล
+
+ความอัจฉริยะด้านโค้ดมาจากสองแหล่งหลัก:
+
+- **Language servers** แต่ละภาษาถูกตั้งค่าไว้ใน `languages/<id>.toml` พร้อม [LSP](https://microsoft.github.io/language-server-protocol/) server หนึ่งตัวหรือมากกว่า (เช่น basedpyright และ Ruff สำหรับ Python, rust-analyzer สำหรับ Rust, JDT LS สำหรับ Java) เซิร์ฟเวอร์จะเริ่มทำงานเมื่อคุณเปิดไฟล์ของภาษานั้น และตอบสนองการเติมโค้ด การนำทาง การค้นหาการใช้งาน เอกสารประกอบ การวินิจฉัยข้อผิดพลาด การจัดรูปแบบโค้ด และการรีแฟกเตอร์ สามารถให้เซิร์ฟเวอร์หลายตัวดูแลหนึ่งภาษาได้ โดยผลลัพธ์จะถูกรวมเข้าด้วยกัน
+- **ดัชนี (index) และ syntax trees ของ IDE เอง** OpenIDEA แปลงโค้ดด้วย tree-sitter grammars ที่ติดตั้งมาให้ในตัว และจัดทำดัชนีไฟล์กับสัญลักษณ์ของโปรเจกต์ในเบื้องหลัง สิ่งนี้ขับเคลื่อน Go to File / Class / Symbol, มุมมอง Structure, การพับโค้ด, Extend Selection และ syntax highlighting รวมถึงเป็นตัวสำรองเมื่อไม่มีเซิร์ฟเวอร์ทำงานอยู่: การนำทาง, Find Usages, Rename ตัวแปรโลคอล และ Introduce Variable จะทำงานจาก syntax tree ในส่วนที่ระบุได้แน่นอน และ Find Usages จะรายงานชื่อที่ตรงกันเป็นการปรากฏของข้อความ
+
+เมื่อไม่มี language server ติดตั้งอยู่ จะมีการแจ้งเตือนเสนอให้ติดตั้ง คุณสามารถดูเซิร์ฟเวอร์ที่ติดตั้งแล้ว เวอร์ชัน และการตั้งค่าได้ที่ **Settings › Languages & Frameworks › Language Servers** วิดเจ็ต **Language Services** ในแถบสถานะจะแสดงว่าเซิร์ฟเวอร์ใดกำลังทำงานให้โปรเจกต์และให้คุณรีสตาร์ตได้ ดูรายละเอียดว่าแต่ละภาษาใช้อะไรบ้างได้ที่ [ภาษาต่าง ๆ](/th/languages/index)
+
+ปลั๊กอินสามารถเพิ่มรายการเติมโค้ด, quick fixes และตัวให้บริการอื่น ๆ นอกเหนือจากนี้ได้ ดูรายละเอียดได้ในแท็บ Plugins
+
+## การเติมโค้ด (Completion)
+
+| คำสั่ง                             | macOS    | Windows / Linux |
+| ---------------------------------- | -------- | --------------- |
+| **Code › Code Completion › Basic** | `⌃Space` | `Ctrl+Space`    |
+| **Cyclic Expand Word**             | `⌥/`     | `Alt+/`         |
+| **Cyclic Expand Word (Backward)**  | `⌥⇧/`    | `Alt+Shift+/`   |
+| **Parameter Info**                 | `⌘P`     | `Ctrl+P`        |
+
+คำแนะนำจะปรากฏขึ้นขณะที่คุณพิมพ์ด้วย กด `↵` / `Enter` เพื่อแทรกรายการที่เลือก หรือกด `⇥` / `Tab` เพื่อแทนที่ส่วนที่เหลือของชื่อตัวแปร เอกสารประกอบของรายการที่เลือกจะเปิดขึ้นข้างรายการ Live templates และ postfix templates ก็จะแสดงในรายการนี้เช่นกัน (ดูที่ [Live templates](/th/guide/templates))
+
+Parameter info จะเปิดอัตโนมัติหลัง `(` และ `,`; กด `⇥` / `⇧⇥` เพื่อเลื่อนระหว่างอาร์กิวเมนต์
+
+**Cyclic Expand Word** จะเติมคำที่ตำแหน่งเคอร์เซอร์จากคำอื่น ๆ ในไฟล์และในเอดิเตอร์ที่เปิดอยู่ โดยไม่ต้องใช้ language server กดซ้ำเพื่อวนดูคำถัดไป
+
+พฤติกรรมการเติมโค้ด (การจับคู่ตัวพิมพ์เล็ก-ใหญ่, การแทรกอัตโนมัติเมื่อมีตัวเลือกเดียว, การเรียงลำดับ, วงเล็บ, ช่วงเวลาที่แสดงเอกสาร) ตั้งค่าได้ที่ **Settings › Editor › General › Code Completion** ส่วน **Settings › Editor › General › Auto Import** ควบคุมการนำเข้าตอนวางโค้ดและการเพิ่ม import ที่ชัดเจนให้อัตโนมัติขณะพิมพ์
+
+### การเติมโค้ดแบบ Inline (Inline completion)
+
+Language server ที่รองรับ LSP inline completion จะแสดงคำแนะนำสีเทาที่ตำแหน่งเคอร์เซอร์ขณะที่คุณพิมพ์ คุณสามารถปิดการใช้งาน หน่วงเวลาจนกว่าจะหยุดพิมพ์ หรือจำกัดเฉพาะบางภาษาได้ที่ **Settings › Editor › General › Inline Completion**
+
+| คำสั่ง                                       | macOS       | Windows / Linux   |
+| -------------------------------------------- | ----------- | ----------------- |
+| **Call Inline Completion**                   | `⌥\`        | `Alt+\`           |
+| **Insert Inline Proposal**                   | `⇥`         | `Tab`             |
+| **Insert Inline Proposal: Next Word**        | `⌘→`        | `Ctrl+Right`      |
+| **Show Next Inline Proposal** / **Previous** | `⌥]` / `⌥[` | `Alt+]` / `Alt+[` |
+| **Hide Inline Proposal**                     | `Esc`       | `Esc`             |
+
+## การนำทาง (Navigation)
+
+| คำสั่ง                                | macOS                | Windows / Linux                    |
+| ------------------------------------- | -------------------- | ---------------------------------- |
+| **Go to Declaration or Usages**       | `⌘B` หรือ `⌘`-คลิก   | `Ctrl+B` หรือ `Ctrl`-คลิก          |
+| **Go to Implementation(s)**           | `⌥⌘B` หรือ `⌥⌘`-คลิก | `Ctrl+Alt+B` หรือ `Ctrl+Alt`-คลิก  |
+| **Go to Type Declaration**            | `⇧⌘B`                | `Ctrl+Shift+B`                     |
+| **Super Method**                      | `⌘U`                 | `Ctrl+U`                           |
+| **Navigate › Test**                   | `⇧⌘T`                | `Ctrl+Shift+T`                     |
+| **Navigate › Related Symbol…**        | `⌃⌘↑`                | `Ctrl+Alt+Home`                    |
+| **Back** / **Forward**                | `⌘[` / `⌘]`          | `Ctrl+Alt+Left` / `Ctrl+Alt+Right` |
+| **Next Method** / **Previous Method** | `⌃⇧↓` / `⌃⇧↑`        | `Alt+Down` / `Alt+Up`              |
+
+- **Go to Declaration or Usages** เมื่อกดบนจุดประกาศ (declaration) จะแสดงตำแหน่งการใช้งาน (usages) แทน
+- **Go to Implementation(s)** จะนำทางไปยังจุดประกาศของสัญลักษณ์เองเมื่อไม่มี implementation อื่น เหมือนใน IntelliJ IDEA
+- กด `⌘` / `Ctrl` ค้างไว้แล้ววางเมาส์เหนือชื่อเพื่อดูขีดเส้นใต้เป็นลิงก์ พร้อมข้อมูลโดยย่อของสัญลักษณ์นั้น
+- ไอคอนใน gutter จะระบุชนิดและเมธอดที่ถูก implement หรือ override (↓) และเมธอดที่ implement หรือ override ตัวอื่น (↑) คลิกที่ไอคอนเพื่อกระโดดไปยังจุดนั้น
+  ใน Rust ตัว trait และเมธอดของมันจะมี ↓ สำหรับ impls และบล็อก `impl Trait for Type` กับเมธอดของมันจะมี ↑ สำหรับ trait และ trait method นั้น
+- **Navigate › Test** กระโดดไปมาระหว่างคลาสกับเทสต์ตามหลักการตั้งชื่อ และเสนอ **Create New Test…** เมื่อยังไม่มีเทสต์
+- **Navigate › Related Symbol…** ไปยังไฟล์ที่เชื่อมโยงกับไฟล์ปัจจุบันตามรูปแบบมาตรฐาน เช่น ไฟล์ header กับไฟล์ซอร์สใน C, C++ หรือ Objective-C; ใน Rails ระหว่าง controller action กับ views, view กับ action, controller กับ helper และ model, model กับ controller และ migrations; และใน JavaScript หรือ TypeScript ระหว่างคอมโพเนนต์กับไฟล์ชื่อเดียวกันที่อยู่ข้างเคียง (template, styles และ spec ของคอมโพเนนต์ Angular หรือ `templateUrl` / `styleUrls`; `Button.tsx` กับ `Button.module.css`, `Button.test.tsx`, `Button.stories.tsx`) หากมีหลายเป้าหมายระบบจะแสดงตัวเลือกให้เลือก
+- ใน Rails คำสั่ง **Go to Declaration** ยังตามสัญลักษณ์เมธอดใน callbacks (`before_action :load_user`, `if: :admin?`) ไปยัง `def` ของมัน และตาม controller actions ใน `config/routes.rb` (`to: "users#index"`, `resources :users`) ไปยัง controller ได้อีกด้วย
+
+การไปยังไฟล์ คลาส และสัญลักษณ์ด้วยชื่อ สามารถดูได้ใน [การค้นหาและการนำทาง](/th/guide/search)
+
+## ค้นหาการใช้งาน (Find usages)
+
+| คำสั่ง                                    | macOS         | Windows / Linux                 |
+| ----------------------------------------- | ------------- | ------------------------------- |
+| **Find Usages**                           | `⌥F7`         | `Alt+F7`                        |
+| **Show Usages**                           | `⌥⌘F7`        | `Ctrl+Alt+F7`                   |
+| **Highlight Usages in File**              | `⇧⌘F7`        | `Ctrl+Shift+F7`                 |
+| **Next Highlighted Usage** / **Previous** | `⌃⌥↓` / `⌃⌥↑` | `Ctrl+Alt+Down` / `Ctrl+Alt+Up` |
+
+**Find Usages** แสดงรายการผลลัพธ์ในหน้าต่างเครื่องมือ **Find Usages** โดยจัดกลุ่มตามไฟล์พร้อมตัวอย่างโค้ด **Show Usages** แสดงผลในป๊อปอัปที่ตำแหน่งเคอร์เซอร์ **Recent Find Usages** (จาก Find Action) แสดงรายการค้นหาสิบครั้งล่าสุด รวมถึงแท็บที่ปิดไปแล้ว และสามารถรันใหม่ได้ **Export to Text File** บนแถบเครื่องมือของหน้าต่างจะบันทึกผลลัพธ์ตามที่แสดงอยู่ (รวมถึงตัวกรองการเข้าถึงและไม่รวมรายการที่ตัดออก) เป็นไฟล์ข้อความ การปรากฏของสัญลักษณ์ใต้เคอร์เซอร์จะถูกไฮไลต์ในเอดิเตอร์ขณะที่คุณเลื่อนเคอร์เซอร์
+
+เหนือจุดประกาศ จะแสดงคำใบ้ **N usages** และผู้เขียนล่าสุดของโค้ด (จาก Git blame) พร้อมวันที่แก้ไขล่าสุด สามารถปิดได้ที่ **Code Vision** ใน **Settings › Editor › Inlay Hints**
+
+## เอกสารประกอบและข้อมูล (Documentation and information)
+
+| คำสั่ง                   | macOS    | Windows / Linux |
+| ------------------------ | -------- | --------------- |
+| **Quick Documentation**  | `F1`     | `Ctrl+Q`        |
+| **Quick Definition**     | `⌥Space` | `Ctrl+Shift+I`  |
+| **Expression Type Info** | `⌃⇧P`    | `Ctrl+Shift+P`  |
+| **Error Description**    | `⌘F1`    | `Ctrl+F1`       |
+| **Context Info**         | `⌃⇧Q`    | `Alt+Q`         |
+
+การวางเมาส์เหนือโค้ดจะแสดงเอกสารประกอบและปัญหาที่อยู่ใต้ตัวชี้เมาส์หลังจากหน่วงเวลาสั้น ๆ ในป๊อปอัป **Quick Documentation** ลิงก์จะเปิดเอกสารของสัญลักษณ์อื่นในที่เดิม ปุ่ม `←` / `→` ใช้ย้อนกลับและไปข้างหน้า และ `F4` กระโดดไปยังซอร์สโค้ด การกด `F1` อีกครั้งขณะป๊อปอัปมีโฟกัสจะย้ายไปไว้ในหน้าต่างเครื่องมือ **Documentation** และเมื่อหน้าต่างนั้นเปิดอยู่ การกด `F1` จะแสดงเอกสารในหน้าต่างนั้นแทนป๊อปอัป
+
+ในหน้าต่างเครื่องมือ **Documentation** คลิกปุ่ม **Find in Documentation** บนแถบเครื่องมือ หรือกด `⌘F` / `Ctrl+F` เพื่อค้นหาในหน้าปัจจุบัน คำที่ตรงกันจะถูกไฮไลต์ขณะพิมพ์ กด `Enter` / `Shift+Enter` หรือปุ่มก่อนหน้า/ถัดไปเพื่อเลื่อนไปมาระหว่างผลลัพธ์ และกด `Escape` เพื่อปิดแถบค้นหา
+
+**Quick Definition** แสดงซอร์สโค้ดของคำนิยามในป๊อปอัปโดยไม่ต้องออกจากไฟล์ปัจจุบัน **Context Info** แสดงบรรทัดประกาศที่ครอบตำแหน่งเคอร์เซอร์อยู่ (ส่วนหัวของคลาส เมธอด และบล็อก) ซึ่งมีประโยชน์เมื่อส่วนหัวเหล่านั้นเลื่อนพ้นหน้าจอไปแล้ว
+
+## Inlay hints
+
+คำใบ้แบบแทรกในบรรทัด (inline hints) สำหรับชื่อพารามิเตอร์ ชนิดข้อมูลที่อนุมาน (inferred types) และรายละเอียดอื่น ๆ (เช่น ชนิดผลลัพธ์ของการเรียกต่อกันเป็นทอด ๆ) มาจาก language server เปิดหรือปิดแยกตามประเภทและภาษาได้ที่ **Settings › Editor › Inlay Hints** หรือคลิกขวาที่คำใบ้เพื่อปิดเฉพาะประเภทนั้น กด `⌘`-คลิก / `Ctrl`-คลิก ที่ส่วนของคำใบ้ที่ระบุชื่อจุดประกาศเพื่อกระโดดไปยังจุดนั้น
+
+## โครงสร้างและลำดับชั้น (Structure and hierarchies)
+
+| คำสั่ง                    | macOS  | Windows / Linux |
+| ------------------------- | ------ | --------------- |
+| **File Structure**        | `⌘F12` | `Ctrl+F12`      |
+| **Structure** tool window | `⌘7`   | `Alt+7`         |
+| **Call Hierarchy**        | `⌃⌥H`  | `Ctrl+Alt+H`    |
+| **Type Hierarchy**        | `⌃H`   | `Ctrl+H`        |
+
+**File Structure** เปิดป๊อปอัปรายการประกาศในไฟล์ พิมพ์เพื่อกรองและกด `↵` / `Enter` เพื่อกระโดดไป หน้าต่างเครื่องมือ **Structure** แสดงโครงร่างเดียวกัน โดยแถบเครื่องมือสามารถตั้งค่าให้เลื่อนตามตำแหน่งเคอร์เซอร์ได้ Breadcrumbs ที่ด้านบนหรือด้านล่างของเอดิเตอร์แสดงว่าเคอร์เซอร์อยู่ตรงส่วนใด ตั้งค่าตำแหน่งและภาษาได้ที่ **Settings › Editor › General › Breadcrumbs**
+
+**Call Hierarchy** และ **Type Hierarchy** เปิดในหน้าต่างเครื่องมือ **Hierarchy** แต่ละระดับจะโหลดเมื่อคุณคลิกขยาย โดยต้องใช้ language server ที่รองรับคำขอ call hierarchy และ type hierarchy ของ LSP
+
+## การสร้างโค้ดอัตโนมัติ (Generating code)
+
+| คำสั่ง                 | macOS | Windows / Linux |
+| ---------------------- | ----- | --------------- |
+| **Generate…**          | `⌘N`  | `Alt+Insert`    |
+| **Implement Methods…** | `⌃I`  | `Ctrl+I`        |
+| **Override Methods…**  | `⌃O`  | `Ctrl+O`        |
+
+คำสั่งเหล่านี้จะแสดงสิ่งที่ language server สามารถสร้างให้ได้ที่ตำแหน่งเคอร์เซอร์ (constructors, getters และ setters, สมาชิกที่ขาดหายไป และอื่น ๆ) ดังนั้นตัวเลือกจะขึ้นอยู่กับแต่ละภาษา ส่วน quick fixes และ intentions ดูได้ที่ [Inspections](/th/guide/inspections) และการรีแฟกเตอร์ดูได้ที่ [การรีแฟกเตอร์](/th/guide/refactoring)
+
+## Semantic highlighting
+
+นอกเหนือจากการไฮไลต์ไวยากรณ์ (syntax highlighting) แล้ว สีจาก semantic tokens ของ language server จะถูกนำมาใช้ด้วย **Semantic Highlighting** (ตัวแปรโลคอลและชื่อพารามิเตอร์แต่ละตัวจะได้สีเฉพาะของตัวเองตลอดทั้งไฟล์) และ **Rainbow Brackets** เป็นคำสั่งเปิด/ปิดที่เรียกใช้ได้จาก Find Action และตั้งค่าได้ใน **Settings › Editor › Color Scheme**
+
+## เมื่อมีบางอย่างไม่ทำงาน
+
+- ตรวจสอบวิดเจ็ต **Language Services** บนแถบสถานะ: เซิร์ฟเวอร์อาจกำลังเริ่มทำงาน ล้มเหลว หรือยังไม่ได้ติดตั้ง
+- ไฟล์ที่อยู่นอกโฟลเดอร์ซอร์สของโมดูล (เช่น ไฟล์ Java ที่อยู่นอก source roots ของโมดูล) จะได้รับการตรวจสอบแค่ไวยากรณ์เท่านั้นจากบางเซิร์ฟเวอร์ โดยจะมีแบนเนอร์ที่ด้านบนของเอดิเตอร์แจ้งเตือนไว้
+- **File › Power Save Mode** จะปิดการเติมโค้ดอัตโนมัติ, ป๊อปอัป parameter info, เอกสารเมื่อวางเมาส์, การไฮไลต์การใช้งาน, คำใบ้การใช้งาน และการเติมโค้ดแบบ inline
+- การจัดทำดัชนี (indexing) ทำงานในเบื้องหลังหลังจากเปิดโปรเจกต์ การค้นหาจะตอบผลจากข้อมูลที่จัดทำดัชนีแล้ว และจะครบถ้วนสมบูรณ์เมื่อการจัดทำดัชนีเสร็จสิ้น
+- [การแก้ปัญหา (Troubleshooting)](/th/reference/troubleshooting) รวบรวมจุดตรวจสอบเพิ่มเติมและตำแหน่งที่เก็บไฟล์ log

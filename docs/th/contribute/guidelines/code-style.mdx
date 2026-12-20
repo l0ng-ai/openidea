@@ -1,0 +1,72 @@
+---
+title: "รูปแบบโค้ด"
+description: "การจัดรูปแบบ การตรวจ lint และการตรวจสอบโค้ดที่ไม่ถูกใช้งานสำหรับ Rust และ TypeScript รวมถึงข้อกำหนดเรื่องคอมเมนต์ ข้อผิดพลาด และไฟล์ที่สร้างขึ้นอัตโนมัติ"
+---
+
+กฎการจัดรูปแบบและ lint ถูกบังคับใช้ด้วยเครื่องมืออัตโนมัติ ทั้งในเครื่องผ่าน pre-commit hook และอีกครั้งใน CI หากตั้งค่าเอดิเตอร์ของคุณให้ใช้เครื่องมือชุดเดียวกัน คุณก็แทบไม่ต้องกังวลเรื่องเหล่านี้เลย
+
+## Rust
+
+| เครื่องมือ | คำสั่ง                                                  | การตั้งค่า                                                                      |
+| ---------- | ------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| rustfmt    | `cargo fmt --all` (CI: `--check`)                       | `rustfmt.toml`: `max_width = 120`, `use_small_heuristics = "Max"`; edition 2024 |
+| clippy     | `cargo clippy --workspace --all-targets -- -D warnings` | ให้ warning ทุกตัวเป็น error                                                    |
+| cargo-deny | `cargo deny check`                                      | `deny.toml`: advisories, licences, bans, sources                                |
+
+ระหว่างการพัฒนา ให้รัน clippy เฉพาะ crate ที่คุณแก้ไขเท่านั้น (`cargo clippy -p <crate> --all-targets -- -D warnings`) เพียงครั้งเดียวก่อนคอมมิต ทั้งนี้ plugin SDK และ test fixture เป็น workspace แยกต่างหาก โดย CI จะตรวจ lint ให้กับ target `wasm32-wasip2` ด้วย
+
+ข้อตกลง:
+
+- ไฟล์ `lib.rs` ของแต่ละ crate (และแต่ละโมดูลสำคัญ) ให้ขึ้นต้นด้วย doc comment แบบ `//!` ที่ระบุขอบเขตหน้าที่ของมัน และอัปเดตให้ตรงเมื่อหน้าที่เปลี่ยนไป
+- แต่ละ crate เก็บชนิดข้อมูลข้อผิดพลาดภายในของตัวเอง (`thiserror`, `anyhow`) แล้วแปลงเป็น `IdeError` ที่ขอบสาธารณะ
+- doc comment บน Tauri command และชนิดข้อมูล IPC จะกลายเป็น JSDoc ใน `src/bindings.ts` จึงควรเขียนให้ผู้อ่านฝั่งฟรอนต์เอนด์เข้าใจได้ง่าย
+- บันทึก log ด้วย `tracing` ห้ามใช้ `println!` เพราะใน `openidea-server` ช่องทาง stdout ใช้สำหรับส่งโปรโตคอล
+- งานที่บล็อกหรือใช้เวลานานให้ส่งไปยัง `spawn_blocking` / rayon และเคารพ `CancellationToken`
+
+## TypeScript และ React
+
+| เครื่องมือ | คำสั่ง                                  | การตั้งค่า                                                                                |
+| ---------- | --------------------------------------- | ----------------------------------------------------------------------------------------- |
+| oxfmt      | `pnpm format` (CI: `pnpm format:check`) | `.oxfmtrc.json`: ความกว้างบรรทัด 120, double quotes, มี semicolon, trailing commas ทุกที่ |
+| oxlint     | `pnpm lint`                             | `.oxlintrc.json`: ปลั๊กอิน TypeScript และ React                                           |
+| Type check | `pnpm typecheck`                        | `tsconfig.json` และการตั้งค่าของ `e2e/`, `evals/`, `perf/`, `scripts/`, `smoke/`          |
+| knip       | `pnpm knip`                             | `knip.ts`: ตรวจหาไฟล์ export และ dependency ที่ไม่ได้ใช้งาน                               |
+
+`pnpm knip` จะไม่ผ่านหากมี export ที่ไม่มีใคร import, ไฟล์ที่ไม่มีใครเรียกถึง หรือ dependency ที่ไม่มีใครใช้ ให้ลบทิ้งเลยแทนที่จะซ่อนหรือปิดการแจ้งเตือน ส่วน export ที่ใช้เฉพาะภายในไฟล์ตัวเองสามารถมีได้
+
+ข้อตกลง:
+
+- นำเข้าโมดูลของแอปผ่าน alias `@/` (`@/platform/ipc`, `@/workbench/contributions`)
+- สถานะเก็บไว้ใน zustand store; ฟีเจอร์ต่าง ๆ เปิดเผยพฤติกรรมผ่าน action และ contribution ไม่ใช่ผ่าน singleton ที่ export ให้ฟีเจอร์อื่น import โดยตรง
+- กฎเรื่องสไตล์และ UI: ดู [แนวทาง UI](/th/contribute/guidelines/ui) ข้อความ: ดู[การแปลภาษา (Localization)](/th/contribute/guidelines/i18n)
+
+## Pre-commit hook
+
+`pnpm install` จะติดตั้ง pre-commit hook (`simple-git-hooks` + `lint-staged`) ซึ่งจะทำงานกับไฟล์ที่ stage ไว้:
+
+- `oxlint --fix` บนไฟล์ JavaScript และ TypeScript
+- `oxfmt` บนไฟล์ทั้งหมด (ไฟล์ TOML และไฟล์ที่สร้างอัตโนมัติจะถูกข้ามตามการตั้งค่า)
+- `rustfmt --edition 2024` บนไฟล์ Rust
+
+## คอมเมนต์
+
+เขียนคอมเมนต์ให้กระชับและมีจุดประสงค์ชัดเจน พร้อมปรับให้เข้ากับสไตล์รอบข้าง:
+
+- อธิบาย**เหตุผล (why)** ข้อจำกัด หรือข้อตกลงที่ไม่ชัดเจน ไม่ต้องบรรยายซ้ำว่าบรรทัดถัดไปทำอะไร
+- อ้างอิงหมายเลข issue เมื่อบรรทัดนั้นมีอยู่เพื่อแก้ bug report เฉพาะ (`(#1878)`) ตามแนวทางของโค้ดเดิม
+- อย่าเก็บประวัติการแก้ไขหรือโค้ดที่คอมเมนต์ทิ้งไว้ในคอมเมนต์ เพราะประวัติทั้งหมดอยู่ใน git แล้ว
+
+## ไฟล์ที่สร้างอัตโนมัติ
+
+ห้ามแก้ไขไฟล์เหล่านี้ด้วยมือ ให้สร้างใหม่ด้วยคำสั่งแทน:
+
+| ไฟล์                                                  | คำสั่ง                                                             |
+| ----------------------------------------------------- | ------------------------------------------------------------------ |
+| `src/bindings.ts`                                     | `pnpm gen:bindings`                                                |
+| `src/editor/core/cm/{angular,jsp,astro}/parser.ts`    | `pnpm gen:angular-grammar`, `gen:jsp-grammar`, `gen:astro-grammar` |
+| เอกสารอ้างอิง Token ใน `plugins/themes.md`            | `pnpm gen:theme-docs`                                              |
+| `crates/ide-plugin/tests/fixtures/*/dist/plugin.wasm` | `plugins/build.sh`                                                 |
+
+## ชื่อคอมมิตและ PR
+
+ใช้ [Conventional Commits](https://www.conventionalcommits.org/) พร้อมระบุขอบเขต (scope): `fix(editor): keep the caret visible after folding`, `feat(vcs): …`, `perf(index): …` สำหรับคอมมิตที่จัดรูปแบบโค้ดทั้งคลังถูกระบุไว้ใน `.git-blame-ignore-revs` สามารถใช้ `git blame --ignore-revs-file .git-blame-ignore-revs` เพื่อข้ามคอมมิตนั้นได้

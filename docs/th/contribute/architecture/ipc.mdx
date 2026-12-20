@@ -1,0 +1,213 @@
+---
+title: "IPC ระหว่าง UI และ Rust"
+description: "ข้อตกลงการสื่อสาร: command ที่มีชนิดข้อมูลชัดเจนซึ่งคืนค่า IdeResult, binding ที่สร้างขึ้นอัตโนมัติ, พิกัดข้อความ, channel สำหรับสตรีมมิ่ง, คำขอที่ยกเลิกได้ และ event bus ของแบ็กเอนด์"
+---
+
+ฟรอนต์เอนด์และแบ็กเอนด์สื่อสารกันผ่าน Tauri IPC โดยมีกลไกหลัก 3 รูปแบบ:
+
+| กลไก                                    | ทิศทาง                             | การใช้งาน                                                                            |
+| --------------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------ |
+| **Command**                             | UI → Rust, ตอบกลับ 1 ครั้ง         | ทุกคำขอ คืนค่า `IdeResult<T>`                                                        |
+| **Channel** (`tauri::ipc::Channel<T>`)  | Rust → UI, ส่งหลายค่าต่อ 1 คำขอ    | ผลลัพธ์แบบสตรีม: ผลการค้นหา, เอาต์พุตของโปรเซส, ไบต์ของเทอร์มินัล, ความคืบหน้า       |
+| **Event** (`IdeEvent` ผ่าน `EventSink`) | Rust → UI, ส่งโดยไม่ต้องมีคำขอก่อน | การแจ้งเตือน: ไฟล์บนดิสก์เปลี่ยนแปลง, diagnostics, สถานะ index, เซสชันดีบักหยุดทำงาน |
+
+ทั้งสามกลไกมีการกำหนดชนิดข้อมูล (typed) ตั้งแต่ต้นจนจบ: ชนิดข้อมูลฝั่ง Rust จะ derive `specta::Type` และ tauri-specta จะสร้างไฟล์ `src/bindings.ts` ให้อัตโนมัติ
+
+## Commands
+
+แต่ละ command จะถูกประกาศเพียงครั้งเดียวบนฟังก์ชัน (`fn`) ที่ทำงานจริง โดยส่วนใหญ่จะรันบน project host: ตัว implementation จะอยู่ใน `ide_host::ops` รับพารามิเตอร์ `&Host` และ window label แทนชนิดข้อมูลของ Tauri และติดแอตทริบิวต์ `#[command]`:
+
+```rust crates/ide-host/src/ops/bytes.rs
+/// Size and text/binary classification, from the file's head only.
+#[command(trust = always)]
+pub async fn fs_probe(path: PathBuf) -> IdeResult<FileProbe> {
+    blocking(move || ide_vfs::probe(&path)).await
+}
+
+ide_command::domain!(bytes: fs_probe, fs_read_image, fs_read_range);
+```
+
+จากการประกาศดังกล่าว `src-tauri` จะสร้าง Tauri adapter พร้อมรายการ binding และ `openidea-server` จะสร้าง JSON-RPC handler ให้โดยอัตโนมัติ ทำให้หน้าต่างระยะไกล (remote window) สามารถรัน command บนเซิร์ฟเวอร์ของตัวเองได้ ชื่อของ `fn` จะเป็นชื่อของ command, บรรทัด `///` จะกลายเป็นเอกสารประกอบใน binding และพารามิเตอร์อื่น ๆ ที่ไม่ใช่ `&Host` และ `window: &str` จะเป็นอาร์กิวเมนต์โดยใช้คีย์แบบ camelCase ขั้นตอนการเพิ่ม command มีดังนี้:
+
+1. เขียน `fn` พร้อม `#[command(trust = …)]` ในโมดูล `ide_host::ops` ที่เกี่ยวข้อง
+2. เพิ่มชื่อฟังก์ชันลงในรายการ `ide_command::domain!` ของโมดูลนั้น ซึ่งจะเป็นตัวกำหนดลำดับใน binding หากเป็นโมดูลใหม่ให้เพิ่มลงใน `ide_command::domains!` ที่ `crates/ide-host/src/ops/mod.rs` ด้วย
+
+command ที่รันได้เฉพาะฝั่งเดสก์ท็อปเท่านั้น เนื่องจากต้องใช้ชนิดข้อมูลของ Tauri เช่น `AppHandle`, หน้าต่าง หรือ dialog ให้เขียนเป็น Tauri `fn` ด้วยตัวเองใน `src-tauri/src/commands/<domain>.rs` พร้อม `#[desktop_command(trust = …)]` และเพิ่มชื่อลงใน `ide_command::desktop_domain!` ของโมดูลนั้น (หากเป็นโมดูลใหม่ให้เพิ่มใน `catalogue()` ที่ `src-tauri/src/commands/mod.rs` ด้วย):
+
+```rust src-tauri/src/commands/clipboard.rs
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn clipboard_text(app: AppHandle) -> IdeResult<Option<String>> {
+    // ...
+}
+```
+
+หากขาดรายการในลิสต์ หรือมีรายการในลิสต์แต่ไม่มีการประกาศ โค้ดจะคอมไพล์ไม่ผ่าน เอกสารของ crate `ide-command` อธิบายตัวเลือกทั้งหมดไว้อย่างละเอียด โดยมีข้อตกลงดังนี้:
+
+- ทุก command ต้องคืนค่า `IdeResult<T>` (ใน JS จะ reject ด้วย `IdeError`)
+- ทุก command ต้องระบุ[ระดับความน่าเชื่อถือ (trust class)](/th/contribute/security#project-trust-and-restricted-mode): `always`, `outside_restricted` (ไม่มีโปรเจกต์เปิดอยู่ หรือเป็นโปรเจกต์ที่เชื่อถือ) หรือ `trusted`
+- command ที่มีขอบเขตระดับโปรเจกต์จะค้นหาโปรเจกต์จากหน้าต่างที่เรียกใช้งาน
+- ผลลัพธ์แบบสตรีมมิ่งให้ใช้อาร์กิวเมนต์ `Channel<T>` ส่วนคำขอที่ยกเลิกได้ให้รับ `RequestId` ที่ UI เป็นผู้สร้าง และยกเลิกผ่าน `cancel_request`
+
+ก่อนที่ command ใด ๆ จะเริ่มทำงาน invoke handler ใน `src-tauri/src/lib.rs` จะตรวจสอบ trust class กับโปรเจกต์ของหน้าต่างนั้น และสำหรับหน้าต่างระยะไกล จะส่งต่อ command ของ project-host ไปยังเซิร์ฟเวอร์
+
+### การเรียกใช้ command
+
+ฝั่งฟรอนต์เอนด์ให้นำเข้า `commands` จาก `@/platform/ipc` (ซึ่ง re-export binding มาให้อีกที) แล้วแกะผลลัพธ์ด้วย `call`:
+
+```ts
+import { call, commands } from "@/platform/ipc";
+
+await call(commands.projectTrustSet(path, trusted, folder));
+```
+
+ฟังก์ชันที่ถูกสร้างขึ้นจะคืนค่า `{ status: "ok", data } | { status: "error", error }` โดย `call` จะแปลงผลลัพธ์นั้นให้เป็น Promise ที่ reject ด้วย `IpcError` ซึ่งเก็บ `kind` และ `data` ของข้อผิดพลาดไว้ ตัวช่วยที่มีให้ใช้ได้แก่ `isCancelled(e)`, `isNoServer(e)`, `unavailableText(e)`
+
+## ข้อผิดพลาด (Errors)
+
+`IdeError` (`crates/ide-core/src/error.rs`) เป็นชนิดข้อมูลข้อผิดพลาดเพียงชนิดเดียวที่ข้ามผ่าน IPC:
+
+```rust
+pub type IdeResult<T> = Result<T, IdeError>;
+
+pub struct IdeError {
+    pub kind: ErrorKind,
+    pub message: String,
+    /// Structured detail for errors the UI acts on; `null` for plain errors.
+    pub data: Option<ErrorData>,
+}
+```
+
+`ErrorKind` มีค่าได้ดังนี้: `notFound`, `alreadyExists`, `permissionDenied`, `invalidInput`, `outOfSync` (เวอร์ชันของเอกสารไม่ตรงกัน UI ต้องซิงค์ข้อความทั้งหมดใหม่), `cancelled`, `timedOut`, `unavailable` (ขาดเครื่องมือที่จำเป็น เช่น language server, git หรือ debugger), `io`, `protocol`, `internal`
+
+แต่ละ crate จะคงชนิดข้อมูลข้อผิดพลาดภายในของตัวเองไว้และ**แปลงเป็น `IdeError` ที่ขอบสาธารณะของ crate** จากนั้น UI จะตรวจสอบ `kind` และแสดง `message` ห้ามปล่อยให้ `anyhow` หรือข้อผิดพลาดเฉพาะของ crate หลุดออกไปผ่าน command
+
+## Binding ที่สร้างอัตโนมัติ
+
+`src/bindings.ts` ถูกสร้างขึ้นโดย tauri-specta จาก command ที่ลงทะเบียนไว้ทั้งหมดรวมถึง `IdeEvent` **ห้ามแก้ไขไฟล์นี้ด้วยมือ**
+
+- `pnpm gen:bindings` ใช้สร้างไฟล์ใหม่โดยไม่ต้องเปิดแอป (`cargo test -p openidea --test export_bindings`)
+- การรันแบบ debug ทุกครั้งจะ export ไฟล์นี้ใหม่เช่นกัน โดยจะเขียนทับไฟล์เฉพาะเมื่อมีการเปลี่ยนแปลงเท่านั้น
+- CI จะสร้างไฟล์นี้ใหม่ในงานฝั่ง Rust และจะล้มเหลวหากไม่ตรงกับไฟล์ที่คอมมิตไว้ ดังนั้นหลังจากเปลี่ยน signature ของ command หรือชนิดข้อมูล IPC ให้คอมมิต `src/bindings.ts` ด้วยเสมอ
+
+doc comment ของ Rust บน command และชนิดข้อมูลจะกลายเป็น JSDoc ในไฟล์ binding จึงควรเขียนคำอธิบายของ command ไว้ในฝั่ง Rust ทั้งนี้จำนวนเต็ม 64 บิตจะถูก export เป็น `number`
+
+## พิกัดข้อความ (Text coordinates)
+
+ทุกอย่างที่ส่งข้าม IPC ใช้ระบบพิกัดเดียวกัน (`crates/ide-core/src/text.rs`):
+
+- **หมายเลขบรรทัดเริ่มจาก 0 (0-based)**
+- **คอลัมน์และ offset นับเป็น UTF-16 code units** ซึ่งตรงกับสตริงใน JavaScript, CodeMirror และการเข้ารหัสเริ่มต้นของ LSP
+- `Pos { line, col }`; `Range { start, end }` เป็นช่วงแบบครึ่งเปิด (half-open)
+
+ฟังก์ชันแปลงไปมาระหว่าง byte offset อยู่ใน `ide-text` ให้แปลงที่ขอบของ crate คุณเสมอ: byte offset จาก tree-sitter หรือตำแหน่งจาก LSP ในการเข้ารหัสอื่นต้องไม่หลุดเข้าไปในผลลัพธ์ของ command เด็ดขาด
+
+## การสตรีมด้วย Channel
+
+ผลลัพธ์ที่มีปริมาณมากหรือทยอยส่งเป็นส่วน ๆ ให้ส่งผ่านอาร์กิวเมนต์ `Channel<T>` ไม่ใช่ผ่าน event bus ตัวอย่างเช่น Find in Files:
+
+```rust src-tauri/src/commands/search.rs
+/// Find in Files. Results stream through `on_event`; ends with `Done`.
+/// Cancel with `cancel_request(request)`.
+#[tauri::command]
+#[specta::specta]
+pub async fn search_start(
+    window: Window,
+    state: State<'_, AppState>,
+    request: RequestId,
+    query: SearchQuery,
+    on_event: Channel<SearchEvent>,
+) -> IdeResult<()> {
+    let emit = std::sync::Arc::new(move |e| {
+        let _ = on_event.send(e);
+    });
+    ide_host::ops::search::start(&state.host, window.label(), request, query, emit).await
+}
+```
+
+ฝั่ง UI ให้สร้าง `Channel`, กำหนด `onmessage` แล้วส่งเป็นอาร์กิวเมนต์:
+
+```ts src/platform/textSearch.ts
+const channel = new Channel<SearchEvent>();
+channel.onmessage = (ev) => {
+  if (ev.type === "file") onFile(ev.file);
+  else finish(ev.summary);
+};
+call(commands.searchStart(request, query, channel));
+```
+
+ควรออกแบบสตรีมให้ปิดตัวลงได้เอง (มีค่าสุดท้ายเป็น `Done`) เพื่อให้ UI ทราบเมื่อสตรีมสิ้นสุดลง
+
+## คำขอที่ยกเลิกได้ (Cancellable requests)
+
+ฝั่ง UI เป็นผู้จอง id ส่วนแบ็กเอนด์จะลงทะเบียน token สำหรับ id นั้น:
+
+```ts
+import { commands, nextRequestId } from "@/platform/ipc";
+
+const request = nextRequestId();
+const summary = streamSearch(request, query, onFile);
+// later, if the user cancels:
+void commands.cancelRequest(request);
+```
+
+```rust crates/ide-host/src/ops/search.rs
+let cancel = host.begin_request(request);
+let events = on_event.clone();
+let syntax = host.syntax();
+let summary = host
+    .blocking(move || {
+        search_project(&project, &syntax, &query, &cancel, &|file| events(SearchEvent::File { file }))
+    })
+    .await;
+host.end_request(request);
+on_event(SearchEvent::Done { summary: summary? });
+```
+
+รายละเอียดสำคัญที่ควรทราบ:
+
+- id ถูกใช้ร่วมกันในทุกหน้าต่างของแบ็กเอนด์ ดังนั้นแต่ละหน้าจะเริ่มนับจากจุดสุ่ม
+- การยกเลิกที่ส่งมา**ก่อน**ที่ command จะเริ่มทำงาน จะถูกจำไว้เป็นเวลา 120 วินาที แล้วคำขอนั้นจะเริ่มต้นในสถานะถูกยกเลิกทันที (`crates/ide-host/src/requests.rs`)
+- งานที่ใช้เวลานานควรตรวจสอบ `CancellationToken` และคืนค่า `ErrorKind::Cancelled` (หรือผลลัพธ์บางส่วน) อย่างรวดเร็ว
+- งานที่แบ็กเอนด์เริ่มต้นเอง (เช่น work-done progress ของ language server) จะรายงานเป็น `IdeEvent::Task` พร้อม `TaskId` และยกเลิกด้วย `cancel_task` ไม่ใช่ `cancel_request`
+
+## Events
+
+`IdeEvent` (`crates/ide-core/src/event.rs`) เป็น enum เดียวที่รวมทุกอย่างที่แบ็กเอนด์ส่งแจ้ง UI เองโดยไม่ต้องมีคำขอ โดยจะ serialize เป็น `{ type: "<camelCase name>", ... }` feature crate ต่าง ๆ จะส่ง event ผ่าน `EventSink`:
+
+```rust
+pub trait EventSink: Send + Sync + 'static {
+    fn emit(&self, event: IdeEvent);
+}
+
+project.sink.emit(IdeEvent::ProjectTrustChanged { root: project.root.clone().into(), trusted });
+```
+
+`src-tauri/src/events.rs` implement trait นี้เป็น `TauriSink` ซึ่งส่งต่อ event ไปยังหน้าต่างเดียว (รวมถึงหน้าต่างเสริมของหน้าต่างนั้น) หรือทุกหน้าต่างในชื่อ Tauri event เดียวคือ `ide://event` crate ต่าง ๆ จะรับ `SharedSink` และไม่พึ่งพา Tauri โดยตรง ส่วนในการทดสอบจะใช้ `NullSink`
+
+ฝั่ง UI สามารถ subscribe ตาม type ได้ โดย handler จะได้รับ variant ที่ถูกจำกัดชนิดข้อมูลให้แคบลงแล้ว:
+
+```ts src/features/project-trust/index.tsx
+onIdeEvent("projectTrustChanged", (e) => {
+  const project = useProject.getState().project;
+  if (project?.root === e.root) useProject.setState({ project: { ...project, trusted: e.trusted } });
+});
+```
+
+`onIdeEvent` จะคืนค่าฟังก์ชันสำหรับ unsubscribe ให้คืนค่านั้นกลับไปใน disposer ของ feature คุณ ทั้งนี้การรับฟัง event มีขอบเขตเป็นรายหน้าต่าง
+
+## Threads
+
+งานที่ใช้เวลานานต้องไม่บล็อก UI thread หรือ Tauri command thread ให้ประกาศ command เป็น `async` แล้วโยกงานที่ใช้ CPU หนักหรืองานที่บล็อกไปยัง `spawn_blocking` หรือ rayon พร้อมทั้งเคารพ `CancellationToken` ส่วน synchronous command จะรันบน main thread จึงต้องทำเฉพาะงานเล็กน้อยที่ไม่ซับซ้อนเท่านั้น
+
+## หน้าต่างระยะไกล (Remote windows)
+
+คุณไม่จำเป็นต้องเขียนโค้ดพิเศษสำหรับการพัฒนาระยะไกล ในหน้าต่างระยะไกล `src/platform/remote.ts` จะส่งต่อ command ของ project-host ผ่าน `remote_invoke`; อาร์กิวเมนต์ `Channel` แต่ละตัวจะถูกแทนที่ด้วย `{ "$channel": id }` และค่าที่ส่งกลับมาจะมี id กำกับไว้ ส่วน event จะมาในรูปแบบ notification ชื่อ `event` และถูกปล่อยซ้ำในเครื่อง command ที่ประกาศด้วย `#[command]` ใน `ide-host::ops` จะมี server handler พร้อมใช้งานอยู่แล้ว ดูรายละเอียดเพิ่มเติมได้ที่[การพัฒนาระยะไกล](/th/contribute/architecture/remote)
+
+## รายการตรวจสอบ: การเพิ่ม command
+
+1. วางลอจิกไว้ใน crate ที่เป็นเจ้าของ แปลงข้อผิดพลาดเป็น `IdeError` ที่ขอบของ crate และใช้พิกัดแบบ IPC
+2. หาก command ยุ่งเกี่ยวกับโปรเจกต์ ให้เขียนไว้ใน `ide-host::ops::<domain>` พร้อม `#[command(trust = …)]` และเพิ่มเข้า `domain!` ของโมดูลนั้น หากเป็น command ที่รันได้เฉพาะเดสก์ท็อป ให้เขียน Tauri `fn` ใน `src-tauri/src/commands/<domain>.rs` พร้อม `#[desktop_command(trust = …)]` และเพิ่มเข้า `desktop_domain!` ของโมดูลนั้น
+3. เลือก trust class ให้เหมาะสม: `always` (ใช้ได้แม้ใน Restricted Mode), `outside_restricted` (ใช้ได้เมื่อยังไม่ได้เปิดโปรเจกต์ด้วย) หรือ `trusted` หากมีการรันคำสั่งหรือโปรแกรมใด ๆ ต้องเป็น `trusted` เสมอ
+4. รัน `pnpm gen:bindings` แล้วเรียกใช้งานด้วย `call(commands.yourCommand(...))` คำสั่งนี้จะเขียนไฟล์ `src-tauri/tests/commands.snap` ใหม่ด้วย ควรตรวจสอบว่าบรรทัดใหม่แสดง trust class และตำแหน่งที่ตั้งใจไว้ถูกต้อง

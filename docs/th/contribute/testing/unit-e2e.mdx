@@ -1,0 +1,69 @@
+---
+title: "การทดสอบ Unit และ E2E"
+description: "การรันและเขียนชุดทดสอบ Rust ด้วย cargo nextest, ชุดทดสอบ Frontend ด้วย Vitest และ UI flows ด้วย Playwright"
+---
+
+| เลเยอร์                                   | ตัวรัน (Runner)                           | คำสั่ง                                               |
+| ----------------------------------------- | ----------------------------------------- | ---------------------------------------------------- |
+| Rust crates                               | cargo-nextest (หรือ `cargo test`)         | `cargo nextest run --workspace`                      |
+| โมดูลและคอมโพเนนต์ Frontend               | Vitest + jsdom + Testing Library          | `pnpm test` หรือ `pnpm vitest run <path>`            |
+| UI flows                                  | Playwright (Chromium)                     | `pnpm e2e`                                           |
+| Language server, toolchain, debugger จริง | เทสต์ Rust ที่ติด ignore และ `pnpm smoke` | ดูที่ [การทดสอบ Smoke](/th/contribute/testing/smoke) |
+
+## Rust
+
+```sh
+cargo nextest run --workspace              # รันทั้งหมด เหมือนที่ CI ทำ
+cargo nextest run -p ide-text              # รันเฉพาะ crate เดียว
+cargo nextest run -p ide-host --test integration vcs_flow::   # รันเฉพาะโมดูล integration test เดียว
+```
+
+- Unit test จะอยู่ติดกับโค้ด (ในโมดูล `#[cfg(test)]` หรือไฟล์ `tests.rs`) ส่วน Integration test จะอยู่ใน `crates/<crate>/tests/` โดย `ide-host` มีมากที่สุด ทั้งการเปิดโปรเจกต์, trust, VCS flows, run configurations, plugins และ remote protocol
+- เทสต์ที่ต้องใช้เครื่องมือภายนอกจริง (language servers, Docker, build tools) จะถูกติด `#[ignore]` พร้อมระบุเหตุผล และรันแยกต่างหากด้วย `-- --ignored`
+- ใช้ `NullSink` เมื่อ crate ต้องการ `EventSink` แต่เทสต์ไม่ได้สนใจ event เหล่านั้น
+- CI รันชุดทดสอบนี้บน macOS, Ubuntu 22.04 และ Windows พร้อม `--no-fail-fast` เนื่องจาก test fixture เขียนไฟล์แบบ LF ดังนั้น CI จึงตั้งค่า `git config --global core.autocrlf false` บน Windows หากการเปรียบเทียบ fixture ล้มเหลวให้ตั้งค่าเดียวกันนี้
+- การรันเทสต์บน CI ยังสร้าง `src/bindings.ts` ใหม่ด้วย (เทสต์ `export_bindings`) และจะล้มเหลวหากไฟล์ที่ได้ต่างจากไฟล์ที่ commit ไว้
+
+ปลั๊กอินมี workspace แยกต่างหากของตัวเอง: ดูที่ [Plugin host › Testing the host](/th/contribute/architecture/plugin-host#testing-the-host)
+
+## Unit tests ฝั่ง Frontend
+
+`pnpm test` จะรัน `vitest run` ครอบคลุม `src/**/*.test.{ts,tsx}`, `perf/**/*.test.ts` และ `scripts/**/*.test.ts` ใน jsdom การรันทั้งชุดใช้เวลาหลายนาที ดังนั้นระหว่างพัฒนาควรรันเฉพาะส่วน:
+
+```sh
+pnpm vitest run src/platform/keymap.test.ts
+pnpm vitest run src/features/search
+pnpm test:watch                            # โหมด watch
+```
+
+<Warning>
+`pnpm test -- <path>` จะไม่สนใจ path ที่ส่งเข้าไปและจะรันทั้งชุด ให้ใช้ `pnpm vitest run <path>` แทน
+</Warning>
+
+สิ่งที่ควรรู้เมื่อเขียนเทสต์:
+
+- เทสต์จะอยู่ข้าง ๆ โมดูล (`foo.test.ts`) หรืออยู่ในโฟลเดอร์ `__tests__/` ของฟีเจอร์นั้น
+- `src/test/setup.ts` จะจำลองให้ jsdom มีลักษณะเป็น macOS (เพื่อให้ keymap แบบ ⌘ ทำงานได้ หากต้องการทดสอบ Windows ให้เลือกใช้เองอย่างชัดเจน) และกำหนดขนาดให้ element เพื่อให้ virtualized list สามารถ render แถวออกมาได้
+- เมื่ออยู่นอก Tauri ค่า `isTauri()` จะเป็น false และฟีเจอร์ต่าง ๆ จะใช้ backend แบบ in-memory หากต้องการจำลอง backend event ให้ใช้ `emitLocalIdeEvent` จาก `@/platform/ipc`
+- เทสต์บางตัวเป็นการตรวจสอบระดับ repository มากกว่า unit test เช่น text catalogs (`src/platform/locales/*.test.ts`), ความเข้ากันได้กับ WebKit (`src/platform/webkitCompatibility.test.ts`), และ theme token reference (`scripts/theme/theme.test.ts`) ซึ่งทั้งหมดนี้จะรันใน `pnpm test` ด้วย
+
+## การทดสอบ End-to-end
+
+`pnpm e2e` จะรัน Playwright กับ UI ใน **plain-browser mode**: Vite จะ serve ส่วน frontend (พอร์ต 1450 หรือ `OPENIDEA_E2E_PORT`) ตัว shell จะ inject โปรเจกต์ตัวอย่างเข้าไป และฟีเจอร์ต่าง ๆ จะถอยไปใช้ in-memory backend — โดยไม่มี Tauri, ไม่มีการ build Rust และไม่มี network
+
+```sh
+pnpm exec playwright install chromium webkit  # ติดตั้งครั้งเดียว
+pnpm e2e                                   # รันทุก spec
+pnpm e2e e2e/editor.spec.ts                # รันไฟล์เดียว
+pnpm e2e -g "opens a file"                 # รันตามชื่อเทสต์
+```
+
+- ไฟล์ Spec คือ `e2e/*.spec.ts` โดย import `test` และ `expect` จาก `e2e/fixtures.ts` ซึ่งมี fixture `workbench` ที่เปิดโปรเจกต์ตัวอย่าง (`acme-api`) พร้อม helper อย่าง `openFromTree` และ `doubleShift` สำหรับขั้นตอนทั่วไป
+- Spec ต่าง ๆ ใช้ keymap ของ macOS (`Meta+…`) บนทุกระบบปฏิบัติการ โดยตัว fixture จะบังคับค่านี้ให้
+- หากต้องการทดสอบเส้นทางโค้ดที่ต้องใช้ desktop backend ให้ใช้ `stubDesktop(page)` เพื่อสลับหน้าเว็บเข้าสู่โหมด desktop ผ่าน stub: คุณสามารถลงทะเบียน handler ตามชื่อคำสั่ง (`window.__ipc.handlers.lsp_goto = …`), ส่งค่าเข้า `Channel` ด้วย `send` และส่ง `IdeEvent` ด้วย `emit` คำสั่งที่ไม่มี handler จะล้มเหลวเป็น `unavailable` และ `ipcCalls(page, cmd)` จะคืนค่ารายการคำสั่งที่ถูกเรียกไป
+- หน้า standalone สำหรับทดสอบคอมโพเนนต์เฉพาะจุดคือ `e2e/*.html` + `e2e/*.fixture.ts`
+- ใน CI การทดสอบ E2E จะรันในคอนเทนเนอร์ `mcr.microsoft.com/playwright` ที่ตรงกับเวอร์ชันของ `@playwright/test` โดยให้ retry ได้ 1 ครั้ง และหากล้มเหลว ระบบจะอัปโหลด HTML report กับ trace (`trace: "retain-on-failure"`) เป็น artifact
+
+## การตรวจสอบในแอปจริง
+
+Unit test และ E2E test ไม่ได้รัน Rust backend ภายใน webview สำหรับพฤติกรรมของ UI หรือ runtime ให้รัน `pnpm tauri dev` แล้วตรวจสอบการเปลี่ยนแปลงในแอปจริง โดย debug build จะมาพร้อม Tauri MCP bridge ทำให้สามารถเขียนสคริปต์ควบคุมและตรวจสอบได้ ให้หาพอร์ตด้วย `pnpm dev:status` (ดูที่ [Development setup](/th/contribute/setup#mcp-bridge-and-ports)) ทั้งนี้ agent skill ของ repository ที่ `.agents/skills/verify` ได้อธิบายวิธีการควบคุมแอปผ่านช่องทางนั้นและการจับภาพหน้าจอไว้แล้ว

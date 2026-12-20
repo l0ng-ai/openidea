@@ -1,0 +1,164 @@
+---
+title: "สถาปัตยกรรมฟรอนต์เอนด์"
+description: "โครงสร้างของ React workbench: ฟีเจอร์พร้อม activate(), action registry, keymap และตัวจัดการคีย์บอร์ด, context key และ when clause, contribution และ service"
+---
+
+ฟรอนต์เอนด์สร้างด้วย React 19 ร่วมกับ zustand stores และ CodeMirror 6 สำหรับตัวแก้ไข (editor) โดยบันเดิลด้วย Vite และทำงานภายใน system webview
+
+## โครงสร้างของ `src/`
+
+| เส้นทาง            | สิ่งที่อยู่ภายใน                                                                                                                                                                                                  |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `platform/`        | โครงสร้างพื้นฐานระดับทั้งแอป: `ipc.ts` (`call`, `onIdeEvent`, `nextRequestId`), action registry, keymap และตัวจัดการคีย์บอร์ด, context keys, i18n, project store, การส่งต่อคำขอรีโมต (remote routing)             |
+| `workbench/`       | โครงหลัก (shell): แถบชื่อเรื่อง, แถบหน้าต่างเครื่องมือ (tool window stripes), พื้นที่ตัวแก้ไข, แถบสถานะ, overlays, การแจ้งเตือน และ `contributions.ts` — จุดขยาย (extension points) และบริการข้ามฟีเจอร์          |
+| `ui/`              | คอมโพเนนต์พื้นฐานของระบบออกแบบ (`Button`, `Dialog`, `Menu`, `Popup`, `Tree`, `List`, `Select`, `Tooltip`, `T`…) และ `icons.tsx`                                                                                   |
+| `editor/`          | `core` (การสร้าง EditorView, การซิงก์เอกสารกับแบ็กเอนด์, แท็บและการแบ่งหน้าจอ), `api.ts` (สัญญาที่โค้ดส่วนอื่นใช้ขยายตัวแก้ไข), `lsp` (ฟีเจอร์ language-server ในตัวแก้ไข), `refactor`, `navigation`, `structure` |
+| `features/<name>/` | หนึ่งฟีเจอร์ต่อหนึ่งโฟลเดอร์ (`search`, `vcs`, `debugger`, `run`, `terminal`, `database`, `plugins`…) โดยส่งออก `activate()`                                                                                      |
+| `bindings.ts`      | IPC bindings ที่สร้างขึ้นอัตโนมัติ ห้ามแก้ไขโดยตรง                                                                                                                                                                |
+
+## ฟีเจอร์และ `activate()`
+
+แต่ละฟีเจอร์จะส่งออก `activate(): void | (() => void)` เพื่อลงทะเบียน actions, หน้าต่างเครื่องมือ (tool windows), status items, editor contributions และ services แล้วคืนค่าฟังก์ชันสำหรับยกเลิก (disposer) ที่ล้างสิ่งเหล่านั้นทั้งหมด `src/features/index.ts` รวบรวมรายชื่อฟีเจอร์ตามลำดับการเปิดใช้งานและเรียกแต่ละตัวภายใต้บล็อก `try` เพื่อไม่ให้ฟีเจอร์หนึ่งที่เกิดข้อผิดพลาดหยุดการทำงานของฟีเจอร์อื่น `src/workbench/activate.ts` จะทำงานก่อนใครและจัดเตรียมบริการของ shell (tool windows, notifications) ที่ฟีเจอร์ต่างๆ ต้องพึ่งพา
+
+ฟีเจอร์หนึ่งอาจมีขนาดเล็กเพียงเท่านี้:
+
+```ts src/features/logcat/index.ts
+export function activate(): () => void {
+  const dispose = registerToolWindow({
+    id: "logcat",
+    title: "Logcat",
+    icon: "toolwindow-logcat",
+    anchor: "bottom",
+    stripe: "onUse",
+    order: 26,
+    component: lazyComponent(() => import("./LogcatView").then((m) => m.LogcatView)),
+    requiresProject: false,
+  });
+  return () => {
+    dispose();
+    resetLogcat();
+  };
+}
+```
+
+โหลดมุมมองที่หนักแบบ lazy (`lazyComponent`) เพื่อไม่ให้ถ่วงเวลาเริ่มต้นแอป; `pnpm perf` มีการตั้งงบประมาณขนาดของบันเดิลเริ่มต้นไว้
+
+## การแยกส่วนระหว่างฟีเจอร์ (Feature isolation)
+
+**ฟีเจอร์จะต้องไม่ import กันเอง** แต่จะสื่อสารกันผ่านสามช่องทางนี้เท่านั้น:
+
+- **Actions:** `executeAction("project.dontOpen")` เรียกการทำงานของฟีเจอร์อื่นด้วย id ที่คงที่ โดยไม่ต้อง import ฟีเจอร์นั้น
+- **Contributions:** ฟีเจอร์หนึ่งลงทะเบียนเข้าสู่จุดขยายใน `src/workbench/contributions.ts` (หรือ `src/editor/api.ts`); ส่วนที่เรนเดอร์จุดขยายนั้นไม่จำเป็นต้องรู้ว่าใครเป็นผู้ส่งข้อมูลเข้ามา
+- **Services:** บริการข้ามฟีเจอร์ถูกจัดเตรียมไว้เพียงครั้งเดียว และเรียกค้นผ่านตัวเข้าถึง (accessor) ด้านล่าง
+
+โค้ดที่ใช้ร่วมกันในหลายฟีเจอร์ให้ย้ายไปไว้ใน `platform/`, `ui/`, `workbench/` หรือ `editor/api` แทนที่จะเก็บไว้ในฟีเจอร์ใดฟีเจอร์หนึ่งแล้วให้ตัวอื่น import ไปใช้
+
+## Actions
+
+ทุกสิ่งที่ผู้ใช้สั่งทำงานได้คือ action ที่มี id แบบคั่นด้วยจุดที่คงที่ (`src/platform/actions.ts`) เมนู, คีย์ลัด, ปุ่มบนแถบเครื่องมือ, เมนูคลิกขวา และแท็บ Actions ของ Search Everywhere ต่างก็ชี้ไปยัง registry เดียวกัน ฟีเจอร์จึงลงทะเบียนพฤติกรรมของตนเพียงครั้งเดียว:
+
+```ts
+registerAction({
+  id: "editor.formatDocument",
+  title: "Reformat Code",
+  category: "Code",
+  when: "editorFocus",
+  run: () => {
+    /* ... */
+  },
+});
+```
+
+ฟิลด์หลัก:
+
+| ฟิลด์                              | ความหมาย                                                                                                                                          |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                               | id แบบคั่นด้วยจุดที่คงที่ เช่น `navigate.searchEverywhere` ทั้ง keymap, เมนู, ปลั๊กอิน และเทสต์ต่างอ้างอิงถึง id นี้ จึงไม่ควรเปลี่ยนชื่อโดยพลการ |
+| `title`, `category`, `description` | ภาษาอังกฤษ; แปลผ่านคีย์แคตตาล็อก `action.<id>` หรือแคตตาล็อกข้อความต้นทาง (ดู [การแปลภาษา (Localization)](/th/contribute/guidelines/i18n))        |
+| `when`                             | เงื่อนไขการเปิดใช้งาน (enablement) ซึ่งเป็น `when` clause บน context keys                                                                         |
+| `enabled`                          | การตรวจสอบการเปิดใช้งานเพิ่มเติมสำหรับ action ที่มีพารามิเตอร์ หรือขึ้นกับสิ่งที่เลือกอยู่ปัจจุบัน                                                |
+| `keyWhen`                          | เงื่อนไขเพิ่มเติมเฉพาะสำหรับคีย์บอร์ดชอร์ตคัต เช่น เพื่อคืนคีย์ลัดที่ใช้ร่วมกันให้ตัวแก้ไขขณะที่กำลังพิมพ์                                        |
+| `toggled`                          | ระบุว่าเป็น toggle action; Search Everywhere จะแสดงสวิตช์ ON/OFF                                                                                  |
+| `icon`                             | ชื่อไอคอนจาก `ui/icons`                                                                                                                           |
+| `hidden`                           | ซ่อนจาก Search Everywhere (สำหรับ action ภายในหรือ action ที่รับพารามิเตอร์)                                                                      |
+
+สั่งรัน action ด้วย `executeAction(id, arg?)` และ `registerAction` จะคืนค่า disposer
+
+### เจ้าของเมนูบริบท (Context-menu owners)
+
+`showContextMenu(at, items, { owner })` สามารถผูกเมนูเข้ากับอิลิเมนต์เป้าหมายโดยไม่ต้องเลือกอิลิเมนต์นั้น `ContextMenuHost` จะทำเครื่องหมาย `data-context-menu-open` บนอิลิเมนต์ดังกล่าวขณะที่เมนูเปิดอยู่ และลบเครื่องหมายออกเมื่อปิดเมนู แทนที่เมนู หรือ unmount สไตล์ Tabs ที่ใช้ร่วมกันจะใช้เครื่องหมายนี้เพื่อคงสถานะ hover ของเป้าหมายไว้โดยไม่ไปทับสไตล์ของแท็บที่ถูกเลือกหรือติดสี การระบุ owner เป็นแบบ opt-in โดยแท็บผลลัพธ์ฐานข้อมูลใช้คุณสมบัตินี้สำหรับการเปิดเมนูทั้งจากพอยน์เตอร์และคีย์บอร์ด
+
+## Keymaps และตัวจัดการคีย์บอร์ด
+
+คีย์ลัดเริ่มต้นจะอยู่ใน `src/platform/keymaps/` เสมอ ไม่เคยอยู่บนตัว action เอง keymap จะจับคู่ action id กับปุ่มลัด:
+
+```ts src/platform/keymaps/intellij-macos.ts
+export const intellijMacos: Record<string, string[]> = {
+  "navigate.searchEverywhere": ["Shift Shift"],
+  "navigate.gotoClass": ["Meta+O"],
+  "navigate.findAction": ["Meta+Shift+A"],
+  "navigate.back": ["Meta+[", "Meta+Alt+Left", "Button4", "SwipeRight"],
+  // ...
+};
+```
+
+ชุดที่ตั้งไว้ล่วงหน้า (presets): `intellij-macos` (ค่าเริ่มต้นบน macOS), `intellij-windows` (ค่าเริ่มต้นบน Windows และ Linux), `vscode-macos`, `vscode-windows`, `eclipse-macos`, `eclipse-windows` เมื่อคุณเพิ่ม action ที่มีคีย์ลัดเริ่มต้น ให้เพิ่มลงในพรีเซ็ต IntelliJ ทั้งสองชุด และเพิ่มในชุดอื่นๆ ที่มีคำสั่งเทียบเท่ากันด้วย
+
+ไวยากรณ์การผูกคีย์: ปุ่มปรับแต่ง `Meta Ctrl Alt Shift` เชื่อมด้วย `+` กับปุ่มหลัก (`Meta+Shift+O`); เว้นวรรคคั่นจังหวะคอร์ด (`Meta+K Meta+C`); การกดปุ่มปรับแต่งซ้ำสองครั้งคือ `Shift Shift`; ปุ่มเมาส์คือ `Button1`…`Button5` การจับคู่ปุ่มยึดตามตำแหน่งจริงบนแป้นพิมพ์ (`KeyboardEvent.code`)
+
+`installKeyboardDispatcher` ดักฟังเหตุการณ์ `keydown` ในระยะ capture phase เพื่อให้คีย์ลัดของ IDE ทำงานก่อนค่าเริ่มต้นของ CodeMirror จากนั้นจะเทียบกับ keymap ที่ใช้งานอยู่รวมกับการตั้งค่าทับของผู้ใช้ แล้วรัน action แรกที่เปิดใช้งานอยู่ (`when` และ `keyWhen`) คอมโพเนนต์ที่ต้องการจับจังหวะปุ่มไว้ใช้เองสามารถลงทะเบียน key claim (`registerKeyClaim`) ได้ เช่น โหมด Vim สำหรับกรณีคีย์ลัดชนกัน
+
+ไดอะล็อกที่บล็อกการทำงาน (`promptInput`, `chooseItem`, `pickItems` และ message dialogs) สามารถเลือกเปิดใช้ `<Dialog blockWorkbenchShortcuts>` ได้ เอฟเฟกต์ของมันจะขอรับตัวป้องกันแบบนับจำนวนอ้างอิง `suspendKeyboardDispatch()` และปล่อยออกเมื่อล้างค่า ทำให้การปิดพรอมต์ที่ซ้อนอยู่ไม่กลับมาเปิดใช้คีย์ลัดพื้นหลังในขณะที่ยังมีพรอมต์อื่นเปิดค้างอยู่ การแก้ไขข้อความตามปกติในช่องกรอกและปุ่มเฉพาะภายในไดอะล็อกยังคงทำงานได้ตามปกติ ฟีเจอร์นี้เป็นแบบ opt-in ดังนั้นป๊อปอัปของ workbench ที่ไม่เป็น modal เช่น Search Everywhere จะยังคงการส่งต่อคีย์ตามเดิม
+
+เมื่อการส่งต่อเหตุการณ์คีย์บอร์ดและเมาส์ถูกระงับ ระบบจะล้างคอร์ดที่ค้างอยู่และการแตะปุ่มปรับแต่งทิ้ง เพื่อป้องกันไม่ให้คีย์ลัดเก่าที่ค้างไว้ทำงานหลังจากปิดหน้าต่าง ช่องกรอกข้อความธรรมดายังคงใช้ `Backspace`/`Delete` แบบเนทีฟที่ไม่ได้กด Shift ร่วมด้วยได้ตามปกติ ส่วนคีย์ลัดที่มี Shift และอินพุตในเทอร์มินัลยังคงการส่งต่อตามเดิม
+
+## Context keys และ `when` clauses
+
+คอมโพเนนต์ต่างๆ เผยแพร่ข้อเท็จจริงของสถานะเป็น context keys (`src/platform/context.ts`); ส่วน action และ keybinding จะถูกเปิดใช้งานตามนิพจน์ `when` ที่ประเมินจากค่าเหล่านั้น
+
+```ts
+// ดีบักเกอร์เผยแพร่สถานะของตน
+setContext("debugSessionPaused", s?.status === "paused");
+
+// และ step action จะเปิดใช้งานเฉพาะขณะที่หยุดชั่วคราว
+{ id: "debug.stepOver", title: "Step Over", category: "Debug", when: "debugSessionPaused", run }
+```
+
+ไวยากรณ์: `||`, `&&`, `!`, วงเล็บ, และ `key`, `key == value`, `key != value` เงื่อนไขที่ว่างเปล่าจะเป็นจริงเสมอ เงื่อนไขจะถูกคอมไพล์เพียงครั้งเดียวและแคชไว้ รายการเมนูของปลั๊กอินก็ใช้เงื่อนไขเดียวกันนี้
+
+## Contributions
+
+`src/workbench/contributions.ts` เก็บจุดขยาย (extension points) ของ workbench โดยฟังก์ชัน `register*` แต่ละตัวจะคืนค่า disposer
+
+| ฟังก์ชัน                                                                                 | สิ่งที่ส่งมอบ (Contributes)                                                                                  |
+| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `registerToolWindow`                                                                     | หน้าต่างเครื่องมือ; ระบบจะลงทะเบียน action `toolwindow.<id>` สำหรับสลับเปิด/ปิดให้อัตโนมัติ                  |
+| `registerStatusItem`                                                                     | ไอเทมบนแถบสถานะ (status bar)                                                                                 |
+| `registerOverlay`                                                                        | ป๊อปอัปและไดอะล็อกที่เรนเดอร์เหนือ workbench (Search Everywhere, Settings…)                                  |
+| `registerEditorKind`, `registerFileEditorProvider`                                       | ชนิดแท็บตัวแก้ไขอื่นๆ ที่ไม่ใช่ไฟล์ข้อความ (diff viewer, settings, welcome…) และไฟล์ที่จะเปิดในแท็บเหล่านั้น |
+| `registerTitleItem`                                                                      | วิดเจ็ตบนแถบชื่อเรื่อง (สาขา VCS, การกำหนดค่าการรัน, ปุ่มรัน/ดีบัก…)                                         |
+| `registerServiceView`, `registerServiceProvider`                                         | เนื้อหาของหน้าต่างเครื่องมือ Services                                                                        |
+| `registerWorkbenchBanner`                                                                | คอมโพเนนต์แบนเนอร์ใน workbench                                                                               |
+| `registerCommitCheckProvider`, `registerEditorDropHandler`, `registerTextEditorWrapper`… | จุดขยายเฉพาะทางที่ใช้โดยฟีเจอร์เฉพาะเรื่อง                                                                   |
+
+ตัวแก้ไขถูกต่อขยายผ่าน `src/editor/api.ts`: `registerEditorContribution({ id, extensions })` เพิ่มส่วนขยายของ CodeMirror ต่อเอกสาร `editor/core` เป็นเจ้าของมุมมองเหล่านั้น; ส่วน LSP, VCS gutters, breakpoints และค่าดีบักแบบอินไลน์ล้วนเป็น contribution และไม่เคย import ส่วนภายในของตัวแก้ไข
+
+UI contributions ของปลั๊กอินก็ส่งผ่านฟังก์ชันชุดเดียวกันนี้: แบ็กเอนด์ตรวจสอบความถูกต้อง แล้ว `src/features/plugins/projection.ts` จะจับคู่แต่ละรายการเข้ากับการเรียก `register*` ที่มีอยู่ ดู [Plugin host](/th/contribute/architecture/plugin-host)
+
+## Services
+
+Services คือ API ข้ามฟีเจอร์ที่มีตัวทำงานเพียงชุดเดียว ซึ่งจัดเตรียมโดยผู้ที่เป็นเจ้าของมัน:
+
+| ตัวเข้าถึง (Accessor)                      | จัดเตรียมโดย                             |
+| ------------------------------------------ | ---------------------------------------- |
+| `editorService()` / `maybeEditorService()` | `editor/core` (`provideEditorService`)   |
+| `toolWindowService()`                      | workbench (`provideToolWindowService`)   |
+| `notifications()`                          | workbench (`provideNotificationService`) |
+| `embeddedTerminal()`                       | ฟีเจอร์ terminal                         |
+| `maybeCommitService()`                     | ฟีเจอร์ VCS                              |
+
+ตัวเข้าถึงที่ไม่มี `maybe` จะโยนข้อผิดพลาดหากยังไม่มีใครจัดเตรียมบริการนั้นไว้ ดังนั้นให้เรียกใช้ในเวลาที่ใช้งานจริง ไม่ใช่ตอนโหลดโมดูล
+
+## การสื่อสารกับแบ็กเอนด์
+
+ฟีเจอร์ต่างๆ เรียกแบ็กเอนด์ผ่าน `commands` จาก `@/platform/ipc` เท่านั้น และดักฟังเหตุการณ์ด้วย `onIdeEvent`; ดู [IPC](/th/contribute/architecture/ipc) หลายฟีเจอร์ยังมีแบ็กเอนด์ในหน่วยความจำสำหรับโหมดเบราว์เซอร์ธรรมดา (`pnpm dev`) ที่ unit test และ E2E test ใช้งาน โดยเลือกผ่าน `isTauri()`

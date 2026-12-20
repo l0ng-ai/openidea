@@ -1,0 +1,243 @@
+---
+title: "ธีมไอคอน"
+description: "เขียนปลั๊กอินธีมไอคอนไฟล์ที่แมปชื่อไฟล์ นามสกุล และโฟลเดอร์เข้ากับไอคอน SVG พร้อมแพตเทิร์น ตัวเลือกย่อย และหน้าการตั้งค่าเสริม"
+---
+
+ธีมไอคอนไฟล์จะแทนที่ไอคอนของไฟล์และโฟลเดอร์ในหน้าต่างเครื่องมือ Project แท็บตัวแก้ไข Search Everywhere และรายการอื่น ๆ รวมถึงสามารถเขียนทับไอคอนในตัวของ IDE ได้ เช่นเดียวกับธีมสี ธีมไอคอนเป็น **ข้อมูลล้วน (data only)**: ไม่มีโค้ดและไม่มีความสามารถพิเศษ (capabilities)
+
+หากปลั๊กอินต้องการเพียงไอคอนสำหรับชนิดไฟล์ที่ตนเองเพิ่มเข้ามา ให้ใช้ `fileIcons` แทน (ดูท้ายหน้านี้): ไอคอนเหล่านั้นจะแสดงร่วมกับธีมไอคอนใด ๆ ที่กำลังใช้งานอยู่
+
+## เริ่มต้น
+
+```sh
+openidea-plugin new my-icons --template icon-theme
+```
+
+คำสั่งนี้จะสร้าง manifest, `icons/theme.json` และ SVG สี่ไฟล์:
+
+```toml
+id = "acme.my-icons"
+name = "My Icons"
+version = "0.1.0"
+description = "File and folder icons."
+engines.openidea = "^1.0"
+
+[[contributes.iconThemes]]
+id = "my-icons"
+label = "My Icons"
+path = "icons/theme.json"
+```
+
+ปลั๊กอินหนึ่งตัวสามารถมีธีมไอคอนได้หลายธีม ติดตั้งเหมือนปลั๊กอินทั่วไป จากนั้นใน **Settings › Plugins** ให้เลือกปลั๊กอินแล้วกด **Apply** ถัดจากธีมไอคอน (**Use Default Icons** เพื่อสลับกลับ) หรือเลือกเป็น **File icon theme** ใน **Settings › Appearance & Behavior › Appearance** ธีมไอคอนแรกของปลั๊กอินจะถูกเลือกให้อัตโนมัติเมื่อติดตั้งหรือเปิดใช้งานปลั๊กอินในขณะที่ยังไม่ได้เลือกธีมไอคอนใดอยู่
+
+## ไฟล์ธีม
+
+`theme.json` แมปชื่อต่าง ๆ เข้ากับไฟล์ SVG (พาธสัมพัทธ์กับแพ็กเกจ):
+
+```json
+{
+  "iconDefinitions": { "rust": "icons/rust.svg", "folder-src": "icons/folder-src.svg" },
+  "file": "file",
+  "folder": "folder",
+  "folderExpanded": "folder-open",
+  "fileExtensions": { "rs": "rust", "d.ts": "typescript-def" },
+  "fileNames": { "cargo.toml": "cargo" },
+  "folderNames": { "src": "folder-src" }
+}
+```
+
+| คีย์                       | ความหมาย                                                                |
+| -------------------------- | ----------------------------------------------------------------------- |
+| `iconDefinitions`          | id ของไอคอนไปยังพาธ SVG (หรือ `{ "light", "dark" }` ดูด้านล่าง)         |
+| `file`                     | ไอคอนสำหรับไฟล์ที่ไม่ตรงกับเงื่อนไขอื่นใด                               |
+| `folder`, `folderExpanded` | ไอคอนสำหรับโฟลเดอร์ที่ปิดและเปิดอยู่ซึ่งไม่ตรงกับเงื่อนไขอื่นใด         |
+| `fileExtensions`           | นามสกุลไฟล์ (ไม่มีจุด) ไปยัง id ของไอคอน รองรับนามสกุลหลายส่วน (`d.ts`) |
+| `fileNames`                | ชื่อไฟล์แบบตรงตัวไปยัง id ของไอคอน                                      |
+| `folderNames`              | ชื่อโฟลเดอร์ไปยัง id ของไอคอน                                           |
+
+การจับคู่:
+
+- ไฟล์จะจับคู่จากชื่อแบบตรงตัวก่อน จากนั้นตามด้วยนามสกุลที่ยาวที่สุด (`a.test.ts` จะลอง `test.ts` แล้วจึงลอง `ts`) แล้วค่อยตกไปใช้ `file`
+- โฟลเดอร์จะจับคู่จากชื่อ แล้วตกไปใช้ `folder` / `folderExpanded` โฟลเดอร์ที่มีบทบาทเฉพาะ (source root, package, excluded, module) จะยังคงใช้ไอคอนบทบาทของตน เว้นแต่ธีมจะระบุบทบาทนั้นไว้ใน `roleFolderNames` (ด้านล่าง) ซึ่งจะทำให้จับคู่ตามชื่อได้ด้วย
+- ชื่อทั้งหมดไม่คำนึงถึงตัวพิมพ์ใหญ่-เล็ก (case-insensitive)
+
+ขีดจำกัด: สูงสุด 5,000 ไอคอน ขนาดไม่เกิน 64 KiB ต่อไอคอน และมีการแมปทั้งหมดไม่เกิน 20,000 รายการ (รวม patterns, overrides และรายการ `overrides` กับ `groups` ในตัวเลือกของ choices) SVG ทุกไฟล์จะถูกทำความสะอาด (sanitise) เมื่อติดตั้ง: อนุญาตเฉพาะ element และ attribute ที่อยู่ในรายการอนุญาตเท่านั้น ห้ามมีสคริปต์ event handler การอ้างอิงภายนอก `url()` หรือ entity
+
+## ฟิลด์เสริม
+
+```json
+{
+  "iconDefinitions": { "rust": { "light": "icons/rust.svg", "dark": "icons/rust_dark.svg" } },
+  "folderOpen": "folder-open",
+  "patterns": [
+    { "pattern": "^.*\\.spec\\.ts$", "icon": "test-ts", "ignoreCase": true },
+    { "pattern": "/fixtures/", "icon": "fixture", "path": true, "group": "tests" },
+    { "pattern": "^src$", "icon": "folder-src", "target": "folder", "openIcon": "folder-src-open" }
+  ],
+  "overrides": { "chevron-right": "arrow-right", "symbol-class": "class" },
+  "roleFolderNames": ["folder-source", "package"],
+  "groups": [{ "id": "tests", "name": "Tests", "enabled": false, "icon": "test-ts" }],
+  "choices": [
+    {
+      "id": "arrows",
+      "name": "Arrows",
+      "default": "plain",
+      "options": [
+        { "id": "plain", "name": "Default", "icon": "arrow-right" },
+        { "id": "plus", "name": "Plus-Minus", "overrides": { "chevron-right": "plus" } }
+      ]
+    }
+  ],
+  "accent": true
+}
+```
+
+- **โหมดสว่างและมืด:** ค่าใน `iconDefinitions` สามารถเป็น `{ "light", "dark" }` ได้ โดยจะใช้ SVG แบบ dark กับธีมสีมืด ทั้งนี้ id ของไอคอนห้ามลงท้ายด้วย `_dark`
+- **`patterns`** เป็น regular expression ที่ตรวจตามลำดับ ก่อน `fileNames` และ `fileExtensions` โดย `target` คือ `file` (ค่าเริ่มต้น) หรือ `folder` เมื่อตั้ง `path` แพตเทิร์นจะจับคู่กับพาธทั้งหมด (คั่นด้วย `/`) แทนที่จะเป็นแค่ชื่อ และ `ignoreCase` จะไม่สนใจตัวพิมพ์ใหญ่-เล็ก แพตเทิร์นที่อาจเกิด backtracking รุนแรง (เช่น group ที่ทำซ้ำ หรือมีวิธีจับคู่ชื่อเดียวได้มากเกินไป), lookaround, inline flag และ named group จะถูกปฏิเสธ
+- **`openIcon`** (สำหรับ folder pattern) และ **`folderOpen`** (สำหรับโฟลเดอร์อื่น ๆ) จะใช้กับโฟลเดอร์ที่มีไฟล์เปิดอยู่ในตัวแก้ไข เมื่อเปิดตัวเลือก hollow-folders ของธีม
+- **`overrides`** ใช้แทนที่ไอคอนในตัวของ IDE ตามชื่อ (`chevron-right`, `folder-source`, …) ส่วนไอคอนสัญลักษณ์ (`symbol-<kind>`, `class`, `method`, …) คือไอคอนขององค์ประกอบโค้ด ไฟล์คอนฟิกของ Spring (`application.yml`, `bootstrap.properties`, …) จะใช้ `spring-config-yaml` และ `spring-config-properties` ซึ่งจะ fallback ไปใช้ `spring-config` เมื่อธีม override ไว้เพียงตัวนั้น
+- **`roleFolderNames`** ระบุบทบาทของโฟลเดอร์ตามชื่อไอคอนบทบาท เพื่อให้โฟลเดอร์เหล่านั้นจับคู่กับ folder pattern และ `folderNames` ได้ด้วย ได้แก่ `folder-source`, `folder-test`, `folder-resources`, `folder-test-resources`, `folder-generated-source`, `folder-generated-test`, `folder-excluded`, `folder-compiled`, `folder-javadoc`, `folder-library`, `folder-github`, `package`, `module`, `gradle-project`, `gradle-module`, `maven-project` และ `maven-module` โดยใส่แต่ละชื่อได้ไม่เกินหนึ่งครั้ง โฟลเดอร์ที่มีบทบาทในรายการแต่ชื่อไม่ตรงกับอะไรเลยจะยังคงใช้ไอคอนบทบาทเดิมเฉพาะเมื่อธีม override ไอคอนบทบาทนั้นไว้ (ใน `overrides` หรือในตัวเลือก `choices` ที่เลือกอยู่) มิฉะนั้นจะแสดงเป็น `folder` (หรือ `folderExpanded` / `folderOpen`) ของธีมเหมือนโฟลเดอร์ทั่วไป ตัวอย่างเช่น ในโปรเจกต์ Gradle Kotlin โฟลเดอร์ `src/main/kotlin` เป็น source root และ `config` เป็น package เมื่อ `roleFolderNames` ระบุ `folder-source` และ `package` และ `folderNames` ตั้งค่าเป็น `{ "kotlin": "folder-kotlin", "config": "folder-config" }` ทั้งสองโฟลเดอร์จะแสดงไอคอนตามชื่อของตนเอง ส่วน package เช่น `utils` ที่ไม่มีรายการแมปจะแสดงเป็นโฟลเดอร์ของธีม หรือไอคอน package ของธีมเองหาก `overrides` กำหนดไว้สำหรับ `package`
+- **`groups`** คือชุดของแพตเทิร์นที่ผู้ใช้เปิดหรือปิดได้ โดยมี `enabled` เป็นค่าเริ่มต้น
+- **`choices`** คือตัวเลือกแบบต่าง ๆ ที่ผู้ใช้เลือกได้หนึ่งอย่าง โดย `overrides` ของตัวเลือกที่ถูกเลือกจะชนะ `overrides` ระดับบนสุด ธีมหนึ่งมี `choices` ได้สูงสุด 64 รายการ และแต่ละรายการมีตัวเลือกได้สูงสุด 16 ตัวเลือก
+- **`groups` บนตัวเลือกของ choice** ใช้ระบุ group ที่ตัวเลือกนั้นเปิดใช้งาน เพื่อให้ choice สามารถสลับไอคอนไฟล์ของตระกูลหนึ่งระหว่างรูปแบบต่าง ๆ ได้ (ดูตัวอย่างด้านล่าง) group ที่ถูกระบุใน choice จะถือว่ามี choice นั้นเป็น _เจ้าของ_ (owned): group นั้นจะเปิดอยู่เฉพาะเมื่อตัวเลือกที่ใช้งานอยู่ (ตัวเลือกที่ผู้ใช้เลือก หรือค่า `default` ของ choice) ระบุมันไว้ ไม่ว่าค่า `enabled` ของตัวมันเองหรือค่าที่ผู้ใช้เคยเลือกไว้ก่อนหน้าสำหรับ group นั้นจะเป็นอย่างไรก็ตาม group ที่มีเจ้าของแล้วจะไม่แสดงในกลุ่มช่องทำเครื่องหมาย `groups` ทุก id ต้องเป็น group ของธีมเดียวกัน โดย group หนึ่งสามารถถูกระบุโดยหลายตัวเลือกภายใน choice เดียวกันได้ แต่ห้ามถูกระบุโดยสอง choice ที่ต่างกัน
+- **`folder`, `folderExpanded` และ `folderOpen` บนตัวเลือกของ choice** คือ id จาก `iconDefinitions` ที่ใช้แทนที่ `folder`, `folderExpanded` และ `folderOpen` ระดับบนสุดของธีมเอง (โฟลเดอร์ทั่วไป โฟลเดอร์ที่กางออก และโฟลเดอร์ที่มีไฟล์เปิดอยู่เมื่อเปิด hollow folders) ขณะที่ตัวเลือกนั้นถูกเลือกอยู่ คีย์ที่ตัวเลือกไม่ได้ระบุจะยังคงใช้ค่าของธีมเดิม ดังนั้นตัวเลือกเริ่มต้นจึงไม่ต้องกำหนดอะไรก็ได้ ทั้งนี้โฟลเดอร์ที่แมปตามชื่อและ folder pattern จะไม่ได้รับผลกระทบ มีเพียง choice เดียวของธีมเท่านั้นที่สามารถกำหนดคีย์เหล่านี้ได้ หากระบุ id ที่ไม่รู้จัก หรือมี choice ที่สองกำหนดคีย์เหล่านี้ด้วย จะถูกปฏิเสธ
+- **`icon`** (บน group หรือบนตัวเลือกของ choice) คือ id จาก `iconDefinitions` ของธีมเดียวกัน หน้าการตั้งค่าจะแสดงไอคอนนี้ไว้หน้าป้ายชื่อช่องทำเครื่องหมายของ group หรือถัดจากตัวเลือกในดรอปดาวน์ของ choice เพื่อช่วยให้ผู้ใช้เห็นว่าแต่ละชุดหรือแต่ละรูปแบบหน้าตาเป็นอย่างไร โดยจะแสดงแม้ในขณะที่ธีมนี้ไม่ได้ถูกเลือกใช้งานอยู่ หากระบุ id ที่ไม่รู้จักจะถูกปฏิเสธ และหากไม่มี `icon` ก็จะไม่แสดงอะไร
+- **`accent: true`**: element ที่มี `data-tint="true"` จะใช้สีที่ผู้ใช้เลือก
+- element ที่มี `data-themed="true"` จะใช้สีเน้น (accent colour) ของ **Settings › Appearance & Behavior › Appearance** หรือสีเน้นแบบกำหนดเองของธีมสี
+
+### ชุดไอคอนหลายแบบสำหรับไฟล์ชนิดเดียวกัน
+
+```json
+{
+  "groups": [
+    { "id": "alt-kotlin", "name": "Kotlin, alternative", "enabled": false, "icon": "kotlin-alt" },
+    { "id": "alt-kotlin-2", "name": "Kotlin, alternative 2", "enabled": false, "icon": "kotlin-alt-2" }
+  ],
+  "patterns": [
+    { "pattern": "^.*\\.kts?$", "icon": "kotlin-alt", "group": "alt-kotlin" },
+    { "pattern": "^.*\\.kts?$", "icon": "kotlin-alt-2", "group": "alt-kotlin-2" }
+  ],
+  "fileExtensions": { "kt": "kotlin", "kts": "kotlin" },
+  "choices": [
+    {
+      "id": "family-kotlin",
+      "name": "Kotlin",
+      "default": "base",
+      "options": [
+        { "id": "base", "name": "Base", "icon": "kotlin" },
+        { "id": "alt", "name": "Alternative", "icon": "kotlin-alt", "groups": ["alt-kotlin"] },
+        { "id": "alt-2", "name": "Alternative 2", "icon": "kotlin-alt-2", "groups": ["alt-kotlin-2"] }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "title": "Icons per family",
+      "items": [{ "option": "choice", "choice": "family-kotlin", "presentation": "radio" }]
+    }
+  ]
+}
+```
+
+`Base` ไม่ได้ระบุ group ใด ไฟล์ Kotlin จึงใช้ไอคอนจาก `fileExtensions` ส่วน `Alternative` จะเปิดใช้งาน `alt-kotlin` ทำให้แพตเทิร์นของมันชนะแทน ทั้งสอง group จะไม่ปรากฏเป็นช่องทำเครื่องหมายเพราะ choice เป็นตัวตัดสินใจ
+
+### เลือกไอคอนโฟลเดอร์เริ่มต้น
+
+```json
+{
+  "folder": "folder",
+  "folderExpanded": "folder-open",
+  "choices": [
+    {
+      "id": "default-folder",
+      "name": "Default folder",
+      "default": "plain",
+      "options": [
+        { "id": "plain", "name": "Plain", "icon": "folder" },
+        {
+          "id": "blue",
+          "name": "Blue",
+          "icon": "folder-blue",
+          "folder": "folder-blue",
+          "folderExpanded": "folder-blue-open"
+        },
+        {
+          "id": "green",
+          "name": "Green",
+          "icon": "folder-green",
+          "folder": "folder-green",
+          "folderExpanded": "folder-green-open"
+        }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "title": "Folders",
+      "items": [{ "option": "choice", "choice": "default-folder", "presentation": "radio" }]
+    }
+  ]
+}
+```
+
+`Plain` ไม่ได้ตั้งค่าคีย์ใด โฟลเดอร์จึงยังคงใช้ `folder` และ `folderExpanded` ของธีม ส่วน `Blue` และ `Green` จะแทนที่ทั้งสองคีย์
+
+## หน้าการตั้งค่า
+
+`settings` ใช้อธิบายหน้าการตั้งค่าของธีมภายใต้ **Settings › Plugins** โดยตั้งชื่อตาม label ของธีม ธีมที่ไม่มี `settings` จะไม่มีหน้านี้ ส่วนบานหน้าต่างรายละเอียดของปลั๊กอินใน **Settings › Plugins** จะลิงก์ไปยังหน้านี้ด้วยปุ่ม **Settings…** ข้างปุ่ม **Apply**
+
+```json
+{
+  "settings": [
+    {
+      "title": "Icons",
+      "items": [
+        { "option": "hideFiles", "invert": true, "label": "Show file icons", "hint": "In trees, lists and tabs" },
+        { "option": "groups", "columns": 2 },
+        { "option": "choice", "choice": "arrows" },
+        { "option": "iconSize", "label": "Icon size", "default": 16 }
+      ]
+    }
+  ]
+}
+```
+
+แต่ละส่วนมี `title` และ `items` โดยแต่ละ item จะระบุ `option` ที่ IDE รองรับ พร้อม `label` ของธีม `hint` (ไม่บังคับ) และ `default` ในกรณีที่ตัวเลือกนั้นจำเป็นต้องมี:
+
+| `option`                                                                                       | ตัวควบคุม                  | ฟิลด์ของ item                                                              |
+| ---------------------------------------------------------------------------------------------- | -------------------------- | -------------------------------------------------------------------------- |
+| `hideFiles`, `hideFolders`, `hideUiIcons`, `hidePsiIcons`, `hollowFolders`, `fileIconsForCode` | ช่องทำเครื่องหมาย          | `invert`: ติ๊กถูกหมายถึงปิด                                                |
+| `groups`                                                                                       | ช่องทำเครื่องหมายต่อ group | `columns` (1–4), `label?` (ชื่อ group จะถูกแสดง)                           |
+| `choice`                                                                                       | ตัวเลือกของ choice         | `choice` (id ของมัน), `label?` (ค่าเริ่มต้น: name ของมัน), `presentation?` |
+| `accent`, `monochrome`                                                                         | ช่องทำเครื่องหมายและสี     | `default` (`#rrggbb`); `accent` ต้องตั้ง `accent: true`                    |
+| `saturation` (0–20), `opacity` (10–100), `iconSize` (12–32), `rowHeight` (16–48 px)            | ช่องทำเครื่องหมายและตัวเลข | `default` ภายในช่วงที่กำหนด                                                |
+
+รายการ `choice` จะแสดงเป็นดรอปดาวน์โดยค่าเริ่มต้น `presentation` รับค่าเดียวกับตัวควบคุมการตั้งค่าปลั๊กอิน: `"select"` (ดรอปดาวน์), `"radio"` (ปุ่ม radio เรียงแถวและขึ้นบรรทัดใหม่ได้) หรือ `"segmented"` (segmented control) ปุ่ม radio และ segmented เหมาะกับตัวเลือกสั้น ๆ ไม่กี่ตัว ตัวเลือกแต่ละอันจะแสดง `icon` ในทั้งสามรูปแบบ การใช้ `presentation` กับ item ชนิดอื่นจะถูกปฏิเสธ
+
+ค่าที่ตั้งจะถูกเก็บแยกตามแต่ละธีมไว้ในการตั้งค่า `appearance.fileIconThemeOptions` และมีผลขณะเลือกธีมนั้น
+
+`fileIconsForCode` ปิดอยู่โดยค่าเริ่มต้น เมื่อผู้ใช้เปิดใช้งาน ไฟล์ Java และ Kotlin ในต้นไม้ Project จะแสดงไอคอนไฟล์ของธีมแทนไอคอนองค์ประกอบโค้ด (class, interface, enum, test, Spring Boot…) โดยมีชนิดขององค์ประกอบเป็นป้ายขนาดเล็กกำกับไว้ ทั้งนี้จะไม่มีผลเมื่อเปิด `hideFiles` อยู่
+
+## ไอคอนสำหรับชนิดไฟล์ของปลั๊กอินเอง
+
+ปลั๊กอินที่เพิ่มภาษาหรือชนิดไฟล์สามารถแนบไอคอนสำหรับไฟล์เหล่านั้นได้โดยไม่ต้องเป็นธีมไอคอน ซึ่งจะแสดงร่วมกับธีมไอคอนใด ๆ ที่กำลังใช้อยู่:
+
+```toml
+[[contributes.fileIcons]]
+id = "graphviz"
+patterns = ["*.dot", "*.gv"]          # glob ของชื่อไฟล์ ไม่มีไดเรกทอรี
+icon = "icons/graphviz.svg"
+iconDark = "icons/graphviz_dark.svg"  # ไม่บังคับ
+```
+
+SVG จะถูกทำความสะอาดเช่นเดียวกับ SVG ของธีมไอคอน
+
+## IDE เวอร์ชันเก่า
+
+`theme.json` ถูกอ่านอย่างเข้มงวด: IDE ที่ไม่รู้จักฟิลด์ใดจะปฏิเสธไฟล์ธีมนั้นและไม่โหลดธีม ฟิลด์ `groups`, `folder`, `folderExpanded` และ `folderOpen` บนตัวเลือกของ choice รวมถึง `presentation` บนรายการ choice เป็นฟิลด์ใหม่ เช่นเดียวกับ `icon` บน group และตัวเลือก ดังนั้นธีมที่ใช้ฟิลด์เหล่านี้จะโหลดได้เฉพาะใน IDE รุ่นที่รองรับเท่านั้น `engines.openidea` ไม่ได้บังคับตรวจเรื่องนี้กับไฟล์ธีม หากธีมต้องใช้งานได้ใน IDE รุ่นเก่าด้วย ให้เผยแพร่บิลด์ที่สองที่ไม่มีฟิลด์เหล่านี้ (ใช้ choice ที่กำหนดเฉพาะ `overrides` และช่องทำเครื่องหมาย `groups`) ดูเพิ่มเติมได้ที่ [API versions and compatibility](/th/plugins/versioning)
+
+## เคล็ดลับ
+
+- Material Icons สร้างไฟล์ SVG และ `theme.json` ด้วยสคริปต์ (`generate.py` ซึ่งไม่ได้รวมอยู่ในแพ็กเกจ) สำหรับธีมขนาดใหญ่ควรใช้วิธีสร้างอัตโนมัติแทนการแก้ไขด้วยมือ
+- ทำให้ไอคอนอ่านง่ายที่ขนาด 16 px และบนพื้นหลังทั้งสว่างและมืด หรือเตรียมเวอร์ชัน `dark` ไว้ด้วย
+- `openidea-plugin check` ใช้ตรวจสอบไฟล์ธีมและ SVG ทุกไฟล์เช่นเดียวกับขั้นตอนการติดตั้งจริง

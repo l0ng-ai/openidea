@@ -1,0 +1,219 @@
+---
+title: "C# และ .NET"
+description: "C# ด้วย Roslyn language server หรือ csharp-ls, Razor views, pages และ components, F# ด้วย FsAutoComplete, Solution และโปรเจกต์ในมุมมอง Project, การ Build, แพ็กเกจ NuGet และเทสต์ รวมถึงการดีบักด้วย netcoredbg"
+---
+
+OpenIDEA รองรับ C# (`.cs`, `.csx`) ผ่าน [Roslyn language server](https://github.com/dotnet/roslyn) ของ Microsoft หรือ [csharp-ls](https://github.com/razzmatazz/csharp-language-server), รองรับ Razor (`.cshtml`, `.razor`) ผ่าน Roslyn server ตัวเดียวกัน และรองรับ F# (`.fs`, `.fsi`, `.fsx`) ผ่าน [FsAutoComplete](https://github.com/ionide/FsAutoComplete) ทั้งหมดติดตั้งในรูปแบบ .NET tools และทั้งสองภาษาดีบักด้วย [netcoredbg](https://github.com/Samsung/netcoredbg) ส่วนการ Build, แพ็กเกจ NuGet และการรันเทสต์ทำงานผ่าน `dotnet` CLI สำหรับภาษาอื่น ๆ ดูได้ที่ [ตารางสรุปการรองรับภาษา](/th/languages/index)
+
+## Language server
+
+| ภาษา | Server                                | Root markers ของ Workspace                                                                                  |
+| ---- | ------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| C#   | roslyn-language-server หรือ csharp-ls | `*.sln`, `*.slnx`, `*.csproj`, `global.json`, `Directory.Build.props`, `ProjectSettings/ProjectVersion.txt` |
+| F#   | fsautocomplete                        | `*.sln`, `*.fsproj`, `global.json`                                                                          |
+
+การไฮไลต์, Folding, Outline และสัญลักษณ์ในโปรเจกต์ของ F# ใช้งานได้โดยไม่ต้องมี Language server โดยไฟล์ Source และสคริปต์ (`.fs`, `.fsx`) กับไฟล์ Signature (`.fsi` ในชื่อภาษา **F# Signature**) มี Grammar แยกกันและใช้ FsAutoComplete ร่วมกัน ส่วน Interface ที่เขียนโดยไม่มี `interface … end` จะแสดงเป็น Class ใน Outline
+
+สำหรับ C# IDE จะใช้ Roslyn language server เมื่อติดตั้งไว้ มิฉะนั้นจะใช้ csharp-ls ทั้งนี้ Roslyn คือ Server ของส่วนขยาย C# ใน VS Code ซึ่งต้องใช้ .NET 10 SDK ขึ้นไป ส่วน csharp-ls สามารถรันบน SDK รุ่นเก่ากว่าได้ด้วย เมื่อใช้ Roslyn ระบบ Completion จะแสดง Type จาก Namespace ที่ไฟล์ยังไม่ได้ Import ด้วย (พร้อมแสดง Namespace) และเมื่อเลือกจะเพิ่มคำสั่ง `using` ให้อัตโนมัติ Roslyn เริ่มทำงานด้วย `--autoLoadProjects` จึงค้นหาและเปิด Solution หรือโปรเจกต์เอง บน macOS และ Linux จะโหลดเฉพาะโปรเจกต์แบบ SDK-style เท่านั้น เนื่องจากโปรเจกต์ .NET Framework ต้องใช้ Mono MSBuild ซึ่ง Server ไม่ได้ใช้ (แพ็กเกจ Visual Studio Editor ของ Unity จะสร้างไฟล์ `.csproj` แบบ SDK-style ให้)
+
+เมื่อใช้ Roslyn ตัวแก้ไขโค้ดจะแสดง Inlay hints: ชื่อพารามิเตอร์หน้า Literal, ออบเจกต์ `new` และอาร์กิวเมนต์ของ Indexer (ไม่แสดงหน้าตัวแปรหรือ Expression อื่น และไม่แสดงในจุดที่ชื่อเมธอดหรืออาร์กิวเมนต์สื่อความหมายอยู่แล้ว) รวมถึง Type ของ `var` และพารามิเตอร์ Lambda คุณสามารถปิดได้ใน **Settings › Editor › Inlay Hints** (แยกตาม Type, ชื่อพารามิเตอร์ หรือปิดทั้งหมดสำหรับ C#) ตัวเลือกของ Server เองจะมีผลเหนือกว่าค่าเริ่มต้นเหล่านี้: ตั้งค่าได้ที่ **Settings › Languages & Frameworks › Language Servers** › Roslyn (C#) › settings เช่น `{"csharp|inlay_hints": {"dotnet_enable_inlay_hints_for_other_parameters": true}}` ส่วน csharp-ls จะส่ง Inlay hints ของตัวเอง หน้าต่าง Parameter info จะเปิดหลังพิมพ์ `(` และ `,` หรือกด ⌘P / Ctrl+P โดยเน้นพารามิเตอร์ปัจจุบันเป็นตัวหนา
+
+เมื่อใช้ Roslyn การพิมพ์ `///` เหนือ Declaration จะแทรกคอมเมนต์เอกสาร XML ให้อัตโนมัติ: `<summary>` พร้อมวางเคอร์เซอร์ข้างใน ตามด้วย `<typeparam>`, `<param>`, `<returns>` (หรือ `<value>` สำหรับ Property) ตามโครงสร้างของ Declaration และ `<exception>` สำหรับสิ่งที่ Body โยนออกมา หาก Declaration มีเอกสารอยู่แล้วจะไม่แทรกซ้ำ และสามารถกด Undo ครั้งเดียวเพื่อลบออกได้ ปิดการทำงานนี้ได้ที่ **Insert documentation comment stub** ใน **Settings › Editor › General › Smart Keys** ส่วน csharp-ls เมื่อกด Enter จะขึ้นบรรทัด `///` ต่อให้แต่ไม่สร้างโครงร่างคอมเมนต์
+
+Server จะโหลด Solution หรือโปรเจกต์ที่พบจาก Marker เหล่านี้ Roslyn ยังเปิดโปรเจกต์ที่ถูกอ้างอิงจากโฟลเดอร์อื่นด้วย โปรเจกต์ที่อ้างอิงโปรเจกต์ข้างเคียงจึงทำงานได้แม้ไม่มีไฟล์ Solution ส่วน FsAutoComplete จะเริ่มทำงานโดยเปิด `AutomaticWorkspaceInit` ไว้ จึงโหลดโปรเจกต์โดยไม่ต้องรอให้ Editor ร้องขอ
+
+เมื่อใช้ Roslyn การกด `⌥↵` / `Alt+Enter` บน Diagnostic จะมีตัวเลือก **Suppress or configure issues** ซึ่งจัดกลุ่มเป็น: ระงับ Diagnostic นั้น หรือกำหนดระดับความรุนแรง (None, Silent, Suggestion, Warning, Error) เฉพาะรายการนั้น, ทั้งหมวดหมู่ หรือ Analyzer ทั้งหมด ระดับความรุนแรงจะถูกเขียนลงใน `.editorconfig` ที่ใกล้ที่สุด หากไม่มี Server จะสร้างไฟล์ไว้ข้าง Solution (หรือข้างโปรเจกต์หากไม่มี Solution) การแก้ไขนี้สามารถ Undo ได้และ Diagnostic จะอัปเดตทันทีโดยไม่ต้องรีสตาร์ต Server
+
+เมื่อสั่ง Go to Definition ของสัญลักษณ์จากแพ็กเกจ NuGet หรือ .NET framework (Type, Method, Extension method, Property หรือ Event) Server จะคืนค่าเป็นซอร์สโค้ดที่ Decompile แล้ว (สำหรับบาง Type ของ Framework จะได้เฉพาะ Signature และเอกสารคอมเมนต์) โดยเปิดเป็นเอกสารแบบอ่านอย่างเดียวที่มีส่วนหัวระบุ Assembly และ Path เช่นเดียวกับโค้ดจาก Source generator ภายในเอกสารนั้นสามารถใช้ Hover, Go to Definition และ Find Usages ได้เหมือนโค้ดของคุณเอง ส่วนสัญลักษณ์จากโปรเจกต์อื่นใน Solution จะเปิดไฟล์ของโปรเจกต์นั้นโดยตรง เมื่อใช้ Roslyn ซอร์สโค้ดจะถูก Decompile ด้วย ICSharpCode.Decompiler แม้แพ็กเกจจะมี PDB พร้อม Source Link ก็ตาม เพราะ Language server ไม่ได้ดาวน์โหลดซอร์สโค้ดจาก Source Link หากต้องการดูเฉพาะ Signature ให้ตั้ง `{"navigation": {"dotnet_navigate_to_decompiled_sources": false}}` ในการตั้งค่าของ Roslyn server หากต้องการอ่านซอร์สโค้ดต้นฉบับ ให้ Step into เข้าไปใน Library ระหว่างการดีบัก (ดูหัวข้อ [โค้ดภายนอก](#โค้ดภายนอก)) ซึ่งจะดาวน์โหลดไฟล์ผ่าน Source Link ให้
+
+มี Marker `ProjectSettings/ProjectVersion.txt` เพื่อให้โปรเจกต์ Unity ทำงานได้เช่นกัน ดูวิธีใช้ OpenIDEA เป็น External editor ของ Unity ได้ที่ [Unity](/th/languages/unity)
+
+## การตั้งค่า
+
+คุณต้องมี [.NET SDK](https://dotnet.microsoft.com/download) และตั้งค่าให้มี `dotnet` อยู่บน `PATH` โดย IDE จะรันคำสั่ง Build, Test และจัดการแพ็กเกจทั้งหมดผ่าน `dotnet` รวมถึงใช้ติดตั้ง Language server ด้วย
+
+เมื่อยังไม่มี Server ติดตั้งไว้ การเปิดไฟล์ C# หรือ F# จะแสดงการแจ้งเตือน "Roslyn (C#) is not installed" (หรือ FsAutoComplete) พร้อมปุ่ม **Install** หาก SDK ของคุณเก่ากว่า .NET 10 ตัวติดตั้งจะแจ้งเตือนและแนะนำให้ใช้ csharp-ls แทน คุณยังสามารถติดตั้งเครื่องมือเหล่านี้ได้จาก **Settings › Languages & Frameworks › Language Servers**
+
+| เครื่องมือ     | วิธีการติดตั้ง                                                                                                               |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Roslyn (C#)    | `dotnet tool install --prerelease --tool-path` ลงในโฟลเดอร์เครื่องมือของ IDE (บน nuget.org มีเฉพาะเวอร์ชัน Prerelease)       |
+| csharp-ls      | `dotnet tool install --tool-path` ลงในโฟลเดอร์เครื่องมือของ IDE (ไม่ใช่ Global tool)                                         |
+| FsAutoComplete | `dotnet tool install --tool-path` ลงในโฟลเดอร์เครื่องมือของ IDE                                                              |
+| netcoredbg     | ดาวน์โหลดจาก GitHub releases ของ `Samsung/netcoredbg` มีไฟล์สำเร็จรูปสำหรับ macOS arm64, Linux x64 และ arm64 และ Windows x64 |
+
+ก่อนติดตั้ง csharp-ls หรือ FsAutoComplete IDE จะเปรียบเทียบ SDK ล่าสุดใน `dotnet --list-sdks` กับเวอร์ชัน .NET เป้าหมายของรุ่นล่าสุดบน nuget.org หาก SDK เก่ากว่า ระบบจะติดตั้งรุ่นล่าสุดที่รันบน SDK นั้นได้ หรือแจ้งว่าต้องติดตั้ง SDK เวอร์ชันใด
+
+หากมี `roslyn-language-server`, `csharp-ls`, `fsautocomplete` หรือ `netcoredbg` อยู่บน `PATH` แล้ว (เช่น ติดตั้งแบบ Global ด้วย `dotnet tool install --global csharp-ls`) ระบบจะใช้งานทันที
+
+### SDK และ global.json
+
+**Settings › Languages & Frameworks › .NET** แสดง SDK ที่ `dotnet` ใช้ในโฟลเดอร์โปรเจกต์ (`dotnet --version` ซึ่ง `global.json` และ `rollForward` จะมีผลด้วย), รายการ SDK ที่ติดตั้งไว้ และไฟล์ `global.json` ที่อ่านมา รวมถึงไฟล์ที่อยู่ในโฟลเดอร์แม่ การเลือก **SDK version** จะเขียนค่า `sdk.version` ลงใน `global.json` ของโฟลเดอร์โปรเจกต์ โดยสร้างไฟล์ให้หากยังไม่มีและคงค่าอื่น ๆ ไว้ หน้าตั้งค่าจะแจ้งให้ทราบหากเวอร์ชันที่ปักหมุดไว้ยังไม่ได้ติดตั้ง หรือหาก `global.json` ไม่ใช่ JSON ที่ถูกต้อง (ซึ่ง `dotnet` อาจเพิกเฉยโดยไม่แจ้งเตือนหรือปฏิเสธการเริ่มทำงานขึ้นอยู่กับเวอร์ชันของ SDK)
+
+## การจัดรูปแบบโค้ด
+
+**Reformat Code** และการจัดรูปแบบเมื่อบันทึกจะใช้ Language server เว้นแต่โปรเจกต์จะใช้ [CSharpier](https://csharpier.com): หากพบ `.csharpierrc*` หรือ `.csharpierignore` ในโฟลเดอร์ของไฟล์หรือโฟลเดอร์แม่ (ไล่ขึ้นไปถึง Root ของโปรเจกต์) หรือมี `csharpier` อยู่ใน `dotnet` tool manifest (`.config/dotnet-tools.json` หรือ `dotnet-tools.json`) ไฟล์ `.cs` จะถูกจัดรูปแบบด้วย CSharpier แทน:
+
+- หากมีรายการใน Manifest ระบบจะรัน `dotnet csharpier` ตามเวอร์ชันของโปรเจกต์ ให้รัน `dotnet tool restore` หลัง Clone โปรเจกต์ มิฉะนั้นการจัดรูปแบบจะรายงาน Error ดังกล่าว
+- หากไม่มีใน Manifest ระบบจะรัน Global tool ที่ติดตั้งไว้: ติดตั้งได้จาก **Settings › Languages & Frameworks › Language Servers** หรือใช้คำสั่ง `dotnet tool install --global csharpier` หากไม่มี Language server จะทำหน้าที่จัดรูปแบบต่อไป
+- ไฟล์ใน `.csharpierignore` และไฟล์ที่ถูก Generate จะไม่ถูกแก้ไข CSharpier จัดรูปแบบได้เฉพาะทั้งไฟล์ ดังนั้นการจัดรูปแบบเฉพาะส่วนที่เลือกจะใช้ Language server แทน ไฟล์ที่มี Syntax error จะไม่ถูกเปลี่ยนแปลง
+- ใน Restricted Mode จะไม่รัน CSharpier
+
+หากต้องการจัดรูปแบบหรือตรวจสอบทั้ง Solution หรือโปรเจกต์ C# / VB ด้วย `dotnet format` ให้คลิกขวาที่โปรเจกต์ในมุมมอง Project แล้วเลือก **Run dotnet format** หรือ **Verify dotnet format (No Changes)** หรือเรียกจาก Find Action ผลลัพธ์และจุดที่พบปัญหาจะแสดงในหน้าต่าง **Build**
+
+## Solutions และ Projects
+
+หน้าต่างเครื่องมือ **Project** จะแสดงรายการ .NET solutions และโปรเจกต์ที่ค้นพบโดยไม่ต้องสั่ง Reload ด้วยตนเอง แต่ละ Solution จะแสดงเป็นโหนด `Solution '<name>'` ที่มีโปรเจกต์อยู่ข้างใต้ ส่วนโปรเจกต์ที่ไม่ได้อยู่ใน Solution ใดจะแยกเป็นโหนดของตัวเองเหนือโฟลเดอร์โปรเจกต์ เฉพาะไฟล์ Solution และโปรเจกต์ที่อยู่ใน Content root โดยตรงเท่านั้นที่จะแสดงในลักษณะนี้ โค้ด .NET ในโฟลเดอร์ย่อยจะยังคงอยู่ในโฟลเดอร์ตามปกติ ระหว่างที่กำลังสแกน Workspace หรือเมื่อการสแกนล้มเหลว จะมีโหนด **.NET** สีเทาแสดงสถานะอยู่เหนือโฟลเดอร์โปรเจกต์
+
+คลิกขวาที่ Solution (`.sln`, `.slnx`) หรือโปรเจกต์ (`.csproj`, `.fsproj`, `.vbproj`) เพื่อเลือก **Build .NET Project**, **Restore .NET Project** หรือ **Clean .NET Project** คำสั่งเดียวกันนี้ยังอยู่ใน **Find Action…** (`⌘⇧A` / `Ctrl+Shift+A`) โดยจะทำงานกับไฟล์ที่เลือกในมุมมอง Project มิฉะนั้นจะใช้โปรเจกต์ของไฟล์ใน Editor ที่เปิดอยู่ หรือ Solution แรกที่พบ คำสั่งเหล่านี้จะทำงานในหน้าต่างเครื่องมือ **Build** พร้อมแสดงความคืบหน้าในแถบสถานะ, Error ในโครงสร้าง Tree และการแจ้งเตือนเมื่อเสร็จสิ้น สามารถหยุดได้ด้วย **Stop Build** ส่วน **Reload .NET Workspace** จะสั่งสแกนโฟลเดอร์ใหม่ และ **Cancel .NET Operation** จะหยุดการสแกน Workspace หรือการทำงานของ NuGet ที่กำลังรันอยู่
+
+การประเมินโปรเจกต์ใช้ MSBuild ดังนั้น Target framework, Output path และแพ็กเกจต่าง ๆ จึงได้มาจากผลลัพธ์ที่ MSBuild คำนวณจริง รวมถึง Property ที่ Import เข้ามา การ Build จะใช้ Configuration แบบ `Debug`
+
+## Assemblies
+
+การเปิดไฟล์ `.dll` หรือ `.exe` ที่เป็น .NET assembly (จากมุมมอง Project หรือ **File › Open**) จะแสดงโครงสร้าง Type แทนมุมมอง Hex: เริ่มจาก Namespace, Type พร้อม Nested type จากนั้นจึงเป็น Field, Constructor, Method, Property และ Event ของแต่ละ Type สำหรับ Framework facade เช่น `System.Runtime.dll` จะแสดงรายการ Type ที่ถูก Forward พร้อมระบุ Assembly ปลายทางที่เก็บ Type นั้นไว้ เมื่อเปิดรายการดังกล่าว ระบบจะเปิด Assembly ปลายทางให้หากอยู่ในโฟลเดอร์เดียวกัน ส่วน Native library จะยังคงเปิดในมุมมอง Hex
+
+การกด `Enter` หรือดับเบิลคลิกที่ Type หรือ Member จะเปิดโค้ด C# ที่ Decompile แล้วแบบอ่านอย่างเดียว เหมือนกับการเปิด Library type ด้วย Go to Definition และคำสั่ง **Show IL** ในเมนูคลิกขวาจะเปิดโค้ด IL แทน ทั้งสองฟีเจอร์ใช้ `ilspycmd` ของ [ILSpy](https://github.com/icsharpcode/ILSpy) ซึ่งเป็น .NET tool (ต้องใช้ .NET 10 SDK): ในการใช้งานครั้งแรก มุมมองจะเสนอให้ติดตั้ง และมีรายการอยู่ใน **Settings › Languages & Frameworks › Language Servers** ไฟล์ที่ Decompile แล้วจะถูกแคชแยกตามเวอร์ชันของ Assembly และสามารถยกเลิกการ Decompile ที่กำลังทำงานอยู่ได้จากแถบสถานะ
+
+## T4 templates
+
+ไฟล์ `.tt` และ `.ttinclude` จะได้รับการไฮไลต์แบบ T4: ข้อความนอกบล็อกจะแสดงเป็นข้อความธรรมดา โค้ด C# ภายในบล็อกคำสั่ง `<# … #>`, บล็อกนิพจน์ `<#= … #>` และบล็อก Class feature `<#+ … #>` จะถูกไฮไลต์แบบ C# ส่วนคำสั่ง `<#@ … #>` จะแสดงชื่อ Attribute และค่าต่าง ๆ
+
+**Run T4 Template** (ในเมนูคลิกขวาของ Editor, แท็บ หรือมุมมอง Project สำหรับไฟล์ `.tt` และใน **Find Action…**) จะเรนเดอร์ Template ด้วย [`t4`](https://github.com/mono/t4) (`dotnet-t4`, MIT) ซึ่งเป็น .NET tool: หากยังไม่ได้ติดตั้ง IDE จะเสนอให้ติดตั้งและจะไม่ติดตั้งอะไรก่อนที่คุณจะตกลง ผลลัพธ์จะถูกเขียนไว้ข้าง ๆ ไฟล์ Template โดยใช้ชื่อเดียวกันและนามสกุลตามคำสั่ง `<#@ output extension="…" #>` (หรือ `.txt` หากไม่ได้ระบุ) แล้วเปิดขึ้นมาใน Editor การรันจะแสดงในหน้าต่างเครื่องมือ **Build** พร้อมรายงาน Error ของ Template และ C# ตามเลขบรรทัดใน Template หาก Template มีการ Include ไฟล์จากโฟลเดอร์อื่น Error ของไฟล์เหล่านั้นจะรายงานเฉพาะชื่อไฟล์ ทั้งนี้ยังไม่รองรับการรัน Template จากไฟล์โปรเจกต์ (`<Generator>TextTemplatingFileGenerator</Generator>`)
+
+## แพ็กเกจ NuGet
+
+หน้าต่างเครื่องมือ **NuGet Packages** (ด้านล่าง) ใช้จัดการแพ็กเกจของหนึ่งโปรเจกต์ .NET ที่เลือกจากรายการ **.NET project** โดยปกติจะซ่อนอยู่ในเมนู "…" บนแถบเครื่องมือจนกว่าจะเปิดครั้งแรก คำสั่ง **Refresh NuGet Packages** ใน **Find Action…** จะเปิดหน้าต่างนี้และโหลดรายการแพ็กเกจ
+
+- แสดงรายการแพ็กเกจที่ติดตั้งไว้ โดยแพ็กเกจทางอ้อมจะติดป้ายกำกับ **Transitive**
+- **Search** ใช้ค้นหาใน Package source ของคุณ (`dotnet package search`), **Install / Update** จะเพิ่มเวอร์ชันที่เลือกใน **Version** (`dotnet add package`) และ **Versions** แสดงเวอร์ชันทั้งหมดของแพ็กเกจนั้น
+- **Remove** ใช้ลบแพ็กเกจที่อ้างอิงโดยตรง (`dotnet remove package`)
+- ส่วน **Output** แสดงผลลัพธ์ของคำสั่งที่รัน
+
+## การรัน
+
+OpenIDEA จะสร้าง Run configuration ให้กับโปรเจกต์ C#, F# และ Visual Basic (`.csproj`, `.fsproj`, `.vbproj`) ที่ค้นพบ รวมถึงที่อ้างอิงผ่าน `.sln` / `.slnx`:
+
+- **&lt;Project&gt; (.NET Project)**: `dotnet run --project <path> --no-launch-profile` สำหรับโปรเจกต์ที่สร้างไฟล์ Executable
+- **&lt;Project&gt;: &lt;profile&gt;**: สร้างหนึ่งรายการต่อหนึ่ง Profile ที่รองรับใน `Properties/launchSettings.json` (`My Project/launchSettings.json` สำหรับ Visual Basic) โดยนำ Environment variable, Working directory, Command-line argument และ `applicationUrl` (เป็น `ASPNETCORE_URLS`) ของ Profile มาใช้งาน สำหรับ Profile แบบ `Executable` จะรัน `executablePath` ที่ตั้งไว้โดยตรงแม้จะเป็นโปรเจกต์ Library และสามารถดีบัก Managed application ได้โดยไม่ใช้ `dotnet watch` ทั้งนี้ Relative working directory จะอ้างอิงจากโฟลเดอร์โปรเจกต์ ส่วน Relative executable path จะอ้างอิงจาก Working directory โดย Profile แบบ Executable รองรับการขยายค่า `$(MSBuildProjectDirectory)`, `$(MSBuildProjectFullPath)` และ `$(ProjectDir)`
+
+Configuration ประเภท **.NET Project** มีช่องสำหรับระบุโปรเจกต์, **Target framework**, **Launch profile** และ **Program arguments** โดยโปรเจกต์จะถูก Build ก่อนรันเสมอ
+
+ติ๊ก **Run with dotnet watch** ใน Configuration แบบ .NET Project เพื่อเริ่มรันด้วย `dotnet watch --non-interactive run` การเปลี่ยนแปลงที่บันทึกไว้จะถูกนำไปใช้ด้วย Hot reload ส่วนการเปลี่ยนแปลงที่ Hot reload ใช้ไม่ได้หรือโปรเจกต์ที่ไม่รองรับ Hot reload ระบบจะรีสตาร์ตแอปให้โดยไม่ต้องถาม การรันจะใช้ Terminal (เหมือนตัวเลือก **Emulate terminal in output console**) ซึ่ง `dotnet watch` จำเป็นต้องใช้เพื่อหยุดการทำงานพร้อมกับแอป Output จะอยู่ในแท็บ Run เดิม การรันจะเฝ้าดูไฟล์ต่อแม้แอปจะปิดตัวหรือ Build ไม่ผ่าน และปุ่ม **Stop** จะหยุดทั้ง `dotnet watch` และตัวแอป โดย Launch profile จะทำงานเหมือนตอนไม่ได้ติ๊กตัวเลือกนี้ ส่วนการ Debug จะเริ่มแอปโดยไม่ใช้ `dotnet watch`
+
+## .NET Aspire
+
+AppHost ของ [Aspire](https://aspire.dev) จะเป็น .NET Project configuration ปกติ: กด **Run** และ **Debug** เพื่อเริ่มต้น แล้วตัวมันจะไปสตาร์ต Service ต่าง ๆ เอง โปรเจกต์จะถือเป็น AppHost เมื่อใช้ `Aspire.AppHost.Sdk`, ตั้งค่า `<IsAspireHost>true</IsAspireHost>` หรืออ้างอิงแพ็กเกจ `Aspire.Hosting.AppHost`
+
+เมื่อ AppHost พิมพ์ URL สำหรับล็อกอินเข้า Aspire Dashboard การแจ้งเตือนจะมีปุ่ม **Open Dashboard** เพื่อเปิดในเบราว์เซอร์โดยล็อกอินให้อัตโนมัติ และ URL ยังเป็นลิงก์ใน Console ด้วย การแจ้งเตือนจะหายไปเมื่อ AppHost หยุดทำงาน
+
+เมื่อใช้ Aspire 17 คำสั่ง `dotnet run` จะส่งต่อ AppHost ให้กับ Aspire CLI ซึ่งจะดาวน์โหลด CLI จาก NuGet ในการใช้งานครั้งแรกและอาจถามเพื่อเชื่อถือใบรับรอง HTTPS สำหรับการพัฒนา
+
+- **Debug** จะดีบักเฉพาะตัว AppHost เท่านั้น Breakpoint ใน Service ที่ถูกสตาร์ตขึ้นมาจะไม่หยุดทำงาน ให้ใช้ **Attach to Process…** แล้วเลือกโปรเซสของ Service นั้นแทน
+- Resource, Log และ Trace ของ Dashboard จะดูได้ในเบราว์เซอร์เท่านั้น ไม่มีหน้าต่างเครื่องมือ Aspire ใน IDE
+- AppHost แบบไฟล์เดียว (`apphost.cs` ที่ไม่มีไฟล์โปรเจกต์) จะไม่ได้รับการสร้าง Run configuration
+- ในหน้าต่าง Remote ตัว Dashboard จะฟังพอร์ตบนเครื่อง Remote: ให้ทำการ [Forward พอร์ต](/th/guide/remote/ssh#forward-ports) ก่อนเปิดใช้งาน
+
+## การ Publish
+
+คลิกขวาที่ไฟล์โปรเจกต์ในมุมมอง Project แล้วเลือก **Publish .NET Project…** หรือเรียกจาก Find Action ระบบจะรัน `dotnet publish` โดยแสดง Output และ Error จากคอมไพเลอร์ในหน้าต่าง **Build** ซึ่งสามารถกดหยุดและรันซ้ำได้
+
+- หากมี Folder profile อยู่ใน `Properties/PublishProfiles/*.pubxml` (`My Project/PublishProfiles` สำหรับ Visual Basic) สามารถเลือกได้ โดยจะส่งเป็น `-p:PublishProfile=<name>` พร้อม Configuration ล่าสุดและ Target framework ของ Profile นั้น
+- หากไม่มี Profile ให้เลือก Configuration, Target framework (กรณีโปรเจกต์รองรับหลาย Target), Target runtime, ว่าจะรวม .NET runtime ไปด้วยหรือไม่ (Self-contained) และโฟลเดอร์ปลายทางซึ่งอ้างอิงแบบ Relative จากโฟลเดอร์โปรเจกต์
+
+รองรับเฉพาะการ Publish ลงโฟลเดอร์เท่านั้น Profile ที่ Publish ไปยัง Azure, IIS (MSDeploy), FTP หรือ Container จะไม่แสดงในรายการ
+
+คุณยังสามารถคลิกขวาที่ไฟล์โปรเจกต์ (`.csproj`, `.fsproj` หรือ `.vbproj`) ในมุมมอง Project แล้วเลือก **Run '\<name\>'** หรือ **Debug '\<name\>'** เพื่อสร้าง Configuration ชั่วคราวแบบ `dotnet run --project <path> --no-launch-profile` ซึ่งแก้ไขหรือบันทึกไว้ใช้ต่อได้เหมือนรายการอื่น ส่วน Solution จะมีเฉพาะ Build, Restore และ Clean
+
+ไฟล์ `Properties/launchSettings.json` และ `global.json` จะได้รับ Key completion และการตรวจสอบความถูกต้องจาก Schema บน [SchemaStore](https://www.schemastore.org) ผ่าน JSON language server
+
+ดูวิธีแก้ไขและสร้าง Configuration ได้ที่ [Run configurations](/th/guide/run)
+
+## EF Core migrations
+
+คลิกขวาที่ไฟล์โปรเจกต์แล้วเลือก **Entity Framework Core** หรือรัน **Add EF Core Migration…**, **Remove Last EF Core Migration…**, **List EF Core Migrations** หรือ **Update Database (EF Core)…** จาก Find Action โดยสั่งงานบนโปรเจกต์ที่เก็บ Migration คำสั่งเหล่านี้ใช้ `dotnet ef` ที่ติดตั้งแบบ Global หรือ Local tool หากยังไม่มี การแจ้งเตือนจะเสนอคำสั่ง `dotnet tool install --global dotnet-ef` (หรือ `dotnet tool restore` หากมีรายการอยู่ใน Tool manifest ของโปรเจกต์แล้ว)
+
+ระบบจะถาม Startup project, DbContext และ Target framework เฉพาะเมื่อมีหลายตัวเลือก Startup project จะถูก Build ก่อนเพื่อให้เห็น Compile error พร้อมตำแหน่งในหน้าต่าง **Build** เมื่อสร้าง Migration ใหม่ไฟล์จะเปิดขึ้นใน Editor ส่วน **Update Database** มีตัวเลือกให้อัปเดตเป็น Migration ล่าสุด, รุ่นก่อนหน้า หรือ `0` เพื่อย้อนกลับทั้งหมด
+
+## User secrets
+
+**Manage User Secrets** บนไฟล์โปรเจกต์ (หรือจาก Find Action) จะเปิดไฟล์ `secrets.json` ของโปรเจกต์นั้น โดยสร้างไฟล์เปล่าให้หากยังไม่มี: บน Windows อยู่ที่ `%APPDATA%\Microsoft\UserSecrets\<id>\secrets.json` และระบบอื่นอยู่ที่ `~/.microsoft/usersecrets/<id>/secrets.json` ทั้งนี้ค่า ID อาจมาจาก `Directory.Build.props` หากโปรเจกต์ยังไม่มี `UserSecretsId` ระบบจะถามยืนยันก่อนเพราะ `dotnet user-secrets init` จะแก้ไขไฟล์โปรเจกต์
+
+## เทสต์
+
+โปรเจกต์ที่อ้างอิง `Microsoft.NET.Test.Sdk`, MSTest, NUnit หรือ xUnit หรือกำหนด `IsTestProject` จะถือเป็น Test project โดยแต่ละโปรเจกต์จะได้ Configuration แบบ `dotnet test (<Project>)`
+
+- ใน Editor เมธอดเทสต์ที่ติด Attribute `[Fact]`, `[Theory]`, `[Test]`, `[TestCase]`, `[TestCaseSource]`, `[TestMethod]` หรือ `[DataTestMethod]` จะมีไอคอนรันที่แถบ Gutter
+- **Discover .NET Tests** ใช้ดึงรายชื่อเทสต์ (`dotnet test --list-tests`) และ **Run .NET Tests** ใช้สั่งรันเทสต์ ทั้งคู่เรียกได้จาก **Find Action…** และทำงานกับโปรเจกต์เดียวกับคำสั่ง Build ด้านบน
+
+ผลลัพธ์จะแสดงใน Test tree ของหน้าต่างเครื่องมือ Run โดย IDE จะขอรายงาน TRX จาก VSTest มาอ่าน สำหรับโปรเจกต์ที่ใช้ Microsoft.Testing.Platform จำเป็นต้องมีแพ็กเกจ `Microsoft.Testing.Extensions.TrxReport` ซึ่ง **Install TRX reporting** จะช่วยเพิ่มแพ็กเกจในเวอร์ชันที่ตรงกับ Testing platform ของโปรเจกต์ให้
+
+ดูการใช้งาน Test tree และการรันเทสต์ที่ล้มเหลวซ้ำได้ที่ [Testing](/th/guide/testing)
+
+### Coverage
+
+**Run with Coverage** ใช้ได้กับ Configuration แบบ `dotnet test` รวมถึงการรันเทสต์เดี่ยวจากแถบ Gutter และแสดงผลใน [มุมมอง Coverage](/th/guide/coverage) โดยแต่ละ Test project ต้องมี Collector package ดังนี้:
+
+| Test runner                | แพ็กเกจ                                     |
+| -------------------------- | ------------------------------------------- |
+| VSTest (ค่าเริ่มต้น)       | `coverlet.collector`                        |
+| Microsoft.Testing.Platform | `Microsoft.Testing.Extensions.CodeCoverage` |
+
+Template ของ xUnit, NUnit และ MSTest มีการอ้างอิง `coverlet.collector` มาให้อยู่แล้ว หากโปรเจกต์ที่ Configuration ทดสอบยังไม่มีแพ็กเกจนี้ การแจ้งเตือนจะเสนอปุ่ม **Install** (`dotnet add <project> package …`) สำหรับ Configuration ที่ทดสอบทั้ง Solution จะไม่มีการตรวจสอบนี้ โปรเจกต์ที่ไม่มีแพ็กเกจจะถูกข้ามออกจากรายงาน
+
+การรันแต่ละครั้งจะเขียนผลลัพธ์ลงในโฟลเดอร์ชั่วคราวของตัวเอง รายงานเก่าใน `TestResults` จึงไม่ปะปนกัน และรายงานจากหลาย Test project จะถูกรวมเข้าด้วยกัน หากกดหยุดรันกลางคันจะไม่แสดง Coverage และควรลบ `--results-directory` ของคุณเองออกจากอาร์กิวเมนต์ของเทสต์เมื่อรัน Coverage
+
+## Profiling
+
+**Profile** บน .NET Project configuration จะรัน Before launch tasks (Configuration ใหม่จะมี **Build .NET project** อยู่แล้ว โปรเจกต์จึงถูก Build ก่อนเว้นแต่คุณจะลบออก) จากนั้นรัน Output assembly ภายใต้ [dotnet-trace](https://github.com/dotnet/diagnostics) (MIT) ซึ่งจะติดตั้งเป็น .NET tool เมื่อคุณกดยอมรับในการแจ้งเตือน ข้อมูล CPU sample จะเปิดขึ้นในหน้าต่างเครื่องมือ [Profiler](/th/guide/profiler) เมื่อโปรแกรมจบการทำงานหรือเมื่อคุณกดหยุด ทั้งนี้ยังไม่รองรับการ Profile บน Run targets (SSH, Containers) และ Configuration แบบ `dotnet test`
+
+### Counters และ Heap snapshots
+
+ขณะที่ .NET Project configuration กำลังทำงาน ปุ่มสองปุ่มบนแถบเครื่องมือของหน้าต่าง Run จะช่วยเฝ้าดูโปรแกรม (เมนู **More** ของหน้าต่าง Debug ก็มีคำสั่งเดียวกันสำหรับโปรแกรมที่รันใต้ netcoredbg):
+
+- **Show .NET Counters** เปิดแท็บ **Counters** แสดง System.Runtime counters ของ [dotnet-counters](https://learn.microsoft.com/dotnet/core/diagnostics/dotnet-counters): การใช้ CPU, Working set, ขนาด GC heap, จำนวน Gen 0/1/2 collections, ความยาวคิวและจำนวน Thread ของ Thread pool และ Exception เครื่องมือจะส่งค่าเป็นชุด ข้อมูลจึงอัปเดตทุก 1-2 วินาที การเฝ้าดูจะหยุดเมื่อโปรแกรมจบลง, เมื่อคลิก **Stop Watching** หรือเมื่อปิดแท็บ
+- **Capture .NET Heap Snapshot** เขียนไฟล์ `.gcdump` ด้วย [dotnet-gcdump](https://learn.microsoft.com/dotnet/core/diagnostics/dotnet-gcdump) (การบันทึกจะสั่ง Full garbage collection ในโปรแกรม) และแสดงรายการออบเจกต์ที่ยังมีชีวิตอยู่แยกตาม Type พร้อมจำนวนและขนาด หากต้องการดู Paths to roots ให้เปิดไฟล์ใน PerfView หรือ Visual Studio โดยแถบเครื่องมือมีปุ่มเปิดตำแหน่งไฟล์ให้
+
+เครื่องมือทั้งสองเป็น .NET tools ลิขสิทธิ์ MIT ที่ติดตั้งจาก Tool registry เมื่อคุณกดยอมรับในการแจ้งเตือน (ต้องใช้ .NET 8 SDK ขึ้นไป) โดยจะ Attach กับโปรแกรม .NET ตัวแรกที่การรันนั้นสตาร์ตขึ้นมา รวมถึงภายใต้ `dotnet run` (ระหว่างที่กำลัง Build ระบบจะรอจนกว่าโปรแกรมจะเริ่ม) แต่จะไม่เฝ้าดูโปรเซส .NET อื่นที่โปรแกรมนี้อาจสร้างขึ้นมาอีกต่อหนึ่ง และไม่รองรับบน Run targets (SSH, Containers)
+
+## การดีบัก
+
+การรัน .NET Project configuration หรือไฟล์โปรเจกต์จากมุมมอง Project ด้วย **Debug** จะ Build โปรเจกต์ ถามหา Output assembly จาก MSBuild (`TargetPath` ใน Configuration แบบ Debug) แล้วเปิดรันภายใต้ netcoredbg
+
+**Debug** ยังใช้ได้กับ `dotnet test`, ไอคอนเทสต์ในแถบ Gutter ของ C# และรายการใน Test tree: สำหรับ VSTest ระบบจะพัก Test host ด้วย `VSTEST_HOST_DEBUG=1` (แล้ว Attach netcoredbg เข้ากับโปรเซส Test host แต่ละตัว รวมถึงการรันแบบ Multi-target) ส่วน Microsoft.Testing.Platform แบบโปรเจกต์เดียวจะ Build Test assembly แล้วรันด้วย `--debug` ก่อน Attach โดย Test tree และ Console จะยังคงอยู่ในหน้าต่าง **Run** หากยังไม่มี netcoredbg การแจ้งเตือนจะเสนอให้ติดตั้ง
+
+### Exceptions
+
+เซสชัน .NET จะหยุดที่ Unhandled exception เสมอ ส่วน **Exception Breakpoints** ในหน้าต่าง Breakpoints (`⌘⇧F8` / `Ctrl+Shift+F8`) มีตัวกรองของ netcoredbg เพิ่มให้อีกสองตัว ซึ่งปิดเป็นค่าเริ่มต้นทั้งคู่:
+
+- **All Exceptions**: หยุดทุกครั้งที่มีการโยน Exception ไม่ว่าจะถูก Catch หรือไม่
+- **User-Unhandled Exceptions**: หยุดเมื่อ Exception หลุดออกจากโค้ดของคุณแล้วถูก Library จับไว้ เช่น Exception ที่เกิดขึ้นใน Delegate ของ `Task.Run`
+
+ช่องใต้ตัวกรองใช้จำกัดเฉพาะบาง Exception type โดยใส่ชื่อเต็ม เช่น `System.ArgumentException` คั่นด้วยจุลภาคหรือเว้นวรรค สำหรับ Nested type ใช้ `Namespace.Outer.Inner` การจับคู่ชื่อเป็นแบบตรงตัว ดังนั้น Base type จึงไม่รวม Type ที่สืบทอดมา ให้ขึ้นต้นรายการด้วย `!` เพื่อหยุดทุก Type ยกเว้นรายการที่ระบุ การแก้ไขจะมีผลกับเซสชันที่กำลังทำงานอยู่ทันที ทั้งนี้ netcoredbg นับทุก Assembly ที่โหลด Symbol แล้วว่าเป็นโค้ดของคุณ ดังนั้นหากปิด **Do not step into library scripts** Exception ที่ถูก Catch ภายใน Library ดังกล่าวจะไม่ถือเป็น User-unhandled
+
+### โค้ดภายนอก
+
+**Do not step into library scripts** (Settings › Build, Execution, Deployment › Debugger › Stepping) คือฟีเจอร์ Just My Code ของ .NET ซึ่งเปิดเป็นค่าเริ่มต้น: Step Into จะข้ามแพ็กเกจ NuGet และ Framework และ Stack frame ของโค้ดเหล่านั้นจะแสดงว่า **no symbols**
+
+ปิดการตั้งค่านี้หากต้องการดีบักเข้าไปข้างใน ก่อนเริ่มรัน IDE จะดาวน์โหลด PDB ของ Assembly จาก NuGet ในโฟลเดอร์ Output และของ Framework assembly ที่แอปใช้จาก Microsoft และ NuGet symbol servers นำมาแคชไว้และวางคู่กับ DLL แต่ละไฟล์ เนื่องจาก netcoredbg อ่าน Symbol จากตำแหน่งข้าง DLL เท่านั้น Console จะรายงานสิ่งที่โหลดได้ สิ่งที่ Server ไม่มี และกรณีที่ไม่สามารถเชื่อมต่อได้ Symbol ของ Framework จำเป็นต้องใช้โฟลเดอร์ติดตั้ง .NET ที่เขียนไฟล์ได้ (เช่น `~/.dotnet`) หากติดตั้งแบบอ่านอย่างเดียวเช่น `/usr/share/dotnet` ระบบจะ Step over ผ่าน Framework ไป Assembly ของ Framework ที่พบครั้งแรกโดยไม่มี Symbol จะได้ Symbol มาใช้ตั้งแต่เซสชันดีบักครั้งถัดไป การเปิดการตั้งค่านี้กลับคืนจะลบไฟล์ PDB ที่ IDE วางไว้ (แต่ยังคงเก็บในแคช) เพราะ netcoredbg ถือว่าทุก Assembly ที่มี Symbol คือโค้ดของคุณ
+
+เมื่อซอร์สโค้ดของ Frame ไม่อยู่บนดิสก์ Source Link ใน PDB จะให้ URL มา: ไฟล์จะถูกดาวน์โหลด (เก็บลงแคช และยกเลิกหากคุณสลับไปดู Frame อื่น) แล้วเปิดแบบอ่านอย่างเดียวที่บรรทัดของ Frame นั้น ซอร์สโค้ดที่ต้องล็อกอิน เช่น Repository ส่วนตัว ยังไม่รองรับ และแผง Frames จะบอกเหตุผลที่ Frame ไม่มีซอร์สโค้ด
+
+Assembly ในโฟลเดอร์ Output ที่ไม่มี Symbol ที่ใดเลย (Server ไม่มี PDB หรือเชื่อมต่อไม่ได้) จะถูก Decompile ด้วย `ilspycmd` ของ ILSpy (ดูหัวข้อ [Assemblies](#assemblies); Console จะแจ้งให้ติดตั้งหากยังไม่มี): `ilspycmd -genpdb` จะเขียน PDB ที่มีเลขบรรทัดชี้ไปยัง C# ที่ Decompile แล้ว แคชไว้ตามเวอร์ชัน Assembly และวางข้าง DLL เช่นเดียวกับไฟล์ที่ดาวน์โหลดมา จากนั้น Step Into จะสามารถเข้าไปใน Assembly ได้ Frame จะเปิดไฟล์ C# ที่ Decompile แล้วแบบอ่านอย่างเดียวตรงบรรทัดนั้น (แผง Frames จะระบุชื่อ Assembly ต้นทาง) และ Breakpoint ที่ตั้งในไฟล์นั้นจะหยุดทำงานได้ การสร้าง PDB สำหรับ Assembly ขนาดใหญ่ใช้เวลาไม่กี่วินาทีและทำเพียงครั้งเดียวต่อเวอร์ชัน ทั้งนี้ Framework assembly จะไม่ถูก Decompile เพราะ PDB มาจาก Symbol server ของ Microsoft
+
+ดูรายละเอียดเพิ่มเติมได้ที่ [Debugging](/th/guide/debugging)
+
+## ข้อจำกัด
+
+- Visual Basic ยังไม่มี Language support: โปรเจกต์จะได้ Run, Debug และ Test configuration แต่การวาง Line breakpoint ในไฟล์ `.vb` ต้องเปิด **Allow placing breakpoints in any file** ส่วนไอคอนรันเทสต์ที่ Gutter มีเฉพาะใน C# เท่านั้น
+- การ Build จะใช้ Configuration แบบ `Debug` เสมอ ยังไม่มีตัวเลือกให้ Build แบบ `Release` จากมุมมอง Project
+- การดีบักเทสต์ของ Microsoft.Testing.Platform ต้องระบุเป้าหมายเป็นไฟล์โปรเจกต์เดี่ยว (`.csproj`, `.fsproj` หรือ `.vbproj`) ไม่สามารถใช้ไฟล์ Solution ได้
+- ไม่มี Language server สำหรับ Visual Basic
+- csharp-ls ไม่รายงานพารามิเตอร์ปัจจุบันขณะที่กำลังพิมพ์อาร์กิวเมนต์ตัวสุดท้าย หน้าต่าง Parameter info จึงเน้นตัวหนาที่ตัวแรกแทน ส่วน Roslyn รองรับการทำงานนี้
+- netcoredbg ไม่มีไฟล์สำเร็จรูปให้ดาวน์โหลดสำหรับ Intel Mac หรือ Windows บน ARM64 จึงไม่มีปุ่ม **Install** ในแพลตฟอร์มเหล่านี้ โปรด[คอมไพล์จากซอร์สโค้ด](https://github.com/Samsung/netcoredbg#building-from-source-code) แล้วนำ `netcoredbg` ไว้ใน `PATH` หรือตั้งค่า Path ของไฟล์ใน **Settings › Languages & Frameworks › Language Servers**
+- ยังไม่สามารถวาง Breakpoint ในซอร์สโค้ดที่ดาวน์โหลดผ่าน Source Link ได้ (วางได้เฉพาะในไฟล์ที่ Decompile) การ Attach ไปยังโปรเซสที่กำลังรันอยู่จะไม่ดาวน์โหลด Symbol หรือ Decompile และ Assembly ที่ใช้ Windows PDB (ไม่ใช่ Portable PDB) หรือไม่มี Debug directory จะไม่ถูก Decompile เพื่อการดีบัก
+- netcoredbg ไม่มี Async call stack: ในเมธอดที่กลับมาทำงานต่อหลัง `await` Frame ด้านล่างจะเป็นของ Runtime ไม่ใช่เมธอดที่เรียก `await`
+- netcoredbg ไม่มี Object IDs (แบบ **Mark Object** ของ Rider): สามารถเข้าถึงค่าได้ผ่านตัวแปรและนิพจน์ของ Frame ปัจจุบันเท่านั้น
+- Exception breakpoint ไม่สามารถใส่เงื่อนไขอื่นนอกเหนือจากรายการชื่อ Type เช่น นิพจน์บน Exception และไม่สามารถจำกัดเฉพาะตำแหน่งที่โยน Exception ได้
+- ไม่มีตัวออกแบบหน้าจอ (Designer) สำหรับ WinForms, WPF หรือ XAML
+- Razor ต้องใช้ `roslyn-language-server` (จึงต้องใช้ .NET 10 SDK) หากใช้ csharp-ls ไฟล์ `.cshtml` และ `.razor` จะมีเฉพาะการไฮไลต์และฟีเจอร์ของตัว IDE เองเท่านั้น
+- Razor view ของโปรเจกต์ .NET Framework (ASP.NET MVC 5) จะได้เพียงการไฮไลต์ เนื่องจากระบบรองรับ Razor ของ Roslyn สร้างมาสำหรับ ASP.NET Core

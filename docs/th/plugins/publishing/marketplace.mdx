@@ -1,0 +1,104 @@
+---
+title: "เผยแพร่ไปยัง Marketplace"
+description: "วิธีสร้าง marketplace เริ่มต้นและวิธีนำปลั๊กอินของคุณขึ้นรายการผ่าน community registry"
+---
+
+Marketplace เริ่มต้นของ IDE คือไฟล์ `plugins-index.json` ที่แนบมากับรีลีสล่าสุดของ OpenIDEA ผู้ใช้สามารถเลือกดูได้ใน **Settings › Plugins › Marketplace** กรองตามหมวดหมู่ และติดตั้งได้ในคลิกเดียว โดยจะแสดงรายการปลั๊กอินจาก community registry ที่ [l0ng-ai/openidea-plugins](https://github.com/l0ng-ai/openidea-plugins):
+
+- **Id:** คำนำหน้าผู้เผยแพร่ของผู้เขียน เช่น `alice.*`
+- **ซอร์สโค้ด:** Repository ของผู้เขียนเอง
+- **คอมไพล์และลงลายเซ็นโดย:** ผู้เขียน ด้วยคีย์ของตนเอง
+- **ขึ้นรายการผ่าน:** Pull request ไปยัง registry
+
+ปลั๊กอินที่ต้องการ extension point ใหม่ ต้องส่ง extension point นั้นเป็น pull request แยกต่างหากไปยัง repository ของ OpenIDEA และส่งตัวปลั๊กอินเองไปยัง registry
+
+## ดัชนีชุมชนส่งถึงผู้ใช้ได้อย่างไร
+
+1. คุณเปิด pull request ใน registry เพื่อเพิ่มหรืออัปเดตปลั๊กอินของคุณ
+2. ระบบ CI ของ registry จะดาวน์โหลดแพ็กเกจ ตรวจสอบ SHA-256 รัน `openidea-plugin check` เทียบกับ OpenIDEA รีลีสล่าสุด ตรวจสอบลายเซ็นกับคีย์ผู้เผยแพร่ของคุณ และเผยแพร่ไฟล์ `index.json` ของตนเอง
+3. เวิร์กโฟลว์ `plugins-index.yml` ของ OpenIDEA จะผสานดัชนีนั้นเข้ากับ `plugins-index.json` ของรีลีสภายในหนึ่งชั่วโมง
+4. IDE จะอ่านดัชนีทุกวัน (หรืออ่านทันทีด้วย **Rescan Plugins** ในเมนูรูปเฟืองของ **Settings › Plugins**) และเสนอเวอร์ชันใหม่ล่าสุดของแต่ละปลั๊กอินที่สามารถโหลดได้
+
+## นำปลั๊กอินขึ้นรายการ
+
+<Steps>
+  <Step title="เตรียมเครื่องมือและคีย์">
+    ติดตั้ง `openidea-plugin` (ดู [เริ่มต้นใช้งานอย่างรวดเร็ว](/th/plugins/quickstart)) และสร้างคีย์ผู้เผยแพร่ของคุณเพียงครั้งเดียว:
+
+    ```sh
+    openidea-plugin keygen alice.key
+    ```
+
+    คำสั่งจะพิมพ์ public key ของคุณออกมา เก็บไฟล์ `alice.key` ไว้เป็นความลับ
+
+  </Step>
+  <Step title="ตั้งชื่อ จัดหมวดหมู่ และลงลายเซ็นปลั๊กอิน">
+    ตั้งชื่อปลั๊กอินเป็น `<publisher>.<name>` ใน `plugin.toml` กำหนด `categories` จากนั้นคอมไพล์และลงลายเซ็น:
+
+    ```sh
+    openidea-plugin build
+    openidea-plugin pack . --key alice.key --publisher alice
+    ```
+
+  </Step>
+  <Step title="เผยแพร่แพ็กเกจ">
+    แนบไฟล์ `alice.arthas-0.1.0.oiplugin` เข้ากับรีลีสใน repository ของคุณ และบันทึกค่า SHA-256 ไว้:
+
+    ```sh
+    shasum -a 256 alice.arthas-0.1.0.oiplugin
+    ```
+
+  </Step>
+  <Step title="เปิด pull request ใน registry">
+    ในครั้งแรก ให้เพิ่มข้อมูลผู้เผยแพร่ของคุณใน `publishers/alice.toml`:
+
+    ```toml
+    name = "Alice"
+    owners = ["alice"]                 # บัญชี GitHub ที่มีสิทธิ์แก้ไขรายการเหล่านี้
+    keys = ["<public key>"]            # เพิ่มคีย์ใหม่ที่นี่; คีย์เก่าจะยังคงใช้ได้อยู่
+    revoked-keys = []                  # คีย์ที่ห้ามไม่ให้ติดตั้งแพ็กเกจอีกต่อไป
+    ```
+
+    และเพิ่มปลั๊กอินใน `plugins/alice.arthas.toml`:
+
+    ```toml
+    repository = "https://github.com/alice/openidea-arthas"
+
+    [[versions]]
+    version = "0.1.0"
+    package = "https://github.com/alice/openidea-arthas/releases/download/v0.1.0/alice.arthas-0.1.0.oiplugin"
+    sha256 = "<sha-256 of the package file>"
+    ```
+
+  </Step>
+</Steps>
+
+การออกเวอร์ชันใหม่ทำได้โดยเปิด pull request เพื่อเพิ่มตาราง `[[versions]]` อีกชุด ควรเก็บรายการก่อนหน้าไว้ตราบใดที่ IDE รุ่นเก่ายังต้องใช้อยู่: แต่ละเวอร์ชันจะบันทึก plugin API ที่ต้องการไว้ และ IDE จะติดตั้งเวอร์ชันใหม่ล่าสุดที่ตนสามารถโหลดได้ ดัชนีจะเก็บเฉพาะเวอร์ชันใหม่ล่าสุดต่อหนึ่งข้อกำหนด API เท่านั้น การลบไฟล์ปลั๊กอินออกจะเป็นการถอดปลั๊กอินออกจากรายการ แต่สำเนาที่ติดตั้งไปแล้วจะยังคงใช้งานได้ต่อไป
+
+[README](https://github.com/l0ng-ai/openidea-plugins#readme) ของ registry คือแหล่งอ้างอิงหลักสำหรับไฟล์และกฎเกณฑ์เหล่านี้ กฎเกณฑ์เหล่านั้นถูกสรุปไว้ใน [นโยบายและความปลอดภัย](/th/plugins/publishing/policy#community-registry)
+
+## หมวดหมู่
+
+กำหนดได้สูงสุดสามหมวดหมู่ใน `plugin.toml`:
+
+| หมวดหมู่      | สำหรับ                     |
+| ------------- | -------------------------- |
+| `languages`   | การรองรับภาษา              |
+| `themes`      | ธีมสี                      |
+| `icon-themes` | ธีมไอคอนไฟล์               |
+| `linters`     | ตัวตรวจโค้ดและตัวจัดรูปแบบ |
+| `vcs`         | การควบคุมเวอร์ชัน          |
+| `ai`          | ฟีเจอร์ AI                 |
+| `frameworks`  | การรองรับเฟรมเวิร์ก        |
+| `tools`       | เครื่องมืออื่นๆ            |
+| `other`       | อื่นๆ ทั้งหมด              |
+
+หากไม่ระบุ `categories` ปลั๊กอินที่เพิ่ม themes, icon themes หรือ languages จะถูกจัดอยู่ในหมวดหมู่เหล่านั้น ส่วนปลั๊กอินอื่นจะถูกจัดอยู่ใน `other`
+
+## ไอคอน
+
+กำหนด `icon` (และ `icon-dark` หากต้องการ) ให้ปลั๊กอินใน `plugin.toml`: เป็นไฟล์ SVG ขนาดไม่เกิน 16 KiB ที่จะแสดงใน **Settings › Plugins** และ marketplace ไฟล์นี้จะถูกทำความสะอาด (ไม่มีสคริปต์ การอ้างอิงภายนอก หรือ `foreignObject`) เมื่อคุณสร้างดัชนีและตรวจสอบอีกครั้งใน IDE การใช้ไอคอนต้องระบุ `engines.openidea = "^1.2"` หากไม่มีไอคอน ปลั๊กอินจะใช้ไอคอนปลั๊กอินมาตรฐาน
+
+## การอัปเดตสำหรับผู้ใช้
+
+เมื่อการตรวจสอบประจำวันพบปลั๊กอินที่ติดตั้งไว้มีเวอร์ชันใหม่กว่า IDE จะแจ้งเตือนหนึ่งครั้งพร้อมปุ่ม **Update All** การอัปเดตที่ไม่ได้ขอ capability ใหม่เพิ่มและลงลายเซ็นด้วยคีย์เดิม (หรือคีย์ที่คีย์เดิมรับรองไว้) จะติดตั้งโดยใช้สิทธิ์เดิมที่เคยอนุญาตไว้ มิฉะนั้นผู้ใช้จะต้องตรวจสอบสิทธิ์ก่อน

@@ -1,0 +1,77 @@
+---
+title: "การทดสอบ Smoke"
+description: "การทดสอบ Language smoke ด้วย Language server จริง และการทดสอบ Run และ Debug smoke ผ่าน openidea-server จริง บนโปรเจกต์ fixtures"
+---
+
+การทดสอบ Smoke จะตรวจสอบแต่ละภาษาแบบ End-to-End ด้วยเครื่องมือจริงที่ IDE ใช้งาน ได้แก่ Language server, Build tool, Test runner และ Debugger โดยรันบนโปรเจกต์ตัวอย่างใน [`fixtures/`](https://github.com/l0ng-ai/openidea/tree/main/fixtures) ซึ่งแต่ละโปรเจกต์จะมีซอร์สโค้ดจำนวนหนึ่ง เทสต์ที่ผ่าน เทสต์ที่จงใจให้ล้มเหลวแบบ opt-in และ Warning ที่ตั้งใจใส่ไว้
+
+ชุดทดสอบเหล่านี้ไม่ได้รวมอยู่ใน `cargo nextest run` หรือ `pnpm test` เนื่องจากต้องติดตั้งเครื่องมือภายนอกไว้ในเครื่อง CI จะรันชุดทดสอบนี้ในเวิร์กโฟลว์ **Language smoke** พร้อมกำหนดเวอร์ชันของเครื่องมือไว้อย่างตายตัว
+
+| ชุดทดสอบ                                  | สิ่งที่ตรวจสอบ                                                       | ภาษา                                                         |
+| ----------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------ |
+| `crates/ide-host/tests/language_smoke.rs` | Code intelligence ผ่าน `ops` ที่คำสั่งของแอปเรียกใช้                 | typescript, python, rust, go, java, kotlin, php              |
+| `crates/ide-host/tests/project_smoke.rs`  | การเปิด fixture พร้อม Build tool และ SDK                             | `maven_sync`, `jdk`, `gradle_sync`, `python_venv`            |
+| `smoke/run.test.ts`                       | Run และ Test configuration ผ่าน run store และ `openidea-server` จริง | typescript, python, rust, go, java, kotlin, php, zig         |
+| `smoke/debug.test.ts`                     | การ Debug entry point ด้วย Debugger ที่ IDE ติดตั้ง                  | typescript, python, rust, go, java, kotlin, c, cpp, zig, php |
+
+## Language smoke
+
+สำหรับแต่ละภาษา จะมีรายการตรวจสอบพื้นฐานบน fixture ของภาษานั้นเทียบกับ Language server ที่แอปเริ่มทำงานโดยค่าเริ่มต้น ได้แก่ completion, go to definition, Find Usages, hover, diagnostics พร้อม quick fix, intention, rename, formatting, parameter info, Structure view, auto-import, Optimize Imports และการย้ายไฟล์ การตรวจสอบแต่ละข้อจะระบุสิ่งที่มองหาไว้ชัดเจน ดังนั้นหากล้มเหลวจะบอกได้ทันทีว่าการทำงานส่วนใดเสียหาย
+
+```sh
+cargo test -p ide-host --test language_smoke -- --ignored --exact rust
+```
+
+เทสต์เหล่านี้ถูกติด `#[ignore]` พร้อมระบุ server ที่จำเป็นต้องใช้ (`#[ignore = "language smoke: needs vtsls"]`) ให้ติดตั้ง server นั้นก่อน โดยสามารถดูวิธีติดตั้งสำหรับแต่ละภาษาได้จากเวิร์กโฟลว์ของ CI
+
+ส่วน Project smoke test จะเปิด fixture ด้วยวิธีเดียวกับแอป (เช่น source root และ test root จากไฟล์ build, index, Go to Class / Symbol, โมเดลของ Maven / Gradle) เทสต์ที่ถูก ignore ไว้จะรัน Maven, Gradle, python3 และ JDK 21:
+
+```sh
+cargo test -p ide-host --test project_smoke -- --ignored --exact gradle_sync
+```
+
+## Run และ debug smoke
+
+ชุดทดสอบนี้คือ Vitest suites (`pnpm smoke`, ตั้งค่าใน `smoke/vitest.config.ts`) ที่ขับเคลื่อน **โมดูลของ Frontend เอง** — เช่น run store, การรายงานผลเทสต์, สถานะของ debugger — เทียบกับ Backend จริง โดย `smoke/server.ts` จะเริ่ม `openidea-server --stdio` และ `smoke/desktop.ts` จะจำลอง Tauri runtime ในโปรเซสเดียวกันเพื่อให้คำสั่งต่าง ๆ ส่งไปยัง server ผ่านเส้นทางเดียวกับที่ Remote development ใช้งาน
+
+Build ตัว server ก่อน แล้วจึงรันทีละภาษา:
+
+```sh
+cargo build -p ide-host --bin openidea-server
+pnpm smoke smoke/run.test.ts -t '^rust$'
+pnpm smoke smoke/debug.test.ts -t '^rust$'
+```
+
+`-t` คือแพตเทิร์นสำหรับกรองชื่อเทสต์ แนะนำให้ใส่ anchor (`'^c$'`) เพื่อไม่ให้ `c` ไปเลือก `cpp` ด้วย
+
+- **run** จะตรวจหา configuration ของ fixture, เริ่มรัน, แปลงผลลัพธ์เป็น test tree, เปิดใช้งานเทสต์ที่จงใจให้ล้มเหลว แล้วรันเฉพาะเทสต์ที่ล้มเหลวซ้ำอีกครั้ง
+- **debug** จะตั้ง breakpoint ที่บรรทัด `"Set a breakpoint here"` ของ entry point, เริ่ม Debug จากบริบทของไฟล์ (หรือจาก configuration ที่บันทึกไว้ในกรณีที่ต้องเลือก debugger เอง) จากนั้นตรวจสอบ paused frame, ค่าตัวแปร, การ evaluate, Step Over และ Resume โดย C และ C++ จะใช้ DAP interpreter ของ GDB เอง (GDB 14+) ส่วนภาษาอื่นจะใช้ debugger ที่ IDE ติดตั้งให้
+
+ไฟล์เทสต์แต่ละไฟล์จะเริ่ม server และ toolchain ของตัวเอง ดังนั้นจึงรันทีละไฟล์โดยมี timeout ของเทสต์อยู่ที่ 10 นาที
+
+<Note>
+  บน macOS ตัว CodeLLDB และ Delve อาจต้องเปิด Developer Mode ก่อน: `sudo DevToolsSecurity -enable` นอกจากนี้ IDE
+  จะดาวน์โหลด debugger บางตัวจาก GitHub releases หากเจอ rate limit ให้ตั้งค่า `GITHUB_TOKEN` (ใน CI ก็ตั้งค่านี้เช่นกัน)
+</Note>
+
+## ใน CI
+
+`.github/workflows/language-smoke.yml` จะรัน 1 job ต่อ 1 ภาษา (typescript, python, rust, go, java, kotlin, php, c, cpp) เมื่อมีการ push ไปยัง `main` และใน PR ที่แก้ไข `crates/`, `languages/`, `fixtures/`, `Cargo.toml`/`Cargo.lock`, `src/features/run/`, `src/features/debugger/`, `src/platform/`, `smoke/`, `package.json`/`pnpm-lock.yaml` หรือตัวไฟล์ workflow เอง โดยแต่ละ job จะรัน language smoke test, project smoke test ที่เกี่ยวข้อง แล้วตามด้วย run และ debug smoke test
+
+เวอร์ชันของ server ถูกตรึงไว้ใน `env` ของ workflow เพื่อไม่ให้การออกเวอร์ชันใหม่ของ server มาทำให้ PR ที่ไม่เกี่ยวข้องล้มเหลว หากต้องการอัปเดตเวอร์ชันควรทำอย่างตั้งใจ:
+
+| ตัวแปร         | เวอร์ชันที่ตรึงไว้  |
+| -------------- | ------------------- |
+| `VTSLS`        | 0.3.0               |
+| `TYPESCRIPT`   | 6.0.3               |
+| `BASEDPYRIGHT` | 1.40.2              |
+| `RUFF`         | 0.17.3              |
+| `GOPLS`        | v0.24.0             |
+| `JDTLS`        | 1.63.0-202610191322 |
+| `KOTLIN_LSP`   | 271.3588.0          |
+| `GRADLE`       | 8.14.3              |
+| `INTELEPHENSE` | 1.18.5              |
+
+## เมื่อไรที่ต้องรัน
+
+เมื่อคุณแก้ไข fixture, language definition ใน `languages/`, `ide-lsp`, `ide-dap`, ฟีเจอร์ run หรือ debugger หรือวิธีการติดตั้งเครื่องมือของภาษาใด ให้รัน smoke test สำหรับภาษาที่ได้รับผลกระทบ และใส่คำสั่งที่ใช้พร้อมผลลัพธ์ลงในส่วน **How it was verified** ของ PR

@@ -1,0 +1,137 @@
+---
+title: "เครื่องมือ Build (Build tools)"
+description: "บิลด์โปรเจกต์จากเมนู Build ทำงานกับ Maven และ Gradle ในหน้าต่างเครื่องมือเฉพาะ และจัดการโปรเจกต์ .NET, CMake, Cargo, Go และ npm"
+---
+
+OpenIDEA ไม่มีระบบบิลด์เป็นของตัวเอง แต่จะอ่านไฟล์บิลด์ของคุณ รันเครื่องมือบิลด์ที่คุณใช้อยู่แล้ว และแสดงผลลัพธ์ภายใน IDE
+
+## เมนู Build
+
+เมนู **Build** ทำงานร่วมกับระบบบิลด์ที่รองรับทั้งหมด โดย OpenIDEA จะเลือกระบบบิลด์ของโปรเจกต์ หรือของโมดูลที่เป็นเจ้าของไฟล์ปัจจุบัน
+
+| คำสั่ง                                                   | macOS  | Windows / Linux |
+| -------------------------------------------------------- | ------ | --------------- |
+| **Build Project**: คอมไพล์ซอร์สโค้ดและเทสต์              | `⌘F9`  | `Ctrl+F9`       |
+| **Build Module**: คอมไพล์โมดูลของไฟล์ปัจจุบัน            | —      | —               |
+| **Recompile '\<file\>.java'**: คอมไพล์ไฟล์ Java ปัจจุบัน | `⌘⇧F9` | `Ctrl+Shift+F9` |
+| **Rebuild Project**: ล้างของเดิม (clean) แล้วบิลด์ใหม่   | —      | —               |
+| **Build Artifacts**: แพ็กเกจไฟล์ผลลัพธ์ (outputs)        | —      | —               |
+
+สิ่งที่แต่ละคำสั่งรันจริง:
+
+| ระบบบิลด์  | ตรวจจับจาก                                    | Build                                               | Rebuild                     | Build Artifacts                                  |
+| ---------- | --------------------------------------------- | --------------------------------------------------- | --------------------------- | ------------------------------------------------ |
+| Maven      | `pom.xml`                                     | `mvn test-compile` (ระดับโมดูล: `-pl <module> -am`) | `clean test-compile`        | `package -DskipTests`                            |
+| Gradle     | `build.gradle(.kts)`, `settings.gradle(.kts)` | `classes testClasses`                               | `clean classes testClasses` | `assemble`                                       |
+| Cargo      | `Cargo.toml`                                  | `cargo build --all-targets`                         | `cargo clean` แล้วจึงบิลด์  | `cargo build --release`                          |
+| Go         | `go.mod`, `go.work`                           | `go build ./...` (ทุกโมดูลใน `go.work`)             | `go build -a ./...`         | —                                                |
+| TypeScript | `tsconfig.json`, `package.json`               | `tsc --noEmit` (ใช้ `tsc` ของโปรเจกต์ถ้ามีติดตั้ง)  | —                           | สคริปต์ `build` ด้วย package manager ของโปรเจกต์ |
+| CMake      | `CMakeLists.txt`                              | configure ถ้าจำเป็น แล้วจึง `cmake --build`         | `--clean-first`             | —                                                |
+
+Maven และ Gradle จะใช้ wrapper หรือเวอร์ชันที่ติดตั้งไว้ตามที่ตั้งค่าใน Settings (ดูด้านล่าง) โปรเจกต์ TypeScript ที่ไม่มี `tsconfig.json` แต่มีสคริปต์ `build` จะรันสคริปต์นั้นแทน
+
+โดยค่าเริ่มต้น การบิลด์จะรันอยู่เบื้องหลังและแสดงความคืบหน้าในแถบสถานะ หน้าต่างเครื่องมือ **Build** จะเปิดขึ้นมาเมื่อบิลด์ล้มเหลว หากต้องการดูผลลัพธ์หลังบิลด์สำเร็จ ให้คลิก **Show Build** ในการแจ้งเตือน คุณสามารถเปลี่ยนเงื่อนไขการเปิดหน้าต่างได้ที่ **Settings › Build, Execution, Deployment › Compiler**
+
+หน้าต่างเครื่องมือ **Build** จะสตรีมผลลัพธ์แบบเรียลไทม์ ข้อผิดพลาดและคำเตือนจากคอมไพเลอร์จะถูกจัดกลุ่มตามไฟล์ แสดงในมุมมอง Problems และขีดเส้นใต้ในเอดิเตอร์ ปุ่ม **Stop Build** ใช้ยกเลิกการบิลด์ที่กำลังทำงานอยู่
+
+## Maven
+
+เมื่อโปรเจกต์มี `pom.xml` หน้าต่างเครื่องมือ **Maven** จะปรากฏทางด้านขวา เมื่อเปิดครั้งแรก OpenIDEA จะนำเข้าโปรเจกต์ด้วย Maven ในเบื้องหลัง (อ่าน effective POMs และโครงสร้าง dependency)
+
+โครงสร้างต้นไม้จะแสดง **Profiles** ตามด้วยแต่ละโปรเจกต์ที่มี **Lifecycle**, **Plugins** (ขยายเพื่อดู goals), **Dependencies**, **Run Configurations** และโมดูลย่อย ดับเบิลคลิกที่ goal เพื่อรัน หรือเลือกหลายรายการเพื่อรันพร้อมกัน คลิกขวาที่ goal เพื่อดูคำสั่ง **Run '…'**, **Debug '…'** และ **Create Run Configuration…** การรัน goal จากโครงสร้างต้นไม้จะสร้าง run configuration แบบชั่วคราว
+
+แถบเครื่องมือ:
+
+- **Reload All Maven Projects** อ่านไฟล์ POM และโครงสร้าง dependency ใหม่ทั้งหมด
+- **Add Maven Projects** เพิ่ม `pom.xml` ที่การนำเข้าอัตโนมัติหาไม่พบ คลิกขวาที่โปรเจกต์เพื่อยกเลิกการเชื่อมต่อ (unlink)
+- **Run Maven Build** รัน goal ที่เลือกอยู่
+- **Execute Maven Goal…** เปิดช่องป้อนคำสั่งพร้อมระบบเติม goal อัตโนมัติ (`Tab` เพื่อเติมคำ, `Enter` เพื่อรัน) และแสดงคำสั่งล่าสุดด้วย
+- **Toggle Offline Mode** (`-o`) และ **Toggle 'Skip Tests' Mode** (`-DskipTests`) มีผลกับการรัน Maven ทุกครั้ง
+- **Analyze Dependencies…** เปิด Dependency Analyzer
+- **Maven Settings…** เปิด **Settings › Build, Execution, Deployment › Maven**
+
+ช่องทำเครื่องหมายของ Profile ในโครงสร้างต้นไม้จะมีผลกับการรัน Maven ทุกครั้งเช่นเดียวกัน
+
+### การโหลดใหม่หลังแก้ไขไฟล์
+
+เมื่อคุณแก้ไขไฟล์ POM ในเอดิเตอร์ หน้าต่างเครื่องมือจะแสดง **Build files changed since the last reload** พร้อมปุ่ม **Load Maven Changes** หากไฟล์บิลด์เปลี่ยนแปลงจากภายนอกเอดิเตอร์ (เช่น `git pull` หรือเครื่องมืออื่น) โปรเจกต์ Maven จะโหลดใหม่อัตโนมัติ
+
+### การรองรับในเอดิเตอร์สำหรับ `pom.xml`
+
+กด `⌘`-คลิก / `Ctrl`-คลิก (หรือ **Navigate › Declaration or Usages**, `⌘B` / `Ctrl+B`) ที่ `${property}` เพื่อเปิด property ที่กำหนดค่านั้นไว้ ไม่ว่าจะอยู่ใน POM นี้หรือ parent POM หากทำกับ dependency หรือ plugin ที่ไม่ได้ระบุเวอร์ชัน ระบบจะเปิดไปยังรายการ `<dependencyManagement>` หรือ `<pluginManagement>` ที่เป็นตัวกำหนดค่าให้
+
+### การตั้งค่า Maven
+
+**Settings › Build, Execution, Deployment › Maven**:
+
+| การตั้งค่า                                  | หน้าที่การทำงาน                                                                                                                                                    |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Delegate IDE build/run actions to Maven** | ให้ Run และ Debug บิลด์โมดูล Maven ด้วย Maven (`javac`) แทน jdtls                                                                                                  |
+| **Run tests using**                         | **OpenIDEA** (ค่าเริ่มต้น): รันเทสต์ JUnit 5 จาก gutter บน test classpath ของ jdtls โดยไม่ผ่าน Maven แต่ใช้ค่าคอนฟิก Surefire ของโมดูล **Maven**: รันผ่าน Surefire |
+| **JRE**                                     | JDK ที่ใช้สำหรับการซิงค์ Maven, การบิลด์, goal และเทสต์                                                                                                            |
+| **Maven home path**                         | ตำแหน่งติดตั้ง Maven ที่ต้องการใช้แทน `mvnw` ของโปรเจกต์                                                                                                           |
+| **User settings file**                      | ส่งผ่านแฟล็ก `-s`                                                                                                                                                  |
+| **Toolchains file**                         | ส่งผ่านแฟล็ก `-t`                                                                                                                                                  |
+| **Local repository**                        | ส่งผ่านแฟล็ก `-Dmaven.repo.local`                                                                                                                                  |
+| **Active profiles**                         | รายชื่อโปรไฟล์คั่นด้วยเครื่องหมายจุลภาค (`-P`); ใช้ `!id` เพื่อยกเว้นโปรไฟล์                                                                                       |
+| **Thread count**                            | ส่งผ่านแฟล็ก `-T` (เช่น `4` หรือ `2C`)                                                                                                                             |
+| **Use Maven Daemon (mvnd)**                 | รันการบิลด์, ซิงค์ และ run configurations ผ่าน `mvnd`; จะถอยกลับไปใช้ `mvn` หากไม่พบหรือ JDK เก่ากว่าเวอร์ชัน 17                                                   |
+
+## Gradle
+
+เมื่อโปรเจกต์มีไฟล์บิลด์ Gradle หน้าต่างเครื่องมือ **Gradle** จะปรากฏทางด้านขวา เมื่อเปิดครั้งแรก OpenIDEA จะอ่านรายการ task ด้วย Gradle ในเบื้องหลัง
+
+โครงสร้างต้นไม้จะแสดงโปรเจกต์หลักพร้อม **Tasks** (จัดกลุ่มไว้), **Run Configurations** และโปรเจกต์ย่อย ดับเบิลคลิกที่ task เพื่อรัน แถบเครื่องมือประกอบด้วย **Reload All Gradle Projects**, **Link Gradle Projects** (เพิ่มบิลด์ที่โปรเจกต์ตรวจไม่พบ), **Run Gradle Task**, **Execute Gradle Task…**, **Toggle Offline Mode** (`--offline`) และ **Analyze Dependencies…**
+
+เมื่อสคริปต์บิลด์มีการเปลี่ยนแปลง หน้าต่างเครื่องมือจะแสดง **Build files changed since the last reload** พร้อมปุ่ม **Load Gradle Changes**
+
+ในสคริปต์บิลด์ คำสั่ง **Navigate › Declaration or Usages** บน alias ของ version catalog (`libs.spring.boot.starter`) จะเปิดไปยังรายการนั้นใน `gradle/libs.versions.toml` และการวางเมาส์เหนือจะแสดง coordinates, เวอร์ชันที่ resolve แล้ว และตำแหน่งที่ประกาศ นอกจากนี้ยังใช้ได้กับ `libs.versions.*`, `libs.bundles.*`, `libs.plugins.*` และ catalog ที่ประกาศไว้ในไฟล์ settings ภายในไฟล์ catalog ตัว `version.ref` และสมาชิกใน bundle ยังเชื่อมโยงไปยังรายการของตัวเองได้ด้วย
+
+OpenIDEA อ่านการแก้ไข catalog ที่ยังไม่บันทึกได้โดยไม่ต้องรัน Gradle โดยปกติ Gradle จะนำเข้าเฉพาะ `gradle/libs.versions.toml` ให้อัตโนมัติ ส่วน catalog อื่นต้องประกาศใน `settings.gradle` หรือ `settings.gradle.kts` หากสคริปต์ settings คำนวณพาธนำเข้าสำหรับ catalog ที่ชื่อ `tools` OpenIDEA จะมองหา `gradle/tools.versions.toml` การอ้างอิงใน catalog จะแยกตัวพิมพ์เล็ก-ใหญ่ (case-sensitive) และถือว่า `-`, `_` และ `.` เป็นตัวคั่นที่เท่าเทียมกัน
+
+### การตั้งค่า Gradle
+
+**Settings › Build, Execution, Deployment › Gradle**:
+
+| การตั้งค่า              | หน้าที่การทำงาน                                                                                                                            |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Build and run using** | **Gradle** จะรัน main class เป็น `JavaExec` task; **OpenIDEA** จะเปิดรันบน classpath ของ Java language server                              |
+| **Gradle JVM**          | JDK สำหรับการซิงค์ Gradle, tasks, run configurations และเทสต์                                                                              |
+| **Distribution**        | **Gradle wrapper** (หรือ Gradle ที่ปักหมุดด้วย `mise` / `asdf` จากนั้นจึงดูจาก `PATH`) หรือ **Local installation** โดยระบุ **Gradle home** |
+| **Gradle user home**    | กำหนดค่า `GRADLE_USER_HOME`                                                                                                                |
+
+## Dependency Analyzer
+
+**Analyze Dependencies…** (ในหน้าต่างเครื่องมือ Maven หรือ Gradle หรือจากเมนูคลิกขวาของไฟล์ `pom.xml` / สคริปต์บิลด์) จะเปิด Dependency Analyzer ในแท็บเอดิเตอร์ โดยแสดง:
+
+- โครงสร้างต้นไม้ dependency ของโมดูล Maven (อ่านด้วย `dependency:tree -Dverbose` จึงแสดงรายการที่ซ้ำและถูกตัดออกด้วย) หรือ dependencies ที่ resolve แล้วของโปรเจกต์ Gradle แยกตาม configuration
+- ข้อขัดแย้งของเวอร์ชัน (**Show conflicts only**) ทั้งแบบต้นไม้หรือแบบรายการ
+- ทุกเส้นทางที่ดึงไลบรารีเข้ามา พร้อมคำสั่ง **Jump to Source** เพื่อไปยังจุดที่ประกาศ
+
+สำหรับ Maven ปุ่ม **Exclude** จะเพิ่ม `<exclusion>` ลงใน POM และโหลดข้อมูลใหม่ให้ทันที
+
+## .NET
+
+หน้าต่างเครื่องมือ **.NET** (ด้านขวา; เปิดด้วย **.NET Workspace** ใน Find Action) จะแสดงรายการโปรเจกต์ของ solution เมื่อเลือกโปรเจกต์จะเห็น target frameworks, project references, NuGet packages และเทสต์:
+
+- ค้นหา NuGet, ติดตั้ง, อัปเดต และลบแพ็กเกจ
+- **Discover .NET Tests** และ **Run all tests** / **Run test**
+- **Install TRX reporting** จะเพิ่มส่วนขยายการรายงานผลที่โปรเจกต์ Microsoft.Testing.Platform ต้องใช้เพื่อแสดงผลลัพธ์ในโครงสร้างต้นไม้เทสต์
+
+**Reload .NET Workspace** จะอ่านข้อมูลโปรเจกต์ใหม่ ส่วน run และ test configurations ของ .NET จะถูกตรวจจับอัตโนมัติ (ดูที่ [Run configurations](/th/guide/run))
+
+## CMake
+
+**Settings › Build, Execution, Deployment › CMake** เก็บโปรไฟล์ของ CMake ได้แก่ build type, generator, CMake arguments, build directory, build arguments และตัวแปรสภาพแวดล้อม **Build Project** จะใช้โปรไฟล์แรก หากไม่มีโปรไฟล์เลยจะใช้ไดเรกทอรีแรกที่มี `CMakeCache.txt` อยู่แล้ว มิฉะนั้นจะใช้ `build` เป้าหมาย (targets) ของ CMake จะปรากฏเป็น run configurations
+
+## Cargo, Go, npm และอื่น ๆ
+
+ระบบบิลด์เหล่านี้ไม่มีหน้าต่างเครื่องมือเฉพาะของตัวเอง:
+
+- **Cargo**: มี run configurations สำหรับแต่ละ binary, `cargo test` และ `cargo build` รวมถึงเมนู Build ใน `Cargo.toml` ระบบเติมคำเวอร์ชันจะแสดงรายการเวอร์ชัน crate ที่เผยแพร่แล้ว และ inspection **Newer dependency version available** มี quick fix สำหรับอัปเดตเวอร์ชันที่ต้องการ
+- **Go**: มี run และ test configurations แยกตามโมดูล (รองรับเวิร์กสเปซ `go.work`) และเมนู Build ใน `go.mod` ระบบเติมคำเวอร์ชันจะแสดงรายการเวอร์ชันของโมดูล
+- **npm, pnpm, yarn, bun, Deno**: มีหนึ่ง run configuration ต่อหนึ่งสคริปต์ใน `package.json` หรือ Deno task พร้อมไอคอน ▶ บนรายการ `scripts` ใน `package.json` โดย package manager จะเลือกตามไฟล์ lock ที่มีอยู่
+- **Make** และ **just**: มีหนึ่ง run configuration ต่อหนึ่ง target หรือ recipe
+- **Composer**: เมื่อไม่มี `vendor/` หรือไม่ตรงกับ `composer.lock` แถบแบนเนอร์จะเสนอให้รัน `composer install`
+
+Dependencies ของโปรเจกต์เหล่านี้ (crates, Go modules, แพ็กเกจใน `node_modules`, ไฟล์ jar ของ Maven และ Gradle, JDK, ไลบรารีของ Python interpreter) จะแสดงอยู่ภายใต้ **External Libraries** ในมุมมอง Project และเปิดอ่านได้อย่างเดียว (read-only)

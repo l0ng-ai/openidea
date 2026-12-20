@@ -1,0 +1,167 @@
+---
+title: "Manifest"
+description: "ทุกฟิลด์ของ plugin.toml: ข้อมูลระบุตัวตน ข้อกำหนด API โค้ด การเปิดทำงาน Capabilities และส่วนเสริม"
+---
+
+ปลั๊กอินทุกตัวคือไดเรกทอรีที่มีไฟล์ `plugin.toml` อยู่ที่ราก ไฟล์ manifest นี้ระบุว่าปลั๊กอินคือใคร ต้องการ plugin API เวอร์ชันใด โค้ดอยู่ที่ไหน (ถ้ามี) จะโหลดเมื่อใด ทำอะไรได้บ้าง และเพิ่มส่วนเสริมอะไรให้กับ IDE
+
+## ตัวอย่าง
+
+```toml
+id = "acme.word-tools"
+name = "Word Tools"
+version = "1.2.0"
+description = "Counts and transforms words."
+authors = ["You <you@example.com>"]
+homepage = "https://example.com"
+license = "MIT"
+change-notes = "1.2.0 — adds Shout."
+categories = ["tools"]
+icon = "icon.svg"
+icon-dark = "icon_dark.svg"
+engines.openidea = "^1.2"
+wasm = "dist/plugin.wasm"
+activation = ["on-language:markdown"]
+
+[capabilities]
+required = ["editor.read", "editor.write"]
+optional = ["net:api.example.com"]
+
+[[contributes.commands]]
+id = "count"
+title = "Word Tools: Count Words"
+category = "Word Tools"
+when = "editorFocus"
+
+[[contributes.keymaps]]
+command = "count"
+key = "Ctrl+Alt+C"
+mac = "Meta+Alt+C"
+```
+
+## ฟิลด์ระดับบนสุด
+
+| ฟิลด์               | บังคับ | คำอธิบาย                                                                                                                                                                                                                            |
+| ------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                | ใช่    | ส่วนย่อยของ `[a-z0-9][a-z0-9_-]*` คั่นด้วย `.` ความยาวสูงสุด 64 ตัวอักษร ส่วนหน้า `.` ตัวแรกคือ namespace ของผู้เผยแพร่ (`acme` ใน `acme.word-tools`); แพ็กเกจที่ลงลายเซ็นต้องใช้คำนำหน้าของผู้เผยแพร่รายนั้น                       |
+| `name`              | ใช่    | ชื่อที่แสดง ห้ามว่าง                                                                                                                                                                                                                |
+| `version`           | ใช่    | เวอร์ชันตามรูปแบบ semantic version เช่น `1.2.0`                                                                                                                                                                                     |
+| `description`       | ไม่    | ข้อความธรรมดาหรือ Markdown ที่แสดงใต้แท็บ **Overview** ใน Settings › Plugins และใน marketplace                                                                                                                                      |
+| `description-file`  | ไม่    | ไฟล์ Markdown ในแพ็กเกจ (`.md` / `.markdown`, สูงสุด 256 KiB) สำหรับ **Overview** ไฟล์ที่อยู่ข้างเคียงในรูปแบบ `<stem>.<tag>.<ext>` (เช่น `description.zh-CN.md`) ใช้สำหรับแยกตามภาษา ต้องใช้ `engines.openidea = "^1.18"`          |
+| `authors`           | ไม่    | รายชื่อผู้พัฒนา (list ของ string)                                                                                                                                                                                                   |
+| `homepage`          | ไม่    | URL ที่แสดงในรายละเอียดของปลั๊กอิน                                                                                                                                                                                                  |
+| `license`           | ไม่    | ชื่อสัญญาอนุญาต เช่น SPDX id                                                                                                                                                                                                        |
+| `change-notes`      | ไม่    | ข้อความธรรมดาหรือ Markdown สำหรับบันทึกการเปลี่ยนแปลง แสดงใต้ **What's New** ในรายละเอียดปลั๊กอิน                                                                                                                                   |
+| `change-notes-file` | ไม่    | ไฟล์ Markdown ในแพ็กเกจ (`.md` / `.markdown`, สูงสุด 256 KiB) สำหรับ **What's New** ไฟล์ข้างเคียง `<stem>.<tag>.<ext>` (เช่น `CHANGELOG.zh-CN.md`) ใช้สำหรับแยกตามภาษา ต้องใช้ `engines.openidea = "^1.18"`                         |
+| `categories`        | ไม่    | หมวดหมู่ใน marketplace สูงสุด 3 หมวดหมู่ (ดูด้านล่าง)                                                                                                                                                                               |
+| `icon`              | ไม่    | ไฟล์ SVG ในแพ็กเกจสำหรับ Settings › Plugins และ marketplace ขนาดไม่เกิน 16 KiB ผ่านการทำความสะอาด (ไม่มีสคริปต์ การอ้างอิงภายนอก หรือ `foreignObject`); ไอคอนที่ไม่ถูกต้องจะทำให้แพ็กเกจล้มเหลว ต้องใช้ `engines.openidea = "^1.2"` |
+| `icon-dark`         | ไม่    | ไอคอนสำหรับธีมมืด ต้องกำหนด `icon` ด้วย                                                                                                                                                                                             |
+| `engines.openidea`  | ใช่    | ข้อกำหนด semver สำหรับ plugin API เช่น `"^1.4"` IDE จะปฏิเสธแพ็กเกจที่ข้อกำหนดไม่ตรงกับ API ของตน ดู [เวอร์ชันของ API](/th/plugins/versioning)                                                                                      |
+| `wasm`              | ไม่    | เส้นทางไปยัง WebAssembly component ให้ละเว้นสำหรับปลั๊กอินแบบ data-only                                                                                                                                                             |
+| `activation`        | ไม่    | เหตุการณ์ที่จะโหลดโค้ด (ดูด้านล่าง) ต้องกำหนด `wasm` ด้วย                                                                                                                                                                           |
+| `[capabilities]`    | ไม่    | รายการสตริง capability แบบ `required` และ `optional` รวมถึง `reasons` (API 1.19): เหตุผลที่ปลั๊กอินขอสิทธิ์แต่ละรายการ ดู [สิทธิ์และ Capabilities](/th/plugins/capabilities)                                                        |
+| `[contributes]`     | ไม่    | จุดเสริมส่วนขยาย (Contribution points) (ดูด้านล่าง)                                                                                                                                                                                 |
+
+ฟิลด์ระดับบนสุดที่ไม่รู้จักจะถือเป็นข้อผิดพลาด
+
+เส้นทางทั้งหมดต้องเป็นแบบสัมพัทธ์กับไดเรกทอรีของแพ็กเกจและห้ามออกนอกไดเรกทอรีนั้น ไฟล์ manifest จะถูกตรวจสอบทั้งไฟล์พร้อมกัน: หากมีส่วนเสริมใดไม่ถูกต้อง จะไม่มีการติดตั้งหรือโหลดใดๆ ทั้งสิ้น ประเภทของส่วนเสริมที่ IDE ไม่รู้จัก (จาก API รุ่นใหม่กว่า) จะถูกข้ามไปพร้อมคำเตือน
+
+### หมวดหมู่ (Categories)
+
+`languages`, `themes`, `icon-themes`, `linters` (ตัวตรวจโค้ดและตัวจัดรูปแบบ), `vcs`, `ai`, `frameworks`, `tools`, `other`
+
+หากไม่ระบุ `categories` ปลั๊กอินที่เพิ่ม themes, icon themes หรือ languages จะถูกจัดอยู่ในหมวดหมู่เหล่านั้น ส่วนปลั๊กอินอื่นจะถูกจัดอยู่ใน `other` หมวดหมู่ที่ IDE ไม่รู้จัก และหมวดหมู่ที่เกินจากสามรายการแรกที่รู้จักจะถูกเพิกเฉย โดย `openidea-plugin check` จะแจ้งเตือนทั้งสองกรณี
+
+### การเปิดทำงาน (Activation)
+
+โค้ดจะถูกโหลดแบบ lazy หากไม่มี `activation` โค้ดจะโหลดครั้งแรกเมื่อคำสั่งใดคำสั่งหนึ่งของปลั๊กอินถูกเรียกใช้
+
+| เหตุการณ์             | ทำงานเมื่อ                                                                           |
+| --------------------- | ------------------------------------------------------------------------------------ |
+| `on-command:<id>`     | คำสั่งนั้นทำงาน; มีผลโดยนัยสำหรับทุกคำสั่ง `on-command:*` หมายถึงคำสั่งใดก็ได้       |
+| `on-language:<id>`    | มีการเปิดไฟล์ของภาษานั้น (`*`: ภาษาใดก็ได้)                                          |
+| `on-file:<glob>`      | มีการเปิดไฟล์โปรเจกต์ที่ตรงกับรูปแบบ glob                                            |
+| `on-view:<id>`        | มีการแสดงมุมมองหรือตัวแก้ไขโค้ดแบบกำหนดเองของปลั๊กอิน                                |
+| `on-schedule:<secs>`  | ทุกๆ `secs` วินาที อย่างน้อย 60 วินาที ปลั๊กอินจะได้รับเหตุการณ์ `scheduled`         |
+| `on-event:<kind>`     | เกิดเหตุการณ์ workbench ชนิดนั้น (ดู [วงจรชีวิตและเหตุการณ์](/th/plugins/lifecycle)) |
+| `on-startup-finished` | ไม่นานหลังจาก workbench พร้อมใช้งาน ควรใช้อย่างประหยัด                               |
+
+การระบุซ้ำกันถือเป็นข้อผิดพลาด เหตุการณ์บางชนิดต้องการ API รุ่นใหม่กว่า: `on-event:files-changed` ต้องการ `^1.3`; `file-closed`, `settings-changed`, `input-mode-changed`, `run-exited`, `terminal-exited` และ `content-tab-action` ต้องการ `^1.4`; `project-closed` และ `watched-files-changed` ต้องการ `^1.18`; `run-started`, `run-output` และ `project-tree-expanded` ต้องการ `^1.21`
+
+### Capabilities
+
+```toml
+[capabilities]
+required = ["project.read", "process:checkstyle"]
+optional = ["net:api.openai.com", "secrets"]
+```
+
+ผู้ใช้อนุมัติสิทธิ์แบบ **required** ทั้งหมดในคราวเดียวขณะติดตั้ง ส่วนสิทธิ์แบบ **optional** สามารถปฏิเสธทีละรายการได้ และปลั๊กอินต้องรองรับ `Error::Denied` เมื่อไม่มีสิทธิ์นั้น รายการทั้งหมดและสิ่งที่แต่ละสิทธิ์ปลดล็อกอยู่ใน [สิทธิ์และ Capabilities](/th/plugins/capabilities)
+
+## จุดเสริมส่วนขยาย (Contribution points)
+
+แต่ละจุดเสริมส่วนขยายคือตาราง (`[contributes.settings]`) หรืออาเรย์ของตาราง (`[[contributes.commands]]`) ส่วนเสริมจะพร้อมใช้งานทันทีที่เปิดใช้งานปลั๊กอิน ก่อนที่โค้ดจะถูกโหลด
+
+| จุดเสริม            | การประกาศ                                                                                                                                    | ต้องมีโค้ดหรือไม่ | คู่มือ                                                                                                                                                 |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `commands`          | `id`, `title`, `category?`, `when?`, `icon?`, `hidden?` (API 1.22)                                                                           | เพื่อรันคำสั่ง    | [คำสั่งและ Actions](/th/plugins/guides/commands)                                                                                                       |
+| `menus`             | `menu`, `command`, `when?`, `view?`, `submenu?`                                                                                              | ไม่               | [คำสั่งและ Actions](/th/plugins/guides/commands)                                                                                                       |
+| `keymaps`           | `command`, `key`, `mac?`, `when?` (Escape เท่านั้น)                                                                                          | ไม่               | [คำสั่งและ Actions](/th/plugins/guides/commands)                                                                                                       |
+| `statusBar`         | `id`, `text?`, `icon?`, `iconDark?` (API 1.21; ต้องมี `text` หรือ `icon` อย่างน้อยหนึ่งอย่าง), `tooltip?`, `command?`, `align?`, `priority?` | ไม่               | [มุมมองและการตกแต่ง](/th/plugins/guides/views)                                                                                                         |
+| `settings`          | `schema` (ไฟล์ JSON) หรือ `pages` (API 1.3), `title?`                                                                                        | ไม่               | [วงจรชีวิตและเหตุการณ์](/th/plugins/lifecycle#settings)                                                                                                |
+| `secrets`           | `name`, `label`, `description?`                                                                                                              | เพื่อใช้งาน       | [สิทธิ์และ Capabilities](/th/plugins/capabilities#secrets)                                                                                             |
+| `providers`         | `kinds`, `languages`                                                                                                                         | ใช่               | [ฟีเจอร์ของภาษา](/th/plugins/guides/language-features)                                                                                                 |
+| `documentIndexers`  | `extensions`                                                                                                                                 | ใช่               | [การจัดทำดัชนี (Indexing)](/th/plugins/guides/indexing)                                                                                                |
+| `endpoints`         | `files` (API 1.3)                                                                                                                            | ใช่               | [README: Project HTTP endpoints](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#project-http-endpoints-api-13)                        |
+| `searchCategories`  | `id`, `title` (API 1.13)                                                                                                                     | ใช่               | [หมวดหมู่การค้นหาแบบกำหนดเอง](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#custom-search-everywhere-categories-api-111)             |
+| `views`             | `id`, `title`, `icon?`, `location`, `web?`, `group?`, `when?`                                                                                | หากไม่มี `web`    | [มุมมองและการตกแต่ง](/th/plugins/guides/views)                                                                                                         |
+| `customEditors`     | `id`, `title`, `patterns`, `priority`, `layout?`, `web?`                                                                                     | หากไม่มี `web`    | [มุมมองและการตกแต่ง](/th/plugins/guides/views)                                                                                                         |
+| `markerIcons`       | `id`, `icon`, `iconDark?`, `markers?`, `tooltip?` (API 1.3): ไอคอน gutter marker                                                             | ไม่               | [ฟีเจอร์ของภาษา](/th/plugins/guides/language-features)                                                                                                 |
+| `editorPanels`      | `id`, `web`, `width`, `when?` (API 1.9; ต้องใช้ `editor.read`)                                                                               | ไม่               | [README: Editor panels](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#editor-panels)                                                 |
+| `overlays`          | `id`, `web`, `width`, `height`, `anchor?`, `when?`, `interactive?` (API 1.18)                                                                | ไม่               | [README: Overlays](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#overlays)                                                           |
+| `progressBar`       | `id`, `web`, `width`, `height`, `when?`, `surfaces?` (API 1.23)                                                                              | ไม่               | [README: Progress bar skins](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#progress-bar-skins)                                       |
+| `runAnything`       | `prefix`, `title?` (API 1.18)                                                                                                                | ไม่               | [README: Run Anything entries](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#run-anything-entries-api-118)                           |
+| `dialogs`           | `id`, `title`, `web`, `width`, `height` (API 1.18)                                                                                           | ไม่               | [README: Dialogs](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#dialogs)                                                             |
+| `runConfigTypes`    | `id`, `label`, `web`, `layout?`, `prepareCommand?`, `matchConfigPrefix?`, `ownsBeforeLaunch?` (API 1.20; `ownsBeforeLaunch`: 1.21)           | ไม่               | [README: Custom run configuration forms](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#custom-run-configuration-forms)               |
+| `cloneSources`      | `id`, `label`, `icon?`, `web` (API 1.21; หน้าเว็บส่งค่า URL ที่เลือก)                                                                        | ไม่               | [README: Clone sources](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#clone-sources-api-121)                                         |
+| `fileIcons`         | `id`, `patterns`, `icon`, `iconDark?`                                                                                                        | ไม่               | [ธีมไอคอน](/th/plugins/guides/icon-themes)                                                                                                             |
+| `fileTemplates`     | `id`, `name`, `extension`, `path`; API 1.3: `fileName`, `variables`                                                                          | ไม่               | [คำสั่งเกี่ยวกับไฟล์](/th/plugins/guides/file-actions)                                                                                                 |
+| `snippets`          | `language`, `path` (API 1.4)                                                                                                                 | ไม่               | [ฟีเจอร์ของภาษา](/th/plugins/guides/language-features)                                                                                                 |
+| `commitChecks`      | `id`, `title`                                                                                                                                | ใช่               | [README: Commits](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#commits)                                                             |
+| `serverCommands`    | `server`, `command`, `run` (API 1.9)                                                                                                         | ใช่               | [README: Commands a server hands to the client](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#commands-a-server-hands-to-the-client) |
+| `runDetectors`      | `id`, `name`, `files`, `command`, `args?`, `test?`, `framework?`, `outputMode?`                                                              | ไม่               | [Run targets](/th/plugins/guides/run-targets)                                                                                                          |
+| `runConfigurations` | `files` (API 1.4)                                                                                                                            | ใช่               | [Run targets](/th/plugins/guides/run-targets)                                                                                                          |
+| `javaAgents`        | `path`, `args?` (API 1.10); `vmOptions?`, `jdk?` (API 1.14); `executor?` (API 1.18)                                                          | ไม่               | [README: Java agents](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#java-agents-api-110)                                             |
+| `devices`           | `id`, `name`, `command`, `args?`, `appliesTo`, `runArgs?`, `env?`, `prepare?` (API 1.21)                                                     | ไม่               | [README: Run devices](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#run-devices-api-121)                                             |
+| `skills`            | `path` (`skills/<name>/SKILL.md`, API 1.15)                                                                                                  | ไม่               | [README: API 1.15](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#api-115)                                                            |
+| `mcpTools`          | `name`, `description`, `inputSchema`, `readOnly`, `destructive` (API 1.4)                                                                    | ใช่               | [เครื่องมือ MCP](/th/plugins/guides/mcp)                                                                                                               |
+| `themes`            | `path`, `editor-scheme?`                                                                                                                     | ไม่               | [ธีม](/th/plugins/guides/themes)                                                                                                                       |
+| `iconThemes`        | `id`, `label`, `path`                                                                                                                        | ไม่               | [ธีมไอคอน](/th/plugins/guides/icon-themes)                                                                                                             |
+| `languages`         | `path` (ไฟล์ `languages/<id>.toml`)                                                                                                          | ไม่               | [การเพิ่มภาษา](/th/languages/adding)                                                                                                                   |
+
+สำหรับ `progressBar` ให้ละเว้น `surfaces` หรือกำหนด `surfaces = ["status-bar"]` เฉพาะตัวแสดงสถานะงานบนแถบสถานะเท่านั้นที่สามารถปรับแต่งสกินได้ ดู [สกินของแถบความคืบหน้า](/th/plugins/guides/views#progress-bar-skins)
+
+Id ของรายการ (commands, views, themes, …) ต้องตรงกับรูปแบบ `[a-z0-9][a-z0-9._-]*` ยาวไม่เกิน 64 ตัวอักษร เมนู คีย์ลัด และรายการบนแถบสถานะจะอ้างอิงไปยังคำสั่งที่ปลั๊กอินประกาศไว้เอง; ภายใน IDE action id ของคำสั่งคือ `plugin.<plugin id>.<command id>`
+
+## การแปลภาษา (Translations)
+
+แพ็กเกจสามารถแปลข้อความของตนเองด้วยไฟล์ `locales/<tag>.json` (`fr.json`, `zh-CN.json`) โดยไม่จำเป็นต้องระบุในไฟล์ manifest แต่ละไฟล์จะจับคู่ข้อความต้นฉบับภาษาอังกฤษกับคำแปล:
+
+```json
+{ "Count Words": "Compter les mots", "Refresh": "Actualiser" }
+```
+
+IDE จะนำแค็ตตาล็อกของภาษา UI ที่เลือกไว้ (ตรงตามแท็กก่อน ตามด้วยภาษาหลัก แล้วจึงเป็นรูปแบบย่อย เช่น `zh-TW` สำหรับ `zh`) มาใช้กับ `description`, `change-notes`, ชื่อหัวข้อ หมวดหมู่ ป้ายกำกับ และ tooltip ที่ manifest ประกาศไว้ รวมถึงข้อความที่มุมมองแสดง สำหรับเอกสาร Overview และ What's New ที่ยาวขึ้นซึ่งอ้างอิงผ่าน `description-file` หรือ `change-notes-file` ให้เพิ่มไฟล์ Markdown คู่ขนาน เช่น `description.zh-CN.md` หรือ `CHANGELOG.zh-CN.md` ไว้ข้างไฟล์ภาษาอังกฤษ ข้อความที่ปลั๊กอินสร้างขึ้นเอง (การแจ้งเตือน ข้อความผิดพลาด เนื้อหา `html`) จะไม่ถูกแปลอัตโนมัติ: ให้อ่านค่า `host::locale()` ขณะสร้างข้อความนั้น `openidea-plugin check` จะปฏิเสธแค็ตตาล็อกที่ไม่ใช่ JSON object ของสตริง
+
+## รูปแบบ 0.1
+
+ไฟล์ manifest ในรูปแบบเก่า 0.1 (`openidea-api = "0.1"`, `permissions = [...]`) ยังคงโหลดได้: สิทธิ์ของมันจะกลายเป็น required capabilities และส่วนเสริมต่างๆ จะยังทำงานได้ แต่โค้ดของปลั๊กอินจะไม่สามารถรันได้อีกต่อไป ให้คอมไพล์ใหม่ด้วย SDK 1.x แล้วเปลี่ยนมาใช้ `engines.openidea` และ `[capabilities]` ไม่สามารถใช้ทั้งสองรูปแบบผสมกันใน manifest เดียวได้
+
+## การตรวจสอบ manifest
+
+```sh
+openidea-plugin check            # โฟลเดอร์ปัจจุบัน
+openidea-plugin check path/to/plugin
+```
+
+คำสั่ง `check` จะตรวจสอบ manifest ทุกส่วนเสริม และ component ในลักษณะเดียวกับการติดตั้งจริง ดู [การทดสอบและการดีบัก](/th/plugins/testing)

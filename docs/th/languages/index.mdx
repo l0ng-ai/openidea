@@ -1,0 +1,234 @@
+---
+title: "ภาษาที่รองรับ"
+description: "ภาษาที่ OpenIDEA รองรับ, language server และ debugger ที่ใช้งาน รวมถึงวิธีการติดตั้ง"
+---
+
+OpenIDEA กำหนดรายละเอียดของแต่ละภาษาไว้ในไฟล์นิยามขนาดเล็ก `languages/<id>.toml` โดยไฟล์นิยามจะระบุว่าไฟล์ใดเป็นของภาษานั้น วิธีเน้นสีไวยากรณ์ (syntax highlighting) รวมถึง language server และ debug adapter ที่ใช้สำหรับระบบวิเคราะห์โค้ดและการดีบัก สิ่งต่าง ๆ ที่ language server ให้บริการ (การเติมโค้ดอัตโนมัติ การนำทางโค้ด การแจ้งเตือนข้อผิดพลาด และ refactoring) จะทำงานผ่านฟีเจอร์ของตัวแก้ไขโค้ดแบบเดียวกันในทุกภาษา
+
+## การทำงานของการรองรับภาษา
+
+ไฟล์ที่เปิดแต่ละไฟล์จะได้ภาษาจากไฟล์นิยาม โดยตรวจสอบตามลำดับต่อไปนี้:
+
+1. การตั้งค่าเฉพาะไฟล์ด้วย **Override File Type** (ในเมนูคลิกขวาของไฟล์ในโครงสร้างโปรเจกต์ หรือบนแท็บของตัวแก้ไขโค้ด)
+2. ชื่อไฟล์ที่ตรงกันทุกตัวอักษร (`Dockerfile`, `go.mod`) หรือรูปแบบชื่อไฟล์ (file name pattern)
+3. โฟลเดอร์ของเฟรมเวิร์ก: ไฟล์ `.html` หรือ `.txt` ในโฟลเดอร์ `templates` ที่มี `manage.py` อยู่เหนือขึ้นไปจะถือเป็นเทมเพลต Django
+4. นามสกุลไฟล์ โดยจับคู่ส่วนที่ยาวที่สุดก่อน (`.html.erb` ก่อน `.erb`)
+5. บรรทัดแรกของไฟล์: shebang เช่น `#!/usr/bin/env python3` หรือรูปแบบเฉพาะ เช่น `<?php`
+6. หากไม่ตรงตามข้อใดเลย ไฟล์จะเป็นข้อความธรรมดา (plain text)
+
+คุณสามารถเพิ่มหรือลบรูปแบบชื่อไฟล์สำหรับแต่ละภาษาได้ที่ **Settings › Editor › File Types** (**Recognized File Types**)
+
+สำหรับไฟล์ที่ระบบรู้จัก การรองรับจะแบ่งเป็นลำดับชั้นดังนี้:
+
+- **Highlighting** ทำงานทันที โดยใช้โหมด CodeMirror ในตัวแก้ไขโค้ด หรือใช้ tree-sitter grammar ที่ติดมากับโปรแกรมเมื่อภาษานั้นไม่มีโหมดเฉพาะ
+- **Structure** (โครงร่างไฟล์, code folding และสัญลักษณ์ต่าง ๆ ในดัชนีโปรเจกต์) มาจาก tree-sitter grammar ที่ติดมากับโปรแกรมและไม่ต้องตั้งค่าเพิ่มเติม
+- **Code intelligence** มาจาก language server (LSP) อย่างน้อยหนึ่งตัว IDE จะเริ่มการทำงานเมื่อคุณเปิดไฟล์ โดยใช้โฟลเดอร์ที่ใกล้ที่สุดที่มี root marker ของเซิร์ฟเวอร์นั้น (`Cargo.toml`, `package.json`, `pom.xml`, ...) เป็น workspace root
+- **Debugging** มาจาก debug adapter (DAP)
+
+<Note>
+  Language server และ debug adapter จะรันโปรแกรมบนเครื่องของคุณ ดังนั้นจึงทำงานเฉพาะในโปรเจกต์ที่คุณเชื่อถือเท่านั้น
+</Note>
+
+### การใช้หลายเซิร์ฟเวอร์สำหรับหนึ่งภาษา
+
+หนึ่งภาษาสามารถระบุเซิร์ฟเวอร์ได้มากกว่าหนึ่งตัว:
+
+- **ตัวเลือกสำรอง (Alternatives)** (แสดงเป็น `a → b` ในตารางด้านล่าง): จะรันเฉพาะตัวแรกที่ติดตั้งไว้ ตัวอย่างเช่น Python จะใช้ basedpyright และจะสลับไปใช้ pyright, ty หรือ pyrefly เฉพาะเมื่อไม่มี basedpyright ใน **Settings › Languages & Frameworks › Language Servers** คุณสามารถเลือกตัวใดตัวหนึ่ง หรือตั้งค่าเป็น **Automatic** (ใช้ตัวแรกที่พร้อมใช้งาน)
+- **ตัวเสริม (Additions)** (แสดงเป็น `+ b`): รันควบคู่กับเซิร์ฟเวอร์หลัก โดยมักทำงานเฉพาะในโปรเจกต์ที่ใช้งานเครื่องมือนั้น Ruff จะทำงานร่วมกับ basedpyright ในโปรเจกต์ที่มีการตั้งค่า Ruff; oxlint จะทำงานร่วมกับ vtsls ในโปรเจกต์ที่มีการตั้งค่า oxlint; Stylelint จะทำงานร่วมกับเซิร์ฟเวอร์ CSS, SCSS และ Less ในโปรเจกต์ที่มีการตั้งค่า Stylelint (`.stylelintrc*`, `stylelint.config.*` หรือ `stylelint` ใน `package.json`) โดยรัน `stylelint` ของโปรเจกต์เอง (**Fix Stylelint Problems** ในเมนูคลิกขวาของตัวแก้ไขโค้ดจะช่วยแก้ปัญหาให้อัตโนมัติ); Biome จะทำงานร่วมกับเซิร์ฟเวอร์ JavaScript, TypeScript, JSON, CSS และ GraphQL ในโปรเจกต์ที่มีการตั้งค่าหรือติดตั้ง Biome; เซิร์ฟเวอร์ของ Angular, Laravel และ Tailwind CSS จะทำงานร่วมด้วยในโปรเจกต์ Angular, Laravel และ Tailwind CSS
+
+## การติดตั้ง language server และ debugger
+
+OpenIDEA ไม่ได้รวม language server มากับตัวโปรแกรม เมื่อคุณเปิดไฟล์ที่ยังไม่มีเซิร์ฟเวอร์ ระบบจะแสดงการแจ้งเตือนพร้อมปุ่ม **Install** หาก IDE สามารถติดตั้งให้ได้ หลังติดตั้งเสร็จ IDE จะรีสตาร์ทระบบวิเคราะห์โค้ดของภาษานั้นให้ คุณยังสามารถจัดการเครื่องมือทั้งหมดได้ในหน้าเดียว:
+
+<Steps>
+  <Step title="เปิดหน้า Language Servers">
+    เปิด **Settings › Languages & Frameworks › Language Servers** (`⌘,` / `Ctrl+Alt+S` แล้วค้นหา "Language Servers")
+    หรือรันคำสั่ง **Language Servers…** จาก **Find Action…** (`⌘⇧A` / `Ctrl+Shift+A`)
+  </Step>
+  <Step title="ค้นหาเครื่องมือ">
+    กรองตามชื่อเครื่องมือหรือภาษา แต่ละรายการจะแสดงสถานะว่าเครื่องมือนั้นติดตั้งโดย IDE, พบใน `PATH`,
+    ตั้งค่าเป็นไฟล์ปฏิบัติการแบบกำหนดเอง หรือยังไม่ได้ติดตั้ง
+  </Step>
+  <Step title="ติดตั้งหรือชี้ไปยังไฟล์ของคุณเอง">
+    คลิก **Install** (หรือ **Reinstall**) ในรายการที่รองรับ หรือกำหนด **Executable › Path** ไปยังโปรแกรมที่คุณติดตั้งเอง
+  </Step>
+</Steps>
+
+IDE ไม่จำเป็นต้องใช้สิทธิ์ `sudo` โดยจะติดตั้งเครื่องมือลงในโฟลเดอร์ tools ของตัวเองภายในไดเรกทอรีข้อมูลเครื่อง (ดู [ไดเรกทอรีข้อมูลและบันทึก](/th/reference/data-directories)) ด้วยวิธีที่เหมาะกับแต่ละเครื่องมือ:
+
+| วิธีการ                   | ใช้สำหรับ                                                                                                                                                                                          |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| npm                       | เซิร์ฟเวอร์ที่รันบน Node เช่น vtsls, Pyright, Intelephense, เซิร์ฟเวอร์ Vue, Svelte, Astro, MDX, Angular, CSS, Sass, HTML, JSON, YAML, Bash และ Dockerfile ต้องมี Node.js                          |
+| pip ใน virtualenv ส่วนตัว | basedpyright, ty, pyrefly, Ruff (ใช้ `uv` เมื่อมีอยู่)                                                                                                                                             |
+| pip ในโฟลเดอร์ส่วนตัว     | debugpy                                                                                                                                                                                            |
+| `go install`              | gopls, Delve, sqls ต้องมี Go                                                                                                                                                                       |
+| `rustup component add`    | rust-analyzer (หากไม่สำเร็จจะดาวน์โหลดจาก Open VSX แทน)                                                                                                                                            |
+| `gem install`             | Solargraph ลงใน gem home ของตัวเอง; Ruby LSP ลงใน Ruby ของโปรเจกต์                                                                                                                                 |
+| `dotnet tool install`     | Roslyn (C#), csharp-ls, FsAutoComplete ต้องมี .NET SDK                                                                                                                                             |
+| ดาวน์โหลด Release         | clangd, CodeLLDB, vscode-js-debug, JDT LS, java-debug, Kotlin LSP, Lua, Marksman, Taplo, ZLS, terraform-ls และอื่น ๆ จาก GitHub, Open VSX, Maven Central, เว็บไซต์ดาวน์โหลด Eclipse หรือ HashiCorp |
+| รวมมากับแอป (Bundled)     | Lombok agent สำหรับ JDT LS มีมาพร้อมกับแอปอยู่แล้ว                                                                                                                                                 |
+
+เมื่อ IDE ค้นหาเซิร์ฟเวอร์ ระบบจะตรวจสอบไฟล์ปฏิบัติการที่คุณตั้งค่าไว้ใน Settings ก่อน จากนั้นจึงดูในโฟลเดอร์ tools ของตัวเอง และตามด้วย `PATH` ของระบบ สำหรับเซิร์ฟเวอร์ที่ IDE ไม่สามารถติดตั้งให้ได้ (เช่น sourcekit-lsp ที่มากับชุดเครื่องมือ Swift หรือเซิร์ฟเวอร์ของตัวแก้ไข Godot เอง) จะแสดงคำแนะนำการติดตั้งแทน
+
+<Tip>
+  การดาวน์โหลด release จาก GitHub จะใช้ `GITHUB_TOKEN`, `GH_TOKEN` หรือการเข้าสู่ระบบ `gh` ของคุณเมื่อมีอยู่
+  เพื่อหลีกเลี่ยงการจำกัดอัตราการใช้งาน API แบบไม่ระบุตัวตน
+</Tip>
+
+### การตั้งค่าเซิร์ฟเวอร์
+
+เมื่อเลือก language server ในหน้า Language Servers ระบบจะแสดงการตั้งค่าของเซิร์ฟเวอร์นั้น ซึ่งเก็บไว้ใต้ `languageServers.<name>` ในไฟล์ตั้งค่า (แบบทั้งระบบหรือเฉพาะโปรเจกต์):
+
+- ปิดการทำงานของเซิร์ฟเวอร์ หรือเลือกว่าจะรันตัวใดเมื่อมีหลายตัวเลือก
+- **Executable**: โปรแกรมที่จะใช้เริ่มทำงาน
+- **Startup**: **Arguments**, **Environment variables** และ **Initialization options** (การเปลี่ยนค่าเหล่านี้จะรีสตาร์ทเซิร์ฟเวอร์)
+- **Workspace Configuration**: ค่าสำหรับตอบคำขอ `workspace/configuration` ของเซิร์ฟเวอร์ ซึ่งมีผลทันทีโดยไม่ต้องรีสตาร์ท
+
+**Add Language Server…** ใช้ลงทะเบียนเซิร์ฟเวอร์ที่ไม่มีในไฟล์นิยาม โดยระบุคำสั่ง ภาษาที่ให้บริการ และ root marker
+
+## ตารางสรุปภาษาที่รองรับ
+
+ตารางด้านล่างแสดงไฟล์นิยามภาษาทั้งหมดที่มีมาในตัว ชื่อเซิร์ฟเวอร์และ debugger ที่เป็น **ตัวหนา** สามารถติดตั้งได้จากใน IDE ส่วนตัวอื่น ๆ คุณต้องติดตั้งเอง (คำแนะนำการติดตั้งใน IDE จะบอกวิธีการ) คอลัมน์ "Highlighting" และ "Tree-sitter" ระบุการเน้นสีไวยากรณ์ทันทีและ grammar ที่รวมมาในตัวสำหรับโครงร่างไฟล์ (outline) และ code folding
+
+| ภาษา                | ID                 | ไฟล์                                                                                           | Highlighting | Tree-sitter | Language servers                                                                                  | Debugger                              |
+| ------------------- | ------------------ | ---------------------------------------------------------------------------------------------- | ------------ | ----------- | ------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| .env                | `dotenv`           | `.env`                                                                                         | มี           | —           | —                                                                                                 | —                                     |
+| Arduino             | `arduino`          | `.ino`                                                                                         | มี           | มี          | arduino-language-server                                                                           | —                                     |
+| ArkTS               | `arkts`            | `.ets`                                                                                         | มี           | มี          | arkts (ตั้งค่า **Executable › Path** ใน Language Servers)                                         | —                                     |
+| AsciiDoc            | `asciidoc`         | `.adoc`, `.asciidoc`                                                                           | มี           | —           | —                                                                                                 | —                                     |
+| Assembly            | `asm`              | `.asm`, `.s`                                                                                   | —            | —           | asm-lsp                                                                                           | —                                     |
+| Astro               | `astro`            | `.astro`                                                                                       | มี           | —           | **astro-ls** + **oxlint**                                                                         | —                                     |
+| Batch               | `bat`              | `.bat`, `.cmd`                                                                                 | มี           | —           | —                                                                                                 | —                                     |
+| Blade               | `blade`            | `.blade.php`                                                                                   | มี           | —           | **intelephense** → **phpantom** → **phpactor** → **phoxite** → devsense-php-ls + **laravel-lsp**  | —                                     |
+| C                   | `c`                | `.c`, `.h`                                                                                     | มี           | มี          | **clangd**                                                                                        | lldb-dap                              |
+| C#                  | `csharp`           | `.cs`, `.csx`                                                                                  | มี           | มี          | **roslyn-language-server** → **csharp-ls**                                                        | **netcoredbg**                        |
+| C++                 | `cpp`              | `.cpp`, `.cc`, `.cxx`, `.c++`, `.hpp`, …                                                       | มี           | มี          | **clangd**                                                                                        | lldb-dap                              |
+| Clojure             | `clojure`          | `.clj`, `.cljs`, `.cljc`, `.cljd`, `.edn`, …                                                   | มี           | —           | **clojure-lsp**                                                                                   | —                                     |
+| CMake               | `cmake`            | `.cmake`                                                                                       | มี           | มี          | **neocmakelsp** → cmake-language-server                                                           | —                                     |
+| CSS                 | `css`              | `.css`, `.pcss`, `.postcss`                                                                    | มี           | มี          | **vscode-css-language-server** + **biome** + **stylelint**                                        | —                                     |
+| D                   | `d`                | `.d`, `.di`                                                                                    | มี           | —           | serve-d                                                                                           | —                                     |
+| Dart                | `dart`             | `.dart`                                                                                        | มี           | มี          | dart                                                                                              | dart                                  |
+| Diff                | `diff`             | `.diff`, `.patch`, `.rej`                                                                      | มี           | —           | —                                                                                                 | —                                     |
+| Django Template     | `django-html`      | `.djhtml`, `templates/*.html`, `*.txt`                                                         | มี           | มี          | **vscode-html-language-server**, **djlsp**                                                        | —                                     |
+| Dockerfile          | `dockerfile`       | `.dockerfile`, `.containerfile`                                                                | มี           | —           | **dockerfile-language-server**                                                                    | —                                     |
+| Elixir              | `elixir`           | `.ex`, `.exs`                                                                                  | มี           | มี          | **elixir-ls**                                                                                     | **elixir-ls-debugger**                |
+| ERB                 | `erb`              | `.erb`, `.html.erb`, `.rhtml`, `.js.erb`, `.text.erb`, …                                       | มี           | —           | —                                                                                                 | —                                     |
+| Erlang              | `erlang`           | `.erl`, `.hrl`, `.escript`, `.app.src`                                                         | มี           | —           | elp                                                                                               | —                                     |
+| F#                  | `fsharp`           | `.fs`, `.fsx`                                                                                  | มี           | มี          | **fsautocomplete**                                                                                | **netcoredbg**                        |
+| F# Signature        | `fsharp.signature` | `.fsi`                                                                                         | มี           | มี          | **fsautocomplete**                                                                                | —                                     |
+| FreeMarker          | `freemarker`       | `.ftl`, `.ftlh`, `.ftlx`                                                                       | มี           | —           | —                                                                                                 | —                                     |
+| GDScript            | `gdscript`         | `.gd`                                                                                          | มี           | มี          | godot                                                                                             | godot                                 |
+| Git Attributes      | `gitattributes`    | `.gitattributes`                                                                               | —            | —           | —                                                                                                 | —                                     |
+| Go                  | `go`               | `.go`                                                                                          | มี           | มี          | **gopls**                                                                                         | **delve**                             |
+| Go Module           | `go.mod`           | `go.mod`                                                                                       | มี           | —           | **gopls**                                                                                         | —                                     |
+| Go Workspace        | `go.work`          | `go.work`                                                                                      | มี           | —           | **gopls**                                                                                         | —                                     |
+| Godot Resource      | `godot-resource`   | `.tscn`, `.tres`, `.godot`, `.import`                                                          | มี           | —           | —                                                                                                 | —                                     |
+| Godot Shader        | `gdshader`         | `.gdshader`, `.gdshaderinc`                                                                    | มี           | —           | —                                                                                                 | —                                     |
+| GraphQL             | `graphql`          | `.graphql`, `.graphqls`, `.gql`                                                                | มี           | มี          | **graphql-lsp** + **biome**                                                                       | —                                     |
+| Groovy              | `groovy`           | `.groovy`, `.gradle`, `.gvy`, `.gy`, `.gsh`                                                    | มี           | —           | groovy-language-server                                                                            | —                                     |
+| Haskell             | `haskell`          | `.hs`, `.hs-boot`, `.hsig`                                                                     | มี           | มี          | haskell-language-server                                                                           | —                                     |
+| HCL                 | `hcl`              | `.hcl`, `.nomad`, `.pkr.hcl`                                                                   | มี           | มี          | —                                                                                                 | —                                     |
+| HLSL                | `hlsl`             | `.hlsl`, `.hlsli`, `.cginc`, `.compute`                                                        | มี           | —           | —                                                                                                 | —                                     |
+| HTML                | `html`             | `.html`, `.htm`, `.xhtml`, `.shtml`, `.html.tmpl`                                              | มี           | มี          | **vscode-html-language-server** + **angular-language-server**                                     | —                                     |
+| HTTP Request        | `http`             | `.http`, `.rest`                                                                               | มี           | —           | —                                                                                                 | —                                     |
+| Ignore File         | `ignore`           | `.gitignore`, `.dockerignore`                                                                  | —            | —           | —                                                                                                 | —                                     |
+| INI                 | `ini`              | `.ini`, `.cfg`, `.conf`, `.cnf`, `.inf`, …                                                     | มี           | —           | —                                                                                                 | —                                     |
+| Java                | `java`             | `.java`                                                                                        | มี           | มี          | **java-analyzer** → **jdtls** → **kmp-lsp**                                                       | **java-analyzer dap**, **java-debug** |
+| JavaScript          | `javascript`       | `.js`, `.mjs`, `.cjs`                                                                          | มี           | มี          | **vtsls** → **typescript-language-server** + **oxlint** + **biome**                               | **js-debug**                          |
+| JavaScript JSX      | `javascriptreact`  | `.jsx`                                                                                         | มี           | มี          | **vtsls** → **typescript-language-server** + **oxlint** + **biome**                               | **js-debug**                          |
+| Jinja2 Template     | `jinja`            | `.jinja`, `.jinja2`, `.j2`                                                                     | มี           | —           | —                                                                                                 | —                                     |
+| Jinja2 HTML         | `jinja-html`       | `.html.j2`, `.html.jinja`, `.html.jinja2`                                                      | มี           | มี          | **vscode-html-language-server**                                                                   | —                                     |
+| JSON                | `json`             | `.json`, `.geojson`, `.topojson`, `.webmanifest`, `.har`, …                                    | มี           | มี          | **vscode-json-language-server** + **biome**                                                       | —                                     |
+| JSON with Comments  | `jsonc`            | `.jsonc`, `.code-workspace`, `.code-snippets`, `.asmdef`, `.asmref`                            | มี           | มี          | **vscode-json-language-server** + **biome**                                                       | —                                     |
+| JSP                 | `jsp`              | `.jsp`, `.jspx`, `.jspf`, `.jsph`, `.tag`, …                                                   | มี           | —           | openidea-jsp-lsp                                                                                  | —                                     |
+| Julia               | `julia`            | `.jl`                                                                                          | มี           | —           | julia-languageserver                                                                              | —                                     |
+| Kotlin              | `kotlin`           | `.kt`, `.kts`                                                                                  | มี           | มี          | **kotlin-lsp** → **kotlin-language-server** → **kmp-lsp**                                         | **kotlin-debug-adapter**              |
+| LaTeX               | `latex`            | `.tex`, `.ltx`, `.sty`, `.cls`, `.dtx`, …                                                      | มี           | —           | **texlab**                                                                                        | —                                     |
+| Less                | `less`             | `.less`                                                                                        | มี           | —           | **vscode-css-language-server** + **stylelint**                                                    | —                                     |
+| Log                 | `log`              | `.log`                                                                                         | มี           | —           | —                                                                                                 | —                                     |
+| Lua                 | `lua`              | `.lua`, `.luau`, `.rockspec`                                                                   | มี           | มี          | **lua-language-server**                                                                           | —                                     |
+| Makefile            | `makefile`         | `.mk`, `.mak`, `.make`                                                                         | มี           | มี          | —                                                                                                 | —                                     |
+| Markdown            | `markdown`         | `.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`, …                                               | มี           | มี          | **marksman** → markdown-oxide                                                                     | —                                     |
+| MDX                 | `mdx`              | `.mdx`                                                                                         | มี           | มี          | **mdx-language-server**                                                                           | —                                     |
+| Nix                 | `nix`              | `.nix`                                                                                         | มี           | มี          | nil → nixd                                                                                        | —                                     |
+| Objective-C         | `objective-c`      | `.m`                                                                                           | มี           | มี          | **clangd**                                                                                        | lldb-dap                              |
+| Objective-C++       | `objective-cpp`    | `.mm`                                                                                          | มี           | มี          | **clangd**                                                                                        | lldb-dap                              |
+| OCaml               | `ocaml`            | `.ml`, `.mll`, `.mly`                                                                          | มี           | มี          | ocamllsp                                                                                          | ocamlearlybird                        |
+| OCaml Interface     | `ocaml.interface`  | `.mli`                                                                                         | มี           | มี          | ocamllsp                                                                                          | —                                     |
+| Perl                | `perl`             | `.pl`, `.pm`, `.pod`, `.psgi`, `.cgi`                                                          | มี           | —           | **perlnavigator**                                                                                 | —                                     |
+| PHP                 | `php`              | `.php`, `.phtml`, `.php3`, `.php4`, `.php5`, …                                                 | มี           | มี          | **intelephense** → **phpantom** → **phpactor** → **phoxite** → devsense-php-ls + **laravel-lsp**  | **php-debug**                         |
+| Plain Text          | `plaintext`        | `.txt`, `.text`                                                                                | —            | —           | —                                                                                                 | —                                     |
+| PowerShell          | `powershell`       | `.ps1`, `.psm1`, `.psd1`, `.pssc`, `.psrc`                                                     | มี           | —           | powershell-editor-services                                                                        | —                                     |
+| Prisma              | `prisma`           | `.prisma`                                                                                      | มี           | มี          | **prisma-language-server**                                                                        | —                                     |
+| Properties          | `properties`       | `.properties`, `.prefs`                                                                        | มี           | —           | —                                                                                                 | —                                     |
+| Protocol Buffers    | `proto`            | `.proto`                                                                                       | มี           | มี          | **buf**                                                                                           | —                                     |
+| Protobuf Text       | `textproto`        | `.txtpb`, `.textproto`, `.pbtxt`, `.textpb`                                                    | มี           | —           | —                                                                                                 | —                                     |
+| Python              | `python`           | `.py`, `.pyi`, `.pyw`                                                                          | มี           | มี          | **basedpyright** → **pyright** → **ty** → **pyrefly** + **ruff**                                  | **debugpy**                           |
+| R                   | `r`                | `.r`, `.rprofile`                                                                              | มี           | —           | r-languageserver                                                                                  | —                                     |
+| Razor               | `razor`            | `.cshtml`, `.razor`                                                                            | มี           | มี          | **roslyn-language-server** + **tailwindcss-language-server**                                      | **netcoredbg**                        |
+| reStructuredText    | `restructuredtext` | `.rst`                                                                                         | มี           | —           | —                                                                                                 | —                                     |
+| Ruby                | `ruby`             | `.rb`, `.rake`, `.gemspec`, `.ru`, `.rbi`, …                                                   | มี           | มี          | **ruby-lsp** → **solargraph**                                                                     | rdbg                                  |
+| Rust                | `rust`             | `.rs`                                                                                          | มี           | มี          | **rust-analyzer**                                                                                 | **codelldb**                          |
+| Sass                | `sass`             | `.sass`                                                                                        | มี           | —           | **some-sass-language-server**                                                                     | —                                     |
+| Scala               | `scala`            | `.scala`, `.sc`, `.sbt`, `.mill`                                                               | มี           | มี          | metals                                                                                            | —                                     |
+| SCSS                | `scss`             | `.scss`                                                                                        | มี           | —           | **vscode-css-language-server** + **stylelint**                                                    | —                                     |
+| ShaderLab           | `shaderlab`        | `.shader`                                                                                      | มี           | —           | —                                                                                                 | —                                     |
+| USS                 | `uss`              | `.uss`                                                                                         | มี           | —           | —                                                                                                 | —                                     |
+| UXML                | `uxml`             | `.uxml`                                                                                        | มี           | มี          | —                                                                                                 | —                                     |
+| Shell Script        | `shellscript`      | `.sh`, `.bash`, `.zsh`, `.ksh`, `.ash`, …                                                      | มี           | มี          | **bash-language-server**                                                                          | **bash-debug**                        |
+| Slint               | `slint`            | `.slint`                                                                                       | มี           | —           | **slint-lsp**                                                                                     | —                                     |
+| SQL                 | `sql`              | `.sql`, `.ddl`, `.dml`, `.psql`, `.pgsql`, …                                                   | มี           | —           | **sqls**                                                                                          | —                                     |
+| Svelte              | `svelte`           | `.svelte`                                                                                      | มี           | —           | **svelte-language-server** + **oxlint**                                                           | —                                     |
+| Strings             | `strings`          | `.strings`                                                                                     | มี           | —           | —                                                                                                 | —                                     |
+| Swift               | `swift`            | `.swift`, `.swiftinterface`                                                                    | มี           | มี          | sourcekit-lsp                                                                                     | lldb-dap                              |
+| T4 Template         | `t4`               | `.tt`, `.ttinclude`                                                                            | มี           | —           | —                                                                                                 | —                                     |
+| Terraform           | `terraform`        | `.tf`, `.tofu`, `.tftest.hcl`                                                                  | มี           | มี          | **terraform-ls**                                                                                  | —                                     |
+| Terraform Variables | `terraform-vars`   | `.tfvars`                                                                                      | มี           | มี          | **terraform-ls**                                                                                  | —                                     |
+| TOML                | `toml`             | `.toml`                                                                                        | มี           | มี          | **taplo**                                                                                         | —                                     |
+| Twig                | `twig`             | `.twig`                                                                                        | มี           | —           | **phpantom** หรือ **phoxite** (ร่วมกับ PHP)                                                       | —                                     |
+| TypeScript          | `typescript`       | `.ts`, `.mts`, `.cts`                                                                          | มี           | มี          | **vtsls** → **typescript-language-server** + **angular-language-server** + **oxlint** + **biome** | **js-debug**                          |
+| TypeScript JSX      | `typescriptreact`  | `.tsx`                                                                                         | มี           | มี          | **vtsls** → **typescript-language-server** + **oxlint** + **biome**                               | **js-debug**                          |
+| Typst               | `typst`            | `.typ`                                                                                         | —            | —           | **tinymist**                                                                                      | —                                     |
+| Vue                 | `vue`              | `.vue`                                                                                         | มี           | —           | **vue-language-server**, **vtsls** + **oxlint**                                                   | —                                     |
+| WGSL                | `wgsl`             | `.wgsl`, `.wesl`                                                                               | —            | —           | wgsl-analyzer                                                                                     | —                                     |
+| Xcode Config        | `xcconfig`         | `.xcconfig`                                                                                    | มี           | —           | —                                                                                                 | —                                     |
+| XML                 | `xml`              | `.xml`, `.xsd`, `.xsl`, `.xslt`, `.svg`, …                                                     | มี           | มี          | **lemminx** + **phpantom** (ร่วมกับ PHP)                                                          | —                                     |
+| YAML                | `yaml`             | `.yaml`, `.yml`                                                                                | มี           | มี          | **yaml-language-server** + **phpantom** (ร่วมกับ PHP)                                             | —                                     |
+| Unity YAML          | `unity-yaml`       | `.asset`, `.scene`, `.unity`, `.prefab`, `.mat`, `.anim`, `.controller`, `.overrideController` | มี           | —           | —                                                                                                 | —                                     |
+| Zig                 | `zig`              | `.zig`, `.zon`                                                                                 | มี           | มี          | **zls**                                                                                           | **codelldb**                          |
+
+หมายเหตุ:
+
+- **C, C++, Objective-C, Swift**: `lldb-dap` มาพร้อมกับ LLVM หรือ Xcode สำหรับ C และ C++ สามารถดีบักด้วย **CodeLLDB** หรือ GDB 14+ ได้เช่นกัน ดู [C และ C++](/th/languages/cpp) สำหรับโปรเจกต์ Swift และ Xcode ดู [Swift](/th/languages/swift)
+- **Ruby**: `rdbg` มาจาก gem ชื่อ `debug`
+- **GDScript**: language server และ debugger คือตัวแก้ไข Godot เอง ดู [Godot](/th/languages/godot)
+- **Arduino**: ต้องใช้ Arduino IDE 2 (Arduino Language Server, Arduino CLI และ clangd)
+- **ShaderLab และ HLSL**: การเติมโค้ด คำอธิบายเมื่อวางเมาส์ (hover) การนำทาง `#include` และมุมมอง Structure มาจากข้อมูลภาษาที่มีในตัว ไม่มีการเริ่ม language server
+- **USS และ UXML**: การเติมชื่อ property/element, hover และมุมมอง Structure มาจากข้อมูลภาษาที่มีในตัว ไม่มีการเริ่ม language server
+- **Vue**: เซิร์ฟเวอร์ Vue และ vtsls ทำงานร่วมกัน โดย vtsls จัดการส่วนของ TypeScript
+
+## การรัน ทดสอบ และดีบัก
+
+Run configuration จะถูกตรวจจับจากไฟล์ build ในโปรเจกต์ของคุณ ตารางนี้แสดงสิ่งที่ตรวจจับได้ในแต่ละระบบนิเวศ ดู [Run configurations](/th/guide/run), [การทดสอบ](/th/guide/testing) และ [การดีบัก](/th/guide/debugging) เพื่อดูวิธีใช้งาน
+
+| ระบบนิเวศ               | ตรวจจับจาก                                                                  | การตั้งค่า (Configurations)                                                  |
+| ----------------------- | --------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| JavaScript / TypeScript | `package.json`, `deno.json`                                                 | package scripts (npm, pnpm, Yarn, Bun), Deno tasks                           |
+| Rust                    | `Cargo.toml`                                                                | `cargo build`, `cargo run`, `cargo test`                                     |
+| Go                      | `go.mod`                                                                    | Go Build, Go Test                                                            |
+| Java / Kotlin           | `pom.xml`, ไฟล์ build ของ Gradle                                            | Maven goals, Gradle tasks, Application, JAR Application, Spring Boot, Tomcat |
+| Python                  | `pyproject.toml`, `setup.py`, `requirements.txt`, `manage.py`, `.venv`, ... | `python -m <package>`, pytest, Django `runserver` และ tests                  |
+| PHP                     | `composer.json`, `phpunit.xml`                                              | Composer scripts, PHPUnit หรือ Pest, Laravel `artisan serve`, Symfony server |
+| Ruby                    | `Gemfile`, `Rakefile`, `*.gemspec`, `config.ru`                             | Rails server, Rake tasks, RSpec, Minitest                                    |
+| C / C++                 | `CMakeLists.txt`                                                            | CMake targets                                                                |
+| C#                      | `.sln`, `.slnx`, `.csproj`                                                  | .NET Project, `dotnet test`                                                  |
+| Scala                   | `build.sbt`                                                                 | `sbt run`, `sbt test`; task ทั้งหมดของโปรเจกต์ในหน้าต่าง **sbt**             |
+| GDScript                | `project.godot`                                                             | Godot                                                                        |
+| ภาษาใดก็ได้             | `justfile`, `Makefile`                                                      | just recipes, Make targets                                                   |
+
+การรัน การทดสอบ (พร้อมแผนผังการทดสอบและ **Rerun Failed Tests**) และการดีบักได้รับการทดสอบแบบครบวงจรบนโปรเจกต์ตัวอย่างสำหรับ TypeScript, Python, Rust, Go, Java, Kotlin และ PHP ส่วนการดีบักยังทดสอบสำหรับ C และ C++ ด้วย ระบบวิเคราะห์โค้ด (code intelligence) ได้รับการทดสอบกับเซิร์ฟเวอร์จริงของแต่ละภาษาเหล่านี้ (TypeScript, Python, Rust, Go, Java, Kotlin, PHP)
+
+## การแก้ไขหรือเพิ่มภาษา
+
+- หากต้องการแก้ไขไฟล์นิยามที่มีมาในตัว ให้วางไฟล์ที่มี `id` เดียวกันไว้ในโฟลเดอร์ `languages` ของไดเรกทอรีการตั้งค่า ไฟล์นั้นจะแทนที่ไฟล์เดิมเมื่อเริ่มโปรแกรมครั้งถัดไป ดูรูปแบบได้ที่ [การเพิ่มภาษา](/th/languages/adding)
+- ปลั๊กอินสามารถเพิ่มภาษาใหม่พร้อมเซิร์ฟเวอร์และ debugger ของตัวเองได้ ดู [ฟีเจอร์ด้านภาษา](/th/plugins/guides/language-features)

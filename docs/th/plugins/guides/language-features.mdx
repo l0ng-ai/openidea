@@ -1,0 +1,390 @@
+---
+title: "ฟีเจอร์ภาษา"
+description: "เพิ่ม completion, hover, การนำทาง, inlay hints, สี semantic, การจัดรูปแบบ และอื่นๆ ให้กับภาษาใดก็ได้ หรือเพิ่มภาษาใหม่ทั้งภาษา"
+---
+
+ปลั๊กอินสามารถขยายความสามารถของเอดิเตอร์ได้ในสามระดับ:
+
+1. **เพิ่มภาษาแบบประกาศ (declarative)** `[[contributes.languages]]` ใช้เพิ่มการตรวจจับไฟล์,
+   คอมเมนต์, การเยื้อง (indentation), language server และ debugger โดยไม่ต้องเขียนโค้ด
+   และ `[[contributes.snippets]]` ใช้เพิ่ม live template
+2. **ไวยากรณ์สำหรับภาษาที่ IDE ยังไม่มี grammar** export เสริมอย่าง `syntax-provider`
+   จะส่งคืนการไฮไลต์ โครงสร้าง (structure) และส่วนพับโค้ด (folds)
+3. **Editor provider** สำหรับภาษาใดก็ได้ ทั้งที่มีในตัวหรือเพิ่มเข้ามาใหม่ ได้แก่ completion, hover,
+   go to definition, gutter markers, semantic tokens, inlay hints, การจัดรูปแบบ, code lenses และอื่นๆ
+   โดยประกาศไว้ภายใต้ `[[contributes.providers]]`
+
+Quick fix และปัญหาโค้ดดูได้ที่ [การวินิจฉัยและการตรวจสอบโค้ด](/th/plugins/guides/diagnostics)
+และการนำทางทั้งโปรเจกต์ที่สร้างจากทุกไฟล์ดูได้ที่ [การจัดทำดัชนี](/th/plugins/guides/indexing)
+
+## ประกาศ provider
+
+```toml
+engines.openidea = "^1.3"
+wasm = "dist/plugin.wasm"
+
+[[contributes.providers]]
+kinds = ["completion", "hover"]
+languages = ["markdown"]          # ID ภาษาของเอดิเตอร์; ใช้ "*" สำหรับทุกภาษา (1–64 รายการ)
+```
+
+เฉพาะปลั๊กอินที่ประกาศตรงกับภาษาของเอกสารเท่านั้นที่จะถูกเรียก และการโหลดโค้ดจะเกิดขึ้นในการเรียกครั้งแรก
+จึงไม่จำเป็นต้องระบุ `activation` โฮสต์จะเรียกเฉพาะชนิด (kind) ที่คุณประกาศไว้
+Provider ต้องมีโค้ด (`wasm`) แต่ไม่ต้องขอ capability เพิ่มเติม เพราะเอกสารจะถูกส่งมาพร้อมกับการเรียกอยู่แล้ว
+ฟังก์ชันของโฮสต์ที่คุณเรียกจากภายใน provider จะยังคงตรวจสอบ capability ตามปกติ
+
+| Kind                                                                                                                                                                                                       | Export (WIT)                | Rust trait, ชื่อใน `register_plugin!`                      | API |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- | ---------------------------------------------------------- | --- |
+| `completion`                                                                                                                                                                                               | `providers`                 | `providers::Providers`, `providers`                        | 1.0 |
+| `inline-completion`                                                                                                                                                                                        | `providers`                 | `providers::Providers`, `providers`                        | 1.0 |
+| `definition`                                                                                                                                                                                               | `providers`                 | `providers::Providers`, `providers`                        | 1.0 |
+| `line-markers`                                                                                                                                                                                             | `providers`                 | `providers::Providers`, `providers`                        | 1.0 |
+| `code-actions`                                                                                                                                                                                             | `providers`, `file-actions` | ดู [การวินิจฉัย](/th/plugins/guides/diagnostics)           | 1.0 |
+| `semantic-tokens`                                                                                                                                                                                          | `semantic-tokens-provider`  | `semantic_tokens::SemanticTokens`, `semantic_tokens`       | 1.3 |
+| `hover`                                                                                                                                                                                                    | `hover-provider`            | `hover::HoverProvider`, `hover`                            | 1.3 |
+| `inlay-hints`                                                                                                                                                                                              | `inlay-hints-provider`      | `inlay_hints::InlayHints`, `inlay_hints`                   | 1.3 |
+| `diagnostics`                                                                                                                                                                                              | `diagnostics-provider`      | ดู [การวินิจฉัย](/th/plugins/guides/diagnostics)           | 1.3 |
+| `formatting`, `signature-help`, `document-highlights`, `document-links`, `code-lenses`, `selection-ranges`, `folding`, `colors`, `document-symbols`, `implementation`, `type-definition`, `gutter-actions` | `language-features`         | `language_features::LanguageFeatures`, `language_features` | 1.4 |
+| `injections`                                                                                                                                                                                               | `injections`                | `language_features::Injections`, `injections`              | 1.4 |
+
+รวม export หลายตัวไว้ในการเรียกเดียวได้: `register_plugin!(MyPlugin, providers, hover, language_features)`
+ทุกเมธอดของ trait มีค่าเริ่มต้นที่คืนค่าว่าง ดังนั้นให้ implement เฉพาะส่วนที่คุณประกาศไว้ก็พอ
+
+## ตัวอย่าง provider อย่างง่าย
+
+```rust
+use openidea_plugin::hover::{Hover, HoverProvider};
+use openidea_plugin::providers::{CompletionItem, CompletionKind, Document, Providers};
+use openidea_plugin::{Error, Invocation, Plugin, Position, register_plugin, text};
+
+#[derive(Default)]
+struct Todos;
+
+impl Plugin for Todos {
+    fn run_command(&mut self, id: &str, _ctx: &Invocation, _arg: Option<&str>) -> Result<Option<String>, Error> {
+        Err(Error::NotFound(id.into()))
+    }
+}
+
+impl Providers for Todos {
+    fn completion(&mut self, _doc: &Document, _at: Position, _trigger: Option<&str>) -> Vec<CompletionItem> {
+        let mut item = CompletionItem::new("todo", CompletionKind::Snippet);
+        item.insert_text = "TODO(${1:owner}): $0".into();
+        item.snippet = true;
+        item.detail = Some("TODO comment".into());
+        vec![item]
+    }
+}
+
+impl HoverProvider for Todos {
+    fn hover(&mut self, doc: &Document, at: Position) -> Option<Hover> {
+        let offset = text::offset(&doc.text, at)?;
+        doc.text[offset..].starts_with("TODO").then(|| Hover::new("**TODO**: tracked work"))
+    }
+}
+
+register_plugin!(Todos, providers, hover);
+```
+
+ทุก provider จะได้รับ `Document` ที่มี `path` แบบสัมบูรณ์, ID `language` ของเอดิเตอร์,
+`version` และ `text` ทั้งหมด รวมถึงการแก้ไขที่ยังไม่ได้บันทึก ตำแหน่งเป็นบรรทัดแบบเริ่มจาก 0 (0-based)
+และคอลัมน์แบบ UTF-16 โดย `openidea_plugin::text::offset` และ `text::position` ใช้แปลงไปมาระหว่างตำแหน่งเหล่านี้กับ byte offset
+
+## งบประมาณเวลา (Budgets)
+
+Editor provider ทำงานอยู่บนเส้นทางการแก้ไขโค้ดโดยตรง:
+
+- ผลลัพธ์ที่ช้ากว่าประมาณ **50 ms** จะถูกทิ้ง และการเรียกที่ยังทำงานอยู่เมื่อถึง **500 ms** จะถูกขัดจังหวะ
+  ทุกปลั๊กอินที่ให้บริการ kind เดียวกันจะถูกถามพร้อมกัน ดังนั้นแต่ละปลั๊กอินจึงได้งบประมาณเวลาเต็มจำนวน
+- Provider ใช้ instance เดียวกับคำสั่ง, event และ view ของปลั๊กอิน จึงมองเห็นหน่วยความจำเดียวกัน
+  แต่ก็ต้องรอคิวต่อจากงานเหล่านั้นด้วย: การเรียก provider ที่ต่อคิวอยู่หลังคำสั่งที่ใช้เวลานานจะถูกทิ้งที่ 50 ms
+  เช่นเดียวกับตัวที่ทำงานช้า ดังนั้นควรทำให้คำสั่งและตัวจัดการ event ทำงานสั้นและกระชับ
+- `inline-completion` ได้รับข้อยกเว้นจากเกณฑ์ 50 ms (อาจต้องใช้เครือข่าย) แต่จะถูกยกเลิกทันทีที่ผู้ใช้พิมพ์ต่อ
+  ให้ตรวจสอบ `Task::is_cancelled` หรือปล่อยให้โฮสต์ขัดจังหวะการทำงาน
+- `formatting` และการ resolve code action จะใช้งบประมาณเวลาของคำสั่งที่ 5 วินาที
+
+## Completion, inline completion, การนำทาง และ gutter markers
+
+เมธอดเหล่านี้อยู่ใน `providers::Providers` (WIT `providers`):
+
+- **`completion(doc, at, trigger)`** ส่งคืน `CompletionItem` ที่จะไปรวมกับรายการของ language server
+  `kind` (`CompletionKind`) เป็นตัวเลือกไอคอน รายการสามารถเป็น `snippet` (`$1`, `${1:name}`, `$0`),
+  แทนที่ช่วง `replace`, จับคู่ด้วย `filter_text` แทน label, เรียงลำดับด้วย `sort_text`,
+  แนบ `documentation` และเพิ่ม `additional_edits` ในจุดอื่นของเอกสารได้ (เช่น การเพิ่ม import)
+- **`completion_list(doc, at, trigger)`** (API 1.16) ส่งคืนรายการเดียวกันพร้อมแฟล็ก `incomplete`
+  สำหรับ completion ที่คำนวณจากสิ่งที่เพิ่งพิมพ์เข้าไป (เช่น `findByTitleAndAuthor…` ของ GORM)
+  ขณะที่ผู้ใช้พิมพ์ต่อในคำเดิม โฮสต์จะถามปลั๊กอินนี้ซ้ำด้วยข้อความใหม่แทนการกรองรายการเดิม
+  โดยจะไม่ถาม language server และปลั๊กอินอื่นซ้ำ ให้ override เมธอดนี้ใน `Providers` และลงทะเบียนด้วย:
+  `register_plugin!(T, providers, completion_list)` โดยค่าเริ่มต้นเมธอดนี้จะคืนค่ารายการของ `completion`
+  แบบครบถ้วน (complete) และ `MockHost::completion_list` จะเรียกใช้เมธอดนี้ในการทดสอบ
+- **`inline_completion(doc, at)`** ส่งคืน ghost text ที่ตำแหน่งเคอร์เซอร์
+  (`InlineSuggestion { insert_text, replace }`)
+- **`definition(doc, at)`** ส่งคืน `Location` โดยจะนำไปรวมกับผลลัพธ์ของ language server สำหรับ
+  Go to Declaration (`⌘B` / `Ctrl+B`)
+- **`line_markers(doc)`** ส่งคืนไอคอนบน gutter พร้อม `tooltip` และ `target` เสริมที่จะเปิดเมื่อคลิก
+
+```rust
+use openidea_plugin::providers::{Document, LineMarker, Providers};
+
+impl Providers for Mapper {
+    fn line_markers(&mut self, doc: &Document) -> Vec<LineMarker> {
+        self.links(doc)
+            .into_iter()
+            .map(|(line, target)| LineMarker {
+                line,
+                icon: Some("implemented".into()),
+                tooltip: "Go to the XML statement".into(),
+                target: Some(target),
+            })
+            .collect()
+    }
+}
+```
+
+ปลั๊กอินที่เชื่อมโยงอินเทอร์เฟซ MyBatis mapper เข้ากับ XML statement สามารถรวม `definition`, `line-markers`
+และ `completion` สำหรับ Java และ XML ได้ด้วยวิธีนี้
+
+**ไอคอน Marker** `icon` รองรับชื่อไอคอน (รวมถึงไอคอนของปลั๊กอินที่ลงทะเบียนไว้), ชื่อเรียกย่อ `navigate` (ค่าเริ่มต้น),
+`implemented`, `implementing`, `overridden`, `overriding` และ `run` หรือ SVG ในแพ็กเกจที่ประกาศเป็น marker icon (API 1.3):
+
+```toml
+[[contributes.markerIcons]]
+id = "resource"
+icon = "icons/resource.svg"
+iconDark = "icons/resource_dark.svg"   # ไม่บังคับ
+```
+
+ส่งคืน `icon: Some("icons/resource.svg".into())` เพื่อใช้งาน ไฟล์ SVG ของ marker ต้องมีขนาดไม่เกิน
+64 KiB และผ่านการ sanitize เช่นเดียวกับ view icon หากไม่รู้จักชื่อไอคอนจะใช้สัญลักษณ์นำทาง (navigation glyph)
+หากต้องการให้คลิกแล้วเรียกคำสั่งแทนการนำทาง ให้ใช้ `gutter-actions` (ด้านล่าง)
+
+## Semantic tokens
+
+`semantic-tokens` (API 1.3) ใช้ลงสีให้ token ในเอกสารของภาษาที่ประกาศไว้
+รวมถึงภาษาที่ปลั๊กอินไม่ได้เป็นผู้เพิ่มเข้ามาเอง เช่น `php`:
+
+```rust
+use openidea_plugin::semantic_tokens::{Document, SemanticToken, SemanticTokens, TokenKind, TokenModifier};
+use openidea_plugin::{Range, text};
+
+impl SemanticTokens for MyPlugin {
+    fn semantic_tokens(&mut self, doc: &Document) -> Vec<SemanticToken> {
+        let (start, end) = (text::position(&doc.text, 10), text::position(&doc.text, 14));
+        vec![SemanticToken::new(Range { start, end }, TokenKind::Method).modifier(TokenModifier::Static)]
+    }
+}
+```
+
+Token หนึ่งตัวครอบคลุมส่วนหนึ่งของหนึ่งบรรทัดและมาพร้อมชนิด LSP token และ modifier
+(เป็นสตริงแบบ kebab-case ใน WIT) Token จะถูกนำไปรวมกับของ language server และจะชนะเมื่อทับซ้อนกัน
+ทำให้ชุดสี (colour scheme) ตกแต่ง token เหล่านั้นได้เหมือนของ server โดยจะถูกขอใหม่หลังการแก้ไขแต่ละครั้ง
+สูงสุด 65,536 รายการต่อเอกสาร
+
+## Hover
+
+`hover` (API 1.3) เพิ่ม Markdown ลงในหน้าต่าง hover โฮสต์จะถาม language server และปลั๊กอินพร้อมกัน
+แล้วแสดง hover ของ server ก่อน ตามด้วยของปลั๊กอินแต่ละตัวใต้เส้นคั่น
+`Hover::new(markdown).range(range)` ใช้ระบุช่วงข้อความที่ hover อธิบาย (ใช้เมื่อ server ไม่ได้ระบุช่วง)
+จำกัดขนาด Markdown ไม่เกิน 64 KiB ต่อปลั๊กอิน
+
+## Inlay hints
+
+`inlay-hints` (API 1.3) แสดงป้ายข้อความสั้นๆ ภายในโค้ด:
+
+```rust
+use openidea_plugin::inlay_hints::{Document, InlayHint, InlayHints, InlayKind};
+use openidea_plugin::Range;
+
+impl InlayHints for MyPlugin {
+    fn inlay_hints(&mut self, _doc: &Document, range: Range) -> Vec<InlayHint> {
+        vec![InlayHint::new(range.start, ": string").kind(InlayKind::Type).tooltip("returns string")]
+    }
+}
+```
+
+`range` คือส่วนของเอกสารที่มองเห็นอยู่บนหน้าจอ โดย hint ที่อยู่นอกช่วงนี้จะถูกตัดทิ้ง `kind`
+(`Type`, `Parameter` หรือ `Other`) เป็นตัวกำหนดว่าการตั้งค่า **Inlay Hints** ข้อใดจะแสดง hint นั้น
+`.padding_left()` และ `.padding_right()` ใช้เพิ่มช่องว่าง ความยาว label ถูกจำกัดที่ 256 ไบต์,
+tooltip ที่ 1 KiB และสูงสุด 10,000 hints ต่อการเรียกหนึ่งครั้ง
+
+## ฟีเจอร์ภาษาเพิ่มเติม (API 1.4)
+
+ประกาศ kind เหล่านี้ด้วย `engines.openidea = "^1.4"` จากนั้น implement
+`language_features::LanguageFeatures` และลงทะเบียน `language_features`:
+
+| Kind                  | เมธอด                                            | วิธีที่โฮสต์นำไปใช้                                                                                                                                                                                                                    |
+| --------------------- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `formatting`          | `format(doc, range, options)`                    | **Settings › Editor › Code Style › Formatter › Plugin Formatters** ใช้เลือกปลั๊กอินต่อภาษา (จะแสดงเมื่อมีปลั๊กอินที่เปิดใช้งานให้บริการ formatter) ใช้กับ Reformat Code, selection formatting และ format on save งบประมาณเวลา 5 วินาที |
+| `signature-help`      | `signature_help(doc, at)`                        | ใช้เมื่อ language server ไม่ส่งคืน signature ใดๆ                                                                                                                                                                                       |
+| `document-highlights` | `document_highlights(doc, at)`                   | ต่อท้าย highlights ของ server (`text`, `read`, `write`)                                                                                                                                                                                |
+| `document-links`      | `document_links(doc)`                            | เป้าหมายเมื่อ Ctrl/⌘-click: พาธแบบสัมบูรณ์, พาธสัมพัทธ์กับโปรเจกต์ หรือ URL แบบ HTTP(S)                                                                                                                                                |
+| `code-lenses`         | `code_lenses(doc)`                               | แสดงข้างๆ lens ของ server เมื่อคลิกจะเรียกคำสั่งที่ปลั๊กอินประกาศไว้                                                                                                                                                                   |
+| `selection-ranges`    | `selection_ranges(doc, at)`                      | **Extend Selection** จากด้านในสุดออกด้านนอกสุด; หากไม่มีจะ fallback ไปใช้ tree-sitter                                                                                                                                                  |
+| `folding`             | `folding(doc)`                                   | รวมเข้ากับส่วนพับโค้ดของ tree-sitter                                                                                                                                                                                                   |
+| `colors`              | `colors(doc)`, `color_presentations(doc, color)` | ตัวอย่างสี (colour swatches) และตัวเลือกสี (colour picker) โดยค่าแต่ละ channel เป็น float ในช่วง 0–1                                                                                                                                   |
+| `document-symbols`    | `document_symbols(doc)`                          | Structure และ breadcrumbs ใช้เฉพาะเมื่อ server ไม่ส่งคืน symbol ใดๆ                                                                                                                                                                    |
+| `implementation`      | `implementation(doc, at)`                        | รวมเข้ากับ implementation ของ server                                                                                                                                                                                                   |
+| `type-definition`     | `type_definition(doc, at)`                       | รวมเข้ากับ type declaration ของ server                                                                                                                                                                                                 |
+| `gutter-actions`      | `gutter_actions(doc)`                            | ปุ่มบน gutter ที่เรียกคำสั่งที่ปลั๊กอินประกาศไว้ พร้อมอาร์กิวเมนต์เสริม                                                                                                                                                                |
+| `hover-actions`       | `hover_actions(doc)`                             | แอ็กชันที่ขอบซ้ายของบรรทัด จะแสดงขึ้นเมื่อตัวชี้อยู่ใน 4 คอลัมน์แรกของพื้นที่แก้ไขสำหรับบรรทัดใดๆ ใน `start-line..=end-line`; ปุ่มจะยึดกับ `line` และไม่บังข้อความ (API 1.14)                                                          |
+
+ตัวอย่าง code lens ที่เรียกคำสั่ง:
+
+```rust
+use openidea_plugin::language_features::{CodeLens, Document, LanguageFeatures};
+use openidea_plugin::Range;
+
+impl LanguageFeatures for BlameAnnotations {
+    fn code_lenses(&mut self, _doc: &Document) -> Vec<CodeLens> {
+        vec![CodeLens {
+            range: Range::default(),
+            title: "Show blame annotations".into(),
+            command: "annotate".into(),   // คำสั่งที่ปลั๊กอินนี้ประกาศไว้
+            argument: None,
+        }]
+    }
+}
+register_plugin!(BlameAnnotations, language_features);
+```
+
+กฎที่ใช้กับฟีเจอร์ทั้งหมดนี้:
+
+- หากไม่มี language server หรือไม่พร้อมใช้งาน ระบบจะปล่อยผลลัพธ์ของปลั๊กอินผ่านไปได้
+  ส่วนข้อผิดพลาดอื่นๆ ของ server จะยังคงเป็นข้อผิดพลาดตามเดิม
+- `document-symbol.parent` เป็นดัชนีชี้ไปยังรายการแบบแบน (flat list) ที่ส่งคืน
+  parent ต้องมาก่อนและครอบคลุม child ของตัวเอง; parent ที่ไม่ถูกต้องจะกลายเป็น root
+  และความลึกจำกัดไว้ที่ 64 ระดับ
+- แต่ละรายการเก็บได้สูงสุด 10,000 ชิ้น, ข้อความไม่เกิน 64 KiB ต่อสตริง และช่วงที่ไม่ถูกต้องจะถูกตัดทิ้ง
+  การแก้ไขการจัดรูปแบบ (format edits) ต้องถูกต้องและห้ามทับซ้อนกัน
+- การปิดใช้งาน formatter ที่เลือกไว้จะรายงานว่าไม่พร้อมใช้งาน แทนที่จะแอบเปลี่ยนไปใช้ตัวอื่น
+- `gutter-actions` และ `hover-actions` จะถูกถามสำหรับหน้าต่างเอดิเตอร์หนึ่งบาน:
+  `host::invoking_project()` (API 1.18) จะคืนค่าโปรเจกต์ของหน้าต่างนั้นระหว่างการเรียก
+  รวมถึงกรณีที่มีโปรเจกต์ที่เปิดอยู่ภายในถือไฟล์นั้นอยู่ด้วย หลังมีการแก้ไข ปุ่มจะยังคงอยู่ตำแหน่งเดิม
+  แต่จะทำงานไม่ได้ชั่วคราว (สีจางลง) จนกว่าปลั๊กอินจะตอบกลับสำหรับข้อความใหม่ เพื่อไม่ให้การคลิกไปเรียกแอ็กชันที่วางไว้สำหรับข้อความเก่า
+
+## ภาษาฝังตัว (Injections)
+
+`injections` (API 1.4) ใช้ทำเครื่องหมายช่วงในเอกสารหลัก (host document) ที่มีภาษาอื่นอยู่ภายใน
+เช่น SQL ภายใน string literal ให้ประกาศ kind นี้สำหรับภาษา**หลัก**, implement `Injections` และลงทะเบียน `injections`:
+
+```rust
+use openidea_plugin::language_features::{Document, Injection, Injections};
+use openidea_plugin::text;
+
+impl Injections for MyPlugin {
+    fn injections(&mut self, doc: &Document) -> Vec<Injection> {
+        let Some(start) = doc.text.find("[[") else { return vec![] };
+        let Some(len) = doc.text[start + 2..].find("]]") else { return vec![] };
+        vec![Injection {
+            range: openidea_plugin::Range {
+                start: text::position(&doc.text, start + 2),
+                end: text::position(&doc.text, start + 2 + len),
+            },
+            language: "sql".into(),
+        }]
+    }
+}
+```
+
+สิ่งที่โฮสต์ทำกับช่วงเหล่านี้:
+
+- ไฮไลต์แต่ละช่วงด้วย parser ของภาษาฝังตัวและชุดสีปัจจุบัน โดยรีเฟรชหลังการแก้ไข 300 ms
+- ส่งต่อ completion, hover, diagnostics และฟีเจอร์ API 1.4 ไปยัง **plugin** provider
+  ของภาษาฝังตัว ผ่านเอกสารเสมือนที่คงพาธและตำแหน่งเดิมไว้ และทำให้ข้อความนอกช่วงเป็นช่องว่าง
+- เมื่อภาษาฝังตัวมี language server ที่ตั้งค่าไว้ จะส่งต่อ completion, hover, signature help,
+  การนำทาง, references, highlights และ code actions ไปยัง server นั้น โดยให้แต่ละช่วงอยู่ในเอกสารข้างเคียงในหน่วยความจำของตัวเอง
+  (ไม่เคยเขียนลงดิสก์) ส่วนการจัดรูปแบบและการเปลี่ยนชื่อ (rename) จะยังคงอยู่กับ server ของภาษาหลัก
+
+ข้อจำกัด: สูงสุด 1,000 ช่วงที่ไม่ทับซ้อนกัน และ 32 ภาษาฝังตัวต่อเอกสาร; เอกสารที่ใหญ่กว่า 2 MiB จะถูกข้าม;
+injection ไม่ทำงานแบบซ้อนกัน (recursive)
+
+## ไวยากรณ์สำหรับภาษาจากปลั๊กอิน
+
+สำหรับภาษาที่ปลั๊กอินเพิ่มเข้ามาเองและ IDE ยังไม่มี tree-sitter grammar ให้ export
+`syntax-provider` (world `plugin-syntax`) หมายเหตุ: offset ในส่วนนี้เป็นช่วง **UTF-8 byte**
+เข้าไปยังข้อความ แล้ว IDE จะแปลงให้เอง
+
+```rust
+use openidea_plugin::syntax::{Fold, Highlight, Symbol, SyntaxProvider, Token};
+
+impl SyntaxProvider for Solidity {
+    fn highlights(&mut self, _language: &str, text: &str) -> Vec<Token> {
+        lex(text).map(|(range, keyword)| Token { range, kind: if keyword { Highlight::Keyword } else { Highlight::Variable } }).collect()
+    }
+    fn outline(&mut self, _language: &str, text: &str) -> Vec<Symbol> { outline(text) }   // ไม่บังคับ
+    fn folding(&mut self, _language: &str, text: &str) -> Vec<Fold> {                     // ไม่บังคับ
+        openidea_plugin::syntax::bracket_folds(text, b'{', b'}', &[])
+    }
+}
+register_plugin!(Solidity, syntax);
+```
+
+โค้ดนี้จะทำงานหนึ่งครั้งต่อเวอร์ชันของเอกสาร (มีการแคชไว้) บนเส้นทางการแก้ไข ดังนั้นต้องทำให้ทำงานเร็ว
+โดยทั่วไปมักใช้ lexer ที่เขียนขึ้นเอง ให้เพิ่ม `activation = ["on-language:<id>"]` เพื่อให้ component
+โหลดพร้อมไฟล์แรก ผลลัพธ์จะถูกตรวจสอบความถูกต้อง: ตัดให้พอดีกับความยาวข้อความ และทิ้งส่วนที่ทับซ้อนกัน
+
+## การเพิ่มภาษาใหม่
+
+```toml
+[[contributes.languages]]
+path = "languages/solidity.toml"
+```
+
+ไฟล์นี้ใช้[รูปแบบการนิยามภาษา](/th/languages/adding)ของ IDE เอง (เหมือนกับ `languages/<id>.toml` ใน repository):
+
+```toml
+id = "solidity"
+name = "Solidity"
+extensions = ["sol"]
+line-comment = "//"
+block-comment = ["/*", "*/"]
+indent = { tab-size = 4, insert-spaces = true }
+
+[[language-servers]]
+name = "solidity-language-server"
+command = "nomicfoundation-solidity-language-server"
+args = ["--stdio"]
+root-markers = ["hardhat.config.ts", "foundry.toml", "package.json"]
+install-hint = "npm install -g @nomicfoundation/solidity-language-server"
+```
+
+- ภาษาจากปลั๊กอินจะเข้าร่วม registry เช่นเดียวกับภาษาในตัว ทั้งการตรวจจับ (`extensions`,
+  `filenames`, `first-line`), คอมเมนต์, การเยื้อง, `ui-mode`, `framework-ui-modes` รวมถึง
+  `language-servers` และ `debugger` ที่ประกาศไว้
+- คำสั่งของ language server หรือ debugger แต่ละตัวจะกลายเป็น capability เสริม `process:<program>`
+  การปฏิเสธคำขอนี้จะไม่กระทบส่วนที่เหลือของปลั๊กอิน
+- ปลั๊กอินไม่สามารถแทนที่นิยามที่มีในตัวหรือนิยามของผู้ใช้ได้: ID, นามสกุลไฟล์ และชื่อไฟล์เดิมจะชนะเสมอ
+  ผู้ใช้ยังสามารถจับคู่ไฟล์เข้ากับภาษาของปลั๊กอินได้ใน **Settings › File Types**
+- ในโปรเจกต์ระยะไกล (remote project) นิยามเหล่านี้จะถูกส่งไปยัง server ซึ่งจะเป็นผู้รัน language server ที่ฝั่งนั้น
+
+`openidea-plugin new my-lang --template language` ใช้สร้างปลั๊กอินภาษาแบบข้อมูลล้วนเริ่มต้น
+
+## Snippets
+
+```toml
+[[contributes.snippets]]           # API 1.4
+language = "sql"
+path = "snippets/sql.json"
+```
+
+```json
+{
+  "Select rows": {
+    "prefix": ["sel", "select"],
+    "body": ["SELECT ${1:column}", "FROM ${2:table}$0"],
+    "description": "Select rows from a table"
+  }
+}
+```
+
+`prefix` และ `body` รับได้ทั้งสตริงเดี่ยวหรืออาร์เรย์ของสตริง (แต่ละบรรทัดของ body จะถูกเชื่อมด้วย newline)
+`$1`, `${1:default}` และ `$0` ตัวสุดท้ายจะกลายเป็นฟิลด์ live-template ที่เชื่อมโยงกัน; `\$` คือเครื่องหมายดอลลาร์ตรงตัว
+Snippet จะปรากฏใน completion, ขยายได้ด้วยปุ่ม Tab และแสดงแบบอ่านอย่างเดียวภายใต้
+**Settings › Editor › Live Templates** โดยจัดกลุ่มตามปลั๊กอิน ไม่ต้องใช้โค้ดหรือ capability ใดๆ
+ข้อจำกัด: 1 MiB ต่อไฟล์, 1,000 รายการ, 32 prefix ต่อรายการ และ 64 KiB ต่อ body
+
+## การทดสอบ
+
+บนเครื่องของคุณ SDK จะเรียกใช้ mock host ของตัวเอง ดังนั้นจึงเรียกเมธอดของ trait ได้โดยตรงใน
+`cargo test` และ `MockHost::provider_document()` จะคืนค่า snapshot ปัจจุบันที่ยังไม่ได้บันทึกของ mock editor
+ดูเพิ่มเติมที่ [การทดสอบ](/th/plugins/testing)

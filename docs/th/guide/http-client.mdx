@@ -1,0 +1,317 @@
+---
+title: "HTTP Client"
+description: "เขียนคำขอ HTTP ในไฟล์ .http รันได้ทันทีจากเอดิเตอร์ และตรวจสอบการตอบกลับ"
+---
+
+ไคลเอนต์ HTTP ใช้รันคำขอที่เขียนไว้ในไฟล์ `.http` และ `.rest` ด้วยรูปแบบเดียวกับไคลเอนต์ HTTP ของ IntelliJ IDEA โดยผลลัพธ์การตอบกลับจะแสดงในหน้าต่างเครื่องมือ **Services** ภายใต้แท็บ **HTTP Client**
+
+## สร้างไฟล์คำขอ
+
+- **Tools › New HTTP Request** สร้างไฟล์ชั่วคราว `requests.http` (ตามด้วย `requests_2.http` ไปเรื่อยๆ) ในโฟลเดอร์ scratch ของ IDE
+- ในหน้าต่างเครื่องมือ Project คำสั่ง **New › HTTP Request** จะสร้างไฟล์ `.http` ในโฟลเดอร์ที่เลือก
+- ไฟล์ใดๆ ที่ลงท้ายด้วย `.http` หรือ `.rest` สามารถใช้งานได้ทั้งหมด
+
+## ไวยากรณ์
+
+```http
+@host = localhost:8080
+
+### Get a user
+GET http://{{host}}/users/1
+Accept: application/json
+
+### Create a user
+# @name createUser
+POST http://{{host}}/users
+Content-Type: application/json
+
+{ "name": "Ada", "id": "{{$uuid}}" }
+
+### Upload from a file
+POST http://{{host}}/import
+Content-Type: application/json
+
+< ./payload.json
+```
+
+| องค์ประกอบ    | กฎ                                                                                                                                                                     |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ตัวคั่น       | บรรทัดที่ขึ้นต้นด้วย `###` ข้อความต่อท้ายใช้ตั้งชื่อคำขอ                                                                                                               |
+| ชื่อ          | `# @name createUser` หรือ `// @name createUser` (ใช้แทนที่ข้อความหลังตัวคั่น)                                                                                          |
+| คอมเมนต์      | บรรทัดที่ขึ้นต้นด้วย `#` หรือ `//` ก่อนบรรทัดคำขอและระหว่าง headers ส่วนบรรทัดใน body จะถูกส่งไปตามที่เขียนไว้                                                         |
+| บรรทัดคำขอ    | `METHOD URL [HTTP/version]` หรือใส่แค่ URL สำหรับ `GET` เมธอดที่รองรับ: `GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD`, `OPTIONS`, `TRACE`, `CONNECT`                 |
+| URL ยาว       | บรรทัดที่เยื้องเข้าไปและขึ้นต้นด้วย `?`, `&` หรือ `/` จะต่อท้าย URL                                                                                                    |
+| Relative URLs | `GET /path` ต้องมี header `Host:` ส่วน URL ที่ไม่มี scheme จะถูกเติม `http://` ให้อัตโนมัติ                                                                            |
+| Headers       | บรรทัด `Name: value` ไปจนถึงบรรทัดว่างแรก `Authorization: Basic user password` จะถูกเข้ารหัส Base64 ก่อนส่ง                                                            |
+| Body          | ทุกอย่างหลังบรรทัดว่าง ยกเว้นบล็อก `< {% … %}` ซึ่งไม่นับเป็นส่วนหนึ่งของ body และไม่ถูกรัน `< ./file` จะส่งไบต์ของไฟล์ตามจริงโดยอ้างอิงเทียบกับตำแหน่งของไฟล์ `.http` |
+| Multipart     | เมื่อใช้ `Content-Type` แบบ `multipart/*` บรรทัดของ body จะถูกเชื่อมด้วย CRLF คุณต้องเขียน boundaries ด้วยตัวเอง                                                       |
+
+## ตัวแปร
+
+เขียน `{{name}}` ได้ทุกที่ใน URL, headers หรือ body เมื่อเลือก environment ไว้ ระบบจะค้นหาค่าของชื่อตัวแปรตามลำดับนี้:
+
+1. ค่าแทนที่ `(@name=value)` บนบรรทัด `run` ที่สั่งรันคำขอนี้ เมื่อถูกเรียกด้วย `run`
+2. environment ที่เลือกไว้ใน `http-client.private.env.json`
+3. environment ที่เลือกไว้ใน `http-client.env.json`
+4. `$shared` ในไฟล์ private จากนั้น `$shared` ในไฟล์ public
+5. `client.global` ที่ตั้งค่าโดย pre-request script หรือ response handler
+6. ตัวแปรระดับไฟล์: บรรทัด `@name = value` มีผลกับทั้งไฟล์ หากนิยามซ้ำตัวหลังสุดจะชนะ
+7. `request.variables` ที่ตั้งค่าโดย pre-request script สำหรับคำขอนี้เท่านั้น
+8. ตัวแปรไดนามิก (`{{$uuid}}`, `{{$timestamp}}` และตัวอื่นๆ ด้านล่าง)
+
+เมื่อไม่ได้เลือก environment ลำดับการค้นหาจะเป็นค่าแทนที่ของ `run`, `client.global`, ตัวแปรระดับไฟล์, `$shared` ในไฟล์ private, `$shared` ในไฟล์ public, `request.variables` แล้วตามด้วยตัวแปรไดนามิก
+
+แหล่งแรกที่พบชื่อตัวแปรจะเป็นฝ่ายชนะ ดังนั้นค่าแทนที่บน `run` จึงชนะ environment และ environment ที่เลือกไว้จะเขียนทับตัวแปรระดับไฟล์ที่มีชื่อเดียวกัน เช่นเดียวกับใน JetBrains HTTP Client ทั้งนี้ pre-request script จะมองเห็นค่าจาก private environment ด้วย และการตั้งค่า `request.variables` จะไม่เขียนทับค่าแทนที่ของ `run`, ตัวแปร environment, `$shared`, `client.global` หรือตัวแปรระดับไฟล์ที่มีชื่อเดียวกัน
+
+ตัวแปรสามารถอ้างอิงตัวแปรอื่นได้ คำขอที่มีตัวแปรที่หาค่าไม่ได้จะไม่ถูกส่งออกไป และข้อความผิดพลาดจะระบุชื่อที่ขาดหายไป ทั้งนี้ตัวแปรภายในไฟล์ที่แทรกเข้ามาด้วย `<` จะไม่ถูกแทนที่ค่า
+
+ตัวแปรไดนามิกแต่ละจุดที่ปรากฏจะสร้างค่าใหม่ แต่ในคำขอที่มี pre-request script ตัวแปรไดนามิกแต่ละตัวจะถูกคำนวณเพียงครั้งเดียวต่อการรัน เพื่อให้สคริปต์ลงนามด้วยค่าเดียวกับที่ส่งจริง ตัวอย่างเช่น placeholder `{{$uuid}}` สองจุดในคำขอที่มีสคริปต์จะได้ค่าเดียวกันกับที่ `tryGetSubstituted()` คืนกลับมา
+
+ตัวแปรไดนามิก:
+
+| ตัวแปร                                  | ค่า                                             |
+| --------------------------------------- | ----------------------------------------------- |
+| `{{$uuid}}`, `{{$random.uuid}}`         | ค่า UUID แบบสุ่ม                                |
+| `{{$timestamp}}`                        | เวลา Unix ปัจจุบันในหน่วยวินาที                 |
+| `{{$isoTimestamp}}`                     | เวลา UTC ปัจจุบัน รูปแบบ `YYYY-MM-DDTHH:MM:SSZ` |
+| `{{$randomInt}}`, `{{$random.integer}}` | จำนวนเต็มสุ่มตั้งแต่ 0 ถึง 999                  |
+
+### Environments
+
+เก็บ environments ไว้ใน `http-client.env.json` และเก็บข้อมูลลับใน `http-client.private.env.json` (ควรแยกไฟล์นี้ไว้นอก version control):
+
+```json http-client.env.json
+{
+  "$shared": { "version": "v1" },
+  "dev": { "host": "localhost:8080" },
+  "prod": { "host": "api.example.com" }
+}
+```
+
+OpenIDEA จะค้นหาแต่ละไฟล์ในโฟลเดอร์ของไฟล์คำขอ จากนั้นไล่ขึ้นไปในแต่ละโฟลเดอร์แม่จนถึงรูทของโปรเจกต์ และใช้ไฟล์ที่ใกล้ที่สุด สำหรับคำขอที่เริ่มด้วย `run` จะค้นหาจากโฟลเดอร์ของไฟล์ที่คุณสั่ง `run` หรือ Run All ไฟล์ที่อยู่คนละระดับจะไม่ถูกนำมาผสานรวมกัน และใช้ได้เฉพาะค่าชนิด string, number และ boolean เท่านั้น
+
+เลือก environment ได้ในแถบเครื่องมือของเอดิเตอร์ใต้ **Run with:** (**No Environment** หรือชื่อใดชื่อหนึ่ง) การเลือกนี้จะถูกจดจำแยกตามไฟล์ คลิก **Reload Environments** หลังจากแก้ไขไฟล์เหล่านั้น
+
+## การรันคำขอ
+
+| คำสั่ง                        | macOS    | Windows/Linux |
+| ----------------------------- | -------- | ------------- |
+| Run HTTP Request at Caret     | `⌘Enter` | `Ctrl+Enter`  |
+| Run All HTTP Requests in File | ไม่มี    | ไม่มี         |
+
+คุณยังสามารถคลิกไอคอนรันที่ gutter ข้างบรรทัดคำขอได้อีกด้วย แถบเครื่องมือของเอดิเตอร์มี **Run All Requests in File**, **Stop** และ **Run with:**
+
+- คำขอตรงเคอร์เซอร์หมายถึงบล็อกที่เคอร์เซอร์อยู่ภายใน หรือบล็อกที่อยู่ใกล้ที่สุดเหนือเคอร์เซอร์
+- การแก้ไขที่ยังไม่บันทึกจะถูกรวมเข้าไปด้วย
+- การเริ่มรันครั้งใหม่จะยกเลิกคำขอที่กำลังดำเนินการอยู่
+- **Run All** รันคำขอตามลำดับ และจะหยุดหากคำขอใดเตรียมการไม่สำเร็จ (เช่น มีตัวแปรที่หาค่าไม่ได้) แต่หากเกิดข้อผิดพลาดทางเครือข่าย ระบบจะบันทึกไว้แล้วรันคำขอถัดไปต่อ
+
+## การตอบกลับ
+
+แท็บ **HTTP Client** ในหน้าต่างเครื่องมือ Services จะแสดงรายการแลกเปลี่ยนที่ผ่านมาทางด้านซ้าย เรียงจากใหม่สุดก่อน พร้อมสถานะ เมธอด ชื่อ และเวลา สำหรับรายการที่เลือกจะแสดง:
+
+- สถานะ, เวอร์ชัน HTTP, เวลารวมทั้งหมด (ชี้เมาส์เพื่อดูเวลาจนถึงได้รับ headers) และขนาด
+- **Response**: ส่วน body โดย JSON, XML และ HTML จะถูกจัดหน้าให้อ่านง่าย สลับดูได้ด้วย **Show Raw** / **Show Formatted** ส่วน body แบบไบนารีจะแสดงเฉพาะชนิดและขนาด body ที่ใหญ่กว่า 16 MiB จะถูกตัดทอน
+- **Headers**: response headers
+- **Request**: คำขอตามที่ถูกส่งออกไปจริงหลังแทนที่ค่าตัวแปรแล้ว ไฟล์ไบนารีใน body จะแสดงเป็นบรรทัด `< ./file`
+- **Tests**: log จาก pre-request script (เมื่อมีการบันทึก log) รวมถึงผลการทดสอบและ log ของ response handler แท็บนี้จะปรากฏเมื่อคำขอนั้นมีอย่างใดอย่างหนึ่ง
+
+แถบเครื่องมือมี **Stop Request**, **Reload History** และ **Clear History** โดยประวัติจะเก็บการแลกเปลี่ยน 100 ครั้งล่าสุดต่อโปรเจกต์
+
+## พฤติกรรมการเชื่อมต่อ
+
+- รองรับ HTTP/1.1 และ HTTP/2 พร้อมถอดรหัสการตอบกลับแบบ gzip, deflate และ brotli
+- ใบรับรอง TLS ถูกตรวจสอบกับ trust store ของระบบ
+- ติดตาม redirects ให้ (สูงสุด 50 ครั้ง): รหัส 303 จะเปลี่ยนเป็น GET โดยไม่ส่ง body ส่วน redirect อื่นๆ จะคงเมธอดและ body เดิมไว้ และแสดงลำดับ hop ให้ดูในผลตอบกลับ
+- ไม่เก็บคุกกี้ข้ามระหว่างคำขอ
+- การเชื่อมต่อหมดเวลา (time out) หลัง 30 วินาที ไม่มีตัวจับเวลาหมดเวลารวมสำหรับทั้งคำขอ
+- พร็อกซีนำค่ามาจาก **Settings › Appearance & Behavior › System Settings › HTTP Proxy**
+
+ไม่มีหน้าตั้งค่าแยกต่างหากสำหรับ HTTP client
+
+## Endpoints และ Spring
+
+OpenIDEA ทำดัชนี Spring Web endpoints (คลาส `@RestController` / `@Controller` ที่มี `@RequestMapping`, `@GetMapping` และที่คล้ายกัน) ในภาษา Java และ Kotlin:
+
+- มีไอคอนที่ gutter บนแต่ละ mapping และ controller คำสั่ง **Generate Request in HTTP Client** และ **Generate Requests for Controller** (มีในเมนูคลิกขวาของเอดิเตอร์และใน intentions ด้วย) จะเพิ่มคำขอลงในไฟล์ชั่วคราว `generated-requests.http` แล้วเปิดขึ้นมาให้
+- ไอคอนรูปลูกโลกหน้าพาธของแต่ละ mapping จะเปิด **Actions for URL** (หรือกด <kbd>Alt</kbd>+<kbd>Enter</kbd> บนบรรทัดนั้น): **Copy Full URL**, **Generate Request in HTTP Client** และ **Show All Endpoints of Module**
+- คำขอที่สร้างขึ้นจะใช้ `http://localhost:<server.port>` ตามด้วย context path จาก `application.properties` หรือ `application.yml` (ค่าเริ่มต้นพอร์ตคือ 8080) path variables จะกลายเป็น `{{var}}` และโครงร่าง JSON ของชนิด `@RequestBody` จะถูกเติมให้
+- Search Everywhere มีแท็บ **Endpoints**
+- ในไฟล์ `.http` การเติมคำอัตโนมัติของ URL หลังเมธอดจะแนะนำ endpoints ที่รู้จักให้
+
+### Flask และ FastAPI
+
+เส้นทาง (routes) ของ Flask และ FastAPI ก็ถูกทำดัชนีด้วยเช่นกัน จากไฟล์ Python ที่อิมพอร์ตเฟรมเวิร์กใดเฟรมเวิร์กหนึ่ง (virtualenvs และโฟลเดอร์ที่ถูกยกเว้นจะถูกข้าม):
+
+- Flask: `@app.route(path, methods=[...])`, `@app.get` / `post` / `put` / `patch` / `delete` และ `app.add_url_rule(...)` ทั้งบน app และบน blueprints พร้อม `url_prefix` ของ blueprint หรือค่าที่ `register_blueprint(...)` กำหนดให้
+- FastAPI: `@app.get` / `post` / `put` / `patch` / `delete` / `head` / `options` และ `@app.api_route(path, methods=[...])` ทั้งบน app และบน `APIRouter` พร้อม `prefix` ของ router รวมกับค่าที่ `include_router(...)` เพิ่มให้ รองรับไปจนถึง nested routers และ sub-applications (`app.mount(...)`)
+- Blueprints และ routers ที่ลงทะเบียนจากโมดูลอื่นจะถูกติดตามผ่านคำสั่ง import พาธ, prefix หรือรายการเมธอดอาจเป็นค่าคงที่ระดับโมดูลหรือแอตทริบิวต์การตั้งค่า (`settings.API_V1_STR` เมื่อมี `settings = Settings()`) ส่วนเส้นทางที่พาธหรือ prefix ทราบได้เฉพาะตอนรันไทม์ (เช่น f-string หรือค่าที่คำนวณ) จะถูกละเว้นแทนที่จะแสดง URL ผิดๆ
+- นับเฉพาะ decorators ที่อยู่บน app, blueprint หรือ router ที่รู้จัก ดังนั้น `@mock.patch(...)` ในไฟล์เทสต์จะไม่ถูกนับเป็นเส้นทาง
+- พารามิเตอร์ของพาธจะเขียนในรูป `{name}` (เช่น `<int:id>` ของ Flask จะกลายเป็น `{id}`) เส้นทางจะแสดงในแท็บ **Endpoints** ของ Search Everywhere เติมคำได้ในไฟล์ `.http` และคลิกที่ URL คำขอเพื่อนำทางไปยังฟังก์ชันมุมมอง (view function) ได้
+- แต่ละเส้นทางจะมีไอคอน **Open in HTTP Client** ที่ gutter ซึ่งติดตามตำแหน่งในไฟล์ขณะที่คุณพิมพ์ คำขอจะชี้ไปที่ `http://127.0.0.1:5000` (Flask) หรือ `http://127.0.0.1:8000` (FastAPI)
+
+### Laravel และ Symfony
+
+เส้นทางของ Laravel และ Symfony ก็ถูกทำดัชนีด้วย จากไฟล์ PHP และ YAML ที่ประกาศเส้นทางเหล่านั้น (`vendor`, `node_modules`, `var` ของ Symfony, `storage` ของ Laravel และโฟลเดอร์ที่ถูกยกเว้นจะถูกข้าม):
+
+- Laravel: `Route::get` / `post` / `put` / `patch` / `delete` / `options` / `any` / `match` / `view` และ `Route::resource` / `apiResource` พร้อม `only` และ `except` ในไฟล์ภายใต้โฟลเดอร์ `routes` และในไฟล์ใดๆ ที่อิมพอร์ต `Route` facade ระบบจะรวม prefix และ controller ของกลุ่มที่ครอบเส้นทางอยู่ด้วย (`Route::prefix('admin')->group(…)`, `Route::group(['prefix' => …], …)`, `Route::controller(…)`) และเส้นทางของ `routes/api.php` จะอยู่ใต้ `/api`
+- Symfony: แอตทริบิวต์ `#[Route]` และคำอธิบายประกอบ `@Route` บนเมธอดของ controller พร้อมพาธและเมธอดจากตัวที่อยู่บนคลาส, เส้นทางของ invokable controller เอง และเส้นทางจาก `config/routes.yaml` กับ `config/routes/*.yaml` ที่มีทั้ง `path` และ `controller`
+- เส้นทางที่พาธทราบได้เฉพาะตอนรันไทม์ (ตัวแปร, การต่อสตริง) จะถูกละเว้นแทนที่จะแสดง URL ผิดๆ รวมถึงยังไม่ทราบ prefix ที่ไฟล์อื่นเพิ่มเข้ามา เช่น `Route::prefix()` ใน service provider หรือการ import `resource:` ใน YAML ที่มี `prefix`
+- พารามิเตอร์ของพาธจะเขียนในรูป `{name}` (`{user?}` และ `{post:slug}` ของ Laravel จะกลายเป็น `{user}` และ `{post}`) เส้นทางจะแสดงในแท็บ **Endpoints** ของ Search Everywhere และเติมคำได้ในไฟล์ `.http`
+- แต่ละเส้นทางจะมีไอคอน **Open in HTTP Client** ที่ gutter ซึ่งติดตามตำแหน่งในไฟล์ขณะที่คุณพิมพ์ คำขอจะชี้ไปที่ `http://127.0.0.1:8000` ซึ่งเป็นพอร์ตที่ `artisan serve` และ configuration **Symfony server** รอรับอยู่
+
+ฟีเจอร์นี้ทำงานร่วมกับ PHP language server ตัวใดก็ได้
+
+### ASP.NET Core
+
+เส้นทางของ ASP.NET Core ก็ถูกทำดัชนีด้วย จากไฟล์ C# และ Razor Pages ที่ประกาศเส้นทางเหล่านั้น (`bin`, `obj` และโฟลเดอร์ที่ถูกยกเว้นจะถูกข้าม):
+
+- Controllers: `[Route]` บน controller และ actions พร้อมโทเค็น `[controller]`, `[action]` และ `[area]`, `[HttpGet("…")]` / `[HttpPost]` / `[HttpPut]` / `[HttpDelete]` / `[HttpPatch]` / `[HttpHead]` / `[HttpOptions]`, `[AcceptVerbs]`, `[Area]`, `[ActionName]` และ `[NonAction]` รวมถึงการสืบทอด route และ actions จาก base controller ภายในโปรเจกต์ ส่วนของ partial controller จะถูกอ่านรวมกัน สำหรับ controller ที่ไม่มี attribute routes จะรับแพทเทิร์นแรกจาก `MapControllerRoute`, `MapAreaControllerRoute` หรือ `MapDefaultControllerRoute` ในโปรเจกต์ที่ตรงกับมัน (ตัวที่ระบุ `{controller}` และ `{action}` หรือกำหนดไว้ใน `defaults`) เช่น `/Home/Index` โดยพารามิเตอร์เสริมจะถูกละออกจาก URL
+- Minimal APIs: `MapGet` / `MapPost` / `MapPut` / `MapDelete` / `MapPatch` / `MapMethods` ภายใต้ prefix ของ `MapGroup` ไม่ว่าจะกำหนดลงตัวแปร เรียกต่อเป็นสาย (`app.MapGroup("/api").MapGet(…)`) หรือส่งผ่านไปยังเมธอด (`app.MapGroup("/todos").MapTodoEndpoints()`, `Register(app.MapGroup("/api"))`)
+- Razor Pages: `@page` (พร้อมเทมเพลต) ของเพจภายใต้ `Pages` หรือ `Areas/<area>/Pages` ในฐานะเมธอด `GET`
+- เทมเพลตสามารถเป็น `const string` หรือการต่อสตริงด้วย `+` ของค่าคงที่และค่าตัวอักษรตรง (literals) เส้นทางที่เทมเพลตหรือ prefix ทราบได้เฉพาะตอนรันไทม์ (เช่น interpolated string หรือการเรียกเมธอด) จะถูกละเว้นแทนที่จะแสดง URL ผิดๆ
+- พารามิเตอร์ของเส้นทางจะเขียนในรูป `{name}` (`{id:int}`, `{id?}` และ `{**path}` จะกลายเป็น `{id}` และ `{path}`) เส้นทางจะแสดงในหน้าต่างเครื่องมือ **Endpoints** และแท็บ **Endpoints** ของ Search Everywhere รวมถึงเติมคำได้ในไฟล์ `.http`
+- แต่ละเส้นทางจะมีไอคอน **Open in HTTP Client** ที่ gutter ซึ่งติดตามตำแหน่งในไฟล์ขณะที่คุณพิมพ์ คำขอจะชี้ไปยัง `applicationUrl` ใน `Properties/launchSettings.json` ของโปรเจกต์ (ที่อยู่ `http://`) หรือ `http://localhost:5000` หากไม่มีไฟล์ดังกล่าว
+
+ปลั๊กอินสามารถเพิ่ม endpoints ของเฟรมเวิร์กอื่นได้ และจะได้รับไอคอน **Open in HTTP Client** ที่ gutter เช่นเดียวกัน
+
+### การนำทาง Feign
+
+ในอินเทอร์เฟซ `@FeignClient` ของ Java และ Kotlin ให้คลิกลูกศร **Go to Feign Endpoint** ที่ gutter หรือใช้คำสั่งเดียวกันจากเมนูเอดิเตอร์หรือ Find Action เมื่ออยู่บนพาธ mapping แบบ literal เช่น `@GetMapping("/users/{id}")` การกดปุ่ม modifier ค้างไว้แล้วคลิก หรือ Go to Declaration จะเปิดเมธอด controller ที่ตรงกันให้ด้วย หากมีหลายรายการที่ตรงกันระบบจะใช้ตัวเลือกประกาศ (declaration chooser) ที่มีอยู่ ส่วนการประกาศเมธอดยังคงพฤติกรรม Find Usages ตามปกติ
+
+ดัชนีในตัวจะจับคู่เมธอด HTTP และพาธแบบ literal รวมถึงส่วนของ `{variable}` ทั้งท่อน ชื่อ `name` หรือ `value` แบบ literal ของ Feign จะช่วยคัดกรองตัวเลือกให้แคบลงเมื่อเทียบกับ `spring.application.name` ที่ชัดเจนใน `src/main/resources/application.properties`, `.yml` หรือ `.yaml` ของโมดูลปลายทาง (รวมถึงภายใต้ `resources/config`) ทั้งนี้จะไม่มีการสืบทอดการตั้งค่าจากโมดูลแม่หรือซอร์สเทสต์ หากชื่อโปรไฟล์ขัดแย้งกัน ตัวตนเป็นแบบไดนามิกหรือขาดหายไป หรือเป็นไคลเอนต์ที่ระบุ `url` โดยตรงหรือแบบไดนามิก ระบบจะเก็บตัวเลือกที่จับคู่จากเมธอดและพาธไว้ทั้งหมด โดยไม่มีการส่งคำขอ HTTP ออกไปจริง
+
+หากต้องการดูว่าอินเทอร์เฟซ Feign ใดบ้างที่ประกาศคำขอไปยัง Spring endpoint ให้เปิดเมนู gutter ของ endpoint นั้นแล้วเลือก **Find Feign Clients** หรือเรียกคำสั่งจากเมนูเอดิเตอร์หรือ Find Action ขณะวางเคอร์เซอร์ไว้ในเมธอดของ controller หากตรงกับบริการเดียวระบบจะเปิดให้ทันที เมื่อตรงกับหลายไคลเอนต์ ตัวเลือกจะแสดงแต่ละเมธอดของอินเทอร์เฟซพร้อมพาธซอร์ส ไคลเอนต์ที่ไม่สามารถระบุบริการได้อย่างแน่ชัดจะปรากฏอยู่ใต้รายการที่ตรงกันแน่นอนในชื่อ **Possible match** แม้จะพบเพียงตัวเดียวก็ตาม ส่วนไคลเอนต์ที่รู้แน่ชัดว่าชี้ไปยังบริการอื่นจะถูกตัดออก
+
+การนำทางจะอ่านข้อมูลจากซอร์สในเครื่องและการตั้งค่าของโมดูล รวมถึงการแก้ไขในเอดิเตอร์ที่ยังไม่บันทึก ส่วน custom source sets, composed หรือ aliased annotations, inherited mappings, พาธ mapping แบบไดนามิก, `@RequestLine`, แพทเทิร์นพาธแบบ Ant/regex และการค้นพบบริการตอนรันไทม์จะอยู่นอกขอบเขตที่รองรับ
+
+## Pre-request scripts
+
+สคริปต์ที่อยู่เหนือบรรทัดคำขอจะถูกรันก่อนส่งคำขอ สามารถเขียนแทรกไว้ในไฟล์โดยตรง หรือระบุชื่อไฟล์ที่อยู่ข้างๆ ไฟล์ `.http` ก็ได้:
+
+```http
+< {%
+client.log("signing");
+const ts = Math.floor(Date.now() / 1000);
+request.variables.set("ts", ts);
+const secret = request.environment.get("api_secret");
+const sig = crypto.hmac.sha256()
+    .withTextSecret(secret)
+    .updateWithText("timestamp=" + ts)
+    .digest().toHex();
+request.variables.set("sig", sig);
+%}
+
+GET https://example.test/items?timestamp={{ts}}&signature={{sig}}
+```
+
+เครื่องหมาย `%}` ตัวแรกจะปิดบล็อก pre-request หากอยู่ใต้บรรทัดคำขอ ให้วางตัวปิดไว้บนบรรทัดของตัวเอง การมีตัวปิดอยู่ในคอมเมนต์อาจทำให้ไฟล์ถูกปฏิเสธเพื่อกันไม่ให้ข้อความสคริปต์หลุดเข้าไปใน body ห้ามมีข้อความอื่นตามหลังบนบรรทัดนั้น และห้ามมีบรรทัดใดของสคริปต์ขึ้นต้นด้วย `###` มิฉะนั้นไฟล์จะถูกปฏิเสธ ตัวปิดตัวที่สองบนบรรทัดถัดไปโดยไม่มีตัวเปิดใหม่อาจทำให้ข้อความสคริปต์ถูกตีความเป็นคำขอได้ ซึ่ง OpenIDEA จะปฏิเสธไฟล์นั้นเช่นกัน ให้แยกสคริปต์ที่มีตัวคั่นเหล่านั้นแบบตรงตัวไปไว้ในไฟล์แยกต่างหาก
+
+สคริปต์ที่เยื้องอยู่หลัง URL ที่ลงท้ายด้วย `?` หรือ `&` จะเป็นการจบ URL นั้น OpenIDEA จะข้ามบล็อก `< {% … %}` ที่อยู่ใต้บรรทัดคำขอ และเก็บเฉพาะบล็อก `> {% … %}` เป็น response handler ส่วน response handler ที่อยู่เหนือบรรทัดคำขอจะถูกเพิกเฉย รวมถึงบรรทัดใดๆ ที่หน้าตาเหมือน `run` หรือ `import` ด้วย
+
+`< scripts/sign.js` จะรันไฟล์นั้นแทน หากมีหลายสคริปต์จะรันตามลำดับ การเรียก `client.exit()` จะหยุดเฉพาะสคริปต์ที่เรียกมัน สคริปต์ถัดไปของคำขอเดียวกันจะยังคงรันต่อ
+
+สคริปต์สามารถใช้งานสิ่งต่อไปนี้ได้:
+
+- `request.variables.set`, `get`, `isEmpty`, `clear` และ `clearAll` สำหรับคำขอนี้เท่านั้น
+- `request.environment.get` ซึ่งอ่านค่าจาก environment ที่เลือกและ `$shared` รวมถึงค่าจาก `http-client.private.env.json` โดยไม่อ่านตัวแปรระดับไฟล์หรือ `client.global`
+- `client.global.set`, `get`, `clear`, `clearAll` และ `isEmpty`
+- `client.log`, `console.log` และ `client.exit`
+- `request.headers.all()` และ `findByName` (จับคู่ชื่อโดยไม่สนตัวพิมพ์เล็กใหญ่) แต่ละ header มี `name`, `getRawValue()` และ `tryGetSubstitutedValue()`
+- `tryGetSubstituted()` บน URL และ body และ `tryGetSubstitutedValue()` บน header ตัวอย่างของ header จะรวมการเข้ารหัส Base64 สำหรับ `Authorization: Basic user password` ไว้ให้ ส่วนตัวอย่างของ body จะถอดรหัสไฟล์ที่แทรกเข้ามาเป็น UTF-8 โดยแทนที่ลำดับไบต์ที่ไม่ถูกต้อง คำขอจริงจะส่งไบต์ต้นฉบับ ดังนั้นอย่าใช้ตัวอย่างของไฟล์ไบนารีเพื่อสร้างลายเซ็นที่ต้องการไบต์ตรงกันทุกประการ
+- `crypto` และ `crypto.hmac` รองรับ `sha1`, `sha256`, `sha384`, `sha512` และ `md5`: `updateWithText`, `updateWithHex`, `updateWithBase64`, `withTextSecret`, `withHexSecret`, `withBase64Secret`, `digest().toHex()` และ `digest().toBase64()` โดย `encoding` รับเฉพาะ `UTF-8` หรือ `UTF8` ไม่ว่าตัวพิมพ์เล็กหรือใหญ่
+
+แต่ละสคริปต์มีขีดจำกัดของตัวเองที่ 500 ms และ 64 MB ใน JavaScript engine โดย pre-request scripts จะแชร์งบประมาณ 64 MB แยกต่างหากสำหรับซอร์ส ตัวแปรเนทีฟ logs, previews และการคำนวณ crypto ตัวอย่าง (preview) แต่ละครั้งจะนับการอ้างอิงซ้ำด้วยแม้ค่าจะว่างเปล่า พื้นที่ชั่วคราวจะถูกปล่อยหลังจบแต่ละการเรียก งบประมาณนี้ไม่จำกัดการเตรียมคำขอขั้นสุดท้ายหรือการอัปโหลดไฟล์ สคริปต์ที่เกิดข้อยกเว้น หมดเวลา หรือหน่วยความจำเต็มจะไม่ส่งคำขอออกไปและไม่ถูกเพิ่มลงในประวัติ บรรทัดแรกจะมีเฉพาะข้อผิดพลาดที่ขึ้นต้นด้วย `pre-request script:` หากสคริปต์บันทึก log ไว้ก่อนล้มเหลว บรรทัดถัดไปจะเขียนว่า `client.log output:` ตามด้วยบรรทัด log เหล่านั้น
+
+Logs จากสคริปต์ที่รันจบจะถูกบันทึกรวมกับรายการแลกเปลี่ยน เช่นเดียวกับ log ของ response handler ในแท็บ **Tests** จะแสดงในส่วน **Pre-request script** เหนือผลลัพธ์ของ handler และแสดงเฉพาะเมื่อสคริปต์มีการบันทึก log หากไม่มีทั้ง pre-request logs และผลลัพธ์ของ handler แท็บจะแสดงว่า **No tests**
+
+**Convert to cURL and Copy** จะรันสคริปต์เพื่อให้คำสั่งที่ได้มีค่าที่สคริปต์คำนวณไว้ แล้วทิ้งการเปลี่ยนแปลงต่อ `client.global` ดังนั้นการคัดลอกจะไม่กระทบต่อเซสชัน
+
+## Response handlers
+
+หลังจากได้รับคำตอบจากคำขอ คุณสามารถรัน JavaScript handler ได้ (ตามชุดคำสั่งย่อยของ JetBrains HTTP Client):
+
+```http
+POST {{auth_domain}}/api/v1/token
+Content-Type: application/x-www-form-urlencoded
+
+grant_type=password&username={{auth_login}}&password={{auth_password}}
+
+> {%
+    client.test("Request executed successfully", function() {
+        client.assert(response.status === 201, "Response status is not 201");
+    });
+    client.global.set("access_token", response.body.access_token);
+%}
+
+### next
+GET https://api.example.com/v1/features
+Authorization: Bearer {{access_token}}
+```
+
+สิ่งที่รองรับใน handler ได้แก่: `client.global.set` / `get` / `clear` / `clearAll` / `isEmpty`, `client.test`, `client.assert`, `client.log`, `client.exit`, `console.log`, และ `response.status`, `response.body` (ถูกแปลงเป็น JSON เมื่อ content type เป็น JSON), `response.headers.valueOf` / `valuesOf`, `response.contentType.mimeType` / `charset` ใช้ได้ทั้งแบบแทรก `> {% … %}` และแบบไฟล์ `> file.js` ตัวแปร Globals จะคงอยู่ตลอดเซสชันของโปรเจกต์ (ถูกล้างเมื่อปิดโปรเจกต์หรือรีสตาร์ท IDE) และถูกค้นหาตามลำดับที่ระบุในหัวข้อตัวแปร
+
+## Import และ run
+
+`import` ทำให้สามารถเรียกใช้คำขอที่มีชื่อจากไฟล์ `.http` หรือ `.rest` อื่นได้ ส่วน `run` ใช้ส่งคำขอเหล่านั้น หรือส่งทุกคำขอในไฟล์ โดยไม่ต้องออกจากไฟล์ที่คุณกำลังแก้ไขอยู่
+
+`import` ต้องอยู่ด้านบนสุดของไฟล์ ก่อน `###` แรก โดยเขียนหนึ่งพาธต่อหนึ่งบรรทัด พาธต้องอ้างอิงเทียบกับไฟล์ที่มีบรรทัดนั้น ไม่มีเครื่องหมายคำพูด และลงท้ายด้วย `.http` หรือ `.rest` คำสั่ง JavaScript อย่าง `import { sign } from "sign"` ไม่นับเป็น directive หากมี `import` อยู่ใต้ `###` แรก จะเกิดข้อผิดพลาดทันทีที่คุณสั่งรัน `run` ใดๆ ในไฟล์นั้น
+
+```http orders.http
+import ./auth.http
+
+run #login (@host=localhost:8080)
+
+###
+GET {{host}}/orders
+Authorization: Bearer {{token}}
+```
+
+```http auth.http
+### login
+POST {{host}}/login
+Content-Type: application/json
+
+{
+  "user": "demo"
+}
+
+> {%
+client.global.set("token", response.body.token);
+%}
+```
+
+`run #login` จะส่งคำขอเดียวที่ชื่อว่า `login` ชื่อนี้มาจาก `# @name`, `// @name` หรือข้อความหลัง `###` และการจับคู่จะแยกแยะตัวพิมพ์เล็ก-ใหญ่ ดังนั้น `# @name Login` จึงไม่ใช่ `login` OpenIDEA จะค้นหาในไฟล์นี้และในไฟล์ที่ไฟล์นี้อิมพอร์ตเข้ามา แต่จะไม่ค้นหาต่อเข้าไปในไฟล์ที่ไฟล์เหล่านั้นอิมพอร์ตอีกทอด: ให้อิมพอร์ตไฟล์ที่นิยามชื่อนั้นโดยตรง ส่วน `run ./auth.http` จะส่งทุกคำขอในไฟล์นั้นตามลำดับ และรันตามบรรทัด `run` ที่อยู่ข้างในด้วย
+
+ชื่อที่ซ้ำกันมากกว่าหนึ่งครั้ง รวมถึงซ้ำสองครั้งในไฟล์เดียว หรือมีทั้งในไฟล์นี้และในไฟล์ที่อิมพอร์ต จะถือเป็นข้อผิดพลาดโดยแจ้งแต่ละ `file:line` และจะไม่มีคำขอใดถูกส่งออกไป
+
+`(@name=value, @other=value)` บนบรรทัด `run` มีผลเฉพาะกับรอบการรันนั้น และชนะแหล่งตัวแปรอื่นทุกแหล่ง รวมถึง environment ด้วย ใน `run` ที่ซ้อนกัน ค่าจากชั้นนอกสุดจะเป็นฝ่ายชนะ `{{var}}` ภายในค่าจะถูกแทนที่ แต่ไม่ดึงค่าจากชั้น override เอง ส่วน `request.environment.get` ของ pre-request script จะยังคงอ่านค่าจาก environment ที่เลือกและ `$shared` ไม่ใช่อ่านค่า override เหล่านี้ แต่ `tryGetSubstituted` จะมองเห็นค่าเหล่านี้
+
+คำขอที่เริ่มต้นด้วย `run` รวมถึง `run` ที่ซ้อนกัน จะใช้ environment ที่เลือกไว้บนไฟล์ที่มีคำสั่ง `run` ที่คุณสั่งรัน หรือไฟล์ที่คุณสั่งรันด้วย Run All ไฟล์ environment จะถูกค้นหาจากโฟลเดอร์ของไฟล์นั้น ส่วนตัวแปร `@name` จะอยู่เฉพาะในไฟล์ที่นิยามมัน: คำขอใน `auth.http` จะเห็น `@host` จาก `auth.http` แต่ไฟล์ที่มีคำสั่ง `run` จะไม่เห็น
+
+ไฟล์ที่ถูกอิมพอร์ต และไฟล์ที่ถูกเรียกถึงด้วย `run` แบบซ้อนกัน จะถูกอ่านจากดิสก์ การแก้ไขที่ยังไม่บันทึกในเอดิเตอร์ของไฟล์เหล่านั้นจะถูกมองข้าม ข้อความในเอดิเตอร์จะถูกใช้เฉพาะสำหรับไฟล์ที่คุณสั่งรันเท่านั้น `client.global` ใช้ร่วมกันได้ ดังนั้นโทเค็นที่ตั้งค่าโดย login handler จะมองเห็นได้ในคำขอถัดไปไม่ว่าจะอยู่ในไฟล์ใด
+
+พาธต้องอยู่ภายในโปรเจกต์ `{{…}}` ในพาธของ `import` หรือ `run` ถือเป็นข้อผิดพลาด เป้าหมายที่ไม่ใช่ไฟล์ `.http` หรือ `.rest` ถือเป็นข้อผิดพลาด ไฟล์ที่หาไม่พบ พาธนอกโปรเจกต์ วงจร `run` หรือการซ้อน `run` ลึกเกิน 8 ระดับ จะล้มเหลวก่อนส่งคำขอแรก ข้อความจะระบุไฟล์และบรรทัดของ directive และหากเป็นวงจรหรือซ้อนลึกเกินไปจะระบุสายโซ่ของไฟล์ด้วย ไฟล์สองไฟล์ที่อิมพอร์ตกันและกันใช้ได้จนกว่าจะเกิดวงจรการ `run` ไฟล์ที่ยังไม่เคยบันทึกต้องถูกบันทึกก่อน `run` จึงจะอ่านไฟล์อื่นได้
+
+ปุ่มที่ gutter และ `⌘Enter` (`Ctrl+Enter`) บนบรรทัด `run` จะสั่งรันบรรทัดนั้น ส่วน `⌘Enter` บนบรรทัด `import` จะไม่รันอะไรและขอให้คุณวางเคอร์เซอร์ไว้บนคำขอหรือบรรทัด `run` **Convert to cURL and Copy** บนบรรทัด `run` จะแจ้งว่าบรรทัดนั้นไม่ใช่คำขอและไม่เปลี่ยนแปลงคลิปบอร์ด การกด `⌘`-click (`Ctrl`-click) บนพาธใน `import` หรือ `run` จะเปิดไฟล์นั้น โดย `#name` และส่วนท้าย `(@…)` ไม่นับเป็นพาธ
+
+`run` ที่อยู่หลังบรรทัดคำขอภายในบล็อกเดียวกันจะถือเป็นข้อความ body บรรทัด `run` หลายบรรทัดติดกันจะเป็นรายการแยกกัน pre-request script ในบล็อกจะเป็นของคำขอในบล็อกนั้น ไม่ใช่ของ `run` ที่อยู่ด้านบน คำขอแต่ละตัวที่ `run` ส่งออกไปจะมีแถวประวัติของตัวเองและบันทึกไว้กับไฟล์ที่เขียนคำขอนั้น Run All จะขยาย `run` ณ ตำแหน่งนั้นแล้วทำรายการถัดไปต่อ ความผิดพลาดระหว่างการเตรียมขั้นตอนหนึ่งจะหยุดรายการที่เหลือ แต่ข้อผิดพลาดทางเครือข่ายจะถูกบันทึกไว้แล้วทำขั้นตอนถัดไปต่อ ปุ่ม Stop ใช้งานได้ระหว่างการเตรียม Run All และการขยายไฟล์ด้วย โดยจะยกเลิกขั้นตอนที่กำลังทำและข้ามขั้นตอนที่เหลือ การขยายจะหยุดก่อนส่งหากมีคำขอและบรรทัด run รวมกันเกิน 1,000 รายการ หรือมีข้อความเกิน 64 MB ซึ่งนับข้อความที่ถือครองอยู่ในเวลาเดียวกัน ทั้งไฟล์เริ่มต้น ไฟล์ระหว่างทาง imports สำเนาที่แต่ละขั้นตอนเก็บไว้ และ overrides
+
+เครื่องมือ HTTP client สำหรับเอเจนต์จะแสดง `kind` ของแต่ละรายการ (`request` หรือ `run`) โดยจะไม่รันรายการ `run` ให้: ต้องสั่งรันคำขอที่รายการนั้นชี้ไปทีละตัว
+
+## สิ่งที่ยังไม่รองรับ
+
+- การบันทึกการตอบกลับด้วย `>>` / `>>!` และการอ้างอิงคำตอบก่อนหน้าด้วย `<>` (ถูกข้าม)
+- การอ้างอิงคำตอบของคำขออื่น เช่น `{{login.response.body.token}}` ให้ส่งค่าผ่าน `client.global` ใน response handler แทน
+- `$auth` และบล็อก `Security`
+- การค้นหา `run #name` ในไฟล์ที่ถูกอิมพอร์ตต่อจากไฟล์ที่อิมพอร์ตมาอีกที ให้อิมพอร์ตไฟล์ที่นิยามชื่อนั้นโดยตรง
+- คำขอ WebSocket, gRPC และ GraphQL ในไฟล์ `.http` โดย GraphQL มีการรองรับแยกต่างหากในไฟล์ `.graphql`
+- ตัวเลือก SSL รายคำขอ, client certificates, การปิด redirects และ cookie jars
+- DOM APIs สำหรับ XML bodies, Crypto API ใน response handlers, shell `exec` และ ES module `import`
+- ใน pre-request scripts: `client.test`, `client.assert`, `crypto.subtle`, `jwt`, `crypto.hmac.sha3`, `client.global.headers`, `client.variables`, `request.iteration()`, `request.templateValue()` และการส่งอาเรย์เข้า `request.variables.set` (`collections are not supported`) การเรียกใช้จะจบสคริปต์ด้วย `… is not supported in pre-request scripts` (สำหรับอาเรย์จะแจ้งว่า `collections are not supported`) และคำขอจะไม่ถูกส่ง
+- `sleep()`, `setTimeout()`, `clearTimeout()` และ `await` ที่ระดับบนสุดของ pre-request script โดย `await` ระดับบนสุดจะล้มเหลวด้วย `await is not supported in pre-request scripts`
+- บล็อก `={% … %}` ที่ใช้ร่วมกัน และ `import` จากไฟล์ JavaScript
+- พาธของสคริปต์นอกโปรเจกต์ พาธแบบสัมบูรณ์ และ `{{$projectRoot}}` ในพาธของสคริปต์
+- การแก้ไข URL, headers หรือ body ของคำขอจากสคริปต์ด้วยวิธีอื่นนอกจากผ่านตัวแปร
+- การเข้าถึงเครือข่ายและไฟล์จากสคริปต์
+- ตัวแปรไดนามิกในฐานะตัวแปร JavaScript ภายใน pre-request script โดย `$uuid`, `$env` และ `$random.*` จะล้มเหลวด้วย `is not supported` (`$uuid` จะแนะนำให้ใช้ `{{$uuid}}`) ส่วน `$isoTimestamp` และชื่ออื่นๆ จะเกิด ReferenceError

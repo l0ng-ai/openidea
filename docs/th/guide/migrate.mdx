@@ -1,0 +1,103 @@
+---
+title: "ย้ายมาจาก IDE อื่น"
+description: "เลือก keymap ที่คุ้นเคย นำการตั้งค่า ธีม และ run configuration ติดตัวมาด้วย พร้อมเทียบแนวคิดจาก IntelliJ IDEA, VS Code และ Eclipse"
+---
+
+OpenIDEA ใช้โมเดลเดียวกับ IntelliJ IDEA: โฟลเดอร์หนึ่งคือโปรเจกต์ ฟีเจอร์ต่างๆ อยู่ในหน้าต่างเครื่องมือ (tool windows) และเกือบทุกอย่างเข้าถึงได้จาก Search Everywhere หรือ Find Action หน้านี้ครอบคลุมสิ่งที่คุณสามารถย้ายมาใช้ได้และตำแหน่งของฟีเจอร์ที่คุณคุ้นเคย
+
+## เลือก Keymap
+
+OpenIDEA มี keymap มาให้ 6 แบบ:
+
+| Keymap                                     | พื้นฐานจาก                                                                               |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------- |
+| **macOS**                                  | Keymap สำหรับ macOS ของ IntelliJ IDEA เป็นค่าเริ่มต้นบน macOS                            |
+| **Windows**                                | Keymap สำหรับ Windows ของ IntelliJ IDEA เป็นค่าเริ่มต้นบน Windows และ Linux              |
+| **VS Code (macOS)**, **VS Code (Windows)** | ปุ่มลัดเริ่มต้นของ Visual Studio Code ส่วน action ที่ VS Code ไม่มีปุ่มลัดจะไม่ถูกผูกไว้ |
+| **Eclipse (macOS)**, **Eclipse**           | Keymap สำหรับ Eclipse ของ IntelliJ IDEA                                                  |
+
+สลับ keymap ได้จากที่ใดก็ได้ต่อไปนี้:
+
+- หน้าจอ Welcome › **Customize** › **Keymap**
+- **Settings › Keymap**
+- **View › Quick Switch Scheme…** (`` ⌃` `` / `` Ctrl+` ``) › **Keymap**
+
+คุณสามารถแก้ไขปุ่มลัดรายปุ่มทับลงบน keymap ใดก็ได้ หรือทำสำเนาเพื่อสร้างเป็นของตัวเอง ดูเพิ่มเติมที่ [ผังปุ่มลัด (Keymaps)](/th/guide/keymap)
+
+## จาก IntelliJ IDEA และ JetBrains IDE อื่นๆ
+
+ค่าเริ่มต้นต่างๆ ตรงกับ IDEA อยู่แล้ว ทั้ง keymap, หมายเลขหน้าต่างเครื่องมือ (`⌘1` / `Alt+1` สำหรับ Project, `⌘9` / `Alt+9` สำหรับ Git), `⇧⇧` / `Shift Shift` สำหรับ Search Everywhere และ `⌥↵` / `Alt+Enter` สำหรับ context action
+
+เมนูตัวเลือกของหน้าต่างเครื่องมือ (`⋮`) มี **View Mode** แบบเดียวกับ IDEA: **Dock Pinned** (ค่าเริ่มต้น); **Dock Unpinned** ซึ่งจะซ่อนหน้าต่างเมื่อคุณคลิกเข้าไปในเอดิเตอร์หรือหน้าต่างเครื่องมืออื่น; และ **Undock** ซึ่งจะแสดงหน้าต่างซ้อนเหนือเอดิเตอร์โดยไม่ปรับขนาดเอดิเตอร์และซ่อนด้วยวิธีเดียวกัน **Float** เปิดเป็นหน้าต่างลอยที่ย้ายได้เหนือหน้าต่างโปรเจกต์ และ **Window** เปิดเป็นหน้าต่างแยกที่ยังคงมองเห็นได้แม้คุณจะย่อหน้าต่างโปรเจกต์ลง
+
+### นำเข้าการตั้งค่า
+
+ใช้ **File › Manage IDE Settings › Import Settings from JetBrains IDE…** แล้วเลือก JetBrains IDE ที่พบในเครื่องนี้ หรือหากต้องการใช้ไฟล์ `settings.zip` ที่ส่งออกมาจาก JetBrains IDE แทน ให้เลือก **File › Manage IDE Settings › Import Settings…** แล้วเลือกไฟล์ zip นั้น
+
+หน้าต่างยืนยันจะแสดงรายการสิ่งที่จะนำเข้าก่อนที่จะมีการเปลี่ยนแปลงใดๆ:
+
+- ชุดสี (Color schemes จากไฟล์ `.icls`) และชุดสีที่กำลังใช้งานอยู่
+- Keymap และ keymap ที่กำลังใช้งานอยู่
+- ฟอนต์ของเอดิเตอร์: family, ขนาด, ระยะห่างบรรทัด (เป็น line height) และ ligatures
+- การตัดช่องว่างท้ายบรรทัด, การเพิ่มบรรทัดใหม่ท้ายไฟล์เมื่อบันทึก, sticky lines, การแสดงช่องว่าง, soft wraps
+- การตั้งค่า Tabs และ indents จาก code style scheme ปัจจุบัน
+- Live templates จาก `templates/*.xml` รวมถึงกลุ่ม, คำย่อ, เนื้อหา `$VAR$`, ตัวแปร และบริบทภาษาที่จับคู่ไว้
+- **Confirm before exiting the IDE**
+
+หน้าต่างยืนยันจะแสดงจำนวน live template ที่นำเข้าและที่ถูกข้ามก่อนที่จะเขียนข้อมูลใดๆ การยกเลิกจะไม่เปลี่ยนแปลงสิ่งใด เทมเพลตที่นำเข้าจะไปรวมกับเทมเพลตแบบกำหนดเองของผู้ใช้โดยไม่เขียนทับเทมเพลตในตัวหรือเทมเพลตอื่นที่ไม่เกี่ยวข้อง; การนำเข้าซ้ำจะอัปเดต id `jetbrains.*` เดิมแทนที่จะเพิ่มซ้ำ บริบทที่ไม่รู้จักหรือคลุมเครือจะถูกแสดงเป็นรายการที่ข้ามแทนการทำให้เป็นแบบ global นิพจน์มาโครที่ยังไม่รองรับจะถูกเก็บไว้เป็นข้อความเพื่อแก้ไขได้ แต่จะไม่ถูกประมวลผล; ค่าเริ่มต้นที่นำเข้ามายังคงทำงานตามปกติ มิฉะนั้นฟิลด์นั้นจะยังแก้ไขได้
+
+Inspection profiles, ปลั๊กอิน และตัวเลือก code style อื่นๆ นอกเหนือจาก Tabs and Indents จะไม่ถูกนำเข้า โดยหน้าต่างยืนยันจะแสดงรายการเหล่านี้เป็นส่วนที่ถูกข้าม การตั้งค่าที่นำเข้าจะถูกบันทึกไปยังชั้นการตั้งค่าระดับ global
+
+### นำเข้าธีม
+
+เมื่อเปิดโปรเจกต์อยู่ ให้ไปที่ **Settings › Plugins** เปิดเมนูรูปเฟืองแล้วเลือก:
+
+- **Import Theme from JetBrains IDE…** เพื่อเลือกปลั๊กอินธีมที่ติดตั้งอยู่ใน JetBrains IDE ของคุณ หรือ
+- **Import IntelliJ Theme from File…** สำหรับไฟล์ปลั๊กอินธีม `.jar`, ไฟล์ Marketplace `.zip`, โฟลเดอร์ปลั๊กอิน หรือไฟล์ `.theme.json`
+
+ธีมจะถูกแปลงเป็นปลั๊กอินธีมของ OpenIDEA และติดตั้งให้ทันที จากนั้นเลือกใช้งานได้ที่ **Settings › Appearance & Behavior › Appearance › Theme** ดูเพิ่มเติมที่ [ธีมและฟอนต์](/th/guide/themes)
+
+### นำเข้า Run configuration
+
+เรียกใช้ **Import Run Configurations from JetBrains (.run, .idea)** จาก Find Action หรือใช้ลิงก์นำเข้าใน **Run › Edit Configurations…** OpenIDEA จะอ่านไฟล์ `.run` และ `.idea` run configuration ของโปรเจกต์ที่สามารถจับคู่ได้ แล้วแสดงการแจ้งเตือนว่านำเข้าได้กี่รายการและเหตุใดรายการอื่นจึงถูกข้ามไป
+
+### IdeaVim
+
+โหมด Vim จะอ่านไฟล์ `~/.ideavimrc` (หรือ `~/.openideavimrc`) เปิดใช้งานได้ที่ **Tools › Vim** ดูเพิ่มเติมที่ [โหมด Vim](/th/guide/vim)
+
+## จาก VS Code
+
+เลือก **VS Code (macOS)** หรือ **VS Code (Windows)** เป็น keymap จากนั้น `⇧⌘P` / `Ctrl+Shift+P` จะเปิด Find Action และ `⌘P` / `Ctrl+P` จะเปิด Go to File ตามที่คุณคุ้นเคย
+
+| ใน VS Code           | ใน OpenIDEA                                                                                                    |
+| -------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Command Palette      | **Find Action** (`⇧⌘A` / `Ctrl+Shift+A` ใน keymap เริ่มต้น)                                                    |
+| Quick Open           | **Go to File** (`⇧⌘O` / `Ctrl+Shift+N`) หรือ **Search Everywhere** (`⇧⇧` / `Shift Shift`)                      |
+| Explorer             | หน้าต่างเครื่องมือ **Project** (`⌘1` / `Alt+1`)                                                                |
+| Problems panel       | หน้าต่างเครื่องมือ **Problems** (`⌘6` / `Alt+6`)                                                               |
+| Integrated terminal  | หน้าต่างเครื่องมือ **Terminal** (`⌥F12` / `Alt+F12`)                                                           |
+| Source Control       | หน้าต่างเครื่องมือ **Commit** (`⌘0` / `Alt+0`) และ **Git** (`⌘9` / `Alt+9`)                                    |
+| Extensions           | **Settings › Plugins**                                                                                         |
+| `settings.json`      | **Settings** (`⌘,` / `Ctrl+Alt+S`) เก็บไว้ใน `settings.toml`; ค่าเฉพาะโปรเจกต์อยู่ใน `.openidea/settings.toml` |
+| `launch.json`        | Run configurations: **Import Run Configurations from .vscode/launch.json**                                     |
+| Multi-root workspace | **File › New › Workspace…** และ **Attach Project…**                                                            |
+
+ไฟล์ `.editorconfig` จะถูกนำมาใช้โดยอัตโนมัติ ส่วนการตั้งค่าและส่วนขยายของ VS Code จะไม่ถูกนำเข้า
+
+## จาก Eclipse
+
+เลือก **Eclipse (macOS)** หรือ **Eclipse** เป็น keymap
+
+- **Formatter.** หากต้องการใช้โปรไฟล์ formatter ของ Eclipse สำหรับ Java ต่อไป ให้เปิด **Settings › Editor › Code Style › Java** ตั้งค่า **Formatting profile** เป็น **Custom Eclipse formatter XML** แล้วเลือกไฟล์ XML ที่ส่งออกมา
+- **Workspaces และ projects.** Eclipse เปิดหลายโปรเจกต์ใน workspace เดียว ส่วน OpenIDEA เปิดหนึ่งโปรเจกต์ต่อหนึ่งหน้าต่าง; หากต้องการทำงานกับหลายโฟลเดอร์พร้อมกัน ให้สร้าง workspace ด้วย **File › New › Workspace…** หรือเพิ่มโฟลเดอร์ด้วย **Attach Project…**
+- **Perspectives.** OpenIDEA ไม่มี perspectives ให้จัดวางหน้าต่างเครื่องมือตามต้องการแล้วบันทึกเลย์เอาต์ด้วย **Window › Tool Window Layouts › Save Current Layout as…**
+
+## สรุปแนวคิดเทียบเคียง
+
+| แนวคิด            | ใน OpenIDEA                                                                                        |
+| ----------------- | -------------------------------------------------------------------------------------------------- |
+| Project           | โฟลเดอร์ที่คุณเปิด การตั้งค่าโปรเจกต์และ run configuration ที่แชร์จะอยู่ในโฟลเดอร์ `.openidea/`    |
+| Tool window       | แผงที่ขอบหน้าต่าง: Project, Git, Run, Debug, Terminal และอื่นๆ สลับเปิดปิดได้ด้วยปุ่มลัดตัวเลข     |
+| Action            | ทุกคำสั่งมี action ที่สามารถเรียกจาก **Find Action** และผูกปุ่มลัดใน **Settings › Keymap** ได้     |
+| Run configuration | สิ่งที่จะรันหรือดีบักและวิธีการรัน ดูเพิ่มเติมที่ [Run configurations](/th/guide/run)              |
+| Language server   | โปรเซสที่ให้บริการวิเคราะห์โค้ดสำหรับภาษานั้นๆ ดูเพิ่มเติมที่ [ภาษาที่รองรับ](/th/languages/index) |

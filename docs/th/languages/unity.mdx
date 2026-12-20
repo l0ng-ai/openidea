@@ -1,0 +1,188 @@
+---
+title: "Unity"
+description: "ใช้ OpenIDEA เป็น external script editor ของ Unity, เปิดดูโปรเจกต์ Unity และจัดการไฟล์ .meta ให้ตรงกับ asset ของคุณ"
+---
+
+OpenIDEA จะจดจำโฟลเดอร์ว่าเป็นโปรเจกต์ Unity เมื่อมีโฟลเดอร์ `Assets` และไฟล์ `ProjectSettings/ProjectVersion.txt` โดยจะเปิดสคริปต์ที่ Unity ส่งมาให้ ซ่อนแคชของ Unity ย้ายไฟล์ `.meta` ไปพร้อมกับ asset และใช้ C# language server สำหรับระบบวิเคราะห์โค้ด แพ็กเกจ OpenIDEA สำหรับ Unity จะระบุ OpenIDEA เป็น external script editor และสร้างไฟล์โปรเจกต์ C# ที่ language server ใช้อ่าน
+
+## ติดตั้งแพ็กเกจ OpenIDEA
+
+<Steps>
+  <Step title="เพิ่มแพ็กเกจ">
+    แพ็กเกจนี้ต้องการ Unity 2021.3 ขึ้นไป ใน Unity ให้เปิด **Window › Package Manager** คลิก **+** แล้วเลือก **Install package from git URL…** จากนั้นป้อน:
+
+    ```text
+    https://github.com/l0ng-ai/openidea-unity.git#stable
+    ```
+
+    `stable` คือรีลีสล่าสุด Unity จะบันทึก commit ที่ติดตั้งไว้ใน `Packages/packages-lock.json`: หากต้องการอัปเดตเป็นรีลีสใหม่ ให้ติดตั้งด้วยที่อยู่เดิมอีกครั้ง
+
+    แพ็กเกจนี้พัฒนาใน [l0ng-ai/openidea-unity](https://github.com/l0ng-ai/openidea-unity) และกำหนดเวอร์ชันแยกต่างหาก Unity จำเป็นต้องมี [Git](https://git-scm.com) อยู่บน `PATH` เพื่อติดตั้ง หรือคุณสามารถเพิ่ม URL เดียวกันนี้ลงใน `Packages/manifest.json` เป็นค่าของ `"com.openidea.ide"` ภายใต้ `dependencies` ก็ได้
+
+  </Step>
+  <Step title="เลือก OpenIDEA">
+    เปิด **Edit › Preferences › External Tools** (บน macOS คือ **Unity › Settings** หรือ **Unity › Preferences** แล้วเลือก **External Tools**) และเลือก **OpenIDEA** ภายใต้ **External Script Editor** หากไม่มีในรายการ ให้เลือก **Browse** แล้วเลือก `OpenIDEA.app` (macOS), `openidea.exe` (Windows) หรือ binary / AppImage ของ `openidea` (Linux)
+  </Step>
+  <Step title="สร้างไฟล์โปรเจกต์">
+    ภายใต้ **Generate .csproj files for** ให้ติ๊กเลือกประเภทแพ็กเกจที่คุณต้องการแก้ไข (**Embedded packages** และ **Local packages** จะถูกติ๊กไว้เป็นค่าเริ่มต้น) แล้วคลิก **Regenerate project files** สำหรับระบบสร้างโปรเจกต์ MSBuild ของ Unity เอง (Unity 7 ขึ้นไป หรือ **Enable MSBuild Compilation (Experimental)** ใน Unity 6.7) Unity จะสร้างไฟล์โปรเจกต์ให้เอง จึงไม่มีตัวเลือกให้ติ๊กหรือปุ่มสร้างใหม่
+  </Step>
+</Steps>
+
+ดับเบิลคลิกที่สคริปต์ในหน้าต่าง Project ของ Unity หรือตำแหน่งซอร์สใน Console แล้ว OpenIDEA จะเปิดโปรเจกต์ หรือโฟกัสหน้าต่างที่เปิดโปรเจกต์นั้นอยู่แล้ว เปิดไฟล์และวางเคอร์เซอร์ไว้ที่บรรทัดและคอลัมน์ดังกล่าว โดยแท็บอื่นที่เปิดอยู่จะยังคงอยู่ที่เดิม
+
+แพ็กเกจจะสร้างไฟล์ `<project>.slnx` และไฟล์ `.csproj` แบบ SDK-style หนึ่งไฟล์ต่อหนึ่ง assembly (`Assembly-CSharp.csproj`, `Assembly-CSharp-Editor.csproj` และหนึ่งไฟล์ต่อหนึ่ง assembly definition) ใน root ของโปรเจกต์ และลบ `<project>.sln` ที่แพ็กเกจ editor อื่นทิ้งไว้ ขณะที่เลือก OpenIDEA อยู่ Unity จะอัปเดตไฟล์เหล่านี้เมื่อคุณเพิ่ม ย้าย หรือลบสคริปต์ เพิ่ม assembly definition หรือเปลี่ยนแพ็กเกจ และ OpenIDEA จะรับการเปลี่ยนแปลงนั้นโดยไม่ต้องเปิดโปรเจกต์ใหม่ analyzer และ source generator ของ Unity จะถูกระบุเป็นรายการ `<Analyzer>` ทั้งนี้เมื่อใช้ระบบสร้างโปรเจกต์ MSBuild ของ Unity เอง (Unity 7 ขึ้นไป) แพ็กเกจจะทำหน้าที่เปิดไฟล์เท่านั้น
+
+แพ็กเกจจะค้นหา OpenIDEA ใน `/Applications`, `~/Applications` และผ่าน Spotlight บน macOS, ในโฟลเดอร์ติดตั้งระดับผู้ใช้และระดับเครื่องบน Windows และที่ `/usr/bin/openidea` หรือ AppImage ใน `~/Applications` หรือ `/opt` บน Linux โดยจะไม่ใช้คำสั่ง `openidea` ที่ติดตั้งแยกต่างหากซึ่งรับอาร์กิวเมนต์คนละรูปแบบ
+
+## กรณีไม่ใช้แพ็กเกจ
+
+หากไม่ใช้แพ็กเกจ Unity จะยังเปิดสคริปต์ใน OpenIDEA ได้ แต่จะไม่สร้างไฟล์โปรเจกต์ C# ให้ (ดู [ไฟล์โปรเจกต์ C#](#ไฟล์โปรเจกต์-c))
+
+<Steps>
+  <Step title="เปิด External Tools ใน Unity">
+    ใน Unity ให้เปิด **Edit › Preferences › External Tools** (บน macOS คือ **Unity › Settings** หรือ **Unity › Preferences** แล้วเลือก **External Tools**)
+  </Step>
+  <Step title="เลือก OpenIDEA">
+    ภายใต้ **External Script Editor** ให้เลือก **Browse** แล้วเลือกไฟล์โปรแกรมของ OpenIDEA (บน macOS คือ `OpenIDEA.app`)
+  </Step>
+  <Step title="ตั้งค่าอาร์กิวเมนต์">
+    ตั้งค่า **External Script Editor Args** เป็น:
+
+    ```text
+    $(ProjectPath) --file $(File) --line $(Line) --column $(Column)
+    ```
+
+    Unity จะใส่เครื่องหมายคำพูดครอบ path ของโปรเจกต์และไฟล์ที่ขยายค่าแล้วให้เอง รวมถึง path ที่มีช่องว่าง ดังนั้นห้ามใส่เครื่องหมายคำพูดซ้อนรอบ placeholder เอง
+
+  </Step>
+</Steps>
+
+การดับเบิลคลิกใน Unity จะเปิดสคริปต์ตามที่อธิบายไว้ข้างต้น
+
+### การทำงานของอาร์กิวเมนต์
+
+อาร์กิวเมนต์เหล่านี้เป็นของไฟล์โปรแกรมหลัก แพ็กเกจ OpenIDEA ก็เรียกเปิด OpenIDEA ด้วยชุดอาร์กิวเมนต์เดียวกันนี้:
+
+| อาร์กิวเมนต์                | ความหมาย                                                                                                                               |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| path แรก (`$(ProjectPath)`) | โฟลเดอร์โปรเจกต์ที่จะเปิด การระบุค่านี้เมื่อเปิดโปรแกรมใหม่จะเปิดเป็นโปรเจกต์ Unity แทนการเปิดไฟล์เดี่ยว                               |
+| `--file <path>`             | ไฟล์ที่จะเปิด path แบบสัมพัทธ์จะอ้างอิงกับโฟลเดอร์โปรเจกต์ หรือ working directory หากไม่ได้ระบุโปรเจกต์ และต้องเป็นไฟล์ที่มีอยู่จริง   |
+| `--line <n>`                | เลขบรรทัดแบบเริ่มจาก 1 ค่า `0` และ `-1` (สิ่งที่ Unity ส่งเมื่อไม่มีตำแหน่ง) หมายถึง "ไม่ทราบ": ไฟล์จะเปิดโดยไม่กำหนดตำแหน่งเคอร์เซอร์ |
+| `--column <n>`              | เลขคอลัมน์แบบเริ่มจาก 1 หากละไว้หรือไม่ทราบ เคอร์เซอร์จะไปอยู่ที่ต้นบรรทัด                                                             |
+
+สามารถใช้รูปแบบ `--file=...`, `--line=...` และ `--column=...` ได้เช่นกัน อาร์กิวเมนต์ที่ไม่ถูกต้องหรือไฟล์ที่ไม่มีอยู่จะถูกแจ้งเป็นข้อผิดพลาด หากไม่ระบุโฟลเดอร์โปรเจกต์ `--file` จะเปิดในหน้าต่างโปรเจกต์ที่เปิดอยู่ซึ่งมีไฟล์นั้น หรือเปิดใน LightEdit
+
+หากคุณเรียกไฟล์โปรแกรมด้วยตัวเอง ให้ใส่เครื่องหมายคำพูดครอบ path ตามกฎของ shell ที่ใช้ คำสั่ง `openidea` ที่ติดตั้งแยกต่างหากจะมีไวยากรณ์ต่างออกไป (`--line` และ `--column` มาก่อนชื่อไฟล์ และไม่มี `--file`) ดูเพิ่มเติมใน[บรรทัดคำสั่ง](/th/reference/cli)
+
+<Note>
+  บน Windows ให้รัน Unity และ OpenIDEA ด้วยสิทธิ์ระดับเดียวกัน (รันแบบ elevated ทั้งคู่ หรือไม่ elevated ทั้งคู่) หาก
+  OpenIDEA ที่เปิดอยู่ไม่ตอบสนองต่อการดับเบิลคลิก ให้ปิดแล้วเปิดทั้งสองโปรแกรมใหม่ด้วยสิทธิ์ที่ตรงกันแล้วลองอีกครั้ง
+</Note>
+
+## มุมมองโปรเจกต์ Unity
+
+เมื่อเปิดโปรเจกต์ Unity หน้าต่างเครื่องมือ **Project** จะสลับไปยังพาเนล **Unity** โดยโหนดรากจะแสดงเวอร์ชันของ editor ที่อ่านจาก `ProjectVersion.txt` (เช่น `Unity 6000.0.62f1`)
+
+พาเนล Unity จะซ่อนสิ่งต่อไปนี้:
+
+- ไฟล์ `.meta`
+- โฟลเดอร์ที่ถูกสร้างขึ้นที่ root ของโปรเจกต์: `Library`, `Temp`, `Obj`, `obj`, `Logs`, `Build`, `Builds`, `UserSettings`, `.vs`, `.idea`, `.vscode`
+- ไฟล์ solution และ project ที่ถูกสร้างขึ้นที่ root (`.csproj`, `.sln`, `.slnx` และไฟล์คล้ายกัน) รวมถึงโหนด solution และ project ที่ส่วนรองรับ C# เพิ่มเข้ามาสำหรับไฟล์เหล่านั้น
+
+หากต้องการแสดงไฟล์เหล่านี้ ให้เปิดเมนูตัวเลือกของพาเนลแล้วเปิด **Show Meta Files** หรือ **Show Generated Files** ภายใต้ **Appearance** ส่วนพาเนล **Project** และ **Project Files** จะแสดงทุกอย่างเสมอ
+
+`Assets` และ `Packages` เป็นโฟลเดอร์ซอร์ส และ `ProjectSettings` เป็นโฟลเดอร์ resources โฟลเดอร์ที่ถูกสร้างขึ้นตามรายการด้านบนจะถูกยกเว้นจากการทำดัชนี การค้นหา และการเฝ้าดูไฟล์ตั้งแต่ก่อนที่ Unity จะสร้างขึ้นมา เพื่อไม่ให้ `Library/PackageCache` ทำให้ IDE ช้าลงหรือโผล่มาในผลการค้นหา
+
+## Asset และไฟล์ .meta
+
+การทำงานกับไฟล์ของ asset ภายใต้ `Assets` จะรักษาความสอดคล้องของ metadata ของ Unity ไว้เสมอ:
+
+- **การเปลี่ยนชื่อและย้าย** จะย้ายไฟล์ `.meta` ไปพร้อมกับ asset ด้วย รวมถึงการย้ายไฟล์ที่เกิดจากการรีแฟกเตอร์
+- **การลบ** จะลบทั้ง asset และไฟล์ `.meta` ออกพร้อมกัน โดย Local History จะเก็บสำเนาไว้ทั้งคู่
+- **การคัดลอก** จะสร้าง GUID ใหม่ให้ไฟล์สำเนาและเขียนค่าอ้างอิงระหว่างไฟล์ที่คัดลอกใหม่ (ใน YAML asset แบบ text-serialized และในไฟล์ `.asmdef` / `.asmref`) เพื่อไม่ให้ไฟล์สำเนาชนกับต้นฉบับ ทั้งนี้ asset ที่จัดเก็บแบบ binary (เช่น prefab, scene, material ที่บันทึกในโหมด binary) ไม่สามารถคัดลอกด้วยวิธีนี้ได้ ต้องเปลี่ยนการ serialize asset ของ Unity เป็น **Force Text** ก่อน
+- โฟลเดอร์ `Assets` เองไม่สามารถย้าย คัดลอก หรือลบได้ และการเลือกเฉพาะไฟล์ `.meta` ในขณะที่ตัว asset ยังอยู่จะถูกปฏิเสธ: ให้เลือกที่ตัว asset แทน
+- ชื่อไฟล์ใหม่จะถูกตรวจสอบเทียบกับไฟล์ `.meta` ที่มีอยู่แล้วด้วย
+
+เมื่อ Git ถามว่าจะ add ไฟล์ใหม่ที่คุณสร้างใน IDE หรือไม่ ไฟล์ `.meta` ที่ Unity สร้างให้จะถูก add ไปพร้อมกันด้วย
+
+## ระบบวิเคราะห์โค้ด
+
+C# ในโปรเจกต์ Unity ใช้ language server เดียวกับโปรเจกต์ C# อื่น ๆ (Roslyn หรือ csharp-ls) ดูวิธีติดตั้งได้ที่ [C# และ .NET](/th/languages/csharp) โปรเจกต์ Unity จะถือเป็น workspace root สำหรับ server นี้ตั้งแต่ก่อนจะมีไฟล์ solution
+
+Server จะอ่านไฟล์ `.sln` / `.slnx` และ `.csproj` ที่ Unity สร้างขึ้น ดูวิธีสร้างไฟล์เหล่านี้ด้านล่าง หากยังไม่มีไฟล์เหล่านี้ พาเนล Unity จะแสดงข้อความ:
+
+> C# project files are missing. In Unity, select an external script editor in Preferences > External Tools, then regenerate project files.
+
+IDE จะตรวจจับเมื่อ Unity เขียนไฟล์เหล่านี้และโหลดใช้งานโดยไม่ต้องเปิดโปรเจกต์ใหม่
+
+การใช้ **Navigate › Declaration or Usages** บนประเภทของ Unity เช่น `MonoBehaviour` จะเปิดซอร์สโค้ดที่ decompile แล้วแบบอ่านอย่างเดียว ไฟล์ที่ decompile จะไม่ถูกตรวจหาข้อผิดพลาด เนื่องจากมักใช้ C# เวอร์ชันภาษาต่างจากโปรเจกต์ของคุณ
+
+### ไฟล์โปรเจกต์ C#
+
+[แพ็กเกจ OpenIDEA](#ติดตั้งแพ็กเกจ-openidea) จะสร้างและอัปเดตไฟล์ solution และ project ให้ ก่อนหน้า Unity 7 (เว้นแต่จะเปิดการคอมไพล์ MSBuild แบบทดลอง) Unity จะเขียนไฟล์เหล่านี้ผ่านแพ็กเกจ editor เท่านั้น และเขียนให้เฉพาะ editor ที่เลือกภายใต้ **External Script Editor** ดังนั้นหากไม่ใช้แพ็กเกจของ OpenIDEA คุณสามารถสร้างไฟล์ด้วยแพ็กเกจ [Visual Studio Editor](https://docs.unity3d.com/Packages/com.unity.ide.visualstudio@2.0/manual/index.html) (เวอร์ชัน 2.0.20 ขึ้นไป) แทนได้: โดยเมื่อติดตั้ง [VS Code](https://code.visualstudio.com) ไว้แล้ว ให้เลือก **Visual Studio Code** คลิก **Regenerate project files** แล้วค่อยสลับกลับมาเป็น OpenIDEA ทั้งนี้ไฟล์เหล่านี้จะไม่อัปเดตขณะเลือก OpenIDEA ไว้ ส่วนกรณีที่ใช้ระบบสร้างโปรเจกต์ MSBuild ของ Unity เอง Unity จะเขียนไฟล์โปรเจกต์ให้เองและไม่มีปุ่ม **Regenerate project files** จึงไม่จำเป็นต้องใช้แพ็กเกจใด ๆ เลย
+
+สิ่งที่ใช้งานได้เมื่อมีไฟล์เหล่านี้: language server จะโหลดทั้ง solution, แยกแยะประเภท `UnityEngine` และ `UnityEditor` รวมถึง assembly ของโปรเจกต์เอง (assembly definition จะเป็น project reference), รายงานข้อผิดพลาดและคำเตือนเหมือนโปรเจกต์ C# ทั่วไป และ **Navigate › Declaration or Usages** จะไปยังประเภทของ Unity ที่ decompile หรือไปยังซอร์สของคุณใน assembly อื่นได้ พฤติกรรมนี้ครอบคลุมด้วย fixture `unity-app` ซึ่งชุดทดสอบของแพ็กเกจ OpenIDEA ใช้ตรวจเทียบผลลัพธ์ ดูเพิ่มเติมที่[ข้อจำกัด](#ข้อจำกัด)
+
+### Unity message และ serialized field
+
+Unity เรียกใช้เมธอด message เช่น `Awake`, `Start`, `Update`, `OnCollisionEnter` และ `OnValidate` ตามชื่อ และกำหนดค่าให้ฟิลด์ `[SerializeField]` ใน Inspector โดย Roslyn ทราบเรื่องนี้จาก Microsoft.Unity.Analyzers ซึ่ง `.csproj` ที่สร้างขึ้นจะระบุไว้เป็นรายการ `<Analyzer>` เมื่อมีตัวนี้ เมธอดเหล่านั้นจะไม่ถูกทำให้เป็นสีเทาว่าไม่ได้ใช้งาน ฟิลด์เหล่านั้นจะไม่ถูกฟ้องว่าไม่เคยถูกกำหนดค่าหรือสามารถทำเป็น read-only ได้ และ analyzer จะเพิ่มการวินิจฉัย `UNT` ของตัวเองเข้ามาด้วย (เช่น Unity message ที่ว่างเปล่า) ส่วนสมาชิกที่ไม่มีส่วนใดเรียกใช้จริงยังคงเป็นสีเทาตามเดิม
+
+Analyzer นี้มากับส่วนขยาย **Unity** ของ Microsoft สำหรับ VS Code (`visualstudiotoolsforunity.vstuc`): เมื่อติดตั้งส่วนขยายนี้ไว้ แพ็กเกจ OpenIDEA จะระบุมันลงในโปรเจกต์เช่นเดียวกับที่แพ็กเกจ Visual Studio Editor ทำ โดยคุณไม่จำเป็นต้องใช้ VS Code แก้ไขโค้ดเลย
+
+หาก Unity message ยังเป็นสีเทา ให้ค้นหา `Microsoft.Unity.Analyzers` ในไฟล์ `.csproj` ที่สร้างขึ้น หากไม่พบ ให้ติดตั้งส่วนขยาย Unity ใน VS Code แล้วคลิก **Regenerate project files** (ดู[ด้านบน](#ติดตั้งแพ็กเกจ-openidea)) หากไม่ได้ใช้แพ็กเกจ OpenIDEA ให้เลือก **Visual Studio Code** สร้างไฟล์โปรเจกต์ใหม่ แล้วสลับกลับมาเป็น OpenIDEA ตามที่อธิบายไว้ใน[ไฟล์โปรเจกต์ C#](#ไฟล์โปรเจกต์-c)
+
+## ควบคุม Unity Editor
+
+เมื่อมีแพ็กเกจ OpenIDEA สำหรับ Unity IDE สามารถสั่ง refresh, play, pause และ step ตัว Unity Editor ที่เปิดโปรเจกต์นี้อยู่ได้
+
+1. เพิ่มแพ็กเกจ เมื่อโปรเจกต์ยังไม่มี ด้านบนของพาเนล Unity จะมีปุ่ม **Add Package** หรือสั่ง **Add or Update OpenIDEA Package** ใน **Find Action…** และในเมนูของไอคอน Unity บนแถบเครื่องมือก็ได้ผลเช่นเดียวกัน คำสั่งนี้จะเพิ่มหนึ่งบรรทัดใน `Packages/manifest.json` ซึ่งคุณสามารถเลิกทำได้และควร commit ไปพร้อมกับโปรเจกต์ จากนั้น Unity จะดาวน์โหลดแพ็กเกจเมื่อคุณสลับไปที่หน้าต่างของมัน (Unity ต้องมี [Git](https://git-scm.com) บน `PATH` สำหรับขั้นตอนนี้)
+
+   ต้องใช้เวอร์ชัน 1.1.0 ขึ้นไป เนื่องจากเวอร์ชัน 1.0.0 ไม่สามารถสั่งควบคุมได้ สำหรับเวอร์ชันเก่ากว่าที่เพิ่มผ่าน git URL พาเนลจะเสนอปุ่ม **Update Package** ส่วนแพ็กเกจที่อยู่ในโฟลเดอร์ `Packages` ของโปรเจกต์, มาจาก path `file:`, จาก fork หรือจาก revision ที่ไม่ได้ติดแท็ก IDE จะไม่เข้าไปแก้ไข และใน Restricted Mode IDE จะไม่เสนอคำสั่งเหล่านี้
+
+   หากต้องการเพิ่มใน Unity แทน ให้เปิด **Window › Package Manager** คลิก **+** เลือก **Install package from git URL…** แล้วป้อน:
+
+   ```text
+   https://github.com/l0ng-ai/openidea-unity.git#stable
+   ```
+
+   `stable` คือรีลีสล่าสุด Unity จะบันทึก commit ที่ติดตั้งไว้ใน `Packages/packages-lock.json`: หากต้องการอัปเดตเป็นรีลีสใหม่ ให้ติดตั้งด้วยที่อยู่เดิมอีกครั้ง
+
+2. เลือก OpenIDEA ภายใต้ **External Script Editor** ในการตั้งค่า **External Tools** ของ Unity แพ็กเกจจะรับคำสั่งเฉพาะขณะที่เลือก OpenIDEA อยู่เท่านั้น
+
+แถบเครื่องมือหลักของโปรเจกต์ Unity จะแสดงตัวควบคุมเหล่านี้ข้างวิดเจ็ต run:
+
+| ตัวควบคุม                    | การทำงาน                                                                                                                                                                        |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Play or Stop in Unity**    | เข้าหรือออกจากโหมด Play ปุ่มนี้จะปิดใช้งานเมื่อสคริปต์มี compile error                                                                                                          |
+| **Pause or Resume in Unity** | หยุดชั่วคราวหรือเล่นต่อในโหมด Play                                                                                                                                              |
+| **Step One Frame in Unity**  | เลื่อนโหมด Play ไปข้างหน้าหนึ่งเฟรมแล้วหยุดชั่วคราว                                                                                                                             |
+| ไอคอน Unity                  | แสดงจุดสีเขียวเมื่อ IDE เชื่อมต่ออยู่ เมนูของปุ่มมี **Refresh Unity Assets** ซึ่งจะบันทึกไฟล์ทั้งหมดและให้ Unity import การเปลี่ยนแปลงและคอมไพล์ รวมถึงเปิดหน้าตั้งค่าของ Unity |
+
+ปุ่มเหล่านี้จะอัปเดตสถานะตาม Unity แม้ตอนที่คุณกด Play ในฝั่ง Unity เอง ปุ่มจะปิดลงชั่วครู่ขณะที่ Unity โหลดสคริปต์ใหม่และกลับมาเองโดยอัตโนมัติ หากปุ่มยังคงปิดอยู่ ให้เลื่อนเมาส์ไปชี้เพื่อดูสาเหตุ คำสั่งทั้งหมดนี้เป็น action: สามารถเรียกใช้จาก **Find Action…** หรือตั้งคีย์ลัดใน **Settings › Keymap** ได้
+
+หลังจากคุณบันทึกไฟล์ภายใต้ `Assets` หรือ `Packages` IDE จะสั่งให้ Unity รีเฟรช การตั้งค่า **Auto Refresh** ของ Unity เองยังคงมีผล: หากปิดไว้ จะมีเพียง **Refresh Unity Assets** เท่านั้นที่สั่งรีเฟรช หากต้องการปิดการรีเฟรชหลังบันทึกไฟล์ ให้นำเครื่องหมายถูกออกจาก **Refresh Unity assets after saving a file** ใน **Settings › Languages & Frameworks › Unity**
+
+แพ็กเกจจะรับฟังเฉพาะบน loopback interface เท่านั้น คอมพิวเตอร์เครื่องอื่นจึงไม่สามารถควบคุม Unity ได้ ใน[การพัฒนาระยะไกล](/th/guide/remote/ssh) IDE จะควบคุม Unity Editor ที่รันอยู่บนโฮสต์ระยะไกล
+
+## การดีบัก
+
+OpenIDEA เลือก debugger ให้อัตโนมัติจาก `ProjectSettings/ProjectVersion.txt`:
+
+- **Unity 7 (CoreCLR, `7000+`)**: attach ด้วย `netcoredbg` (ตัวดีบัก .NET เดียวกับที่ใช้สำหรับโปรเจกต์ C#) โดยใช้ process ID ของ Editor จาก `Library/EditorInstance.json` ให้สลับ editor เป็น **Debug Mode** ก่อน ไม่จำเป็นต้องติดตั้ง Mono หากยังไม่มี `netcoredbg` OpenIDEA จะขึ้นหน้าต่างให้ติดตั้ง (หรือติดตั้งใน **Settings › Languages & Frameworks › Language Servers**)
+- **Unity 6 และเก่ากว่า (Mono)**: attach ด้วย [Unity debugger](https://github.com/Unity-Technologies/vscode-unity-debug) (`unity-debug`) ให้เปิดใช้งาน **Editor Attaching** (ใน **External Tools**) และสลับ editor เป็น **Debug Mode** นอกเหนือจาก Windows จำเป็นต้องมี [Mono](https://www.mono-project.com) พร้อม `mono` บน `PATH`
+
+ขั้นตอนการ attach:
+
+1. ใน OpenIDEA ให้เลือก **Attach Debugger** จากเมนูแถบเครื่องมือ Unity, เลือก run configuration **Unity Editor** แล้วคลิก **Debug** หรือรัน **Attach to Unity Process** จาก **Find Action…**
+2. เลือกโปรเซสของ editor ในรายการที่เปิดขึ้นมา (กด **Refresh** หากรายการว่าง) แล้วคลิก **Attach**
+
+Breakpoint ในสคริปต์ C# ของคุณจะทำงานเหมือนในเซสชันดีบักทั่วไป การหยุดเซสชันจะตัดการเชื่อมต่อโดยไม่ปิด Unity รายการจะแสดงเฉพาะโปรเซสของ Unity Editor เท่านั้น ไม่รวม Unity Hub และ player build
+
+## ข้อจำกัด
+
+- ไฟล์โปรเจกต์ C# ถูกสร้างขึ้นใน Unity โดยแพ็กเกจ OpenIDEA (ดู[ด้านบน](#ติดตั้งแพ็กเกจ-openidea)) ตัว IDE ไม่ได้สร้างไฟล์เหล่านี้เอง
+- ตัวสร้างไฟล์ของแพ็กเกจผ่านการทดสอบโดยไม่มี Unity โดยเทียบกับ stub ของ Unity API และ fixture `unity-app` ซึ่งระบุ Microsoft.Unity.Analyzers ไว้ ทั้งนี้ยังไม่ครอบคลุม source generator ของ Unity และไฟล์ของแพ็กเกจ Rider Editor
+- Debugger สามารถ attach เข้ากับ Unity Editor ที่กำลังรันอยู่เท่านั้น (ดูด้านบน) ยังไม่รองรับการ attach เข้ากับ player build
+- ไม่มีการตรวจสอบเฉพาะทางของ Unity นอกเหนือจาก analyzer เหล่านั้น และไม่มี run configuration เฉพาะทางของ Unity
+- ไฟล์ ShaderLab (`.shader`) และ HLSL (`.hlsl`, `.cginc`, `.compute`) รองรับเฉพาะการไฮไลต์ไวยากรณ์ คอมเมนต์ และการเยื้องบรรทัดเท่านั้น ไม่มี language server จึงไม่มีการเติมโค้ด การนำทาง หรือการตรวจข้อผิดพลาด
+- การเปิดไฟล์จาก Unity ใช้งานได้เฉพาะโปรเจกต์บนเครื่อง (local) เท่านั้น ไม่รองรับโปรเจกต์ใน WSL

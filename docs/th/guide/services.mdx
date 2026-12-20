@@ -1,0 +1,170 @@
+---
+title: "Docker และ Services"
+description: "จัดการ run configurations, Docker containers, images และโปรเจกต์ Compose ในหน้าต่างเครื่องมือ Services และ deploy ไฟล์ผ่าน SFTP"
+---
+
+หน้าต่างเครื่องมือ **Services** (`⌘8` / `Alt+8`) รวบรวมสิ่งที่กำลังทำงานอยู่ทั้งหมดไว้ด้วยกัน ได้แก่ run configurations, การเชื่อมต่อ Docker และ registries นอกจากนี้ผลลัพธ์ของ HTTP client และฐานข้อมูลจะแสดงเป็นแท็บเพิ่มเติมที่นี่เมื่อคุณใช้งาน (ดู [HTTP Client](/th/guide/http-client) และ [ฐานข้อมูล](/th/guide/database))
+
+## หน้าต่างเครื่องมือ Services
+
+ด้านซ้ายเป็นโครงสร้างแบบต้นไม้ (tree) ส่วนด้านขวาแสดงรายละเอียดของรายการที่เลือก (คอนโซล, บันทึก log หรือแดชบอร์ด) แถบเครื่องมือมีปุ่ม **+** (**Add Service**, `⌘N` / `Alt+Insert` ขณะที่โฟกัสอยู่ที่ tree), **Expand All**, **Collapse All**, **View Options** และคำสั่งสำหรับรายการที่เลือก หากเลือกหลายแถวพร้อมกัน คุณสามารถสั่งรันคำสั่งกับทุกรายการได้ โดยจะแสดงเฉพาะคำสั่งที่ใช้ร่วมกันได้เท่านั้น
+
+**Add Service** (ปุ่ม **+** หรือคลิกขวาที่พื้นที่ว่าง) มีตัวเลือกดังนี้:
+
+- **Run Configuration Type**: เพิ่มกลุ่มสำหรับ configuration ประเภทนั้น
+- **Docker Registry…**
+- **Docker Connection…**
+
+### Run configurations
+
+เฉพาะประเภทที่คุณเพิ่มเท่านั้นที่จะมาแสดงที่นี่: เลือก **Add Service › Run Configuration Type** โดยแต่ละประเภทจะเป็นหนึ่งกลุ่มและคงอยู่จนกว่าคุณจะลบออกด้วย **Remove from Services** การลบประเภทหรือลบ configuration เดี่ยวจะมีผลทันทีแม้ขณะที่กำลังรันอยู่ โดยการรันจะย้ายไปยังหน้าต่างเครื่องมือ Run เพื่อให้ยังคงเข้าถึงคอนโซลได้ การรัน configuration ของประเภทที่ไม่ได้เพิ่มไว้จะยังคงแสดงผลลัพธ์ในหน้าต่างเครื่องมือ Run หรือ Debug ตามปกติ
+
+- คำสั่งระดับกลุ่ม: **Run All**, **Restart All**, **Stop All**, **Open in Browser**
+- คำสั่งระดับ configuration: **Run** (หรือ **Rerun**), **Debug**, **Stop**, **Open in Browser**, **Update Application** (สำหรับ configuration ที่รองรับ)
+- เมนูบริบท: **Show in Run Tool Window**, **Show in Debug Tool Window**, **Edit Configuration…**, **Remove from Services**
+
+configuration ที่รันจากที่นี่จะแสดงคอนโซลในแผงรายละเอียด ส่วน configuration ที่ดีบักจากที่นี่จะแสดงตัวดีบักทั้งหมดตรงนั้น (Threads & Variables, Console, Memory) และเมื่อชน breakpoint หน้าต่างเครื่องมือ Services จะยังคงแสดงอยู่ด้านหน้า คุณสามารถจัดลำดับ configuration ภายในกลุ่มด้วยการลากหรือใช้ **Move Up** / **Move Down** โดยลำดับจะถูกบันทึกแยกตามโปรเจกต์
+
+## Docker
+
+OpenIDEA ควบคุม Docker ผ่าน `docker` CLI ดังนั้นเครื่องมือใดๆ ที่มีคำสั่ง `docker` ที่ใช้งานได้จึงใช้ได้ทั้งหมด ไม่ว่าจะเป็น Docker Desktop, OrbStack, Colima, Rancher Desktop หรือ Docker Engine ทั่วไป ระบบจะค้นหา `docker` จาก `OPENIDEA_DOCKER`, ใน `PATH` และในโฟลเดอร์ติดตั้งมาตรฐานของเครื่องมือเหล่านั้น
+
+### การเชื่อมต่อ (Connections)
+
+หากยังไม่ได้ตั้งค่าใดๆ Services จะไม่แสดงการเชื่อมต่อ Docker วิธีเพิ่มการเชื่อมต่อ (การเชื่อมต่อแรกมักเชื่อมต่อไปยังค่าเริ่มต้นของ Docker CLI: `DOCKER_HOST` หรือ context ปัจจุบัน) ให้เลือก **Add Service › Docker Connection…**:
+
+| ช่องข้อมูล                         | ตัวเลือก                                                                                                                                                                                                                                                                                                                                                                |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Name:**                          | ชื่อที่แสดงใน tree                                                                                                                                                                                                                                                                                                                                                      |
+| **Connect to Docker daemon with:** | **Docker CLI default (DOCKER_HOST / current context)**, **Unix socket** (พาธของ socket หรือ Engine API URL เช่น `npipe://`), **TCP / SSH host** (`tcp://host:2376` หรือ `ssh://user@host` พร้อมโฟลเดอร์ใบรับรอง TLS ที่เก็บ `ca.pem`, `cert.pem` และ `key.pem` เป็นตัวเลือกเสริม) หรือ **Docker context** (ชื่อ context เช่น `desktop-linux`, `orbstack` หรือ `colima`) |
+
+คลิกขวาที่การเชื่อมต่อเพื่อเลือก **Edit Connection…** หรือ **Remove Connection** การเชื่อมต่อจะถูกเก็บแยกตาม host ไม่ใช่ตามโปรเจกต์: หน้าต่าง remote จะเก็บการเชื่อมต่อไว้บนเครื่องปลายทางและสื่อสารกับ Docker daemon ของเครื่องนั้น tree จะอัปเดตแบบเรียลไทม์จาก `docker events` และหาก daemon ยังไม่ทำงาน Services จะลองเชื่อมต่อใหม่ทุกๆ 10 วินาที
+
+### Registries
+
+**Add Service › Docker Registry…** ใช้บันทึกข้อมูลรับรองสำหรับ registry (**Address:** เช่น `docker.io`, `ghcr.io` หรือ `registry.example.com:5000`, **Username:**, **Password:**) ใช้ **Test Connection** ในหน้าต่างตั้งค่า หรือ **Test Login** บนโหนดของ registry เมื่อคุณ pull อิมเมจจาก registry นั้น OpenIDEA จะล็อกอินด้วยข้อมูลรับรองเหล่านี้ใน Docker config ชั่วคราว เพื่อไม่ให้ไฟล์ `~/.docker/config.json` ของคุณถูกแก้ไข
+
+### สิ่งที่แสดงใน tree
+
+ภายใต้แต่ละการเชื่อมต่อจะแสดงรายการตามลำดับ:
+
+- โปรเจกต์ Compose เป็นอันดับแรก (`Docker-compose: <project>` พร้อมจำนวน service ที่กำลังทำงาน) ตามด้วย **Dev Containers**, **Containers**, **Images**, **Networks** และ **Volumes**
+- **View Options** ใช้ซ่อนหรือแสดง **Stopped Containers** และ **Untagged Images** (ทั้งสองอย่างแสดงเป็นค่าเริ่มต้น)
+
+| รายการ           | เมนูบริบท                                                                                                                                                                                                                     |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Container        | **Start**, **Stop**, **Restart**, **Pause** / **Unpause**, **Dashboard**, **Show Log**, **Open Log in Editor**, **Show Processes**, **Inspect**, **Create Terminal**, **Copy Container ID**, **Copy Image Name**, **Delete…** |
+| โปรเจกต์ Compose | **Start**, **Stop**, **Restart**, **Compose Down**                                                                                                                                                                            |
+| Image            | **Dashboard**, **Show Layers**, **Inspect**, **Pull Again**, **Copy Image ID**, **Delete…**                                                                                                                                   |
+| Volume, network  | **Dashboard**, **Inspect**, **Delete…**                                                                                                                                                                                       |
+| Connection       | **Refresh**, **Pull Image…**, **View Options**, **Prune**                                                                                                                                                                     |
+
+**Create Terminal** จะเปิดแท็บ [เทอร์มินัล](/th/guide/terminal) ภายในคอนเทนเนอร์ที่กำลังทำงานอยู่ (`bash` หากมี มิฉะนั้นจะใช้ `sh`)
+
+**Prune** จะลบรายการต่อไปนี้หลังการยืนยัน: **Stopped Containers**, **Dangling Images**, **Unused Images**, **Unused Volumes**, **Unused Networks** หรือ **Everything Unused (System Prune)** โหนดแต่ละกลุ่มก็มีเมนู prune ของตัวเองเช่นกัน
+
+การทำงานที่ใช้เวลานาน (pull, prune, Compose) จะแสดงแถบความคืบหน้าที่ด้านบนพร้อมปุ่ม **Cancel** โดยจะรันคำสั่ง Docker ได้ทีละหนึ่งรายการ
+
+### รายละเอียด (Details)
+
+การเลือกรายการจะแสดงแท็บต่างๆ ในแผงรายละเอียด:
+
+- **โปรเจกต์ Compose**: **Dashboard** (ภาพรวมโปรเจกต์, services พร้อมการใช้ทรัพยากรแบบเรียลไทม์, named volumes ที่โปรเจกต์สร้างขึ้นพร้อมพื้นที่ดิสก์ที่ใช้จริง)
+- **Container**: **Dashboard** (ภาพรวม, การใช้ทรัพยากรแบบเรียลไทม์, port bindings ที่คลิกเปิดในเบราว์เซอร์ได้, mounts พร้อมพื้นที่ดิสก์ของ volume แบบเรียลไทม์, networks, environment variables, labels), **Log** (1,000 บรรทัดล่าสุด ติดตามต่อเนื่องขณะคอนเทนเนอร์ทำงาน พร้อม **Timestamps**), **Processes** (`docker top`) และ **Inspect** (JSON ดิบ)
+- **Image**: **Dashboard** (tags, คอนเทนเนอร์ที่ใช้งานอยู่, environment, labels), **Layers** และ **Inspect**
+- **Volume** และ **network**: **Dashboard** (รวมถึงพื้นที่ดิสก์ของ volume แบบเรียลไทม์) และ **Inspect**
+
+**Open Log in Editor** จะเปิดบันทึก log ในแท็บเอดิเตอร์พร้อมเครื่องมือ **Timestamps**, **Soft-wrap**, **Find in Logs** และ **Clear**
+
+## ไฟล์ Dockerfile และ Compose
+
+OpenIDEA รู้จักไฟล์ `Dockerfile`, `Containerfile`, `Dockerfile.<name>`, `*.dockerfile` และ `*.containerfile` รวมถึงไฟล์ Compose (YAML ที่มีชื่อประกอบด้วย `compose` หรือมีเนื้อหาเหมือนไฟล์ Compose) สำหรับไฟล์ที่ตรวจพบจากเนื้อหา จะมีแบนเนอร์ให้คุณเลือก **Not a Compose file** หรือ **Keep as Docker Compose**
+
+ใน gutter จะแสดงไอคอนสำหรับรัน:
+
+- บนบรรทัด `FROM` ของ Dockerfile: **Run '…'** (สร้างอิมเมจ เริ่มต้นคอนเทนเนอร์ในพื้นหลัง และเปิดใน **Services** พร้อม log) และ **Build Image '…'** สำหรับ stage สุดท้าย หรือ **Build Stage '…'** สำหรับ intermediate stage ที่มีชื่อ
+- ในไฟล์ Compose: **Compose Up (All Services)** ที่ `services:` และ **Compose Up '…'** ที่แต่ละ service
+- **Modify Run Configuration…** เปิด configuration ที่สร้างขึ้นเพื่อให้คุณบันทึกและแก้ไขได้
+
+tag ของอิมเมจจะถูกสร้างจากชื่อโฟลเดอร์ (`My App` จะกลายเป็น `my-app:latest`) การรันจาก gutter จะใช้การเชื่อมต่อ Docker ตัวแรก คำสั่ง **Compose Up** ก็ทำงานแบบเดียวกันจากตำแหน่งเคอร์เซอร์
+
+## Docker run configurations
+
+**Run › Edit Configurations…** มีกลุ่ม **Docker** ซึ่งประกอบด้วย 3 ประเภท โดยแต่ละประเภทมีช่อง **Server** สำหรับเลือกการเชื่อมต่อ Docker ผลลัพธ์จะแสดงในหน้าต่างเครื่องมือ Run
+
+<AccordionGroup>
+  <Accordion title="Dockerfile">
+    สร้างอิมเมจ และเมื่อเลือก **Run built image** จะรันคอนเทนเนอร์จากอิมเมจนั้น โดยค่าเริ่มต้นคอนเทนเนอร์จะรันในพื้นหลัง (**Run in the background (-d)** ถูกเลือกไว้): การ build และการ start เป็นสองขั้นตอนแยกกัน หน้าต่าง Run จะเก็บผลลัพธ์การ build ไว้ และเมื่อคำสั่งเสร็จสิ้น คอนเทนเนอร์จะทำงานอยู่ใน Docker daemon ขณะที่หน้าต่างเครื่องมือ **Services** เปิดขึ้นแสดงแท็บ **Log** ของคอนเทนเนอร์นั้น การปิดหน้าต่างหรือ IDE จะไม่หยุดการทำงานของคอนเทนเนอร์ หากต้องการรันแบบ attached ให้ยกเลิกการเลือกตัวเลือกนี้ ซึ่งการกด **Stop** จะรัน `docker stop` ส่วนคอนเทนเนอร์ที่รันในพื้นหลังให้หยุดจากหน้าต่างเครื่องมือ **Services**
+
+    **Server** ใช้เลือก Docker daemon สำหรับทั้งการ build และ run (`docker` CLI จะได้รับ `DOCKER_HOST` ของการเชื่อมต่อนั้น): เมื่อใช้การเชื่อมต่อระยะไกล อิมเมจจะถูก build บน daemon ระยะไกลโดยตรง จึงไม่จำเป็นต้องมี daemon ในเครื่องตัวเอง มีเพียง `docker` CLI เท่านั้น
+
+    ช่องตั้งค่าได้แก่ **Dockerfile** (สัมพัทธ์กับรูทโปรเจกต์), **Context folder**, **Image tag**, **Build stage**, **Build args** (`KEY=value; OTHER=value`), **Build options** (เช่น `--no-cache --platform linux/amd64`), **Run built image**, **Command** รวมถึงช่องตั้งค่าคอนเทนเนอร์ด้านล่าง
+
+  </Accordion>
+  <Accordion title="Docker Image">
+    รันคอนเทนเนอร์จากอิมเมจ โดยรันในพื้นหลังเป็นค่าเริ่มต้นและเปิดใน **Services** เช่นเดียวกัน: **Image ID or name**, **Pull the image before running**, **Command** รวมถึงช่องตั้งค่าคอนเทนเนอร์ด้านล่าง
+  </Accordion>
+  <Accordion title="Docker Compose">
+    เริ่มต้นการทำงานของ Compose services: **Compose files** (คั่นด้วย `;`), **Services** (เว้นว่างเพื่อรันทั้งหมด), **Project name**, **Run in the background (-d)**, **Build images before starting (--build)**, **Up options** การหยุดการรันแบบ attached จะรัน `docker compose down`
+  </Accordion>
+</AccordionGroup>
+
+ช่องตั้งค่าคอนเทนเนอร์: **Container name**, **Bind ports** (`8080:80, 5005:5005`), **Bind mounts** (`./data:/data; cache:/root/.cache`), **Container environment**, **Run options** (เช่น `--rm --network host`) ก่อนการรันแต่ละครั้ง คอนเทนเนอร์เดิมที่มีชื่อเดียวกันจะถูกลบออก การกด **Stop** สำหรับการรันแบบ attached จะรัน `docker stop` ส่วนคอนเทนเนอร์ในพื้นหลังให้หยุดจาก **Services**
+
+## Deployment (SFTP)
+
+Deployment ใช้คัดลอกไฟล์โปรเจกต์ไปยังเซิร์ฟเวอร์ หรือไปยังโฟลเดอร์ในเครื่องหรือโฟลเดอร์ที่เมาท์ไว้ ตั้งค่าได้ที่ **Settings › Build, Execution, Deployment › Deployment** และเรียกใช้คำสั่งได้จาก **Tools › Deployment** รวมถึงเมนูย่อย **Deployment** ในเมนูบริบทของมุมมอง Project, เอดิเตอร์ และแท็บเอดิเตอร์
+
+### ตั้งค่าเซิร์ฟเวอร์
+
+<Steps>
+  <Step title="สร้าง SSH configuration">
+    เซิร์ฟเวอร์ SFTP เชื่อมต่อผ่าน SSH configuration จาก **Settings › Tools › SSH Configurations** (host, port, user
+    และรหัสผ่าน, key pair หรือ OpenSSH config และ agent) ดูเพิ่มเติมที่ [SSH](/th/guide/remote/ssh)
+  </Step>
+  <Step title="เพิ่มเซิร์ฟเวอร์">
+    ใน **Deployment** คลิก **Add** ในแท็บ **Connection** กำหนด **Name**, **Type** (**SFTP** หรือ **Local or mounted
+    folder**), **SSH configuration**, **Root path** และ **Web server URL** (ถ้ามี) แล้วคลิก **Test Connection**
+  </Step>
+  <Step title="จับคู่พาธ (Map paths)">
+    ในแท็บ **Mappings** ให้จับคู่ **Local path** (สัมพัทธ์กับรูทโปรเจกต์ หากเว้นว่างหมายถึงทั้งโปรเจกต์) กับ
+    **Deployment path** (สัมพัทธ์กับ root path) และ **Web path** (ถ้ามี) ในแท็บ **Excluded Paths**
+    ให้ระบุพาธปลายทางที่ไม่ต้องการให้แตะต้องเลย
+  </Step>
+  <Step title="ตั้งค่าเริ่มต้น">
+    เลือกเซิร์ฟเวอร์แล้วคลิก **Use as Default** คำสั่งประเภท "to default server"
+    และการอัปโหลดอัตโนมัติจะใช้เซิร์ฟเวอร์นี้
+  </Step>
+</Steps>
+
+หน้า **Options** ภายใต้ Deployment มีตัวเลือกดังนี้:
+
+| ตัวเลือก                                                     | ค่าเริ่มต้น                                                 |
+| ------------------------------------------------------------ | ----------------------------------------------------------- |
+| **Exclude items by name**                                    | `.git;.svn;.hg;.idea;.openidea;.DS_Store;*.pyc;__pycache__` |
+| **Upload changed files automatically to the default server** | **Never** (หรือ **On explicit save action**, **Always**)    |
+| **Delete remote files when local are deleted**               | ปิด                                                         |
+| **Preserve files timestamps**                                | เปิด                                                        |
+
+การอัปโหลดอัตโนมัติจะทำงานเฉพาะในโปรเจกต์ที่เชื่อถือได้ (trusted projects) เท่านั้น การถ่ายโอนอัตโนมัติที่ล้มเหลวจะถูกแจ้งเตือน ส่วนที่สำเร็จจะทำงานเงียบๆ
+
+### ถ่ายโอนไฟล์
+
+คำสั่งเหล่านี้ทำงานกับรายการที่เลือกในมุมมอง Project หรือไฟล์ในเอดิเตอร์ที่ใช้งานอยู่:
+
+- **Upload to Default Server**, **Upload to…**, **Download from Default Server**, **Download from…**
+- **Sync with Deployed to…**: เปิดหน้าต่างเปรียบเทียบที่แสดงไฟล์ที่มีเฉพาะในเครื่อง มีเฉพาะบนเซิร์ฟเวอร์ ใหม่กว่าฝั่งใดฝั่งหนึ่ง แตกต่างกัน หรือเหมือนกัน เปรียบเทียบได้จาก **Size and Timestamp** หรือ **Binary Content** เลือกการดำเนินการต่อไฟล์ (upload, download, delete, skip; กด `Space` เพื่อวนเปลี่ยน) ดูตัวอย่างและแก้ไข diff แล้วกด **Synchronize Selected** หรือ **Synchronize All**
+- **Delete from Server**
+- **Automatic Upload**: เปิด (Always) หรือปิดการอัปโหลดอัตโนมัติ
+- **Open in Browser (Deployed)**: เปิด URL ของไฟล์นั้นบนเว็บเซิร์ฟเวอร์
+- **Browse Remote Host**: เปิดหน้าต่างเครื่องมือ **Remote Host** ซึ่งเป็น tree ของไฟล์บนเซิร์ฟเวอร์ พร้อมคำสั่ง **Open** (แก้ไขสำเนา และเมื่อบันทึกจะอัปโหลดกลับไปให้), **Download to Project**, **New Folder…**, **Rename…**, **Delete…**, **Refresh** และ **Copy Path** บนเซิร์ฟเวอร์ SFTP คำสั่ง **Start SSH Session in Directory** จะเปิดแท็บเทอร์มินัลพร้อม login shell ในโฟลเดอร์ที่เลือก (โฟลเดอร์แม่ของไฟล์ หรือรูทหากคลิกพื้นที่ว่าง)
+
+ลากไฟล์หรือโฟลเดอร์จาก **Project** หรือตัวจัดการไฟล์บนเดสก์ท็อปมาวางใน **Remote Host** เพื่ออัปโหลดได้ทันทีโดยไม่ต้องตั้งค่า mappings หากวางบนโฟลเดอร์จะอัปโหลดเข้าไปข้างใน วางบนไฟล์จะใช้โฟลเดอร์แม่ของไฟล์นั้น หรือวางบน root path หรือพื้นที่ว่างของ tree จะใช้รูทที่แสดงอยู่ คำสั่ง **Upload Files…** ในเมนูบริบทจะเปิดหน้าต่างเลือกไฟล์ (เลือกได้หลายไฟล์) และ **Upload Folder…** จะเปิดหน้าต่างเลือกโฟลเดอร์ โฟลเดอร์ที่เลือกจะถูกอัปโหลดภายใต้ชื่อเดิมพร้อมเนื้อหาข้างใน หากมีชื่อซ้ำระบบจะถามยืนยันก่อนเขียนทับไฟล์และผสานโฟลเดอร์ หากยกเลิกไฟล์เดิมจะไม่ถูกเปลี่ยนแปลง การถ่ายโอนจะแสดงในงานเบื้องหลัง (background tasks) และสามารถยกเลิกได้ การอัปโหลดโดยตรงเหล่านี้ไม่นำการยกเว้นของ deployment มาใช้ และจะข้าม symbolic links ต้นทาง การลากวางจากตัวจัดการไฟล์บนเดสก์ท็อปไม่สามารถใช้ในหน้าต่าง Remote Development ได้ แต่การลากพาธจาก **Project** tree ของหน้าต่างนั้นใช้งานได้ตามปกติ
+
+หากพบ host key ที่ไม่รู้จัก ระบบจะให้ยืนยันก่อนเชื่อมต่อ และ OpenIDEA จะถามหารหัสผ่านหรือ passphrase เมื่อ SSH configuration ไม่ได้บันทึกไว้
+
+## สิ่งที่ยังไม่รองรับ
+
+- Kubernetes และฟีเจอร์เฉพาะของ Podman
+- การสร้าง volumes หรือ networks, การเปิดดูไฟล์ภายในคอนเทนเนอร์, การ push อิมเมจ
+- เซิร์ฟเวอร์ deployment แบบ FTP, FTPS และ WebDAV (รองรับเฉพาะ SFTP และโฟลเดอร์ในเครื่อง)

@@ -1,0 +1,81 @@
+---
+title: "Rust"
+description: "ระบบวิเคราะห์โค้ด Rust ด้วย rust-analyzer, การตั้งค่า toolchain และ linter, run configuration สำหรับ cargo run และ cargo test และการดีบักด้วย CodeLLDB"
+---
+
+OpenIDEA ใช้ rust-analyzer สำหรับระบบวิเคราะห์โค้ด Rust, รันและทดสอบ crate ด้วย cargo และดีบักด้วย CodeLLDB รวมถึงรองรับ Cargo workspace ด้วย สำหรับภาษาอื่น ๆ ดูได้ที่[ตารางสรุปการรองรับภาษา](/th/languages/index)
+
+## Language server
+
+rust-analyzer ให้บริการกับไฟล์ `.rs` โดย workspace จะเริ่มที่ไฟล์ `Cargo.toml` หรือ `rust-project.json` ที่ใกล้ที่สุด
+
+ในขณะที่ rust-analyzer กำลังโหลดโปรเจกต์อยู่ ระบบจะยังไม่มีข้อมูลสำหรับนำทาง OpenIDEA จึงรอแทนที่จะรีบแจ้งว่า "not found": เมื่อใช้ **Declaration or Usages** (`⌘B` / `Ctrl+B`) ทันทีหลังจากเปิดโปรเจกต์ ระบบจะพาไปยังจุดหมายเมื่อ server พร้อมใช้งาน โดยรอได้นานสูงสุด 30 วินาที
+
+การแจ้งเตือนข้อผิดพลาด (diagnostics) มาจากการวิเคราะห์ของ rust-analyzer เอง และจาก `cargo check` (หรือ Clippy) หลังการบันทึกไฟล์ทุกครั้ง
+
+### การติดตั้ง rust-analyzer
+
+หากยังไม่มี rust-analyzer OpenIDEA จะแสดงการแจ้งเตือน **rust-analyzer is not installed** พร้อมปุ่ม **Install** นอกจากนี้คุณยังสามารถติดตั้งหรือเลือก binary ของคุณเองได้ที่ **Settings › Languages & Frameworks › Language Servers**
+
+- หากมี rustup อยู่บน `PATH` IDE จะรัน `rustup component add rust-analyzer`
+- หากไม่มี rustup ระบบจะดาวน์โหลดบิลด์ของ rust-analyzer จาก Open VSX ลงในโฟลเดอร์เครื่องมือของ IDE เอง
+
+`~/.cargo/bin/rust-analyzer` เป็น proxy ของ rustup ซึ่งจะล้มเหลวหาก active toolchain ไม่มีคอมโพเนนต์นี้ ในกรณีดังกล่าว IDE จะใช้ toolchain ที่ติดตั้งไว้เวอร์ชันใหม่ล่าสุดที่มี rust-analyzer แต่หากไม่มีเลย ระบบจะถือว่าขาด server และแสดงตัวเลือกให้ติดตั้ง
+
+## การตั้งค่า
+
+**Settings › Languages & Frameworks › Rust** มีตัวเลือกดังนี้:
+
+| ตัวเลือก                             | การทำงาน                                                                                                                                                                                                                                                                 |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Toolchain location**               | toolchain ที่ cargo run configuration และ rust-analyzer ใช้ (กำหนดผ่าน `PATH` และ `RUSTUP_TOOLCHAIN`) ค่า **Default** คือค่าเริ่มต้นของ rustup หรือ `PATH` รายการจะแสดง rustup toolchain (ใน `RUSTUP_HOME` หรือ `~/.rustup`) และ cargo บน `PATH` ที่ rustup ไม่ได้จัดการ |
+| **Standard library**                 | ซอร์สโค้ดของ `std` สำหรับการนำทางและการเติมโค้ด (`RUST_SRC_PATH`) ระบบจะตรวจจับจาก toolchain ให้อัตโนมัติเมื่อปล่อยว่างไว้                                                                                                                                               |
+| **External tool** (External Linters) | **Cargo Check** หรือ **Clippy**                                                                                                                                                                                                                                          |
+| **Run external linter on save**      | ให้ rust-analyzer รันเครื่องมือภายนอกหลังบันทึกไฟล์ทุกครั้งและรายงานผลวินิจฉัย เปิดใช้งานเป็นค่าเริ่มต้น                                                                                                                                                                 |
+| **Run external linter on the fly**   | บันทึกไฟล์ให้อัตโนมัติสักครู่หลังจากคุณหยุดพิมพ์ในไฟล์ Rust เพื่อให้เครื่องมือตรวจโค้ดขณะแก้ไข ปิดไว้เป็นค่าเริ่มต้น และต้องเปิด **Run external linter on save** ควบคู่กัน                                                                                               |
+| **Additional arguments** (Rustfmt)   | อาร์กิวเมนต์ที่ส่งให้ rustfmt เมื่อจัดรูปแบบโค้ด เช่น `--edition 2024`                                                                                                                                                                                                   |
+
+**Reformat Code** (`⌘⌥L` / `Ctrl+Alt+L`) จัดรูปแบบโค้ดด้วย rustfmt ผ่าน rust-analyzer
+
+Crate ต่าง ๆ และ Rust standard library จะแสดงอยู่ภายใต้ **External Libraries** ในมุมมอง Project
+
+## การรันและทดสอบ
+
+OpenIDEA อ่าน `Cargo.toml` (และสมาชิกใน `[workspace]`) แล้วตรวจจับรายการต่อไปนี้:
+
+| Configuration          | เมื่อใดที่จะถูกสร้าง                                                                                                         |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `cargo run <bin>`      | หนึ่งรายการต่อหนึ่ง binary: `src/main.rs`, `src/bin/*` และ target แบบ `[[bin]]` (พร้อม `-p <package>` เมื่ออยู่ใน workspace) |
+| `cargo test <package>` | หนึ่งรายการต่อหนึ่งสมาชิกใน workspace                                                                                        |
+| `cargo test`           | มีเสมอ (ใช้ `--workspace` เมื่ออยู่ใน workspace)                                                                             |
+| `cargo build`          | มีเสมอ                                                                                                                       |
+
+ในตัวแก้ไขโค้ด ไอคอนที่ gutter สามารถใช้รันหรือดีบักสิ่งต่อไปนี้ได้:
+
+- `fn main` ใน `src/main.rs`, `src/bin/*.rs` และ `examples/*.rs`
+- ฟังก์ชันที่มีแอตทริบิวต์ `#[test]`, `#[tokio::test]`, `#[async_std::test]`, `#[actix_rt::test]`, `#[rstest]` หรือ `#[test_case]`
+- `mod tests` และโมดูลที่มีแอตทริบิวต์ `#[cfg(test)]` ซึ่งจะรันเทสต์ทั้งหมดที่อยู่ข้างใน
+
+การรันเทสต์เดี่ยวจะใช้คำสั่ง `cargo test -- <path> --exact` ผลลัพธ์จะแสดงใน test tree และปุ่ม **Rerun Failed Tests** จะรันเฉพาะเทสต์ที่ล้มเหลว ดูเพิ่มเติมที่ [Run configurations](/th/guide/run) และ [การทดสอบ](/th/guide/testing)
+
+| คำสั่ง                      | macOS | Windows / Linux  |
+| --------------------------- | ----- | ---------------- |
+| Run Context Configuration   | `⌃⇧R` | `Ctrl+Shift+F10` |
+| Debug Context Configuration | `⌃⇧D` | ไม่มี            |
+| Build Project               | `⌘F9` | `Ctrl+F9`        |
+
+**Build Project** รัน `cargo build --all-targets`, **Rebuild Project** รัน `cargo clean` ก่อน และ **Build Artifacts** รัน `cargo build --release` ข้อความจากคอมไพเลอร์จะแสดงในหน้าต่างเครื่องมือ Build และในตัวแก้ไขโค้ด
+
+**Run with Coverage** ใช้ `cargo llvm-cov` สำหรับ configuration ของ `cargo test`, `cargo run` และ `cargo nextest` หากยังไม่ได้ติดตั้ง IDE จะเสนอให้รัน `cargo install cargo-llvm-cov` (และต้องมีคอมโพเนนต์ `llvm-tools-preview` ของ rustup ด้วย) ดูเพิ่มเติมที่ [Code Coverage](/th/guide/coverage)
+
+## การดีบัก
+
+การดีบัก Rust ใช้ CodeLLDB หากยังไม่มีเมื่อคุณเริ่มดีบัก OpenIDEA จะเสนอติดตั้งให้ โดยจะดาวน์โหลดรีลีสของ CodeLLDB จาก GitHub ลงในโฟลเดอร์เครื่องมือของ IDE สามารถดีบักได้ทั้ง configuration ของ cargo run, cargo test และไอคอนที่ gutter โดย CodeLLDB จะบิลด์ target ด้วย cargo แล้วเริ่มรัน binary ที่ได้
+
+**Attach to Process…** (`⌥⇧F5` / `Ctrl+Alt+F5`) จะแสดงรายการ native process ภายใต้ **Native (LLDB)** ดูเพิ่มเติมที่ [การดีบัก](/th/guide/debugging)
+
+## ข้อจำกัด
+
+- CodeLLDB ไม่มีบิลด์สำหรับ Windows ARM64 ดังนั้น IDE จึงไม่สามารถติดตั้งบนแพลตฟอร์มดังกล่าวได้
+- คำสั่งส่วนขยายของ rust-analyzer เอง เช่น Expand Macro หรือ View Syntax Tree ยังไม่พร้อมใช้งานในรูปแบบ action ของ IDE
+- Profiler รองรับเฉพาะ `cargo run` บน Linux เท่านั้น (ด้วย `perf`) ดูเพิ่มเติมที่ [Profiler](/th/guide/profiler)
