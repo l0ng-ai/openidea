@@ -34,6 +34,11 @@ describe("suggestNames", () => {
     expect(s("fn($x) => $x * 2", "arrow_function", "php")).toEqual(["callback"]);
   });
 
+  it("suggests snake_case names in Gleam, which rejects camelCase variables", () => {
+    expect(s("list.drop_while(xs, f)", "function_call", "gleam")).toEqual(["drop_while", "value"]);
+    expect(s("user.first_name", "field_access", "gleam")).toEqual(["first_name", "name", "value"]);
+  });
+
   it("names constructions after the type", () => {
     expect(s("new StringBuilder()", "object_creation_expression")).toEqual(["stringBuilder", "builder"]);
     expect(s("new java.util.ArrayList<String>()", "object_creation_expression")).toEqual(["arrayList", "list"]);
