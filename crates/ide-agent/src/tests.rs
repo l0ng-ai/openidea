@@ -8338,6 +8338,78 @@ async fn a_file_written_outside_the_turns_commands_is_not_its_edit() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn watcher_gated_turn_previews_skip_clean_and_refresh_on_fs_event() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("a.txt", "base\n");
+    repo.commit("init");
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    mgr.set_fs_watcher_attached(true);
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("run commands"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let id = &task.id;
+    wait_for(&mgr, id, AgentStatus::NeedsInput).await;
+    let handle = mgr.task(id).unwrap();
+    // Wait for Turn 0's checkpoint cursor to finish initializing.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while handle.preview_cursor.lock().is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let previews = || {
+        let entries = mgr.entries(id, None).unwrap();
+        let AgentEntry::User { turn_diffs, .. } = &entries[0] else { panic!() };
+        turn_diffs.clone()
+    };
+
+    // Simulate a command completing before FSEvents arrives: no watched change yet -> skipped.
+    repo.write("a.txt", "base\nwritten\n");
+    handle.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"cmd1", "kind":"execute",
+        "title":"Run script", "status":"completed"}),
+    );
+    handle.refresh_turn_previews(handle.shared.shutdown_epoch()).await;
+    assert!(previews().is_empty(), "without a watched FS event, live preview scan is skipped");
+
+    // Once the watcher delivers the path, live preview wakes up and scans only that path.
+    mgr.notify_fs_changes(&[repo.dir.join("a.txt")], false);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while previews().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let live = previews();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].path.0, task.cwd.0.join("a.txt"));
+    assert_eq!((live[0].added, live[0].removed), (1, 0));
+
+    // Reverting the file and notifying the watcher clears the live preview.
+    repo.write("a.txt", "base\n");
+    mgr.notify_fs_changes(&[repo.dir.join("a.txt")], false);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !previews().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    mgr.cancel(id, None).unwrap();
+    wait_for(&mgr, id, AgentStatus::Ready).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_task_lists_what_it_changed_in_a_nested_repository() {
     let tmp = tempfile::tempdir().unwrap();
     let base = ide_core::canonicalize(tmp.path()).unwrap();
