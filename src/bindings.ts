@@ -371,6 +371,8 @@ export const commands = {
 	 *  updated list. `SKILL.md` files are never touched; the default `auto` removes the entry.
 	 */
 	agentSkillsSetMode: (name: string, scope: McpScope, mode: AgentSkillMode) => typedError<AgentSkillState_Serialize[], IdeError>(__TAURI_INVOKE("agent_skills_set_mode", { name, scope, mode })),
+	/**  Reads and runs Claude Code's status line on the project host. */
+	agentStatusline: (taskId: string, columns: number | null, requestId: RequestId) => typedError<AgentStatusline, IdeError>(__TAURI_INVOKE("agent_statusline", { taskId, columns, requestId })),
 	/**  Stops one of the task's background tasks. */
 	agentStopBackground: (task: string, background: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_stop_background", { task, background })),
 	/**
@@ -6190,6 +6192,11 @@ export type AgentStatus =
 "ready" | "failed" | 
 /**  The account's usage limit was reached; the conversation can go on once it resets. */
 "limited" | "archived";
+
+export type AgentStatusline = {
+	text: string | null,
+	refreshIntervalSeconds: number | null,
+};
 
 /**  What a subagent is doing, as its parent reports it. */
 export type AgentSubagentStatus = "running" | 

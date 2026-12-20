@@ -12,6 +12,13 @@ pub struct StatusLineConfig {
     pub refresh_interval_secs: Option<u32>,
 }
 
+impl crate::AgentManager {
+    pub fn statusline_settings(&self, task: &AgentTask, open_root: &Path, trusted: bool) -> Option<StatusLineConfig> {
+        let env = self.shared.spec(&task.provider).map(|spec| spec.env).unwrap_or_default();
+        load(task, open_root, &env, trusted)
+    }
+}
+
 pub fn load(task: &AgentTask, open_root: &Path, env: &[(String, String)], trusted: bool) -> Option<StatusLineConfig> {
     let user = cli::config_dir(env);
     let project = trusted.then(|| project_dir(&task.cwd, super::project_root(task, open_root)));
