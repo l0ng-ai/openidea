@@ -120,9 +120,10 @@ pub async fn find_library_files(
     query: String,
     limit: u32,
 ) -> IdeResult<Vec<FileMatch>> {
-    host.project(window)?;
+    let project = host.project(window)?;
     blocking(move || {
-        Ok(library_files::find(&roots.into_iter().map(PathBuf::from).collect::<Vec<_>>(), &query, limit as usize))
+        let roots: Vec<PathBuf> = roots.into_iter().map(PathBuf::from).collect();
+        Ok(library_files::find(&project.library_files, &roots, &query, limit as usize))
     })
     .await
 }

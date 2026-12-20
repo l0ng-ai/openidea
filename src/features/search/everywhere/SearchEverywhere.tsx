@@ -42,7 +42,7 @@ import {
 import { useFileDecoration } from "@/workbench/contributions";
 import { onLibraryRootsChanged } from "@/editor/api";
 import { highlightTokens, languageForPath, type CodeToken } from "@/editor/lsp/markdown";
-import { badgeKind, basename, openInListOrder, openLocation, projectRoot, relDir } from "../common/open";
+import { badgeKind, basename, openInListOrder, openLocation, projectRoot, relDir, relPath } from "../common/open";
 import { parseLocationQuery } from "../common/query";
 import { useFormFactor } from "@/platform/formFactor";
 import { setTextSearchOption, useFindPopup } from "../find/store";
@@ -494,7 +494,11 @@ function SearchEverywhereDialog() {
     ];
     items.push(
       { label: "Copy Path", run: () => copy(nativePath(row.path)) },
-      { label: "Copy Path from Project Root", run: () => copy(row.rel) },
+      // An archive entry's `rel` is its path inside the archive.
+      {
+        label: "Copy Path from Project Root",
+        run: () => copy(row.kind === "file" && row.archive ? relPath(row.path) : row.rel),
+      },
       ...(row.kind === "symbol" ? [{ label: "Copy Name", run: () => copy(row.name) }] : []),
       ...((row.kind === "file" && !row.archive) || row.kind === "text"
         ? [

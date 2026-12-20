@@ -111,6 +111,34 @@ describe("SeController", () => {
       ).toEqual(["f:/m2/demo-1.0.jar!/config", "d:/p/config"]);
     });
 
+    it("ranks .class entries in any letter case after the other files", async () => {
+      const { c, last } = setup({
+        findLibraryFiles: async () => [lib("com/demo/App.CLASS", 90), lib("app.properties", 1)],
+      });
+      c.run({ query: "app", tab: "files", includeNonProject: true, extra: {} });
+      await flush();
+      expect(
+        last()
+          .sections.get("files")
+          ?.items.map((i) => i.key),
+      ).toEqual(["f:/m2/demo-1.0.jar!/app.properties", "f:/m2/demo-1.0.jar!/com/demo/App.CLASS"]);
+    });
+
+    it("doesn't ask the archives for a query that was superseded", async () => {
+      const first = deferred<ReturnType<typeof fm>[]>();
+      const findLibraryFiles = vi.fn(async (_query: string, _limit: number) => []);
+      const { c } = setup({
+        findFiles: vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue([]),
+        findLibraryFiles,
+      });
+      c.run({ query: "a", tab: "files", includeNonProject: true, extra: {} });
+      c.run({ query: "app", tab: "files", includeNonProject: true, extra: {} });
+      await flush();
+      first.resolve([fm("a.txt")]);
+      await flush();
+      expect(findLibraryFiles.mock.calls.map(([q]) => q)).toEqual(["app"]);
+    });
+
     it("shows the project's files before the archives have been read", async () => {
       const pending = deferred<ReturnType<typeof lib>[]>();
       const { c, last } = setup({

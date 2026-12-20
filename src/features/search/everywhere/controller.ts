@@ -22,6 +22,7 @@ import type {
   EndpointEntry,
   SettingsSearchEntry,
 } from "@/workbench/contributions";
+import { isClassFile } from "@/platform/classFiles";
 import { archiveContainerPath } from "@/platform/fileManager";
 import { basename } from "../common/open";
 import { parseLocationQuery } from "../common/query";
@@ -405,7 +406,7 @@ export class SeController {
           const libraries = req.includeNonProject && !q.directoriesOnly && this.deps.findLibraryFiles;
           // Project files show at once; library archives may still be read in the background.
           const withLibraries = async (query: string, matches: Match[]): Promise<Match[]> => {
-            if (!libraries || !query) return matches;
+            if (!libraries || !query || !this.isLive(id, gen)) return matches;
             show(matches, true);
             const found = await libraries.call(this.deps, query, want).catch((): FileMatch[] => []);
             const library: Match[] = (keep ? found.filter((m) => keep(m.path)) : found).map((m) => ({
@@ -414,7 +415,7 @@ export class SeController {
               archive: basename(archiveContainerPath(m.path) ?? m.path),
             }));
             // Ranked with the project's files (theirs first on equal scores); `.class` entries after every other file.
-            const isClass = (e: Match) => e.m.path.endsWith(".class");
+            const isClass = (e: Match) => isClassFile(e.m.path);
             return [...matches, ...library.filter((e) => !isClass(e))].sort(byScore).concat(library.filter(isClass));
           };
           let matches = await withLibraries(text, await search(text));
