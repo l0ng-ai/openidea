@@ -1,5 +1,11 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { createElement } from "react";
 import { describe, expect, it } from "vitest";
+import { PageContext } from "../components/context";
 import { validateSettings } from "../model/schema";
+import { openSettings, stagedValue, useSettingsDialog } from "../model/staging";
+import { OptionsPage } from "../pages/OptionsPage";
+import { TOOLS_PAGES } from "../pages/tools";
 
 describe("agent chat settings", () => {
   it("defaults every meter but the cost to on and keeps stored values", () => {
@@ -88,6 +94,25 @@ describe("agent chat settings", () => {
     for (const showClaudeStatusLine of ["true", 1, null]) {
       expect(validateSettings({ agents: { showClaudeStatusLine } }).agents.showClaudeStatusLine).toBe(false);
     }
+  });
+
+  it("offers the Claude Code status line only in global settings", () => {
+    const page = TOOLS_PAGES.find((p) => p.id === "agents.chat")!;
+    expect(page.projectScope).not.toBe(true);
+    openSettings(page.id);
+    render(
+      createElement(
+        PageContext.Provider,
+        { value: { pageId: page.id, scope: "global" } },
+        createElement(OptionsPage, { spec: page }),
+      ),
+    );
+    const toggle = screen.getByRole("checkbox", { name: "Show Claude Code status line" });
+    expect(toggle).toBeChecked();
+    fireEvent.click(toggle);
+    const state = useSettingsDialog.getState();
+    expect(stagedValue(state, "global", "agents.showClaudeStatusLine")).toBe(false);
+    expect(stagedValue(state, "project", "agents.showClaudeStatusLine")).toBe(true);
   });
 
   it("keeps the voice choices and drops invalid ones", () => {

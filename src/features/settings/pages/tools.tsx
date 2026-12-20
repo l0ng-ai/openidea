@@ -1189,6 +1189,17 @@ export const TOOLS_PAGES: PageSpec[] = [
         ],
       },
       {
+        title: "Claude Code",
+        options: [
+          {
+            kind: "toggle",
+            key: "agents.showClaudeStatusLine",
+            label: "Show Claude Code status line",
+            hint: "Runs the statusLine command from your Claude Code settings, in trusted projects.",
+          },
+        ],
+      },
+      {
         title: "Font",
         options: [
           {
