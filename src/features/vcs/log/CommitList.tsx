@@ -53,7 +53,6 @@ import { ROW, SUBJECT_COLUMN, type LogColumn, type RowEvents } from "./shared";
 
 const remoteNameSets = new WeakMap<readonly string[], ReadonlySet<string>>();
 
-/** A commit's own remote names (multi-root logs) as one set per array, else the shared one. */
 /** The checked-out branch of a row's repository: the current repository's, or another root's. */
 function rowCurrentBranch(
   repo: string | null | undefined,
@@ -63,6 +62,7 @@ function rowCurrentBranch(
   return repo && repo !== currentRepoRoot() ? (heads[repo]?.head ?? null) : currentHead;
 }
 
+/** A commit's own remote names (multi-root logs) as one set per array, else the shared one. */
 function rowRemoteNames(own: readonly string[] | undefined, shared: ReadonlySet<string>): ReadonlySet<string> {
   if (!own) return shared;
   let set = remoteNameSets.get(own);
