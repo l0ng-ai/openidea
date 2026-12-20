@@ -27,7 +27,13 @@ pub struct SurefireConfig {
 }
 
 /// The Surefire configuration of the Maven module at `module` (absolute), if it is one.
-pub fn surefire_config(root: &Path, cache_dir: &Path, model: &MavenModel, module: &Path) -> Option<SurefireConfig> {
+pub fn surefire_config(
+    root: &Path,
+    cache_dir: &Path,
+    model: &MavenModel,
+    module: &Path,
+    local_repo: Option<&Path>,
+) -> Option<SurefireConfig> {
     let same = |a: &Path, b: &Path| dunce::canonicalize(a).ok() == dunce::canonicalize(b).ok();
     let project = model.projects.iter().find(|p| same(&root.join(&p.dir), module))?;
     let pom = root.join(&project.pom);
@@ -69,6 +75,15 @@ pub fn surefire_config(root: &Path, cache_dir: &Path, model: &MavenModel, module
         ("project.version", project.version.clone()),
     ] {
         props.entry(key.into()).or_insert(value);
+    }
+    // Maven resolves `${settings.localRepository}` itself. OpenIDEA's surefire patcher only
+    // interpolates `${…}` from the POM + a few fixed `project.*`/`basedir` keys, so the
+    // placeholder survives and the `resolve` fallback below blanks it — the forked test JVM then
+    // starts with a relative `-javaagent` path (e.g. `/org/aspectj/…/aspectjweaver.jar`) and fails
+    // to load the agent. Provide the local repository the build would use, as a plain Maven run does.
+    let local_repo = local_repo.map(Path::to_path_buf).or_else(crate::maven::default_local_repo);
+    if let Some(repo) = local_repo {
+        props.entry("settings.localRepository".into()).or_insert_with(|| repo.to_string_lossy().into_owned());
     }
     Some(read(&element, &props, own))
 }
@@ -165,7 +180,7 @@ mod tests {
       <build><plugins><plugin>
         <artifactId>maven-surefire-plugin</artifactId>
         <configuration>
-          <argLine>@{argLine} @{jacoco} -javaagent:${mockito} --add-opens "java.base/java.lang=ALL-UNNAMED" -Dx=${undefined}</argLine>
+          <argLine>@{argLine} @{jacoco} -javaagent:${settings.localRepository}/org/aspectj/aspectjweaver/1.9.9.1/aspectjweaver-1.9.9.1.jar -javaagent:${mockito} --add-opens "java.base/java.lang=ALL-UNNAMED" -Dx=${undefined}</argLine>
           <systemPropertyVariables><openidea.fail>${openideaFail}</openidea.fail><dir>${project.build.directory}</dir></systemPropertyVariables>
           <systemProperties><property><name>old</name><value>style</value></property></systemProperties>
           <environmentVariables><TZ>UTC</TZ></environmentVariables>
@@ -187,11 +202,17 @@ mod tests {
         std::fs::write(root.join("pom.xml"), POM).unwrap();
         let cache = root.join("cache");
         std::fs::create_dir_all(&cache).unwrap();
-        let config = surefire_config(root, &cache, &model(root), root).unwrap();
+        let config = surefire_config(root, &cache, &model(root), root, Some(Path::new("/m2/repo"))).unwrap();
         let d = root.to_string_lossy();
         assert_eq!(
             config.arg_line,
-            ["-javaagent:/m2/mockito.jar", "--add-opens", "java.base/java.lang=ALL-UNNAMED", "-Dx="]
+            [
+                "-javaagent:/m2/repo/org/aspectj/aspectjweaver/1.9.9.1/aspectjweaver-1.9.9.1.jar",
+                "-javaagent:/m2/mockito.jar",
+                "--add-opens",
+                "java.base/java.lang=ALL-UNNAMED",
+                "-Dx="
+            ]
         );
         assert_eq!(config.system_properties["openidea.fail"], "true");
         assert_eq!(config.system_properties["dir"], format!("{d}/target"));
@@ -204,7 +225,7 @@ mod tests {
         // A sync's effective POM wins: it has what the module inherits.
         let effective = POM.replace("<argLine>", "<argLine>-Xmx1g ").replace("<TZ>UTC</TZ>", "<TZ>Asia/Tokyo</TZ>");
         std::fs::write(cache.join("effective-pom-0.xml"), format!("<projects>{effective}</projects>")).unwrap();
-        let config = surefire_config(root, &cache, &model(root), root).unwrap();
+        let config = surefire_config(root, &cache, &model(root), root, Some(Path::new("/m2/repo"))).unwrap();
         assert_eq!(config.arg_line[0], "-Xmx1g");
         assert_eq!(config.environment["TZ"], "Asia/Tokyo");
     }

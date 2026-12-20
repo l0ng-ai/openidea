@@ -1180,10 +1180,13 @@ pub async fn java_junit_runner(
     tokio::task::spawn_blocking(move || {
         let scope = workspace::scope_for(&project, &module)?;
         let model = load_launch_model(&scope);
+        let local_repo = ide_sdk::apply::maven_local_repository(&scope.root, &scope.settings);
         let surefire = model
             .maven
             .as_ref()
-            .and_then(|maven| ide_build::surefire::surefire_config(&scope.root, &scope.cache, maven, &module))
+            .and_then(|maven| {
+                ide_build::surefire::surefire_config(&scope.root, &scope.cache, maven, &module, local_repo.as_deref())
+            })
             .unwrap_or_default();
         let runner = ide_sdk::java::junit_runner_jar(&data_dir)
             .ok_or_else(|| IdeError::internal("Cannot install the JUnit runner"))?;
