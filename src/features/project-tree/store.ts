@@ -1630,13 +1630,15 @@ export async function reloadArchiveDirs() {
 export async function reloadAll() {
   flushVisibleListings();
   const { listings, unavailableRoots } = get();
-  if (unavailableRoots.size === 0) {
-    await reloadDirs([...listings.keys()]);
-    return;
-  }
-  await reloadDirs(
-    [...listings.keys()].filter((p) => unavailableRoots.has(p) || !isPathUnavailable(p, unavailableRoots)),
-  );
+  const gen = generation;
+  const dirs =
+    unavailableRoots.size === 0
+      ? [...listings.keys()]
+      : [...listings.keys()].filter((p) => unavailableRoots.has(p) || !isPathUnavailable(p, unavailableRoots));
+  const ok = await reloadDirs(dirs);
+  // A fully successful manual reload also ends the cached read-only state: it is the retry
+  // path for an attach refresh that failed and left the tree cached.
+  if (ok && gen === generation && get().cached) set({ cached: null });
 }
 
 /**

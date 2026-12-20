@@ -7,7 +7,7 @@ import { setProjectFsForTests, type ProjectFs } from "./fs";
 import type { ProjectNode } from "./model";
 import { beginRename, openRenameDialog } from "./operations";
 import { cachedListings, currentSave, remoteTreeSaver, snapshot, trackTreeLocation } from "./remoteCache";
-import { initProjectTree, isReadOnlyPath, setSelection, showCachedListings, useProjectTree } from "./store";
+import { initProjectTree, isReadOnlyPath, reloadAll, setSelection, showCachedListings, useProjectTree } from "./store";
 
 const ROOT = "/home/u/app";
 
@@ -201,6 +201,29 @@ describe("showCachedListings", () => {
     expect(s.cached).toEqual({ savedAtMs: 1 });
     expect(names(ROOT)).toEqual(["a.txt"]);
     expect(isReadOnlyPath(`${ROOT}/a.txt`)).toBe(true);
+  });
+
+  it("View › Reload from Disk retries a failed refresh and lifts the cached state", async () => {
+    setProjectFsForTests(
+      {
+        readDir: async (_path: string): Promise<FileEntry[]> => {
+          throw new IpcError({ kind: "unavailable", message: "connection lost" });
+        },
+      } as ProjectFs,
+      ROOT,
+    );
+    initProjectTree(ROOT, "app");
+    await showCachedListings(ROOT, new Map([[ROOT, [entry(`${ROOT}/a.txt`)]]]), new Set(), 1);
+    expect(useProjectTree.getState().cached).toEqual({ savedAtMs: 1 });
+
+    // The connection is back: the manual reload re-reads the folder and ends the cached state.
+    const live = fakeFs({ [ROOT]: [entry(`${ROOT}/b.txt`)] });
+    live.release();
+    await reloadAll();
+    const s = useProjectTree.getState();
+    expect(s.cached).toBeNull();
+    expect(names(ROOT)).toEqual(["b.txt"]);
+    expect(isReadOnlyPath(`${ROOT}/b.txt`)).toBe(false);
   });
 
   it("ignores a cache of another root", async () => {
