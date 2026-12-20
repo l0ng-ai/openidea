@@ -218,7 +218,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     showCloseButton: true,
     closeButtonPosition: "right",
     sortAlphabetically: false,
-    previewTab: true,
+    previewTab: false,
     openAtEnd: false,
     tabLimit: 30,
     closingPolicy: "lru",
