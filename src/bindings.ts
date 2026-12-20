@@ -7745,6 +7745,33 @@ export type BuildSettings = {
 	javacOptions?: string,
 };
 
+/**
+ *  The sync of one Gradle build, as the Build tool window's Sync tab shows it: when it started,
+ *  its steps, and how it ended.
+ */
+export type BuildSyncEvent = 
+/**  The build's sync began. `name` is its root project's name. */
+{ kind: "started"; name: string; startedAtMs: number } | 
+/**  A step began: waiting for another build, loading the tasks, configuring a project. */
+{ kind: "step"; title: string } | { kind: "finished"; durationMs: number; outcome: BuildSyncOutcome };
+
+/**
+ *  One failure of a sync: Gradle's `* What went wrong:` section, with its stack trace when Gradle
+ *  printed one (`--stacktrace`, `org.gradle.logging.stacktrace`).
+ */
+export type BuildSyncFailure = {
+	/**  The innermost cause, one line: "Dependency requires at least JVM runtime version 25. …". */
+	cause: string,
+	/**  The whole section, then the stack trace. */
+	detail: string,
+	/**  "Gradle runs on Java 17, but this build needs JDK 25 or newer.", when the failure says so. */
+	hint: string | null,
+};
+
+export type BuildSyncOutcome = { status: "succeeded" } | 
+/**  At least one failure, in the order the build tool reported them. */
+{ status: "failed"; failures: BuildSyncFailure[] } | { status: "cancelled" };
+
 export type BuildSystem = "maven" | "gradle" | "cargo" | "go" | "typescript" | "cmake" | "dotnet" | "sbt" | 
 /**  A Java project without a build tool, compiled from its Project Structure. */
 "javac";
@@ -21888,6 +21915,13 @@ export type SyncProgress = {
 	fraction: number | null,
 	/**  One line of the build tool's output; `message` and `fraction` then carry nothing. */
 	line: string | null,
+	/**
+	 *  The Gradle build this progress is about, as `GradleModel::dir` names it in the published
+	 *  model; `None` for Maven and sbt.
+	 */
+	build: string | null,
+	/**  A change in the state of that build's sync: started, a step, finished. */
+	event: BuildSyncEvent | null,
 };
 
 export type SyncStatus = "localOnly" | "remoteOnly" | "localNewer" | "remoteNewer" | 
