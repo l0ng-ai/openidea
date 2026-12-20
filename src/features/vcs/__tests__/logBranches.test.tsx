@@ -55,6 +55,7 @@ vi.mock("@/platform/actions", async (importOriginal) => ({
 import { ContextMenuHost, iconMarkup } from "@/ui";
 import * as branchOps from "../branchOps";
 import syncStyles from "../BranchSync.module.css";
+import { VcsDialogHost } from "../dialogs";
 import { buildLogTree, type LogTreeInput } from "../log/branchTree";
 import { BranchesPanel } from "../log/BranchesPanel";
 import { FilterBar } from "../log/FilterBar";
@@ -1558,6 +1559,7 @@ describe("a Branch filter entry the Log fails to resolve", () => {
       <>
         <FilterBar />
         <ContextMenuHost />
+        <VcsDialogHost />
       </>,
     );
     fireEvent.click(screen.getByRole("button", { name: /^Branch/ }));
