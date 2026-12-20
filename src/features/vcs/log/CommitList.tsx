@@ -54,6 +54,15 @@ import { ROW, SUBJECT_COLUMN, type LogColumn, type RowEvents } from "./shared";
 const remoteNameSets = new WeakMap<readonly string[], ReadonlySet<string>>();
 
 /** A commit's own remote names (multi-root logs) as one set per array, else the shared one. */
+/** The checked-out branch of a row's repository: the current repository's, or another root's. */
+function rowCurrentBranch(
+  repo: string | null | undefined,
+  heads: Record<string, { head: string | null }>,
+  currentHead: string | null,
+): string | null {
+  return repo && repo !== currentRepoRoot() ? (heads[repo]?.head ?? null) : currentHead;
+}
+
 function rowRemoteNames(own: readonly string[] | undefined, shared: ReadonlySet<string>): ReadonlySet<string> {
   if (!own) return shared;
   let set = remoteNameSets.get(own);
@@ -158,6 +167,7 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
   // Date, No Merges and First Parent are applied by the backend with parent rewriting,
   // so the graph stays connected under them.
   const heads = useVcs((s) => s.heads);
+  const currentHead = useVcs((s) => s.branch?.head ?? null);
   const headKeys = useMemo(
     () =>
       new Set(
@@ -669,6 +679,7 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
                 outsideUnpicked={unmatchedByRepo?.get(commitRepo(c) ?? null)?.has(c.id) === false}
                 opts={opts}
                 remoteNames={rowRemoteNames((c as RepoCommit).remoteNames, remoteNames)}
+                currentBranch={rowCurrentBranch(commitRepo(c), heads, currentHead)}
                 onPick={pick}
                 hoverColor={hoverColor}
                 highlighted={highlighted}

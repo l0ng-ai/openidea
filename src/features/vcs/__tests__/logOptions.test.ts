@@ -108,7 +108,7 @@ describe("reference labels", () => {
   const refs = ["HEAD", "main", "origin/main", "feat/x", "tag: v1", "tag: v2"];
 
   it("merges a branch, its remote-tracking branch and the checkout into one stacked label in the compact view", () => {
-    const labels = refLabels(refs, { compact: true, tagNames: false }, remotes);
+    const labels = refLabels(refs, { compact: true, tagNames: false, current: "main" }, remotes);
     expect(labels.map((l) => [l.kinds, l.text])).toEqual([
       [["remote", "local", "head"], "main"],
       [["local"], "feat/x"],
@@ -121,6 +121,30 @@ describe("reference labels", () => {
   it("stacks one icon per tag and names the last one in the compact view", () => {
     const named = refLabels(refs, { compact: true, tagNames: true }, remotes).at(-1)!;
     expect([named.kinds, named.text, named.title]).toEqual([["tag", "tag"], "v2", "v1, v2"]);
+  });
+
+  it("marks the checked-out branch, not the first one Git lists", () => {
+    // Git decorates HEAD first, then branches in ref order: `hotfix` before the checked-out `main`.
+    const labels = refLabels(["HEAD", "hotfix", "main"], { compact: true, tagNames: true, current: "main" }, remotes);
+    expect(labels.map((l) => [l.kinds, l.text])).toEqual([
+      [["local"], "hotfix"],
+      [["local", "head"], "main"],
+    ]);
+  });
+
+  it("keeps a detached HEAD as its own label next to branches at the same commit", () => {
+    const detached = refLabels(
+      ["HEAD", "main", "origin/main"],
+      { compact: true, tagNames: true, current: null },
+      remotes,
+    );
+    expect(detached.map((l) => [l.kinds, l.text])).toEqual([
+      [["head"], "HEAD"],
+      [["remote", "local"], "main"],
+    ]);
+    // HEAD on another branch's commit: the checkout is elsewhere, so this row's HEAD is detached too.
+    const elsewhere = refLabels(["HEAD", "feat/x"], { compact: true, tagNames: true, current: "main" }, remotes);
+    expect(elsewhere.map((l) => l.kinds)).toEqual([["head"], ["local"]]);
   });
 
   it("keeps HEAD alone when no branch is listed", () => {

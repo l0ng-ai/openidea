@@ -200,13 +200,13 @@ export interface RefLabel {
 /**
  * Reference labels of a commit row. `refs` are decorations (`HEAD`, `main`,
  * `origin/main`, `tag: v1`); `remoteNames` the remote-tracking branch names.
- * Compact: a local branch absorbs its remote-tracking branches and the checkout into one label
- * with stacked icons (remote, local, HEAD), and HEAD is left out next to other references.
- * Without tag names, tags are one icon.
+ * Compact: a local branch absorbs its remote-tracking branches and, when it is `current` (the
+ * checked-out branch), HEAD into one label with stacked icons (remote, local, HEAD); a detached HEAD
+ * keeps its own label. Without tag names, tags are one icon.
  */
 export function refLabels(
   refs: readonly string[],
-  opts: { compact: boolean; tagNames: boolean },
+  opts: { compact: boolean; tagNames: boolean; current?: string | null },
   remoteNames: ReadonlySet<string>,
 ): RefLabel[] {
   const isRemote = (r: string) => (remoteNames.size ? remoteNames.has(r) : r.includes("/"));
@@ -214,11 +214,11 @@ export function refLabels(
   const tags = refs.filter((r) => r.startsWith("tag: ")).map((r) => r.slice(5));
   const branches = refs.filter((r) => r !== "HEAD" && !r.startsWith("tag: "));
   const out: RefLabel[] = [];
-  if (refs.includes("HEAD") && !(opts.compact && branches.length)) out.push(single("head", "HEAD", "HEAD"));
   const locals = branches.filter((b) => !isRemote(b));
   const remotes = branches.filter(isRemote);
-  // Git lists HEAD right before the branch it points to, so the first local branch is the checkout.
-  const checkout = opts.compact && refs.includes("HEAD") ? locals[0] : undefined;
+  const checkout =
+    opts.compact && refs.includes("HEAD") && opts.current && locals.includes(opts.current) ? opts.current : undefined;
+  if (refs.includes("HEAD") && !checkout) out.push(single("head", "HEAD", "HEAD"));
   const absorbed = new Set<string>();
   for (const l of locals) {
     const tracking = opts.compact ? remotes.filter((r) => r.endsWith(`/${l}`)) : [];

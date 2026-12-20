@@ -33,17 +33,20 @@ export function RefLabels({
   compact = false,
   tagNames = true,
   remoteNames = NO_REMOTES,
+  current = null,
   left = false,
 }: {
   refs: string[];
   compact?: boolean;
   tagNames?: boolean;
   remoteNames?: ReadonlySet<string>;
+  /** The checked-out branch of the commit's repository; `null` when HEAD is detached or unknown. */
+  current?: string | null;
   left?: boolean;
 }) {
   return (
     <RefGroup
-      labels={refLabels(refs, { compact, tagNames }, remoteNames)}
+      labels={refLabels(refs, { compact, tagNames, current }, remoteNames)}
       className={clsx(styles.refs, compact && styles.refsCompact, left && styles.refsLeft)}
     />
   );
