@@ -460,10 +460,45 @@ describe("smart angle brackets", () => {
     pair("java", JAVA, "class A extends Comparable|", "class A extends Comparable<|>");
   });
 
+  it("pairs Java explicit type arguments after a dot, and class-like names, as IDEA", () => {
+    const m = (body: string) => `class A {\n  void f() {\n    ${body}\n  }\n}`;
+    pair("java", JAVA, m("var x = Collections.|"), m("var x = Collections.<|>"));
+    pair("java", JAVA, m("var x = Stream.of(1).|"), m("var x = Stream.of(1).<|>"));
+    pair("java", JAVA, m("T|"), m("T<|>"));
+    pair("java", JAVA, m("Map.Entry|"), m("Map.Entry<|>"));
+    pair("java", JAVA, m("DTO| x = null;"), m("DTO<|> x = null;"));
+    pair("java", JAVA, m("FooéBC|"), m("FooéBC<|>"));
+    pair("java", JAVA, m("List| // names"), m("List<|> // names"));
+    pair("java", JAVA, m("Foo|/* c */"), m("Foo<|>/* c */"));
+    pair("java", JAVA, m("try {} catch (Foo|"), m("try {} catch (Foo<|>"));
+    pair("java", JAVA, m("Foo€Bar|"), m("Foo€Bar<|>"));
+    pair("java", JAVA, m("Foo\u0301Bar|"), m("Foo\u0301Bar<|>"));
+  });
+
   it("does not pair comparisons or shifts in Java", () => {
     pair("java", JAVA, "class A {\n  void f() {\n    a |\n  }\n}", "class A {\n  void f() {\n    a <|\n  }\n}");
     pair("java", JAVA, "class A {\n  void f() {\n    i |\n  }\n}", "class A {\n  void f() {\n    i <|\n  }\n}");
     pair("java", JAVA, "class A {\n  void f() {\n    x |\n  }\n}", "class A {\n  void f() {\n    x <|\n  }\n}");
+  });
+
+  it("does not pair after a Java constant, or a dot where no type arguments can follow", () => {
+    const m = (body: string) => `class A {\n  void f() {\n    ${body}\n  }\n}`;
+    pair("java", JAVA, m("if (i < MAX|"), m("if (i < MAX<|"));
+    pair("java", JAVA, m("int k = Integer.MAX_VALUE|"), m("int k = Integer.MAX_VALUE<|"));
+    const shift = make(m("int m = FLAG|"), [JAVA, prefs("java", {})]);
+    type(shift, "<");
+    type(shift, "<");
+    expect(show(shift)).toBe(m("int m = FLAG<<|"));
+    pair("java", JAVA, "import java.util.|", "import java.util.<|");
+    pair("java", JAVA, "class A {\n  @Foo.|\n}", "class A {\n  @Foo.<|\n}");
+    pair("java", JAVA, "class A implements B.|", "class A implements B.<|");
+    pair("java", JAVA, m("double d = 1.|"), m("double d = 1.<|"));
+    pair("java", JAVA, m("if (i < Max|Value) {}"), m("if (i < Max<|Value) {}"));
+    pair("java", JAVA, m("x = F|oo;"), m("x = F<|oo;"));
+    pair("java", JAVA, m("if (i < ÉTAT|"), m("if (i < ÉTAT<|"));
+    pair("java", JAVA, m("List |"), m("List <|"));
+    pair("java", JAVA, m("x = Foo|€Bar;"), m("x = Foo<|€Bar;"));
+    pair("java", JAVA, m("x = Foo|𐐀;"), m("x = Foo<|𐐀;"));
   });
 
   it("does not pair inside Java strings or comments", () => {
@@ -689,6 +724,9 @@ describe("smart angle brackets", () => {
       );
       expect(deleted("class A {\n  void f() {\n    var a = new java.util.ArrayList<|>();\n  }\n}")).toBe(
         "class A {\n  void f() {\n    var a = new java.util.ArrayList|();\n  }\n}",
+      );
+      expect(deleted("class A {\n  void f() {\n    var x = Collections.<|>emptyList();\n  }\n}")).toBe(
+        "class A {\n  void f() {\n    var x = Collections.|emptyList();\n  }\n}",
       );
       expect(deleted('class A {\n  String s = "List<|>";\n}')).toBe('class A {\n  String s = "List|>";\n}');
       expect(deleted("class A {\n  // List<|>\n}")).toBe("class A {\n  // List|>\n}");
