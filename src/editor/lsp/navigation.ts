@@ -1396,22 +1396,19 @@ const linkField = StateField.define<LinkState | null>({
   ],
 });
 
-/**
- * What ⌘-hover underlines: a whole link, URL or path (always navigable), else the word.
- * `guess`: the position, when the link is only a path-like string (no server link).
- */
-function linkAt(
-  view: EditorView,
-  x: number,
-  y: number,
-): { from: number; to: number; link: boolean; guess?: number } | null {
+/** What ⌘-hover underlines: a whole link, URL or path (always navigable), else the word. */
+function linkAt(view: EditorView, x: number, y: number): { from: number; to: number; link: boolean } | null {
   const pos = view.posAtCoords({ x, y }, false);
   if (pos == null) return null;
   const links = knownLinks(view);
-  const link = links && linkReference(view.state.doc, links, pos, docOf(view)?.path ?? "");
-  if (link) return { from: link.from, to: link.to, link: true };
-  const ref = textReference(view.state.doc, pos);
-  if (ref) return { from: ref.from, to: ref.to, link: true, ...(ref.kind === "path" ? { guess: pos } : {}) };
+  // A quoted string a contributed definition reads (a class name in Spring XML) is no path to guess at.
+  const owned = contributedAtAll<ContributedDefinition>(view.state, CONTRIBUTED_DEFINITION, pos).some((definition) =>
+    definition.canHandle?.(view.state, pos),
+  );
+  const ref =
+    (links && linkReference(view.state.doc, links, pos, docOf(view)?.path ?? "")) ??
+    (owned ? null : textReference(view.state.doc, pos));
+  if (ref) return { from: ref.from, to: ref.to, link: true };
   const word = navigationWord(view, pos);
   return word && word.from < word.to ? { from: word.from, to: word.to, link: false } : null;
 }
@@ -1647,25 +1644,6 @@ const linkPlugin = ViewPlugin.fromClass(
       if (target.link) {
         this.probing = null;
         this.set({ from: target.from, to: target.to, info: null });
-        // A click asks the navigation providers before it follows a path-like string (a
-        // segment of a class name in Spring XML): underline what they answer instead.
-        if (target.guess !== undefined) {
-          const docAt = view.state.doc;
-          const epochAt = navigationEpoch();
-          const version = this.probeVersion;
-          void contributedNavigation(view, target.guess)
-            .then((match) => {
-              const pos = this.last ? view.posAtCoords(this.last, false) : null;
-              const stale =
-                this.disposed ||
-                this.probeVersion !== version ||
-                view.state.doc !== docAt ||
-                navigationEpoch() !== epochAt;
-              if (!match || stale || pos == null) return;
-              if (match.from <= pos && pos <= match.to) this.set({ from: match.from, to: match.to, info: null });
-            })
-            .catch(() => {});
-        }
         return;
       }
       if (

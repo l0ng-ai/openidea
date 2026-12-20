@@ -4,18 +4,18 @@
  * opens its class, found by either Java server's workspace symbols; a package segment selects
  * the package's folder in the Project view, with a chooser when several source roots have it.
  */
-import { EditorState, type Text } from "@codemirror/state";
+import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
+import { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import {
   CONTRIBUTED_DEFINITION,
   packageLibraryRoots,
   registerEditorContribution,
-  registerNavigationProvider,
   type ContributedDefinition,
 } from "@/editor/api";
-import { symbols } from "@/editor/lsp/docLinks/symbols";
+import { inJavaPackage, symbols } from "@/editor/lsp/docLinks/symbols";
 import { projectSourceRoots } from "@/editor/lsp/javaPackageNavigation";
-import { docOf } from "@/editor/lsp/lsp";
+import { dedupeLocations, locationItems, navigateTo } from "@/editor/lsp/navigation";
 import { caretAnchor, openPopup } from "@/editor/lsp/popupStore";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
@@ -29,33 +29,24 @@ import {
   projectRelative,
   useProjectRoots,
 } from "@/platform/projectRoots";
-import { projectScopeForPath } from "@/ui/folderPresentation";
 import { gitRevisionOf } from "@/platform/virtualDocs";
-import { isJavaXml, javaSegmentAt, type NameSegment } from "./names";
+import { projectScopeForPath } from "@/ui/folderPresentation";
+import { javaSegmentAt, type NameSegment } from "./names";
 
 // JDT LS reports an annotation type as a property.
 const TYPE_KINDS = new Set(["class", "interface", "enum", "struct", "property"]);
 
-const javaXml = new WeakMap<Text, boolean>();
-/** The segment at `pos` of a Spring bean XML or `web.xml` document; null in other XML. */
-function segmentAt(state: EditorState, pos: number): NameSegment | null {
-  let is = javaXml.get(state.doc);
-  if (is === undefined) javaXml.set(state.doc, (is = isJavaXml(state.doc.sliceString(0, 16384))));
-  if (!is) return null;
-  // Names are short and on one line: read around `pos`, not the whole document.
-  const line = state.doc.lineAt(pos);
-  const from = Math.max(0, line.from - 4096);
-  const segment = javaSegmentAt(state.doc.sliceString(from, Math.min(state.doc.length, line.to + 1)), pos - from);
-  return segment && { ...segment, from: segment.from + from, to: segment.to + from };
-}
-
 /** The classes `name` (`com.acme.Outer$Inner`) names, from the Java servers' workspace symbols. */
 async function findClasses(name: string): Promise<Location[]> {
   const qualified = name.replace(/\$/g, ".");
-  const simple = qualified.slice(qualified.lastIndexOf(".") + 1);
-  return (await symbols(simple))
-    .filter((s) => TYPE_KINDS.has(s.kind) && s.name === simple && `${s.container}.${s.name}` === qualified)
-    .map((s) => s.location);
+  const dot = qualified.lastIndexOf(".");
+  const [container, simple] = [qualified.slice(0, dot), qualified.slice(dot + 1)];
+  // Two servers can answer with the same declaration.
+  return dedupeLocations(
+    (await symbols(simple))
+      .filter((s) => TYPE_KINDS.has(s.kind) && s.name === simple && inJavaPackage(s.container, container))
+      .map((s) => s.location),
+  );
 }
 
 /**
@@ -78,16 +69,13 @@ const findDir = (roots: readonly string[], name: string, within: string | null =
   roots.length ? call(commands.fsFindPackageDir([...roots], name, within)).catch(() => null) : Promise.resolve(null);
 
 /**
- * The folders of the segment's package: one per source root of the project that has it (only
- * the first unless `all`), else the one in the libraries. None when the whole name's package
- * is nowhere, so a dotted value that names no package (`db.properties`) is no reference.
+ * The folders of the segment's package: one per source root of the project that has it, else
+ * the one in the libraries. None when the whole name's package is nowhere.
  */
-async function packageDirs(path: string, segment: NameSegment, all: boolean): Promise<string[]> {
+async function packageDirs(path: string, segment: NameSegment): Promise<string[]> {
   const roots = rootsFor(path);
   if (await findDir(roots, segment.within)) {
-    const dirs = all
-      ? await Promise.all(roots.map((root) => findDir([root], segment.name)))
-      : [await findDir(roots, segment.name)];
+    const dirs = await Promise.all(roots.map((root) => findDir([root], segment.name)));
     return [...new Set(dirs.filter((d): d is string => !!d))];
   }
   const libraries = packageLibraryRoots();
@@ -96,10 +84,15 @@ async function packageDirs(path: string, segment: NameSegment, all: boolean): Pr
   return dir ? [dir] : [];
 }
 
-const dirLocation = (path: string): Location => ({
-  path,
-  range: { start: { line: 0, col: 0 }, end: { line: 0, col: 0 } },
-});
+async function openClass(view: EditorView, pos: number, targets: Location[]) {
+  if (targets.length === 1) return navigateTo(targets[0]!);
+  openPopup({
+    kind: "list",
+    anchor: caretAnchor(view, pos),
+    title: tx`Choose Declaration`,
+    items: await locationItems(targets),
+  });
+}
 
 function selectPackage(view: EditorView, pos: number, dirs: readonly string[]) {
   if (dirs.length === 1) {
@@ -119,49 +112,31 @@ function selectPackage(view: EditorView, pos: number, dirs: readonly string[]) {
   });
 }
 
-function eligible(view: EditorView): string | null {
-  const doc = docOf(view);
-  return doc && doc.language === "xml" && !doc.virtual && !gitRevisionOf(doc.path) ? doc.path : null;
-}
-
 export function activate(): () => void {
-  // Hover and the click on a type: the click on a package is the definition's below.
-  const offProvider = registerNavigationProvider(async (view, offset) => {
-    const path = eligible(view);
-    const segment = path ? segmentAt(view.state, offset) : null;
-    if (!path || !segment) return null;
-    const targets = segment.type
-      ? await findClasses(segment.name)
-      : (await packageDirs(path, segment, false)).map(dirLocation);
-    return targets.length ? { from: segment.from, to: segment.to, targets } : null;
-  });
-
-  const offContribution = registerEditorContribution({
+  return registerEditorContribution({
     id: "xml-java.navigation",
     extensions: (ctx) => {
-      if (ctx.virtual || ctx.language !== "xml") return [];
+      if (ctx.virtual || ctx.language !== "xml" || gitRevisionOf(ctx.path)) return [];
       const definition: ContributedDefinition = async (view, pos, superseded) => {
-        const path = eligible(view);
-        const segment = path ? segmentAt(view.state, pos) : null;
-        if (!path || !segment || segment.type) return false;
-        const dirs = await packageDirs(path, segment, true);
+        const segment = javaSegmentAt(view.state, pos, ensureSyntaxTree(view.state, pos, 50) ?? syntaxTree(view.state));
+        if (!segment) return false;
+        if (segment.type) {
+          const targets = await findClasses(segment.name);
+          if (superseded?.()) return true;
+          if (!targets.length) return false;
+          await openClass(view, pos, targets);
+          return true;
+        }
+        const dirs = await packageDirs(ctx.path, segment);
         if (superseded?.()) return true;
         if (!dirs.length) return false;
         selectPackage(view, pos, dirs);
         return true;
       };
-      // The navigation provider tells whether there is a folder to underline.
-      definition.canHandle = () => false;
+      definition.canHandle = (state, pos) => javaSegmentAt(state, pos) !== null;
+      // Unconditional, as language data is queried on every keystroke: `definition` declines other positions.
       const data = [{ [CONTRIBUTED_DEFINITION]: definition }];
-      return EditorState.languageData.of((state, pos) => {
-        const segment = segmentAt(state, pos);
-        return segment && !segment.type ? data : [];
-      });
+      return EditorState.languageData.of(() => data);
     },
   });
-
-  return () => {
-    offProvider();
-    offContribution();
-  };
 }

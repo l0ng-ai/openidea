@@ -36,6 +36,8 @@ const { lspDoc } = await import("@/editor/lsp/lsp");
 const { useLspPopup } = await import("@/editor/lsp/popupStore");
 const { editorContributions, setLibraryRoots } = await import("@/editor/api");
 const { activate } = await import(".");
+const { languages } = await import("@codemirror/language-data");
+const xml = await languages.find((l) => l.name === "XML")!.load();
 
 /** Each package folder of the fake file system, under the root that has it. */
 const PACKAGES: Record<string, string[]> = {
@@ -92,6 +94,7 @@ describe("Java names in Spring and web.xml files", () => {
       state: EditorState.create({
         doc,
         extensions: [
+          xml,
           lspDoc.of(ctx),
           navigationExtension(),
           ...editorContributions().map((c) => c.extensions(ctx as never)),
@@ -218,6 +221,27 @@ describe("Java names in Spring and web.xml files", () => {
     await vi.waitFor(() => expect(rows()).toHaveLength(2));
   });
 
+  it("reads a container with the archive first, and opens a declaration two servers report once", async () => {
+    const outer = CLASSES.find((s) => s.name === "Outer")!;
+    lspWorkspaceSymbols.mockResolvedValue({
+      status: "ok",
+      data: [outer, { ...outer, container: "app.jar com.acme.web" }, { ...outer, container: "app.jar com.acme.webx" }],
+    });
+    await gotoTargets(view, "definition", at('id="inner"', "Outer"));
+    expect(openFile).toHaveBeenCalledExactlyOnceWith(outer.location.path, expect.anything());
+    expect(rows()).toEqual([]);
+  });
+
+  it("asks the servers again on the next click, once they have imported the project", async () => {
+    const found = lspWorkspaceSymbols.getMockImplementation()!;
+    lspWorkspaceSymbols.mockResolvedValue({ status: "ok", data: [] });
+    await gotoTargets(view, "definition", at('id="main"', "Main"));
+    expect(openFile).not.toHaveBeenCalled();
+    lspWorkspaceSymbols.mockImplementation(found);
+    await gotoTargets(view, "definition", at('id="main"', "Main"));
+    expect(openFile).toHaveBeenCalledWith("/p/app/src/main/java/com/acme/web/Main.java", expect.anything());
+  });
+
   it("tells a class from another one with the same name", async () => {
     await gotoTargets(view, "definition", at('id="home"', "HomeServlet"));
     expect(openFile).toHaveBeenCalledExactlyOnceWith(
@@ -295,24 +319,6 @@ describe("Java names in Spring and web.xml files", () => {
     await going;
     expect(select).not.toHaveBeenCalled();
     expect(rows()).toEqual([]);
-  });
-
-  it("drops a late segment answer once the modifier is released", async () => {
-    let answer = () => {};
-    lspWorkspaceSymbols.mockImplementation(
-      (_, query) =>
-        new Promise((resolve) => {
-          answer = () => resolve({ status: "ok", data: CLASSES.filter((s) => s.name === query) });
-        }),
-    );
-    const offset = at('id="main"', "Main");
-    mouse("mousemove", offset);
-    await vi.waitFor(() => expect(lspWorkspaceSymbols).toHaveBeenCalled());
-    view.contentDOM.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: offset }));
-    await vi.waitFor(() => expect(underlined()).toBeNull());
-    answer();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(underlined()).toBeNull();
   });
 
   it("leaves other XML files alone", async () => {
