@@ -736,7 +736,7 @@ mod tests {
         // A later update without rawInput keeps the classification.
         t.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "call_1", "status": "completed"}));
         assert!(matches!(&t.entries[0], AgentEntry::Tool { kind, status, .. }
-            if kind == "read" && status == AgentToolStatus::Completed));
+            if kind == "read" && *status == AgentToolStatus::Completed));
 
         t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "call_2", "title": "pwsh", "kind": "other",
             "rawInput": {"command": "Get-Content hello.txt", "description": "Read hello.txt using Get-Content"}}));
