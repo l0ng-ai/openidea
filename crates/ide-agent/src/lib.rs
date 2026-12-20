@@ -268,6 +268,17 @@ pub struct AgentManager {
     organization: Mutex<()>,
 }
 
+/// A live local OS process owned by a task in an [`AgentManager`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentProcess {
+    pub pid: u32,
+    pub task_id: String,
+    pub provider_id: String,
+    pub provider_name: String,
+    pub title: String,
+    pub project_root: Option<PathBuf>,
+}
+
 pub struct AgentPaths {
     pub project_root: PathBuf,
     /// One `<task id>.json` per task.
@@ -1894,6 +1905,32 @@ impl AgentManager {
                 || !state.background_tasks.is_empty()
                 || matches!(state.task.status, AgentStatus::Starting | AgentStatus::Running | AgentStatus::NeedsInput)
         })
+    }
+
+    /// Live local OS processes currently owned by tasks in this manager.
+    pub fn running_processes(&self) -> Vec<AgentProcess> {
+        let tasks: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
+        let mut out = Vec::new();
+        for task in tasks {
+            let pid =
+                task.live.lock().as_ref().and_then(|l| (!l.peer.is_closed()).then(|| l.peer.pid()).flatten()).or_else(
+                    || task.connecting_peer.lock().as_ref().and_then(|p| (!p.is_closed()).then(|| p.pid()).flatten()),
+                );
+            let Some(pid) = pid else { continue };
+            let (provider_id, title, project_root) = {
+                let state = task.state.lock();
+                (
+                    state.task.provider.clone(),
+                    state.task.title.clone(),
+                    state.task.project_root.as_ref().map(|p| p.to_path_buf()),
+                )
+            };
+            let provider_name =
+                self.shared.provider_metadata(&provider_id).map(|p| p.name).unwrap_or_else(|| provider_id.clone());
+            out.push(AgentProcess { pid, task_id: task.id.clone(), provider_id, provider_name, title, project_root });
+        }
+        out.sort_by_key(|p| p.pid);
+        out
     }
 
     /// Sets the callback used to read the active command execution security policy.

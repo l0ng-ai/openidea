@@ -28,7 +28,7 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use tokio::sync::oneshot;
@@ -508,12 +508,14 @@ pub(super) fn attach_with_context(
     });
     let copilot = connect_copilot(Arc::new(CopilotEvents(Arc::downgrade(&shim))))?;
     let _ = shim.copilot.set(copilot.clone());
-    let ours = super::serve(shim.clone(), client);
+    let pid = Arc::new(AtomicU32::new(copilot.pid().unwrap_or(0)));
+    let ours = super::serve_with_pid(shim.clone(), client, pid.clone());
     let to_client = shim.client.get().cloned().expect("serve attaches the client");
     {
-        let (shim, copilot, to_client) = (shim.clone(), copilot.clone(), to_client.clone());
+        let (shim, copilot, to_client, pid) = (shim.clone(), copilot.clone(), to_client.clone(), pid);
         tokio::spawn(async move {
             copilot.closed().await;
+            pid.store(0, Ordering::Release);
             shim.copilot_gone();
             tokio::time::sleep(EXIT_GRACE).await;
             to_client.kill();

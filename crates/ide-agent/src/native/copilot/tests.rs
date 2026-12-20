@@ -2764,3 +2764,28 @@ async fn failed_utility_title_generation_cleans_up_and_retries_on_next_turn() {
         .count();
     assert_eq!(deleted_util_sessions, 2);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shim_exposes_child_pid_and_clears_it_on_exit() {
+    let server = TitleFakeCopilotServer::new("Test");
+    let updates = Arc::new(CollectUpdates(Mutex::new(Vec::new())));
+    let srv = server.clone();
+    let client = attach(updates, move |events| {
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let (ar, aw) = tokio::io::split(a);
+        let (br, bw) = tokio::io::split(b);
+        let srv_peer = Peer::connect_framed(br, bw, srv.clone(), Framing::ContentLength);
+        let _ = srv.peer.set(srv_peer);
+        Ok(Peer::connect_framed_with_pid(
+            ar,
+            aw,
+            events,
+            Framing::ContentLength,
+            Arc::new(std::sync::atomic::AtomicU32::new(9876)),
+        ))
+    })
+    .unwrap();
+    assert_eq!(client.pid(), Some(9876));
+    server.peer.get().unwrap().kill();
+    wait_for_condition("shim clears pid on child exit", || client.pid().is_none()).await;
+}

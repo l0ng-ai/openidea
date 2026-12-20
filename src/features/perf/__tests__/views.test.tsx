@@ -167,6 +167,59 @@ describe("perf views", () => {
     expect(rowOrder()).toEqual(["PID 10", "idea [dev@box] · PID 11"]);
   });
 
+  it("renders Agents section and expands child processes with individual End Process", async () => {
+    const calls: [string, unknown][] = [];
+    const withAgent: AppMetrics = {
+      ...metrics,
+      memory: [
+        ...metrics.memory,
+        {
+          category: "agent",
+          label: "GitHub Copilot",
+          detail: "Fix backend CPU · checkout-api",
+          pid: 40,
+          processes: 5,
+          bytes: 3600 * MB,
+          cpuPercent: 129,
+          children: [
+            { pid: 42, label: "rustc", detail: "ide_agent", bytes: 3200 * MB, cpuPercent: 128, isSelf: false },
+            { pid: 40, label: "copilot", detail: null, bytes: 120 * MB, cpuPercent: 0, isSelf: true },
+            { pid: 41, label: "openidea", detail: "MCP", bytes: 10 * MB, cpuPercent: 0, isSelf: false },
+          ],
+        },
+      ],
+    };
+    mockIPC((cmd, args) => {
+      calls.push([cmd, args]);
+      if (cmd === "end_process") return true;
+      if (cmd === "app_metrics") return withAgent;
+    });
+
+    render(<MemoryDetails metrics={withAgent} />);
+    const agents = screen.getByRole("group", { name: "Agents" });
+    expect(agents.textContent).toContain("GitHub Copilot");
+    expect(agents.textContent).toContain("Fix backend CPU · checkout-api");
+    expect(agents.textContent).toContain("+4");
+    expect(screen.queryByText("rustc")).toBeNull();
+
+    const expandBtn = screen.getByRole("button", { name: "Expand GitHub Copilot" });
+    expect(expandBtn.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(expandBtn);
+
+    expect(screen.getByRole("button", { name: "Collapse GitHub Copilot" }).getAttribute("aria-expanded")).toBe("true");
+    expect(agents.textContent).toContain("rustc");
+    expect(agents.textContent).toContain("ide_agent");
+    expect(agents.textContent).toContain("copilot");
+    expect(agents.textContent).toContain("self");
+    expect(agents.textContent).toContain("MCP");
+    expect(agents.textContent).toContain("2 other processes");
+    expect(screen.queryByRole("button", { name: "End Process copilot" })).toBeNull();
+
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "End Process rustc" })));
+    expect(calls[0]).toEqual(["end_process", { pid: 42 }]);
+    clearMocks();
+  });
+
   it("overlay is off by default and degrades without PerformanceObserver", async () => {
     const { container } = render(<PerfOverlay />);
     expect(container.textContent).toBe("");

@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use settings::Settings;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
@@ -71,7 +71,8 @@ pub(crate) fn connect(
         remote: false,
     };
     let shim = Shim::new(config, Arc::new(cli::Process), Arc::from(on_stderr));
-    Ok(super::serve(shim, client))
+    let pid = shim.pid.clone();
+    Ok(super::serve_with_pid(shim, client, pid))
 }
 
 /// [`connect`] to `claude` on another machine, started in `cwd` there by `start`.
@@ -242,6 +243,8 @@ pub(super) struct Shim {
     cli: Arc<dyn Cli>,
     on_stderr: OnStderr,
     client: OnceLock<Peer>,
+    /// Live local OS PID of the active `claude` CLI process (`0` = none / remote).
+    pid: Arc<AtomicU32>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     /// The client shows subagents as sessions (`clientCapabilities.subagents`).
     subagents: AtomicBool,
@@ -342,6 +345,8 @@ struct Proc {
     /// Client permission requests in flight, by the CLI's request id.
     asks: Mutex<HashMap<String, CancellationToken>>,
     kill: CancellationToken,
+    pid: Option<u32>,
+    shim_pid: Arc<AtomicU32>,
     next: AtomicU64,
     gone: AtomicBool,
 }
@@ -461,6 +466,9 @@ impl Proc {
 
     fn end(&self) {
         self.gone.store(true, Ordering::Release);
+        if let Some(pid) = self.pid {
+            let _ = self.shim_pid.compare_exchange(pid, 0, Ordering::Release, Ordering::Relaxed);
+        }
         for (_, tx) in self.pending.lock().drain() {
             let _ = tx.send(Err("Claude Code exited".into()));
         }
@@ -479,6 +487,7 @@ impl Shim {
             cli,
             on_stderr,
             client: OnceLock::new(),
+            pid: Arc::new(AtomicU32::new(0)),
             sessions: Mutex::new(HashMap::new()),
             subagents: AtomicBool::new(false),
             closed: AtomicBool::new(false),
@@ -1064,9 +1073,14 @@ impl Session {
             pending: Mutex::new(HashMap::new()),
             asks: Mutex::new(HashMap::new()),
             kill: io.kill.clone(),
+            pid: io.pid,
+            shim_pid: shim.pid.clone(),
             next: AtomicU64::new(1),
             gone: AtomicBool::new(false),
         });
+        if let Some(pid) = io.pid {
+            shim.pid.store(pid, Ordering::Release);
+        }
         let mut guard = LaunchGuard::new(proc.clone(), io.kill.clone());
         let mut stdin = io.stdin;
         let kill = io.kill.clone();

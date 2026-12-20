@@ -89,7 +89,12 @@ impl Harness {
             remote: false,
         };
         let shim = Shim::new(config, cli.clone(), Arc::new(|line| eprintln!("[claude] {line}")));
-        let client = super::super::serve(shim, Arc::new(TestClient { seen: seen.clone(), answers: answers.clone() }));
+        let pid = shim.pid.clone();
+        let client = super::super::serve_with_pid(
+            shim,
+            Arc::new(TestClient { seen: seen.clone(), answers: answers.clone() }),
+            pid,
+        );
         let init: Value = client
             .request("initialize", json!({ "protocolVersion": 1, "clientCapabilities": { "subagents": {} } }), None)
             .await
@@ -440,7 +445,7 @@ impl Cli for Replay {
             token.cancelled().await;
             drop(cli_out);
         });
-        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill })
+        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill, pid: None })
     }
 }
 
@@ -1159,7 +1164,7 @@ impl Cli for Recorder {
                 }
             }
         });
-        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill: real.kill })
+        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill: real.kill, pid: real.pid })
     }
 }
 
@@ -2162,7 +2167,7 @@ impl Cli for AsRoot {
                 }
             });
         }
-        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill })
+        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill, pid: None })
     }
 }
 
@@ -2197,7 +2202,7 @@ impl Cli for InitHandshakeFails {
                 }
             }
         });
-        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill })
+        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill, pid: None })
     }
 }
 
@@ -2239,7 +2244,7 @@ impl Cli for NonUtf8Stdout {
                 }
             }
         });
-        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill })
+        Ok(cli::CliIo { stdin: Box::pin(shim_in), stdout: Box::pin(shim_out), kill, pid: None })
     }
 }
 

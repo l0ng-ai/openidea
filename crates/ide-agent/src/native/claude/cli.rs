@@ -85,12 +85,13 @@ pub(super) struct Launch {
     pub env: Vec<(String, String)>,
 }
 
-/// A running CLI: its stdio, and a token that kills it when cancelled. Its stdout ending
-/// means it is gone.
+/// A running CLI: its stdio, its local OS process id (if any), and a token that kills it
+/// when cancelled. Its stdout ending means it is gone.
 pub(super) struct CliIo {
     pub stdin: Pin<Box<dyn AsyncWrite + Send>>,
     pub stdout: Pin<Box<dyn AsyncRead + Send>>,
     pub kill: CancellationToken,
+    pub pid: Option<u32>,
 }
 
 pub(super) type OnStderr = Arc<dyn Fn(String) + Send + Sync>;
@@ -120,6 +121,7 @@ impl Cli for Process {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         let mut child = cmd.spawn()?;
+        let pid = child.id();
         let stdin = child.stdin.take().ok_or_else(|| std::io::Error::other("no stdin"))?;
         let stdout = child.stdout.take().ok_or_else(|| std::io::Error::other("no stdout"))?;
         if let Some(stderr) = child.stderr.take() {
@@ -139,7 +141,7 @@ impl Cli for Process {
                 }
             }
         });
-        Ok(CliIo { stdin: Box::pin(stdin), stdout: Box::pin(stdout), kill })
+        Ok(CliIo { stdin: Box::pin(stdin), stdout: Box::pin(stdout), kill, pid })
     }
 }
 
@@ -181,7 +183,7 @@ impl Cli for Remote {
             cwd: l.cwd.to_string_lossy().into_owned(),
             files,
         });
-        Ok(CliIo { stdin: io.stdin, stdout: io.stdout, kill: io.kill })
+        Ok(CliIo { stdin: io.stdin, stdout: io.stdout, kill: io.kill, pid: None })
     }
 }
 

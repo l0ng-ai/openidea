@@ -170,14 +170,30 @@ describe("memory breakdown", () => {
     row("app", "Networking", 20),
     row("languageServer", "jdtls", 900, "idea"),
     { ...row("languageServer", "rust-analyzer", 226, "idea"), pid: 300, processes: 2, cpuPercent: 12.4 },
+    {
+      ...row("agent", "GitHub Copilot", 512, "Fix perf · checkout-api"),
+      pid: 400,
+      processes: 4,
+      cpuPercent: 129,
+      children: [
+        { pid: 402, label: "rustc", detail: "ide_agent", bytes: 380 * MB, cpuPercent: 128.5, isSelf: false },
+        { pid: 400, label: "copilot", detail: null, bytes: 120 * MB, cpuPercent: 0.5, isSelf: true },
+      ],
+    },
     row("process", "zsh", null, "Terminal"),
   ];
 
   it("sums per group and labels the indicator without a fake denominator", () => {
     const s = summarizeMemory({ memory: rows, rssBytes: 1 });
-    expect(s).toEqual({ app: 520 * MB, languageServers: 1126 * MB, processes: null, total: 1646 * MB });
+    expect(s).toEqual({
+      app: 520 * MB,
+      languageServers: 1126 * MB,
+      agents: 512 * MB,
+      processes: null,
+      total: 2158 * MB,
+    });
     expect(indicatorLabel(s)).toBe("OpenIDEA 520M");
-    expect(indicatorTooltip(s)).toBe("OpenIDEA 520 MB · language servers 1.1 GB");
+    expect(indicatorTooltip(s)).toBe("OpenIDEA 520 MB · language servers 1.1 GB · agents 512 MB");
   });
 
   it("falls back to the backend's resident memory without a breakdown", () => {
@@ -192,6 +208,7 @@ describe("memory breakdown", () => {
     expect(sections.map((s) => [s.title, s.total, s.rows.length])).toEqual([
       ["OpenIDEA", "520 MB", 4],
       ["Language servers", "1.1 GB", 2],
+      ["Agents", "512 MB", 1],
       ["Debug adapters & processes", "–", 1],
     ]);
     expect(sections[1]!.rows[1]).toMatchObject({
@@ -202,6 +219,20 @@ describe("memory breakdown", () => {
       pid: 300,
       processes: 2,
       endable: true,
+    });
+    expect(sections[2]!.rows[0]).toMatchObject({
+      label: "GitHub Copilot",
+      detail: "Fix perf · checkout-api",
+      value: "512 MB",
+      cpu: "129%",
+      pid: 400,
+      processes: 4,
+      endable: true,
+      hiddenChildren: 2,
+      children: [
+        { pid: 402, label: "rustc", detail: "ide_agent", value: "380 MB", cpu: "129%", isSelf: false, endable: true },
+        { pid: 400, label: "copilot", detail: null, value: "120 MB", cpu: "0.5%", isSelf: true, endable: false },
+      ],
     });
     expect(sections[1]!.cpu).toBe("12%");
     expect(sections[0]!.cpu).toBe("–");
