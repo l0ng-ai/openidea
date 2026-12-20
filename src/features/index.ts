@@ -56,6 +56,7 @@ import { activate as rails } from "./rails";
 import { activate as aspnet } from "./aspnet";
 import { activate as thymeleaf } from "./thymeleaf";
 import { activate as jni } from "./jni";
+import { activate as xmlJava } from "./xml-java";
 import { activate as database } from "./database";
 import { activate as graphql } from "./graphql";
 import { activate as deployment } from "./deployment";
@@ -123,6 +124,7 @@ const features: Array<[string, Activate]> = [
   ["aspnet", aspnet],
   ["thymeleaf", thymeleaf],
   ["jni", jni],
+  ["xml-java", xmlJava],
   ["database", database],
   ["graphql", graphql],
   ["deployment", deployment],

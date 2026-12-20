@@ -1138,6 +1138,12 @@ export const commands = {
 	findDirs: (query: string, limit: number) => typedError<FileMatch[], IdeError>(__TAURI_INVOKE("find_dirs", { query, limit })),
 	findFiles: (query: string, limit: number) => typedError<FileMatch[], IdeError>(__TAURI_INVOKE("find_files", { query, limit })),
 	findFilesNamed: (name: string) => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("find_files_named", { name })),
+	/**
+	 *  Entries of the library archives among `roots` (`<archive>!`, or a folder inside one such as the
+	 *  JDK's `src.zip!/java.base`) matching a Files query, scored like project files: up to `limit` other
+	 *  files, then up to `limit` `.class` entries.
+	 */
+	findLibraryFiles: (roots: IpcPath[], query: string, limit: number) => typedError<FileMatch[], IdeError>(__TAURI_INVOKE("find_library_files", { roots, query, limit })),
 	findSymbols: (query: string, filter: SymbolFilter, limit: number) => typedError<SymbolMatch[], IdeError>(__TAURI_INVOKE("find_symbols", { query, filter, limit })),
 	/**  Index symbols named exactly one of `names` inside `within` (an agent task's folder). */
 	findSymbolsNamed: (names: string[], within: IpcPath) => typedError<SymbolMatch[], IdeError>(__TAURI_INVOKE("find_symbols_named", { names, within })),
@@ -12434,6 +12440,8 @@ export type GeneralSettings = {
 	closeTabsWithWindow?: boolean,
 	/**  Where Open… puts a project while one is open: `ask` | `new` | `same` | `attach`. */
 	openProjectIn?: string,
+	/**  macOS: Next / Previous Window skip windows on other desktops (Spaces). */
+	cycleWindowsOnCurrentDesktop?: boolean,
 	/**  What closing a remote development window does with its backend: `ask` | `keep` | `stop`. */
 	closeRemoteWindow?: string,
 	/**  Initial folder of the Open / Clone dialogs; empty = the OS default. */

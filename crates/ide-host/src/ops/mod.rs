@@ -29,6 +29,7 @@ pub mod http;
 pub mod ios;
 pub mod java;
 pub mod jvm_icons;
+pub(crate) mod library_files;
 pub mod lsp;
 pub mod maven_placeholder;
 pub mod nav;
