@@ -8144,6 +8144,8 @@
   "Select an icon for {name}": "Select an icon for {name}",
   "uses {name} in trusted projects, else bundled": "uses {name} in trusted projects, else bundled",
   "uses node_modules/typescript in trusted projects, else bundled": "uses node_modules/typescript in trusted projects, else bundled",
-  "The file was changed or deleted on disk after you edited it. Save it, or load the changes from disk, then try again.": "The file was changed or deleted on disk after you edited it. Save it, or load the changes from disk, then try again."
-  "0 = the default of 30": "0 = the default of 30"
+  "The file was changed or deleted on disk after you edited it. Save it, or load the changes from disk, then try again.": "The file was changed or deleted on disk after you edited it. Save it, or load the changes from disk, then try again.",
+  "0 = the default of 30": "0 = the default of 30",
+  "Keep recent projects": "Keep recent projects",
+  "Recent projects limit": "Recent projects limit"
 }
