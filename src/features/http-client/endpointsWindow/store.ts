@@ -2,8 +2,6 @@
 import { create } from "zustand";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { isRemoteWindow } from "@/platform/remote";
-import { isWebMode } from "@/platform/webBridge";
 import { onEndpointsChanged, searchEndpoints } from "@/workbench/contributions";
 import { endpointRow, type EndpointRow } from "./model";
 
@@ -47,14 +45,12 @@ function installEndpointPreload(): () => void {
   function schedule() {
     const { project, opening } = useProject.getState();
     if (warmed || timer !== undefined || idle !== undefined || opening || !project?.trusted) return;
-    // The route source commands are desktop-only.
-    if (isRemoteWindow() || isWebMode()) return;
     const current = generation;
     const warm = () => {
       if (current !== generation) return;
       idle = undefined;
       const { loaded, loading } = useEndpoints.getState();
-      if (loaded || loading || isRemoteWindow() || isWebMode()) return;
+      if (loaded || loading) return;
       warmed = true;
       void searchEndpoints(project.root, (id) => id.startsWith("http."));
     };

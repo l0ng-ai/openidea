@@ -547,7 +547,7 @@ export const commands = {
 	appUpdateWindowReady: (ready: boolean, systemLocale: string) => typedError<null, IdeError>(__TAURI_INVOKE("app_update_window_ready", { ready, systemLocale })),
 	/**  Applies a (previewed) workspace edit, e.g. after rename confirmation. */
 	applyWorkspaceEdit: (edit: WorkspaceEdit) => typedError<null, IdeError>(__TAURI_INVOKE("apply_workspace_edit", { edit })),
-	/**  ASP.NET Core route sources (controllers, Minimal APIs, Razor Pages) for the request-path index. */
+	/**  Every ASP.NET Core route source of the project, for the request-path index. */
 	aspnetRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("aspnet_route_sources")),
 	/**  `type_name` (at `member`, when given) decompiled to a read-only C# file, or IL with `il`. */
 	assemblyDecompile: (request: RequestId, path: string, typeName: string, member: string | null, il: boolean) => typedError<DecompiledType, IdeError>(__TAURI_INVOKE("assembly_decompile", { request, path, typeName, member, il })),
@@ -695,7 +695,7 @@ export const commands = {
 	 *  or which tool is missing.
 	 */
 	coveragePrepare: (config: RunConfig_Deserialize) => typedError<CoveragePrepared_Serialize, IdeError>(__TAURI_INVOKE("coverage_prepare", { config })),
-	/**  Cucumber feature files and step definition files, for step navigation. */
+	/**  Every Cucumber source of the project (its folder and the content roots outside it). */
 	cucumberSources: () => typedError<StepSource[], IdeError>(__TAURI_INVOKE("cucumber_sources")),
 	dbApplyEdits: (id: string, schema: string, table: string, edits: DbRowEdit[]) => typedError<number | null, IdeError>(__TAURI_INVOKE("db_apply_edits", { id, schema, table, edits })),
 	dbApproveDucklakeSource: (source: DataSource_Deserialize) => typedError<null, IdeError>(__TAURI_INVOKE("db_approve_ducklake_source", { source })),
@@ -1663,7 +1663,10 @@ export const commands = {
 	 */
 	lspResolveLibrarySource: (path: string) => typedError<LibrarySourceDocument, IdeError>(__TAURI_INVOKE("lsp_resolve_library_source", { path })),
 	lspRestart: (server: ServerId) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_restart", { server })),
-	/**  Restarts the language servers named `name` in every open project (after a tool update). */
+	/**
+	 *  Restarts the language servers named `name` in every open project, so a tool installed or
+	 *  updated from one window is what all of them run (not only that window's project).
+	 */
 	lspRestartNamed: (name: string) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_restart_named", { name })),
 	/**  Puts the working copy back on `path`'s servers when a revision pane goes away, so the pane's session never outlives it (a file nobody else has open closes with the pane and needs no restore). */
 	lspRestoreRevision: (path: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("lsp_restore_revision", { path })),
@@ -2002,7 +2005,7 @@ export const commands = {
 	p4Workspaces: () => typedError<P4WorkspaceInfo[], IdeError>(__TAURI_INVOKE("p4_workspaces")),
 	/**  Files and folders that continue `prefix`, a path being typed in `from`. */
 	pathCompletions: (from: IpcPath, prefix: string) => typedError<PathCompletion[], IdeError>(__TAURI_INVOKE("path_completions", { from, prefix })),
-	/**  Laravel and Symfony route sources for the request-path index of Search Everywhere. */
+	/**  Every Laravel / Symfony route source of the project, for the request-path index. */
 	phpRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("php_route_sources")),
 	/**  Deletes figures the Plots tool window dropped; only figures in this project's plots folder. */
 	plotsDelete: (paths: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("plots_delete", { paths })),
@@ -2400,7 +2403,7 @@ export const commands = {
 	/**  Lines every install from this manifest starts with (its indexes, constraints, hash mode). */
 	options: string[],
 } | null, IdeError>(__TAURI_INVOKE("python_requirements", { doc, request })),
-	/**  Flask and FastAPI sources for the request-path index of Search Everywhere. */
+	/**  Every Flask / FastAPI source of the project, for the request-path index. */
 	pythonRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("python_route_sources")),
 	/**  Recently opened files, most recent first (⌘E). */
 	recentFiles: () => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("recent_files")),
@@ -3006,7 +3009,10 @@ export const commands = {
 	spellSaveToDictionary: (dictionary: string, word: string) => typedError<string, IdeError>(__TAURI_INVOKE("spell_save_to_dictionary", { dictionary, word })),
 	/**  Replacements for a misspelt `word`, best first (Typo › Change to…). */
 	spellSuggest: (word: string) => typedError<string[], IdeError>(__TAURI_INVOKE("spell_suggest", { word })),
-	/**  Spring Web mapping sources for the request-path index of Search Everywhere. */
+	/**
+	 *  Every Spring / JAX-RS mapping source of the project, for the request-path index. Walks the
+	 *  whole tree, so it runs on the blocking pool.
+	 */
 	springRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("spring_route_sources")),
 	/**  Answers an `IdeEvent::Askpass` prompt (`None`: cancelled); every window drops it. */
 	sshAskpassAnswer: (id: number, answer: string | null, remember: boolean) => __TAURI_INVOKE<void>("ssh_askpass_answer", { id, answer, remember }),

@@ -1751,9 +1751,9 @@ html[data-os="windows"] {
   --titlebar-tool-button: 40px;
   --h-toolbar-widget: 40px;
   --stripe-icon-button: 40px;
-  --h-header: 48px;
-  --h-tabbar: 48px;
-  --h-tab: 40px;
+  --h-header: 38px;
+  --h-tabbar: 38px;
+  --h-tab: 30px;
   --h-row: 36px;
   --h-list-row: 36px;
   --h-statusbar: 36px;

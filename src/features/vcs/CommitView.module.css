@@ -621,8 +621,6 @@
 
 :global(:root[data-form-factor="phone"]) .check {
   position: relative;
-  width: 20px;
-  height: 20px;
 }
 :global(:root[data-form-factor="phone"]) .check::after {
   content: "";

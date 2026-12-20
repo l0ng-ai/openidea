@@ -172,7 +172,7 @@ app_update_announcement                      always             desktop      bin
 app_update_status                            always             desktop      bindings sync
 app_update_window_ready                      always             desktop      bindings sync
 apply_workspace_edit                         always             project_host bindings async
-aspnet_route_sources                         trusted            desktop      bindings async
+aspnet_route_sources                         trusted            project_host bindings async
 assembly_decompile                           always             project_host bindings async
 assembly_members                             always             project_host bindings async
 assembly_probe                               always             project_host bindings async
@@ -208,7 +208,7 @@ cmake_reset_cache                            trusted            project_host bin
 coverage_collect                             trusted            project_host bindings async
 coverage_import                              always             project_host bindings async
 coverage_prepare                             trusted            project_host bindings async
-cucumber_sources                             trusted            desktop      bindings async
+cucumber_sources                             trusted            project_host bindings async
 db_apply_edits                               trusted            project_host bindings async
 db_approve_ducklake_source                   trusted            project_host bindings sync
 db_approve_external_tunnel                   trusted            desktop      bindings async
@@ -298,8 +298,8 @@ debug_heap_dominators                        trusted            project_host bin
 debug_heap_open                              trusted            project_host bindings async
 debug_heap_path                              trusted            project_host bindings async
 debug_heap_save                              trusted            project_host bindings async
-debug_hot_reload                             trusted            desktop      bindings async
-debug_hot_restart                            trusted            desktop      bindings async
+debug_hot_reload                             trusted            project_host bindings async
+debug_hot_restart                            trusted            project_host bindings async
 debug_js_custom_breakpoints                  trusted            project_host bindings async
 debug_js_response_body                       trusted            project_host bindings async
 debug_js_response_overrides                  trusted            project_host bindings async
@@ -469,11 +469,11 @@ http_curl                                    trusted            project_host bin
 http_environment_file                        trusted            project_host bindings async
 http_environments                            trusted            project_host bindings async
 http_execute                                 trusted            project_host bindings async
-http_from_curl                               trusted            desktop      bindings sync
+http_from_curl                               trusted            project_host bindings sync
 http_history                                 trusted            project_host bindings async
 http_history_clear                           trusted            project_host bindings async
 http_history_get                             trusted            project_host bindings async
-http_requests                                trusted            desktop      bindings sync
+http_requests                                trusted            project_host bindings sync
 http_run_steps                               trusted            project_host bindings async
 http_variable_definitions                    trusted            project_host bindings async
 index_file_extensions                        always             project_host bindings sync
@@ -578,7 +578,7 @@ lsp_resolve_completion                       trusted            project_host bin
 lsp_resolve_enum                             trusted            project_host bindings async
 lsp_resolve_library_source                   trusted            project_host bindings async
 lsp_restart                                  trusted            project_host bindings async
-lsp_restart_named                            trusted            desktop      bindings async
+lsp_restart_named                            trusted            project_host bindings async
 lsp_restore_revision                         trusted            project_host bindings sync
 lsp_semantic_tokens                          trusted            project_host bindings async
 lsp_servers                                  always             project_host bindings sync
@@ -669,7 +669,7 @@ p4_unresolved                                trusted            project_host bin
 p4_unshelve                                  trusted            project_host bindings async
 p4_workspaces                                trusted            project_host bindings sync
 path_completions                             always             project_host bindings async
-php_route_sources                            trusted            desktop      bindings async
+php_route_sources                            trusted            project_host bindings async
 plots_delete                                 always             project_host bindings async
 plugin_activation_event                      trusted            desktop      bindings async
 plugin_answer_clipboard                      trusted            project_host bindings sync
@@ -786,7 +786,7 @@ proxy_check_connection                       always             desktop      bin
 pypi_package                                 outside_restricted project_host bindings async
 pypi_search                                  outside_restricted project_host bindings async
 python_requirements                          trusted            project_host bindings async
-python_route_sources                         trusted            desktop      bindings async
+python_route_sources                         trusted            project_host bindings async
 recent_files                                 always             project_host bindings sync
 recent_import_jetbrains                      always             desktop      bindings async
 recent_project_groups                        always             desktop      bindings sync
@@ -930,7 +930,7 @@ show_system_notification                     trusted            desktop      bin
 spell_check                                  always             project_host bindings async
 spell_save_to_dictionary                     always             project_host bindings async
 spell_suggest                                always             project_host bindings async
-spring_route_sources                         trusted            desktop      bindings async
+spring_route_sources                         trusted            project_host bindings async
 ssh_askpass_answer                           always             desktop      bindings sync
 ssh_legacy_passwords                         always             project_host bindings async
 ssh_needs_secret                             always             project_host bindings async

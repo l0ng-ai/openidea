@@ -5361,7 +5361,6 @@
   "Compact Middle Packages": "Сжимать средние пакеты",
   "Sort Folders First": "Сортировать папки первыми",
   "Open Files with Single Click": "Открывать файлы одним щелчком",
-  "Expand Directories with Single Click": "Раскрывать каталоги одним щелчком",
   "Enable Preview Tab": "Включить вкладку предпросмотра",
   "Analyze Dependencies…": "Анализ зависимостей…",
   "Shows a Maven module's dependency tree, version conflicts and where each library comes from": "Показывает дерево зависимостей модуля Maven, конфликты версий и источники каждой библиотеки",

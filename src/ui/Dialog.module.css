@@ -551,7 +551,7 @@
 .bottomBackdrop .dialog.sheet {
   animation: presentSheet var(--dur) var(--ease);
   height: auto !important;
-  max-height: calc(100% - var(--safe-area-top) - var(--space-4)) !important;
+  max-height: min(76%, calc(100% - var(--safe-area-top) - 64px)) !important;
   padding-top: 0;
   border-radius: var(--radius-dialog) var(--radius-dialog) 0 0;
 }

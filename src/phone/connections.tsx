@@ -34,7 +34,7 @@ export function PageBar({
 }) {
   return (
     <header className={styles.bar}>
-      <IconButton icon="arrow-left" iconSize={18} title="Back" data-back="" onClick={back} />
+      <IconButton icon="chevron-left" iconSize={18} title="Back" data-back="" onClick={back} />
       <div className={styles.barText}>
         <h1 title={title}>{title}</h1>
         {detail && <span title={detail}>{detail}</span>}
