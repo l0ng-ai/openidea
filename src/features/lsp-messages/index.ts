@@ -9,9 +9,16 @@
 import { openCodeLocation } from "@/editor/api";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
+import { useProject } from "@/platform/project";
+import { useRemote } from "@/platform/remote";
 import { ask } from "@/workbench/messages";
 
 const pending = new Map<number, AbortController>();
+
+function abortAll() {
+  pending.forEach((controller) => controller.abort());
+  pending.clear();
+}
 
 export function activate(): () => void {
   const disposers = [
@@ -38,6 +45,12 @@ export function activate(): () => void {
       pending.get(event.id)?.abort();
       pending.delete(event.id);
     }),
+    useProject.subscribe((s, prev) => {
+      if (s.project?.root !== prev.project?.root) abortAll();
+    }),
+    useRemote.subscribe((s, prev) => {
+      if (s.session !== prev.session || (s.lost !== null && prev.lost === null)) abortAll();
+    }),
     onIdeEvent("lspShowDocument", async ({ uri, path, selection, takeFocus }) => {
       if (!path) return openExternalUrl(uri);
       const range = selection
@@ -53,7 +66,6 @@ export function activate(): () => void {
   ];
   return () => {
     disposers.forEach((dispose) => dispose());
-    pending.forEach((controller) => controller.abort());
-    pending.clear();
+    abortAll();
   };
 }

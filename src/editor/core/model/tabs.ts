@@ -78,12 +78,17 @@ export function findTab(s: TabsState, key: string, paneId?: string): { paneId: s
   return null;
 }
 
-/** Pane ids in visual order (depth-first through the layout). */
-export function paneIds(s: TabsState): string[] {
+/** Pane ids in visual order (depth-first through a layout tree). */
+export function layoutPaneIds(node: LayoutNode): string[] {
   const out: string[] = [];
   const walk = (n: LayoutNode) => (n.kind === "pane" ? out.push(n.paneId) : n.children.forEach(walk));
-  walk(s.layout);
+  walk(node);
   return out;
+}
+
+/** Pane ids in visual order (depth-first through the layout). */
+export function paneIds(s: TabsState): string[] {
+  return layoutPaneIds(s.layout);
 }
 
 /** Every distinct input key open in any pane. */
@@ -218,6 +223,28 @@ export function openTab(
   return { state: { ...withPane(s, pane), activePane: activate ? paneId : s.activePane }, tabId: tab.id };
 }
 
+/**
+ * Shows `input` in place of tab `tabId`, as a new tab with its pins and position. A tab of the pane
+ * that already shows `input` stands in for it.
+ */
+export function replaceTab(
+  s: TabsState,
+  paneId: string,
+  tabId: string,
+  input: EditorInput,
+): { state: TabsState; tabId: string } {
+  const pane = paneOf(s, paneId);
+  const active = pane.active === tabId;
+  const open = pane.tabs.find((t) => t.input.key === input.key);
+  const id = open?.id ?? nextId("tab");
+  const tabs = open
+    ? pane.tabs.filter((t) => t.id !== tabId)
+    : pane.tabs.map((t) => (t.id === tabId ? { ...t, id, input } : t));
+  const mru = open ? pane.mru.filter((t) => t !== tabId) : pane.mru.map((t) => (t === tabId ? id : t));
+  const next = { ...pane, tabs, mru };
+  return { state: withPane(s, active ? touch(next, id) : next), tabId: id };
+}
+
 export function activateTab(s: TabsState, paneId: string, tabId: string): TabsState {
   const pane = paneOf(s, paneId);
   if (!pane.tabs.some((t) => t.id === tabId)) return s;
@@ -253,7 +280,7 @@ function removeTabs(s: TabsState, paneId: string, ids: Set<string>): TabsState {
   let pane = paneOf(s, paneId);
   const closed: ClosedTab[] = [];
   pane.tabs.forEach((t, index) => {
-    if (ids.has(t.id)) closed.push({ input: t.input, paneId, index, pinned: t.pinned });
+    if (ids.has(t.id) && !t.input.skipReopen) closed.push({ input: t.input, paneId, index, pinned: t.pinned });
   });
   const tabs = pane.tabs.filter((t) => !ids.has(t.id));
   const mru = pane.mru.filter((id) => !ids.has(id));

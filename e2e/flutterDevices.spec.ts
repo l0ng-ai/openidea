@@ -77,10 +77,15 @@ test("the chosen device is used for Run, and replaced while it is disconnected",
       (devices) => window.__ipc.emit({ type: "flutterDevices", list: { status: { kind: "ready" }, devices } }),
       devices,
     );
+  const run = page.getByRole("button", { name: "Run 'flutter run'", exact: true });
   await emit([MACOS]);
   await expect(chooser(page)).toContainText("macOS");
+  await expect(run).toBeEnabled();
   await emit([MACOS, CHROME]);
   await expect(chooser(page)).toContainText("Chrome");
+  await expect(run).toBeHidden();
+  await expect(page.getByRole("button", { name: "Rerun 'flutter run'", exact: true })).toBeEnabled();
+  expect(await ipcCalls(page, "run_save_configs")).toHaveLength(0);
 });
 
 test("says when the Flutter SDK is missing", async ({ workbench: page }) => {

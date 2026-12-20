@@ -36,6 +36,10 @@ import {
   commentLine,
   completeStatement,
   cycleCase,
+  cycleCaseText,
+  CYCLE_NAME_CHAR,
+  CASE_WORD_CHAR,
+  toggleCaseText,
   deleteLine,
   duplicateEntireLines,
   duplicateLineOrSelection,
@@ -94,6 +98,7 @@ import {
 } from "./cm/folding";
 import { fillParagraph } from "./cm/fillParagraph";
 import { convertIndentsToSpaces, convertIndentsToTabs, reverseLines, sortLines, uniqueLines } from "./cm/lines";
+import { canEscapeEntities, escapeEntities } from "./cm/escapeEntities";
 import { hardWrapAt } from "./cm/setup";
 import { customRegions } from "./cm/regions";
 import { toggleRenderedViewAtCaret } from "./cm/renderedDocs";
@@ -146,7 +151,7 @@ import { cyclicExpandWord } from "./wordCompletion";
 import {
   copyReferenceToClipboard,
   declaredName,
-  propertiesKey,
+  propertiesKeyAt,
   qualifiedReference,
   referenceOffset,
 } from "./copyReference";
@@ -701,8 +706,8 @@ async function resolveReference(view: EditorView, slot: EditorSlot): Promise<str
   const selection = state.selection.main;
   const line = state.doc.lineAt(selection.from);
   const meta = slot.model.getMeta();
-  // A `.properties` entry: its key, wherever on the line the caret is (IDEA's Properties plugin).
-  const key = meta.language === "properties" ? propertiesKey(line.text) : null;
+  // A `.properties` entry: its key, wherever in the entry the caret is (IDEA's Properties plugin).
+  const key = meta.language === "properties" ? propertiesKeyAt(state.doc, line.number) : null;
   if (key) return key;
   const root = useProject.getState().project?.root ?? null;
   const fallback = qualifiedReference({
@@ -814,7 +819,10 @@ function copyPathReferencePopup(view: EditorView, slot: EditorSlot | null) {
       row("project.copySourceRootPath", "Path From Source Root", pathToCopy("source", path)),
       row("editor.copyPathWithLineNumber", "Path with line number", relativeLine, relativeLine),
     ],
-    { paths: [path], ...(slot ? selectedLineContext(view.state) : {}) },
+    {
+      paths: [path],
+      ...(slot ? { ...selectedLineContext(view.state), editorSelection: !view.state.selection.main.empty } : {}),
+    },
     slot
       ? [
           {
@@ -1641,10 +1649,14 @@ export function registerEditorActions(): () => void {
       },
     }),
     edit("code.joinLines", "Join Lines", (v) => joinLines(v)),
-    edit("code.toggleCase", "Toggle Case", (v) => toggleCase(v), { keywords: ["upper", "lower"] }),
+    edit("code.toggleCase", "Toggle Case", (v) => toggleCase(v), {
+      keywords: ["upper", "lower"],
+      fieldEdit: { edit: toggleCaseText, word: CASE_WORD_CHAR },
+    }),
     edit("code.transpose", "Transpose", (v) => transpose(v), { category: "Editor Actions" }),
     edit("code.cycleCase", "Cycle Identifier Case", (v) => cycleCase(v, editorPrefs().smartKeys.cycleCase), {
       keywords: ["camel", "snake", "kebab", "pascal", "screaming"],
+      fieldEdit: { edit: (text) => cycleCaseText(text, editorPrefs().smartKeys.cycleCase), word: CYCLE_NAME_CHAR },
     }),
     caret("code.addCaretsToLineEnds", "Add Carets to Ends of Selected Lines", (v) => addCaretsToLineEnds(v), {
       category: "Edit",
@@ -1681,6 +1693,17 @@ export function registerEditorActions(): () => void {
     edit("code.convertIndentsToTabs", "Convert Indents to Tabs", (v) => convertIndentsToTabs(v), {
       category: "Edit",
       keywords: ["spaces", "indentation"],
+    }),
+    edit("code.escapeEntities", "Encode XML/HTML Special Characters", (v) => escapeEntities(v), {
+      category: "Edit",
+      keywords: ["escape", "entities", "html entities", "&amp;"],
+      enabled: ({ ctx }) => {
+        const view =
+          ctx.diffEditorFocus || ctx.embeddedEditorFocus
+            ? focusedDiffPane(true)
+            : (focusedCellEditor() ?? activeSlot()?.view);
+        return !!view && canEscapeEntities(view.state);
+      },
     }),
     text(
       "code.unwrap",
@@ -2363,7 +2386,13 @@ export function registerEditorActions(): () => void {
       title: "Save All",
       category: "File",
       keywords: ["save"],
-      run: () => ctrl.saveAll(),
+      // `{ skipUntitled: true }`: an automatic save, which leaves untitled buffers alone.
+      run: ({ arg }) =>
+        ctrl.saveAll(
+          typeof arg === "object" && arg !== null && (arg as { skipUntitled?: unknown }).skipUntitled === true
+            ? { skipUntitled: true }
+            : undefined,
+        ),
     },
   ]);
 }

@@ -40,7 +40,10 @@ async function openEventTargets(markers: EventMarkers, anchor: { x: number; y: n
     markers[0].direction === "toListener"
       ? tx`Choose Event Listener (${targets.length} found)`
       : tx`Choose Event Publisher (${targets.length} found)`;
-  await openTargets(targets, anchor, title, [...new Set(markers.map((m) => m.name))].join(", "), { isCurrent });
+  await openTargets(targets, anchor, title, [...new Set(markers.map((m) => m.name))].join(", "), {
+    targetKind: markers[0].direction,
+    isCurrent,
+  });
 }
 
 class EventMarker extends GutterMarker {

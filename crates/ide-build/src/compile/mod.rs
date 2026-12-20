@@ -40,7 +40,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Diagnostics source of build messages in the Problems view and the editor.
 pub const DIAGNOSTICS_SOURCE: &str = "build";
@@ -657,6 +658,36 @@ fn dotnet_target(dir: &Path) -> Option<PathBuf> {
     solution.or_else(|| files.iter().find(|p| matches!(ext(p).as_str(), "csproj" | "fsproj" | "vbproj"))).cloned()
 }
 
+/// Whether the `dotnet` CLI can drive `file`: solutions and projects without legacy .NET
+/// Framework markers. A non-SDK-style project (`<Project xmlns="…msbuild/2003">`, like the New
+/// Project templates check, or one declaring `TargetFrameworkVersion`) targets the full .NET
+/// Framework, whose MSBuild the CLI cannot run — its build dies in `GenerateResource` (MSB4216).
+fn builds_with_dotnet(file: &Path) -> bool {
+    let ext = file.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if matches!(ext.as_str(), "sln" | "slnx") {
+        return true;
+    }
+    let Ok(src) = std::fs::read_to_string(file) else { return true };
+    let Ok(doc) = roxmltree::Document::parse(&src) else { return true };
+    let root = doc.root_element();
+    if !root.tag_name().name().eq_ignore_ascii_case("Project") || root.has_attribute("Sdk") {
+        return true;
+    }
+    let legacy_namespace =
+        root.namespaces().any(|ns| ns.uri() == "http://schemas.microsoft.com/developer/msbuild/2003");
+    // Matches the New Project templates' SDK-style check.
+    !legacy_namespace && !src.to_ascii_lowercase().contains("<targetframeworkversion")
+}
+
+/// The actionable error for a legacy .NET Framework project, which the `dotnet` CLI cannot build.
+fn dotnet_framework_error(file: &Path) -> IdeError {
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    IdeError::invalid(format!(
+        "{name} is a legacy .NET Framework project and the dotnet CLI can only build SDK-style projects; \
+         build it with the full .NET Framework MSBuild from Visual Studio or the Build Tools, or convert it to an SDK-style project"
+    ))
+}
+
 /// `dotnet build` of `file` when it is a solution or project in `dir` (a run configuration's
 /// project), else of the directory's solution or project; Rebuild skips incremental builds,
 /// Build Artifacts publishes. The summary that repeats every message is left out.
@@ -675,6 +706,9 @@ fn dotnet_steps(dir: &Path, kind: BuildKind, file: Option<&Path>) -> IdeResult<V
         .map(Path::to_path_buf)
         .or_else(|| dotnet_target(dir))
         .ok_or_else(|| IdeError::not_found("no .NET solution or project found"))?;
+    if !builds_with_dotnet(&target) {
+        return Err(dotnet_framework_error(&target));
+    }
     let target = target.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let verb = if kind == BuildKind::Artifacts { "publish" } else { "build" };
     let mut step = BuildStep::new("dotnet", &[verb, &target, "-nologo", "-clp:NoSummary"], dir, Format::Msbuild);
@@ -765,6 +799,10 @@ fn dotnet_file_plan(file: &Path, verb: &str, solutions: bool, options: &[String]
     };
     if !file.is_file() {
         return Err(IdeError::not_found(format!("{} does not exist", file.display())));
+    }
+    // Restore stays on the dotnet CLI (NuGet works for legacy projects); build/publish cannot.
+    if matches!(verb, "build" | "publish") && !builds_with_dotnet(file) {
+        return Err(dotnet_framework_error(file));
     }
     let name = name.to_string_lossy();
     let mut step = BuildStep::new("dotnet", &[verb, &name, "-nologo", "-clp:NoSummary"], dir, Format::Msbuild);
@@ -948,6 +986,58 @@ fn progress_of(line: &str) -> Option<(String, Option<f32>)> {
     None
 }
 
+/// One build at a time per project root. Two overlapping starts of the same
+/// project (e.g. duplicate analyzer generations of one server, #10362) each
+/// spawn a compile against the same `target/classes`, and the two processes
+/// clear and overwrite each other's output. The later build waits here for its
+/// turn instead of racing the one already running.
+static BUILD_SLOTS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+
+fn build_slot(root: &Path) -> Arc<Mutex<()>> {
+    let map = BUILD_SLOTS.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    Arc::clone(map.lock().unwrap().entry(key).or_default())
+}
+
+/// Waits for the project root's build turn. A cancelled build gives the turn
+/// up without taking it; a poisoned slot (a build panicked mid-step) still
+/// hands out the lock so later builds are not wedged forever.
+fn acquire_build_turn<'a>(
+    slot: &'a Mutex<()>,
+    cancel: &'a CancellationToken,
+    on_wait: impl FnOnce(),
+) -> IdeResult<std::sync::MutexGuard<'a, ()>> {
+    let mut on_wait = Some(on_wait);
+    loop {
+        match slot.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if cancel.is_cancelled() {
+                    return Err(IdeError::cancelled());
+                }
+                if let Some(said) = on_wait.take() {
+                    said();
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(std::sync::TryLockError::Poisoned(p)) => return Ok(p.into_inner()),
+        }
+    }
+}
+
+/// Runs `f` inside the project root's unified build queue so Gradle Sync, Build Project,
+/// Android App Run, and Android Preview compile/extract tasks never race each other.
+pub fn with_build_slot<T>(
+    root: &Path,
+    cancel: &CancellationToken,
+    on_wait: impl FnOnce(),
+    f: impl FnOnce() -> IdeResult<T>,
+) -> IdeResult<T> {
+    let slot = build_slot(root);
+    let _turn = acquire_build_turn(&slot, cancel, on_wait)?;
+    f()
+}
+
 /// Runs `plan`, streaming console output, messages and progress to `on_event`.
 /// Returns `cancelled` when `cancel` fires (the processes are killed).
 pub fn run(
@@ -956,6 +1046,13 @@ pub fn run(
     cancel: &CancellationToken,
     on_event: &(dyn Fn(BuildEvent) + Sync),
 ) -> IdeResult<BuildResult> {
+    let slot = build_slot(root);
+    let _turn = acquire_build_turn(&slot, cancel, || {
+        on_event(BuildEvent::Progress {
+            message: "Waiting for the running build of this project".into(),
+            fraction: None,
+        })
+    })?;
     let started = Instant::now();
     on_event(BuildEvent::Started { system: plan.system, title: plan.title.clone() });
     let paths = PathMap::new(root);
@@ -1352,10 +1449,12 @@ fn launch_plan(
     cancel: &CancellationToken,
 ) -> IdeResult<BuildPlan> {
     let mut plan = plan(root, model, kind, Some(module), None, None, cancel)?;
-    if plan.system == BuildSystem::Maven && !test {
+    // Up to the phase after compiling: goals bound to `process-classes` (bytecode enhancers) are
+    // why a module is left to Maven at all.
+    if plan.system == BuildSystem::Maven {
         for step in &mut plan.steps {
             if let Some(goal) = step.args.last_mut() {
-                *goal = "compile".into();
+                *goal = if test { "process-test-classes" } else { "process-classes" }.into();
             }
         }
     }
@@ -1440,21 +1539,7 @@ pub fn build_for_launches(
 ) -> IdeResult<Vec<LaunchBuild>> {
     let plan = merged_launch_plan(root, model, modules, test, kind, cancel)?;
     let result = run(root, &plan, cancel, on_event)?;
-    let failure = if !result.success {
-        let errors: Vec<String> = result
-            .messages
-            .iter()
-            .filter(|m| m.severity == Severity::Error)
-            .take(5)
-            .map(|m| match (&m.path, m.range) {
-                (Some(p), Some(r)) => format!("{}:{}: {}", p.display(), r.start.line + 1, m.text),
-                _ => m.text.clone(),
-            })
-            .collect();
-        Some(format!("Build failed:\n{}", errors.join("\n")))
-    } else {
-        None
-    };
+    let failure = launch_failure(&result);
     let class_dirs = |module: &Path| {
         if plan.system == BuildSystem::Maven
             && let Some(m) = &model.maven
@@ -1468,6 +1553,24 @@ pub fn build_for_launches(
         .iter()
         .map(|m| LaunchBuild { class_dirs: class_dirs(m), failure: failure.clone(), written_classes: Vec::new() })
         .collect())
+}
+
+/// What a failed launch build reports: its first errors. `None` when it succeeded.
+pub fn launch_failure(result: &BuildResult) -> Option<String> {
+    if result.success {
+        return None;
+    }
+    let errors: Vec<String> = result
+        .messages
+        .iter()
+        .filter(|m| m.severity == Severity::Error)
+        .take(5)
+        .map(|m| match (&m.path, m.range) {
+            (Some(p), Some(r)) => format!("{}:{}: {}", p.display(), r.start.line + 1, m.text),
+            _ => m.text.clone(),
+        })
+        .collect();
+    Some(format!("Build failed:\n{}", errors.join("\n")))
 }
 
 /// Maven output directories for a launch, including directories that have yet to be created.
@@ -2368,6 +2471,74 @@ mod tests {
         assert_eq!(run(&root, &slow, &cancel, &|_| {}).err().unwrap().kind, ide_core::error::ErrorKind::Cancelled);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_builds_of_one_root_wait_for_each_other() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        std::fs::create_dir_all(&root).unwrap();
+        let long = BuildPlan {
+            system: BuildSystem::Go,
+            title: "p".into(),
+            steps: vec![BuildStep::new("sh", &["-c", "sleep 0.6"], &root, Format::Go)],
+        };
+        let holder_root = root.clone();
+        let holder = std::thread::spawn(move || {
+            run(&holder_root, &long, &CancellationToken::new(), &|_| {}).unwrap();
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        // The duplicate start of the same project must not compile over the
+        // running build's outputs; it waits for the turn.
+        let quick = BuildPlan {
+            system: BuildSystem::Go,
+            title: "p".into(),
+            steps: vec![BuildStep::new("sh", &["-c", "true"], &root, Format::Go)],
+        };
+        let started = Instant::now();
+        let waiting = std::sync::atomic::AtomicBool::new(false);
+        let res = run(&root, &quick, &CancellationToken::new(), &|e| {
+            if matches!(e, BuildEvent::Progress { ref message, .. } if message.starts_with("Waiting for the running build")) {
+                waiting.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        })
+        .unwrap();
+        assert!(res.success);
+        assert!(waiting.load(std::sync::atomic::Ordering::Relaxed), "the waiting build says why it has not started");
+        let waited = started.elapsed();
+        assert!(waited >= Duration::from_millis(450), "the second build waited for the first, took {waited:?}");
+        holder.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_duplicate_build_gives_up_the_turn_without_blocking() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        std::fs::create_dir_all(&root).unwrap();
+        let long = BuildPlan {
+            system: BuildSystem::Go,
+            title: "p".into(),
+            steps: vec![BuildStep::new("sh", &["-c", "sleep 0.6"], &root, Format::Go)],
+        };
+        let holder_root = root.clone();
+        let holder = std::thread::spawn(move || {
+            run(&holder_root, &long, &CancellationToken::new(), &|_| {}).unwrap();
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let plan = BuildPlan {
+            system: BuildSystem::Go,
+            title: "p".into(),
+            steps: vec![BuildStep::new("sh", &["-c", "true"], &root, Format::Go)],
+        };
+        let started = Instant::now();
+        let error = run(&root, &plan, &cancel, &|_| {}).unwrap_err();
+        assert_eq!(error.kind, ide_core::error::ErrorKind::Cancelled);
+        assert!(started.elapsed() < Duration::from_millis(450), "cancelled without waiting: {:?}", started.elapsed());
+        holder.join().unwrap();
+    }
+
     mod parking_lot_free {
         use super::super::BuildEvent;
         use std::sync::Mutex;
@@ -2472,7 +2643,7 @@ mod tests {
         let root = tmp.path();
         write(root, "app/pom.xml", "<project/>");
         let model = reactor_model();
-        for (test, goal) in [(false, "compile"), (true, "test-compile")] {
+        for (test, goal) in [(false, "process-classes"), (true, "process-test-classes")] {
             // A normal launch is incremental: no `clean` (IDEA's Make, not Rebuild).
             let plan = launch_plan(root, &model, &root.join("app"), test, BuildKind::Build, &CancellationToken::new())
                 .unwrap();
@@ -2536,7 +2707,7 @@ mod tests {
         let plan = merged_launch_plan(root, &model, &modules(&["lib", "app", "lib"]), false, BuildKind::Build, &cancel)
             .unwrap();
         assert_eq!(plan.steps.len(), 1);
-        assert_eq!(plan.steps[0].args.last().unwrap(), "compile");
+        assert_eq!(plan.steps[0].args.last().unwrap(), "process-classes");
         assert_eq!(selection(plan), Some(("app,lib".into(), "-am".into(), 10)));
         // One module: exactly the single launch's step.
         let single = merged_launch_plan(root, &model, &modules(&["app"]), true, BuildKind::Rebuild, &cancel).unwrap();
@@ -2854,6 +3025,65 @@ mod tests {
         for name in ["Sln.slnx", "Missing.csproj"] {
             assert!(super::dotnet_publish_plan(&dir.path().join(name), &[]).is_err(), "{name}");
         }
+    }
+
+    /// The `dotnet` CLI only builds SDK-style projects: a legacy (non-SDK-style) project targets
+    /// the full .NET Framework, and the SDK's MSBuild dies in `GenerateResource` (MSB4216), so
+    /// build/publish plans reject it with an actionable error instead.
+    #[test]
+    fn dotnet_build_and_publish_reject_a_legacy_framework_project_with_an_actionable_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = concat!(
+            "<Project xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\" ToolsVersion=\"15.0\">",
+            "<PropertyGroup><TargetFrameworkVersion>v4.8</TargetFrameworkVersion><OutputType>WinExe</OutputType></PropertyGroup>",
+            "</Project>"
+        );
+        std::fs::create_dir_all(dir.path().join("Legacy")).unwrap();
+        let project = dir.path().join("Legacy/Legacy.csproj");
+        std::fs::write(&project, legacy).unwrap();
+        std::fs::write(dir.path().join("LegacyRoot.csproj"), legacy).unwrap();
+        for plan in [
+            super::dotnet_file_plan(&project, "build", true, &[]).map(|_| ()),
+            super::dotnet_file_plan(&project, "publish", false, &[]).map(|_| ()),
+            super::dotnet_steps(project.parent().unwrap(), BuildKind::Build, Some(&project)).map(|_| ()),
+            super::dotnet_steps(dir.path(), BuildKind::Build, None).map(|_| ()),
+        ] {
+            let err = plan.unwrap_err().to_string();
+            assert!(err.contains("MSBuild"), "{err}");
+            assert!(err.contains(".NET Framework"), "{err}");
+        }
+        // Both legacy markers alone reject too: the msbuild/2003 namespace, or a declared
+        // TargetFrameworkVersion without the namespace.
+        for (name, xml) in [
+            ("LegacyNamespace.csproj", "<Project xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\" />"),
+            (
+                "LegacyVersion.csproj",
+                "<Project><PropertyGroup><TargetFrameworkVersion>v4.8</TargetFrameworkVersion></PropertyGroup></Project>",
+            ),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, xml).unwrap();
+            assert!(super::dotnet_file_plan(&path, "build", true, &[]).is_err(), "{name}");
+        }
+        // NuGet-only commands stay on the dotnet CLI, where they work for legacy projects.
+        assert!(super::dotnet_file_plan(&project, "restore", true, &[]).is_ok());
+        // SDK-style, plain and hybrid projects keep building with dotnet.
+        for (name, xml) in [
+            ("Modern.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />"),
+            ("Plain.csproj", "<Project />"),
+            (
+                "Hybrid.csproj",
+                "<Project xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\" Sdk=\"Microsoft.NET.Sdk\" />",
+            ),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, xml).unwrap();
+            assert!(super::dotnet_file_plan(&path, "build", true, &[]).is_ok(), "{name}");
+            assert!(super::dotnet_steps(dir.path(), BuildKind::Build, Some(&path)).is_ok(), "{name}");
+        }
+        let sln = dir.path().join("Apps.sln");
+        std::fs::write(&sln, "").unwrap();
+        assert!(super::dotnet_steps(dir.path(), BuildKind::Build, None).is_ok(), "a solution still builds");
     }
 
     #[test]

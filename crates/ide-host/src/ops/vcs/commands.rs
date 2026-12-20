@@ -31,14 +31,14 @@ fn external_log_of(host: &Host, window: &str, path: &Path) -> Option<std::sync::
 }
 
 #[derive(Deserialize)]
-struct RevisionTarget {
-    repo: PathBuf,
-    revision: String,
-    path: PathBuf,
+pub(super) struct RevisionTarget {
+    pub(super) repo: PathBuf,
+    pub(super) revision: String,
+    pub(super) path: PathBuf,
 }
 
 /// Decodes the `{repo, revision, path}` a `git-revision:` URI carries.
-fn revision_target(uri: &str) -> IdeResult<RevisionTarget> {
+pub(super) fn revision_target(uri: &str) -> IdeResult<RevisionTarget> {
     let encoded = uri
         .strip_prefix("git-revision:")
         .and_then(|s| s.split('/').next())
@@ -63,9 +63,10 @@ pub fn revision_blob_path(uri: &str) -> IdeResult<PathBuf> {
     Ok(target.repo.join(&target.path))
 }
 
-/// Immutable Git objects exposed through the editor's ordinary read-only VFS.
-/// `encoding` re-decodes the blob with it ("Reload with Encoding") instead of
-/// the project's detection.
+/// A file at a revision exposed through the editor's ordinary read-only VFS; one
+/// whose revision moves is read again, see [`super::RevisionDocuments`].
+/// `encoding` re-decodes the blob with it ("Reload with Encoding") instead of the
+/// project's detection.
 pub async fn revision_virtual_document(
     host: &Host,
     window: &str,
@@ -90,6 +91,14 @@ pub async fn revision_virtual_document(
     })
 }
 
+/// Reads the open revision documents of a revision that moves again (a diff's Refresh), as a
+/// repository change does, and returns once that read is done.
+#[command(trust = always)]
+pub async fn vcs_refresh_revision_documents(host: &Host, window: &str) -> IdeResult<()> {
+    host.project(window)?.revision_documents.refresh().await;
+    Ok(())
+}
+
 /// Revision text with the charset it was decoded with and whether a matching
 /// BOM was stripped; `None` when the file is absent at the revision.
 async fn revision_text(
@@ -102,43 +111,49 @@ async fn revision_text(
     let project = host.project(window).ok();
     let external = external_log_of(host, window, path);
     let (path, rev, encoding) = (path.to_path_buf(), rev.to_owned(), encoding.map(str::to_owned));
-    blocking(move || {
-        fn with_repo<T>(
-            project: &Option<std::sync::Arc<Project>>,
-            external: &Option<std::sync::Arc<ide_vcs::Repo>>,
-            path: &Path,
-            f: impl FnOnce(&dyn Backend) -> IdeResult<T>,
-        ) -> IdeResult<T> {
-            match project {
-                Some(project) => project.with_log_backend_of(path, f),
-                None => f(external
-                    .as_ref()
-                    .ok_or_else(|| ide_core::IdeError::unavailable("external Git log is not open"))?
-                    .as_ref()),
-            }
+    blocking(move || read_revision(project.as_deref(), external.as_deref(), &path, &rev, encoding.as_deref())).await
+}
+
+/// [`revision_text`] on the calling thread, which may block: from the project's
+/// repositories and working copies, else from `external`.
+pub(super) fn read_revision(
+    project: Option<&Project>,
+    external: Option<&ide_vcs::Repo>,
+    path: &Path,
+    rev: &str,
+    encoding: Option<&str>,
+) -> IdeResult<Option<(String, &'static encoding_rs::Encoding, bool)>> {
+    fn with_repo<T>(
+        project: Option<&Project>,
+        external: Option<&ide_vcs::Repo>,
+        path: &Path,
+        f: impl FnOnce(&dyn Backend) -> IdeResult<T>,
+    ) -> IdeResult<T> {
+        match project {
+            Some(project) => project.with_log_backend_of(path, f),
+            None => f(external.ok_or_else(|| ide_core::IdeError::unavailable("external Git log is not open"))?),
         }
-        let (text_encoding, charset) = match &encoding {
-            Some(label) => {
-                let charset = encoding_rs::Encoding::for_label(label.trim().as_bytes())
-                    .ok_or_else(|| ide_core::IdeError::invalid(format!("unknown encoding {label:?}")))?;
-                (ide_vcs::TextEncoding::from(charset), charset)
+    }
+    let (text_encoding, charset) = match encoding {
+        Some(label) => {
+            let charset = encoding_rs::Encoding::for_label(label.trim().as_bytes())
+                .ok_or_else(|| ide_core::IdeError::invalid(format!("unknown encoding {label:?}")))?;
+            (ide_vcs::TextEncoding::from(charset), charset)
+        }
+        None => match project {
+            Some(project) => {
+                let text_encoding = project.vcs_encoding(path, Some(rev))?;
+                (text_encoding, text_encoding.charset)
             }
-            None => match &project {
-                Some(project) => {
-                    let text_encoding = project.vcs_encoding(&path, Some(&rev))?;
-                    (text_encoding, text_encoding.charset)
-                }
-                None => (ide_vcs::TextEncoding::from(encoding_rs::UTF_8), encoding_rs::UTF_8),
-            },
-        };
-        let bytes = with_repo(&project, &external, &path, |r| r.file_bytes_at(&path, Some(&rev)))?;
-        let Some(bytes) = bytes else { return Ok(None) };
-        let has_bom = encoding_rs::Encoding::for_bom(&bytes).is_some_and(|(enc, _)| enc == charset);
-        let text =
-            with_repo(&project, &external, &path, |r| r.file_at(&path, Some(&rev), text_encoding))?.unwrap_or_default();
-        Ok(Some((text, charset, has_bom)))
-    })
-    .await
+            None => (ide_vcs::TextEncoding::from(encoding_rs::UTF_8), encoding_rs::UTF_8),
+        },
+    };
+    let Some(bytes) = with_repo(project, external, path, |r| r.file_bytes_at(path, Some(rev)))? else {
+        return Ok(None);
+    };
+    let has_bom = encoding_rs::Encoding::for_bom(&bytes).is_some_and(|(enc, _)| enc == charset);
+    let text = with_repo(project, external, path, |r| r.file_at(path, Some(rev), text_encoding))?.unwrap_or_default();
+    Ok(Some((text, charset, has_bom)))
 }
 impl LogAccess {
     fn new(host: &Host, window: &str, at: Option<&Path>) -> Self {
@@ -234,6 +249,14 @@ pub struct VcsRoot {
     #[serde(default)]
     #[specta(optional)]
     pub unavailable: bool,
+    /// Monotonic token advancing when this repository's refs, HEAD, or branch config change.
+    #[serde(default)]
+    #[specta(optional)]
+    pub refs_version: Option<u64>,
+    /// Whether this Git repository has at least one tag, so tag lists can load lazily on expand.
+    #[serde(default)]
+    #[specta(optional)]
+    pub has_tags: Option<bool>,
 }
 
 #[derive(Clone, Serialize, Deserialize, Type)]
@@ -664,7 +687,24 @@ fn unavailable_vcs_root(root: &Path) -> VcsRoot {
         has_remotes: None,
         resolved_conflicts: Vec::new(),
         unavailable: true,
+        refs_version: None,
+        has_tags: None,
     }
+}
+
+/// Retry for unavailable repositories: drops the linked worktrees Git removed while the project
+/// knew them; a repository that is only unreachable stays and comes back by itself.
+#[command(trust = always)]
+pub async fn vcs_refresh_roots(host: &Host, window: &str) -> IdeResult<()> {
+    let project = host.project(window)?;
+    blocking(move || {
+        let dropped = project.retry_repositories();
+        if !dropped.is_empty() {
+            project.refresh_detected_roots();
+        }
+        Ok(())
+    })
+    .await
 }
 
 /// The project's repositories, the primary one first.
@@ -714,6 +754,10 @@ pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
                     .collect();
                 let has_remotes = trusted.then(|| r.has_remotes().ok()).flatten();
                 let shallow = r.is_shallow().unwrap_or(false);
+                let (refs_version, has_tags) = match r.refs_state() {
+                    Ok((version, has_tags)) => (Some(version), Some(has_tags)),
+                    Err(_) => (None, None),
+                };
                 if r.is_stale() {
                     return unavailable_vcs_root(r.root());
                 }
@@ -736,6 +780,8 @@ pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
                     has_remotes,
                     resolved_conflicts,
                     unavailable: false,
+                    refs_version,
+                    has_tags,
                 }
             })
             .collect();
@@ -1108,6 +1154,28 @@ pub async fn vcs_log_refs(
 ) -> IdeResult<std::collections::BTreeMap<String, String>> {
     let project = LogAccess::new(host, window, repo.as_deref());
     blocking(move || project.with_git_log_or_default(repo.as_deref(), |r| r.log_refs())).await
+}
+
+/// Monotonic version advancing when `repo`'s refs, HEAD, or branch/shallow config change.
+#[command(trust = always)]
+pub async fn vcs_refs_version(host: &Host, window: &str, repo: Option<PathBuf>) -> IdeResult<Option<u64>> {
+    let project = LogAccess::new(host, window, repo.as_deref());
+    blocking(move || project.with_git_log_or_default(repo.as_deref(), |r| r.refs_state().map(|(v, _)| Some(v)))).await
+}
+
+/// Ref decoration labels for only the requested commit ids (omits commits with no refs).
+#[command(trust = always)]
+pub async fn vcs_commit_refs(
+    host: &Host,
+    window: &str,
+    repo: Option<PathBuf>,
+    ids: Vec<String>,
+) -> IdeResult<BTreeMap<String, Vec<String>>> {
+    let project = LogAccess::new(host, window, repo.as_deref());
+    blocking(move || {
+        project.with_git_log_or_default(repo.as_deref(), |r| Ok(r.commit_refs(&ids)?.into_iter().collect()))
+    })
+    .await
 }
 
 #[command(trust = always)]
@@ -1491,6 +1559,7 @@ pub async fn vcs_rollback_submodules(
     .await
 }
 
+/// Commit hooks may run for a long time. Cancel with `cancel_request(request)`.
 #[command(trust = trusted)]
 pub async fn vcs_commit(
     host: &Host,
@@ -1498,16 +1567,24 @@ pub async fn vcs_commit(
     repo: Option<PathBuf>,
     message: String,
     options: CommitOptions,
+    request: RequestId,
 ) -> IdeResult<String> {
     host.require_trust(window)?;
-    // Commit hooks may run for a long time.
     let project = host.project(window)?;
-    blocking(move || {
+    let cancel = host.begin_project_request(window, request);
+    let result = blocking(move || {
         project.with_backend_recorded(repo.as_deref(), None, |r| {
-            r.commit(&message, &options, &|path| project.vcs_encoding(path, None))
+            let encoding = |path: &Path| project.vcs_encoding(path, None);
+            match r.as_git() {
+                Some(git) => git.commit_with_cancel(&message, &options, &encoding, &cancel),
+                None if cancel.is_cancelled() => Err(ide_core::IdeError::cancelled()),
+                None => r.commit(&message, &options, &encoding),
+            }
         })
     })
-    .await
+    .await;
+    host.end_request(request);
+    result
 }
 
 /// Keeps the prepared amend commit after a conflicting history replay.
@@ -3855,6 +3932,8 @@ ide_command::domain!(
     vcs_log_details_batch,
     vcs_invalidate_log_signatures,
     vcs_log_refs,
+    vcs_refs_version,
+    vcs_commit_refs,
     vcs_log_users,
     vcs_merge,
     vcs_merge_affected_files,
@@ -3873,6 +3952,7 @@ ide_command::domain!(
     vcs_rebase_with,
     vcs_rebase_with_editor,
     vcs_rebase_editor_reply,
+    vcs_refresh_revision_documents,
     vcs_has_commit,
     vcs_remote,
     vcs_default_push_target,
@@ -3891,6 +3971,7 @@ ide_command::domain!(
     vcs_reword,
     vcs_extract_commit_changes,
     vcs_roots,
+    vcs_refresh_roots,
     vcs_detected_roots,
     vcs_shelf_delete,
     vcs_shelf_diff,

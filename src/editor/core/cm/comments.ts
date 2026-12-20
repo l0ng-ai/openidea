@@ -461,9 +461,52 @@ function commentEachLine(view: EditorView): boolean {
   return true;
 }
 
+/** Markup comments cannot nest. Keep existing blocks intact when wrapping live lines. */
+function toggleMarkupLines(view: EditorView, ranges: { from: number; to: number }[]): boolean {
+  const { state } = view;
+  const { doc } = state;
+  const remove: ChangeSpec[] = [];
+  const wrap: ChangeSpec[] = [];
+  for (const { from, to } of ranges) {
+    const pair = commentPairs(state, from)[0];
+    if (pair?.open !== "<!--" || pair.close !== "-->") return false;
+    const text = doc.sliceString(from, to);
+    const last = doc.lineAt(to).number;
+    for (let n = doc.lineAt(from).number; n <= last; n++) {
+      const line = doc.line(n);
+      if (!line.text.trim()) continue;
+      const start = line.from + leadingWs(line.text);
+      if (!text.startsWith(pair.open, start - from)) {
+        if (line.text.includes(pair.open) || line.text.includes(pair.close)) return false;
+        wrap.push({ from: start, insert: "<!-- " }, { from: line.from + line.text.trimEnd().length, insert: " -->" });
+        continue;
+      }
+      const inner = start - from + pair.open.length;
+      const close = text.indexOf(pair.close, inner);
+      if (close < 0) return false;
+      const end = from + close + pair.close.length;
+      const closingLine = doc.lineAt(end);
+      if (doc.sliceString(end, closingLine.to).trim()) return false;
+      n = closingLine.number;
+      // A run of spaces after the opener is indentation, not a separator.
+      const left = inner + (text[inner] === " " && text[inner + 1] !== " " ? 1 : 0);
+      const right = close - (text[close - 1] === " " ? 1 : 0);
+      remove.push({ from: start, to: from + left }, { from: from + Math.max(left, right), to: end });
+    }
+  }
+  if (!remove.length) return false;
+  view.dispatch({
+    changes: wrap.length ? wrap : remove,
+    scrollIntoView: true,
+    userEvent: wrap.length ? "input.comment" : "delete.uncomment",
+  });
+  return true;
+}
+
 /** ⌘/ in a language without line comments (CSS, HTML…): the block comment of the lines. */
 function blockCommentLines(view: EditorView): boolean {
   const ranges = selectedLines(view.state);
+  if (ranges.some((r) => r.to > view.state.doc.lineAt(r.from).to) && toggleMarkupLines(view, ranges)) return true;
   if (uncommentBlock(view, ranges)) return true;
   const { state } = view;
   if (

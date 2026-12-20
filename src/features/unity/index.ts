@@ -2,18 +2,28 @@
 import { registerActions } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
-import { registerTitleItem } from "@/workbench/contributions";
-import { UnityTitleItem } from "./UnityTitleItem";
+import {
+  registerStatusItem,
+  registerTitleItem,
+  registerToolWindow,
+  toolWindowService,
+} from "@/workbench/contributions";
+import { UnityProjectModelView } from "./UnityProjectModelView";
+import { UnityPipelineStatus, UnityTitleItem } from "./UnityTitleItem";
+import { SCREENSHOT, captureUnityScreenshot, clearUnityScreenshot, saveUnityScreenshot } from "./screenshot";
 import {
   CAN_PLAY,
   CONNECTED,
   PACKAGE,
+  PIPELINE_CONNECTED,
   PLAYING,
   PROJECT,
   addPackage,
+  recompileScripts,
   sendToUnity,
   useUnity,
   watchUnityEditor,
+  watchUnityPipeline,
 } from "./store";
 
 const connected = () => {
@@ -31,11 +41,28 @@ function trackProject(): () => void {
     // An unreadable manifest keeps the action: it says what is wrong.
     setContext(PACKAGE, !!project?.unity && project.trusted && project.unity.package !== "installed");
     if (next === root) return;
+    clearUnityScreenshot();
     dispose.forEach((d) => d());
     root = next;
     dispose = next
       ? [
           watchUnityEditor(),
+          watchUnityPipeline(),
+          registerStatusItem({
+            id: "unity.pipeline",
+            title: "Unity Editor",
+            align: "right",
+            priority: 4,
+            component: UnityPipelineStatus,
+          }),
+          registerToolWindow({
+            id: "unityProject",
+            title: "Unity Project",
+            icon: "unity-connected",
+            anchor: "right",
+            order: 32,
+            component: UnityProjectModelView,
+          }),
           registerTitleItem({
             id: "unity.controls",
             title: "Unity Editor",
@@ -51,6 +78,7 @@ function trackProject(): () => void {
   const unsubscribe = useProject.subscribe(sync);
   return () => {
     unsubscribe();
+    clearUnityScreenshot();
     setContext(PACKAGE, false);
     dispose.forEach((d) => d());
   };
@@ -59,6 +87,17 @@ function trackProject(): () => void {
 export function activate(): () => void {
   const disposers = [
     registerActions([
+      {
+        id: "unity.showProjectModel",
+        title: "Show Unity Project Model",
+        description: "Show the Unity project's editor version, installed packages and assembly definition graph",
+        category: "Unity",
+        icon: "unity-connected",
+        when: PROJECT,
+        visibleWhen: PROJECT,
+        keywords: ["unity", "asmdef", "assembly", "packages", "project model"],
+        run: () => toolWindowService().show("unityProject", true),
+      },
       {
         id: "unity.play",
         title: "Play or Stop in Unity",
@@ -104,6 +143,50 @@ export function activate(): () => void {
         visibleWhen: PROJECT,
         keywords: ["import", "compile", "reload"],
         run: () => sendToUnity("refresh"),
+      },
+      {
+        id: "unity.recompile",
+        title: "Recompile Scripts",
+        description: "Saves all files, then has the Unity Editor recompile scripts",
+        category: "Unity",
+        icon: "unity-refresh",
+        when: PIPELINE_CONNECTED,
+        visibleWhen: PROJECT,
+        keywords: ["compile", "reload", "domain", "pipeline"],
+        run: recompileScripts,
+      },
+      {
+        id: "unity.captureGameView",
+        title: "Capture Unity Game View",
+        description: "Captures a screenshot of the Unity Editor's Game view",
+        category: "Unity",
+        icon: "image",
+        when: PIPELINE_CONNECTED,
+        visibleWhen: PROJECT,
+        keywords: ["screenshot", "capture", "game", "image", "unity"],
+        run: () => captureUnityScreenshot("game"),
+      },
+      {
+        id: "unity.captureSceneView",
+        title: "Capture Unity Scene View",
+        description: "Captures a screenshot of the Unity Editor's Scene view",
+        category: "Unity",
+        icon: "image",
+        when: PIPELINE_CONNECTED,
+        visibleWhen: PROJECT,
+        keywords: ["screenshot", "capture", "scene", "image", "unity"],
+        run: () => captureUnityScreenshot("scene"),
+      },
+      {
+        id: "unity.saveScreenshot",
+        title: "Save Unity Screenshot As…",
+        description: "Saves the last captured Unity screenshot to a file you choose",
+        category: "Unity",
+        icon: "export",
+        when: SCREENSHOT,
+        visibleWhen: PROJECT,
+        keywords: ["screenshot", "save", "save as", "png", "unity"],
+        run: saveUnityScreenshot,
       },
       {
         id: "unity.addPackage",

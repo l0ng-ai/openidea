@@ -4,7 +4,7 @@
  * the menus and the exact `dotnet` commands they start.
  */
 import type { Page } from "@playwright/test";
-import { expect, stubDesktop, test } from "./fixtures";
+import { expect, selectProjectView, stubDesktop, test } from "./fixtures";
 
 const SHOTS = process.env.E2E_SHOTS;
 
@@ -60,13 +60,14 @@ async function stubHost(page: Page, listed: string[]) {
     },
     { listed },
   );
+  await selectProjectView(page, "Solution");
 }
 
 const runs = (page: Page) => page.evaluate(() => (window as unknown as { __runs: string[][] }).__runs);
 
 test("the solution node adds an existing project with dotnet sln add", async ({ workbench: page }) => {
   await stubHost(page, ["Lib/Lib.csproj"]);
-  const solution = page.getByRole("treeitem", { name: /Solution 'Acme'/ });
+  const solution = page.getByRole("treeitem", { name: /^Acme\b/ });
   await solution.click({ button: "right" });
   await expect(page.getByRole("menuitem", { name: "Build .NET Project" })).toBeVisible();
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/b1-solution-menu.png`, animations: "disabled" });
@@ -80,7 +81,7 @@ test("the solution node adds an existing project with dotnet sln add", async ({ 
 
 test("a same-named project the CLI skipped gets a warning", async ({ workbench: page }) => {
   await stubHost(page, ["Other/Lib.csproj"]);
-  await page.getByRole("treeitem", { name: /Solution 'Acme'/ }).click({ button: "right" });
+  await page.getByRole("treeitem", { name: /^Acme\b/ }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Add Existing Project…" }).click();
   await expect(page.getByText("The project was not added to the solution")).toBeVisible();
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/b1-same-name-warning.png`, animations: "disabled" });
@@ -88,7 +89,7 @@ test("a same-named project the CLI skipped gets a warning", async ({ workbench: 
 
 test("a project node offers reference and solution edits", async ({ workbench: page }) => {
   await stubHost(page, []);
-  await page.getByRole("treeitem", { name: /Solution 'Acme'/ }).click();
+  await page.getByRole("treeitem", { name: /^Acme\b/ }).click();
   await page.keyboard.press("ArrowRight");
   const app = page.getByRole("treeitem", { name: "App", exact: true });
   await app.click({ button: "right" });
@@ -104,7 +105,7 @@ test("a project node offers reference and solution edits", async ({ workbench: p
 // The model reloads after each edit (the stubbed workspace has no solution), so each edit gets a test.
 test("Remove Project Reference removes the chosen reference", async ({ workbench: page }) => {
   await stubHost(page, []);
-  await page.getByRole("treeitem", { name: /Solution 'Acme'/ }).click();
+  await page.getByRole("treeitem", { name: /^Acme\b/ }).click();
   await page.keyboard.press("ArrowRight");
   await page.getByRole("treeitem", { name: "App", exact: true }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Remove Project Reference" }).hover();

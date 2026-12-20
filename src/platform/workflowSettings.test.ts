@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { splitCommandLine } from "./commandLine";
 import { usePlatform } from "./platformInfo";
 import { DEFAULT_WORKFLOW, validateVcs, validateWorkflow } from "./workflowSettings";
 
@@ -175,18 +174,29 @@ describe("validateWorkflow", () => {
       openToolWindow: "onError",
       focusToolWindow: "never",
       xcodeIndexBuild: true,
+      javacOptions: "",
     });
     expect(
-      validateWorkflow({ build: { openToolWindow: "always", focusToolWindow: "always", xcodeIndexBuild: false } })
-        .build,
+      validateWorkflow({
+        build: { openToolWindow: "always", focusToolWindow: "always", xcodeIndexBuild: false, javacOptions: "-g" },
+      }).build,
     ).toEqual({
       openToolWindow: "always",
       focusToolWindow: "always",
       xcodeIndexBuild: false,
+      javacOptions: "-g",
     });
     expect(
       validateWorkflow({ build: { openToolWindow: "sometimes", focusToolWindow: 1, xcodeIndexBuild: "no" } }).build,
     ).toEqual(DEFAULT_WORKFLOW.build);
+  });
+
+  it("accepts only positive whole MiB values for the resident javac heap", () => {
+    const heap = (javacHeapMb: unknown) => validateWorkflow({ build: { javacHeapMb } }).build.javacHeapMb;
+    expect(heap(4096)).toBe(4096);
+    for (const value of [undefined, null, 0, -1, 1.5, "4096", "4g", Infinity, 2 ** 32]) {
+      expect(heap(value)).toBeUndefined();
+    }
   });
 
   it("defaults debugger hotSwapAfterCompile to ask and validates enum options", () => {
@@ -256,13 +266,5 @@ describe("validateWorkflow", () => {
       ["x", "Lint"],
       ["x_", "Again"],
     ]);
-  });
-});
-
-describe("splitCommandLine", () => {
-  it("honours quotes and escapes", () => {
-    expect(splitCommandLine(`/bin/zsh --login`)).toEqual(["/bin/zsh", "--login"]);
-    expect(splitCommandLine(`sh -c "echo 'a b'" x\\ y ''`)).toEqual(["sh", "-c", "echo 'a b'", "x y", ""]);
-    expect(splitCommandLine("  ")).toEqual([]);
   });
 });

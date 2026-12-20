@@ -44,9 +44,10 @@ pub fn configure_offline(cfg: &mut LanguageServerConfig, offline: bool) {
     }
 }
 
-/// The user settings m2e reads (Settings › Maven, else `~/.m2/settings.xml`, with the
-/// configured local repository) with `active` added to `<activeProfiles>`. Named after its
-/// content: m2e reloads a settings file only when the configured path changes.
+/// The user settings m2e reads (Settings › Maven, else the one `.mvn/maven.config` names, else
+/// `~/.m2/settings.xml`, with the configured local repository) with `active` added to
+/// `<activeProfiles>`. Named after its content: m2e reloads a settings file only when the
+/// configured path changes.
 fn write_settings(root: &Path, s: &Settings, active: &[&str], dir: &Path) -> Option<PathBuf> {
     let (_, base) = crate::apply::m2e_user_settings(root, s, &crate::home_dir().unwrap_or_default());
     let Some(text) = with_active_profiles(&base, active) else {
@@ -207,13 +208,14 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut s = Settings::default();
         s.languages.java.maven.user_settings = "config files/settings.xml".into();
-        s.languages.java.maven.active_profiles = " a, c, !d, a ".into();
+        s.languages.java.maven.active_profiles = " +a, +c, !d, a ".into();
         std::fs::create_dir_all(tmp.path().join("config files")).unwrap();
         std::fs::write(tmp.path().join("config files/settings.xml"), "<settings><mirrors/></settings>").unwrap();
         let mut cfg = jdtls();
         configure_jdtls(&mut cfg, tmp.path(), &s, &["b".into(), "!c".into(), "d".into()], &tmp.path().join("cache"));
         let text = std::fs::read_to_string(user_settings(&cfg).unwrap()).unwrap();
         assert!(text.contains("<mirrors/>"));
+        assert!(!text.contains("<activeProfile>+"), "{text}");
         assert_eq!(text.matches("<activeProfile>a</activeProfile>").count(), 1);
         assert!(text.contains("<activeProfile>b</activeProfile>"));
         assert!(!text.contains("<activeProfile>c</activeProfile>"));

@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A working copy whose root holds a `.fake-vcs` file. Its changes are whatever the test
 /// says; it remembers what it was asked to stage and open for edit.
@@ -28,10 +28,19 @@ struct Fake {
     unreachable: AtomicBool,
     staged: Mutex<Vec<PathBuf>>,
     opened: Mutex<Vec<PathBuf>>,
+    added: Mutex<Vec<PathBuf>>,
+    release: AtomicBool,
+    released_in_time: AtomicBool,
     /// The line of development checked out (`trunk` until switched).
     head: Mutex<String>,
     /// Its own changelists, named lists like Subversion's.
     lists: Mutex<Vec<BackendChangelist>>,
+    /// The text every file has at every revision; none until a test sets it.
+    committed: Mutex<Option<String>>,
+    /// While set, a text read takes the committed text and waits before answering it.
+    hold_reads: AtomicBool,
+    /// A text read is waiting.
+    held: AtomicBool,
 }
 
 impl Backend for Fake {
@@ -122,10 +131,15 @@ impl Backend for Fake {
             .collect())
     }
     fn file_bytes_at(&self, _: &Path, _: Option<&str>) -> IdeResult<Option<Vec<u8>>> {
-        Ok(None)
+        Ok(self.committed.lock().clone().map(String::into_bytes))
     }
     fn file_at(&self, _: &Path, _: Option<&str>, _: TextEncoding) -> IdeResult<Option<String>> {
-        Ok(None)
+        let text = self.committed.lock().clone();
+        while self.hold_reads.load(Ordering::Acquire) {
+            self.held.store(true, Ordering::Release);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(text)
     }
     fn file_mode_at(&self, _: &Path, _: Option<&str>) -> IdeResult<Option<String>> {
         Ok(None)
@@ -216,6 +230,18 @@ impl Backend for Fake {
         self.opened.lock().extend_from_slice(paths);
         Ok(true)
     }
+    fn files_added(&self, paths: &[PathBuf]) -> IdeResult<()> {
+        self.added.lock().extend_from_slice(paths);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if self.release.load(Ordering::Acquire) {
+                self.released_in_time.store(true, Ordering::Release);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
+    }
 }
 
 /// Finds the folder holding `.fake-vcs` at or above the one asked about; counts the questions.
@@ -258,8 +284,14 @@ impl BackendProvider for Provider {
                     unreachable: AtomicBool::new(false),
                     staged: Mutex::default(),
                     opened: Mutex::default(),
+                    added: Mutex::default(),
+                    release: AtomicBool::new(false),
+                    released_in_time: AtomicBool::new(false),
                     head: Mutex::new("trunk".into()),
                     lists: Mutex::default(),
+                    committed: Mutex::default(),
+                    hold_reads: AtomicBool::new(false),
+                    held: AtomicBool::new(false),
                 });
                 found.push(fake.clone());
                 fake
@@ -300,6 +332,36 @@ async fn until(what: &str, done: impl Fn() -> bool) {
 
 fn paths(status: &[FileStatus]) -> BTreeSet<PathBuf> {
     status.iter().map(|f| f.path.0.clone()).collect()
+}
+
+/// A synchronous command blocks Tauri's main thread while the VCS answers, so a task
+/// on that same thread cannot release the backend.
+#[tokio::test(flavor = "current_thread")]
+async fn creating_a_file_keeps_the_calling_thread_free_while_the_vcs_answers() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join(".fake-vcs"), "").unwrap();
+    let provider = Arc::new(Provider::default());
+    let host = host(&base, &provider);
+    host.trust.decide(&root, true, false).unwrap();
+    let project = host.open_project("main", &root).unwrap();
+    until("the working copy", || !project.backends().is_empty()).await;
+    let fake = provider.fake();
+    let path = root.join("new.txt");
+
+    let backend = fake.clone();
+    tokio::spawn(async move {
+        until("files_added", || !backend.added.lock().is_empty()).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        backend.release.store(true, Ordering::Release);
+    });
+    fs::fs_create_file(&host, "main", path.clone()).await.unwrap();
+
+    assert!(path.is_file());
+    assert_eq!(*fake.added.lock(), [path]);
+    assert!(fake.released_in_time.load(Ordering::Acquire));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -644,4 +706,68 @@ async fn a_folder_that_is_no_working_copy_is_not_asked_about_on_every_save() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(asked(), after_first, "saving in it scans no more");
     assert!(project.backends().is_empty());
+}
+
+/// A revision pane's document goes through the backend-agnostic history surface, so another
+/// system's revision follows its changes as Git's does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_revision_document_of_a_working_copy_follows_what_its_revision_names() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join(".fake-vcs"), "").unwrap();
+    let file = root.join("a.txt");
+    std::fs::write(&file, "edited\n").unwrap();
+    let provider = Arc::new(Provider::default());
+    let host = host(&base, &provider);
+    host.trust.decide(&root, true, false).unwrap();
+    let project = host.open_project("main", &root).unwrap();
+    until("the working copy", || !project.backends().is_empty()).await;
+    let fake = provider.fake();
+    *fake.committed.lock() = Some("have\n".into());
+    let uri = common::revision_uri(&root, "HEAD", &file);
+    ide_host::ops::doc::doc_open_virtual(&host, "main", uri.clone()).await.unwrap();
+    assert_eq!(project.documents.text_of(Path::new(&uri)).as_deref(), Some("have\n"));
+
+    *fake.committed.lock() = Some("submitted\n".into());
+    project.vcs_changed();
+    until("the revision's new text", || project.documents.text_of(Path::new(&uri)).as_deref() == Some("submitted\n"))
+        .await;
+}
+
+/// A change published while a revision pane's document is being read, before it is open, is not
+/// lost: the text the read took is already the old one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_published_while_a_revision_document_opens_reaches_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join(".fake-vcs"), "").unwrap();
+    let file = root.join("a.txt");
+    std::fs::write(&file, "edited\n").unwrap();
+    let provider = Arc::new(Provider::default());
+    let host = Arc::new(host(&base, &provider));
+    host.trust.decide(&root, true, false).unwrap();
+    let project = host.open_project("main", &root).unwrap();
+    until("the working copy", || !project.backends().is_empty()).await;
+    let fake = provider.fake();
+    *fake.committed.lock() = Some("have\n".into());
+    let uri = common::revision_uri(&root, "HEAD", &file);
+
+    fake.hold_reads.store(true, Ordering::Release);
+    let opening = {
+        let (host, uri) = (host.clone(), uri.clone());
+        tokio::spawn(async move { ide_host::ops::doc::doc_open_virtual(&host, "main", uri).await })
+    };
+    until("the read to take the old text", || fake.held.load(Ordering::Acquire)).await;
+    *fake.committed.lock() = Some("submitted\n".into());
+    project.vcs_changed();
+    // That change's refresh is over before the document exists.
+    vcs::vcs_refresh_revision_documents(&host, "main").await.unwrap();
+    fake.hold_reads.store(false, Ordering::Release);
+    opening.await.unwrap().unwrap();
+
+    until("the submitted text", || project.documents.text_of(Path::new(&uri)).as_deref() == Some("submitted\n")).await;
 }

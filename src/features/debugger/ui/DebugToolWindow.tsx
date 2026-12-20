@@ -755,6 +755,8 @@ function VariablesPane({ session }: { session: DebugSession }) {
     };
   }, [session.id, frame, generation]);
 
+  // Rows are matched by expression, so Move Watch Up / Down doesn't evaluate them again (a watch can have side effects).
+  const watchSet = useMemo(() => JSON.stringify([...watches].sort()), [watches]);
   // Watches are re-evaluated on every stop / frame change, and when the adapter has new values (kotlin-lsp first
   // answers "Collecting data…").
   useEffect(() => {
@@ -778,7 +780,7 @@ function VariablesPane({ session }: { session: DebugSession }) {
     };
     // `session` identity changes on every patch; frame/stopSeq capture what matters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session.id, frame, stopSeq, variablesEpoch, watches]);
+  }, [session.id, frame, stopSeq, variablesEpoch, watchSet]);
 
   const roots = useMemo<VarRoot[]>(() => {
     const out: VarRoot[] = [];

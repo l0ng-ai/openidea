@@ -19,6 +19,7 @@ import {
 } from "@/ui";
 import { sbtChildren, sbtIcon, sbtLabel, sbtNodeConfig, sbtRoots, type SbtNode } from "./sbt";
 import { createRunConfig, runConfig, useBuild } from "./store";
+import { SyncOutput } from "./SyncOutput";
 import styles from "./BuildTools.module.css";
 
 export const useSbtTree = create<{ expanded: Set<string> | null }>(() => ({ expanded: null }));
@@ -165,6 +166,7 @@ export function SbtView() {
         <IconButton icon="collapse-all" size="small" iconSize={16} action="sbt.collapseAll" />
         <IconButton icon="settings" size="small" iconSize={16} action="sbt.settings" />
       </div>
+      <SyncOutput tool="sbt" />
       <div className={styles.body}>
         <Tree<SbtNode>
           roots={roots}

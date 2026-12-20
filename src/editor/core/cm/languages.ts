@@ -26,8 +26,11 @@ import type { DocBackend, LanguageInfo } from "../backend";
 import type { BracketSyntax } from "./rainbowBrackets";
 import { _languageMode, editorsFor } from "@/editor/api";
 import { wildcardMatch } from "@/platform/fileTypes";
+import { CSS_TAGS } from "./cssTags";
 import { JS_TAGS } from "./jsTags";
+import { rustMacro, rustSelf } from "./highlight";
 import { docCommentTags } from "./docCommentTags";
+import { COMMENT_HOSTS, withCommentInjections } from "./commentHosts";
 import type { FencedCodeMode } from "./markdown";
 import { sqlEditorLanguage } from "../../sqlEditorLanguage";
 
@@ -138,7 +141,7 @@ export function languagesForPath(path: string): readonly LanguageInfo[] | undefi
   return [...found];
 }
 
-const supports = new Map<string, Promise<LanguageSupport | null>>();
+const supports = new Map<LanguageDescription, Promise<LanguageSupport | null>>();
 
 /** Frontend modes that extend or replace the bundled parsers. */
 const OWN_MODES = [
@@ -338,11 +341,11 @@ const OWN_MODES = [
     alias: ["xhtml"],
     extensions: ["html", "htm", "handlebars", "hbs"],
     load: async () => {
-      const [{ html }, { HTML_SCRIPT_TYPES }] = await Promise.all([
+      const [{ html }, { HTML_SCRIPT_TYPES, HTML_STYLE_ATTRIBUTE }] = await Promise.all([
         import("@codemirror/lang-html"),
         import("./htmlScripts"),
       ]);
-      return html({ nestedLanguages: HTML_SCRIPT_TYPES });
+      return html({ nestedLanguages: HTML_SCRIPT_TYPES, nestedAttributes: HTML_STYLE_ATTRIBUTE });
     },
   }),
   // Overrides the language-data Vue mode so `<style lang="scss">` highlights.
@@ -351,21 +354,8 @@ const OWN_MODES = [
     extensions: ["vue"],
     load: () => import("./vue").then((m) => m.vueLanguage()),
   }),
-  LanguageDescription.of({
-    name: "YAML",
-    alias: ["yml"],
-    extensions: ["yaml", "yml"],
-    load: async () => {
-      const support = await languageData.find((l) => l.name === "YAML")!.load();
-      // @lezer/yaml can give a mapping that follows comment lines an inverted range when it
-      // lands on a tree buffer boundary (1024 entries by default); highlighting then skips
-      // the whole mapping. Larger buffers keep ordinary YAML files in one.
-      return new LanguageSupport(
-        (support.language as LRLanguage).configure({ bufferLength: 1 << 16 }),
-        support.support,
-      );
-    },
-  }),
+  // Keep filename detection without the oversized buffers that overflowed on dense YAML (#10822).
+  languageData.find((l) => l.name === "YAML")!,
   LanguageDescription.of({
     name: "TOML",
     load: async () => new LanguageSupport(StreamLanguage.define((await import("./toml")).tomlParser)),
@@ -546,30 +536,20 @@ function patchedMode(desc: LanguageDescription): FencedCodeMode {
 
 /** Loads (once) the CodeMirror language for `desc`. */
 export function loadSupport(desc: LanguageDescription): Promise<LanguageSupport | null> {
-  let p = supports.get(desc.name);
+  let p = supports.get(desc);
   if (!p) {
     p = desc
       .load()
       .then((support) => patchSupport(desc, support))
       .catch((e) => {
         console.warn(`failed to load language ${desc.name}`, e);
-        supports.delete(desc.name);
+        supports.delete(desc);
         return null;
       });
-    supports.set(desc.name, p);
+    supports.set(desc, p);
   }
   return p;
 }
-
-/**
- * PyCharm CSS colours: selectors fall back to HTML tag name, property names to
- * HTML attribute name, values and units to HTML attribute value.
- */
-const CSS_TAGS: Parameters<typeof styleTags>[0] = {
-  "FeatureName PropertyName": t.attributeName,
-  "ValueName FontName Unit": t.attributeValue,
-  "ClassName IdName PseudoClassName ColorLiteral CallTag": t.tagName,
-};
 
 // @lezer/java tags annotations as plain identifiers, `this` as `self` (Python's `self` colour) and
 // primitive types as built-in types; IntelliJ colours `this` and `int`, `boolean`… as keywords.
@@ -599,7 +579,14 @@ const EXTRA_TAGS: Record<string, Parameters<typeof styleTags>[0]> = {
   Java: JAVA_TAGS,
   // CLion colours `this` as a keyword, RustRover `self`.
   "C++": { this: t.keyword },
-  Rust: { self: t.keyword },
+  Rust: {
+    self: rustSelf,
+    "MacroInvocation/Identifier MacroInvocation/ScopedIdentifier/Identifier": rustMacro,
+    "MacroInvocation/TypeIdentifier MacroInvocation/ScopedIdentifier/TypeIdentifier": rustMacro,
+    'MacroInvocation/"!"': rustMacro,
+    // The grammar tags every `!` as a macro's; a negation is an operator.
+    'UnaryExpression/"!"': t.logicOperator,
+  },
   PHP: {
     "; ,": t.separator,
     "ClassDeclaration/Name BaseClause/Name InterfaceClause/Name": t.className,
@@ -764,8 +751,14 @@ function patchSupport(desc: LanguageDescription, support: LanguageSupport): Lang
   const props = [...(extra ? [styleTags(extra)] : []), ...(EXTRA_PROPS[desc.name] ?? [])];
   const language =
     props.length && support.language instanceof LRLanguage ? support.language.configure({ props }) : support.language;
-  const result = new LanguageSupport(language, [
-    support.support,
+  const host = COMMENT_HOSTS[desc.name];
+  // `# language=sql` and `// language=sql` name the language of the string after them.
+  const injected =
+    host && language instanceof LRLanguage
+      ? withCommentInjections(new LanguageSupport(language, support.support), host, templateLanguage)
+      : null;
+  const result = new LanguageSupport(injected?.language ?? language, [
+    injected?.support ?? support.support,
     ...(EXTRA_SUPPORT[desc.name] ?? []),
     docCommentTags(desc.name),
     EditorView.editorAttributes.of({ "data-language": desc.name }),
@@ -886,7 +879,7 @@ export function fallbackIndent(language?: string): Extension {
     for (let n = curLine.number - 1; n >= 1; n--) {
       const prev = cx.state.doc.line(n);
       if (!/\S/.test(prev.text)) continue;
-      const base = cx.countColumn(prev.text, prev.text.search(/\S|$/));
+      const base = cx.lineIndent(prev.from);
       const code = stripComment(prev.text);
       if (closingBracket) return /[{([]$/.test(code) ? base : Math.max(0, base - cx.unit);
       if (opensBlock(code, language)) return base + cx.unit;

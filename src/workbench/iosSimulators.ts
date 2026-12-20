@@ -145,16 +145,24 @@ export function selectIosSimulator(udid: string) {
   }
 }
 
-async function act(s: IosSimulator, boot: boolean) {
+type SimulatorAct = "boot" | "shutdown" | "reboot";
+
+async function act(s: IosSimulator, what: SimulatorAct) {
   useIosSimulators.setState({ busy: s.udid });
   try {
-    await call(boot ? commands.iosSimulatorBoot(s.udid) : commands.iosSimulatorShutdown(s.udid));
+    if (what !== "boot") await call(commands.iosSimulatorShutdown(s.udid));
+    if (what !== "shutdown") await call(commands.iosSimulatorBoot(s.udid));
   } catch (err) {
     notifications().notify({
       group: "run",
       level: "error",
       key: "ios.simulator",
-      title: boot ? tx`Could not boot ${s.name}` : tx`Could not shut down ${s.name}`,
+      title:
+        what === "boot"
+          ? tx`Could not boot ${s.name}`
+          : what === "reboot"
+            ? tx`Could not reboot ${s.name}`
+            : tx`Could not shut down ${s.name}`,
       body: err instanceof Error ? err.message : String(err),
     });
   } finally {
@@ -163,8 +171,10 @@ async function act(s: IosSimulator, boot: boolean) {
   }
 }
 
-export const bootIosSimulator = (s: IosSimulator) => act(s, true);
-export const shutDownIosSimulator = (s: IosSimulator) => act(s, false);
+export const bootIosSimulator = (s: IosSimulator) => act(s, "boot");
+export const shutDownIosSimulator = (s: IosSimulator) => act(s, "shutdown");
+/** Shuts the simulator down and boots it again. */
+export const rebootIosSimulator = (s: IosSimulator) => act(s, "reboot");
 
 export async function openSimulatorApp() {
   try {

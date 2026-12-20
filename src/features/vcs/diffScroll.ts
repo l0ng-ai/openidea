@@ -35,6 +35,12 @@ export function extent(view: EditorView, from: number, to: number): [number, num
   return from >= to ? [top, top] : [top, view.lineBlockAt(Math.min(to - 1, len)).bottom];
 }
 
+/** How far down `divider` its bands reach: the end of the panes' text, above a horizontal scrollbar both show. */
+export function bandHeight(divider: DOMRect, ...views: EditorView[]): number {
+  const scrollbars = views.map(({ scrollDOM }) => scrollDOM.offsetHeight - scrollDOM.clientHeight);
+  return divider.height - Math.min(...scrollbars);
+}
+
 /** First index in `[0, n)` for which `past` holds, given that it holds for a suffix. */
 function firstIndex(n: number, past: (i: number) => boolean): number {
   let lo = 0;
@@ -844,7 +850,7 @@ export class UnalignedPanes implements DiffPanes {
     if (!mv) return;
     const rect = this.divider.getBoundingClientRect();
     const w = rect.width;
-    const h = rect.height;
+    const h = bandHeight(rect, mv.a, mv.b);
     if (!w || !h) return;
     this.svg.setAttribute("width", String(w));
     this.svg.setAttribute("height", String(h));

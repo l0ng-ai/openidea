@@ -23,6 +23,10 @@
   align-items: center;
   gap: var(--space-0-5);
 }
+.scope {
+  max-width: min(100%, 16em);
+  font-size: var(--fs-small);
+}
 .note {
   flex: none;
   padding: 0 8px 4px;

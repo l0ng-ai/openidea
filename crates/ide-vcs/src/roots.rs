@@ -122,11 +122,17 @@ impl IgnoreRules {
                 |e| tracing::debug!(root = %repo.root().display(), error = %e.message, "cannot read ignore rules"),
             )
             .ok()?;
-        let index = git.index_or_empty().ok()?;
-        let excludes = git
-            .excludes(&index, None, gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped)
-            .ok()?
-            .detach();
+        let source = gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped;
+        // `WorktreeThenIdMappingIfNotSkipped` only reads index entries carrying `SKIP_WORKTREE`.
+        // Outside sparse checkouts no entry carries that bit, so an empty index builds the exact
+        // same worktree exclude stack without parsing large `.git/index` files.
+        let excludes = if git.config_snapshot().boolean("core.sparseCheckout").unwrap_or(false) {
+            let index = git.index_or_empty().ok()?;
+            git.excludes(&index, None, source).ok()?.detach()
+        } else {
+            let empty = gix::index::State::new(git.object_hash());
+            git.excludes(&empty, None, source).ok()?.detach()
+        };
         Some(Self { git, excludes })
     }
 
@@ -136,6 +142,12 @@ impl IgnoreRules {
             .at_path(gix::bstr::BStr::new(rel.as_bytes()), Some(gix::index::entry::Mode::DIR), &self.git.objects)
             .is_ok_and(|platform| platform.is_excluded())
     }
+}
+
+enum RepoRules {
+    Disabled,
+    Pending,
+    Loaded(Option<Box<IgnoreRules>>),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -188,16 +200,18 @@ impl Repos {
     }
 
     fn discover_nested(project_root: &Path, skip: &dyn Fn(&Path) -> bool, respect_ignores: bool) -> IdeResult<Self> {
-        let with_rules = |repo: Repo| {
-            let rules = if respect_ignores { IgnoreRules::read(&repo) } else { None };
-            (repo, rules)
-        };
-        let mut repos: Vec<_> = Repo::discover(project_root)?.into_iter().map(with_rules).collect();
+        let initial_rules = || if respect_ignores { RepoRules::Pending } else { RepoRules::Disabled };
+        let mut repos: Vec<_> = Repo::discover(project_root)?.into_iter().map(|repo| (repo, initial_rules())).collect();
         let enclosing = (!repos.is_empty()).then_some(0usize);
         walk_nested(project_root, skip, enclosing, |path, owner| {
             if let Some(owner) = owner {
                 let (repo, rules) = &mut repos[owner];
-                if rules.as_mut().is_some_and(|rules| rules.ignores(repo, path)) {
+                if matches!(rules, RepoRules::Pending) {
+                    *rules = RepoRules::Loaded(IgnoreRules::read(repo).map(Box::new));
+                }
+                if let RepoRules::Loaded(Some(rules)) = rules
+                    && rules.ignores(repo, path)
+                {
                     return None;
                 }
             }
@@ -207,7 +221,7 @@ impl Repos {
                 && !repos.iter().any(|(repo, _)| repo.root() == r.root())
             {
                 let owner = repos.len();
-                repos.push(with_rules(r));
+                repos.push((r, initial_rules()));
                 return Some(Some(owner));
             }
             Some(owner)
@@ -262,6 +276,31 @@ impl Repos {
         let roots: Vec<&Path> = repos.iter().map(|r| r.root()).collect();
         let primary = innermost(&roots, project_root, false).or((!repos.is_empty()).then_some(0));
         Self { repos, primary }
+    }
+
+    /// The linked worktrees of this set that Git removed ([`Repo::is_unregistered_worktree`]). Reads
+    /// the disk: call it without holding the lock the set is kept under.
+    pub fn unregistered_worktrees(&self) -> Vec<Arc<Repo>> {
+        self.repos.iter().filter(|r| r.is_unregistered_worktree()).cloned().collect()
+    }
+
+    /// This set without `removed` (the same repositories, not the same paths), keeping the primary
+    /// one; `None` when none of them is in it. A removed primary is replaced as a scan would: the
+    /// repository of `mapped_root` with Directory Mappings ([`Self::mapped`]), otherwise the first
+    /// one ([`Self::discover_roots`]).
+    pub fn without(&self, removed: &[Arc<Repo>], mapped_root: Option<&Path>) -> Option<Self> {
+        let repos: Vec<Arc<Repo>> =
+            self.repos.iter().filter(|r| !removed.iter().any(|x| Arc::ptr_eq(x, r))).cloned().collect();
+        if repos.len() == self.repos.len() {
+            return None;
+        }
+        let kept_primary =
+            self.primary.and_then(|i| self.repos.get(i)).and_then(|p| repos.iter().position(|r| Arc::ptr_eq(r, p)));
+        let roots: Vec<&Path> = repos.iter().map(|r| r.root()).collect();
+        let primary = kept_primary
+            .or_else(|| mapped_root.and_then(|root| innermost(&roots, root, false)))
+            .or((!repos.is_empty()).then_some(0));
+        Some(Self { repos, primary })
     }
 
     /// Worktree roots, sorted.
@@ -917,6 +956,30 @@ mod tests {
     }
 
     #[test]
+    fn unignored_discovery_reads_sparse_skip_worktree_gitignore_from_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        git_init(&root);
+        std::fs::write(root.join(".gitignore"), "/ignored-sub/\n").unwrap();
+        git(&root, &["add", ".gitignore"]);
+        git(&root, &["commit", "-qm", "init"]);
+
+        // Enable sparse checkout and mark `.gitignore` skip-worktree, then remove it from disk:
+        // `discover_unignored` must still load the index in sparse checkouts and honor it.
+        git(&root, &["config", "core.sparseCheckout", "true"]);
+        git(&root, &["update-index", "--skip-worktree", ".gitignore"]);
+        std::fs::remove_file(root.join(".gitignore")).unwrap();
+
+        let kept = root.join("kept");
+        let ignored = root.join("ignored-sub/nested");
+        git_init(&kept);
+        git_init(&ignored);
+
+        let found = Repos::discover_unignored(&root, &|_| false).unwrap().roots();
+        assert_eq!(found, [root, kept]);
+    }
+
+    #[test]
     fn stale_worktree_is_marked_stale_and_skipped_on_subsequent_refreshes() {
         let tmp = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(tmp.path()).unwrap();
@@ -977,6 +1040,89 @@ mod tests {
         assert!(!wt_repo.is_stale(), "a restored worktree is no longer stale");
         assert_eq!(called_roots.into_inner(), vec![root.clone(), wt.clone()]);
         assert!(third.iter().any(|f| f.rel_path.ends_with("wt-dirty.txt")), "{third:?}");
+    }
+
+    #[test]
+    fn retry_drops_only_the_worktrees_git_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        git_init(&root);
+        std::fs::write(root.join("a.txt"), "1\n").unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-qm", "init"]);
+        let removed = root.join("removed");
+        let deleted = root.join("deleted");
+        for (wt, branch) in [(&removed, "removed"), (&deleted, "deleted")] {
+            git(&root, &["worktree", "add", "-q", "-b", branch, wt.to_str().unwrap()]);
+        }
+        let repos = Repos::discover(&root, &|_| false).unwrap();
+        assert_eq!(repos.all().len(), 3);
+        assert!(repos.without(&repos.unregistered_worktrees(), None).is_none());
+
+        git(&root, &["worktree", "remove", removed.to_str().unwrap()]);
+        // Deleted without Git: still registered (prunable), like a worktree whose drive went away.
+        std::fs::remove_dir_all(&deleted).unwrap();
+        let retried = repos.without(&repos.unregistered_worktrees(), None).unwrap();
+        assert_eq!(retried.roots(), [root.clone(), deleted.clone()]);
+        assert_eq!(retried.primary().unwrap().root(), root);
+
+        // A locked checkout moved to the old path has a different registration id.
+        let other = root.join("other");
+        git(&root, &["worktree", "add", "-q", "--detach", other.to_str().unwrap()]);
+        git(&root, &["worktree", "move", other.to_str().unwrap(), removed.to_str().unwrap()]);
+        git(&root, &["worktree", "lock", removed.to_str().unwrap()]);
+        std::fs::rename(&removed, root.join("offline")).unwrap();
+        assert!(repos.unregistered_worktrees().is_empty());
+        git(&root, &["worktree", "prune", "--expire=now"]);
+        let kept = repos.without(&repos.unregistered_worktrees(), None).unwrap();
+        assert_eq!(kept.roots(), [root.clone(), removed]);
+        assert!(root.join("offline/a.txt").is_file());
+    }
+
+    #[test]
+    fn retry_removing_from_a_newer_set_keeps_what_that_set_dropped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        git_init(&root);
+        git(&root, &["commit", "-qm", "init", "--allow-empty"]);
+        let (removed, other) = (root.join("removed"), root.join("other"));
+        for (wt, branch) in [(&removed, "removed"), (&other, "other")] {
+            git(&root, &["worktree", "add", "-q", "-b", branch, wt.to_str().unwrap()]);
+        }
+        let repos = Repos::discover(&root, &|_| false).unwrap();
+        git(&root, &["worktree", "remove", removed.to_str().unwrap()]);
+        let gone = repos.unregistered_worktrees();
+        // A scan published meanwhile, with `other` excluded in Directory Mappings.
+        let newer = repos.mapped(std::slice::from_ref(&other), &[], &root);
+        assert_eq!(newer.without(&gone, None).unwrap().roots(), std::slice::from_ref(&root));
+    }
+
+    #[test]
+    fn retry_replaces_a_removed_primary_as_a_workspace_scan_does() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let init = |dir: &Path| {
+            std::fs::create_dir_all(dir).unwrap();
+            git_init(dir);
+            git(dir, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        };
+        let (z, b, main) = (base.join("z"), base.join("b"), base.join("main"));
+        for dir in [&z, &b, &main] {
+            init(dir);
+        }
+        std::fs::create_dir(z.join("module")).unwrap();
+        let wt = base.join("a-wt");
+        git(&main, &["worktree", "add", "-q", "-b", "wt", wt.to_str().unwrap()]);
+        // A workspace opened at /z/module with /a-wt and /b attached, no Directory Mappings.
+        let repos = Repos::discover_roots(&[z.join("module"), wt.clone(), b.clone()], &|_| false).unwrap();
+        assert_eq!(repos.primary().unwrap().root(), wt);
+
+        git(&main, &["worktree", "remove", wt.to_str().unwrap()]);
+        let retried = repos.without(&repos.unregistered_worktrees(), None).unwrap();
+        let scanned = Repos::discover_roots(&[z.join("module"), b.clone()], &|_| false).unwrap();
+        assert_eq!(retried.roots(), scanned.roots());
+        assert_eq!(retried.primary().unwrap().root(), scanned.primary().unwrap().root());
+        assert_eq!(retried.primary().unwrap().root(), b);
     }
 
     #[test]

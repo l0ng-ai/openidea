@@ -17,7 +17,7 @@ import {
   type MavenProject,
 } from "@/platform/ipc";
 import { useTx, useTxTemplate } from "@/platform/i18n";
-import { editorService, notifications, type EditorInput } from "@/workbench/contributions";
+import { notifications, type EditorInput } from "@/workbench/contributions";
 import {
   Button,
   EmptyState,
@@ -53,6 +53,7 @@ import {
   type DependencyTreeNode,
   type DependencyUsage,
 } from "./analyzer";
+import { jumpToDependencyDeclaration } from "./dependencyDeclaration";
 import { gradleProjectKey } from "./model";
 import { cancelSync, syncTool, useAnalyzer, useBuild } from "./store";
 import styles from "./DependencyAnalyzer.module.css";
@@ -136,24 +137,6 @@ function errorText(e: unknown) {
   return e instanceof Error ? e.message : String(e);
 }
 
-async function jumpToDeclaration(pom: string, d: MavenDependency) {
-  try {
-    const loc = await call(commands.mavenDependencyDeclaration(pom, { groupId: d.groupId, artifactId: d.artifactId }));
-    const { start, end } = loc.range;
-    await editorService().openFile(loc.path, {
-      focus: true,
-      selection: { line: start.line, col: start.col, endLine: end.line, endCol: end.col },
-    });
-  } catch (e) {
-    notifications().notify({
-      level: "warning",
-      group: "tools",
-      title: "Cannot find the declaration",
-      body: errorText(e),
-    });
-  }
-}
-
 async function exclude(pom: string, usage: DependencyUsage) {
   const target = exclusionFor(usage);
   if (!target) return;
@@ -191,7 +174,20 @@ function moduleOptions(maven: readonly MavenProject[], gradle: readonly GradleMo
   ];
 }
 
-function ArtifactRow({ artifact, selected }: { artifact: AnalyzedArtifact; selected: boolean }) {
+/** `groupId:artifactId[:classifier]`, or without the groupId when View Options › Show GroupId is off. */
+function rowLabel(d: Pick<MavenDependency, "groupId" | "artifactId" | "classifier">, showGroupId: boolean) {
+  return showGroupId ? artifactKey(d) : [d.artifactId, d.classifier].filter(Boolean).join(":");
+}
+
+function ArtifactRow({
+  artifact,
+  selected,
+  showGroupId,
+}: {
+  artifact: AnalyzedArtifact;
+  selected: boolean;
+  showGroupId: boolean;
+}) {
   const tx = useTx();
   return (
     <span className={styles.row}>
@@ -201,7 +197,7 @@ function ArtifactRow({ artifact, selected }: { artifact: AnalyzedArtifact; selec
         className={styles.icon}
       />
       <span className={clsx(styles.label, artifact.conflict && styles.conflict, selected && styles.selectedLabel)}>
-        {artifact.key}
+        {rowLabel(artifact, showGroupId)}
       </span>
       <span className={styles.version}>{artifact.version ?? tx("omitted")}</span>
       {artifact.conflict && (
@@ -212,7 +208,17 @@ function ArtifactRow({ artifact, selected }: { artifact: AnalyzedArtifact; selec
   );
 }
 
-function TreeRow({ node, conflict, selected }: { node: DependencyTreeNode; conflict: boolean; selected: boolean }) {
+function TreeRow({
+  node,
+  conflict,
+  selected,
+  showGroupId,
+}: {
+  node: DependencyTreeNode;
+  conflict: boolean;
+  selected: boolean;
+  showGroupId: boolean;
+}) {
   const tx = useTxTemplate();
   const d = node.dependency;
   const status = statusText(usageStatus(d));
@@ -224,7 +230,7 @@ function TreeRow({ node, conflict, selected }: { node: DependencyTreeNode; confl
         className={styles.icon}
       />
       <span className={clsx(styles.label, conflict && styles.conflict, selected && styles.selectedLabel)}>
-        {artifactKey(d)}
+        {rowLabel(d, showGroupId)}
       </span>
       <span className={styles.version}>{versionLabel(d)}</span>
       {d.scope !== "compile" && <span className={styles.detail}>({d.scope})</span>}
@@ -281,7 +287,7 @@ function UsageBlock({
             icon="autoscroll-to-source"
             size="small"
             title="Jump to Source"
-            onClick={() => void jumpToDeclaration(pom, direct)}
+            onClick={() => void jumpToDependencyDeclaration(pom, direct)}
           />
         )}
       </div>
@@ -382,6 +388,7 @@ export function DependencyAnalyzer(_props: { input: EditorInput }) {
   const [chosenConfiguration, setConfiguration] = useState(DEFAULT_GRADLE_CONFIGURATION);
   const [generation, setGeneration] = useState(0);
   const [mode, setMode] = useState<Mode>("list");
+  const [showGroupId, setShowGroupId] = useState(true);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
 
   const options = useMemo(() => moduleOptions(maven?.projects ?? [], gradle ?? []), [maven, gradle]);
@@ -419,17 +426,26 @@ export function DependencyAnalyzer(_props: { input: EditorInput }) {
   const filter = useMemo(() => ({ query, conflictsOnly, scope: scopeFilter }), [query, conflictsOnly, scopeFilter]);
   const listed = useMemo(() => filterArtifacts(artifacts, filter), [artifacts, filter]);
   const tree = useMemo(() => filterTree(deps, filter, conflicted), [deps, filter, conflicted]);
-  const roots: Node[] = useMemo(() => {
+  const listRoots: Node[] = useMemo(() => {
+    // `listed` is sorted by groupId first; with the groupId hidden, sort by the name the rows show.
+    const shown = showGroupId
+      ? listed
+      : listed
+          .map((artifact) => ({ artifact, label: rowLabel(artifact, false) }))
+          .sort((x, y) => x.label.localeCompare(y.label))
+          .map(({ artifact }) => artifact);
+    return shown.map((artifact) => ({ kind: "artifact", key: `a:${artifact.key}`, artifact }));
+  }, [listed, showGroupId]);
+  const treeRoots: Node[] = useMemo(() => {
     const toNode = (node: DependencyTreeNode): Node => ({
       kind: "node",
       key: `n:${node.key}`,
       node,
       children: node.children.map(toNode),
     });
-    return mode === "list"
-      ? listed.map((artifact) => ({ kind: "artifact", key: `a:${artifact.key}`, artifact }))
-      : tree.map(toNode);
-  }, [mode, listed, tree]);
+    return tree.map(toNode);
+  }, [tree]);
+  const roots = mode === "list" ? listRoots : treeRoots;
 
   // A narrowing filter opens the tree down to its matches until the user expands or collapses.
   const filterId = `${mode}|${filter.query}|${filter.conflictsOnly}|${filter.scope}|${value}|${configuration}`;
@@ -485,7 +501,7 @@ export function DependencyAnalyzer(_props: { input: EditorInput }) {
       items.push({
         label: "Jump to Source",
         icon: "autoscroll-to-source",
-        run: () => void jumpToDeclaration(pom, usage.path[0]!),
+        run: () => void jumpToDependencyDeclaration(pom, usage.path[0]!),
       });
       if (exclusionFor(usage)) items.push({ label: "Exclude", run: () => void exclude(pom, usage) });
     }
@@ -524,6 +540,19 @@ export function DependencyAnalyzer(_props: { input: EditorInput }) {
                 pressed={mode === "tree"}
                 onClick={() => setMode("tree")}
               />
+              <IconButton
+                icon="eye"
+                size="small"
+                iconSize={16}
+                title="View Options"
+                aria-haspopup="menu"
+                onClick={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  showContextMenu({ x: rect.left, y: rect.bottom }, [
+                    { label: "Show GroupId", checked: showGroupId, run: () => setShowGroupId((shown) => !shown) },
+                  ]);
+                }}
+              />
             </div>
           </div>
           <Tree<Node>
@@ -531,7 +560,7 @@ export function DependencyAnalyzer(_props: { input: EditorInput }) {
             aria-label="Dependencies"
             roots={roots}
             getKey={(n) => n.key}
-            getLabel={(n) => (n.kind === "artifact" ? n.artifact.key : artifactKey(n.node.dependency))}
+            getLabel={(n) => rowLabel(n.kind === "artifact" ? n.artifact : n.node.dependency, showGroupId)}
             getChildren={(n) => (n.kind === "node" ? n.children : undefined)}
             isExpandable={(n) => n.kind === "node" && n.node.children.length > 0}
             expanded={expanded}
@@ -539,18 +568,19 @@ export function DependencyAnalyzer(_props: { input: EditorInput }) {
             onSelectionChange={(_keys, lead) => setSelectedKey(lead ? nodeArtifactKey(lead) : null)}
             renderNode={(n, state) =>
               n.kind === "artifact" ? (
-                <ArtifactRow artifact={n.artifact} selected={state.selected} />
+                <ArtifactRow artifact={n.artifact} selected={state.selected} showGroupId={showGroupId} />
               ) : (
                 <TreeRow
                   node={n.node}
                   conflict={conflicted.has(artifactKey(n.node.dependency))}
                   selected={state.selected}
+                  showGroupId={showGroupId}
                 />
               )
             }
             onActivate={(n) => {
               const usage = usageOf(n);
-              if (usage && pom) void jumpToDeclaration(pom, usage.path[0]!);
+              if (usage && pom) void jumpToDependencyDeclaration(pom, usage.path[0]!);
             }}
             onContextMenu={contextMenu}
             multiSelect={false}

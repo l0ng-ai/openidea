@@ -13,10 +13,11 @@
  * therefore leaves the container running — it is stopped from the Services tool window (or
  * by unchecking the option, which runs `docker stop` on Stop).
  */
-import { splitCommandLine } from "@/platform/commandLine";
+import { parseArgs } from "@/platform/commandLine";
 import { call, commands, type RunConfig } from "@/platform/ipc";
 import { registerRunConfigType, showServiceView, type RunConfigTypeContribution } from "@/workbench/contributions";
 import { hostOs } from "@/platform/remote";
+import { runTargets } from "@/platform/pluginRunTargets";
 import { imageTag, targetTitle, type DockerTarget } from "./compose";
 import { connectionState, connections, endpointOf, loadSettings, refresh, useServices } from "./store";
 import { isDevContainer, connectionKey, treeKey } from "./model";
@@ -55,7 +56,7 @@ function containerArgs(p: Readonly<Record<string, string>>): string[] {
   for (const port of list(p.ports)) args.push("-p", port);
   for (const volume of list(p.volumes, /[;\n]+/)) args.push("-v", volume);
   for (const env of list(p.containerEnv, /[;\n]+/)) args.push("-e", env);
-  args.push(...splitCommandLine(p.runOptions ?? ""));
+  args.push(...parseArgs(p.runOptions ?? ""));
   return args;
 }
 
@@ -126,7 +127,9 @@ async function withConnection(config: RunConfig): Promise<RunConfig> {
   if (config.params && "serverName" in config.params && !servers().some((c) => c.id === config.params?.connection)) {
     throw new Error(tx`Select a Docker server for '${config.name}' before running it`);
   }
-  const env = await call(commands.dockerRunEnv(endpointOf(config.params?.connection || "default")));
+  const env = { ...(await call(commands.dockerRunEnv(endpointOf(config.params?.connection || "default")))) };
+  // dockerRunEnv adds the local CLI directory. An SSH run uses the target's PATH.
+  if (config.target && runTargets().some((t) => t.id === config.target && t.kind === "ssh")) delete env.PATH;
   return { ...config, env: { ...env, ...config.env } };
 }
 
@@ -272,7 +275,7 @@ export const dockerfileType: RunConfigTypeContribution = {
     const build = ["docker", "build", "-f", file, "-t", tag];
     if (p.target?.trim()) build.push("--target", p.target.trim());
     for (const arg of list(p.buildArgs, /[;\n]+/)) build.push("--build-arg", arg);
-    build.push(...splitCommandLine(p.buildOptions ?? ""), context);
+    build.push(...parseArgs(p.buildOptions ?? ""), context);
     if (!on(p.runImage)) return { command: line(build, windows), args: [], cwd: null };
     const name = containerName(p, tag);
     return {
@@ -348,7 +351,7 @@ export const dockerComposeType: RunConfigTypeContribution = {
     const up = [...base, "up"];
     if (on(p.detach)) up.push("-d");
     if (on(p.build)) up.push("--build");
-    up.push(...splitCommandLine(p.upOptions ?? ""), ...list(p.services));
+    up.push(...parseArgs(p.upOptions ?? ""), ...list(p.services));
     // Attached: Stop takes the project down. Detached, `up` returns once the services started.
     return {
       command: line(up, windows),

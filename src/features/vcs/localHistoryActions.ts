@@ -1,8 +1,9 @@
-/** Local History actions beyond Show History: Put Label… */
+/** Local History actions beyond Show History: Show History for Selection, Put Label… */
 import { registerActions } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
 import { notifications } from "@/workbench/contributions";
 import { promptText } from "./dialogs";
+import { showLocalSelectionHistory } from "./localHistoryKind";
 import { errorMessage } from "./ops";
 import { showRecentChanges } from "./recentChanges";
 
@@ -31,6 +32,15 @@ export async function putLabel(): Promise<boolean> {
 
 export function registerLocalHistoryActions(): () => void {
   return registerActions([
+    {
+      id: "localHistory.showSelectionHistory",
+      title: "Local History: Show History for Selection",
+      category: "Git",
+      icon: "history",
+      when: "projectOpen && textEditorActive",
+      keywords: ["local history", "selection", "block history"],
+      run: () => showLocalSelectionHistory(),
+    },
     {
       id: "localHistory.putLabel",
       title: "Local History: Put Label…",

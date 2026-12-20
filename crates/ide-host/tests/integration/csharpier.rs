@@ -82,7 +82,7 @@ impl Fixture {
         let path = self.root.join(name);
         write(&path, text);
         let doc = ops::doc::doc_open(&self.host, "main", path.clone()).await?;
-        let options = FormatOptions { tab_size: 4, insert_spaces: true, on_save, tool: None };
+        let options = FormatOptions { tab_size: 4, insert_spaces: true, on_save, tool: None, lsp_only: false };
         let edits: Vec<TextEdit> = ops::lsp::lsp_format(&self.host, "main", doc.id, range, options).await?;
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "formatting must not write the file");
         // The open buffer holds no byte order mark (saving writes it back).
@@ -154,7 +154,7 @@ async fn a_local_csharpier_formats_the_unsaved_document() {
     assert!(large.contains("    void M3999()\n"));
 
     // `format_text` (a document that is not open, as the commit dialog's) uses it too.
-    let options = FormatOptions { tab_size: 4, insert_spaces: true, on_save: false, tool: None };
+    let options = FormatOptions { tab_size: 4, insert_spaces: true, on_save: false, tool: None, lsp_only: false };
     let edits = ops::lsp::lsp_format_text(&f.host, "main", f.root.join("A.cs"), MESSY.into(), options).await.unwrap();
     assert!(!edits.is_empty());
     f.host.shutdown().await;

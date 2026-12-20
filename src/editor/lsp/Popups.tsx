@@ -47,7 +47,7 @@ import {
 import { DOC_MIN_HEIGHT, DOC_MIN_WIDTH, loadDocSize, saveDocSize, useDocWindow } from "./docs";
 import { DocView, DomContent } from "./DocView";
 import { renderCode } from "./markdown";
-import { describeSummary } from "./workspaceEdit";
+import { describeSummary, type WorkspaceEditFileSummary } from "./workspaceEdit";
 import { searchInComments, setSearchInComments } from "./renameOptions";
 import { useUsagesStatus } from "./navigation";
 import { useFileColors } from "@/workbench/fileColors";
@@ -159,6 +159,48 @@ const LIST_CHROME_HEIGHT = 34;
 /** `Popup`'s distance from its anchor and from the window's edges. */
 const ANCHOR_OFFSET = 4;
 const WINDOW_EDGE = 6;
+const TARGET_POPUP_SIZE_KEY = "openidea.lsp.targetPopupSize";
+const TARGET_MIN_WIDTH = 280;
+const TARGET_MIN_HEIGHT = 76;
+
+function loadTargetPopupSize(key: string): { w: number; h: number } | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(key) ?? "null") as {
+      w?: unknown;
+      h?: unknown;
+    } | null;
+    if (
+      typeof v?.w === "number" &&
+      typeof v.h === "number" &&
+      Number.isFinite(v.w) &&
+      Number.isFinite(v.h) &&
+      v.w > 0 &&
+      v.h > 0
+    ) {
+      if (typeof window === "undefined") {
+        return { w: Math.max(TARGET_MIN_WIDTH, v.w), h: Math.max(TARGET_MIN_HEIGHT, v.h) };
+      }
+      const win = usableWindow();
+      const maxW = Math.max(0, win.right - win.left);
+      const maxH = Math.max(0, win.bottom - win.top);
+      return {
+        w: maxW > 0 ? Math.min(Math.max(TARGET_MIN_WIDTH, v.w), maxW) : Math.max(TARGET_MIN_WIDTH, v.w),
+        h: maxH > 0 ? Math.min(Math.max(TARGET_MIN_HEIGHT, v.h), maxH) : Math.max(TARGET_MIN_HEIGHT, v.h),
+      };
+    }
+  } catch {
+    // Storage unavailable: the chooser opens at its default size.
+  }
+  return null;
+}
+
+function saveTargetPopupSize(key: string, size: { w: number; h: number }) {
+  try {
+    localStorage.setItem(key, JSON.stringify(size));
+  } catch {
+    // Storage unavailable: the next chooser opens at its default size.
+  }
+}
 
 function usableWindow() {
   const insets = screenInsets();
@@ -242,6 +284,9 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
   const activeItem = activeRow?.kind === "action" ? activeRow.item : undefined;
   const showIcons = !popup.compact || popup.items.some((item) => item.icon || item.symbol);
   const hasTargets = popup.items.some((item) => item.target);
+  const targetChooser = hasTargets && !popup.preview && !copyPath;
+  const sizeKey = `${TARGET_POPUP_SIZE_KEY}.${popup.targetKind ?? "declaration"}`;
+  const [initialSize] = useState(() => (targetChooser ? loadTargetPopupSize(sizeKey) : null));
   const fileColors = useFileColors("navigation");
 
   // Choosers highlight what the selected row would act on.
@@ -366,7 +411,8 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
     });
   const leadingDetailChars = Math.max(0, ...popup.items.map((item) => item.leadingDetail?.length ?? 0));
   const popupSize = {
-    ...(!copyPath && { width }),
+    ...(!copyPath && !targetChooser && { width }),
+    ...(targetChooser && { "--list-width": `${width}px` }),
     ...(layout && { maxHeight: layout.listMaxHeight }),
     "--list-leading-detail-width": `${leadingDetailChars + 1}ch`,
   } as CSSProperties;
@@ -378,7 +424,11 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
       placement={layout?.above ? "top-start" : undefined}
       onClose={closePopup}
       aria-label={popup.title}
-      resizable={copyPath ? "both" : undefined}
+      resizable={copyPath || targetChooser ? "both" : undefined}
+      minWidth={targetChooser ? TARGET_MIN_WIDTH : undefined}
+      minHeight={targetChooser ? TARGET_MIN_HEIGHT : undefined}
+      initialSize={targetChooser ? initialSize : undefined}
+      onResized={targetChooser ? (size) => saveTargetPopupSize(sizeKey, size) : undefined}
       className={clsx(
         styles.listPopup,
         hasTargets && styles.targetPopup,
@@ -390,23 +440,26 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
       style={popupSize}
     >
       <div className={styles.listMain} data-testid="list-popup" aria-busy={popup.busy || undefined}>
-        <div className={styles.listHeader}>
-          <span className={styles.listTitle}>{popup.title}</span>
-          {popup.busy && <Spinner size={12} />}
-          {query && <span className={styles.query}>{query}</span>}
-          {popup.pin && (
-            <IconButton
-              icon="pin"
-              size="small"
-              title={popup.pin.label}
-              onClick={() => {
-                const run = popup.pin!.run;
-                closePopup();
-                run();
-              }}
-            />
-          )}
-        </div>
+        {/* A plugin's untitled gutter menu has no header until there is something to show. */}
+        {(popup.title || popup.busy || query || popup.pin) && (
+          <div className={styles.listHeader}>
+            <span className={styles.listTitle}>{popup.title}</span>
+            {popup.busy && <Spinner size={12} />}
+            {query && <span className={styles.query}>{query}</span>}
+            {popup.pin && (
+              <IconButton
+                icon="pin"
+                size="small"
+                title={popup.pin.label}
+                onClick={() => {
+                  const run = popup.pin!.run;
+                  closePopup();
+                  run();
+                }}
+              />
+            )}
+          </div>
+        )}
         <div ref={bodyRef} onKeyDown={onKeyDown} className={styles.listBody} style={{ height }}>
           <List
             items={rows}
@@ -841,12 +894,39 @@ function savePreviewSize(size: { w: number; h: number }) {
   }
 }
 
+/** A preview row's file icon, name and directory: the label of its checkbox, or a plain row. */
+function PreviewFileLabel({ root, entry }: { root: string; entry: WorkspaceEditFileSummary }) {
+  const name = basename(entry.path);
+  const directory = relativeDir(root, entry.path);
+  return (
+    <>
+      <Icon name={fileIconName(name, entry.path)} size={14} className={styles.itemIcon} />
+      <span className={styles.previewFile} title={relativePath(root, entry.path)}>
+        <span className={styles.previewName}>{name}</span>
+        {directory && (
+          <span className={styles.previewDirectory}>
+            <bdi>{directory}</bdi>
+          </span>
+        )}
+      </span>
+    </>
+  );
+}
+
 function PreviewDialog({ popup }: { popup: Extract<LspPopup, { kind: "preview" }> }) {
   const rename = popup.renameThemeClasses !== undefined;
   const root = useProject((s) => s.project?.root ?? "");
   const { summary } = popup;
   const [initialSize] = useState(loadPreviewSize);
   const [excluded, setExcluded] = useState<ReadonlySet<number>>(new Set<number>());
+  // Files the user unchecked: a refactoring may touch a file they don't want changed.
+  const [excludedFiles, setExcludedFiles] = useState<ReadonlySet<string>>(new Set<string>());
+  const toggleFile = (path: string, on: boolean) => {
+    const next = new Set(excludedFiles);
+    if (on) next.delete(path);
+    else next.add(path);
+    setExcludedFiles(next);
+  };
   return (
     <Dialog
       open
@@ -868,7 +948,7 @@ function PreviewDialog({ popup }: { popup: Extract<LspPopup, { kind: "preview" }
           autoFocus: true,
           onClick: () => {
             closePopup();
-            popup.onConfirm(excluded);
+            popup.onConfirm(excluded, excludedFiles);
           },
         },
         { label: "Cancel", role: "cancel" },
@@ -908,18 +988,23 @@ function PreviewDialog({ popup }: { popup: Extract<LspPopup, { kind: "preview" }
         <ul data-testid="refactor-preview" className={styles.previewList} aria-label={tx("Changes")}>
           {summary.entries.map((e) => {
             const name = basename(e.path);
-            const directory = relativeDir(root, e.path);
+            // Only a file whose share is text edits can be left out; a create/delete is all-or-nothing.
+            const optional = e.operation === undefined;
             return (
               <li key={e.path} className={styles.previewRow}>
-                <Icon name={fileIconName(name, e.path)} size={14} className={styles.itemIcon} />
-                <span className={styles.previewFile} title={relativePath(root, e.path)}>
-                  <span className={styles.previewName}>{name}</span>
-                  {directory && (
-                    <span className={styles.previewDirectory}>
-                      <bdi>{directory}</bdi>
-                    </span>
-                  )}
-                </span>
+                {optional ? (
+                  <Checkbox
+                    className={styles.previewFileCheck}
+                    checked={!excludedFiles.has(e.path)}
+                    onChange={(on) => toggleFile(e.path, on)}
+                    aria-label={tx`Include ${name}`}
+                    label={<PreviewFileLabel root={root} entry={e} />}
+                  />
+                ) : (
+                  <span className={styles.previewFileCheck}>
+                    <PreviewFileLabel root={root} entry={e} />
+                  </span>
+                )}
                 {e.operation === "rename" && e.to && (
                   <span className={styles.previewOp} title={relativePath(root, e.to)}>
                     → {basename(e.to)}

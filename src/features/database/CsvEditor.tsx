@@ -11,7 +11,7 @@ import { editorsFor } from "@/editor/api";
 import { useTabs } from "@/editor/core/controller";
 import { useContextKeys } from "@/platform/context";
 import { tx } from "@/platform/i18n";
-import { bindingsFor, normalizeBinding, registerKeyClaim } from "@/platform/keymap";
+import { bindingsFor, isFindStroke, normalizeBinding, registerKeyClaim } from "@/platform/keymap";
 import { Checkbox, IconButton, Tabs, T, type MenuItem } from "@/ui";
 import {
   csvAddColumn,
@@ -233,8 +233,12 @@ function CsvData({ path }: { path: string }) {
 
 function findAction(stroke: string, stepping: boolean) {
   // PreviewFind's order: Next and Previous win over Find when they share a stroke.
-  const ids = stepping ? (["find.next", "find.previous", "find.inFile"] as const) : (["find.inFile"] as const);
-  return ids.find((id) => bindingsFor(id).some((b) => normalizeBinding(b) === stroke));
+  const matches = (id: string) => bindingsFor(id).some((b) => normalizeBinding(b) === stroke);
+  if (stepping) {
+    if (matches("find.next")) return "find.next" as const;
+    if (matches("find.previous")) return "find.previous" as const;
+  }
+  return isFindStroke(stroke) ? ("find.inFile" as const) : undefined;
 }
 
 export function CsvEditor({ path, tabId, children }: { path: string; tabId: string; children: ReactNode }) {

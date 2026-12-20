@@ -159,10 +159,13 @@ impl Registry {
                 .collect();
         }
         drop(projects);
-        let focused = self.0.mcp_reports.focused_window();
-        windows.sort_by(|a, b| {
-            (Some(&b.0) == focused.as_ref()).cmp(&(Some(&a.0) == focused.as_ref())).then(a.0.cmp(&b.0))
-        });
+        // The window of this project the user worked in last, also while another project's
+        // window or another application has the focus now. A closed window drops out of the
+        // order, so the next most recent one answers.
+        let mut names: Vec<String> = windows.iter().map(|(w, _)| w.clone()).collect();
+        names.sort();
+        self.0.mcp_reports.most_recently_focused_first(&mut names);
+        windows.sort_by_key(|(w, _)| names.iter().position(|n| n == w));
         Ok(windows.into_iter().next())
     }
 

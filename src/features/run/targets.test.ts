@@ -136,6 +136,39 @@ describe("detectRunTargets", () => {
     expect(pick(detectRunTargets(src, "test_real.py"))).toEqual([[1, "test", "test_add"]]);
   });
 
+  it("python: non-ASCII identifiers", () => {
+    const src = [
+      "class Test用户(unittest.TestCase):",
+      "    def test_登录(self): pass",
+      "class 订单Tests(TestCase):",
+      "    async def test_支付(self): pass",
+      "def test_中文():",
+      "    pass",
+      "def 辅助():",
+      "    def test_local(): pass",
+      "class Données:",
+      "    def test_no(self): pass",
+    ].join("\n");
+    const targets = detectRunTargets(src, "tests/test_用户.py");
+    expect(pick(targets)).toEqual([
+      [0, "suite", "Test用户"],
+      [1, "test", "Test用户/test_登录"],
+      [2, "suite", "订单Tests"],
+      [3, "test", "订单Tests/test_支付"],
+      [4, "test", "test_中文"],
+    ]);
+    expect(targets.slice(0, 4).every((t) => t.unittest)).toBe(true);
+    const multiline = detectRunTargets(
+      "class Test用户(\n    unittest.TestCase,\n):\n    def test_登录(self): pass",
+      "t.py",
+    );
+    expect(pick(multiline)).toEqual([
+      [0, "suite", "Test用户"],
+      [3, "test", "Test用户/test_登录"],
+    ]);
+    expect(multiline.every((t) => t.unittest)).toBe(true);
+  });
+
   it("python: ignores examples in strings, local functions and classes without tests", () => {
     const src = [
       '"""',
@@ -503,12 +536,71 @@ describe("php (PHPUnit)", () => {
     expect(run?.args).toEqual(["--filter", "/(CalcTest::adds( with data set .*)?)$/", rel]);
   });
 
+  it("runs uppercase #[Test] methods even when the method shares the class name", () => {
+    const source = [
+      "<?php",
+      "class OrderTest extends TestCase {",
+      "    #[Test]",
+      "    public function Adds() {}",
+      "    #[Test]",
+      "    public function OrderTest() {}",
+      "}",
+    ].join("\n");
+    const rel = "tests/OrderTest.php";
+    const phpunit = cfg({ id: "phpunit", kind: "phpunit", command: "vendor/bin/phpunit" });
+    const [suite, method, sameName] = detectRunTargets(source, rel);
+    expect(targetConfig(suite!, rel, [phpunit], source)?.args).toEqual(["--filter", "/(OrderTest::.*)$/", rel]);
+    expect(targetConfig(method!, rel, [phpunit], source)?.args).toEqual([
+      "--filter",
+      "/(OrderTest::Adds( with data set .*)?)$/",
+      rel,
+    ]);
+    expect(targetConfig(sameName!, rel, [phpunit], source)?.args).toEqual([
+      "--filter",
+      "/(OrderTest::OrderTest( with data set .*)?)$/",
+      rel,
+    ]);
+  });
+
   it("runs a method with --filter ahead of the file", () => {
     const phpunit = cfg({ id: "phpunit", kind: "phpunit", command: "vendor/bin/phpunit" });
     const target = detectRunTargets(src, "tests/CalcTest.php")[1]!;
     const run = targetConfig(target, "tests/CalcTest.php", [phpunit], src);
     expect(run?.args).toEqual(["--filter", "/(CalcTest::testAdd( with data set .*)?)$/", "tests/CalcTest.php"]);
     expect(run?.command).toBe("vendor/bin/phpunit");
+  });
+
+  it("keeps PHPUnit option values when selecting a file or replacing its filter", () => {
+    const rel = "tests/CalcTest.php";
+    const options = [
+      "vendor/bin/phpunit",
+      "-d",
+      "memory_limit=512M",
+      "--coverage-html=build/html",
+      "--log-junit",
+      "my report.xml",
+    ];
+    const phpunit = cfg({
+      id: "phpunit",
+      kind: "phpunit",
+      command: "php",
+      args: [...options, "--filter", "old", "--coverage-text", "tests"],
+    });
+    expect(testConfigFor(rel, [phpunit], undefined, src)?.args).toEqual([
+      ...options,
+      "--filter",
+      "old",
+      "--coverage-text",
+      rel,
+    ]);
+    const method = detectRunTargets(src, rel)[1]!;
+    expect(targetConfig(method, rel, [phpunit], src)?.args).toEqual([
+      ...options,
+      "--coverage-text",
+      "--filter",
+      "/(CalcTest::testAdd( with data set .*)?)$/",
+      rel,
+    ]);
   });
 });
 

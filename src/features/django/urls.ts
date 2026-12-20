@@ -115,9 +115,12 @@ export function urlNameAt(text: string, offset: number): { name: string; from: n
 }
 
 let cache: Promise<UrlName[]> | null = null;
+/** Whether names were read since they were last forgotten: navigation answered from them. */
+let used = false;
 
 /** Every URL name of the project's own urls.py files (read once, until one changes or indexing ends). */
 export function projectUrlNames(): Promise<UrlName[]> {
+  used = true;
   const read = (cache ??= (async () => {
     const paths = (await call(commands.findFilesNamed("urls.py")))
       .map(String)
@@ -130,9 +133,11 @@ export function projectUrlNames(): Promise<UrlName[]> {
   return read;
 }
 
-/** Drops the names read, and what navigation remembers of them. */
+/** Drops the names read, and what navigation remembers of them (if it was answered from them). */
 export function forgetUrlNames() {
   cache = null;
+  if (!used) return;
+  used = false;
   invalidateNavigationProviders();
 }
 

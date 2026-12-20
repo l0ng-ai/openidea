@@ -754,7 +754,8 @@ pub(super) fn git_path(p: &str) -> String {
 }
 
 fn strip_prefix(p: &str) -> Option<String> {
-    let p = if p.starts_with('"') { p } else { p.split('\t').next().unwrap_or(p) };
+    // Git escapes tabs inside quoted paths, but can still append a literal separator after the quote.
+    let p = p.split_once('\t').map_or(p, |(path, _)| path);
     if p == "/dev/null" {
         return None;
     }
@@ -808,7 +809,6 @@ pub(crate) fn parse_patch(patch: &str) -> Vec<PatchFile> {
                 .map(|(_, b)| git_path(&format!("\"{b}")))
                 .or_else(|| rest.rsplit_once(" b/").map(|(_, b)| b.to_string()))
                 .unwrap_or_else(|| rest.to_string());
-            let path = path.strip_prefix("b/").unwrap_or(&path).to_string();
             cur = Some(new_file(path));
             fresh_header = true;
         } else if let Some(rest) = line.strip_prefix("--- ") {
@@ -1005,6 +1005,35 @@ diff --git a/gone b/gone\ndeleted file mode 100644\n--- a/gone\n+++ /dev/null\n@
         let files = parse_patch(plain);
         assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), vec!["one.txt", "two.txt"]);
         assert_eq!((files[1].added, files[1].removed), (1, 0));
+    }
+
+    #[test]
+    fn decodes_quoted_paths_before_the_patch_header_tab() {
+        let patch = "diff --git \"a/a \\303\\251.txt\" \"b/a \\303\\251.txt\"\n\
+                     --- \"a/a \\303\\251.txt\"\t\n\
+                     +++ \"b/a \\303\\251.txt\"\t\n\
+                     @@ -1 +1 @@\n-old\n+new\n";
+        let files = parse_patch(patch);
+        assert_eq!(files[0].path, "a é.txt");
+        assert_eq!(files[0].old_path, None);
+    }
+
+    #[test]
+    fn keeps_a_real_b_directory_after_the_git_prefix() {
+        let patch = r#"diff --git a/b/gone.txt b/b/gone.txt
+deleted file mode 100644
+--- a/b/gone.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-old
+diff --git "a/b/\303\251.bin" "b/b/\303\251.bin"
+new file mode 100644
+Binary files /dev/null and "b/b/\303\251.bin" differ
+"#;
+        let files = parse_patch(patch);
+        assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["b/gone.txt", "b/é.bin"]);
+        assert_eq!(files[0].kind, ChangeKind::Deleted);
+        assert!(files[1].binary);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Queue-to-filter correctness comparisons, without timing or OS delivery.
+//! Queue-to-filter comparisons without OS delivery: correctness, and one limit on a batch's cost.
 
 use super::*;
 use notify::event::{CreateKind, Flag, RemoveKind};
@@ -213,4 +213,42 @@ fn ignored_files_carry_their_change_for_language_servers() {
     std::fs::create_dir(path).unwrap();
     let batch = filter.batch(&[event(EventKind::Create(CreateKind::Folder), &root, "new.ignored")]);
     assert!(batch.ignored_changes.is_empty());
+}
+
+/// An install creates its files faster than the watcher drains them, so they arrive as one batch.
+/// A walk of every cached directory rule per created file makes that batch cost files × cached
+/// directories, several times the limit here.
+#[test]
+fn a_batch_of_created_files_does_not_walk_the_cached_rules_once_per_file() {
+    const DIRS: usize = 5_000;
+    const FILES: usize = 5_000;
+    const LIMIT: Duration = Duration::from_secs(2);
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    std::fs::create_dir_all(root.join(".git/info")).unwrap();
+    std::fs::create_dir_all(root.join("excluded/node_modules")).unwrap();
+    let source = |n: usize| format!("src/group{}/dir{n}/a.rs", n / 100);
+    for n in 0..DIRS {
+        let file = root.join(source(n));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "x").unwrap();
+    }
+    let filter = EventFilter::new(root.clone(), &["excluded".to_owned()]);
+    // One modified file per directory caches the rules of every directory.
+    let warm: Vec<Event> = (0..DIRS).map(|n| event(EventKind::Modify(ModifyKind::Any), &root, &source(n))).collect();
+    assert_eq!(filter.batch(&warm).modified.len(), DIRS);
+
+    let created: Vec<Event> = (0..FILES)
+        .map(|n| {
+            let rel = format!("excluded/node_modules/file{n}.js");
+            std::fs::write(root.join(&rel), "x").unwrap();
+            event(EventKind::Create(CreateKind::File), &root, &rel)
+        })
+        .collect();
+    let started = Instant::now();
+    let batch = filter.batch(&created);
+    let took = started.elapsed();
+    assert_eq!(batch.created, Vec::<PathBuf>::new(), "every created file is excluded");
+    assert_eq!(batch.excluded_dirs, vec![root.join("excluded/node_modules")]);
+    assert!(took < LIMIT, "the batch took {took:?}");
 }

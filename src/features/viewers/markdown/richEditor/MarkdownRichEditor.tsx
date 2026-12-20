@@ -16,16 +16,21 @@ import {
   type MouseEvent,
 } from "react";
 import { EditorContent, useEditor } from "@tiptap/react";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import type { EditorView } from "@codemirror/view";
 import clsx from "clsx";
 import { editorsFor } from "@/editor/api";
 import { imageName, saveImage } from "@/editor/core/cm/markdownImages";
 import { editorPrefs, useEditorPrefs } from "@/platform/editorSettings";
-import { call, commands, isTauri } from "@/platform/ipc";
+import { call, commands } from "@/platform/ipc";
+import { openExternalUrl as openPlatformExternalUrl } from "@/platform/openUrl";
 import { useMarkdownPreviewFontSize } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
+import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
-import { maybeEditorService, notifications, usePaneShown } from "@/workbench/contributions";
-import { selectableText } from "@/ui";
+import { wheelZoomStep } from "@/platform/wheelZoom";
+import { maybeEditorService, notifications, registerFontZoomSurface, usePaneShown } from "@/workbench/contributions";
+import { Scrollbar, hideNativeScrollbar, selectableText } from "@/ui";
 import { isMarkdownPath, isMdxPath } from "../../fileKinds";
 import { resolveDocsRootDocLink } from "../../previewMedia";
 import {
@@ -34,9 +39,9 @@ import {
   selectionMatchesInNode,
   usePreviewHighlights,
 } from "../highlight";
-import { useLiveMarkdown } from "../live";
+import { forwardDraftFocus, stepMarkdownPreviewFontZoom, useLiveMarkdown } from "../live";
 import { headingLine, resolveLink } from "../render";
-import { markdownToTipTapDoc, minimalTextDiff, tipTapDocToMarkdown } from "./markdownCodec";
+import { draftSpacing, markdownToTipTapDoc, minimalTextDiff, tipTapDocToMarkdown } from "./markdownCodec";
 import { RichEditorHostContext } from "./NodeViews";
 import { RichToolbar } from "./RichToolbar";
 import { createMarkdownTipTapExtensions } from "./schema";
@@ -48,11 +53,11 @@ interface MarkdownRichEditorProps {
   /** Display file path used for resolving relative links and images. */
   filePath: string;
   tabId: string;
+  draftView?: EditorView;
 }
 
 function openExternalUrl(url: string) {
-  if (isTauri()) void import("@tauri-apps/plugin-opener").then((m) => m.openUrl(url)).catch(() => {});
-  else window.open(url, "_blank", "noopener");
+  void openPlatformExternalUrl(url).catch(() => {});
 }
 
 function allowedRootsFor(filePath: string): string[] {
@@ -102,10 +107,11 @@ function richEditorSelectionOf(root: HTMLElement): { text: string; range: Range 
   return { text, range: range.cloneRange() };
 }
 
-export function MarkdownRichEditor({ path, filePath, tabId }: MarkdownRichEditorProps) {
+export function MarkdownRichEditor({ path, filePath, tabId, draftView }: MarkdownRichEditorProps) {
   const shown = usePaneShown();
   const highlightSelection = useEditorPrefs().codeEditing.highlightSelection;
   const setPreviewHighlight = usePreviewHighlights();
+  const scrollRef = useRef<HTMLDivElement>(null);
   const proseHostRef = useRef<HTMLDivElement>(null);
   const liveText = useLiveMarkdown((s) => s[path]?.text);
   const fontZoom = useLiveMarkdown((s) => s[path]?.fontZoom ?? 0);
@@ -113,26 +119,39 @@ export function MarkdownRichEditor({ path, filePath, tabId }: MarkdownRichEditor
   const zoomScale = Number((Math.max(4, fontSize + fontZoom) / fontSize).toFixed(4));
 
   const findBackingEditor = useCallback(() => {
+    if (draftView) return { view: draftView, readOnly: false };
     const matches = editorsFor(path);
-    return matches.find((ed) => ed.tabId === tabId) ?? matches[0] ?? null;
-  }, [path, tabId]);
+    const handle = matches.find((ed) => ed.tabId === tabId) ?? matches[0];
+    return handle && { view: handle.view, readOnly: handle.ctx.readOnly };
+  }, [path, tabId, draftView]);
 
   const backing = findBackingEditor();
-  const readOnly = Boolean(backing?.ctx.readOnly || backing?.view.state.readOnly);
+  const readOnly = Boolean(backing?.readOnly || backing?.view.state.readOnly);
   const currentSource = backing ? backing.view.state.doc.toString() : (liveText?.toString() ?? "");
 
   const lastSyncedRef = useRef<string>(currentSource);
-  const trailingNewlineRef = useRef<boolean>(currentSource.length === 0 || currentSource.endsWith("\n"));
+  const trailingNewlineRef = useRef<boolean>(
+    (!draftView && currentSource.length === 0) || currentSource.endsWith("\n"),
+  );
   const suppressEmitRef = useRef<boolean>(false);
   const readOnlyRef = useRef<boolean>(readOnly);
 
   const extensions = useMemo(() => createMarkdownTipTapExtensions(), []);
-  const [initialDoc] = useState(() => markdownToTipTapDoc(currentSource));
+  const [initial] = useState(() => {
+    const blocks: string[] | undefined = draftView ? [] : undefined;
+    const doc = markdownToTipTapDoc(currentSource, blocks);
+    return {
+      doc,
+      blocks,
+      spacing: blocks && draftSpacing(currentSource, blocks, doc),
+      originals: draftView ? new WeakMap<ProseMirrorNode, string>() : undefined,
+    };
+  });
 
   const syncToBackingEditor = useCallback(
     (nextMarkdown: string) => {
       const handle = findBackingEditor();
-      if (!handle || handle.ctx.readOnly || handle.view.state.readOnly) return;
+      if (!handle || handle.readOnly || handle.view.state.readOnly) return;
       const curDoc = handle.view.state.doc.toString();
       const diff = minimalTextDiff(curDoc, nextMarkdown);
       if (!diff) return;
@@ -180,7 +199,7 @@ export function MarkdownRichEditor({ path, filePath, tabId }: MarkdownRichEditor
   const editor = useEditor(
     {
       extensions,
-      content: initialDoc,
+      content: initial.doc,
       editable: !readOnly,
       editorProps: {
         attributes: {
@@ -190,7 +209,7 @@ export function MarkdownRichEditor({ path, filePath, tabId }: MarkdownRichEditor
           spellcheck: "false",
         },
         handlePaste(pmView, event) {
-          if (readOnlyRef.current) return false;
+          if (readOnlyRef.current || draftView) return false;
           const items = event.clipboardData?.items;
           if (!items) return false;
           for (const item of Array.from(items)) {
@@ -206,14 +225,34 @@ export function MarkdownRichEditor({ path, filePath, tabId }: MarkdownRichEditor
           return false;
         },
       },
+      onCreate({ editor: ed }) {
+        // ProseMirror reuses unchanged nodes. Preserve their literal instructions (e.g. /my_skill)
+        // instead of escaping or reformatting them when the user edits a different block.
+        const { blocks, originals } = initial;
+        if (!blocks || !originals) return;
+        ed.state.doc.forEach((node, _offset, i) => {
+          const raw = blocks[i];
+          if (raw !== undefined) originals.set(node, raw);
+        });
+      },
       onUpdate({ editor: ed }) {
         if (suppressEmitRef.current) return;
-        const nextMd = tipTapDocToMarkdown(ed.getJSON(), trailingNewlineRef.current);
+        const { originals } = initial;
+        const nextMd = tipTapDocToMarkdown(
+          ed.getJSON(),
+          trailingNewlineRef.current,
+          originals ? (i) => originals.get(ed.state.doc.child(i)) : undefined,
+          initial.spacing,
+        );
         syncToBackingEditorRef.current(nextMd);
       },
     },
     [extensions],
   );
+
+  useEffect(() => {
+    if (editor && draftView && shown) return forwardDraftFocus(editor.view.dom, () => editor.view.focus());
+  }, [editor, draftView, shown]);
 
   useEffect(() => {
     if (!editor) return;
@@ -321,6 +360,28 @@ export function MarkdownRichEditor({ path, filePath, tabId }: MarkdownRichEditor
     };
   }, [highlightSelection, setPreviewHighlight, shown]);
 
+  useEffect(() => {
+    const root = scrollRef.current;
+    if (!root) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!editorPrefs().general.wheelZoom) return;
+      const zoom = wheelZoomStep(e);
+      if (zoom === null) return;
+      if ((e.target as Element | null)?.closest?.('[data-zoomed="true"]')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (zoom) stepMarkdownPreviewFontZoom(path, root, zoom);
+    };
+    root.addEventListener("wheel", onWheel, { capture: true, passive: false });
+    const release = registerFontZoomSurface(root, (delta) => stepMarkdownPreviewFontZoom(path, root, delta));
+    return () => {
+      root.removeEventListener("wheel", onWheel, { capture: true });
+      release();
+      const focused = document.activeElement;
+      if (!focused || focused === document.body || root.contains(focused)) setContext("markdownPreviewFocus", false);
+    };
+  }, [path]);
+
   const hostContext = useMemo(() => ({ filePath, readOnly }), [filePath, readOnly]);
   const surfaceStyle = {
     "--markdown-preview-font-size": `${fontSize}px`,
@@ -332,10 +393,21 @@ export function MarkdownRichEditor({ path, filePath, tabId }: MarkdownRichEditor
     <RichEditorHostContext.Provider value={hostContext}>
       <div className={styles.root} style={surfaceStyle} data-markdown-rich-editor="">
         {editor && <RichToolbar editor={editor} readOnly={readOnly} />}
-        <div className={styles.scroll} onClick={handleLinkClick}>
-          <div ref={proseHostRef} className={styles.canvas}>
-            <EditorContent editor={editor} />
+        <div className={styles.editorPane}>
+          <div
+            ref={scrollRef}
+            className={clsx(styles.scroll, hideNativeScrollbar)}
+            onClick={handleLinkClick}
+            onFocus={() => setContext("markdownPreviewFocus", true)}
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setContext("markdownPreviewFocus", false);
+            }}
+          >
+            <div ref={proseHostRef} className={styles.canvas}>
+              <EditorContent editor={editor} />
+            </div>
           </div>
+          <Scrollbar target={scrollRef} />
         </div>
       </div>
     </RichEditorHostContext.Provider>

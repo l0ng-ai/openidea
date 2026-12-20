@@ -28,7 +28,7 @@ import { copyText, fileIconName } from "@/ui";
 import { editorService, type DeclarationChoice } from "@/workbench/contributions";
 import { hasMermaid, renderMermaidIn } from "@/features/viewers/markdown/mermaid";
 import { subscribeTheme, themeKey } from "@/platform/themeWatch";
-import { fileHref, pathLink, symbolRef, type PathLink, type SymbolRef } from "./conversation";
+import { fileHref, pathLink, symbolRef, webUrl, type PathLink, type SymbolRef } from "./conversation";
 import {
   fetchGithubMeta,
   getResolvedMeta,
@@ -84,6 +84,9 @@ const marked = new Marked({
 /** Rendered messages by text, least recently used first: reopening a conversation renders it again. */
 const rendered = new Map<string, string>();
 const RENDERED_MAX = 500;
+/** Cap total cached HTML characters (~4 MB UTF-16) so 500 large replies cannot pin tens of MB in WebKit. */
+const RENDERED_MAX_CHARS = 2 * 1024 * 1024;
+let renderedChars = 0;
 
 let purifier: ReturnType<typeof DOMPurify> | null = null;
 
@@ -159,8 +162,18 @@ export function markdownHtml(text: string): string {
   let html = rendered.get(text);
   if (html === undefined) {
     html = renderHtml(text);
-    if (rendered.size >= RENDERED_MAX) rendered.delete(rendered.keys().next().value!);
-  } else rendered.delete(text);
+    const entryChars = text.length + html.length;
+    if (entryChars > RENDERED_MAX_CHARS) return html;
+    while (rendered.size >= RENDERED_MAX || (rendered.size > 0 && renderedChars + entryChars > RENDERED_MAX_CHARS)) {
+      const oldestKey = rendered.keys().next().value!;
+      const oldestVal = rendered.get(oldestKey)!;
+      rendered.delete(oldestKey);
+      renderedChars -= oldestKey.length + oldestVal.length;
+    }
+    renderedChars += entryChars;
+  } else {
+    rendered.delete(text);
+  }
   rendered.set(text, html);
   return html;
 }
@@ -583,6 +596,16 @@ function paintGithubPill(anchor: HTMLAnchorElement, item: ParsedGithubItemUrl, m
 function enhance(root: HTMLElement, cwd: string, home: string | null, images: MessageImages): () => void {
   let alive = true;
   const disposeImages = loadImages(root, cwd, images);
+  root.querySelectorAll<HTMLElement>("code").forEach((code) => {
+    if (code.children.length > 0 || code.closest("pre, a, button")) return;
+    const url = webUrl(code.textContent ?? "");
+    if (!url) return;
+    const anchor = code.ownerDocument.createElement("a");
+    anchor.setAttribute("href", url);
+    anchor.classList.add(styles.urlLink!);
+    code.replaceWith(anchor);
+    anchor.append(code);
+  });
   root.querySelectorAll<HTMLAnchorElement>("a[href]").forEach((anchor) => {
     const href = anchor.getAttribute("href")!;
     const link = fileHref(href, cwd, home);
@@ -954,6 +977,8 @@ export function Markdown({
         const a = target.closest("a");
         if (!a) return;
         e.preventDefault();
+        const sel = window.getSelection();
+        if (e.detail > 0 && sel && !sel.isCollapsed && a.contains(sel.anchorNode) && a.contains(sel.focusNode)) return;
         const href = a.getAttribute("href") ?? "";
         if (boardPost && a.dataset.postSeq) {
           boardPost.onJump(Number(a.dataset.postSeq));

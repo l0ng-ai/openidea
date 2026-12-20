@@ -114,7 +114,7 @@ describe("extractInlineTags", () => {
     const { text, html } = extractInlineTags(
       'See <img alt="{@link Foo}" title=" onerror=alert(1) x=" src="x.png"> and {@link Bar}.',
     );
-    const restored = restoreInlineTags(markdownToSafeHtml(text), html);
+    const restored = restoreInlineTags(markdownToSafeHtml(text, false), html);
     const root = document.createElement("div");
     root.innerHTML = restored;
     const img = root.querySelector("img")!;
@@ -122,6 +122,23 @@ describe("extractInlineTags", () => {
     expect(img.hasAttribute("onerror")).toBe(false);
     expect(root.querySelectorAll("code.cm-openidea-docLink")).toHaveLength(1);
     expect(root.querySelector("code")?.textContent).toBe("Bar");
+  });
+
+  it.each(["javascript:alert(1)", "java\tscript:alert(1)"])(
+    "does not make a link target out of a tag's text that the sanitizer would refuse (%j)",
+    (target) => {
+      const { text, html } = extractInlineTags(`<a href="{@literal ${target}}">x</a>`);
+      const root = document.createElement("div");
+      root.innerHTML = restoreInlineTags(markdownToSafeHtml(text), html);
+      expect(root.querySelector("a")?.hasAttribute("href")).toBe(false);
+    },
+  );
+
+  it("keeps a text attribute whose tag text looks like a scheme", () => {
+    const { text, html } = extractInlineTags(`<a href="https://example.com" title="{@code Foo}: bar">x</a>`);
+    const root = document.createElement("div");
+    root.innerHTML = restoreInlineTags(markdownToSafeHtml(text), html);
+    expect(root.querySelector("a")?.getAttribute("title")).toBe("Foo: bar");
   });
 
   it("keeps a code span out of the Markdown, so a_b_c is not italicised", () => {

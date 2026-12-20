@@ -370,6 +370,10 @@ const REPORT_MARKER: &str = "@openidea-model\t";
 /// Prefix of the line the plugin prints per project's resolved dependencies.
 const DEPS_MARKER: &str = "@openidea-deps\t";
 
+pub(crate) fn is_report_line(line: &str) -> bool {
+    line.starts_with(REPORT_MARKER) || line.starts_with(DEPS_MARKER)
+}
+
 /// One configuration of a reported project, as sbt evaluated it: its folders and whether it is
 /// a test configuration (`test` or one extending `test`, as an IntegrationTest usually is).
 /// Mirrors Gradle's [`crate::gradle::ReportedSourceSet`](crate::gradle::ReportedSourceSet).

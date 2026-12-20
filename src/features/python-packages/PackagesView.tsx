@@ -365,6 +365,24 @@ export function PackagesView() {
               const r = rows[i];
               setSelected(r && r.kind !== "section" ? normalize(r.name) : null);
             }}
+            onContextMenu={(r, _i, e) => {
+              // PyCharm's package context menu: the row's install, upgrade and uninstall actions.
+              if (r.kind === "section" || container) return;
+              e.preventDefault();
+              setSelected(normalize(r.name));
+              const busy = !python || !!job || loading;
+              showContextMenu(
+                e,
+                r.kind === "installed"
+                  ? [
+                      ...(r.latest
+                        ? [{ label: tx`Upgrade to ${r.latest}`, disabled: busy, run: () => run("upgrade", r.name) }]
+                        : []),
+                      { label: tx("Uninstall"), disabled: busy, run: () => run("uninstall", r.name) },
+                    ]
+                  : [{ label: tx("Install"), disabled: busy, run: () => run("install", r.name) }],
+              );
+            }}
             aria-label={tx("Python packages")}
             className={styles.list}
             empty={
@@ -713,7 +731,8 @@ function openLink(e: MouseEvent) {
 function Docs({ found }: { found: PypiPackage }) {
   const tx = useTx();
   const [media, setMedia] = useState(false);
-  const html = useMarkupHtml({ kind: "markdown", value: found.markdown ? found.description : "" });
+  // Not passive: `withoutMedia` holds the images back until Load Images.
+  const html = useMarkupHtml({ kind: "markdown", value: found.markdown ? found.description : "" }, false);
   const shown = useMemo(() => (media ? { html, count: 0 } : withoutMedia(html)), [media, html]);
   const pypi = `https://pypi.org/project/${found.name}/`;
   const links = [{ label: "PyPI", url: pypi }, ...found.links.filter((l) => !isPypiPage(l.url, found.name))];

@@ -59,7 +59,18 @@ pub enum ReviewReply {
     Model(ReviewModel),
     Message(String),
     Diff(FileDiff),
-    Opened { diff: FileDiff, name: Option<String> },
+    Opened {
+        diff: FileDiff,
+        name: Option<String>,
+    },
+    Discussion {
+        session: String,
+        diff: FileDiff,
+        path: String,
+        review: crate::DiffReview,
+        #[specta(optional)]
+        at: Option<crate::DiffPosition>,
+    },
     Done,
 }
 
@@ -208,6 +219,29 @@ impl change_review_views::Host for StoreData {
             return Ok(Err(wit_types::Error::Invalid("outside review activation".into())));
         };
         Ok(activation.capture(&target, diff.into(), name))
+    }
+}
+
+impl StoreData {
+    pub(crate) fn open_diff_review(
+        &mut self,
+        diff: FileDiff,
+        key: String,
+        path: String,
+        review: crate::DiffReview,
+        at: Option<crate::DiffPosition>,
+    ) -> Result<(), crate::HostError> {
+        let client = self.invocation.client.as_deref().ok_or(crate::HostError::Cancelled)?;
+        if self.review_activation.as_ref().is_some_and(|a| a.opened.is_some()) {
+            return Err(crate::HostError::Invalid("review activation already opened a diff".into()));
+        }
+        let session = self.host.register_diff_review(client, &diff, key, &path, &review)?;
+        if let Some(activation) = &mut self.review_activation {
+            activation.opened = Some(ReviewReply::Discussion { session, diff, path, review, at });
+        } else {
+            self.host.show_diff_review(client, session, diff, path, review, at);
+        }
+        Ok(())
     }
 }
 
@@ -387,6 +421,12 @@ impl Runtime {
                         Resource::new_borrow(ctx.rep()),
                     );
                     let opened = store.data_mut().review_activation.take().and_then(|a| a.opened);
+                    if !matches!(&result, Ok(Ok(())))
+                        && let Some(ReviewReply::Discussion { session, .. }) = &opened
+                        && let Some(client) = store.data().invocation.client.as_deref()
+                    {
+                        store.data().host.close_diff_review(client, session);
+                    }
                     store.data_mut().drop_invocation(ctx);
                     Ok((result?, opened))
                 })?;

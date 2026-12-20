@@ -26,6 +26,7 @@ mod database;
 mod dependencies;
 pub mod devices;
 pub(crate) mod diagnostics;
+mod diff_review;
 pub mod docs;
 mod endpoints;
 mod event_paths;
@@ -429,6 +430,8 @@ pub struct PluginHost {
     project_policy: RwLock<ProjectPolicy>,
     engine: PluginEngine,
     plugins_dir: PathBuf,
+    // A remote mirror borrows the desktop secret store only for explicit plugin operations.
+    owns_secrets: bool,
     unpacked_packages: Mutex<HashMap<PathBuf, Arc<tempfile::TempDir>>>,
     sink: Arc<dyn PluginEventSink>,
     limits: Limits,
@@ -461,6 +464,8 @@ pub struct PluginHost {
     shared: Arc<api::Shared>,
     /// Workbench events waiting for delivery: (plugin, window) → batch.
     queues: Mutex<BTreeMap<QueueKey, EventQueue>>,
+    /// Batches taken from `queues` whose delivery hasn't counted them as pending yet.
+    delivering: std::sync::atomic::AtomicUsize,
     mode_slots: ModeSlots,
     /// Serializes loading / unloading so concurrent windows can't race.
     lifecycle: ReentrantMutex<()>,
@@ -625,6 +630,7 @@ impl PluginHost {
             engine: PluginEngine::new().map_err(IdeError::internal)?,
             ledger,
             plugins_dir,
+            owns_secrets: true,
             unpacked_packages: Mutex::default(),
             sink,
             limits,
@@ -647,6 +653,7 @@ impl PluginHost {
             state: Mutex::new(state),
             shared,
             queues: Mutex::default(),
+            delivering: Default::default(),
             mode_slots: Default::default(),
             lifecycle: ReentrantMutex::new(()),
             linked_watches: Default::default(),
@@ -743,8 +750,18 @@ impl PluginHost {
                 to_start.extend(self.register_dir(&dir, PluginSource::Linked, None).1);
             }
         }
-        for plugin in self.in_start_order(to_start) {
-            let _ = self.start(&plugin);
+        let mut ledger_dirty = false;
+        let to_start = self.in_start_order(to_start);
+        let started_any = !to_start.is_empty();
+        for plugin in to_start {
+            ledger_dirty |= self.start_inner(&plugin, true).1;
+        }
+        if ledger_dirty {
+            let ledger = self.ledger.lock();
+            self.save_ledger(&ledger);
+        } else if started_any {
+            let ledger = self.ledger.lock();
+            self.refresh_pins(&ledger);
         }
         self.watch_linked();
         let (done, cv) = &self.initial_load;
@@ -1856,16 +1873,19 @@ impl PluginHost {
                 "development plugins are removed by deleting them from .openidea/plugins or unlinking them",
             ));
         }
-        // Its secrets (kept outside its directory, in the OS keychain on the desktop) go with it.
-        let secrets: Vec<String> = plugin
-            .manifest()
-            .contributes
-            .get(providers::SECRETS_POINT)
-            .and_then(toml::Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|s| s.get("name")?.as_str().map(str::to_owned))
-            .collect();
+        let secrets: Vec<String> = if self.owns_secrets {
+            plugin
+                .manifest()
+                .contributes
+                .get(providers::SECRETS_POINT)
+                .and_then(toml::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|s| s.get("name")?.as_str().map(str::to_owned))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut pending = install::PendingUninstall {
             id: id.to_owned(),
             name: plugin.manifest().name.clone(),
@@ -2273,6 +2293,22 @@ impl PluginHost {
         let pending = plugin.meta.lock().pending.clone();
         if !pending.is_empty() {
             // Migrated from 0.1: ask for what was not granted automatically, on first use.
+            // Include declared optional capabilities with their current grant status so
+            // confirming required capabilities preserves the user's optional choices.
+            let subject = plugin.subject();
+            let optional_caps: Vec<CapabilityInfo> = {
+                let ledger = self.ledger.lock();
+                plugin
+                    .manifest()
+                    .capabilities
+                    .optional
+                    .iter()
+                    .map(|c| {
+                        let granted = ledger.get(&subject).is_some_and(|g| g.has(c));
+                        CapabilityInfo::new(c, true, granted)
+                    })
+                    .collect()
+            };
             self.emit(
                 client.as_deref(),
                 PluginEvent::ConsentRequested {
@@ -2280,6 +2316,7 @@ impl PluginHost {
                     capabilities: {
                         let mut caps: Vec<CapabilityInfo> =
                             pending.iter().map(|c| CapabilityInfo::new(c, false, false)).collect();
+                        caps.extend(optional_caps);
                         explain_capabilities(&mut caps, &plugin.pkg);
                         caps
                     },
@@ -2289,6 +2326,12 @@ impl PluginHost {
                 ide_core::error::ErrorKind::PermissionDenied,
                 format!("plugin {id:?} needs your permission first"),
             ));
+        }
+        if what != "run-configurations"
+            && budget.is_none()
+            && let Some(root) = scope_project.as_deref()
+        {
+            self.ensure_run_configurations_cached(id, root);
         }
         // Twice at most: the instance may be reclaimed between picking it and queueing the call.
         for attempt in 0..2 {
@@ -2539,6 +2582,7 @@ impl PluginHost {
     /// `project-closed` to subscribed plugins.
     pub fn project_closed(&self, root: &Path, window: &str) {
         self.close_reviews(window);
+        self.shared.diff_reviews.lock().retain(|_, r| r.client != window);
         self.shared.close_project_generation(root);
         self.shared.external_watches.remove_project(root);
         // Timers set for the window's project don't outlive it.
@@ -2709,6 +2753,20 @@ impl PluginHost {
             editors.remove(client);
         }
         drop(editors);
+        // Record native HTTP Client environment updates reported by this window.
+        for ev in &events {
+            if let WorkbenchEvent::HttpEnvironmentChanged(change) = ev {
+                let mut map = self.shared.http_environments.write();
+                let entry = map.entry(client.to_owned()).or_default();
+                if let Some(env) = change.environment.as_deref().filter(|s| !s.is_empty()) {
+                    entry.insert(change.path.clone(), env.to_owned());
+                    entry.insert(String::new(), env.to_owned());
+                } else {
+                    entry.remove(&change.path);
+                    entry.remove("");
+                }
+            }
+        }
         self.post_events(
             Some(client),
             events
@@ -2721,6 +2779,7 @@ impl PluginHost {
                             | WorkbenchEvent::RunExited(_)
                             | WorkbenchEvent::TerminalExited(_)
                             | WorkbenchEvent::ContentTabAction(_)
+                            | WorkbenchEvent::DiffReviewAction(_)
                             | WorkbenchEvent::AgentLimitsChanged(_)
                     )
                 })
@@ -2863,7 +2922,10 @@ impl PluginHost {
                 events: Vec::new(),
                 files_source: None,
             });
-            let modes = wanted.iter().filter(|e| matches!(e, WorkbenchEvent::InputModeChanged(_))).count();
+            let modes = wanted
+                .iter()
+                .filter(|e| matches!(e, WorkbenchEvent::InputModeChanged(_) | WorkbenchEvent::InputMethodChanged(_)))
+                .count();
             wake |= modes > 0;
             if modes != wanted.len() {
                 queue.last_event = now;
@@ -2879,14 +2941,25 @@ impl PluginHost {
             if remaining == 0 {
                 continue;
             }
-            // Even when ordinary events fill the queue, the plugin must learn the final mode.
+            // Even when ordinary events fill the queue, the plugin must learn the final mode and input method.
             let mut modes = queue.events.iter().filter(|e| matches!(e, WorkbenchEvent::InputModeChanged(_))).count();
+            let mut methods =
+                queue.events.iter().filter(|e| matches!(e, WorkbenchEvent::InputMethodChanged(_))).count();
             queue.events.retain(|event| {
-                if matches!(event, WorkbenchEvent::InputModeChanged(_)) {
-                    modes -= 1;
-                    if modes == 0 {
-                        return true;
+                match event {
+                    WorkbenchEvent::InputModeChanged(_) => {
+                        modes -= 1;
+                        if modes == 0 {
+                            return true;
+                        }
                     }
+                    WorkbenchEvent::InputMethodChanged(_) => {
+                        methods -= 1;
+                        if methods == 0 {
+                            return true;
+                        }
+                    }
+                    _ => {}
                 }
                 if remaining > 0
                     && !matches!(
@@ -2897,6 +2970,7 @@ impl PluginHost {
                             | WorkbenchEvent::RunExited(_)
                             | WorkbenchEvent::TerminalExited(_)
                             | WorkbenchEvent::ContentTabAction(_)
+                            | WorkbenchEvent::DiffReviewAction(_)
                             | WorkbenchEvent::AgentLimitsChanged(_)
                             | WorkbenchEvent::Timer(_)
                     )
@@ -2964,7 +3038,10 @@ impl PluginHost {
                         now.saturating_duration_since(q.last_event) >= *debounce
                             || now.saturating_duration_since(q.since) >= MAX_DEBOUNCE_WAIT
                     });
-                let has_mode = q.events.iter().any(|e| matches!(e, WorkbenchEvent::InputModeChanged(_)));
+                let has_mode = q
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, WorkbenchEvent::InputModeChanged(_) | WorkbenchEvent::InputMethodChanged(_)));
                 let mode = if has_mode { self.start_mode_delivery(key) } else { None };
                 // Keep subsequent transitions ordered in the capped host queue, not in the
                 // actor's unbounded job channel. File deltas have their own deadline.
@@ -3003,11 +3080,14 @@ impl PluginHost {
                 }
                 !q.events.is_empty()
             });
+            // Counted before the queue lock is released, so a batch is always either queued or in flight.
+            self.delivering.fetch_add(due.len(), Ordering::SeqCst);
             due
         };
         let mut changed = false;
         for ((id, client), queue, mode) in due {
             changed |= self.deliver(&id, client, queue, mode);
+            self.delivering.fetch_sub(1, Ordering::SeqCst);
         }
         // Batches that crashed since.
         let plugins: Vec<_> = self.plugins.read().values().cloned().collect();
@@ -3029,8 +3109,11 @@ impl PluginHost {
         let deadline = Instant::now() + timeout;
         loop {
             self.flush_events_at(Instant::now());
-            let busy =
-                self.plugins.read().values().any(|p| p.batches.lock().pending > 0) || !self.queues.lock().is_empty();
+            // Queued and in-flight batches first: a delivery counts its batch as pending before it
+            // stops counting it as in flight, so checking pending last can't miss one.
+            let busy = !self.queues.lock().is_empty()
+                || self.delivering.load(Ordering::SeqCst) > 0
+                || self.plugins.read().values().any(|p| p.batches.lock().pending > 0);
             if !busy {
                 return true;
             }
@@ -3051,6 +3134,9 @@ impl PluginHost {
         Self::filter_path_events(shared, plugin, client, events, subs)
             .into_iter()
             .filter(|event| {
+                if let WorkbenchEvent::DiffReviewAction(action) = event {
+                    return shared.review_request_live(plugin.id(), client, &action.request_id);
+                }
                 !matches!(
                     event,
                     WorkbenchEvent::FileOpened(_) | WorkbenchEvent::FileSaved(_) | WorkbenchEvent::FilesChanged(_)
@@ -3063,8 +3149,9 @@ impl PluginHost {
     /// when a new batch with `kinds` is queued.
     fn should_soft_cancel(running: Option<&BTreeSet<EventKind>>, kinds: &BTreeSet<EventKind>) -> bool {
         running == Some(kinds)
-            // A mode handler can be saving the prior IME state for the next transition.
+            // A mode or input-method handler can be saving the prior state for the next transition.
             && !kinds.contains(&EventKind::InputModeChanged)
+            && !kinds.contains(&EventKind::InputMethodChanged)
             && !kinds.contains(&EventKind::Scheduled)
             && !kinds.contains(&EventKind::FilesChanged)
             && !kinds.iter().any(|k| {
@@ -3075,6 +3162,7 @@ impl PluginHost {
                         | EventKind::RunExited
                         | EventKind::TerminalExited
                         | EventKind::ContentTabAction
+                        | EventKind::DiffReviewAction
                         | EventKind::AgentLimitsChanged
                         | EventKind::Timer
                 )
@@ -3332,6 +3420,28 @@ impl PluginHost {
                     })
                     .collect();
                 remote::RemoteLanguage { plugin, language, granted }
+            })
+            .collect()
+    }
+
+    /// `languageServers` entries for a remote project's server (API 1.24), with
+    /// the programs granted to each, as [`remote::RemoteServer`]s.
+    pub fn remote_servers_for(&self, project_key: Option<&str>) -> Vec<remote::RemoteServer> {
+        let subjects: HashMap<String, Subject> =
+            self.plugins.read().iter().map(|(id, p)| (id.clone(), p.subject())).collect();
+        let ledger = self.ledger.lock();
+        self.languages
+            .servers_with_owners()
+            .into_iter()
+            .filter(|(plugin, _, _)| self.is_enabled_for_key(plugin, project_key))
+            .filter_map(|(plugin, server, languages)| {
+                let cap = Capability::Process(server.command.clone());
+                let grant = subjects.get(&plugin).and_then(|subject| ledger.get(subject).cloned());
+                let granted = (grant.is_some_and(|g| g.confirmed && g.has(&cap)))
+                    .then(|| server.command.clone())
+                    .into_iter()
+                    .collect();
+                (!languages.is_empty()).then_some(remote::RemoteServer { plugin, server, languages, granted })
             })
             .collect()
     }
@@ -3664,15 +3774,19 @@ impl PluginHost {
     /// Validates, checks grants and commits the contributions; activates code
     /// whose activation event already fired.
     fn start(&self, plugin: &Arc<LoadedPlugin>) -> Option<IdeError> {
+        self.start_inner(plugin, false).0
+    }
+
+    fn start_inner(&self, plugin: &Arc<LoadedPlugin>, batch: bool) -> (Option<IdeError>, bool) {
         if let Err(e) = self.check_not_uninstalling(plugin) {
             if !plugin.meta.lock().uninstalling {
                 self.set_failed(plugin, e.message);
             }
-            return None;
+            return (None, false);
         }
         if let Some(reason) = self.blocked_reason(plugin) {
             self.set_blocked(plugin, &reason);
-            return None;
+            return (None, false);
         }
         self.registry.dispose_plugin(plugin.id());
         self.clear_provider_diagnostics(plugin.id());
@@ -3680,7 +3794,7 @@ impl PluginHost {
             && let Some(reason) = self.revoked_reason(plugin.id(), &plugin.manifest().version, plugin.dir())
         {
             self.set_failed(plugin, format!("revoked: {reason}"));
-            return None;
+            return (None, false);
         }
         if plugin.source == PluginSource::Installed {
             let publisher = self.verified_publisher(plugin.dir());
@@ -3690,16 +3804,22 @@ impl PluginHost {
             Ok(set) => set,
             Err(e) => {
                 self.set_failed(plugin, e);
-                return None;
+                return (None, false);
             }
         };
         let hash = self.package_hash_of(plugin);
         let request = request_for(&plugin.subject(), plugin.manifest(), &hash, &set.capabilities);
-        let decision = {
+        let (decision, ledger_changed) = {
             let mut ledger = self.ledger.lock();
-            let d = ledger.decide(&request);
-            self.save_ledger(&ledger);
-            d
+            let (d, changed) = ledger.decide_with_change(&request);
+            if !batch {
+                if changed {
+                    self.save_ledger(&ledger);
+                } else {
+                    self.refresh_pins(&ledger);
+                }
+            }
+            (d, changed)
         };
         {
             let mut meta = plugin.meta.lock();
@@ -3714,12 +3834,12 @@ impl PluginHost {
                 meta.status = PluginStatus::NeedsConsent;
                 meta.pending = new;
                 meta.granted.clear();
-                return None;
+                return (None, ledger_changed);
             }
         };
         if let Err(e) = self.registry.commit(set) {
             self.set_failed(plugin, e);
-            return None;
+            return (None, ledger_changed);
         }
         // Setting-derived network grants materialize their approved host while
         // the setting holds it: `net:setting:server` acts as `net:<host>`, so
@@ -3751,9 +3871,13 @@ impl PluginHost {
                         && plugin.manifest().activation.iter().any(|a| activation_matches(a, event))
                 }));
         if eager && plugin.manifest().wasm.is_some() {
-            return self.ensure_active(plugin, None).err();
+            if batch {
+                // An event fired while the batch loads: the plugin may start a program as it activates.
+                self.refresh_pins(&self.ledger.lock());
+            }
+            return (self.ensure_active(plugin, None).err(), ledger_changed);
         }
-        None
+        (None, ledger_changed)
     }
 
     fn confirm_install(&self, plugin: &LoadedPlugin) {
@@ -3962,7 +4086,13 @@ impl PluginHost {
         };
         {
             let mut runtime = plugin.runtime.lock();
-            if !runtime.as_ref().is_some_and(|r| Arc::ptr_eq(r, actor)) || !actor.try_stop_idle() {
+            // A standalone review can still need its guest's revision state without a tree mount.
+            // Hold the registry through idle admission so an opening session cannot slip between checks.
+            let reviews = self.shared.diff_reviews.lock();
+            if !runtime.as_ref().is_some_and(|r| Arc::ptr_eq(r, actor))
+                || reviews.values().any(|session| session.plugin == plugin.id())
+                || !actor.try_stop_idle()
+            {
                 return false;
             }
             *runtime = None;
@@ -4142,6 +4272,9 @@ impl PluginHost {
     fn package_hash_of(&self, plugin: &LoadedPlugin) -> String {
         if plugin.source != PluginSource::Installed {
             return String::new();
+        }
+        if let Some(digest) = plugin.pkg.digest.as_deref() {
+            return digest.to_owned();
         }
         let file = plugin.dir().join(install::HASH_FILE);
         if let Ok(h) = std::fs::read_to_string(&file) {

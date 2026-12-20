@@ -53,7 +53,7 @@ impl Sources {
         let mut hits = self.hits.lock();
         let hit = hits.get_mut(&thread).filter(|h| Some(h.stop) == stop)?;
         let ty = frame.name.rsplit_once('.').map(|(ty, _)| ty);
-        if frame.path.is_some() || (hit.declaring_type.is_some() && hit.declaring_type.as_deref() != ty) {
+        if hit.declaring_type.is_some() && hit.declaring_type.as_deref() != ty {
             hits.remove(&thread);
             return None;
         }
@@ -74,7 +74,12 @@ impl Sources {
             if let Some(id) = reference {
                 self.references.lock().insert(id, (path.clone(), None));
             }
+            // The adapter can resolve a fully qualified name shared by several modules
+            // to a different module's file (same FQCN declared in two Maven modules).
+            // The file that owns the hit breakpoint is the one being debugged, so it
+            // wins over the adapter's source, even when the adapter supplied a path.
             frame.path = Some(path.into());
+            frame.adapter_source = false;
             return;
         }
         // An adapter's pseudo-path (e.g. LLDB disassembly) is intentionally skipped by frame_from.
@@ -124,5 +129,56 @@ mod tests {
             assert_eq!(file.parent(), Some(dir.path()));
             assert_eq!(std::fs::read_to_string(file).unwrap(), "text");
         }
+    }
+
+    #[test]
+    fn breakpoint_hits_override_the_adapter_s_same_name_source() {
+        let sources = Sources::default();
+        let hit_path = PathBuf::from("/proj/app/src/main/java/com/example/DemoMain.java");
+        sources.hits.lock().insert(1, Hit { stop: 7, path: hit_path.clone(), declaring_type: None });
+        let frame = |path: &str| StackFrame {
+            id: 0,
+            name: "com.example.DemoMain.main".into(),
+            path: Some(PathBuf::from(path).into()),
+            line: 3,
+            column: 0,
+            presentation_hint: None,
+            instruction_pointer_reference: None,
+            source_url: None,
+            missing_source: None,
+            module: None,
+            adapter_source: true,
+            decompiled: false,
+        };
+        let resolved = sources.hit(1, Some(7), &frame("/proj/_docs/test/src/main/java/com/example/DemoMain.java"));
+        assert_eq!(resolved.as_deref(), Some(hit_path.as_path()));
+    }
+
+    #[test]
+    fn a_hit_is_dropped_when_the_frame_declares_another_type() {
+        let sources = Sources::default();
+        sources.hits.lock().insert(
+            1,
+            Hit {
+                stop: 7,
+                path: PathBuf::from("/proj/app/src/main/java/com/example/DemoMain.java"),
+                declaring_type: Some("com.example.DemoMain".into()),
+            },
+        );
+        let frame = StackFrame {
+            id: 0,
+            name: "com.example.Other.run".into(),
+            path: None,
+            line: 3,
+            column: 0,
+            presentation_hint: None,
+            instruction_pointer_reference: None,
+            source_url: None,
+            missing_source: None,
+            module: None,
+            adapter_source: false,
+            decompiled: false,
+        };
+        assert_eq!(sources.hit(1, Some(7), &frame), None);
     }
 }

@@ -104,6 +104,11 @@ function tooltipHostElement(): HTMLElement {
   return tooltipHost;
 }
 
+/** Destroys all detached background views, keeping their EditorState. */
+export function releaseKeptViews(): number {
+  return EditorSlot.releaseKeptViews();
+}
+
 export class EditorSlot {
   private stored: EditorState;
   private historyTarget: WorkspaceHistoryTarget;
@@ -284,10 +289,19 @@ export class EditorSlot {
         // Gutters sit outside the content DOM. Gutter extensions with their own menu (breakpoints,
         // annotations) handle the event first and prevent its default.
         const onContextMenu = (e: MouseEvent) => {
-          if (e.defaultPrevented || !inGutterMenuArea(e.target)) return;
-          e.preventDefault();
-          const block = view.lineBlockAtHeight(e.clientY - view.documentTop);
-          showContextMenu(e, gutterMenuItems(this, view.state.doc.lineAt(block.from).number - 1));
+          if (e.defaultPrevented) return;
+          if (inGutterMenuArea(e.target)) {
+            e.preventDefault();
+            const block = view.lineBlockAtHeight(e.clientY - view.documentTop);
+            showContextMenu(e, gutterMenuItems(this, view.state.doc.lineAt(block.from).number - 1));
+            return;
+          }
+          // The content DOM's own handler opens the menu over text. Widgets that ignore events
+          // (Code Vision rows, inlay hints) and blank space beside or below the text leave it
+          // unhandled; they still belong to the editor menu, not the generic text-field menu.
+          const target = e.target instanceof Element ? e.target : null;
+          if (!target || !view.scrollDOM.contains(target) || target.closest("input, textarea")) return;
+          this.host.onContextMenu(this, e);
         };
         view.dom.addEventListener("contextmenu", onContextMenu);
         return { destroy: () => view.dom.removeEventListener("contextmenu", onContextMenu) };
@@ -352,6 +366,13 @@ export class EditorSlot {
     this.tooltipLayer?.remove();
     keptSlots.push(this);
     if (keptSlots.length > KEPT_VIEWS) keptSlots.shift()!.release();
+  }
+
+  /** Destroys every hidden tab's detached view while preserving its EditorState. */
+  static releaseKeptViews(): number {
+    const count = keptSlots.length;
+    while (keptSlots.length) keptSlots[0]!.release();
+    return count;
   }
 
   /** Destroys the kept view, keeping its state. */

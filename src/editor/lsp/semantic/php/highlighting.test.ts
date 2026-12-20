@@ -57,6 +57,21 @@ describe("PHP colour scheme roles", () => {
     expect(at("keyword")).toEqual(expect.arrayContaining(["isset", "instanceof", "class"]));
   });
 
+  it("marks class names after new and before ::, but not self, parent or static", () => {
+    const at = colours(String.raw`<?php $a = new DbTableSource(); $b = new \App\Where();
+      $c = ServiceMapper::IS_SYSTEM_TABLE; \App\Util::run(); new static; self::run(); parent::run();`);
+    expect(at("php-class-reference")).toEqual(["DbTableSource", "Where", "ServiceMapper", "Util"]);
+    expect(at("keyword")).toEqual(expect.arrayContaining(["static", "self", "parent"]));
+  });
+
+  it("colours the receiver of an access as a variable, not as a property", () => {
+    const at = colours("<?php $source = new Table(); $source->setTableName($a->b->c); echo $this->name;");
+    expect(at("variable")).toEqual(["$source", "$a"]);
+    expect(at("property")).toEqual(["b", "c", "name"]);
+    expect(at("function")).toEqual(["setTableName"]);
+    expect(at("php-this")).toEqual(["$this"]);
+  });
+
   it("refines ambiguous accesses from server tokens without losing modifiers or rainbow locals", () => {
     const code = "<?php f(key: A::KEY, mode: B::ON, value: $x);";
     const at = colours(

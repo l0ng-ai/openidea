@@ -1,6 +1,14 @@
 /** Pure helpers of the deployment feature: target paths, sync defaults, reports, remote paths. */
 import { tx } from "@/platform/i18n";
-import type { FsConnection, ResolvedMapping, SyncAction, SyncEntry, SyncStatus, TransferReport } from "@/platform/ipc";
+import type {
+  FsConnection,
+  IrohHostInfo,
+  ResolvedMapping,
+  SyncAction,
+  SyncEntry,
+  SyncStatus,
+  TransferReport,
+} from "@/platform/ipc";
 import {
   deploymentConnection,
   deploymentSecretKey,
@@ -110,33 +118,48 @@ export const serverLabel = (s: Pick<DeploymentServerValid, "id" | "name">) => s.
 /** Prefix separating direct SSH configurations from deployment server ids in Remote Host state. */
 export const SSH_TARGET_PREFIX = "ssh:";
 
+/** Prefix separating paired P2P (iroh) hosts from deployment server ids in Remote Host state. */
+export const P2P_TARGET_PREFIX = "p2p:";
+
 export const sshTargetId = (sshId: string) => `${SSH_TARGET_PREFIX}${sshId}`;
 
-/** One browsable target in the Remote Host tool window: a Deployment server or a direct SSH Configuration. */
+export const p2pTargetId = (hostId: string) => `${P2P_TARGET_PREFIX}${hostId}`;
+
+/** One browsable target in the Remote Host tool window: a Deployment server, SSH Configuration, or paired P2P host. */
 export type RemoteHostTarget =
   | { kind: "deployment"; id: string; label: string; server: DeploymentServerValid }
-  | { kind: "ssh"; id: string; label: string; config: SshConfigValid };
+  | { kind: "ssh"; id: string; label: string; config: SshConfigValid }
+  | { kind: "p2p"; id: string; label: string; host: IrohHostInfo };
 
 export type RemoteHostLike = RemoteHostTarget | DeploymentServerValid;
 
 export function toRemoteHostTarget(target: RemoteHostLike): RemoteHostTarget {
-  if ("server" in target || "config" in target) return target;
+  if ("server" in target || "config" in target || "host" in target) return target;
   return { kind: "deployment", id: target.id, label: serverLabel(target), server: target };
 }
 
 export function targetConnection(target: RemoteHostLike): FsConnection {
   const t = toRemoteHostTarget(target);
-  return t.kind === "deployment" ? deploymentConnection(t.server) : { kind: "sftp", ssh: t.config.id };
+  if (t.kind === "deployment") return deploymentConnection(t.server);
+  if (t.kind === "p2p") return { kind: "iroh", host: t.host.id };
+  return { kind: "sftp", ssh: t.config.id };
 }
 
 export function targetSecretKey(target: RemoteHostLike): string {
   const t = toRemoteHostTarget(target);
-  return t.kind === "deployment" ? deploymentSecretKey(t.server) : t.config.id;
+  if (t.kind === "deployment") return deploymentSecretKey(t.server);
+  if (t.kind === "p2p") return "";
+  return t.config.id;
 }
 
-export function targetSshConfig(target: RemoteHostLike): string | null {
+export function targetSshConfig(target: RemoteHostLike, sshConfigs?: readonly SshConfigValid[]): string | null {
   const t = toRemoteHostTarget(target);
   if (t.kind === "ssh") return t.config.id;
+  if (t.kind === "p2p") {
+    const linked = t.host.sshConfig ?? null;
+    if (!linked) return null;
+    return sshConfigs ? (sshConfigs.some((c) => c.id === linked && c.host.trim().length > 0) ? linked : null) : linked;
+  }
   return t.server.kind === "sftp" && t.server.sshConfig ? t.server.sshConfig : null;
 }
 
@@ -146,10 +169,13 @@ export function targetLabel(target: RemoteHostLike): string {
 
 const sshTargetLabel = (config: SshConfigValid) => `SSH: ${config.name.trim() || sshLabel(config) || config.id}`;
 
-/** Browsable Remote Host targets: configured Deployment servers followed by SSH Configurations with a host. */
+const p2pTargetLabel = (host: IrohHostInfo) => `P2P: ${host.name.trim() || host.id.slice(0, 12)}`;
+
+/** Browsable Remote Host targets: Deployment servers, SSH Configurations with a host, and paired P2P hosts. */
 export function remoteHostTargets(
   deployment: DeploymentSettingsValid,
   sshConfigs: readonly SshConfigValid[],
+  p2pHosts: readonly IrohHostInfo[] = [],
 ): RemoteHostTarget[] {
   const deployments: RemoteHostTarget[] = deployment.servers.map((server) => ({
     kind: "deployment",
@@ -165,15 +191,24 @@ export function remoteHostTargets(
       label: sshTargetLabel(config),
       config,
     }));
-  return [...deployments, ...sshTargets];
+  const p2pTargets: RemoteHostTarget[] = p2pHosts
+    .filter((host) => host.id.trim().length > 0)
+    .map((host) => ({
+      kind: "p2p",
+      id: p2pTargetId(host.id),
+      label: p2pTargetLabel(host),
+      host,
+    }));
+  return [...deployments, ...sshTargets, ...p2pTargets];
 }
 
 export function resolveRemoteHostTarget(
   deployment: DeploymentSettingsValid,
   sshConfigs: readonly SshConfigValid[],
   id: string | null | undefined,
+  p2pHosts: readonly IrohHostInfo[] = [],
 ): RemoteHostTarget | null {
-  const all = remoteHostTargets(deployment, sshConfigs);
+  const all = remoteHostTargets(deployment, sshConfigs, p2pHosts);
   if (id) return all.find((t) => t.id === id) ?? null;
   const def = resolveServer(deployment, null);
   return (def ? all.find((t) => t.kind === "deployment" && t.id === def.id) : null) ?? all[0] ?? null;

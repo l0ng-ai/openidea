@@ -102,6 +102,16 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.progress {
+  margin-top: 6px;
+  padding-left: 12px;
+}
+.progress .message {
+  padding-left: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .install {
   font-family: var(--font-mono);
   color: var(--fg);

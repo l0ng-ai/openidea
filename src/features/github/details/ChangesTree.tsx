@@ -85,10 +85,10 @@ export function ChangesTree({ number, files, commitSha, viewedState, threads, ch
 
   // F7 / Shift+F7 walk the diff chain; it follows the tree's order, not the API's.
   const order = useMemo(() => filesUnder(roots).map((f) => f.filename), [roots]);
-  const openDiff = (f: GHCommitFile) =>
+  const openDiff = (f: GHCommitFile, newTab = false) =>
     void (commitSha
       ? openCommitFileDiff(number, commitSha, f)
-      : openPullRequestFileDiff(number, f.filename, { order }));
+      : openPullRequestFileDiff(number, f.filename, { order, preview: !newTab && order.length > 1 }));
   const jumpToSource = (f: GHCommitFile) => {
     const root = reviewRoot();
     if (root) void editorService().openFile(`${root.replace(/[\\/]+$/, "")}/${f.filename}`, { focus: true });
@@ -116,7 +116,7 @@ export function ChangesTree({ number, files, commitSha, viewedState, threads, ch
   // Show Diff on the first selected file, else on the tree's first file.
   const content = useRef<HTMLDivElement>(null);
   const lead = filesUnder(roots, selection)[0] ?? filesUnder(roots)[0];
-  useDiffSource(content, lead ? { show: () => openDiff(lead) } : null);
+  useDiffSource(content, lead ? { show: (opts) => openDiff(lead, opts?.newWindow) } : null);
 
   const onContextMenu = (_node: Node | null, keys: Set<string>, e: MouseEvent) => {
     setSelection(keys);
@@ -125,7 +125,7 @@ export function ChangesTree({ number, files, commitSha, viewedState, threads, ch
     const allViewed = chosen.every((f) => leaf(f).isRead);
     const items: MenuItem[] = [
       { label: "Show Diff", icon: "diff", disabled: !first, run: () => first && openDiff(first) },
-      { label: "Show Diff in a New Tab or Window", disabled: !first, run: () => first && openDiff(first) },
+      { label: "Show Diff in a New Tab or Window", disabled: !first, run: () => first && openDiff(first, true) },
       {
         label: "Jump to Source",
         icon: "edit-source",

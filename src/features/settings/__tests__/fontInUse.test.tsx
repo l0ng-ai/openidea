@@ -114,4 +114,20 @@ describe("font sections that follow another font show the font in use", () => {
     fireEvent.click(within(dialog).getByRole("checkbox", { name: "Use interface font" }));
     expect(fields(dialog, chat)).toEqual({ font: "Inter", fallback: "(None)", size: "13" });
   });
+
+  it("Agents › Chat with Use default code font", async () => {
+    current = setAt(current, "agents.codeFontFamily", "Cascadia Code") as Settings;
+    current = setAt(current, "agents.codeFontFallback", "Sarasa Mono SC") as Settings;
+    current = setAt(current, "agents.codeFontSize", 17) as Settings;
+    useProject.setState({ settings: current });
+    const dialog = await openPage("agents.chat");
+    const code = { font: "Chat code font", fallback: "Chat code fallback font", size: "Chat code font size" };
+    expect(fields(dialog, code)).toEqual({
+      font: "JetBrains Mono, disabled",
+      fallback: "(None), disabled",
+      size: "13, disabled",
+    });
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "Use default code font" }));
+    expect(fields(dialog, code)).toEqual({ font: "Cascadia Code", fallback: "Sarasa Mono SC", size: "17" });
+  });
 });

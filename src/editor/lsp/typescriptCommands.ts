@@ -54,6 +54,7 @@ export async function gotoSourceDefinition(view: EditorView) {
   openPopup({
     kind: "list",
     anchor: caretAnchor(view, head),
+    targetKind: "sourceDefinition",
     title: tx("Choose Source Definition"),
     items: await locationItems(locs),
   });

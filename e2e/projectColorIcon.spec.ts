@@ -36,6 +36,9 @@ test("a project's own icon replaces its initials; any project's colour changes f
   const color = () => avatar.evaluate((el) => getComputedStyle(el).backgroundImage);
   const before = await color();
   await acme.click({ button: "right" });
+  // An open project has the recent project's folder actions too.
+  await expect(page.getByRole("menuitem", { name: /^Show in / })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Copy Path" })).toBeVisible();
   await page.getByRole("menuitem", { name: "Change Project Color…" }).click();
   const picker = page.getByRole("dialog", { name: "Project Color" });
   await expect(picker).toBeVisible();
@@ -45,7 +48,7 @@ test("a project's own icon replaces its initials; any project's colour changes f
   expect(await page.evaluate(() => localStorage.getItem("openidea.tabColor.v1:/dev/acme-api"))).toBe("7");
 });
 
-test("changing a remote project's colour from its window tab updates both the tab and the remote window frame", async ({
+test("changing a remote project's colour updates its frame and avatar while preserving tab selection", async ({
   workbench: page,
 }) => {
   await stubDesktop(page);
@@ -92,7 +95,7 @@ test("changing a remote project's colour from its window tab updates both the ta
 
   const remoteTab = page.locator('[data-project-tab="main"]');
   await expect(remoteTab).toBeVisible();
-  await expect(remoteTab).not.toHaveAttribute("data-tinted");
+  const tabBg = await remoteTab.evaluate((el) => getComputedStyle(el).backgroundColor);
 
   await remoteTab.click({ button: "right" });
   await page.getByRole("menuitem", { name: "Change Project Color…" }).click();
@@ -101,8 +104,12 @@ test("changing a remote project's colour from its window tab updates both the ta
   await picker.getByRole("radio", { name: "Rose" }).click();
   await expect(picker).toBeHidden();
 
-  await expect(remoteTab).toHaveAttribute("data-tinted", "");
   await expect.poll(avatarBg).not.toBe(beforeAvatar);
+  await expect(page.locator("[data-project-frame]")).toHaveCSS(
+    "--project-color",
+    await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--project-color-6").trim()),
+  );
+  await expect(remoteTab).toHaveCSS("background-color", tabBg);
   expect(
     await page.evaluate(() => localStorage.getItem("openidea.tabColor.v1:ssh://coder/home/coder/git/acme-api")),
   ).toBe("6");

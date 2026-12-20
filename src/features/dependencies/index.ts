@@ -13,6 +13,8 @@ import {
 } from "@/editor/api";
 import { call, commands, isTauri, nextRequestId, type DependencyVersions } from "@/platform/ipc";
 import { DEPENDENCY_INSPECTION, DEPENDENCY_PRODUCER } from "@/platform/inspections";
+import { gatedGradleCatalogExtension } from "@/editor/gradleCatalogGate";
+import { isGradleVersionCatalog } from "@/platform/buildFiles";
 import { useProject } from "@/platform/project";
 import { tx } from "@/platform/i18n";
 import { checkEnabled, manifestCheck, type ManifestCheck } from "./manifestCheck";
@@ -71,30 +73,35 @@ export function versionCompletions(item: DependencyVersions, ctx: CompletionCont
   };
 }
 
-const cargoCheck: ManifestCheck<DependencyVersions[]> = {
-  inspection: DEPENDENCY_INSPECTION,
-  producer: DEPENDENCY_PRODUCER,
-  fetch: (doc, id) => call(commands.dependencyVersions(doc.doc, null, id)),
-  apply(view, items, text) {
-    view.dispatch({ effects: [setVersions.of(items), intentionsChanged.of(null)] });
-    return items.flatMap(({ dependency, update }) => {
-      if (!update) return [];
-      const { latest } = update;
-      return [
-        {
-          range: offsetsToRange(text, dependency.from, dependency.to),
-          severity: "info" as const,
-          message: tx`A newer version is available: ${latest}`,
-          source: "Cargo",
-          code: null,
-        },
-      ];
-    });
-  },
-};
+function makeCheck(source: string): ManifestCheck<DependencyVersions[]> {
+  return {
+    inspection: DEPENDENCY_INSPECTION,
+    producer: DEPENDENCY_PRODUCER,
+    fetch: (doc, id) => call(commands.dependencyVersions(doc.doc, null, id)),
+    apply(view, items, text) {
+      view.dispatch({ effects: [setVersions.of(items), intentionsChanged.of(null)] });
+      return items.flatMap(({ dependency, update }) => {
+        if (!update) return [];
+        const { latest } = update;
+        return [
+          {
+            range: offsetsToRange(text, dependency.from, dependency.to),
+            severity: "info" as const,
+            message: tx`A newer version is available: ${latest}`,
+            source,
+            code: null,
+          },
+        ];
+      });
+    },
+  };
+}
 
-function extension(doc: EditorDocContext): Extension {
-  const plugin = manifestCheck(doc, cargoCheck);
+const cargoCheck = makeCheck("Cargo");
+const gradleCheck = makeCheck("Gradle");
+
+function extension(doc: EditorDocContext, check: ManifestCheck<DependencyVersions[]> = cargoCheck): Extension {
+  const plugin = manifestCheck(doc, check);
   return [
     versionsField,
     plugin,
@@ -105,6 +112,12 @@ function extension(doc: EditorDocContext): Extension {
     quickFixProviders.of(dependencyFixes),
     versionCompletion(doc),
   ];
+}
+
+function gradleCatalogExtension(doc: EditorDocContext): Extension {
+  if (isGradleVersionCatalog(doc.path)) return extension(doc, gradleCheck);
+  if (!doc.path.toLowerCase().endsWith(".toml")) return [];
+  return gatedGradleCatalogExtension(doc.path, () => extension(doc, gradleCheck));
 }
 
 function versionCompletion(doc: EditorDocContext): Extension {
@@ -140,6 +153,7 @@ export function activate(): () => void {
       if (/(?:^|\/)Cargo\.toml$/.test(doc.path)) return extension(doc);
       if (/(?:^|\/)(?:go\.mod|package\.json)$/.test(doc.path)) return versionCompletion(doc);
       if (isPythonManifest(doc.path)) return pythonRequirements(doc);
+      return gradleCatalogExtension(doc);
       return [];
     },
   });

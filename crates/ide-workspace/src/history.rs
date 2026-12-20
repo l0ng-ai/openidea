@@ -135,6 +135,11 @@ impl Default for Retention {
 /// append-only log of [`HistoryEntry`] lines (rewritten only by [`prune`](Self::prune)).
 pub struct LocalHistory {
     dir: PathBuf,
+    /// History root (`<data_dir>/history`) and its canonical form so a project
+    /// containing the IDE's data directory (e.g. `~` or `/`) never snapshots
+    /// history files into themselves.
+    store_dir: PathBuf,
+    canonical_store_dir: PathBuf,
     state: Mutex<HistoryState>,
 }
 
@@ -147,6 +152,11 @@ struct HistoryState {
     /// memory only. A durable snapshot reusing one flushes it; a "Deleted" entry pointing at one
     /// flushes it within [`UNFLUSHED_WINDOW`] of the write and otherwise forgets it.
     unflushed: HashMap<String, Instant>,
+    /// Active retention policy enforced periodically as new blobs are written so a
+    /// long-running session cannot grow unboundedly past `max_bytes`.
+    retention: Option<Retention>,
+    /// New blob bytes written since the last retention check.
+    written_since_prune: u64,
 }
 
 impl HistoryState {
@@ -159,7 +169,7 @@ impl HistoryState {
                 last.insert(e.path.to_path_buf(), e.version());
             }
         }
-        Self { entries, last, unflushed: HashMap::new() }
+        Self { entries, last, unflushed: HashMap::new(), retention: None, written_since_prune: 0 }
     }
 }
 
@@ -253,13 +263,18 @@ impl LocalHistory {
         let key = blake3::hash(project_root.to_string_lossy().as_bytes()).to_hex();
         let dir = store_dir.join(&key.as_str()[..16]);
         fs::create_dir_all(dir.join("blobs"))?;
+        let canonical_store_dir = dunce::canonicalize(store_dir).unwrap_or_else(|_| store_dir.to_path_buf());
         let root_file = dir.join("project-root");
         if !root_file.exists() {
             let _ = fs::write(&root_file, project_root.to_string_lossy().as_bytes());
         }
-        let history = Self { dir, state: Mutex::default() };
+        let history = Self { dir, store_dir: store_dir.to_path_buf(), canonical_store_dir, state: Mutex::default() };
         *history.state.lock() = HistoryState::from_entries(history.read_index()?);
         Ok(history)
+    }
+
+    fn is_internal_path(&self, path: &Path) -> bool {
+        path.starts_with(&self.store_dir) || path.starts_with(&self.canonical_store_dir)
     }
 
     fn index_path(&self) -> PathBuf {
@@ -322,6 +337,7 @@ impl LocalHistory {
                 ide_vfs::write_atomic_unsynced(&blob, bytes)?;
                 state.unflushed.insert(id.to_owned(), Instant::now());
             }
+            state.written_since_prune = state.written_since_prune.saturating_add(bytes.len() as u64);
         } else if durable && state.unflushed.remove(id).is_some() {
             ide_vfs::sync_file(&blob)?;
         }
@@ -382,11 +398,15 @@ impl LocalHistory {
         }
         let undo_id = entry.undo_blob.as_ref().map_or_else(|| entry.id.clone(), |blob| blob.id.clone());
         self.append(state, entry)?;
+        self.maybe_enforce_retention(state);
         Ok(undo_id)
     }
 
     /// Records a snapshot unless it equals the latest one recorded for `path`.
     pub fn record(&self, path: &Path, content: &str, label: &str) -> IdeResult<()> {
+        if self.is_internal_path(path) {
+            return Ok(());
+        }
         self.store(path, content, label, false, None, true).map(|_| ())
     }
 
@@ -394,6 +414,9 @@ impl LocalHistory {
     /// the save wrote, which Revert writes back if the file is deleted. They come from the save:
     /// reading the file back could pick up another program's write that followed it.
     pub fn record_saved(&self, path: &Path, content: &str, label: &str, bytes: &[u8]) -> IdeResult<()> {
+        if self.is_internal_path(path) {
+            return Ok(());
+        }
         let bytes = (bytes.len() as u64 <= AUTO_SNAPSHOT_LIMIT).then_some(bytes);
         self.store(path, content, label, false, bytes, true).map(|_| ())
     }
@@ -401,6 +424,9 @@ impl LocalHistory {
     /// Records a snapshot even when the content did not change, so the event
     /// ("Deleted", "Before refactoring: Move") shows in the history.
     pub fn record_event(&self, path: &Path, content: &str, label: &str) -> IdeResult<()> {
+        if self.is_internal_path(path) {
+            return Ok(());
+        }
         self.store(path, content, label, true, None, true).map(|_| ())
     }
 
@@ -418,6 +444,9 @@ impl LocalHistory {
     }
 
     fn snapshot_file(&self, path: &Path, label: &str, force: bool, durable: bool) -> IdeResult<bool> {
+        if self.is_internal_path(path) {
+            return Ok(false);
+        }
         match read_snapshot_disk_text(path) {
             Some(raw) => {
                 self.store(path, &document_text(&raw), label, force, Some(raw.as_bytes()), durable).map(|_| true)
@@ -431,6 +460,9 @@ impl LocalHistory {
     /// has had that content from then on, but not before the oldest entry kept, so it neither
     /// adds a working day of its own nor falls to retention first. Returns whether one was recorded.
     pub fn record_original(&self, path: &Path) -> IdeResult<bool> {
+        if self.is_internal_path(path) {
+            return Ok(false);
+        }
         let Some(raw) = read_snapshot_disk_text(path) else { return Ok(false) };
         let text = document_text(&raw);
         let modified = fs::metadata(path)
@@ -486,7 +518,7 @@ impl LocalHistory {
     }
 
     fn capture_deleted_entry(&self, path: &Path, remaining: &mut usize, undo: &mut DeletionUndo) {
-        if *remaining == 0 {
+        if *remaining == 0 || self.is_internal_path(path) {
             undo.skipped.push(path.into());
             return;
         }
@@ -562,11 +594,12 @@ impl LocalHistory {
     /// The watcher saw `paths` disappear: files with history that are gone get a
     /// "Deleted" entry pointing at their last content (unless one was recorded already).
     pub fn note_removed(&self, paths: &[PathBuf]) -> IdeResult<()> {
+        let paths: Vec<PathBuf> = paths.iter().filter(|p| !self.is_internal_path(p)).cloned().collect();
         if paths.is_empty() {
             return Ok(());
         }
         let mut state = self.state.lock();
-        let gone: Vec<HistoryEntry> = latest_snapshots_under(&state.entries, paths)
+        let gone: Vec<HistoryEntry> = latest_snapshots_under(&state.entries, &paths)
             .into_values()
             .filter(|e| e.label != DELETED && !e.path.exists())
             .map(|e| HistoryEntry { timestamp_ms: now_ms(), label: DELETED.into(), ..e.clone() })
@@ -680,15 +713,12 @@ impl LocalHistory {
     /// Bytes stored in blobs.
     pub fn stored_bytes(&self) -> u64 {
         let state = self.state.lock();
-        let mut seen = HashSet::new();
-        state
-            .entries
-            .iter()
-            .filter(|e| e.kind == HistoryKind::Snapshot)
-            .flat_map(HistoryEntry::blobs)
-            .filter(|(id, _)| seen.insert(*id))
-            .map(|(_, size)| size)
-            .sum()
+        stored_bytes_of(&state.entries)
+    }
+
+    /// Sets the retention policy enforced periodically as new snapshots are written.
+    pub fn set_retention(&self, retention: Retention) {
+        self.state.lock().retention = Some(retention);
     }
 
     /// Drops entries older than `max_age_days` calendar days and unreferenced blobs.
@@ -698,9 +728,12 @@ impl LocalHistory {
     }
 
     /// Applies `retention`: keeps the last N working days (days with entries),
-    /// then drops the oldest snapshots until the blobs fit `max_bytes`.
+    /// then drops the oldest snapshots until the blobs fit `max_bytes`. Also remembers
+    /// `retention` for periodic enforcement as new snapshots are written.
     pub fn apply_retention(&self, retention: Retention) -> IdeResult<()> {
-        self.rewrite(|entries| retain(entries, retention))
+        let mut state = self.state.lock();
+        state.retention = Some(retention);
+        self.rewrite_locked(&mut state, |entries| retain(entries, retention))
     }
 
     /// Deletes all history of this project.
@@ -708,8 +741,33 @@ impl LocalHistory {
         self.rewrite(|_| Vec::new())
     }
 
+    fn maybe_enforce_retention(&self, state: &mut HistoryState) {
+        let Some(retention) = state.retention else { return };
+        // Allow a 25% write buffer before pruning so steady-state saves don't rewrite `index.jsonl`.
+        let threshold = (retention.max_bytes / 4).max(1);
+        if state.written_since_prune < threshold {
+            return;
+        }
+        state.written_since_prune = 0;
+        if stored_bytes_of(&state.entries) <= retention.max_bytes {
+            return;
+        }
+        if let Err(e) = self.rewrite_locked(state, |entries| retain(entries, retention)) {
+            tracing::warn!("local history: runtime retention failed: {e}");
+        }
+    }
+
     fn rewrite(&self, keep: impl FnOnce(Vec<HistoryEntry>) -> Vec<HistoryEntry>) -> IdeResult<()> {
         let mut state = self.state.lock();
+        self.rewrite_locked(&mut state, keep)
+    }
+
+    fn rewrite_locked(
+        &self,
+        state: &mut HistoryState,
+        keep: impl FnOnce(Vec<HistoryEntry>) -> Vec<HistoryEntry>,
+    ) -> IdeResult<()> {
+        let retention = state.retention;
         // Re-read so entries appended by another instance are not lost.
         let kept = keep(self.read_index()?);
         let mut text = String::new();
@@ -744,8 +802,20 @@ impl LocalHistory {
         }
         *state = HistoryState::from_entries(kept);
         state.unflushed = unflushed;
+        state.retention = retention;
         Ok(())
     }
+}
+
+fn stored_bytes_of(entries: &[HistoryEntry]) -> u64 {
+    let mut seen = HashSet::new();
+    entries
+        .iter()
+        .filter(|e| e.kind == HistoryKind::Snapshot)
+        .flat_map(HistoryEntry::blobs)
+        .filter(|(id, _)| seen.insert(*id))
+        .map(|(_, size)| size)
+        .sum()
 }
 
 fn day_of(ms: f64) -> i64 {
@@ -1417,5 +1487,74 @@ mod tests {
         h.record_event(&a, "one", "Before refactoring: Move").unwrap();
         assert!(h.state.lock().unflushed.is_empty(), "the durable store flushed the repaired blob");
         assert_eq!(h.content(&id).unwrap(), "one");
+    }
+
+    #[test]
+    fn does_not_snapshot_files_inside_its_own_history_store() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("home");
+        let store_dir = root.join(".openidea/data/history");
+        fs::create_dir_all(&root).unwrap();
+        let h = LocalHistory::open(&store_dir, &root).unwrap();
+
+        let file = root.join("note.txt");
+        fs::write(&file, "hello").unwrap();
+        assert!(h.record_external(&file).unwrap());
+        let id = h.list(&file).unwrap()[0].id.clone();
+
+        let index_file = h.index_path();
+        let blob_file = h.blob_path(&id);
+        let canonical_index = dunce::canonicalize(&index_file).unwrap();
+
+        assert!(!h.record_external(&index_file).unwrap());
+        assert!(!h.record_external(&canonical_index).unwrap());
+        assert!(!h.record_external(&blob_file).unwrap());
+        assert!(!h.record_file(&index_file, "External change", true).unwrap());
+        assert!(!h.record_original(&index_file).unwrap());
+        h.record(&index_file, "fake", "Saved").unwrap();
+        h.record_saved(&blob_file, "fake", "Saved", b"fake").unwrap();
+
+        assert!(h.list(&index_file).unwrap().is_empty());
+        assert!(h.list(&canonical_index).unwrap().is_empty());
+        assert!(h.list(&blob_file).unwrap().is_empty());
+        assert_eq!(h.list(&file).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn runtime_retention_bounds_growth_during_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        fs::create_dir_all(&root).unwrap();
+        let h = LocalHistory::open(&tmp.path().join("history"), &root).unwrap();
+        let max_bytes = 120u64;
+        h.set_retention(Retention { working_days: 5, max_bytes });
+
+        let file = root.join("app.log");
+        for i in 0..25u32 {
+            // 40-byte unique payloads => 1000 bytes written overall, far exceeding `max_bytes`.
+            let payload = format!("line-{i:04}-012345678901234567890123456789");
+            assert_eq!(payload.len(), 40);
+            fs::write(&file, &payload).unwrap();
+            assert!(h.record_external(&file).unwrap());
+            // Ensure timestamps are strictly ordered so oldest snapshots drop deterministically.
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+
+        // At most `max_bytes` plus the 25% write buffer before the next prune trigger.
+        let upper_bound = max_bytes + (max_bytes / 4);
+        assert!(
+            h.stored_bytes() <= upper_bound,
+            "stored_bytes {} exceeded runtime bound {upper_bound}",
+            h.stored_bytes()
+        );
+        // On-disk blob bytes stay bounded too (old blobs were actually deleted).
+        let disk_bytes: u64 = fs::read_dir(h.dir.join("blobs"))
+            .unwrap()
+            .flatten()
+            .flat_map(|shard| fs::read_dir(shard.path()).into_iter().flatten().flatten())
+            .filter_map(|f| f.metadata().ok())
+            .map(|m| m.len())
+            .sum();
+        assert!(disk_bytes <= upper_bound, "on-disk blobs {disk_bytes} exceeded runtime bound {upper_bound}");
     }
 }

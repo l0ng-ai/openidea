@@ -60,7 +60,7 @@ export function serializeSession(
   restorable: (input: EditorInput) => boolean = () => false,
   library: (path: string) => boolean = () => false,
 ): EditorSession | null {
-  const saved = (t: Tab) => isFileTab(t) || (t.input.kind !== "file" && restorable(t.input));
+  const saved = (t: Tab) => isFileTab(t) || (t.input.kind !== "file" && !t.input.skipReopen && restorable(t.input));
   const walk = (n: LayoutNode): SessionLayout | null => {
     if (n.kind === "pane") {
       const pane = s.panes[n.paneId];

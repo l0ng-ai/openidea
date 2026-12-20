@@ -71,6 +71,11 @@ pub(crate) fn service_warming_up(error: &RpcError) -> bool {
     lower.contains("did not finish activating") || lower.contains("opencode server is unavailable")
 }
 
+/// The elicitation modes this client renders (`elicitation/create`).
+fn elicitation_capabilities() -> Value {
+    json!({ "form": {}, "url": {} })
+}
+
 /// The capabilities this client offers, in v1 form.
 fn client_capabilities() -> Value {
     json!({
@@ -78,24 +83,43 @@ fn client_capabilities() -> Value {
         "terminal": false,
         // Subagents as sessions of their own (ACP subagents RFD; v2 baseline).
         "subagents": {},
-        // Forms the agent asks the user to fill in (`elicitation/create`); not URL mode.
-        "elicitation": { "form": {} },
+        "elicitation": elicitation_capabilities(),
         "session": session_capabilities(),
         // Cursor exposes model parameters (e.g. Composer `fast`) as separate config options
         // only when the client advertises this flag (undocumented Cursor ACP extension).
+        // Junie (JetBrains Air) omits the `model` configOption from `session/new` unless
+        // the client advertises JetBrains Air model-list capabilities.
+        "_meta": {
+            "parameterizedModelPicker": true,
+            "jetbrains": {
+                "air": {
+                    "capabilities": ["modelList", "knownModels", "providerModels"],
+                },
+            },
+        },
+    })
+}
+
+/// The capabilities this client offers, in v2 form.
+fn v2_capabilities() -> Value {
+    json!({
+        "auth": { "terminal": {} },
+        "elicitation": elicitation_capabilities(),
+        "session": session_capabilities(),
         "_meta": { "parameterizedModelPicker": true },
     })
 }
 
-/// The v1 `session` capabilities: ghost-text suggestions, and the `type: "boolean"` config
-/// options that agents only send to a client that renders them. The spec nests the flag under
-/// `configOptions`; some agents read the flat `booleanConfig` their binding names it, so both
-/// are sent — an agent ignores the one it does not know.
+/// The `session` capabilities: ghost-text suggestions, `type: "boolean"` config options
+/// (nested under `configOptions` per spec and flat `booleanConfig` for legacy bindings),
+/// session notices, and compaction updates.
 fn session_capabilities() -> Value {
     json!({
         "promptSuggestions": {},
         "booleanConfig": true,
         "configOptions": { "boolean": {} },
+        "notices": {},
+        "compaction": {},
     })
 }
 
@@ -107,7 +131,7 @@ pub(crate) fn initialize_params(client_info: &Value) -> Value {
     json!({
         "protocolVersion": 2,
         "info": client_info,
-        "capabilities": { "session": session_capabilities() },
+        "capabilities": v2_capabilities(),
         "clientCapabilities": client_capabilities(),
         "clientInfo": client_info,
     })
@@ -168,7 +192,7 @@ impl Negotiated {
         });
         if session.is_some() {
             let mut sc = json!({ "list": {}, "resume": {}, "close": {} });
-            for key in ["fork", "delete", "additionalDirectories"] {
+            for key in ["fork", "delete", "additionalDirectories", "options"] {
                 if has(session, key) {
                     sc[key] = json!({});
                 }
@@ -443,14 +467,21 @@ impl Conn {
         params: P,
         cancel: Option<ide_core::CancellationToken>,
     ) -> Result<R, RpcError> {
-        let params = serde_json::to_value(params).map_err(|e| RpcError::Protocol(e.to_string()))?;
+        let mut params = serde_json::to_value(params).map_err(|e| RpcError::Protocol(e.to_string()))?;
         let value = if self.dialect.v2() {
             self.request_v2(method, params, cancel).await?
-        } else if method == "session/load" && self.dialect.resume_load() {
-            // Same request shape, without a replay and without v2's setup translation.
-            self.peer.request("session/resume", params, cancel).await?
         } else {
-            self.peer.request(method, params, cancel).await?
+            if matches!(method, "session/load" | "session/resume")
+                && let Some(obj) = params.as_object_mut()
+            {
+                obj.remove("replayFrom");
+            }
+            if method == "session/load" && self.dialect.resume_load() {
+                // Same request shape, without a replay and without v2's setup translation.
+                self.peer.request("session/resume", params, cancel).await?
+            } else {
+                self.peer.request(method, params, cancel).await?
+            }
         };
         serde_json::from_value(value).map_err(|e| RpcError::Protocol(format!("{method}: {e}")))
     }

@@ -1,3 +1,4 @@
+import type { Page } from "@playwright/test";
 import { expect, openFromTree, test } from "./fixtures";
 
 const LIVE_SAMPLE = [
@@ -41,7 +42,7 @@ const LIVE_SAMPLE = [
 const EVIDENCE = process.env.EVIDENCE;
 const LINE_END_KEY = process.platform === "darwin" ? "Meta+ArrowRight" : "End";
 
-test("supports strictly Markdown-compatible TipTap WYSIWYG in-place editing", async ({ workbench: page }) => {
+async function openSample(page: Page, sample: string) {
   await openFromTree(page, "README.md");
 
   await page.evaluate(async (doc) => {
@@ -58,7 +59,11 @@ test("supports strictly Markdown-compatible TipTap WYSIWYG in-place editing", as
         selection: { anchor: 0 },
       });
     }
-  }, LIVE_SAMPLE);
+  }, sample);
+}
+
+test("supports strictly Markdown-compatible TipTap WYSIWYG in-place editing", async ({ workbench: page }) => {
+  await openSample(page, LIVE_SAMPLE);
 
   if (EVIDENCE) {
     await page.getByRole("button", { name: "Editor Only", exact: true }).click();
@@ -130,6 +135,26 @@ test("supports strictly Markdown-compatible TipTap WYSIWYG in-place editing", as
   await expect(rich.locator('[data-md-math="display"] .katex')).toBeVisible();
   await expect(rich.locator("[data-md-mermaid-preview] svg")).toBeVisible();
 
+  for (const [mode, label] of [
+    ["inline", "Inline math TeX"],
+    ["display", "Display math TeX"],
+  ] as const) {
+    await rich.locator(`button:has([data-md-math="${mode}"])`).click();
+    const source = rich.getByLabel(label, { exact: true });
+    await expect(source).toBeFocused();
+    const textColor = await source.evaluate((field) => getComputedStyle(field).color);
+    await expect(source).toHaveCSS("caret-color", textColor);
+    const range = await source.evaluate((field: HTMLInputElement | HTMLTextAreaElement) => ({
+      start: field.selectionStart,
+      end: field.selectionEnd,
+      length: field.value.length,
+    }));
+    expect(range).toEqual({ start: range.length, end: range.length, length: range.length });
+    await source.press("Escape");
+    await expect(source).toHaveCount(0);
+    await expect(rich.locator(`button:has([data-md-math="${mode}"])`)).toBeFocused();
+  }
+
   if (EVIDENCE) {
     await rich.locator("[data-md-mermaid-preview]").scrollIntoViewIfNeeded();
     await page.screenshot({ path: `${EVIDENCE}/03-tiptap-math-mermaid-light.png`, animations: "disabled" });
@@ -171,4 +196,114 @@ test("supports strictly Markdown-compatible TipTap WYSIWYG in-place editing", as
   expect(rawSource).toContain("- [x] Verify in-place table editing");
   expect(rawSource).toContain("| Tables | In-place cells edited | GFM alignment |");
   expect(rawSource).toContain("| :--- | ---: | ---: |");
+});
+
+test("resizes an image by its corner and retains the width across Markdown modes", async ({
+  workbench: page,
+  browserName,
+}) => {
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200"><rect width="400" height="200" fill="steelblue"/></svg>';
+  await openSample(page, `![Diagram](data:image/svg+xml;base64,${btoa(svg)})\n`);
+  const live = page.getByRole("button", { name: "Live Preview", exact: true });
+  await live.click();
+  const image = page.getByRole("img", { name: "Diagram" });
+  await expect(image).toHaveCSS("width", "400px");
+  await image.hover();
+  const handle = page.getByRole("slider", { name: "Image width (px)" });
+  await expect(handle).toHaveCSS("opacity", "1");
+  const box = (await handle.boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 100, y - 50, { steps: 5 });
+  await expect(image).toHaveCSS("width", "300px");
+  await page.mouse.up();
+  await page.keyboard.press("Meta+z");
+  await expect(image).toHaveCSS("width", "400px");
+  await page.keyboard.press("Meta+Shift+z");
+  await expect(image).toHaveCSS("width", "300px");
+
+  await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+  await expect(handle).toHaveCount(0);
+  await expect(image).toHaveCSS("width", "300px");
+  await expect(image).toHaveCSS("height", "150px");
+  await live.click();
+  await expect(image).toHaveCSS("width", "300px");
+  const tab = browserName === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
+  await page.getByRole("textbox", { name: "Rich Markdown editor" }).press(tab);
+  await expect(handle).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(image).toHaveCSS("width", "299px");
+  await handle.dblclick();
+  await expect(image).toHaveCSS("width", "400px");
+});
+
+test("matches Preview Only typography and block styling in Live Preview", async ({ workbench: page }) => {
+  const sample = [
+    "# `storage_bench` Workload & `Create Session`",
+    "",
+    "- **Author:** Alex Rivera (`alex@example.com`)",
+    "- **Code:** [`lib/blobfile`](https://example.com/blobfile) (commit `4f81dfeb`)",
+    "",
+    "> Blockquote comparing typography and spacing.",
+    "",
+    "| Metric | Value |",
+    "| :--- | ---: |",
+    "| **Latency** | `12.4 ms` |",
+    "",
+    "```ts",
+    "export const x = 1;",
+    "```",
+    "",
+  ].join("\n");
+
+  await openSample(page, sample);
+
+  const measure = async (rootSelector: string) =>
+    page.locator(rootSelector).evaluate((root) => {
+      const styleOf = (sel: string) => getComputedStyle(root.querySelector(sel)!);
+      const h1 = styleOf("h1");
+      const h1Code = styleOf("h1 code");
+      const strong = styleOf("li strong");
+      const code = styleOf("li code");
+      const link = styleOf("li a");
+      const list = styleOf("ul");
+      const items = [...root.querySelectorAll("ul > li")];
+      const itemPitch = Math.round(items[1]!.getBoundingClientRect().top - items[0]!.getBoundingClientRect().top);
+      const quote = styleOf("blockquote");
+      const th = styleOf("th");
+      const preCode = styleOf("pre code");
+      return {
+        h1: {
+          fontFamily: h1.fontFamily,
+          fontSize: h1.fontSize,
+          fontWeight: h1.fontWeight,
+          lineHeight: h1.lineHeight,
+          paddingBottom: h1.paddingBottom,
+        },
+        h1Code: { fontFamily: h1Code.fontFamily, fontSize: h1Code.fontSize, fontWeight: h1Code.fontWeight },
+        strong: { fontWeight: strong.fontWeight },
+        code: { fontFamily: code.fontFamily, fontSize: code.fontSize },
+        link: { textDecorationLine: link.textDecorationLine },
+        list: { paddingInlineStart: list.paddingInlineStart, itemPitch },
+        quote: { opacity: quote.opacity, paddingTop: quote.paddingTop, paddingBottom: quote.paddingBottom },
+        th: { fontSize: th.fontSize, fontWeight: th.fontWeight, paddingTop: th.paddingTop },
+        preCode: { fontSize: preCode.fontSize, lineHeight: preCode.lineHeight },
+      };
+    });
+
+  await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+  await expect(page.getByRole("document", { name: "Markdown preview" }).locator("h1")).toBeVisible();
+  const previewMetrics = await measure('[role="document"][aria-label="Markdown preview"]');
+
+  await page.getByRole("button", { name: "Live Preview", exact: true }).click();
+  await expect(page.locator("[data-markdown-rich-editor] h1")).toBeVisible();
+  const liveMetrics = await measure('[data-markdown-rich-editor] [role="textbox"][aria-label="Rich Markdown editor"]');
+
+  expect(liveMetrics).toEqual(previewMetrics);
+  expect(liveMetrics.h1.fontWeight).toBe("700");
+  expect(liveMetrics.strong.fontWeight).toBe("700");
+  expect(liveMetrics.link.textDecorationLine).toBe("none");
 });

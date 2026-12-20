@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { getSchema } from "@tiptap/react";
-import { markdownToTipTapDoc, minimalTextDiff, tipTapDocToMarkdown } from "./markdownCodec";
+import { draftSpacing, markdownToTipTapDoc, minimalTextDiff, tipTapDocToMarkdown } from "./markdownCodec";
 import { createMarkdownTipTapExtensions, isAllowedMarkdownLinkUri } from "./schema";
 
 describe("TipTap Markdown schema (strictly CommonMark + GFM)", () => {
@@ -54,6 +54,35 @@ describe("Markdown <-> TipTap JSON codec", () => {
 
     const doc = markdownToTipTapDoc(md);
     expect(tipTapDocToMarkdown(doc, false)).toBe(md);
+  });
+
+  it("keeps resized images editable beside ordinary images and inside links", () => {
+    const tag = '<img src="./diagram.png" alt="Flow" title="Overview" width="240">';
+    const md = `${tag}\n![Original](./diagram.png)\n\nSee [${tag}](guide.md).\n`;
+    const doc = markdownToTipTapDoc(md);
+    const image = {
+      type: "markdownImage",
+      attrs: { src: "./diagram.png", alt: "Flow", title: "Overview", width: 240 },
+    };
+    expect(doc.content?.[0]?.content?.[0]).toMatchObject(image);
+    expect(doc.content?.[1]?.content?.[1]).toMatchObject({ ...image, marks: [{ type: "link" }] });
+    expect(tipTapDocToMarkdown(doc)).toBe(md);
+  });
+
+  it("escapes resized image attributes without changing their values or interpreting other HTML", () => {
+    const attrs = { src: "a&b.png", alt: 'a "quote" <b> & ]', title: 'a" title', width: 96 };
+    const md = tipTapDocToMarkdown({
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "markdownImage", attrs }] }],
+    });
+    expect(md).toContain('src="a&amp;b.png"');
+    expect(md).not.toContain("<b>");
+    expect(markdownToTipTapDoc(md).content?.[0]?.content?.[0]?.attrs).toEqual(attrs);
+
+    const raw = '<img src="logo.svg" alt="Logo" width="40%" class="banner">\n';
+    const doc = markdownToTipTapDoc(raw);
+    expect(doc.content?.[0]?.type).toBe("markdownRawBlock");
+    expect(tipTapDocToMarkdown(doc)).toBe(raw);
   });
 
   it("round-trips bullet, ordered (with custom start), task, and nested lists", () => {
@@ -155,6 +184,7 @@ describe("Markdown <-> TipTap JSON codec", () => {
       "---",
       "~~~",
       "<div>not raw html</div>",
+      '<img src="example.png" alt="text" width="42">',
       "    four leading spaces",
       "$$",
     ];
@@ -197,4 +227,15 @@ describe("Markdown <-> TipTap JSON codec", () => {
     const diff = minimalTextDiff("Hello **world**!\n", "Hello **OpenIDEA**!\n");
     expect(diff).toEqual({ from: 8, to: 13, insert: "OpenIDEA" });
   });
+});
+
+it("preserves a prompt's blank lines and adjacent blocks during rich text edits", () => {
+  const prompt = "\n/weekly_digest\n\n\n## Notes\n- Read `SUMMARY.md`\n\n";
+  const blocks: string[] = [];
+  const doc = markdownToTipTapDoc(prompt, blocks);
+  const spacing = draftSpacing(prompt, blocks, doc);
+  doc.content![1]!.content![0]!.text = "Review";
+  expect(tipTapDocToMarkdown(doc, true, (i) => (i === 1 ? undefined : blocks[i]), spacing)).toBe(
+    prompt.replace("Notes", "Review"),
+  );
 });

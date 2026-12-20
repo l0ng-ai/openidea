@@ -26,7 +26,7 @@ import { LogIdContext } from "../logContext";
 import { loadLogDetails } from "../logDetails";
 import { useLogOptions } from "../logOptions";
 import { presentLogGraph } from "../logPresentation";
-import { survivingRowShift } from "../logScrollAnchor";
+import { anchoredScrollTop } from "../logScrollAnchor";
 import { nextSpeedMatch } from "../logSearch";
 import { changesDiffData, showChangesDiff, useLogChanges } from "../logChanges";
 import {
@@ -289,10 +289,10 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
     const previous = previousRows.current;
     previousRows.current = commits;
     if (!element || previous === commits || (revealTick !== lastRevealed.current && selectedIndex >= 0)) return;
+    // Preserve the first surviving visible commit and its pixel offset — unless the log
+    // sits at the top, where a prepended commit should just become the first row (#11001).
     const top = Math.max(0, Math.floor((element.scrollTop - ROW) / row));
-    // Preserve the first surviving visible commit and its pixel offset.
-    const shift = survivingRowShift(previous, commits, top);
-    if (shift !== null) element.scrollTop += shift * row;
+    element.scrollTop = anchoredScrollTop(previous, commits, top, row, element.scrollTop);
   }, [commits, revealTick, selectedIndex, row]);
   const finished = done;
   const virtualizer = useVirtualizer({

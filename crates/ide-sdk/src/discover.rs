@@ -533,6 +533,32 @@ fn uv_python_dirs(host: Host, home: &Path, env: impl Fn(&str) -> Option<OsString
     var("UV_PYTHON_INSTALL_DIR").into_iter().chain(data.into_iter().map(|d| d.join("python"))).collect()
 }
 
+/// Where the python.org installer puts Python on Windows when it isn't added to `PATH` (the
+/// installer's default): `%LOCALAPPDATA%\Programs\Python` (per user), `%ProgramFiles%` and
+/// `%ProgramFiles(x86)%` (all users), and `C:\` (older installers). Each holds `Python3xx` folders.
+fn windows_python_install_dirs(home: &Path, env: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
+    let var = |key: &str| env(key).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let local = var("LOCALAPPDATA").unwrap_or_else(|| home.join("AppData").join("Local"));
+    let drive =
+        PathBuf::from(format!("{}\\", var("SystemDrive").map_or_else(|| "C:".into(), |d| d.display().to_string())));
+    [Some(local.join("Programs").join("Python")), var("ProgramFiles"), var("ProgramFiles(x86)"), Some(drive)]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// The `python.exe` of each python.org install in `dirs` (`Python312`, `Python313-arm64`, …).
+fn windows_python_installs(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    dirs.iter()
+        .flat_map(|dir| subdirs(dir))
+        .filter(|d| {
+            d.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().starts_with("python"))
+        })
+        .map(|d| d.join("python.exe"))
+        .filter(|p| p.is_file())
+        .collect()
+}
+
 /// The interpreter of a uv-managed install: `python.exe` at its root on Windows, `bin/python3` elsewhere.
 fn uv_python(install: &Path) -> Option<PathBuf> {
     [install.join(exe("python")), install.join("bin").join(exe("python3"))].into_iter().find(|p| p.is_file())
@@ -602,6 +628,10 @@ fn python(root: Option<&Path>, which_hatch: impl Fn(&str) -> Option<PathBuf>) ->
         }
         for (v, manager) in version_managers::installs(Tool::Python) {
             found.extend(pinned::python_in_install(&v).map(|p| (p, manager)));
+        }
+        if matches!(Host::current(), Host::Windows) {
+            let dirs = windows_python_install_dirs(&home, var);
+            found.extend(windows_python_installs(&dirs).into_iter().map(|p| (p, "system")));
         }
         let mut conda_roots = conda_install_guesses(&home, |key| host_var_os(key));
         if let Some(prefix) = std::env::var_os("CONDA_PREFIX") {
@@ -924,6 +954,22 @@ pub(crate) fn versioned_php_in(dirs: impl IntoIterator<Item = PathBuf>) -> Vec<P
     found
 }
 
+fn php_sdk(path: &Path, source: &str) -> Option<Sdk> {
+    let version = query(path, &["-r", "echo PHP_VERSION;"], VERSION_TIMEOUT)?;
+    let version = version.trim();
+    if version.is_empty() {
+        return None;
+    }
+    Some(Sdk {
+        path: path.into(),
+        name: format!("PHP {version}"),
+        version: Some(version.to_owned()),
+        source: source.to_owned(),
+        home: path.parent().and_then(Path::parent).map(Into::into),
+        extra: None,
+    })
+}
+
 /// `php` CLIs: every one on `PATH` (also versioned ones, `php8.1`), Homebrew's versioned
 /// formulae, PHP version managers, Laravel Herd, and the usual Windows distributions (XAMPP, Laragon).
 fn php() -> Vec<Sdk> {
@@ -979,21 +1025,7 @@ fn php() -> Vec<Sdk> {
         }
     }
     let found = dedupe_by_real_path(found);
-    let mut sdks = par_map(&found, |(path, source)| {
-        let version = query(path, &["-r", "echo PHP_VERSION;"], VERSION_TIMEOUT)?;
-        let version = version.trim().to_owned();
-        if version.is_empty() {
-            return None;
-        }
-        Some(Sdk {
-            path: path.clone().into(),
-            name: format!("PHP {version}"),
-            version: Some(version),
-            source: (*source).to_owned(),
-            home: path.parent().and_then(Path::parent).map(Into::into),
-            extra: None,
-        })
-    });
+    let mut sdks = par_map(&found, |(path, source)| php_sdk(path, source));
     newest_first(&mut sdks);
     sdks
 }
@@ -1348,6 +1380,53 @@ fn reads_xcodes_version_plist() {
     assert_eq!(plist_string(plist, "CFBundleVersion"), None);
 }
 
+/// Probe one manually selected installation with the same conventions used by discovery.
+pub fn inspect_sdk(kind: SdkKind, path: &Path, root: Option<&Path>) -> Option<Sdk> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let (label, version) = match kind {
+        SdkKind::Python => return python_interpreter_sdk(path, root),
+        SdkKind::Php => return php_sdk(path, "added"),
+        SdkKind::Ruby => return crate::ruby::ruby_sdk(path, "added"),
+        SdkKind::Rust => {
+            let mut sdk = rust_sdk(path, "Rust".into(), "added", None)?;
+            if let Some(v) = &sdk.version {
+                sdk.name = format!("Rust {v}");
+            }
+            return Some(sdk);
+        }
+        SdkKind::Go if path.join("bin").join(exe("go")).is_file() => ("Go", go_version(path)?),
+        SdkKind::Node => ("Node.js", node_version(path, None, &[])?),
+        SdkKind::Maven => return Some(maven_sdk(maven_home(path)?, "added")),
+        SdkKind::Zig => ("Zig", query(&path.join(exe("zig")), &["version"], VERSION_TIMEOUT)?),
+        SdkKind::Flutter if crate::flutter::flutter_script(path).is_file() => {
+            ("Flutter", std::fs::read_to_string(path.join("version")).unwrap_or_default())
+        }
+        SdkKind::TypeScript
+            if crate::npm::has_ts_api(path) || crate::npm::native_typescript(path.parent()?).is_some() =>
+        {
+            let file = std::fs::read_to_string(path.parent()?.join("package.json")).ok()?;
+            let package: serde_json::Value = serde_json::from_str(&file).ok()?;
+            ("TypeScript", package["version"].as_str()?.to_owned())
+        }
+        SdkKind::Xcode if path.join("Contents/Developer/usr/bin/xcodebuild").is_file() => {
+            let plist = std::fs::read_to_string(path.join("Contents/version.plist")).ok()?;
+            ("Xcode", plist_string(&plist, "CFBundleShortVersionString")?)
+        }
+        _ => return None,
+    };
+    let version = version.trim();
+    Some(Sdk {
+        path: path.into(),
+        name: format!("{label} {version}").trim_end().to_owned(),
+        version: (!version.is_empty()).then(|| version.to_owned()),
+        source: "added".into(),
+        home: None,
+        extra: None,
+    })
+}
+
 /// The SDKs `dotnet --list-sdks` reports, newest first: only the `dotnet` that runs
 /// `dotnet new` can use them.
 fn dotnet() -> Vec<Sdk> {
@@ -1512,6 +1591,18 @@ fn maven_home(dir: &Path) -> Option<PathBuf> {
         .find(|h| h.join("bin").join(mvn).is_file() && h.join("lib").is_dir())
 }
 
+fn maven_sdk(home: PathBuf, source: &str) -> Sdk {
+    let version = maven_version(&home);
+    Sdk {
+        path: home.clone().into(),
+        name: format!("Maven {}", version.clone().unwrap_or_default()).trim().to_owned(),
+        version,
+        source: source.to_owned(),
+        home: Some(home.into()),
+        extra: None,
+    }
+}
+
 fn maven() -> Vec<Sdk> {
     let mut found: Vec<(PathBuf, &'static str)> = Vec::new();
     // Windows' Maven ships `mvn.cmd` only (`which` looks for `mvn.exe`).
@@ -1558,15 +1649,7 @@ fn maven() -> Vec<Sdk> {
         if !seen.insert(home.clone()) {
             continue;
         }
-        let version = maven_version(&home);
-        out.push(Sdk {
-            path: home.clone().into(),
-            name: format!("Maven {}", version.clone().unwrap_or_default()).trim().to_owned(),
-            version,
-            source: source.to_owned(),
-            home: Some(home.into()),
-            extra: None,
-        });
+        out.push(maven_sdk(home, source));
     }
     out
 }
@@ -2111,6 +2194,38 @@ mod env_manager_dir_tests {
         assert_eq!(
             poetry_venv_dirs(Host::Unix, home, env(&[("POETRY_VIRTUALENVS_PATH", ""), ("POETRY_CACHE_DIR", "")])),
             vec![home.join(".cache").join("pypoetry").join("virtualenvs")]
+        );
+    }
+
+    #[test]
+    fn windows_python_org_installs_off_path_are_found() {
+        let home = Path::new("C:/Users/me");
+        let dirs = windows_python_install_dirs(
+            home,
+            env(&[("LOCALAPPDATA", "C:/Users/me/AppData/Local"), ("ProgramFiles", "C:/Program Files")]),
+        );
+        assert_eq!(
+            dirs,
+            vec![
+                Path::new("C:/Users/me/AppData/Local").join("Programs").join("Python"),
+                PathBuf::from("C:/Program Files"),
+                PathBuf::from("C:\\"),
+            ]
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        for d in ["Python312", "Python313-arm64", "Python311", "PowerShell"] {
+            std::fs::create_dir_all(tmp.path().join(d)).unwrap();
+        }
+        for d in ["Python312", "Python313-arm64", "PowerShell"] {
+            std::fs::write(tmp.path().join(d).join("python.exe"), b"").unwrap();
+        }
+        // Python311 has no python.exe (an uninstalled leftover); PowerShell is no Python.
+        assert_eq!(
+            windows_python_installs(&[tmp.path().to_path_buf()]),
+            vec![
+                tmp.path().join("Python312").join("python.exe"),
+                tmp.path().join("Python313-arm64").join("python.exe")
+            ]
         );
     }
 

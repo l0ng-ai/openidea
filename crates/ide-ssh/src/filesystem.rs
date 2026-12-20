@@ -6,7 +6,48 @@ use ide_core::{CancellationToken, IdeError, IdeResult};
 use russh_sftp::client::SftpSession;
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
+
+/// Boxed future returned by [`CustomRemoteFs`] implementations.
+pub type FsFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Pluggable remote filesystem transport (such as iroh P2P) backed outside `ide-ssh`.
+pub trait CustomRemoteFs: Send + Sync {
+    fn home(&self) -> FsFuture<'_, IdeResult<String>>;
+    fn resolve<'a>(&'a self, path: &'a str) -> FsFuture<'a, IdeResult<String>>;
+    fn stat<'a>(&'a self, path: &'a str) -> FsFuture<'a, IdeResult<Option<RemoteEntry>>>;
+    fn list<'a>(&'a self, dir: &'a str) -> FsFuture<'a, IdeResult<Vec<RemoteEntry>>>;
+    fn read<'a>(&'a self, path: &'a str) -> FsFuture<'a, IdeResult<Vec<u8>>>;
+    fn read_bounded<'a>(&'a self, remote: &'a str, max_bytes: u64) -> FsFuture<'a, IdeResult<Vec<u8>>>;
+    fn write<'a>(&'a self, path: &'a str, data: &'a [u8], mtime: Option<u32>) -> FsFuture<'a, IdeResult<()>>;
+    fn upload_cancellable<'a>(
+        &'a self,
+        local: &'a Path,
+        remote: &'a str,
+        preserve_time: bool,
+        cancel: &'a CancellationToken,
+    ) -> FsFuture<'a, IdeResult<()>>;
+    fn upload_new<'a>(
+        &'a self,
+        local: &'a Path,
+        remote: &'a str,
+        cancel: &'a CancellationToken,
+    ) -> FsFuture<'a, IdeResult<()>>;
+    fn download_cancellable<'a>(
+        &'a self,
+        remote: &'a str,
+        local: &'a Path,
+        cancel: &'a CancellationToken,
+    ) -> FsFuture<'a, IdeResult<()>>;
+    fn symlink<'a>(&'a self, target: &'a str, link: &'a str) -> FsFuture<'a, IdeResult<()>>;
+    fn create_dir<'a>(&'a self, path: &'a str) -> FsFuture<'a, IdeResult<()>>;
+    fn mkdir_all<'a>(&'a self, path: &'a str) -> FsFuture<'a, IdeResult<()>>;
+    fn remove<'a>(&'a self, path: &'a str) -> FsFuture<'a, IdeResult<()>>;
+    fn rename<'a>(&'a self, from: &'a str, to: &'a str) -> FsFuture<'a, IdeResult<()>>;
+    fn close(&self) -> FsFuture<'_, ()>;
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -20,12 +61,17 @@ pub enum FsConnection {
         secure: bool,
         ftp: FtpConnection,
     },
+    /// Paired remote `openidea-server` reachable over iroh P2P.
+    Iroh {
+        host: String,
+    },
     Local,
 }
 
 pub enum RemoteFs {
     Sftp(SftpFs),
     Ftp(FtpFs),
+    Custom(Box<dyn CustomRemoteFs>),
     Local,
 }
 
@@ -47,7 +93,7 @@ impl RemoteFs {
     pub async fn tree(&self, dir: &str, prune: &[String]) -> Option<Vec<RemoteEntry>> {
         match self {
             Self::Sftp(fs) => fs.tree(dir, prune).await,
-            Self::Ftp(_) | Self::Local => None,
+            Self::Ftp(_) | Self::Custom(_) | Self::Local => None,
         }
     }
 
@@ -55,6 +101,7 @@ impl RemoteFs {
         match self {
             Self::Sftp(fs) => fs.home().await,
             Self::Ftp(fs) => Ok(fs.home()),
+            Self::Custom(fs) => fs.home().await,
             Self::Local => {
                 dirs::home_dir().map(|p| path_string(&p)).ok_or_else(|| IdeError::invalid("Home folder is unavailable"))
             }
@@ -65,6 +112,7 @@ impl RemoteFs {
         match self {
             Self::Sftp(fs) => fs.resolve(path).await,
             Self::Ftp(fs) => Ok(fs.resolve(path)),
+            Self::Custom(fs) => fs.resolve(path).await,
             Self::Local => {
                 let expanded = crate::expand(path.trim());
                 let path = if path.trim().is_empty() || path.trim() == "~" {
@@ -82,6 +130,7 @@ impl RemoteFs {
         match self {
             Self::Sftp(fs) => fs.stat(path).await,
             Self::Ftp(fs) => fs.stat(path).await,
+            Self::Custom(fs) => fs.stat(path).await,
             Self::Local => match tokio::fs::metadata(path).await {
                 Ok(meta) => Ok(Some(local_entry(path, meta).await?)),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -94,6 +143,7 @@ impl RemoteFs {
         match self {
             Self::Sftp(fs) => fs.list(dir).await,
             Self::Ftp(fs) => fs.list(dir).await,
+            Self::Custom(fs) => fs.list(dir).await,
             Self::Local => {
                 let mut read = tokio::fs::read_dir(dir).await?;
                 let mut entries = Vec::new();
@@ -113,6 +163,7 @@ impl RemoteFs {
         match self {
             Self::Sftp(fs) => fs.read(path).await,
             Self::Ftp(fs) => fs.read(path).await,
+            Self::Custom(fs) => fs.read(path).await,
             Self::Local => Ok(tokio::fs::read(path).await?),
         }
     }
@@ -121,6 +172,7 @@ impl RemoteFs {
         match self {
             Self::Sftp(fs) => fs.write(path, data, mtime).await,
             Self::Ftp(fs) => fs.write(path, data, mtime).await,
+            Self::Custom(fs) => fs.write(path, data, mtime).await,
             Self::Local => {
                 if let Some(parent) = Path::new(path).parent() {
                     tokio::fs::create_dir_all(parent).await?;
@@ -135,9 +187,25 @@ impl RemoteFs {
     }
 
     pub async fn upload(&self, local: &Path, remote: &str, preserve_time: bool) -> IdeResult<()> {
+        self.upload_cancellable(local, remote, preserve_time, &CancellationToken::new()).await
+    }
+
+    /// SFTP and custom transports stream into a temporary name and replace `remote` only after
+    /// the file is closed. FTP and local uploads keep their existing copy.
+    pub async fn upload_cancellable(
+        &self,
+        local: &Path,
+        remote: &str,
+        preserve_time: bool,
+        cancel: &CancellationToken,
+    ) -> IdeResult<()> {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
         match self {
-            Self::Sftp(fs) => fs.upload(local, remote, preserve_time).await,
+            Self::Sftp(fs) => fs.upload_cancellable(local, remote, preserve_time, cancel).await,
             Self::Ftp(fs) => fs.upload(local, remote, preserve_time).await,
+            Self::Custom(fs) => fs.upload_cancellable(local, remote, preserve_time, cancel).await,
             Self::Local => {
                 reject_same_file(local, Path::new(remote)).await?;
                 copy_file(local, Path::new(remote)).await?;
@@ -157,6 +225,7 @@ impl RemoteFs {
         match self {
             Self::Sftp(fs) => fs.upload_new(local, remote, cancel).await,
             Self::Ftp(fs) => fs.upload_new(local, remote, cancel).await,
+            Self::Custom(fs) => fs.upload_new(local, remote, cancel).await,
             Self::Local => {
                 let mut input = tokio::fs::File::open(local).await?;
                 let mut output = tokio::fs::OpenOptions::new().write(true).create_new(true).open(remote).await?;
@@ -181,6 +250,7 @@ impl RemoteFs {
         match self {
             Self::Sftp(fs) => fs.symlink(target, link).await,
             Self::Ftp(_) => Err(IdeError::invalid("Cannot create a symbolic link over FTP")),
+            Self::Custom(fs) => fs.symlink(target, link).await,
             #[cfg(unix)]
             Self::Local => Ok(tokio::fs::symlink(target, link).await?),
             #[cfg(not(unix))]
@@ -192,6 +262,7 @@ impl RemoteFs {
         match self {
             Self::Sftp(fs) => fs.create_dir(path).await,
             Self::Ftp(fs) => fs.create_dir(path).await,
+            Self::Custom(fs) => fs.create_dir(path).await,
             Self::Local => Ok(tokio::fs::create_dir(path).await?),
         }
     }
@@ -200,6 +271,7 @@ impl RemoteFs {
         match self {
             Self::Sftp(fs) => fs.download(remote, local).await,
             Self::Ftp(fs) => fs.download(remote, local).await,
+            Self::Custom(fs) => fs.download_cancellable(remote, local, &CancellationToken::new()).await,
             Self::Local => {
                 reject_same_file(Path::new(remote), local).await?;
                 copy_file(Path::new(remote), local).await
@@ -222,6 +294,7 @@ impl RemoteFs {
         match self {
             Self::Sftp(fs) => fs.read_bounded(remote, max_bytes).await,
             Self::Ftp(fs) => fs.read_bounded(remote, max_bytes).await,
+            Self::Custom(fs) => fs.read_bounded(remote, max_bytes).await,
             Self::Local => {
                 let meta = tokio::fs::metadata(remote).await?;
                 if meta.is_dir() {
@@ -245,6 +318,7 @@ impl RemoteFs {
         }
         match self {
             Self::Sftp(fs) => fs.download_cancellable(remote, local, cancel).await,
+            Self::Custom(fs) => fs.download_cancellable(remote, local, cancel).await,
             Self::Ftp(fs) => {
                 let result = tokio::select! {
                     biased;
@@ -279,6 +353,7 @@ impl RemoteFs {
         match self {
             Self::Sftp(fs) => fs.mkdir_all(path).await,
             Self::Ftp(fs) => fs.mkdir_all(path).await,
+            Self::Custom(fs) => fs.mkdir_all(path).await,
             Self::Local => Ok(tokio::fs::create_dir_all(path).await?),
         }
     }
@@ -287,6 +362,7 @@ impl RemoteFs {
         match self {
             Self::Sftp(fs) => fs.remove(path).await,
             Self::Ftp(fs) => fs.remove(path).await,
+            Self::Custom(fs) => fs.remove(path).await,
             Self::Local => {
                 let meta = tokio::fs::symlink_metadata(path).await?;
                 if meta.is_dir() {
@@ -303,6 +379,7 @@ impl RemoteFs {
         match self {
             Self::Sftp(fs) => fs.rename(from, to).await,
             Self::Ftp(fs) => fs.rename(from, to).await,
+            Self::Custom(fs) => fs.rename(from, to).await,
             Self::Local => Ok(tokio::fs::rename(from, to).await?),
         }
     }
@@ -349,6 +426,7 @@ impl RemoteFs {
         match self {
             Self::Sftp(fs) => fs.close().await,
             Self::Ftp(fs) => fs.close().await,
+            Self::Custom(fs) => fs.close().await,
             Self::Local => {}
         }
     }

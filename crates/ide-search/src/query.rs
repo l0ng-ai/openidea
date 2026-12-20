@@ -124,4 +124,18 @@ mod tests {
         assert_eq!(err.message, "Invalid regular expression: unclosed group");
         assert!(compile(&q("foo(", false)).is_ok());
     }
+
+    #[test]
+    fn ascii_word_boundary_of_todo_keywords() {
+        use grep_matcher::Matcher;
+        // The shape `buildTodoQuery` sends: `(?-u:\b)` beside ASCII keyword edges, `\b` beside others.
+        let m = compile(&q(r"((?-u:\b)TODO(?-u:\b)|\bСДЕЛАТЬ\b)", true)).unwrap().matcher;
+        let find = |text: &str| m.find(text.as_bytes()).unwrap().map(|r| (r.start(), r.end()));
+        assert_eq!(find("// TODO修复"), Some((3, 7)));
+        assert_eq!(find("// 修复TODO"), Some((9, 13)));
+        assert_eq!(find("// TODOS"), None);
+        assert_eq!(find("// XTODO"), None);
+        assert_eq!(find("// сделать"), Some((3, 17)));
+        assert_eq!(find("// ПЕРЕСДЕЛАТЬ"), None);
+    }
 }

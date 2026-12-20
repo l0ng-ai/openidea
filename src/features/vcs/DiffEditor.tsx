@@ -34,6 +34,7 @@ import {
 import { useStore } from "zustand";
 import {
   attachDocument,
+  diffEditSideExtensions,
   diffSideExtensions,
   embeddedEditorExtensions,
   revisionSideExtensions,
@@ -62,7 +63,14 @@ import { isRemoteWindow } from "@/platform/remote";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { Button, Icon, IconButton, Select, Spinner, T, isPopupOpen, showContextMenu, type MenuItem } from "@/ui";
 import { registerSoftWrapSurface } from "@/workbench/softWrap";
-import { editorService, notifications, usePaneShown, type EditorInput } from "@/workbench/contributions";
+import {
+  editorService,
+  notifications,
+  registerEditorTabViewTitle,
+  useEditorTabId,
+  usePaneShown,
+  type EditorInput,
+} from "@/workbench/contributions";
 import {
   cachedLanguageFor,
   changedLineGutters,
@@ -78,6 +86,7 @@ import {
   applyChunk,
   arrowControls,
   chunkAt,
+  diffDocument,
   exposeHunkButtons,
   hoverRevert,
   hunkButtons,
@@ -111,6 +120,7 @@ import {
   isWorktree,
   loadSide,
   loadSideMode,
+  isReviewDiff,
   oneSided,
   openDiff,
   readDiffSide,
@@ -143,6 +153,7 @@ import {
   commitLineTarget,
   EXCLUDE_COMMIT_LINES,
   INCLUDE_COMMIT_LINES,
+  inclusionBaseChanged,
   inclusionGutter,
   inclusionIcon,
   toggleFileInclusion,
@@ -193,6 +204,7 @@ interface Views {
   merge: MergeView | null;
   /** The panes' scroll machinery: unpadded panes sync through the changes, padded ones copy their scroll. */
   panes: DiffPanes | null;
+  setIncludable?(enabled: boolean): void;
   applyIndexChange?(chunk: Chunk, source: Side): boolean;
   destroy(): void;
 }
@@ -347,9 +359,13 @@ const NO_CONTRIBUTIONS: DiffViewerContribution[] = [];
 /** A file without a language; one value, so finding none again doesn't rebuild the views. */
 const NO_LANGUAGE: Extension = [];
 
-/** The read-only revision document a `rev` side shows, so its pane navigates like an editor. */
+/**
+ * The read-only revision document a `rev` side shows, so its pane navigates like an editor. The
+ * host keeps one of a revision that moves (HEAD, a branch) on what it names now. An index side has
+ * none: its staged document is that pane's.
+ */
 function revisionUri(side: DiffSide, path: string): string | null {
-  if (side.type !== "rev") return null;
+  if (side.type !== "rev" || isIndex(side)) return null;
   const target = side.path ?? path;
   const repo = repoOf(target);
   if (!repo) return null;
@@ -400,7 +416,7 @@ type Side = "a" | "b";
 type ViewUpdateFn = (u: { docChanged: boolean; selectionSet: boolean }) => void;
 
 /** Esc alone, not while composing text. */
-const plainEscape = (e: KeyboardEvent) =>
+export const plainEscape = (e: KeyboardEvent) =>
   e.key === "Escape" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && !e.nativeEvent.isComposing;
 
 /** Whether `e` is one of the strokes bound to `actionId`. */
@@ -453,6 +469,8 @@ export interface DiffEditorProps {
   onJumpToSource?: () => void;
   /** Closes the diff's editor tab (Esc, IDEA's Close Diff Editor); hosts that aren't tabs leave it out. */
   onClose?: () => void;
+  /** Original input of the enclosing diff tab, when this viewer owns its title. */
+  tabInput?: EditorInput;
   /**
    * A block of the all-in-one diff: as tall as its content (the host scrolls), without the
    * toolbar, side-by-side panes always aligned, and not taking the editor tab's focus.
@@ -542,6 +560,7 @@ export function ResolvedDiffEditor({
 
 function TwoPaneDiff({
   input,
+  tabInput,
   documentOwner,
   toolbarActions,
   onNeighbour,
@@ -572,6 +591,12 @@ function TwoPaneDiff({
     [input_, swapped],
   );
   const { path, left, right } = data;
+  const tabId = useEditorTabId();
+  const swappedTitle = swappedFor === input_ && !input_.title ? diffTitle(data) : undefined;
+  useLayoutEffect(() => {
+    if (tabId && tabInput && swappedTitle !== undefined)
+      return registerEditorTabViewTitle(tabId, tabInput, swappedTitle);
+  }, [tabId, tabInput, swappedTitle]);
   const gitlink = hasGitlink(data);
   const modeLeft = gitModes?.[swapped ? 1 : 0];
   const modeRight = gitModes?.[swapped ? 0 : 1];
@@ -796,6 +821,14 @@ function TwoPaneDiff({
     [reload],
   );
 
+  // Refresh: the host reads a revision pane's document again (no repository event may have come),
+  // then the other sides reload here, through the ref: the diff may have moved on meanwhile.
+  const refresh = async () => {
+    if ((left.type === "rev" && attached?.a) || (right.type === "rev" && attached?.b))
+      await call(commands.vcsRefreshRevisionDocuments()).catch(() => {});
+    await reloadRef.current();
+  };
+
   // Initial load and reload whenever repository state changes (staging, commits…).
   useEffect(() => {
     void reload();
@@ -1001,6 +1034,8 @@ function TwoPaneDiff({
       att?.extension ?? [],
       // The file's open document: quick docs and ⌘/Ctrl-click navigation, as in its editor.
       att ? [diffSideExtensions(att.context()), documentTooltips] : [],
+      // Editable panes edit the document as its editor does: completion, live templates…
+      att && editable ? diffEditSideExtensions(att.context()) : [],
       !att && (key === "a" ? left : right).type === "rev" ? revisionSideExtensions(toWorkingCopy) : [],
       editable ? [stage && key === indexSide ? [] : editableExtensions(), embeddedEditorExtensions(path)] : [],
       diffAnnotations(
@@ -1010,6 +1045,10 @@ function TwoPaneDiff({
       contribs.map((c) => c.extensions?.({ side: notes, unified: viewMode !== "split" }) ?? []),
     ];
     let views: Views;
+    // Committing the last hunk removes the file from status. Swap just the gutter so the
+    // panes keep their selections, expanded lines and scroll positions.
+    const gutterSlot = new Compartment();
+    let gutterControls: (enabled: boolean) => Extension;
     const applyIndexChange = (chunk: Chunk, from: Side): boolean => {
       if (!stage || (!canStageIndex && !canUnstage) || (canUnstage && from === "b")) return false;
       const revert = indexSide === "a" && from === "a";
@@ -1104,6 +1143,12 @@ function TwoPaneDiff({
         highlightChanges ? diffWords : [],
         opts.highlight !== "none" ? movedCodeHighlights(highlightChanges) : [],
       ];
+      gutterControls = (enabled) =>
+        enabled
+          ? inclusionGutter(path, () => merge?.a.state.doc ?? diffDocument(textA), setFileInclusion)
+          : canRevert
+            ? hoverRevert((_v, i) => apply(i, "a"))
+            : [];
       const mv = new MergeView({
         a: {
           doc: textA,
@@ -1134,8 +1179,7 @@ function TwoPaneDiff({
             focusTracker("b"),
             findWatch("b"),
             keepEdits("b"),
-            includable ? inclusionGutter(path, textA, setFileInclusion) : [],
-            canRevert && !includable ? hoverRevert((_v, i) => apply(i, "a")) : [],
+            gutterSlot.of(gutterControls(includable)),
           ],
         },
         parent: host,
@@ -1153,6 +1197,15 @@ function TwoPaneDiff({
       });
       merge = mv;
       panes?.attach(mv);
+      // The left side's document moved on (the host read its revision again): the count and the
+      // include-in-commit gutter's base follow it.
+      const stop = attached.a?.subscribeExternalChanges(() =>
+        queueMicrotask(() => {
+          if (merge !== mv) return;
+          updateChunkInfo(true);
+          mv.b.dispatch({ effects: inclusionBaseChanged.of(null) });
+        }),
+      );
       views = {
         key: builtKey,
         unifiedOnLeft: false,
@@ -1161,6 +1214,8 @@ function TwoPaneDiff({
         merge: mv,
         panes,
         destroy: () => {
+          stop?.();
+          merge = null;
           panes?.destroy();
           mv.destroy();
         },
@@ -1179,6 +1234,12 @@ function TwoPaneDiff({
             else revertUnifiedChunk(view, chunk);
           }
         : undefined;
+      gutterControls = (enabled) =>
+        enabled
+          ? [inclusionGutter(path, (v) => getOriginalDoc(v.state), setFileInclusion, revert), unifiedCommitSelection]
+          : revert
+            ? unifiedRevertGutter(revert)
+            : [];
       const view: EditorView = new EditorView({
         doc: unifiedOnLeft ? textA : textB,
         parent: host,
@@ -1196,12 +1257,7 @@ function TwoPaneDiff({
           keepEdits(main),
           single ? [] : unifiedLineNumbers(unifiedOnLeft),
           indexControls("b"),
-          includable
-            ? inclusionGutter(path, textA, setFileInclusion, revert)
-            : revert
-              ? unifiedRevertGutter(revert)
-              : [],
-          includable ? unifiedCommitSelection : [],
+          gutterSlot.of(gutterControls(includable)),
           highlightChanges ? diffWords : [],
           unifiedChunkRows(unifiedOnLeft, highlightChanges),
           unifiedMergeView({
@@ -1217,12 +1273,14 @@ function TwoPaneDiff({
         ],
       });
       const updateOriginal = (changes: ChangeSet) => {
-        view.dispatch({ effects: originalDocChangeEffect(view.state, changes) });
+        view.dispatch({ effects: [originalDocChangeEffect(view.state, changes), inclusionBaseChanged.of(null)] });
         updateChunkInfo(true);
       };
       const stop = unifiedOnLeft
         ? attached.b?.subscribeExternalChanges(updateOriginal)
-        : indexSide === "a" && stage?.subscribeChanges(updateOriginal);
+        : indexSide === "a"
+          ? stage?.subscribeChanges(updateOriginal)
+          : attached.a?.subscribeExternalChanges(updateOriginal);
       views = {
         key: builtKey,
         unifiedOnLeft,
@@ -1237,18 +1295,25 @@ function TwoPaneDiff({
       };
       if (scrollTop != null) requestAnimationFrame(() => (view.scrollDOM.scrollTop = scrollTop));
     }
-    // The labels and the find bar above side-by-side panes start the right side where its pane
-    // does, wherever the divider (dragged, see UnalignedPanes) and the window put it.
-    const root = rootRef.current;
+    let showingInclusion = includable;
+    views.setIncludable = (enabled) => {
+      if (enabled === showingInclusion) return;
+      showingInclusion = enabled;
+      views.b.dispatch({ effects: gutterSlot.reconfigure(gutterControls(enabled)) });
+      exposeHunkButtons(views.b);
+    };
     if (indexSide) views.applyIndexChange = applyIndexChange;
     if (indexButton || includable || (viewMode === "unified" && canRevert)) {
       if (views.a) exposeHunkButtons(views.a);
       exposeHunkButtons(views.b);
     }
+    // The labels and the find bar above side-by-side panes start the right side where its pane
+    // does, wherever the divider (dragged, see UnalignedPanes) and the window put it.
+    const root = rootRef.current;
     if (root && typeof ResizeObserver !== "undefined") {
       const paneB = views.b.dom;
-      const icons = paneB.querySelector<HTMLElement>(".cm-include-gutter");
       const align = () => {
+        const icons = paneB.querySelector<HTMLElement>(".cm-include-gutter");
         const scale = root.getBoundingClientRect().width / root.offsetWidth || 1;
         const paneLeft = paneB.getBoundingClientRect().left;
         if (views.a)
@@ -1259,7 +1324,8 @@ function TwoPaneDiff({
       const observer = new ResizeObserver(align);
       observer.observe(root);
       observer.observe(paneB);
-      if (icons?.parentElement) observer.observe(icons.parentElement);
+      const gutters = paneB.querySelector(".cm-gutters");
+      if (gutters) observer.observe(gutters);
       align();
       const destroyPanes = views.destroy;
       views.destroy = () => {
@@ -1318,7 +1384,6 @@ function TwoPaneDiff({
     canUnstage,
     updateChunkInfo,
     annotationsKey,
-    includable,
     indexSide,
     indexDoc,
     indexReady,
@@ -1328,6 +1393,8 @@ function TwoPaneDiff({
     viewState,
     fontZoomKey,
   ]);
+
+  useEffect(() => viewsRef.current?.setIncludable?.(includable), [includable]);
 
   useEffect(() => {
     const views = viewsRef.current;
@@ -1375,9 +1442,9 @@ function TwoPaneDiff({
 
   // The editor area focuses the tab's host (`[data-editor-focus]`), e.g. after F7 opened the next
   // file: hand that focus on to the diff, so its keymap and Jump to Source apply right away.
-  useEffect(() => {
+  useLayoutEffect(() => {
     // The blocks of an all-in-one diff share one tab: none takes its focus.
-    const host = fit ? null : rootRef.current?.closest<HTMLElement>("[data-editor-focus]");
+    const host = fit || !shown ? null : rootRef.current?.closest<HTMLElement>("[data-editor-focus]");
     const views = viewsRef.current;
     if (!host || !views) return;
     const forward = () => (focusedSide.current === "a" && views.a ? views.a : views.b).focus();
@@ -1387,7 +1454,7 @@ function TwoPaneDiff({
     host.addEventListener("focus", onFocus);
     if (document.activeElement === host) forward();
     return () => host.removeEventListener("focus", onFocus);
-  }, [viewsGen, fit]);
+  }, [viewsGen, fit, shown]);
 
   useEffect(
     () => () => {
@@ -2087,8 +2154,10 @@ function TwoPaneDiff({
   const editedB = edited[originOf("b", swapped)];
   const contentsA = attached?.a?.contents();
   const contentsB = attached?.b?.contents();
-  const attachedEolA = attached?.a?.lineEnding();
-  const attachedEolB = attached?.b?.lineEnding();
+  // Through the documents' store: a side's line separator can change without its text (the host
+  // read a moved revision again), and the badges and notices follow it.
+  const attachedEolA = useDocMeta((s) => attached?.a && (s[attached.a.path]?.lineEnding ?? attached.a.lineEnding()));
+  const attachedEolB = useDocMeta((s) => attached?.b && (s[attached.b.path]?.lineEnding ?? attached.b.lineEnding()));
   const liveA = !!attached?.a || stagedA;
   const liveB = !!attached?.b || stagedB;
   const indexText = indexState.text;
@@ -2344,7 +2413,7 @@ function TwoPaneDiff({
             icon="refresh"
             title="Refresh"
             size="small"
-            onClick={() => void (gitlink ? refreshNow() : reload())}
+            onClick={() => void (gitlink ? refreshNow() : refresh())}
           />
           <div className={styles.statusTools}>
             <span className={styles.count}>
@@ -2397,7 +2466,7 @@ function TwoPaneDiff({
                 onClick={() => void showInExternalTool()}
               />
             )}
-            {getAction("vcs.showDiffInNewWindow") && auxiliaryWindow()?.kind !== "diff" && (
+            {!isReviewDiff(data) && getAction("vcs.showDiffInNewWindow") && auxiliaryWindow()?.kind !== "diff" && (
               <IconButton
                 icon="external-link"
                 title="Show Diff in New Window"

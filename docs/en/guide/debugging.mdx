@@ -122,11 +122,12 @@ These commands are in the **Run** menu and on the Debug tool window toolbar.
 
 While the program is suspended:
 
-- The **Variables** view shows the variables of the selected frame. Right-click a value for **Set Value…** (`F2`), **Copy Value**, **Compare Value with Clipboard** (a diff of the clipboard against the full value), **Copy Name**, **Jump to Source** (`F4`) and **Add to Watches**.
-- **Watches** appear at the top of the Variables view and are re-evaluated on every stop and frame change. Add one with **Add to Watches**; remove it with **Remove Watch**, or all of them with **Remove All Watches**.
+- The **Variables** view shows the variables of the selected frame. Right-click a value for **Set Value…** (`F2`), **Copy Value**, **Compare Value with Clipboard** (a diff of the clipboard against the full value), **Copy Name**, **Evaluate Expression…**, **Jump to Source** (`F4`), **Jump to Type Source** (`⇧F4` / `Shift+F4`: the declaration of an object value's type) and **Add to Watches**.
+- In JVM sessions, right-click an object instance and choose **Mark Object…** (`F3` / `F11`) to attach a session-scoped label (`[label]`) shown wherever that instance appears (Variables, Watches, evaluation results, inline values, hover tooltips, Memory instances and Stream Trace). Choose **Unmark Object** (`F3` / `F11`) to remove it.
+- **Watches** appear at the top of the Variables view and are re-evaluated on every stop and frame change. Add one with **Add to Watches**; remove it with **Remove Watch**, or all of them with **Remove All Watches**. Reorder them with **Move Watch Up** (`⌥⇧↑` / `Alt+Shift+Up`) and **Move Watch Down** (`⌥⇧↓` / `Alt+Shift+Down`) in a watch's context menu.
 - Hovering a variable in the editor shows its value. `⌥`-click (`Alt`-click) or **Quick Evaluate Expression** (`⌘⌥F8` / `Ctrl+Alt+F8`) evaluates the expression under the mouse or the selection.
 - Values of local variables are shown inline after the lines that use them.
-- **Evaluate Expression…** (`⌥F8` / `Alt+F8`) opens a dialog that evaluates any expression in the selected frame, keeps a history, and can add the expression to watches.
+- **Evaluate Expression…** (`⌥F8` / `Alt+F8`) opens a dialog that evaluates any expression in the selected frame, keeps a history, and can add the expression to watches. It starts with the selection or the expression at the caret, or, from the Variables view, the selected value's expression.
 
 Expressions use the language of the program and are evaluated by the debug adapter, so what you can write depends on the adapter.
 

@@ -120,8 +120,8 @@ needed** — both machines only need outbound internet access.
 
 ## Switching from P2P back to SSH
 
-When you return to a local network, connect to a corporate VPN, or need SFTP file transfers, you can switch a live P2P
-window back to SSH. The SSH configuration must reach the same running server.
+When you return to a local network or connect to a corporate VPN, you can switch a live P2P window back to SSH. The
+SSH configuration must reach the same running server.
 
 1. Click the bottom-left **`P2P: <host>`** status bar badge.
 2. Choose **Switch to SSH (`<config>`)** (if already linked via Path A or **Settings › Tools › Remote Development ›
@@ -138,6 +138,17 @@ When a P2P connection falls back to a relay instead of direct UDP, the bottom-le
 with a warning tint (and switches automatically back to **`P2P: <host>`** if direct UDP hole punching succeeds).
 Hovering over the badge displays whether the active transport is **Direct P2P**, **Custom relay**, or **Public relay**,
 along with the current round-trip time (RTT).
+
+## Remote Host file browser & transfers
+
+Paired P2P hosts appear as **`P2P: <host>`** in the **Remote Host** tool window alongside Deployment servers and direct
+**`SSH: <host>`** targets (or via **Browse P2P Host…** from Find Action).
+
+- Navigate any directory (`↑`, `~`, or an editable path), open remote files in the editor (saving uploads back over
+  P2P), create folders, rename, delete, upload files/folders (including drag-and-drop), download to a local folder, and
+  drag files out to Finder on macOS — all streamed over the multiplexed iroh QUIC connection without SSH.
+- When a P2P host is linked to an SSH configuration, **Start SSH Session in Directory** is available in its context menu.
+- Requires `openidea-server` to be running on the remote host (e.g. `openidea-server --serve` or an active daemon).
 
 ## Port forwarding, trust boundary & custom relays
 

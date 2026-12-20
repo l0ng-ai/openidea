@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
 
 const cancelTaskCommand = vi.hoisted(() => vi.fn(async (_id: number) => true));
@@ -29,6 +30,7 @@ function deferred() {
 
 afterEach(() => {
   useTasks.setState({ tasks: [], indexing: null });
+  useProject.setState({ project: null, lightEdit: false });
   useRemote.setState({ session: null, lost: null });
   isTauriMock.mockReturnValue(false);
   activeTasksCommand.mockResolvedValue([]);
@@ -110,9 +112,10 @@ describe("remote task lifetime", () => {
         cancellable: false,
       };
       upsertTask({ ...backendTask, id: "client-task" });
+      upsertTask({ ...backendTask, id: "plugin:7", title: "Plugin work" });
       emitLocalIdeEvent({ ...backendTask, id: 1 });
       vi.advanceTimersByTime(500);
-      expect(useTasks.getState().tasks.map((t) => t.id)).toEqual(["client-task", 1]);
+      expect(useTasks.getState().tasks.map((t) => t.id)).toEqual(["client-task", "plugin:7", 1]);
       emitLocalIdeEvent({ ...backendTask, id: 2 });
       setIndexing(true, 1, 1);
 
@@ -125,6 +128,23 @@ describe("remote task lifetime", () => {
       emitLocalIdeEvent({ ...backendTask, id: 1, title: "New backend task" });
       vi.advanceTimersByTime(500);
       expect(useTasks.getState().tasks.map((t) => t.id)).toEqual(["client-task", 1]);
+    } finally {
+      uninstall();
+    }
+  });
+
+  it("clears project indexing state when closing a project without a trailing backend event", () => {
+    useProject.setState({ project: { name: "a", root: "/a", trusted: true, isGit: false, settings: {} } as never });
+    const uninstall = installTaskEvents();
+    try {
+      upsertTask({ id: "tools:gopls", title: "Installing gopls", message: null, fraction: null, done: false });
+      setIndexing(true, 12, 34);
+      expect(useTasks.getState().indexing).toEqual({ files: 12, symbols: 34 });
+      expect(useTasks.getState().tasks.map((t) => t.id)).toEqual(["tools:gopls", "indexing"]);
+
+      useProject.setState({ project: null });
+      expect(useTasks.getState().indexing).toBeNull();
+      expect(useTasks.getState().tasks.map((t) => t.id)).toEqual(["tools:gopls"]);
     } finally {
       uninstall();
     }

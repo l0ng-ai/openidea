@@ -312,6 +312,7 @@ fn maven_launch_classpath_uses_the_runner_jdk_classifier() {
         &model,
         root,
         false,
+        false,
         None,
         &root.join("classpath-cache"),
         &ide_core::CancellationToken::new(),
@@ -435,6 +436,7 @@ async fn android_gradle_sync() {
         "languages.android.buildVariants".into(),
         r#"{":app":"paidRelease"}"#.into(),
     )
+    .await
     .unwrap();
     let roots = ops::project::project_roots(&p.host, WINDOW).unwrap().roots;
     assert_eq!(kind(&roots, "app/src/paid/kotlin"), Some(RootKind::Source));

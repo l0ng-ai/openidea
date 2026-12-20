@@ -1,6 +1,7 @@
 /** Metrics state shared by the status item, its popup and the dev overlay. */
 import { create } from "zustand";
 import { call, commands, isTauri, type AppMetrics, type ClearCachesResult } from "@/platform/ipc";
+import { maybeEditorService } from "@/workbench/contributions";
 
 interface PerfState {
   metrics: AppMetrics | null;
@@ -31,6 +32,7 @@ export async function refreshMetrics(): Promise<number | null> {
 }
 
 export async function clearCaches(): Promise<ClearCachesResult | null> {
+  maybeEditorService()?.releaseCaches?.();
   if (!isTauri()) return null;
   const result = await call(commands.clearCaches());
   void refreshMetrics();

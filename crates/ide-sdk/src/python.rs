@@ -501,10 +501,43 @@ pub(crate) fn has_pip(python: &Path) -> bool {
 }
 
 fn installer(python: &Path) -> IdeResult<Installer> {
+    let uv = ide_core::tool_path::find_command("uv", &crate::exec::search_path(), Path::new(""));
+    let dirs = ["UV_INSTALL_DIR", "UV_UNMANAGED_INSTALL"]
+        .into_iter()
+        .filter_map(ide_core::process::host_var_os)
+        .map(PathBuf::from);
+    // A desktop launch may have a different HOME or predate the installer's PATH update.
+    #[cfg(windows)]
+    let dirs = dirs
+        .chain(dirs::home_dir().into_iter().flat_map(|h| [h.join(".local/bin"), h.join("scoop/shims")]))
+        .chain(dirs::data_local_dir().map(|d| d.join("Microsoft/WinGet/Links")));
+    installer_with(python, uv, dirs)
+}
+
+pub(crate) fn installer_with(
+    python: &Path,
+    uv: Option<PathBuf>,
+    install_dirs: impl IntoIterator<Item = PathBuf>,
+) -> IdeResult<Installer> {
+    let venv = venv_of(python);
+    let uv = uv.or_else(|| {
+        install_dirs.into_iter().filter(|dir| dir.is_absolute()).find_map(|dir| {
+            let path = std::env::join_paths([dir]).ok()?;
+            ide_core::tool_path::find_command("uv", &path, Path::new(""))
+        })
+    });
+    // A venv uv created is managed with uv even when it was seeded with pip; any other
+    // interpreter keeps its own pip (and pip.conf) first.
+    if let (Some(home), Some(uv)) = (venv, &uv)
+        && std::fs::read_to_string(home.join("pyvenv.cfg"))
+            .is_ok_and(|cfg| cfg.lines().any(|line| line.split_once('=').is_some_and(|(key, _)| key.trim() == "uv")))
+    {
+        return Ok(Installer::Uv(uv.clone()));
+    }
     if has_pip(python) {
         return Ok(Installer::Pip);
     }
-    if let Some(uv) = which("uv") {
+    if let Some(uv) = uv {
         return Ok(Installer::Uv(uv));
     }
     Err(IdeError::unavailable(format!(

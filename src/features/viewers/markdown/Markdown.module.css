@@ -1,3 +1,21 @@
+.draft {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+.draftHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--border);
+}
+.draftHeader .layoutActions {
+  margin-left: auto;
+}
 .split {
   flex: 1;
   min-height: 0;
@@ -61,6 +79,7 @@
 }
 .preview {
   composes: surface from "../../../styles/BackgroundImage.module.css";
+  composes: prose from "./MarkdownProse.module.css";
   contain: strict;
   flex: 1;
   min-height: 0;
@@ -77,11 +96,6 @@
      --fg would be black-on-black here. */
   --background-image-surface: var(--bg-editor, var(--bg-app));
   background-color: var(--background-image-surface);
-  color: var(--fg-editor, var(--fg));
-  font-family: var(--font-ui);
-  font-size: calc(var(--markdown-preview-font-size, 14px) + var(--markdown-font-zoom, 0px));
-  line-height: 1.6;
-  overflow-wrap: break-word;
 }
 .previewStatus {
   position: absolute;
@@ -118,11 +132,6 @@
 .preview[data-constrain-blocks] > :global([data-preview-blocks]) {
   overflow-x: clip;
 }
-.preview :global(h1),
-.preview :global(h2) {
-  padding-bottom: 0.3em;
-  border-bottom: 1px solid var(--border-strong);
-}
 .preview :global([role="doc-footnote"]) {
   display: flex;
   gap: var(--space-2);
@@ -133,63 +142,8 @@
 .preview :global([role="doc-footnote"] > div > :last-child) {
   margin-block-end: 0;
 }
-.preview :global(h1),
-.preview :global(h2),
-.preview :global(h3),
-.preview :global(h4),
-.preview :global(h5),
-.preview :global(h6) {
-  margin: 1.2em 0 0.6em;
-  color: var(--fg-editor, var(--fg-strong));
-  line-height: 1.25;
-}
-.preview :global(h1) {
-  font-size: 1.9em;
-}
-.preview :global(h2) {
-  font-size: 1.5em;
-}
-.preview :global(h3) {
-  font-size: 1.25em;
-}
 .preview > :global([data-preview-blocks]) > :global(div:first-child) > :first-child {
   margin-top: 0;
-}
-.preview :global(p),
-.preview :global(ul),
-.preview :global(ol),
-.preview :global(blockquote),
-.preview :global(pre),
-.preview :global(table) {
-  margin: 0 0 1em;
-}
-.preview :global(a) {
-  color: var(--link);
-  text-decoration: none;
-  cursor: pointer;
-}
-.preview :global(a:hover) {
-  color: var(--link-hover);
-  text-decoration: underline;
-}
-.preview :global(code) {
-  font-family: var(--font-mono);
-  font-size: 0.9em;
-  padding: 0.1em 0.35em;
-  border-radius: var(--radius-small);
-  background: var(--bg-editor-inline, var(--bg-elev));
-}
-.preview :global(pre) {
-  padding: 10px 12px;
-  border-radius: var(--radius-control);
-  background: var(--bg-editor-inline, var(--bg-elev));
-  overflow: auto;
-  line-height: 1.45;
-}
-.preview :global(pre code) {
-  padding: 0;
-  background: none;
-  font-size: 0.93em;
 }
 .codeBlock {
   position: relative;
@@ -214,7 +168,6 @@
   border-radius: var(--radius-small);
   background: var(--bg-elev);
   color: var(--fg-secondary);
-  cursor: pointer;
   opacity: 0;
   pointer-events: none;
   -webkit-user-select: none;
@@ -237,12 +190,6 @@
 .codeCopy[data-copied] {
   color: var(--success);
 }
-.preview :global(blockquote) {
-  padding: 0 1em;
-  border-left: 3px solid var(--border-strong);
-  color: var(--fg-editor, var(--fg-secondary));
-  opacity: 0.8;
-}
 .preview :global([data-math-svg]) {
   position: relative;
 }
@@ -259,31 +206,6 @@
   overflow: hidden;
   clip-path: inset(50%);
   user-select: none;
-}
-.preview :global(table) {
-  display: block;
-  width: max-content;
-  max-width: 100%;
-  overflow-x: auto;
-  border-collapse: collapse;
-}
-.preview :global(th),
-.preview :global(td) {
-  padding: 4px 10px;
-  border: 1px solid var(--border-strong);
-  overflow-wrap: normal;
-}
-.preview :global(td code),
-.preview :global(td a) {
-  overflow-wrap: anywhere;
-}
-.preview :global(th) {
-  background: var(--bg-editor-inline, var(--bg-elev));
-}
-.preview :global(hr) {
-  border: none;
-  border-top: 1px solid var(--border-strong);
-  margin: 1.5em 0;
 }
 .preview :global([role="doc-endnotes"] > hr) {
   margin-block-end: 2.5em;
@@ -358,6 +280,21 @@
   min-width: 16px;
   min-height: 16px;
   outline: 1px dashed var(--border-strong);
+}
+.loadImage {
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: var(--bg-elev);
+  color: var(--fg-secondary);
+  font: inherit;
+}
+.loadImage:hover {
+  background: var(--bg-toolbar-hover);
+}
+.loadImage:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 /* Mermaid diagrams: the source stays until the diagram is drawn, and next to an error. */
@@ -582,7 +519,7 @@
   background: var(--bg-editor-inline, var(--bg-elev));
 }
 .preview :global(details > summary) {
-  cursor: pointer;
+  cursor: default;
   font-weight: 600;
   color: var(--fg-editor, var(--fg-strong));
 }

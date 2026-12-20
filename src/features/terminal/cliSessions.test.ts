@@ -5,6 +5,8 @@
  * closing ends the PTY.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useProject } from "@/platform/project";
+import { useEditorTabTitles } from "@/workbench/contributions";
 import { useClis } from "./cli";
 import { TerminalSession } from "./session";
 import {
@@ -80,6 +82,26 @@ describe("terminal editor sessions", () => {
     await feed("\x1b]0;claude\x07");
     expect(toolWindow).not.toHaveBeenCalled();
     expect(useClis.getState().sessions["cli:moved"]?.appTitle).toBe("claude");
+  });
+
+  it("re-renders the editor tab titles only when the title the tab shows can change", async () => {
+    useProject.setState({ settings: { terminal: { appTitleAsTabName: "always" } } as never });
+    try {
+      const feed = await start(startCli("cli:titled", "/repo", ""));
+      const revision = () => useEditorTabTitles.getState().revision;
+      const before = revision();
+      await feed("\x1b]0;Test Title\x07");
+      expect(useClis.getState().sessions["cli:titled"]?.appTitle).toBe("Test Title");
+      expect(revision()).toBe(before + 1);
+      // Output that leaves the title alone does not touch the tab strip.
+      await feed("hello\r\n");
+      await feed("\x1b]0;Test Title\x07");
+      expect(revision()).toBe(before + 1);
+      await feed("\x1b]2;pi\x07");
+      expect(revision()).toBe(before + 2);
+    } finally {
+      useProject.setState({ settings: null });
+    }
   });
 
   it("runs the saved command as the login shell's first input", async () => {

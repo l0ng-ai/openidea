@@ -2,11 +2,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import type { Editor } from "@tiptap/react";
 import { _addEditor, _removeEditor, type TextEditorHandle } from "@/editor/api";
 import { useProject } from "@/platform/project";
 import { imageUrl } from "../../previewImages";
 import { SELECTION_MATCH_HIGHLIGHT } from "../highlight";
 import { useLiveMarkdown } from "../live";
+import { renderMermaidSvg } from "../mermaid";
+import { PREVIEW_SOURCE_EDIT_DELAY } from "../previewTasks";
 import { MarkdownRichEditor } from "./MarkdownRichEditor";
 
 vi.mock("../mermaid", () => ({
@@ -68,6 +71,7 @@ afterEach(() => {
   useProject.setState({ settings: null });
   window.getSelection()?.removeAllRanges();
   vi.clearAllMocks();
+  vi.useRealTimers();
 });
 
 describe("MarkdownRichEditor (TipTap strictly-Markdown WYSIWYG)", () => {
@@ -146,6 +150,75 @@ describe("MarkdownRichEditor (TipTap strictly-Markdown WYSIWYG)", () => {
     });
   });
 
+  it("keeps the current Mermaid SVG through debounce and a failed render", async () => {
+    const first = "graph LR\nA --> B";
+    const invalid = "graph LR\nA -->";
+    const fixed = "graph LR\nA --> C";
+    const { rendered } = mountBackedEditor(`\`\`\`mermaid\n${first}\n\`\`\`\n`);
+    const svg = () => rendered.container.querySelector("svg[data-test-mermaid]");
+    await waitFor(() => expect(svg()?.textContent).toBe(first));
+    const original = svg();
+    const { editor } = screen.getByLabelText("Rich Markdown editor") as HTMLElement & { editor: Editor };
+    const edit = (before: string, after: string) =>
+      act(() => editor.view.dispatch(editor.state.tr.insertText(after, 1, 1 + before.length)));
+    vi.useFakeTimers();
+    vi.mocked(renderMermaidSvg).mockResolvedValueOnce({ error: "Invalid diagram" });
+
+    edit(first, invalid);
+    await act(() => vi.advanceTimersByTimeAsync(PREVIEW_SOURCE_EDIT_DELAY - 1));
+    expect(renderMermaidSvg).toHaveBeenCalledTimes(1);
+    expect(svg()).toBe(original);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(screen.getByRole("alert")).toHaveTextContent("Invalid diagram");
+    expect(svg()).toBe(original);
+
+    edit(invalid, fixed);
+    expect(svg()).toBe(original);
+    await act(() => vi.advanceTimersByTimeAsync(PREVIEW_SOURCE_EDIT_DELAY));
+    expect(svg()?.textContent).toBe(fixed);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it.each([
+    { label: "Inline math TeX", initial: "Formula $x^2$.\n", updated: "Formula $y^3$.\n", mode: "inline" },
+    { label: "Display math TeX", initial: "$$\nx^2\n$$\n", updated: "$$\ny^3\n$$\n", mode: "display" },
+  ])(
+    "focuses $label and keeps the last valid render until a new result is ready",
+    async ({ label, initial, updated, mode }) => {
+      const { view, rendered } = mountBackedEditor(initial);
+      const equation = () => rendered.container.querySelector(`[data-md-math="${mode}"]`);
+      const displayedSource = () => equation()?.querySelector('annotation[encoding="application/x-tex"]')?.textContent;
+      await waitFor(() => expect(displayedSource()).toBe("x^2"));
+      vi.useFakeTimers();
+      fireEvent.click(equation()!);
+
+      const input = screen.getByLabelText<HTMLInputElement | HTMLTextAreaElement>(label);
+      expect(input).toHaveFocus();
+      expect([input.value, input.selectionStart, input.selectionEnd]).toEqual(["x^2", 3, 3]);
+      fireEvent.change(input, { target: { value: "\\frac{" } });
+      await act(() => vi.advanceTimersByTimeAsync(PREVIEW_SOURCE_EDIT_DELAY));
+      expect(displayedSource()).toBe("x^2");
+
+      fireEvent.change(input, { target: { value: "y^3" } });
+      await act(() => vi.advanceTimersByTimeAsync(PREVIEW_SOURCE_EDIT_DELAY - 1));
+      expect(displayedSource()).toBe("x^2");
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(displayedSource()).toBe("y^3");
+
+      fireEvent.keyDown(input, { key: "Escape" });
+      expect(equation()?.closest("button")).toHaveFocus();
+      fireEvent.click(equation()!);
+      const reopened = screen.getByLabelText<HTMLInputElement | HTMLTextAreaElement>(label);
+      expect(reopened.value).toBe("x^2");
+      expect(displayedSource()).toBe("x^2");
+
+      fireEvent.change(reopened, { target: { value: "y^3" } });
+      fireEvent.keyDown(reopened, { key: "Enter", metaKey: mode === "display" });
+      expect(equation()?.closest("button")).toHaveFocus();
+      expect(view.state.doc.toString()).toBe(updated);
+    },
+  );
+
   it("loads a local relative image once without re-triggering imageUrl in a render loop", async () => {
     const svgDataUrl = "data:image/svg+xml;base64,PHN2Zy8+";
     const resolved = Promise.resolve(svgDataUrl);
@@ -220,6 +293,62 @@ describe("MarkdownRichEditor (TipTap strictly-Markdown WYSIWYG)", () => {
       expect(wrap).not.toBeNull();
       expect(wrap?.style.getPropertyValue("--image-width")).toBe("1540px");
     });
+  });
+
+  it("previews a drag at the displayed zoom, cancels cleanly, and commits only on release", async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"></svg>';
+    vi.mocked(imageUrl).mockResolvedValue(`data:image/svg+xml;base64,${btoa(svg)}`);
+    const source = '![Diagram](./flow.svg "Steps")\n';
+    const { view } = mountBackedEditor(source);
+    const handle = await screen.findByRole("slider", { name: "Image width (px)" });
+    const image = screen.getByRole("img", { name: "Diagram" });
+    const wrap = image.closest<HTMLElement>("[data-natural-width]")!;
+    // The 800px original is fitted to a 400px column, then zoomed to 150%.
+    vi.spyOn(image, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 600, 300));
+    Object.defineProperty(image.closest("p")!, "clientWidth", { value: 400 });
+    handle.style.setProperty("--markdown-zoom-scale", "1.5");
+    handle.setPointerCapture = vi.fn();
+    const start = { pointerId: 1, button: 0, clientX: 600, clientY: 300 };
+    const end = { ...start, clientX: 450, clientY: 225 };
+
+    fireEvent.pointerDown(handle, start);
+    fireEvent.pointerMove(handle, end);
+    expect(wrap.style.getPropertyValue("--image-width")).toBe("300px");
+    expect(view.state.doc.toString()).toBe(source);
+    fireEvent.pointerCancel(handle, end);
+    expect(wrap.style.getPropertyValue("--image-width")).toBe("800px");
+    expect(view.state.doc.toString()).toBe(source);
+
+    fireEvent.pointerDown(handle, start);
+    fireEvent.pointerMove(handle, { ...start, clientX: 900 });
+    fireEvent.pointerUp(handle, { ...start, clientX: 900 });
+    expect(view.state.doc.toString()).toBe(source);
+
+    fireEvent.pointerDown(handle, start);
+    fireEvent.pointerMove(handle, end);
+    fireEvent.pointerUp(handle, end);
+    expect(view.state.doc.toString()).toBe('<img src="./flow.svg" alt="Diagram" title="Steps" width="300">\n');
+    expect(imageUrl).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(view.state.doc.toString()).toBe(source);
+  });
+
+  it("shows saved widths without enabling edits or loading remote images in read-only files", async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"></svg>';
+    vi.mocked(imageUrl).mockResolvedValue(`data:image/svg+xml;base64,${btoa(svg)}`);
+    const source = [
+      '<img src="diagram.svg" alt="Diagram" width="200">',
+      "",
+      '<img src="https://example.com/cover.png" alt="Cover" width="160">',
+      "",
+    ].join("\n");
+    const { view } = mountBackedEditor(source, true);
+    const image = await screen.findByRole("img", { name: "Diagram" });
+    expect(image.closest<HTMLElement>("[data-natural-width]")?.style.getPropertyValue("--image-width")).toBe("200px");
+    expect(screen.queryByRole("slider")).toBeNull();
+    expect(screen.queryByRole("img", { name: "Cover" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Load image from example.com" })).toBeInTheDocument();
+    expect(view.state.doc.toString()).toBe(source);
   });
 
   it("highlights matching occurrences when selecting a word in Live Preview according to highlightSelection", async () => {

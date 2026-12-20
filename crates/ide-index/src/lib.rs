@@ -119,6 +119,20 @@ pub struct ProjectIndex {
     root: PathBuf,
 }
 
+/// Files that differ between the disk and the index ([`ProjectIndex::disk_changes`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DiskChanges {
+    pub created: Vec<PathBuf>,
+    pub modified: Vec<PathBuf>,
+    pub removed: Vec<PathBuf>,
+}
+
+impl DiskChanges {
+    pub fn is_empty(&self) -> bool {
+        self.created.is_empty() && self.modified.is_empty() && self.removed.is_empty()
+    }
+}
+
 /// Folders indexed alongside the internal state root.
 #[derive(Clone, Default, PartialEq)]
 pub struct IndexRoots {
@@ -285,7 +299,7 @@ impl ProjectIndex {
                     continue;
                 }
                 out.push(ClassDecl {
-                    path: entry.path.clone(),
+                    path: entry.path.to_path_buf(),
                     name: data.syms.name(i).to_owned(),
                     range: data.syms.range(i),
                     bases: data.syms.bases(i).split('\0').filter(|b| !b.is_empty()).map(str::to_owned).collect(),
@@ -315,7 +329,7 @@ impl ProjectIndex {
             .flatten()
             .filter(|f| !f.ignored && matches(&f.path))
             .take(limit)
-            .map(|f| f.path.clone())
+            .map(|f| f.path.to_path_buf())
             .collect()
     }
 
@@ -334,7 +348,7 @@ impl ProjectIndex {
         let mut files: Vec<_> =
             data.slots_named(name).iter().filter_map(|&slot| data.files[slot as usize].as_ref()).collect();
         files.sort_by(|a, b| a.rel.len().cmp(&b.rel.len()).then_with(|| a.rel.cmp(&b.rel)));
-        files.into_iter().map(|file| file.path.clone()).collect()
+        files.into_iter().map(|file| file.path.to_path_buf()).collect()
     }
 
     /// Exact source candidates for a bounded lookup. Refuse a crowded basename
@@ -350,7 +364,7 @@ impl ProjectIndex {
                 .iter()
                 .filter_map(|&slot| data.files[slot as usize].as_ref())
                 .filter(|file| !file.ignored)
-                .map(|file| file.path.clone())
+                .map(|file| file.path.to_path_buf())
                 .collect(),
         )
     }
@@ -369,14 +383,14 @@ impl ProjectIndex {
                     .iter()
                     .flatten()
                     .filter(|file| !file.ignored && file.path.file_name().is_some_and(|n| names.contains(n)))
-                    .map(|file| file.path.clone())
+                    .map(|file| file.path.to_path_buf())
                     .collect();
             };
             for &slot in data.slots_named(name_str) {
                 if let Some(file) = data.files[slot as usize].as_ref()
                     && !file.ignored
                 {
-                    out.push(file.path.clone());
+                    out.push(file.path.to_path_buf());
                 }
             }
         }
@@ -447,7 +461,7 @@ impl ProjectIndex {
             if let Ok(rel) = file.path.strip_prefix(dir)
                 && matches(rel)
             {
-                out.push(file.path.clone());
+                out.push(file.path.to_path_buf());
                 if out.len() >= limit {
                     break;
                 }
@@ -543,6 +557,49 @@ impl ProjectIndex {
         }
     }
 
+    /// What changed on disk at or below `paths` since the index last saw it: files it has not
+    /// indexed, files whose size or modification time moved, and indexed files that are gone.
+    /// Reload from Disk compares against it to find the changes a watcher missed (events the OS
+    /// dropped). Leaves VCS-ignored files out and walks on the calling thread; the index itself
+    /// is not updated, so the changes can be reported through the watcher like any other.
+    pub fn disk_changes(&self, paths: &[PathBuf]) -> DiskChanges {
+        let filter = self.shared.filter();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut out = DiskChanges::default();
+        let mut seen = HashSet::new();
+        for path in paths {
+            let Some(path) = self.normalize(path) else { continue };
+            let (found, complete) = filter.walk_checked(&path, &cancel);
+            let data = self.shared.data.read();
+            for f in found {
+                if f.ignored || !seen.insert(f.path.clone()) {
+                    continue;
+                }
+                match data.get(&f.path) {
+                    None => out.created.push(f.path),
+                    Some(entry) if entry.stale_for(&f) => out.modified.push(f.path),
+                    Some(_) => {}
+                }
+            }
+            // After an unreadable entry, a file missing from the walk may still be on disk.
+            if complete {
+                out.removed.extend(
+                    data.files
+                        .iter()
+                        .flatten()
+                        .filter(|e| !e.ignored && e.path.starts_with(&path) && !seen.contains(&*e.path))
+                        .filter(|e| std::fs::symlink_metadata(&e.path).is_err())
+                        .map(|e| e.path.to_path_buf()),
+                );
+            }
+        }
+        for list in [&mut out.created, &mut out.modified, &mut out.removed] {
+            list.sort();
+            list.dedup();
+        }
+        out
+    }
+
     /// Refreshes ignore matchers and indexed entries in the affected subtrees.
     pub fn ignore_rules_changed(&self, dirs: &[PathBuf]) {
         let filter = self.shared.filter();
@@ -618,10 +675,11 @@ impl ProjectIndex {
     /// Blocking; call off the UI thread.
     pub fn compact(&self) {
         self.shared.data.write().shrink();
-        if let Some(store) = &self.shared.store
-            && let Err(e) = store.compact()
-        {
-            tracing::debug!("index compact: {e}");
+        if let Some(store) = &self.shared.store {
+            if let Err(e) = store.compact() {
+                tracing::debug!("index compact: {e}");
+            }
+            store.release_db();
         }
     }
 
@@ -730,7 +788,7 @@ pub mod bench_support {
                 let (entry, symbols) = FileEntry::new(PathBuf::from("/bench").join(&rel), rel, record);
                 data.insert(entry, symbols);
             }
-            let recent = data.paths().take(MAX_RECENT).cloned().collect();
+            let recent = data.paths().take(MAX_RECENT).map(Path::to_path_buf).collect();
             Self { data, recent }
         }
 

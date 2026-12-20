@@ -63,7 +63,7 @@ export const DEFAULT_LOG_OPTIONS: LogOptions = {
   noMerges: false,
   collapseLinear: false,
   compactRefs: true,
-  tagNames: true,
+  tagNames: false,
   longEdges: false,
   commitTimestamp: false,
   refsOnLeft: false,

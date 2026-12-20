@@ -122,6 +122,21 @@ for (const multi of [false, true]) {
   }
 }
 
+for (const multi of [false, true]) {
+  const repositories = multi ? "multiple repositories" : "one repository";
+  test(`Cmd+Shift+K focuses Push once it is enabled for ${repositories}, and Enter pushes`, async ({
+    workbench: page,
+  }) => {
+    const editor = await openFromTree(page, "build.gradle.kts");
+    await editor.locator(".cm-content").focus();
+    const { dialog } = await openPushDialog(page, { outgoing: true, multi, keyboard: true });
+    await expect(dialog.getByRole("button", { name: "Push", exact: true })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(dialog).toHaveCount(0);
+    await expect.poll(() => ipcCalls(page, "vcs_remote")).toHaveLength(multi ? 2 : 1);
+  });
+}
+
 test("Cmd+Enter cannot confirm Push with an invalid target branch", async ({ workbench: page }) => {
   const { dialog, input } = await openPushDialog(page);
   await input.fill("invalid..branch");

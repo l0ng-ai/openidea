@@ -207,6 +207,25 @@ impl WindowGroups {
         group.members = members;
         Ok(())
     }
+
+    /// Replaces `old` with `new` in place while preserving tab order and selection.
+    pub fn replace_member(&mut self, old: &str, new: &str) -> bool {
+        let Some(group) = self.groups.iter_mut().find(|g| g.members.iter().any(|m| m == old)) else {
+            return false;
+        };
+        if old != new && group.members.iter().any(|m| m == new) {
+            return false;
+        }
+        for member in &mut group.members {
+            if member == old {
+                *member = new.to_owned();
+            }
+        }
+        if group.selected == old {
+            group.selected = new.to_owned();
+        }
+        true
+    }
 }
 
 /// One entry of the window session reopened at the next start (`window-groups.json`): a
@@ -444,5 +463,31 @@ mod tests {
             plan_restore(&outside, "main", true),
             vec![WindowGroup { members: members(&["main", "project-1"]), selected: "main".into() }]
         );
+    }
+
+    #[test]
+    fn replace_member_preserves_order_and_selection() {
+        let mut groups = WindowGroups::default();
+        groups.merge(members(&["a", "dormant-1", "c"]), "dormant-1").unwrap();
+
+        assert!(groups.replace_member("dormant-1", "project-1"));
+        assert!(!groups.replace_member("missing", "project-2"));
+        assert!(!groups.replace_member("c", "a"));
+
+        let group = groups.group("a").unwrap();
+        assert_eq!(group.members, members(&["a", "project-1", "c"]));
+        assert_eq!(group.selected, "project-1");
+
+        let mut groups = WindowGroups::default();
+        groups.merge(members(&["liveA", "dormantB", "dormantC"]), "liveA").unwrap();
+        assert_eq!(groups.detach("liveA"), Some("dormantB".into()));
+        let group = groups.group("dormantB").unwrap();
+        assert_eq!(group.members, members(&["dormantB", "dormantC"]));
+        assert_eq!(group.selected, "dormantB");
+
+        assert!(groups.replace_member("dormantB", "liveB"));
+        let group = groups.group("dormantC").unwrap();
+        assert_eq!(group.members, members(&["liveB", "dormantC"]));
+        assert_eq!(group.selected, "liveB");
     }
 }

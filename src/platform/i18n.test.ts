@@ -313,6 +313,8 @@ describe("catalogs", () => {
   const OWN_SCRIPT = new Set(["zh", "ko"]);
   /** Product names intentionally kept as written in every locale. */
   const SAME_AS_ENGLISH = new Set([
+    // The product name (Open In › OpenIDEA).
+    "OpenIDEA",
     // The feature name, as the agents call it.
     "Swarm",
     // Java's term: IDEA's Lambda gutter icon option keeps it untranslated.
@@ -428,6 +430,8 @@ describe("catalogs", () => {
     "Maven",
     "Flutter",
     "Thymeleaf",
+    "DbContext",
+    "EF Core",
     "sbt",
     "Gradle",
     "npm",
@@ -501,7 +505,8 @@ describe("catalogs", () => {
   });
 
   it("keep the placeholders of source-text templates", () => {
-    const names = (m: string) => [...m.matchAll(/\{(\w+)\}/g)].map((x) => x[1]).sort();
+    // `{count}` may become `{count, plural, …}` where the language needs plural forms.
+    const names = (m: string) => [...new Set([...m.matchAll(/\{(\w+)(?:\}|\s*,)/g)].map((x) => x[1]))].sort();
     for (const [locale, catalog] of Object.entries(texts))
       for (const [source, text] of Object.entries(catalog))
         expect(names(text), `${locale}:${source}`).toEqual(names(source));

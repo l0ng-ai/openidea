@@ -18,3 +18,9 @@
   opacity: 0.4;
   cursor: default;
 }
+
+.status {
+  max-width: 15ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

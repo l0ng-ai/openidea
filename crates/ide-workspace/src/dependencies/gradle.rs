@@ -1,0 +1,890 @@
+//! Gradle version catalogs (gradle/libs.versions.toml and other *.versions.toml):
+//! the version positions the editor can complete and update, including shared
+//! version references, shorthand coordinates and plugin marker coordinates.
+use super::maven::compare_versions;
+use super::{DependencyUpdate, ManifestDependency};
+use std::cmp::Ordering;
+use std::path::Path;
+use toml_edit::{Document, Item, TableLike};
+
+const PLUGIN_MARKER_SUFFIX: &str = ".gradle.plugin";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VersionSite {
+    value: String,
+    from: u32,
+    to: u32,
+}
+
+struct CatalogVersion {
+    package: String,
+    version: VersionSite,
+}
+
+/// The version positions of the catalog's libraries and plugins. A shared
+/// version reference is reported once, at its [versions] value.
+pub fn dependencies(text: &str) -> Vec<ManifestDependency> {
+    let Ok(doc) = text.parse::<Document<String>>() else { return Vec::new() };
+    let versions = doc.get("versions").and_then(Item::as_table_like);
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut push = |dependency: CatalogVersion| {
+        if seen.insert((dependency.version.from, dependency.version.to)) {
+            out.push(ManifestDependency {
+                package: dependency.package,
+                requirement: dependency.version.value,
+                from: dependency.version.from,
+                to: dependency.version.to,
+            });
+        }
+    };
+    if let Some(libraries) = doc.get("libraries").and_then(Item::as_table_like) {
+        for (_, item) in libraries.iter() {
+            if let Some(dependency) = library(text, versions, item) {
+                push(dependency);
+            }
+        }
+    }
+    if let Some(plugins) = doc.get("plugins").and_then(Item::as_table_like) {
+        for (_, item) in plugins.iter() {
+            if let Some(dependency) = plugin(text, versions, item) {
+                push(dependency);
+            }
+        }
+    }
+    out.sort_unstable_by_key(|d| d.from);
+    out
+}
+
+/// Which coordinate field of a catalog library the caret is completing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompletionKind {
+    Module,
+    Group,
+    Name,
+}
+
+/// A coordinate field at the caret: its value span, typed prefix and sibling group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompletionTarget {
+    pub from: u32,
+    pub to: u32,
+    pub typed: String,
+    pub kind: CompletionKind,
+    pub group: Option<String>,
+}
+
+/// The module, group or name string of a libraries entry containing the caret.
+pub fn completion_target(text: &str, offset: u32) -> Option<CompletionTarget> {
+    let Ok(doc) = text.parse::<Document<String>>() else { return None };
+    let libraries = doc.get("libraries").and_then(Item::as_table_like)?;
+    let caret = byte_at_utf16(text, offset);
+    for (_, item) in libraries.iter() {
+        let Some(table) = item.as_table_like() else { continue };
+        for (field, kind) in
+            [("module", CompletionKind::Module), ("group", CompletionKind::Group), ("name", CompletionKind::Name)]
+        {
+            let Some(value_item) = table.get(field) else { continue };
+            let Some((start, end)) = string_content_span(text, value_item) else { continue };
+            if caret < start || caret > end {
+                continue;
+            }
+            let typed = text.get(start..caret)?.to_owned();
+            let group = match kind {
+                CompletionKind::Module => {
+                    typed.split_once(':').map(|(group, _)| group.to_owned()).filter(|group| !group.is_empty())
+                }
+                CompletionKind::Name => table.get("group").and_then(Item::as_str).map(str::to_owned),
+                CompletionKind::Group => None,
+            };
+            return Some(CompletionTarget { from: utf16(text, start), to: utf16(text, end), typed, kind, group });
+        }
+    }
+    None
+}
+
+fn string_content_span(text: &str, item: &Item) -> Option<(usize, usize)> {
+    item.as_str()?;
+    let span = item.span()?;
+    let raw = text.get(span.clone())?;
+    let delimiter = if raw.starts_with("\"\"\"") || raw.starts_with("'''") { 3 } else { 1 };
+    if raw.len() < delimiter * 2 {
+        return None;
+    }
+    Some((span.start + delimiter, span.end - delimiter))
+}
+
+fn string_site(text: &str, item: &Item) -> Option<(String, usize, usize)> {
+    let value = item.as_str()?;
+    let (start, end) = string_content_span(text, item)?;
+    Some((value.to_owned(), start, end))
+}
+
+fn byte_at_utf16(text: &str, offset: u32) -> usize {
+    let mut seen = 0u32;
+    for (byte, c) in text.char_indices() {
+        if seen >= offset {
+            return byte;
+        }
+        seen += c.len_utf16() as u32;
+    }
+    text.len()
+}
+
+fn library(text: &str, versions: Option<&dyn TableLike>, item: &Item) -> Option<CatalogVersion> {
+    if let Some(raw) = item.as_str() {
+        let (package, version) = shorthand(text, item, raw, true)?;
+        return Some(CatalogVersion { package, version });
+    }
+    let table = item.as_table_like()?;
+    let package = if let Some(module) = table.get("module").and_then(Item::as_str) {
+        if module.matches(':').count() != 1 || module.starts_with(':') || module.ends_with(':') {
+            return None;
+        }
+        module.to_owned()
+    } else {
+        let group = table.get("group").and_then(Item::as_str)?;
+        let name = table.get("name").and_then(Item::as_str)?;
+        format!("{group}:{name}")
+    };
+    let version = resolve_version(text, versions, table.get("version")?)?;
+    Some(CatalogVersion { package, version })
+}
+
+fn plugin(text: &str, versions: Option<&dyn TableLike>, item: &Item) -> Option<CatalogVersion> {
+    let (id, version) = if let Some(raw) = item.as_str() {
+        shorthand(text, item, raw, false)?
+    } else {
+        let table = item.as_table_like()?;
+        let id = table.get("id").and_then(Item::as_str)?;
+        let version = resolve_version(text, versions, table.get("version")?)?;
+        (id.to_owned(), version)
+    };
+    Some(CatalogVersion { package: format!("{id}:{id}{PLUGIN_MARKER_SUFFIX}"), version })
+}
+
+/// A shorthand coordinate "group:name:version" (library) or "id:version" (plugin).
+fn shorthand(text: &str, item: &Item, raw: &str, library: bool) -> Option<(String, VersionSite)> {
+    let (prefix, version) = raw.rsplit_once(':')?;
+    let valid = if library {
+        let (group, name) = prefix.split_once(':')?;
+        !group.is_empty() && !name.is_empty() && !name.contains(':')
+    } else {
+        !prefix.is_empty() && !prefix.contains(':')
+    };
+    if !valid || version.is_empty() {
+        return None;
+    }
+    let (_, content_start, content_end) = string_site(text, item)?;
+    let content = text.get(content_start..content_end)?;
+    if !content.ends_with(version) {
+        return None;
+    }
+    let start = content_end - version.len();
+    Some((
+        prefix.to_owned(),
+        VersionSite { value: version.to_owned(), from: utf16(text, start), to: utf16(text, content_end) },
+    ))
+}
+
+fn resolve_version(text: &str, versions: Option<&dyn TableLike>, item: &Item) -> Option<VersionSite> {
+    if let Some(site) = scalar_site(text, item) {
+        return Some(site);
+    }
+    let table = item.as_table_like()?;
+    if let Some(reference) = table.get("ref") {
+        let name = reference.as_str()?;
+        let entry = versions?.iter().find(|(key, _)| alias_key(key) == alias_key(name))?.1;
+        return scalar_or_rich(text, entry);
+    }
+    scalar_or_rich(text, item)
+}
+
+/// A rich version's editable value: prefer, then require, then a simple strictly.
+fn scalar_or_rich(text: &str, item: &Item) -> Option<VersionSite> {
+    if let Some(site) = scalar_site(text, item) {
+        return Some(site);
+    }
+    let table = item.as_table_like()?;
+    for field in ["prefer", "require", "strictly"] {
+        let Some(value_item) = table.get(field) else { continue };
+        let value = value_item.as_str()?;
+        if field == "strictly" && value.chars().any(|c| matches!(c, '[' | ']' | '(' | ')' | ',')) {
+            continue;
+        }
+        return scalar_site(text, value_item);
+    }
+    None
+}
+
+/// A string value and the UTF-16 offsets of its contents, excluding quotes.
+fn scalar_site(text: &str, item: &Item) -> Option<VersionSite> {
+    let (value, start, end) = string_site(text, item)?;
+    Some(VersionSite { value, from: utf16(text, start), to: utf16(text, end) })
+}
+
+fn alias_key(name: &str) -> String {
+    name.chars().map(|c| if c == '-' || c == '_' { '.' } else { c }).collect()
+}
+
+fn utf16(text: &str, byte: usize) -> u32 {
+    text[..byte].encode_utf16().count() as u32
+}
+
+/// The compatibility channel suffix of a version, e.g. `-0.6.x-compat`.
+fn compat_channel(version: &str) -> Option<&str> {
+    if !version.to_ascii_lowercase().ends_with("-compat") {
+        return None;
+    }
+    let end = version.char_indices().find(|(_, c)| !c.is_ascii_digit() && *c != '.').map(|(i, _)| i)?;
+    version[end..].starts_with('-').then_some(&version[end..])
+}
+
+/// Published versions in the same compatibility channel as the current version:
+/// normal releases never mix with `-0.6.x-compat`-style compatibility releases.
+pub fn compatible_versions(requirement: &str, versions: &[String]) -> Vec<String> {
+    let current = compat_channel(requirement.trim());
+    versions
+        .iter()
+        .filter(|version| match (current, compat_channel(version)) {
+            (Some(want), Some(got)) => got.eq_ignore_ascii_case(want),
+            (Some(_), None) | (None, Some(_)) => false,
+            (None, None) => true,
+        })
+        .cloned()
+        .collect()
+}
+
+/// Versions already present in the local Maven repository and Gradle user-home cache.
+pub fn local_versions(maven_repo: Option<&Path>, gradle_home: Option<&Path>, package: &str) -> Vec<String> {
+    let Some((group, artifact)) = package.split_once(':') else { return Vec::new() };
+    if artifact.contains(':') {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if let Some(repo) = maven_repo
+        && group.split('.').all(valid_segment)
+        && valid_segment(artifact)
+    {
+        let dir = group.split('.').fold(repo.to_path_buf(), |path, part| path.join(part)).join(artifact);
+        collect_versions(&dir, &mut out);
+    }
+    if let Some(home) = gradle_home
+        && valid_segment(group)
+        && valid_segment(artifact)
+    {
+        collect_versions(&home.join("caches/modules-2/files-2.1").join(group).join(artifact), &mut out);
+    }
+    out.sort_by(|a, b| compare_versions(b, a));
+    out.dedup();
+    out
+}
+
+fn valid_segment(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+fn collect_versions(dir: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        if !entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        if !name.is_empty()
+            && name != "."
+            && name != ".."
+            && name.len() <= 100
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'))
+        {
+            out.push(name);
+        }
+    }
+}
+
+/// The newest release newer than the current version, following Android Lint's
+/// rule of not jumping to previews unless the current version is already one.
+pub fn update(requirement: &str, versions: &[String]) -> Option<DependencyUpdate> {
+    let current = requirement.trim();
+    if current.is_empty() || current.chars().any(|c| matches!(c, '[' | ']' | '(' | ')' | ',' | '*' | '+' | ' ')) {
+        return None;
+    }
+    let versions = compatible_versions(current, versions);
+    let allow_preview = is_preview(current);
+    let guava_suffix = if current.ends_with("-jre") {
+        Some("-jre")
+    } else if current.ends_with("-android") {
+        Some("-android")
+    } else {
+        None
+    };
+    let latest = versions
+        .iter()
+        .filter(|v| !v.is_empty() && v.len() <= 100)
+        .filter(|v| allow_preview || !is_preview(v.as_str()))
+        .filter(|v| match guava_suffix {
+            Some(suffix) => v.ends_with(suffix),
+            None => !v.ends_with("-jre") && !v.ends_with("-android"),
+        })
+        .filter(|v| compare_versions(v.as_str(), current) == Ordering::Greater)
+        .max_by(|a, b| compare_versions(a.as_str(), b.as_str()))?;
+    Some(DependencyUpdate { latest: latest.to_owned(), replacement: latest.to_owned() })
+}
+
+fn is_preview(version: &str) -> bool {
+    version.split(|c: char| !c.is_ascii_alphanumeric()).filter(|t| !t.is_empty()).any(|t| {
+        let token = t.to_ascii_lowercase();
+        let qualifier = token.trim_end_matches(|c: char| c.is_ascii_digit());
+        matches!(
+            qualifier,
+            "alpha" | "beta" | "rc" | "cr" | "m" | "milestone" | "preview" | "eap" | "snapshot" | "dev" | "canary"
+        )
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RepositoryKind {
+    Google,
+    MavenCentral,
+    PluginPortal,
+    MavenLocal,
+    Maven { url: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupFilter {
+    pub group: String,
+    pub subgroups: bool,
+    pub regex: bool,
+}
+
+impl GroupFilter {
+    fn matches(&self, group: &str) -> bool {
+        if self.regex {
+            return regex::Regex::new(&self.group).is_ok_and(|expression| expression.is_match(group));
+        }
+        group == self.group || (self.subgroups && group.starts_with(&format!("{}.", self.group)))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GradleRepository {
+    pub kind: RepositoryKind,
+    pub include_groups: Vec<GroupFilter>,
+    pub exclude_groups: Vec<GroupFilter>,
+}
+
+impl GradleRepository {
+    pub fn matches(&self, group: &str) -> bool {
+        let included = self.include_groups.is_empty() || self.include_groups.iter().any(|filter| filter.matches(group));
+        included && !self.exclude_groups.iter().any(|filter| filter.matches(group))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RepositorySet {
+    pub plugins: Vec<GradleRepository>,
+    pub libraries: Vec<GradleRepository>,
+}
+
+fn is_ident(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+fn mask_source(text: &str) -> Vec<u8> {
+    let bytes = text.as_bytes();
+    let mut mask = bytes.to_vec();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'/' && index + 1 < bytes.len() && bytes[index + 1] == b'/' {
+            while index < bytes.len() && bytes[index] != b'\n' {
+                mask[index] = b' ';
+                index += 1;
+            }
+        } else if bytes[index] == b'/' && index + 1 < bytes.len() && bytes[index + 1] == b'*' {
+            mask[index] = b' ';
+            mask[index + 1] = b' ';
+            index += 2;
+            while index < bytes.len() {
+                if bytes[index] == b'*' && index + 1 < bytes.len() && bytes[index + 1] == b'/' {
+                    mask[index] = b' ';
+                    mask[index + 1] = b' ';
+                    index += 2;
+                    break;
+                }
+                mask[index] = b' ';
+                index += 1;
+            }
+        } else if bytes[index] == b'"' || bytes[index] == b'\'' {
+            let quote = bytes[index];
+            let triple = index + 2 < bytes.len() && bytes[index + 1] == quote && bytes[index + 2] == quote;
+            let width = if triple { 3 } else { 1 };
+            for offset in 0..width {
+                mask[index + offset] = b' ';
+            }
+            index += width;
+            while index < bytes.len() {
+                if triple
+                    && index + 2 < bytes.len()
+                    && bytes[index] == quote
+                    && bytes[index + 1] == quote
+                    && bytes[index + 2] == quote
+                {
+                    for offset in 0..3 {
+                        mask[index + offset] = b' ';
+                    }
+                    index += 3;
+                    break;
+                }
+                if !triple && bytes[index] == quote {
+                    mask[index] = b' ';
+                    index += 1;
+                    break;
+                }
+                if bytes[index] == b'\\' {
+                    mask[index] = b' ';
+                    index += 1;
+                    if index < bytes.len() {
+                        mask[index] = b' ';
+                        index += 1;
+                    }
+                    continue;
+                }
+                mask[index] = b' ';
+                index += 1;
+            }
+        } else {
+            index += 1;
+        }
+    }
+    mask
+}
+
+fn find_ident(mask: &[u8], ident: &str, from: usize, end: usize) -> Option<usize> {
+    let needle = ident.as_bytes();
+    let limit = end.min(mask.len());
+    let mut index = from;
+    while index + needle.len() <= limit {
+        if &mask[index..index + needle.len()] == needle
+            && (index == 0 || !is_ident(mask[index - 1]))
+            && (index + needle.len() == mask.len() || !is_ident(mask[index + needle.len()]))
+        {
+            return Some(index);
+        }
+        index += 1;
+    }
+    None
+}
+
+fn matching_close(mask: &[u8], open: usize, open_byte: u8, close_byte: u8, end: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (index, &byte) in mask.iter().enumerate().take(end).skip(open) {
+        if byte == open_byte {
+            depth += 1;
+        } else if byte == close_byte {
+            depth = depth.checked_sub(1)?;
+            if depth == 0 {
+                return Some(index);
+            }
+        }
+    }
+    None
+}
+
+fn skip_space(mask: &[u8], mut index: usize) -> usize {
+    while index < mask.len() && mask[index].is_ascii_whitespace() {
+        index += 1;
+    }
+    index
+}
+
+fn named_blocks(_text: &str, mask: &[u8], keyword: &str, from: usize, end: usize) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut position = from;
+    while let Some(start) = find_ident(mask, keyword, position, end) {
+        let after = skip_space(mask, start + keyword.len());
+        if mask.get(after) == Some(&b'{')
+            && let Some(close) = matching_close(mask, after, b'{', b'}', end)
+        {
+            out.push((after + 1, close));
+            position = close + 1;
+        } else {
+            position = after.max(start + keyword.len());
+        }
+    }
+    out
+}
+
+fn quoted_strings(text: &str, from: usize, to: usize) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut index = from;
+    while index < to.min(bytes.len()) {
+        if bytes[index] == b'"' || bytes[index] == b'\'' {
+            let quote = bytes[index];
+            index += 1;
+            let start = index;
+            while index < bytes.len() && bytes[index] != quote {
+                if bytes[index] == b'\\' {
+                    index += 1;
+                }
+                index += 1;
+            }
+            if index < to.min(bytes.len()) && index >= start {
+                let raw = &text[start..index.min(text.len())];
+                out.push(raw.replace("\\\\", "\\").replace("\\\"", "\"").replace("\\'", "'"));
+            }
+            index += 1;
+        } else {
+            index += 1;
+        }
+    }
+    out
+}
+
+fn url_from(text: &str, from: usize, to: usize) -> Option<String> {
+    quoted_strings(text, from, to)
+        .into_iter()
+        .find(|value| value.starts_with("https://") || value.starts_with("http://"))
+        .map(|url| url.trim_end_matches('/').to_owned())
+}
+
+fn group_filters(text: &str, keywords: &[(&str, bool, bool)]) -> Vec<GroupFilter> {
+    let mask = mask_source(text);
+    let mut out = Vec::new();
+    for (keyword, subgroups, regex) in keywords {
+        let mut position = 0;
+        while let Some(start) = find_ident(&mask, keyword, position, text.len()) {
+            let mut after = skip_space(&mask, start + keyword.len());
+            if mask.get(after) == Some(&b'(')
+                && let Some(close) = matching_close(&mask, after, b'(', b')', text.len())
+            {
+                for group in quoted_strings(text, after + 1, close) {
+                    if !group.is_empty()
+                        && !out.iter().any(|filter: &GroupFilter| {
+                            filter.group == group && filter.subgroups == *subgroups && filter.regex == *regex
+                        })
+                    {
+                        out.push(GroupFilter { group, subgroups: *subgroups, regex: *regex });
+                    }
+                }
+                after = close + 1;
+            }
+            position = after.max(start + keyword.len());
+        }
+    }
+    out
+}
+
+fn parse_repository_body(text: &str, mask: &[u8], range: (usize, usize)) -> Vec<GradleRepository> {
+    let (start, end) = range;
+    let mut out = Vec::new();
+    let mut index = start;
+    while index < end {
+        if !is_ident(mask[index]) {
+            index += 1;
+            continue;
+        }
+        let word_start = index;
+        while index < end && is_ident(mask[index]) {
+            index += 1;
+        }
+        let word = &text[word_start..index];
+        let after = skip_space(mask, index);
+        let open = mask.get(after).copied();
+        let (body, next) = if open == Some(b'{') {
+            let Some(close) = matching_close(mask, after, b'{', b'}', end) else { continue };
+            ((after + 1, close), close + 1)
+        } else if open == Some(b'(') {
+            let Some(close) = matching_close(mask, after, b'(', b')', end) else { continue };
+            ((after + 1, close), close + 1)
+        } else {
+            ((after, after), after)
+        };
+        if matches!(word, "exclusiveContent" | "forRepository") && open == Some(b'{') {
+            let mut repos = parse_repository_body(text, mask, body);
+            if word == "exclusiveContent" {
+                let includes = group_filters(
+                    &text[body.0..body.1],
+                    &[
+                        ("includeGroupAndSubgroups", true, false),
+                        ("includeGroup", false, false),
+                        ("includeGroupByRegex", false, true),
+                    ],
+                );
+                let excludes = group_filters(
+                    &text[body.0..body.1],
+                    &[
+                        ("excludeGroupAndSubgroups", true, false),
+                        ("excludeGroup", false, false),
+                        ("excludeGroupByRegex", false, true),
+                    ],
+                );
+                for repository in &mut repos {
+                    if repository.include_groups.is_empty() {
+                        repository.include_groups = includes.clone();
+                    }
+                    if repository.exclude_groups.is_empty() {
+                        repository.exclude_groups = excludes.clone();
+                    }
+                }
+            }
+            push_repositories(&mut out, repos);
+            index = next;
+            continue;
+        }
+        let (kind, filters) = match word {
+            "google" => (Some(RepositoryKind::Google), true),
+            "mavenCentral" => (Some(RepositoryKind::MavenCentral), true),
+            "gradlePluginPortal" => (Some(RepositoryKind::PluginPortal), true),
+            "mavenLocal" => (Some(RepositoryKind::MavenLocal), false),
+            "maven" => {
+                let Some(url) = url_from(text, body.0, body.1) else {
+                    index = next;
+                    continue;
+                };
+                (Some(RepositoryKind::Maven { url }), true)
+            }
+            _ => (None, false),
+        };
+        index = next;
+        let Some(kind) = kind else { continue };
+        let (include_groups, exclude_groups) = if filters {
+            (
+                group_filters(
+                    &text[body.0..body.1],
+                    &[
+                        ("includeGroupAndSubgroups", true, false),
+                        ("includeGroup", false, false),
+                        ("includeGroupByRegex", false, true),
+                    ],
+                ),
+                group_filters(
+                    &text[body.0..body.1],
+                    &[
+                        ("excludeGroupAndSubgroups", true, false),
+                        ("excludeGroup", false, false),
+                        ("excludeGroupByRegex", false, true),
+                    ],
+                ),
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let repository = GradleRepository { kind, include_groups, exclude_groups };
+        if !out.contains(&repository) {
+            out.push(repository);
+        }
+    }
+    out
+}
+
+fn push_repositories(out: &mut Vec<GradleRepository>, repositories: Vec<GradleRepository>) {
+    for repository in repositories {
+        if !out.contains(&repository) {
+            out.push(repository);
+        }
+    }
+}
+
+pub fn repository_set(settings: &str, build: &str) -> RepositorySet {
+    let mut out = RepositorySet::default();
+    let settings_mask = mask_source(settings);
+    for management in named_blocks(settings, &settings_mask, "pluginManagement", 0, settings.len()) {
+        for repositories in named_blocks(settings, &settings_mask, "repositories", management.0, management.1) {
+            push_repositories(&mut out.plugins, parse_repository_body(settings, &settings_mask, repositories));
+        }
+    }
+    for management in named_blocks(settings, &settings_mask, "dependencyResolutionManagement", 0, settings.len()) {
+        for repositories in named_blocks(settings, &settings_mask, "repositories", management.0, management.1) {
+            push_repositories(&mut out.libraries, parse_repository_body(settings, &settings_mask, repositories));
+        }
+    }
+    let build_mask = mask_source(build);
+    let buildscript = named_blocks(build, &build_mask, "buildscript", 0, build.len());
+    for repositories in named_blocks(build, &build_mask, "repositories", 0, build.len()) {
+        let inside_buildscript =
+            buildscript.iter().any(|(start, end)| repositories.0 >= *start && repositories.1 <= *end);
+        let parsed = parse_repository_body(build, &build_mask, repositories);
+        if inside_buildscript {
+            push_repositories(&mut out.plugins, parsed);
+        } else {
+            push_repositories(&mut out.libraries, parsed);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn slice(text: &str, from: u32, to: u32) -> String {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        String::from_utf16(&units[from as usize..to as usize]).unwrap()
+    }
+
+    #[test]
+    fn reads_libraries_plugins_references_and_shorthand_spans() {
+        let text = "# 中文\n[versions]\nkotlin = \"2.0.21\"\nkotlinPlugin = \"2.0.22\"\njackson = { strictly = \"[2.17, 2.19[\", prefer = \"2.18.2\" }\n\n[libraries]\nstdlib = { module = \"org.jetbrains.kotlin:kotlin-stdlib\", version.ref = \"kotlin\" }\nstdlib-jdk8 = { module = \"org.jetbrains.kotlin:kotlin-stdlib-jdk8\", version.ref = \"kotlin\" }\njackson-module = { group = \"com.fasterxml.jackson.core\", name = \"jackson-databind\", version.ref = \"jackson\" }\nguava = \"com.google.guava:guava:33.3.1-jre\"\n\n[plugins]\nkotlin-jvm = { id = \"org.jetbrains.kotlin.jvm\", version.ref = \"kotlinPlugin\" }\nagp = \"com.android.application:8.5.0\"\n";
+        let deps = dependencies(text);
+        let by_package = |p: &str| deps.iter().find(|d| d.package == p).unwrap();
+        let stdlib = by_package("org.jetbrains.kotlin:kotlin-stdlib");
+        assert_eq!(stdlib.requirement, "2.0.21");
+        assert_eq!(slice(text, stdlib.from, stdlib.to), "2.0.21");
+        let jackson = by_package("com.fasterxml.jackson.core:jackson-databind");
+        assert_eq!(jackson.requirement, "2.18.2");
+        assert_eq!(slice(text, jackson.from, jackson.to), "2.18.2");
+        let guava = by_package("com.google.guava:guava");
+        assert_eq!(guava.requirement, "33.3.1-jre");
+        assert_eq!(slice(text, guava.from, guava.to), "33.3.1-jre");
+        let plugin = by_package("org.jetbrains.kotlin.jvm:org.jetbrains.kotlin.jvm.gradle.plugin");
+        assert_eq!(plugin.requirement, "2.0.22");
+        let agp = by_package("com.android.application:com.android.application.gradle.plugin");
+        assert_eq!(agp.requirement, "8.5.0");
+        assert_eq!(slice(text, agp.from, agp.to), "8.5.0");
+        // The shared version reference is one editable position, not one per user.
+        assert_eq!(deps.iter().filter(|d| d.package.starts_with("org.jetbrains.kotlin:kotlin-stdlib")).count(), 1);
+    }
+
+    #[test]
+    fn completes_coordinates_in_library_fields() {
+        let text = r#"[libraries]
+lib = { group = "androidx.activity", name = "activity", version = "1.0" }
+mod = { module = "com.google.guava:guava", version = "33.0" }
+"#;
+        let at = |needle: &str, extra: usize| text.find(needle).unwrap() + extra;
+        let group = completion_target(text, at("androidx.activity", 10) as u32).unwrap();
+        assert_eq!(group.kind, CompletionKind::Group);
+        assert_eq!(group.typed, "androidx.a");
+        assert_eq!(slice(text, group.from, group.to), "androidx.activity");
+        assert_eq!(group.group, None);
+
+        let name = completion_target(text, at("name = \"activity\"", 11) as u32).unwrap();
+        assert_eq!(name.kind, CompletionKind::Name);
+        assert_eq!(name.typed, "act");
+        assert_eq!(name.group.as_deref(), Some("androidx.activity"));
+        assert_eq!(slice(text, name.from, name.to), "activity");
+
+        let module = completion_target(text, at("com.google.guava:guava", 17) as u32).unwrap();
+        assert_eq!(module.kind, CompletionKind::Module);
+        assert_eq!(module.typed, "com.google.guava:");
+        assert_eq!(module.group.as_deref(), Some("com.google.guava"));
+        assert_eq!(slice(text, module.from, module.to), "com.google.guava:guava");
+        assert!(completion_target(text, 0).is_none());
+    }
+
+    #[test]
+    fn reads_local_versions_from_maven_repo_and_gradle_cache() {
+        let temp = tempfile::tempdir().unwrap();
+        let maven = temp.path().join("m2");
+        let gradle = temp.path().join("gradle");
+        for path in [
+            maven.join("org/example/lib/1.9.0/lib-1.9.0.jar"),
+            maven.join("org/example/unrelated/1.0.0/unrelated-1.0.0.jar"),
+            gradle.join("caches/modules-2/files-2.1/org.example/lib/2.0.0/hash/lib-2.0.0.jar"),
+            gradle.join("caches/modules-2/files-2.1/org.example/unrelated/3.0.0/hash/u.jar"),
+        ] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"").unwrap();
+        }
+        let versions = local_versions(Some(&maven), Some(&gradle), "org.example:lib");
+        assert_eq!(versions, ["2.0.0", "1.9.0"]);
+        assert!(local_versions(Some(&maven), Some(&gradle), "../evil:lib").is_empty());
+        assert!(local_versions(Some(&maven), Some(&gradle), "org.example:../lib").is_empty());
+    }
+
+    #[test]
+    fn parses_gradle_repositories_and_group_filters() {
+        let settings = r#"
+pluginManagement {
+    repositories {
+        google { mavenContent { includeGroupAndSubgroups("androidx") } }
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositories {
+        google {
+            mavenContent {
+                includeGroupAndSubgroups("androidx")
+                includeGroupAndSubgroups("com.android")
+                includeGroupAndSubgroups("com.google")
+            }
+        }
+        mavenLocal()
+        mavenCentral()
+        maven { url = uri("https://repo.example.com/maven/") }
+        exclusiveContent {
+            forRepository { maven { url = uri("https://jitpack.io") } }
+            filter { includeGroupByRegex("com\\.github\\.*") }
+        }
+    }
+}
+"#;
+        let set = repository_set(settings, "");
+        assert_eq!(set.plugins.len(), 3);
+        assert_eq!(set.plugins[0].kind, RepositoryKind::Google);
+        assert!(set.plugins[0].matches("androidx.core"));
+        assert!(!set.plugins[0].matches("org.example"));
+        assert_eq!(set.plugins[2].kind, RepositoryKind::PluginPortal);
+        assert_eq!(set.libraries.len(), 5);
+        assert_eq!(set.libraries[0].kind, RepositoryKind::Google);
+        assert!(set.libraries[0].matches("com.google.android.material"));
+        assert!(!set.libraries[0].matches("org.example"));
+        assert_eq!(set.libraries[1].kind, RepositoryKind::MavenLocal);
+        assert_eq!(set.libraries[2].kind, RepositoryKind::MavenCentral);
+        assert_eq!(set.libraries[3].kind, RepositoryKind::Maven { url: "https://repo.example.com/maven".into() });
+        assert!(set.libraries[3].matches("org.example"));
+        assert_eq!(set.libraries[4].kind, RepositoryKind::Maven { url: "https://jitpack.io".into() });
+        assert!(set.libraries[4].matches("com.github.example"));
+        assert!(!set.libraries[4].matches("org.example"));
+    }
+
+    #[test]
+    fn skips_ranges_and_invalid_documents() {
+        let text = "[versions]\nbad = { strictly = \"[1.0, 2.0[\" }\n[libraries]\nranged = { module = \"g:a\", version.ref = \"bad\" }\nmissing = { module = \"g:missing\", version.ref = \"nope\" }\n";
+        assert!(dependencies(text).is_empty());
+        assert!(dependencies("not = [valid").is_empty());
+    }
+
+    #[test]
+    fn updates_to_the_newest_release_and_filters_previews() {
+        let versions = vec!["2.0.0-beta-1".into(), "1.9.1".into(), "1.10.0".into(), "1.9.0".into()];
+        let upgraded = update("1.9.0", &versions).unwrap();
+        assert_eq!(upgraded.latest, "1.10.0");
+        assert_eq!(upgraded.replacement, "1.10.0");
+        let preview = vec!["2.0.0-rc-1".into(), "2.0.0-beta-1".into(), "1.1.0-alpha01".into()];
+        assert_eq!(update("2.0.0-alpha-1", &preview).unwrap().latest, "2.0.0-rc-1");
+        assert!(update("2.0.0", &preview).is_none());
+        assert!(update("1.0.0", &["1.1.0-alpha01".into()]).is_none());
+        assert!(update("1.0.0", &["1.0.1-M1".into()]).is_none());
+        let guava = vec!["33.4.0-jre".into(), "33.4.0-android".into()];
+        assert_eq!(update("33.3.1-jre", &guava).unwrap().latest, "33.4.0-jre");
+        assert!(update("[1.0, 2.0[", &["3.0".into()]).is_none());
+    }
+
+    #[test]
+    fn keeps_versions_in_the_same_compatibility_channel() {
+        let versions: Vec<String> =
+            ["0.9.0", "0.8.0", "0.8.0-0.6.x-compat", "0.7.1-0.6.x-compat", "0.9.0-0.6.x-compat"]
+                .map(String::from)
+                .to_vec();
+        assert_eq!(compatible_versions("0.7.1", &versions), ["0.9.0", "0.8.0"]);
+        assert_eq!(compatible_versions("", &versions), ["0.9.0", "0.8.0"]);
+        assert_eq!(
+            compatible_versions("0.7.1-0.6.x-compat", &versions),
+            ["0.8.0-0.6.x-compat", "0.7.1-0.6.x-compat", "0.9.0-0.6.x-compat"]
+        );
+        assert_eq!(update("0.8.0", &versions).unwrap().latest, "0.9.0");
+        let no_normal_newer = vec!["0.8.0".into(), "0.8.0-0.6.x-compat".into(), "0.7.1-0.6.x-compat".into()];
+        assert!(update("0.8.0", &no_normal_newer).is_none());
+        assert_eq!(update("0.7.1-0.6.x-compat", &versions).unwrap().latest, "0.9.0-0.6.x-compat");
+        let only_normal = vec!["0.9.0".into(), "0.7.1-0.6.x-compat".into()];
+        assert!(update("0.7.1-0.6.x-compat", &only_normal).is_none());
+    }
+}

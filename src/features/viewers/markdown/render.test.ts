@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Marked } from "marked";
 import { renderMath } from "@/editor/lsp/renderMarkdownMath";
 import {
   createMarkdownRenderer,
@@ -195,9 +196,34 @@ describe("markdown preview rendering", () => {
     ]);
   });
 
-  it("keeps embedded image destinations and code samples intact", () => {
+  it.each([
+    ["", ""],
+    ["Image", "Image"],
+    [String.raw`A \] and \\ and [nested]`, String.raw`A ] and \ and [nested]`],
+    ["First\nsecond", "First\nsecond"],
+    ["A *factor* & <tag>", "A factor & <tag>"],
+  ])("compacts large embedded destinations without losing alt text %s", (alt, expectedAlt) => {
+    const url = "data:image/png;base64," + "abcd".repeat(64 * 1024);
+    const source = `![${alt}](${url})\n\n## Next\n`;
+    const lexer = vi.spyOn(Marked.prototype, "lexer");
+    try {
+      const root = document.createElement("div");
+      root.innerHTML = renderMarkdown(source);
+      const image = root.querySelector("img")!;
+      expect(image.dataset.src).toBe(url);
+      expect(image.getAttribute("alt")).toBe(expectedAlt);
+      expect(root.querySelector("h2")?.parentElement?.dataset.line).toBe(String(alt.split("\n").length + 1));
+      expect(lexer).toHaveBeenCalledTimes(1);
+      const compact = `![${alt}](openidea-embedded-image-0)\n\n## Next\n`;
+      expect(lexer.mock.calls[0]?.[0] === compact).toBe(true);
+    } finally {
+      lexer.mockRestore();
+    }
+  });
+
+  it.each(["", "Image"])("keeps embedded image destinations and code samples intact (%s)", (alt) => {
     const url = "data:image/png;base64," + "abcd".repeat(100);
-    const line = `![](${url})`;
+    const line = `![${alt}](${url})`;
     const render = createMarkdownRenderer();
     const root = document.createElement("div");
     root.innerHTML = render([line, "", "## Next", "", line].join("\n"));
@@ -206,6 +232,22 @@ describe("markdown preview rendering", () => {
     root.innerHTML = render([line, "", "```md", line, "```"].join("\n"));
     expect(root.querySelector("code")?.textContent?.trimEnd()).toBe(line);
     expect(root.querySelector("img")?.dataset.src).toBe(url);
+    expect(root.querySelector("img")?.alt).toBe(alt);
+  });
+
+  it("leaves inline images, link destinations, and raw HTML intact", () => {
+    const url = "data:image/png;base64," + "abcd".repeat(100);
+    const source = `![Image](${url})\n\n[Link](${url})\n\nText ![Inline](${url})\n\n<img src="${url}" alt="HTML">`;
+    const root = document.createElement("div");
+    root.innerHTML = renderMarkdown(source);
+    expect([...root.querySelectorAll("img")].map((img) => [img.alt, img.dataset.src])).toEqual([
+      ["Image", url],
+      ["Inline", url],
+      ["HTML", url],
+    ]);
+    expect(root.querySelector("a")?.textContent).toBe("Link");
+    expect(root.querySelector("a")?.getAttribute("href")).toBeNull();
+    expect(root.querySelectorAll("p")[2]?.textContent).toBe("Text ");
   });
 
   it("sanitizes and defers image loading", () => {
@@ -218,6 +260,13 @@ describe("markdown preview rendering", () => {
     expect(img.getAttribute("src")).toBeNull();
     expect(img.dataset.src).toBe("img/a.png");
     expect(root.querySelector("a")?.getAttribute("href")).toBeNull();
+  });
+
+  it("keeps Markdown after a resized image in the same paragraph", () => {
+    const root = document.createElement("div");
+    root.innerHTML = renderMarkdown('<img src="one.png" alt="First" width="240">\n![Next](two.png)\n');
+    expect([...root.querySelectorAll("img")].map((img) => img.dataset.src)).toEqual(["one.png", "two.png"]);
+    expect(root.querySelector("img")?.getAttribute("width")).toBe("240");
   });
 
   it.each([

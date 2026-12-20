@@ -6,8 +6,9 @@
  */
 
 import { FontPicker } from "../components/FontPicker";
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import clsx from "clsx";
+import { useFormFactor } from "@/platform/formFactor";
 import { shortcutLabel } from "@/platform/keymap";
 import { usePlatform, webkitGtkAtLeast } from "@/platform/platformInfo";
 import { call, commands, isTauri } from "@/platform/ipc";
@@ -30,6 +31,7 @@ import {
 } from "../components/Form";
 import { useLabelMatch, useSearchQuery, useSetting } from "../components/context";
 import {
+  HIBERNATE_TAB_MINUTES_LIMITS,
   IDLE_LIMITS,
   PROJECT_COLOR_STRENGTH,
   TREE_STICKY_MAX_ROWS,
@@ -48,24 +50,33 @@ import {
   type PresentationAssistantPosition,
   type PresentationAssistantSize,
 } from "../model/behaviorSchema";
+import { defaultAppIcon, pngDataUrl, readAppIcon } from "../appIcon";
 import { labelMatches } from "../model/pages";
 import { ACCENT_PRESETS, LIMITS, type ThemeId } from "../model/schema";
 import type { PageSpec } from "./spec";
 import { HTTP_PROXY_PAGE } from "./httpProxy";
 import styles from "./Behavior.module.css";
 import { LOCALES, SUPPORTED_LOCALES, tx, txPart, useT, useTx } from "@/platform/i18n";
-import { BUILTIN_THEMES, useContributedIconThemes, useContributedSchemes } from "@/platform/themes";
+import {
+  BUILTIN_THEMES,
+  useContributedIconThemes,
+  useContributedSchemes,
+  useContributedThemes,
+} from "@/platform/themes";
 import {
   currentThemeChoice,
   originDetail,
+  prefersLight,
   previewTheme,
+  resolveThemeChoice,
   schemeSelectOptions,
+  subscribeScheme,
   themeSelectOptions,
   useThemeChoices,
 } from "@/workbench/theme";
 import { themePreview } from "@/workbench/quickSwitch";
 import { selectPage } from "../model/staging";
-import type { GlassSettingsValid } from "../model/behaviorSchema";
+import { effectiveBackgroundImage, effectiveGlass, type GlassSettingsValid } from "../model/behaviorSchema";
 
 const BUILTIN_THEME_LABELS = BUILTIN_THEMES.map((t) => t.label);
 
@@ -88,6 +99,7 @@ function Indented({ children }: { children: ReactNode }) {
 const showPicked = (id: ConcreteTheme) => previewTheme(id !== currentThemeChoice() ? id : null);
 
 function ThemeRow() {
+  const phone = useFormFactor((s) => s.formFactor === "phone");
   const [theme, setTheme] = useSetting<ThemeId>("appearance.theme");
   const [sync, setSync] = useSetting<boolean>("appearance.syncWithOs");
   const [light, setLight] = useSetting<ConcreteTheme>("appearance.preferredLightTheme");
@@ -130,7 +142,7 @@ function ThemeRow() {
         value={shown}
         options={themeSelectOptions(choices, shown)}
         onChange={setTheme}
-        onPreview={preview}
+        onPreview={phone ? undefined : preview}
         aria-label="Theme"
         className={styles.themeSelect}
         disabled={sync}
@@ -393,6 +405,7 @@ function ProjectColorsOption() {
             onChange={setStrength}
           />
         </Row>
+        <BoundToggle k="appearance.projectColorFullWidth" label="Use full-width project color" disabled={!on} />
       </Indented>
     </>
   );
@@ -586,21 +599,28 @@ const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "av
 function BackgroundImageRows() {
   const [bg, setBg] = useSetting<BackgroundImageValid>("appearance.backgroundImage");
   const set = (patch: Partial<BackgroundImageValid>) => setBg({ ...bg, ...patch });
+  // Without an image of the user's own, the selected theme's shows, with its own opacity, fill and anchor.
+  const themeId = useStagedThemeChoice();
+  const theme = useContributedThemes((s) => s.themes.find((t) => t.id === themeId));
+  const fromTheme = !bg.path && !!theme?.backgroundImage;
+  const image = effectiveBackgroundImage(bg, theme?.backgroundImage);
   const id = useId();
   const tr = useTx();
   const [preview, setPreview] = useState<{ path: string; url?: string; error?: string } | null>(null);
   useEffect(() => {
-    if (!bg.path || !isTauri()) return;
+    const path = image.path;
+    if (!path || !isTauri()) return;
     let live = true;
-    call(commands.fsReadImage(bg.path)).then(
-      (url) => live && setPreview({ path: bg.path, url }),
-      (e: unknown) => live && setPreview({ path: bg.path, error: e instanceof Error ? e.message : String(e) }),
+    call(commands.fsReadImage(path)).then(
+      (url) => live && setPreview({ path, url }),
+      (e: unknown) => live && setPreview({ path, error: e instanceof Error ? e.message : String(e) }),
     );
     return () => {
       live = false;
     };
-  }, [bg.path]);
-  const shown = preview?.path === bg.path ? preview : null;
+  }, [image.path]);
+  const shown = preview?.path === image.path ? preview : null;
+  const name = theme?.label ?? "";
   const browse = async () => {
     const { open } = await import("@/platform/dialog");
     const picked = await open({
@@ -612,15 +632,20 @@ function BackgroundImageRows() {
     const path = Array.isArray(picked) ? picked[0] : picked;
     if (path) set({ path });
   };
-  const off = !bg.path;
+  const off = !image.path;
+  const hint = shown?.error
+    ? tr`Cannot load the image: ${shown.error}`
+    : fromTheme
+      ? tr("Choose an image to use your own instead")
+      : undefined;
   return (
     <>
-      <Row label="Image" htmlFor={id} hint={shown?.error ? tr`Cannot load the image: ${shown.error}` : undefined}>
+      <Row label="Image" htmlFor={id} hint={hint}>
         <Input
           id={id}
           className={styles.pathInput}
           value={bg.path}
-          placeholder={tr("None")}
+          placeholder={fromTheme ? tr`From the theme ${name}` : tr("None")}
           onChange={(e) => set({ path: e.target.value })}
         />
         <IconButton
@@ -636,30 +661,30 @@ function BackgroundImageRows() {
       <Indented>
         <Row label="Opacity">
           <NumberInput
-            value={bg.opacity}
+            value={image.opacity}
             min={0}
             max={100}
             integer
             unit="%"
-            disabled={off}
+            disabled={off || fromTheme}
             aria-label="Opacity"
             onChange={(opacity) => set({ opacity })}
           />
         </Row>
         <Row label="Fill">
           <Select
-            value={bg.fill}
+            value={image.fill}
             options={FILL_OPTIONS}
-            disabled={off}
+            disabled={off || fromTheme}
             onChange={(fill) => set({ fill })}
             aria-label="Fill"
           />
         </Row>
         <Row label="Anchor">
           <Select
-            value={bg.anchor}
+            value={image.anchor}
             options={ANCHOR_OPTIONS}
-            disabled={off}
+            disabled={off || fromTheme}
             onChange={(anchor) => set({ anchor })}
             aria-label="Anchor"
           />
@@ -679,9 +704,92 @@ function BackgroundImageRows() {
   );
 }
 
+/** Appearance › App icon: the user's own SVG instead of the installed icon. Applies at once. */
+function AppIconRow() {
+  const wayland = usePlatform((s) => s.wayland);
+  const input = useRef<HTMLInputElement>(null);
+  const choose = useRef<HTMLButtonElement>(null);
+  const [custom, setCustom] = useState<string | null>(null);
+  const [error, setError] = useState<string>();
+  const tr = useTx();
+  useEffect(() => {
+    if (!isTauri()) return;
+    let live = true;
+    commands.appIconPreview().then(
+      (png) => live && setCustom(png && pngDataUrl(png)),
+      (e: unknown) => console.warn("cannot read the app icon", e),
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+  const change = async (file: File | null) => {
+    try {
+      const icon = file && (await readAppIcon(file));
+      if (isTauri()) await call(commands.appIconSet(icon && icon.images));
+      setCustom(icon && icon.preview);
+      setError(undefined);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+  const hint =
+    error ??
+    (wayland
+      ? "On Wayland the desktop shows the launcher's icon, which this setting does not change"
+      : "Shown in the Dock or taskbar while OpenIDEA is running");
+  return (
+    <div className={styles.appIconGroup}>
+      <Row label="App icon" hint={hint}>
+        <img className={styles.appIconPreview} src={custom ?? defaultAppIcon} alt="" draggable={false} />
+        <Button ref={choose} size="small" onClick={() => input.current?.click()}>
+          Choose SVG…
+        </Button>
+        {custom && (
+          <Button
+            size="small"
+            onClick={() => {
+              choose.current?.focus();
+              void change(null);
+            }}
+          >
+            Reset
+          </Button>
+        )}
+        <input
+          ref={input}
+          type="file"
+          accept=".svg,image/svg+xml"
+          aria-label={tr("App icon")}
+          hidden
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (file) void change(file);
+          }}
+        />
+      </Row>
+    </div>
+  );
+}
+
+/** The theme the staged settings select, as `currentThemeChoice` resolves the applied ones. */
+function useStagedThemeChoice() {
+  const [theme] = useSetting<string>("appearance.theme");
+  const [syncWithOs] = useSetting<boolean>("appearance.syncWithOs");
+  const [preferredLightTheme] = useSetting<string>("appearance.preferredLightTheme");
+  const [preferredDarkTheme] = useSetting<string>("appearance.preferredDarkTheme");
+  const systemLight = useSyncExternalStore(subscribeScheme, prefersLight, () => false);
+  return resolveThemeChoice({ theme, syncWithOs, preferredLightTheme, preferredDarkTheme }, systemLight);
+}
+
 /** Appearance › Background Image › Glass: translucent, blurred surfaces over the image. */
 function GlassRows({ disabled }: { disabled: boolean }) {
-  const [glass, setGlass] = useSetting<GlassSettingsValid>("appearance.glass");
+  // Unset (`null`), the selected theme's glass applies; the first edit makes it the user's own.
+  const [own, setGlass] = useSetting<GlassSettingsValid | null>("appearance.glass");
+  const themeId = useStagedThemeChoice();
+  const themeGlass = useContributedThemes((s) => s.themes.find((t) => t.id === themeId)?.glass);
+  const glass = effectiveGlass(own, themeGlass);
   const set = (patch: Partial<GlassSettingsValid>) => setGlass({ ...glass, ...patch });
   const off = disabled || !glass.enabled;
   const percent = (label: string, value: number, min: number, max: number, apply: (v: number) => void) => (
@@ -702,7 +810,11 @@ function GlassRows({ disabled }: { disabled: boolean }) {
     <>
       <Toggle
         label="Glass surfaces"
-        hint="Tool windows, the editor, menus and dialogs let the image show through, blurred"
+        hint={
+          disabled && themeGlass?.enabled
+            ? "The theme uses glass surfaces: choose an image to show them"
+            : "Tool windows, the editor, menus and dialogs let the image show through, blurred"
+        }
         checked={glass.enabled}
         disabled={disabled}
         onChange={(enabled) => set({ enabled })}
@@ -723,6 +835,21 @@ function GlassRows({ disabled }: { disabled: boolean }) {
           />
         </Row>
         {percent("Saturation", glass.saturation, 100, 300, (saturation) => set({ saturation }))}
+        {themeGlass && own && (
+          <div>
+            <Button
+              size="small"
+              onClick={(e) => {
+                // The button goes away: keep focus in the group, on the Glass surfaces checkbox above it.
+                const group = e.currentTarget.parentElement?.parentElement;
+                group?.previousElementSibling?.querySelector<HTMLInputElement>("input")?.focus();
+                setGlass(null);
+              }}
+            >
+              Use theme defaults
+            </Button>
+          </div>
+        )}
       </Indented>
     </>
   );
@@ -1147,6 +1274,12 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             keywords: ["UI font size", "Size", "font family", "fallback font"],
             component: CustomFontRow,
           },
+          {
+            kind: "custom",
+            label: "App icon",
+            keywords: ["logo", "Dock icon", "taskbar icon", "custom icon", "SVG"],
+            component: AppIconRow,
+          },
         ],
       },
       {
@@ -1216,6 +1349,7 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
               "Always show full path in window header",
               "Use project colors in main toolbar",
               "Project color strength",
+              "Use full-width project color",
               "Drag-and-drop with Alt pressed only",
               "Display icons in menu items",
               "Enable mnemonics in menu",
@@ -1316,7 +1450,18 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
     title: "System Settings",
     group: APPEARANCE_GROUP,
     order: 1,
-    keywords: ["general", "startup", "exit", "quit", "save", "local history", "welcome", "editor tabs"],
+    keywords: [
+      "general",
+      "startup",
+      "exit",
+      "quit",
+      "save",
+      "local history",
+      "welcome",
+      "editor tabs",
+      "hibernate",
+      "memory",
+    ],
     sections: [
       {
         options: [{ kind: "toggle", key: "general.confirmExit", label: "Confirm before exiting the IDE" }],
@@ -1406,6 +1551,27 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
           },
         ],
       },
+      {
+        title: "Memory",
+        options: [
+          {
+            kind: "toggle",
+            key: "general.hibernateInactiveTabs",
+            label: "Hibernate inactive project tabs",
+            hint: "Closes idle background project tabs and their backend services to free memory. Waking a sleeping tab reopens the project and reloads language servers (such as Java LSP), which can take a moment. Tabs with unsaved changes, open dialogs, database sessions, open terminals, or running tasks stay awake.",
+            children: [
+              {
+                kind: "number",
+                key: "general.hibernateInactiveTabsMinutes",
+                label: "After not being focused for",
+                ...HIBERNATE_TAB_MINUTES_LIMITS,
+                integer: true,
+                unit: "minutes",
+              },
+            ],
+          },
+        ],
+      },
     ],
   },
   {
@@ -1461,6 +1627,11 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "notifications.systemNotifications",
             label: "Enable system notifications",
+          },
+          {
+            kind: "toggle",
+            key: "notifications.flashTaskbarOnAgentRequest",
+            label: "Flash the taskbar or Dock icon when an agent waits for an answer",
           },
         ],
       },

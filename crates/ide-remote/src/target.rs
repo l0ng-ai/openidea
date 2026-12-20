@@ -45,6 +45,20 @@ impl RemoteCommand {
         }
     }
 
+    fn ssh_line(&self, kind: &str) -> String {
+        let line = self.line();
+        if !matches!(kind, "docker-dockerfile" | "docker-image" | "docker-compose") || self.env.contains_key("PATH") {
+            return line;
+        }
+        // SSH exec misses directories added by login profiles. Ask the account's
+        // shell for docker, keeping the actual command in POSIX sh.
+        const FIND_DOCKER: &str = r#"if ! command -v docker >/dev/null 2>&1; then
+    docker_path=$("${SHELL:-/bin/sh}" -lc 'command -v docker' </dev/null 2>/dev/null | tail -n 1)
+    case "$docker_path" in /*/docker) export PATH="${docker_path%/*}:$PATH" ;; esac
+fi"#;
+        format!("{FIND_DOCKER}\n{line}")
+    }
+
     /// The echoed command line.
     pub fn display(&self) -> String {
         match &self.shell_line {
@@ -465,8 +479,10 @@ impl RemoteRuns {
             Some(debug) => debug.command.clone(),
             None => remote_command(config, &start.target, &start.root, &start.remote_root),
         };
+        let line = command.ssh_line(&config.kind);
+        let display = command.display();
         tokio::spawn(async move {
-            let code = run_remote(&run, start, command, pty, on_output.clone()).await;
+            let code = run_remote(&run, start, display, line, pty, on_output.clone()).await;
             let message = match &code {
                 Ok(Some(c)) => format!("Process finished with exit code {c}"),
                 Ok(None) if run.stopping.load(Ordering::Acquire) => "Process finished (stopped)".to_owned(),
@@ -535,7 +551,8 @@ impl RemoteRuns {
 async fn run_remote(
     run: &RemoteRun,
     start: RemoteStart,
-    command: RemoteCommand,
+    display: String,
+    line: String,
     pty: bool,
     on_output: OutputFn,
 ) -> IdeResult<Option<u32>> {
@@ -549,7 +566,7 @@ async fn run_remote(
     if run.cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
-    on_output(OutputChunk::System { text: format!("{}\n", command.display()) });
+    on_output(OutputChunk::System { text: format!("{display}\n") });
     if let Some(note) = start.debug.as_ref().and_then(|d| d.note.as_ref()) {
         on_output(OutputChunk::System { text: format!("{note}\n") });
     }
@@ -557,7 +574,7 @@ async fn run_remote(
     let process = start
         .session
         .spawn(
-            &command.line(),
+            &line,
             pty.then_some((120, 30)),
             Box::new(move |chunk| match chunk {
                 Output::Stdout(b) => out(OutputChunk::Stdout { text: String::from_utf8_lossy(b).into_owned() }),
@@ -593,6 +610,50 @@ mod tests {
             allow_parallel: false,
             extras: Default::default(),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ssh_docker_uses_the_login_shell_when_the_exec_path_lacks_docker() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let bin = dir.join("login bin");
+        let path = dir.join("exec");
+        std::fs::create_dir(&path).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/tail", path.join("tail")).unwrap();
+        std::fs::create_dir(&bin).unwrap();
+        let executable = |path: &Path, text: &str| {
+            std::fs::write(path, text).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        executable(&bin.join("docker"), "#!/bin/sh\nprintf '%s\\n' \"$*\"\n");
+        let shell = dir.join("login shell");
+        executable(
+            &shell,
+            r#"#!/bin/sh
+[ "$1" = -lc ] || exit 1
+echo 'profile loaded'
+PATH="$LOGIN_BIN:$PATH" exec /bin/sh -c "$2"
+"#,
+        );
+        let config = config("docker build -f 'my file' . && docker run sample", &[], None);
+        let mut command = remote_command(&config, &RunTarget::default(), dir, dir.to_str().unwrap());
+        let run = |line: String| {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", &line])
+                .env("PATH", &path)
+                .env("SHELL", &shell)
+                .env("LOGIN_BIN", &bin)
+                .output()
+                .unwrap()
+        };
+        let result = run(command.ssh_line("docker-dockerfile"));
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(result.stdout, b"build -f my file .\nrun sample\n");
+        assert_eq!(command.ssh_line("shell"), command.line());
+        command.env.insert("PATH".into(), "/custom".into());
+        assert_eq!(command.ssh_line("docker-dockerfile"), command.line());
     }
 
     // Unix paths are not absolute on Windows (`tests/remote.rs` runs there).

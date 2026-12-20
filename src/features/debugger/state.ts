@@ -57,11 +57,13 @@ import {
   launchedBrowser,
   launchedUrl,
   loopbackUrls,
+  withBrowserExecutable,
 } from "./browser";
 import { missingAdapter } from "./missingAdapter";
 import { startFailureMessage } from "./startFailure";
 import { evaluateWithImports, forgetImports } from "./classImports";
 import { JAVA_ADAPTER, JAVA_ANALYZER_ADAPTER, KOTLIN_ADAPTER } from "./java";
+import { clearObjectMarks } from "./objectMarks";
 import { listensAgain, reconnects, remoteWaitingNote } from "./remote";
 import { isTracing, markTraceStop } from "./streams/streamStore";
 
@@ -204,6 +206,7 @@ function sessionsInTabOrder(sessions: Record<number, DebugSession>): DebugSessio
 
 /** Execution point of the selected frame, plus the frame's locals for inline values. */
 interface ExecutionPoint {
+  sessionId: DebugSessionId | null;
   path: string | null;
   line: number;
   /** The selected frame is the top frame (current position, not a caller). */
@@ -214,6 +217,7 @@ interface ExecutionPoint {
 }
 
 export const useExecutionPoint = create<ExecutionPoint>(() => ({
+  sessionId: null,
   path: null,
   line: 0,
   top: true,
@@ -344,6 +348,7 @@ const owned = new Set<DebugSessionId>();
 export function adoptSession(id: DebugSessionId, p: Partial<DebugSession> = {}): DebugSession {
   const existing = useDebug.getState().sessions[id];
   if (existing) return existing;
+  clearObjectMarks(id);
   owned.add(id);
   const s = blank(id, { status: "running", ...p });
   void loadCapabilities(id);
@@ -557,6 +562,7 @@ export function publishContext() {
         return {
           id: session.id,
           configId: session.runConfig?.id ?? null,
+          config: session.runConfig ?? undefined,
           name: session.runConfig?.name ?? session.name,
           startedAt: session.startedAt ?? 0,
           status: session.status,
@@ -801,7 +807,7 @@ export async function startBrowserSession(
   const running = Object.values(sessions).find(
     (s) => s.parent == null && isLive(s) && s.launch?.cwd === launch.cwd && launchedBrowser(s.launch) === browser,
   );
-  if (!running) return startSession(launch, options);
+  if (!running) return startSession(await withBrowserExecutable(launch), options);
   const page = Object.values(sessions).find((s) => s.parent === running.id && isLive(s));
   if (!page) return running.id;
   selectSession(page.id);
@@ -1073,6 +1079,7 @@ export async function startSession(
     }
     flushConsoleOutput();
     takeReplacement(replaced);
+    if (!useDebug.getState().sessions[id]) clearObjectMarks(id);
     const preparation = options.preparation && useDebug.getState().sessions[options.preparation.id];
     useDebug.setState((s) => {
       const cur = s.sessions[id] ?? blank(id, { status: "running" });
@@ -1273,8 +1280,9 @@ export function removeSession(id: DebugSessionId) {
     owned.delete(goneId);
     ansiStreams.delete(goneId);
     unfollowProcessOutput(goneId);
+    clearObjectMarks(goneId);
   }
-  updateExecutionPoint();
+  syncActiveExecutionPoint();
   publishContext();
 }
 
@@ -1354,6 +1362,7 @@ function markTerminated(id: DebugSessionId) {
   stopTaskbarFlash();
   instructionSteps.delete(id);
   forgetImports(id);
+  clearObjectMarks(id);
   if (aspireDashboards.delete(id)) expireAspireDashboard(`aspire:debug:${id}`);
   const page = serverPages.get(id)?.page;
   if (serverPages.delete(id) && page != null) void stopSession(page);
@@ -1378,16 +1387,23 @@ function markTerminated(id: DebugSessionId) {
       }
     }
   }
-  updateExecutionPoint();
+  syncActiveExecutionPoint();
   publishContext();
 }
 
 // --- selection / pulls -------------------------------------------------------
 
+function syncActiveExecutionPoint() {
+  const prev = useExecutionPoint.getState().sessionId;
+  updateExecutionPoint();
+  const s = activeSession();
+  if (s && s.status === "paused" && s.selectedFrame != null && s.id !== prev) void loadLocals(s.id, s.selectedFrame);
+}
+
 export function selectSession(id: DebugSessionId) {
   useDebug.setState({ active: id });
   publishContext();
-  updateExecutionPoint();
+  syncActiveExecutionPoint();
 }
 
 export async function selectThread(id: DebugSessionId, threadId: number) {
@@ -1485,14 +1501,27 @@ async function loadFrames(id: DebugSessionId, threadId: number, reveal: boolean,
 async function logSuspendingHit(id: DebugSessionId, frame: StackFrame) {
   const bp = breakpointsOf(frame.path!).find((b) => b.line === frame.line && b.enabled);
   if (!bp || !suspends(bp)) return;
-  for (const part of logParts(bp, frame.path!)) {
+  const evaluateLogged = async (expr: string) => {
+    const v = await call(commands.debugEvaluateIn(id, frame.id, expr, "repl"));
+    return v.value;
+  };
+  const expression = bp.logExpression?.trim();
+  for (const part of logParts({ ...bp, logExpression: null }, frame.path!)) {
     // oxlint-disable-next-line no-await-in-loop -- console lines must be appended in log-part order
-    const text = await interpolateLog(part, async (expr) => {
-      const v = await call(commands.debugEvaluateIn(id, frame.id, expr, "repl"));
-      return v.value;
-    });
+    const text = await interpolateLog(part, evaluateLogged);
     appendConsole(id, "console", `${text}\n`);
   }
+  if (!expression) return;
+  // The whole field is one expression (it may assign, as in IDEA); not a `{…}` template.
+  const text = await evaluateLogged(expression).catch(
+    (e: unknown) => `<${e instanceof Error ? e.message : String(e)}>`,
+  );
+  appendConsole(id, "console", `${text}\n`);
+  // An assignment changed what the Variables view shows.
+  const s = useDebug.getState().sessions[id];
+  if (s?.status !== "paused") return;
+  useDebug.setState((st) => ({ variablesEpoch: st.variablesEpoch + 1 }));
+  if (s.selectedFrame != null) void loadLocals(id, s.selectedFrame);
 }
 
 async function loadThreads(id: DebugSessionId) {
@@ -1581,14 +1610,14 @@ export function updateExecutionPoint() {
   const s = activeSession();
   const frame = s && s.status === "paused" ? s.frames.find((f) => f.id === s.selectedFrame) : undefined;
   if (!s || !frame || !frame.path) {
-    if (useExecutionPoint.getState().path !== null)
-      useExecutionPoint.setState({ path: null, values: {}, variables: {} });
+    if (useExecutionPoint.getState().path !== null || useExecutionPoint.getState().sessionId !== null)
+      useExecutionPoint.setState({ sessionId: null, path: null, values: {}, variables: {} });
     return;
   }
   const top = s.frames.find((f) => f.path && f.presentationHint !== "label")?.id === frame.id;
   const cur = useExecutionPoint.getState();
-  if (cur.path === frame.path && cur.line === frame.line && cur.top === top) return;
-  useExecutionPoint.setState({ path: frame.path, line: frame.line, top, values: {}, variables: {} });
+  if (cur.sessionId === s.id && cur.path === frame.path && cur.line === frame.line && cur.top === top) return;
+  useExecutionPoint.setState({ sessionId: s.id, path: frame.path, line: frame.line, top, values: {}, variables: {} });
 }
 
 /** Invalidate suspended data before sending a command that resumes execution. */
@@ -1628,6 +1657,18 @@ export function addWatch(expression: string) {
 
 export function removeWatch(expression: string) {
   useDebug.setState((s) => ({ watches: s.watches.filter((w) => w !== expression) }));
+  persistWatches();
+}
+
+/** IDEA's Move Watch Up (-1) / Down (1): swaps the watch with its neighbour; no-op at either end. */
+export function moveWatch(expression: string, delta: -1 | 1) {
+  const watches = useDebug.getState().watches;
+  const from = watches.indexOf(expression);
+  const to = from + delta;
+  if (from < 0 || to < 0 || to >= watches.length) return;
+  const next = [...watches];
+  next.splice(to, 0, ...next.splice(from, 1));
+  useDebug.setState({ watches: next });
   persistWatches();
 }
 
@@ -1728,6 +1769,37 @@ function focusAppWindow() {
 }
 
 // --- events ----------------------------------------------------------------------
+
+function signalName(signal: number): string {
+  switch (signal) {
+    case 1:
+      return "SIGHUP";
+    case 2:
+      return "SIGINT";
+    case 3:
+      return "SIGQUIT";
+    case 4:
+      return "SIGILL";
+    case 5:
+      return "SIGTRAP";
+    case 6:
+      return "SIGABRT";
+    case 8:
+      return "SIGFPE";
+    case 9:
+      return "SIGKILL";
+    case 11:
+      return "SIGSEGV";
+    case 13:
+      return "SIGPIPE";
+    case 14:
+      return "SIGALRM";
+    case 15:
+      return "SIGTERM";
+    default:
+      return "signal";
+  }
+}
 
 export function handleDebugEvent(id: DebugSessionId, event: DebugEvent) {
   const s = ownSession(id, event);
@@ -1839,10 +1911,19 @@ export function handleDebugEvent(id: DebugSessionId, event: DebugEvent) {
     case "breakpointsChanged":
       void refreshStates(event.path);
       break;
-    case "exited":
+    case "exited": {
       patch(id, { exitCode: event.code });
-      appendConsole(id, "system", `\nProcess finished with exit code ${event.code}\n`);
+      const signal = event.signal;
+      const name = signal == null ? null : signalName(signal);
+      appendConsole(
+        id,
+        "system",
+        name == null
+          ? `\nProcess finished with exit code ${event.code}\n`
+          : `\nProcess finished with exit code ${event.code} (interrupted by signal ${signal}:${name})\n`,
+      );
       break;
+    }
     case "terminated": {
       // The connected program ended by itself (not Stop, not a wait cancelled or failed):
       // a Python Debug Server waits for the next one.
@@ -1895,8 +1976,9 @@ export function resetSessions() {
   announcedServers.clear();
   serverPages.clear();
   pendingDropped.clear();
+  clearObjectMarks();
   useDebug.setState({ sessions: {}, active: null, console: {}, consoleDropped: {}, stopSeq: 0, variablesEpoch: 0 });
-  useExecutionPoint.setState({ path: null, line: 0, top: true, values: {}, variables: {} });
+  useExecutionPoint.setState({ sessionId: null, path: null, line: 0, top: true, values: {}, variables: {} });
   publishContext();
 }
 

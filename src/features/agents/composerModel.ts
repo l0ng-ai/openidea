@@ -26,8 +26,11 @@ export interface FileRef {
 }
 
 export interface ComposerDraft {
+  /** A removal lasts through this draft, then until the editor changes files. */
+  removedEditor?: { path: string; untilSend: boolean };
   targetProvider?: string;
   targetConfig?: AgentPrompt["targetConfig"];
+  swarm?: boolean;
   text: string;
   files: FileRef[];
   images: AgentImage[];
@@ -36,8 +39,10 @@ export interface ComposerDraft {
 }
 
 export const emptyDraft = (): ComposerDraft => ({
+  removedEditor: undefined,
   targetProvider: undefined,
   targetConfig: undefined,
+  swarm: undefined,
   text: "",
   files: [],
   images: [],
@@ -623,6 +628,7 @@ export function toPrompt(draft: ComposerDraft): AgentPrompt {
   });
   return {
     ...(draft.targetProvider && { targetProvider: draft.targetProvider }),
+    ...(draft.swarm && { swarm: true }),
     text: draft.text.trim(),
     files: files.map((f) => f.path),
     images: imagesInPromptOrder(draft.text, draft.images),
@@ -707,6 +713,42 @@ export function isUncategorizedBooleanOption(o: AgentConfigOption): boolean {
 /** Cursor / ACP model parameters (`fast`, `context`, `contextTier`…), separate from the model id itself. */
 export function modelConfigOptions(config: readonly AgentConfigOption[]): AgentConfigOption[] {
   return config.filter(isModelConfig);
+}
+
+/** The model option of an agent that reported none. */
+export const UNREPORTED_MODEL: AgentConfigOption = {
+  id: "model",
+  name: "Model",
+  category: "model",
+  description: null,
+  current: null,
+  values: [],
+  via: "option",
+};
+
+/**
+ * Adds the model IDs typed in for the agent to the models it lists, or to an empty list when it
+ * reported none. `null`: the agent only takes the models it lists.
+ */
+export function withCustomModels(
+  config: readonly AgentConfigOption[],
+  models: readonly string[] | null,
+): readonly AgentConfigOption[] {
+  if (!models) return config;
+  const listed = config.some((o) => o.category === "model") ? config : [...config, UNREPORTED_MODEL];
+  return listed.map((o) =>
+    o.category === "model"
+      ? {
+          ...o,
+          values: [
+            ...o.values,
+            ...models
+              .filter((id) => !o.values.some((v) => v.value === id))
+              .map((id) => ({ value: id, name: id, description: null })),
+          ],
+        }
+      : o,
+  );
 }
 
 /** The settings shown in the composer, in toolbar order. */
@@ -831,6 +873,13 @@ export function usageLabel(u: AgentUsage): {
 /** The usage-limit windows agents report, by the name they give them; others show that name. */
 const LIMIT_WINDOWS: Record<string, { short: string; name: string }> = {
   five_hour: { short: "5h", name: "5-hour limit" },
+  plan_usage: { short: "Plan", name: "Plan usage" },
+  key_limit: { short: "Key", name: "API key limit" },
+  cursor_auto: { short: "Auto", name: "Auto" },
+  cursor_api: { short: "API", name: "Other models" },
+  tokens: { short: "Tokens", name: "Tokens" },
+  requests: { short: "Requests", name: "Requests" },
+  monthly: { short: "1mo", name: "Monthly limit" },
   seven_day: { short: "7d", name: "Weekly limit" },
   seven_day_opus: { short: "7d Opus", name: "Weekly Opus limit" },
   seven_day_sonnet: { short: "7d Sonnet", name: "Weekly Sonnet limit" },
@@ -916,7 +965,7 @@ export function meterTone(percent: number): MeterTone | undefined {
   return undefined;
 }
 
-/** Structured fields for a usage-limit window, shared by inline badges and the detail popover. */
+/** Structured fields for a usage-limit window, shared by the tooltip and usage details. */
 export function limitParts(
   l: AgentLimit,
   now: number,
@@ -927,11 +976,14 @@ export function limitParts(
   resetIn: string | null;
   detail: string;
 } {
-  const known = LIMIT_WINDOWS[l.window];
-  const windowShort = known?.short ?? l.window;
+  const separator = l.window.lastIndexOf(" · ");
+  const prefix = separator < 0 ? "" : l.window.slice(0, separator + 3);
+  const id = l.window.slice(prefix.length);
+  const known = Object.hasOwn(LIMIT_WINDOWS, id) ? LIMIT_WINDOWS[id] : undefined;
+  const windowShort = known ? prefix + known.short : l.window;
   const percent = Math.min(100, Math.round(l.usedPercent ?? 0));
-  const name = known ? tx(known.name) : l.window;
-  const used = tx`${known ? txPart(known.name) : l.window}: ${percent}% used`;
+  const name = known ? prefix + tx(known.name) : l.window;
+  const used = tx`${known && !prefix ? txPart(known.name) : name}: ${percent}% used`;
   if (l.resetsMs == null) {
     return { windowShort, name, percent, resetIn: null, detail: used };
   }
@@ -956,7 +1008,7 @@ export function limitLabel(l: AgentLimit, now: number): { short: string; percent
 }
 
 /** `45m`, `2h 51m`, `5d 3h`. */
-function untilReset(ms: number): string {
+export function untilReset(ms: number): string {
   const m = Math.round(ms / 60_000);
   if (m < 60) return `${m}m`;
   const h = Math.floor(m / 60);

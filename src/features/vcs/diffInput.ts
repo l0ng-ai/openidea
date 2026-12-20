@@ -4,6 +4,7 @@ import { COMBINED_DIFF_KIND, combinedOf, type CombinedDiffData } from "./allInOn
 import { auxiliaryWindow } from "@/platform/auxWindow";
 import { call, commands, isTauri, type LineEnding } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
+import { DIFF_REVIEW_KIND } from "@/workbench/review/diffSession";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { editorService, type EditorInput } from "@/workbench/contributions";
 import { baseName, effectiveKind } from "./model";
@@ -186,8 +187,36 @@ export function diffInputAtCaret(input: EditorInput): EditorInput {
   return { ...input, data: { ...data, line: caret.line, col: caret.col, lineSide: caret.side } };
 }
 
+// Review sessions are bound to the opening window and released on last close.
+export function isReviewDiff(data: DiffData) {
+  return data.context?.kind === DIFF_REVIEW_KIND;
+}
+
 export function diffInput(data: DiffData): EditorInput {
-  return { kind: DIFF_KIND, key: diffKey(data), path: data.path, data };
+  return {
+    kind: DIFF_KIND,
+    key: diffKey(data),
+    path: data.path,
+    data,
+    ...(isReviewDiff(data) && { skipReopen: true }),
+  };
+}
+
+const diffWindowListeners = new Set<(input: EditorInput) => void>();
+
+/**
+ * Calls `fn` with each diff this project window's diff windows show (on opening, and as F7 moves
+ * along the chain), so a changes tree follows a diff there as it follows the active editor tab.
+ */
+export function onDiffWindowInput(fn: (input: EditorInput) => void): () => void {
+  diffWindowListeners.add(fn);
+  return () => void diffWindowListeners.delete(fn);
+}
+
+/** A diff window of this project window now shows `data`. */
+export function diffWindowShows(data: DiffData) {
+  const input = diffInput(data);
+  for (const fn of diffWindowListeners) fn(input);
 }
 
 /** `items` as a chain: each entry knows its siblings. */
@@ -224,6 +253,8 @@ export function diffTitle(data: DiffData): string {
   if (data.middle)
     return `${baseName(data.path)} (${sideLabel(data.left)} ↔ ${sideLabel(data.middle)} ↔ ${sideLabel(data.right)})`;
   if (data.left.type === "file") return `${baseName(data.left.path)} ↔ ${baseName(data.path)}`;
+  if (data.left.type === "worktree" && data.right.type === "file")
+    return `${baseName(data.path)} ↔ ${baseName(data.right.path)}`;
   return `${baseName(data.path)} (${sideLabel(data.left)} ↔ ${sideLabel(data.right)})`;
 }
 

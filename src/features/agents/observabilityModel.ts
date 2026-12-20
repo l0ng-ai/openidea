@@ -1159,8 +1159,8 @@ export function taskInspectorUi(state: ObservabilityUiStore, taskId: string): Ta
 }
 
 /** Opens the Level 2 Workspace Agent Observability editor tab. */
-export function openWorkspaceObservability(): void {
-  void editorService().openInput({
+export async function openWorkspaceObservability(): Promise<void> {
+  await editorService().openInput({
     kind: OBSERVABILITY_KIND,
     key: OBSERVABILITY_KEY,
     data: {},

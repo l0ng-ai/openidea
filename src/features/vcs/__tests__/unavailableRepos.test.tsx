@@ -5,7 +5,13 @@ import { provideNotificationService } from "@/workbench/contributions";
 const mocks = vi.hoisted(() => ({
   executeAction: vi.fn(),
   refreshNow: vi.fn(() => Promise.resolve()),
+  refreshRoots: vi.fn(() => Promise.resolve({ status: "ok" as const, data: null })),
 }));
+
+vi.mock("@/platform/ipc", async (original) => {
+  const real = await original<typeof import("@/platform/ipc")>();
+  return { ...real, commands: { ...real.commands, vcsRefreshRoots: mocks.refreshRoots } };
+});
 
 vi.mock("@/platform/actions", async (original) => ({
   ...(await original<typeof import("@/platform/actions")>()),
@@ -26,6 +32,7 @@ const initial = useVcs.getState();
 beforeEach(() => {
   mocks.executeAction.mockReset();
   mocks.refreshNow.mockReset().mockResolvedValue(undefined);
+  mocks.refreshRoots.mockClear();
 });
 
 afterEach(() => {
@@ -48,6 +55,7 @@ describe("UnavailableReposBanner", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(mocks.refreshNow).toHaveBeenCalledOnce();
+    expect(mocks.refreshRoots).toHaveBeenCalledOnce();
     expect(mocks.executeAction).toHaveBeenCalledWith("project.refresh");
 
     fireEvent.click(screen.getByRole("button", { name: "Directory Mappings…" }));
@@ -80,6 +88,10 @@ describe("installUnavailableReposNotice", () => {
         sticky: true,
         title: "Repository a is unavailable",
       });
+      notify.mock.calls[0]![0].actions![0]!.run();
+      expect(mocks.refreshNow).toHaveBeenCalledOnce();
+      expect(mocks.refreshRoots).toHaveBeenCalledOnce();
+      expect(mocks.executeAction).toHaveBeenCalledWith("project.refresh");
 
       act(() => {
         useVcs.setState({ unavailableRoots: [] });

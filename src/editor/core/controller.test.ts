@@ -13,7 +13,7 @@ import {
 } from "./controller";
 import { createMemoryBackend } from "./backend";
 import * as light from "./openLightweightEditor";
-import { findTab, initialTabsState } from "./model/tabs";
+import { closeTab, findTab, initialTabsState } from "./model/tabs";
 import { registerSplit } from "./splitSizes";
 import { useDocMeta } from "./model/document";
 import { storeSession } from "./model/session";
@@ -104,6 +104,27 @@ describe("restoring an editor session", () => {
     await Promise.all([restoring, editor.ensureSlot(selected)]);
     return { editor, selected };
   }
+
+  it("distinguishes a restored tab from an explicit request to reveal the same file", async () => {
+    storeSession(root, {
+      version: 1,
+      layout: { kind: "pane", tabs: [{ path: existing }], active: 0 },
+      activePane: 0,
+      files: {},
+    });
+    controller = new EditorController(createMemoryBackend({ [existing]: text }));
+    controller.start();
+    const change = vi.fn();
+    const off = controller.onActiveInputChange(change, { includeReselect: true });
+    try {
+      await controller.restoreSession(root);
+      expect(change).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: existing }), "restore");
+      await controller.openFile(existing, { focus: false });
+      expect(change).toHaveBeenLastCalledWith(expect.objectContaining({ path: existing }));
+    } finally {
+      off();
+    }
+  });
 
   it("silently drops a deleted selected file and restores the remaining tab", async () => {
     const notify = vi.fn();
@@ -441,6 +462,47 @@ describe("EditorController", () => {
     useProject.setState({ project: null });
   });
 
+  it("keeps the last text tab's live selection across agent tabs until the file closes", async () => {
+    ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "one", "/p/b.ts": "two" }));
+    ctrl.start();
+    const chat = (key: string) => ctrl!.openInput({ kind: "agent-session", key });
+    await chat("first");
+    expect(ctrl.lastTextEditor()).toBeNull();
+    await ctrl.openFile("/p/a.ts", { selection: { line: 0, col: 1, endLine: 0, endCol: 3 } });
+    await chat("first");
+    await chat("second");
+    expect(ctrl.activeSlot).toBeNull();
+    expect(ctrl.lastTextEditor()?.path).toBe("/p/a.ts");
+    expect(ctrl.lastTextEditor()?.state.sliceDoc(1, 3)).toBe("ne");
+    expect(ctrl.lastTextEditor()?.state.selection.main).toMatchObject({ from: 1, to: 3 });
+    await ctrl.openFile("/p/b.ts", { focus: false });
+    await chat("first");
+    expect(ctrl.lastTextEditor()?.path).toBe("/p/b.ts");
+    expect(ctrl.lastTextEditor()?.state.selection.main.empty).toBe(true);
+    await ctrl.closeInput(fileKey("/p/b.ts"));
+    await chat("second");
+    expect(ctrl.lastTextEditor()).toBeNull();
+  });
+
+  it("tracks the selected split independently and drops it on project change", async () => {
+    ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "abc" }));
+    ctrl.start();
+    await ctrl.openFile("/p/a.ts", { focus: false });
+    const first = useTabs.getState().activePane;
+    ctrl.split(first, "row");
+    const second = useTabs.getState().activePane;
+    expect(second).not.toBe(first);
+    await ctrl.openFile("/p/a.ts", { pane: second, selection: { line: 0, col: 1, endLine: 0, endCol: 2 } });
+    await ctrl.openInput({ kind: "agent-session", key: "chat" }, { pane: second });
+    expect(ctrl.lastTextEditor()?.state.selection.main).toMatchObject({ from: 1, to: 2 });
+    ctrl.focusPane(first);
+    ctrl.focusPane(second);
+    expect(ctrl.lastTextEditor()?.state.selection.main.empty).toBe(true);
+    onTestFinished(() => useProject.setState({ project: null }));
+    useProject.setState({ project: { root: "/next", name: "next", settings: {} } as never });
+    expect(ctrl.lastTextEditor()).toBeNull();
+  });
+
   it("returns navigation context to the editor when activating a non-text tab", async () => {
     ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "one\n" }));
     ctrl.start();
@@ -449,6 +511,23 @@ describe("EditorController", () => {
     await ctrl.openInput({ kind: "agent-session", key: "task" });
     expect(useProjectViewLead.getState().lead).toBeNull();
   });
+
+  it.skipIf(process.platform !== "win32")(
+    "opens one tab for a Windows file seen in native and IPC path spellings",
+    async () => {
+      const ipcPath = "C:/Users/u/AppData/Local/java-analyzer/sources/stubs/abc/module-info.java";
+      const nativePath = "C:\\Users\\u\\AppData\\Local\\java-analyzer\\sources\\stubs\\abc\\module-info.java";
+      expect(fileKey(nativePath)).toBe(fileKey(ipcPath));
+
+      ctrl = new EditorController(createMemoryBackend({ [ipcPath]: "module demo {}" }));
+      ctrl.start();
+      await ctrl.openFile(ipcPath, { focus: false });
+      await ctrl.openFile(nativePath, { focus: false });
+      const tabs = Object.values(useTabs.getState().panes).flatMap((pane) => pane.tabs);
+      expect(tabs).toHaveLength(1);
+      expect(findTab(useTabs.getState(), fileKey(nativePath))).not.toBeNull();
+    },
+  );
 
   it("only reports reopening the active tab to listeners that ask for it", async () => {
     ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "one" }));
@@ -1058,7 +1137,7 @@ describe("EditorController", () => {
     }
   });
 
-  it("passes the caret line and the selected line range to Copy Agent Reference", async () => {
+  it("passes the selected line range, and no line for a caret, to Copy Agent Reference", async () => {
     const path = "/p/a.ts";
     ctrl = new EditorController(createMemoryBackend({ [path]: "first\nsecond\nthird\n" }));
     ctrl.start();
@@ -1070,7 +1149,8 @@ describe("EditorController", () => {
     vi.spyOn(view, "posAtCoords").mockReturnValue(null);
     try {
       for (const [selection, lines] of [
-        [{ anchor: 7 }, { from: 2, to: 2 }],
+        // A caret alone gives a plain path (#11195).
+        [{ anchor: 7 }, undefined],
         [
           { anchor: 0, head: 13 },
           { from: 1, to: 2 },
@@ -2093,5 +2173,141 @@ describe("non-file tabs and split panes in Back / Forward", () => {
     );
     expect(useTabs.getState().activePane).toBe(paneE);
     expect(useTabs.getState().panes[paneE]!.tabs.map((t) => t.input.key)).toEqual(["E", "reply-from-B"]);
+  });
+});
+
+describe("closing a focused tab hands focus to its successor", () => {
+  // Fake non-text editor kind: component renders nothing, but the tab's host div gets
+  // data-editor-focus (the real DOM does this for non-text tabs, EditorArea.tsx:818).
+  function registerStubKind() {
+    return registerEditorKind({ kind: "focus-test", title: () => "focus-test", component: () => null });
+  }
+  // Mirror EditorSurface: only the active tab exposes a focus target.
+  async function openTwoFocusedSecond(backend: ReturnType<typeof createMemoryBackend>) {
+    const stopKind = registerStubKind();
+    ctrl = new EditorController(backend);
+    ctrl.start();
+    await ctrl.openInput({ kind: "focus-test", key: "one" }, { focus: false });
+    await ctrl.openInput({ kind: "focus-test", key: "two" }, { focus: false });
+    const pane = useTabs.getState().panes[useTabs.getState().activePane]!;
+    const host = document.createElement("div");
+    host.setAttribute("data-pane-id", pane.id);
+    const successor = document.createElement("div");
+    const unsubscribe = useTabs.subscribe((state) => {
+      successor.toggleAttribute("data-editor-focus", state.panes[pane.id]?.active === pane.tabs[0]!.id);
+    });
+    successor.tabIndex = -1;
+    const closing = document.createElement("div");
+    closing.tabIndex = -1;
+    closing.setAttribute("data-editor-focus", "");
+    host.append(successor, closing);
+    document.body.appendChild(host);
+    onTestFinished(() => {
+      unsubscribe();
+      host.remove();
+      stopKind();
+    });
+    return { pane, host, successor, closing };
+  }
+
+  it("closeInput moves focus into the remaining tab", async () => {
+    const { successor, closing } = await openTwoFocusedSecond(createMemoryBackend({}));
+    closing.focus();
+    expect(document.activeElement).toBe(closing);
+    expect(await ctrl!.closeInput("two")).toBe(true);
+    expect(document.activeElement).toBe(successor);
+    const pane = useTabs.getState().panes[useTabs.getState().activePane]!;
+    expect(pane.tabs.map((t) => t.input.key)).toEqual(["one"]);
+  });
+
+  it("closeInput without focus does not steal focus", async () => {
+    await openTwoFocusedSecond(createMemoryBackend({}));
+    const elsewhere = document.createElement("button");
+    document.body.appendChild(elsewhere);
+    onTestFinished(() => elsewhere.remove());
+    elsewhere.focus();
+    expect(await ctrl!.closeInput("two")).toBe(true);
+    expect(document.activeElement).toBe(elsewhere);
+    expect(useTabs.getState().panes[useTabs.getState().activePane]!.tabs.map((t) => t.input.key)).toEqual(["one"]);
+  });
+
+  it.each(["closeInput", "closeTab"])("%s leaves focus in the active tab when closing a sibling", async (method) => {
+    const { pane, closing } = await openTwoFocusedSecond(createMemoryBackend({}));
+    closing.focus();
+    const sibling = pane.tabs.find((t) => t.input.key === "one")!;
+    if (method === "closeTab") await ctrl!.closeTab(pane.id, sibling.id);
+    else await ctrl!.closeInput(sibling.input.key);
+    expect(document.activeElement).toBe(closing);
+  });
+
+  it("closeTab also hands focus over for non-text tabs", async () => {
+    const { pane, successor, closing } = await openTwoFocusedSecond(createMemoryBackend({}));
+    closing.focus();
+    const target = pane.tabs.find((t) => t.input.key === "two")!;
+    expect(await ctrl!.closeTab(pane.id, target.id)).toBe(true);
+    expect(document.activeElement).toBe(successor);
+    expect(useTabs.getState().panes[useTabs.getState().activePane]!.tabs.map((t) => t.input.key)).toEqual(["one"]);
+  });
+});
+
+describe("a file whose editor takes a moment to choose", () => {
+  /** A file editor provider that answers (with no editor: the file opens as text) when released. */
+  function slowProvider() {
+    let release: () => void = () => {};
+    const answered = new Promise<void>((resolve) => (release = resolve));
+    const stop = registerFileEditorProvider({
+      id: "slow-probe-test",
+      resolve: async () => {
+        await answered;
+        return null;
+      },
+    });
+    onTestFinished(stop);
+    return { release: () => release() };
+  }
+  const tabKeys = () => Object.values(useTabs.getState().panes).flatMap((p) => p.tabs.map((t) => t.input.key));
+
+  it("shows a loading tab at once, then the file in its place", async () => {
+    const probe = slowProvider();
+    ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "one\n", "/p/slow.ts": "two\n" }));
+    ctrl.start();
+    probe.release();
+    await ctrl.openFile("/p/a.ts", { focus: false });
+    const again = slowProvider();
+    const opening = ctrl.openFile("/p/slow.ts", { focus: false });
+    await vi.waitFor(() => expect(tabKeys()).toEqual([fileKey("/p/a.ts"), "file-loading:/p/slow.ts"]));
+    // A second click finds the loading tab instead of starting another open beside it.
+    void ctrl.openFile("/p/slow.ts", { focus: false });
+    again.release();
+    await opening;
+    await vi.waitFor(() => expect(tabKeys()).toEqual([fileKey("/p/a.ts"), fileKey("/p/slow.ts")]));
+    expect(ctrl.activePath()).toBe("/p/slow.ts");
+  });
+
+  it("opens a quickly answered file without a loading tab", async () => {
+    const seen = new Set<string>();
+    const stopWatching = useTabs.subscribe((s) => {
+      for (const pane of Object.values(s.panes)) for (const tab of pane.tabs) seen.add(tab.input.kind);
+    });
+    onTestFinished(stopWatching);
+    ctrl = new EditorController(createMemoryBackend({ "/p/quick.ts": "one\n" }));
+    ctrl.start();
+    await ctrl.openFile("/p/quick.ts", { focus: false });
+    expect(tabKeys()).toEqual([fileKey("/p/quick.ts")]);
+    expect(seen.has("file-loading")).toBe(false);
+  });
+
+  it("stops the open when the loading tab is closed first", async () => {
+    const probe = slowProvider();
+    ctrl = new EditorController(createMemoryBackend({ "/p/slow.ts": "two\n" }));
+    ctrl.start();
+    const opening = ctrl.openFile("/p/slow.ts", { focus: false });
+    await vi.waitFor(() => expect(tabKeys()).toEqual(["file-loading:/p/slow.ts"]));
+    const s = useTabs.getState();
+    const pane = s.panes[s.activePane]!;
+    useTabs.setState(closeTab(s, s.activePane, pane.tabs[0]!.id), true);
+    probe.release();
+    await opening;
+    expect(tabKeys()).toEqual([]);
   });
 });

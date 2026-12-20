@@ -16,7 +16,7 @@ import {
 import StarterKit from "@tiptap/starter-kit";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
 import { Table, TableCell, TableHeader, TableRow } from "@tiptap/extension-table";
-import { CodeBlockNodeView, ImageNodeView, InlineMathNodeView, BlockMathNodeView, RawBlockNodeView } from "./NodeViews";
+import { CodeBlockNodeView, ImageNodeView, MathNodeView, RawBlockNodeView } from "./NodeViews";
 import type { TableAlign } from "./markdownCodec";
 
 const ALIGN_ATTR = {
@@ -149,7 +149,7 @@ const MarkdownCodeBlock = Node.create({
   },
 });
 
-/** Inline Markdown image (`![alt](src "title")`) rendered through OpenIDEA's CSP-safe image loader. */
+/** Markdown images and their resized HTML form share OpenIDEA's CSP-safe image loader. */
 const MarkdownImage = Node.create({
   name: "markdownImage",
   group: "inline",
@@ -162,6 +162,13 @@ const MarkdownImage = Node.create({
       src: { default: "" },
       alt: { default: "" },
       title: { default: null },
+      width: {
+        default: null,
+        parseHTML: (el: HTMLElement) => {
+          const width = Number(el.getAttribute("width"));
+          return Number.isSafeInteger(width) && width > 0 ? width : null;
+        },
+      },
     };
   },
 
@@ -200,7 +207,7 @@ const InlineMath = Node.create({
   },
 
   addNodeView() {
-    return ReactNodeViewRenderer(InlineMathNodeView);
+    return ReactNodeViewRenderer(MathNodeView);
   },
 });
 
@@ -225,7 +232,7 @@ const BlockMath = Node.create({
   },
 
   addNodeView() {
-    return ReactNodeViewRenderer(BlockMathNodeView);
+    return ReactNodeViewRenderer(MathNodeView);
   },
 });
 

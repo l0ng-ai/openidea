@@ -245,6 +245,7 @@ impl SyntaxCache {
                     Some(highlight::highlights(g.highlight_query()?, tree, text))
                 })
                 .or_else(|| super::external::highlights(lang, text))
+                .or_else(|| self.syntax.builtin_highlights(lang, text))
             },
         )))
     }

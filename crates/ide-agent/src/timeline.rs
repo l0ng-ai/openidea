@@ -65,6 +65,18 @@ impl Timeline {
         self.entries.len() - 1
     }
 
+    /// Replaces the card of a subagent, or adds it when this timeline has none yet.
+    pub fn upsert_subagent_card(&mut self, entry: AgentEntry) {
+        let AgentEntry::Subagent { id, .. } = &entry else { return };
+        if let Some(&index) = self.cards.get(id) {
+            self.entries[index] = entry;
+            return;
+        }
+        let id = id.clone();
+        let index = self.push(entry);
+        self.cards.insert(id, index);
+    }
+
     /// Applies one `session/update` `update` object.
     pub fn apply(&mut self, update: &Value) -> Applied {
         let mut out = Applied::default();
@@ -137,7 +149,13 @@ impl Timeline {
                             .collect()
                     })
                     .unwrap_or_default();
-                let entry = AgentEntry::Plan { items };
+                let explanation = update
+                    .get("explanation")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let entry = AgentEntry::Plan { items, explanation };
                 let index = match self.plan {
                     Some(i) => {
                         self.entries[i] = entry;
@@ -599,7 +617,7 @@ fn tool_status(v: Option<&Value>) -> Option<AgentToolStatus> {
 
 fn locations(v: Option<&Value>) -> Vec<IpcPath> {
     v.and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|l| l.get("path")?.as_str()).map(|p| IpcPath(p.into())).collect())
+        .map(|a| a.iter().filter_map(|l| l.get("path")?.as_str()).map(crate::tool_diff::agent_path).collect())
         .unwrap_or_default()
 }
 
@@ -851,6 +869,7 @@ mod tests {
             options: vec![],
             questions: vec![],
             form: None,
+            url_elicitation: None,
             chosen: None,
         };
         t.push(permission(1));
@@ -861,6 +880,28 @@ mod tests {
         let again = Timeline::from_entries(t.entries.clone());
         assert_eq!(again.plan, Some(0));
         assert_eq!(again.tools.get("c"), Some(&2));
+    }
+
+    #[test]
+    fn plan_carries_its_explanation_and_clears_it_when_the_next_update_has_none() {
+        let mut t = Timeline::default();
+        let plan = |explanation: Value| {
+            json!({
+                "sessionUpdate": "plan",
+                "entries": [{"content": "x", "priority": "medium", "status": "in_progress"}],
+                "explanation": explanation,
+            })
+        };
+        t.apply(&plan(json!("  Ship the goal view  ")));
+        let AgentEntry::Plan { explanation, .. } = &t.entries[0] else { panic!() };
+        assert_eq!(explanation.as_deref(), Some("Ship the goal view"));
+        // A plan saved before explanations existed restores without one.
+        let legacy = serde_json::json!({"type": "plan", "items": [{"content": "x", "status": "pending"}]});
+        let restored: AgentEntry = serde_json::from_value(legacy).unwrap();
+        assert!(matches!(restored, AgentEntry::Plan { explanation: None, .. }));
+        t.apply(&plan(json!(null)));
+        let AgentEntry::Plan { explanation, .. } = &t.entries[0] else { panic!() };
+        assert_eq!(*explanation, None);
     }
 
     #[test]

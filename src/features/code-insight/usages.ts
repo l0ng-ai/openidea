@@ -3,7 +3,7 @@ import { create } from "zustand";
 import { Channel } from "@tauri-apps/api/core";
 import type { Text } from "@codemirror/state";
 import type { ClassifiedReference, ReferenceAccess, ReferenceKind, Location, References, RequestId } from "@/bindings";
-import { contributedUsages, editorsFor } from "@/editor/api";
+import { contributedUsages, editorsFor, isLibraryPath } from "@/editor/api";
 import { clearLineTokens } from "@/editor/lineTokens";
 import { foreground } from "@/editor/lsp/foreground";
 import { showPendingHint } from "@/editor/lsp/hint";
@@ -107,10 +107,19 @@ export function trimPreview(u: Usage): { text: string; textCol: number; from: nu
 export type UsageScope = "project" | "libraries";
 
 /** The scope a search ran in, when there was a choice (`null` when the server has none). */
-function searchedScope(libraries: boolean, librariesSkipped: boolean, widenable: boolean): UsageScope | null {
-  if (librariesSkipped) return "project";
-  return libraries && widenable ? "libraries" : null;
+function searchedScope(libraries: boolean, found: FetchedUsages, widenable: boolean): UsageScope | null {
+  if (found.librariesSkipped) return "project";
+  return found.librariesSearched || (libraries && widenable) ? "libraries" : null;
 }
+
+/**
+ * Whether a search from `path` starts in Project and Libraries: a library class is mostly used by
+ * the other classes of the libraries, and in Project Files only its own file may mention it.
+ */
+const startsInLibraries = (path: string) => inJdtls(path) || isLibraryPath(path);
+
+/** A library class of jdtls, which always can search both scopes; java-analyzer says so in its answers. */
+const inJdtls = (path: string) => path.startsWith("jdt:");
 
 export interface UsageSearch {
   /** Identifies one search run (UI state such as expansion resets per run). */
@@ -154,15 +163,16 @@ const MAX_TABS = 8;
 
 const OPTIONS_KEY = "openidea.usages.view.v1";
 
-export const useUsagesOptions = create<{ preview: boolean; openInNewTab: boolean }>(() => {
+export const useUsagesOptions = create<{ preview: boolean; autoscroll: boolean; openInNewTab: boolean }>(() => {
   try {
     return {
       preview: true,
+      autoscroll: false,
       openInNewTab: false,
       ...JSON.parse(globalThis.localStorage?.getItem(OPTIONS_KEY) ?? "{}"),
     };
   } catch {
-    return { preview: true, openInNewTab: false };
+    return { preview: true, autoscroll: false, openInNewTab: false };
   }
 });
 
@@ -250,6 +260,7 @@ interface FetchedUsages {
   groups: UsageGroup[];
   note: string | null;
   librariesSkipped: boolean;
+  librariesSearched?: boolean;
 }
 
 /** Paths whose lines are read to show these usages: not those the server gave along. */
@@ -279,6 +290,7 @@ export async function fetchUsages(
   let classified: ClassifiedReference[] = [];
   let note: string | null = null;
   let librariesSkipped = false;
+  let librariesSearched: boolean | undefined;
   await caretSynced(c);
   const indexed = await synchronizeDocumentIndexes(c.path, "usages");
   if (c.view && c.view.state.doc !== before) throw new IpcError({ kind: "cancelled", message: "", data: null });
@@ -321,6 +333,7 @@ export async function fetchUsages(
         groups: groupUsages(refs.locations, files, refs.classified ?? []),
         note: refs.incomplete ? incompleteNote(refs.incomplete, c.word) : null,
         librariesSkipped: false,
+        librariesSearched: refs.librariesSearched,
       });
     });
   };
@@ -331,12 +344,13 @@ export async function fetchUsages(
       commands.lspReferences(request, c.doc, { line: c.line, col: c.col }, false, true, libraries, channel),
     ).finally(() => {
       settled = true;
-      // Partial results that come later are dropped; a remote channel may keep this callback (and the cache).
+      // Partial results that come later are dropped; an older remote server's channel may keep this callback (and the cache).
       channel.onmessage = () => {};
     });
     locs = refs.locations;
     classified = refs.classified ?? [];
     librariesSkipped = refs.librariesSkipped ?? false;
+    librariesSearched = refs.librariesSearched;
     if (refs.incomplete) note = incompleteNote(refs.incomplete, c.word);
     const inherited = await overriddenReferences(await overridden, (doc, at) =>
       lspRequest(() => commands.lspReferences(request, doc, at, false, true, libraries, new Channel())),
@@ -362,7 +376,7 @@ export async function fetchUsages(
   if (!indexed) note ??= tx("May be incomplete: plugin indexes are still updating");
   const paths = pathsToRead(locs, classified);
   const files = await (reading ? readLines(paths) : readManyFileLines(paths));
-  return { groups: groupUsages(locs, files, classified), note, librariesSkipped };
+  return { groups: groupUsages(locs, files, classified), note, librariesSkipped, librariesSearched };
 }
 
 /** In-flight server requests: of tool window searches by search id, and of the popup. */
@@ -399,7 +413,7 @@ export async function findUsages(c: CaretContext | null = caretContext()) {
     hint("Open a file to find usages");
     return;
   }
-  await searchUsages(c, (fetch) => fetch(c), false, false);
+  await searchUsages(c, (fetch) => fetch(c), startsInLibraries(c.path), inJdtls(c.path));
 }
 
 /** A past Find Usages search, run again by Recent Find Usages. */
@@ -457,7 +471,7 @@ async function searchUsages(
       searchLibraries: () => void run(id, true, true),
       searchProject: () => void run(id, false, true),
     };
-    const scope: UsageScope | null = libraries ? "libraries" : widenable ? "project" : null;
+    const scope: UsageScope | null = widenable ? (libraries ? "libraries" : "project") : null;
     const loading = { ...base, loading: true, groups: [], error: null, note: null, scope };
     if (prev !== null) cancelSearch(prev);
     if (prev === null || !replaceUsageTab(prev, loading)) openUsageTab(loading);
@@ -465,21 +479,27 @@ async function searchUsages(
     const request = nextRequestId();
     inflight.set(id, request);
     try {
-      const { groups, note, librariesSkipped } = await foreground(() =>
+      const found = await foreground(() =>
         inDocument((caret) =>
           fetchUsages(
             caret,
             request,
             (found) => {
-              if (inflight.get(id) === request)
-                replaceUsageTab(id, { ...loading, groups: found.groups, note: found.note });
+              if (inflight.get(id) !== request) return;
+              const scope = searchedScope(libraries, found, widenable);
+              replaceUsageTab(id, {
+                ...loading,
+                groups: found.groups,
+                note: found.note,
+                scope: scope ?? loading.scope,
+              });
             },
             libraries,
           ),
         ),
       );
-      const scope = searchedScope(libraries, librariesSkipped, widenable);
-      replaceUsageTab(id, { ...base, loading: false, groups, error: null, note, scope });
+      const scope = searchedScope(libraries, found, widenable);
+      replaceUsageTab(id, { ...base, loading: false, groups: found.groups, error: null, note: found.note, scope });
     } catch (e) {
       // Cancelled here (closed tab, rerun): a newer state already replaced it.
       if (isCancelled(e) && !inflight.has(id)) return;
@@ -560,7 +580,7 @@ export async function showUsagesPopup(c: CaretContext | null = caretContext()) {
     hint("Open a file to show usages");
     return;
   }
-  await searchPopup(c, false, false);
+  await searchPopup(c, startsInLibraries(c.path), inJdtls(c.path));
 }
 
 /** The popup's scope chooser: searches its symbol again in `scope`. */
@@ -621,13 +641,18 @@ async function runPopupSearch(c: CaretContext, libraries: boolean, widenable: bo
   const timer = setTimeout(openEarly, EARLY_POPUP_DELAY_MS);
   const again = shortcutLabel("find.showUsages");
   try {
-    const { groups, note, librariesSkipped } = await foreground(() =>
+    const result = await foreground(() =>
       fetchUsages(
         c,
         request,
         (partial) => {
           if (!usageCount(partial.groups)) return;
           found = partial;
+          // The scope chooser can leave the libraries while they are still searched.
+          if (partial.librariesSearched && popupRequest === request) {
+            widenable = true;
+            popupTarget = { c, widenable, hintUntil: 0 };
+          }
           if (early) openEarly();
         },
         libraries,
@@ -637,7 +662,8 @@ async function runPopupSearch(c: CaretContext, libraries: boolean, widenable: bo
       pending();
     });
     if (popupRequest !== request) return;
-    const scope = searchedScope(libraries, librariesSkipped, widenable);
+    const { groups, note } = result;
+    const scope = searchedScope(libraries, result, widenable);
     popupTarget = { c, widenable: widenable || scope !== null, hintUntil: 0 };
     const fileSet = currentUsageFileSet(scope);
     const roots = currentRoots();

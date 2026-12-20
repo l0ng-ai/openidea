@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { _emitEditorEvent } from "@/editor/api";
 import { executeAction, registerAction, allActions, isActionEnabled } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import type { BuildModel, GradleModel, ProjectInfo, RunConfig } from "@/platform/ipc";
@@ -148,6 +149,44 @@ it.each(["files.exclude", "files.ignoredNames", "files"])("refreshes Maven disco
   }
 });
 
+it.each(["/p/build.gradle.kts", "/p/gradle/libs.versions.toml", "/p/build.sbt"])(
+  "reads the build model after saving %s without a watcher event",
+  async (path) => {
+    mocks.model.mockClear().mockResolvedValue(model);
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        _emitEditorEvent({ type: "docSaved", doc: 1, path });
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      expect(mocks.model).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each([false, true])("offers a Maven reload after a POM save (watcher event: %s)", async (watched) => {
+  const path = "/p/a/pom.xml";
+  const { useBanner } = useEditorBanners.getState().banners.get("buildTools.loadChanges")!;
+  const { result } = renderHook(() => useBanner(path));
+  expect(result.current).toBeNull();
+  mocks.model.mockClear().mockResolvedValue({ ...model, maven: { ...model.maven!, stale: true } });
+  vi.useFakeTimers();
+  try {
+    await act(async () => {
+      _emitEditorEvent({ type: "docSaved", doc: 1, path });
+      if (watched) emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [path], removed: [] });
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(mocks.model).toHaveBeenCalledTimes(1);
+    expect(result.current?.actions?.[0]?.label).toBe("Load Maven Changes");
+    expect(mocks.sync).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("re-reads the build model when an applied Groovy or Kotlin script changes", async () => {
   vi.useFakeTimers();
   try {
@@ -160,6 +199,51 @@ it("re-reads the build model when an applied Groovy or Kotlin script changes", a
       });
       expect(mocks.model).toHaveBeenCalledTimes(calls + 1);
     }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  ["/p/a/.mvn/maven.config", false],
+  ["/p/a/.mvn/jvm.config", true],
+] as const)("offers a Maven reload after saving %s (watcher event: %s)", async (path, watched) => {
+  const { useBanner } = useEditorBanners.getState().banners.get("buildTools.loadChanges")!;
+  const { result } = renderHook(() => useBanner("/p/a/pom.xml"));
+  expect(result.current).toBeNull();
+  mocks.model.mockClear().mockResolvedValue({ ...model, maven: { ...model.maven!, stale: true } });
+  vi.useFakeTimers();
+  try {
+    await act(async () => {
+      _emitEditorEvent({ type: "docSaved", doc: 1, path });
+      if (watched) emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [path], removed: [] });
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(mocks.model).toHaveBeenCalledTimes(1);
+    expect(result.current?.actions?.[0]?.label).toBe("Load Maven Changes");
+    expect(mocks.sync).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  ["created", "/p/.mvn/maven.config", 1],
+  ["modified", "C:\\p\\a\\.mvn\\jvm.config", 1],
+  ["removed", "/p/a/.mvn/extensions.xml", 1],
+  ["modified", "/p/a/extensions.xml", 0],
+  ["modified", "/p/a/.mvn/other.config", 0],
+] as const)("checks for external Maven option changes: %s %s", async (kind, path, reloads) => {
+  mocks.model.mockClear().mockResolvedValue({ ...model, maven: { ...model.maven!, stale: true } });
+  if (reloads) mocks.sync.mockResolvedValueOnce(model);
+  vi.useFakeTimers();
+  try {
+    await act(async () => {
+      emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [], removed: [], [kind]: [path] });
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(mocks.model).toHaveBeenCalledTimes(reloads);
+    expect(mocks.sync).toHaveBeenCalledTimes(reloads);
   } finally {
     vi.useRealTimers();
   }
@@ -955,6 +1039,15 @@ it("syncs builds at the project root and builds the user linked without asking",
   ]);
   expect(mocks.notify).not.toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringMatching(/found$/) }));
   act(() => useProject.setState({ settings: null }));
+});
+
+it("syncs a nested Gradle build linked in IntelliJ IDEA without asking", async () => {
+  const root = unsynced({ maven: null, gradle: [{ ...gradleBuild("mc/1.7.10"), linkedInIdea: true }] });
+  mocks.sync.mockResolvedValue(root);
+  act(() => useBuild.setState({ root: "/idea", model: root }));
+  await vi.waitFor(() => expect(mocks.sync).toHaveBeenCalledTimes(1));
+  expect(mocks.sync.mock.calls.map((c) => [c[0], c[4]])).toEqual([["gradle", "mc/1.7.10"]]);
+  expect(mocks.notify).not.toHaveBeenCalledWith(expect.objectContaining({ key: "build-found-gradle" }));
 });
 
 async function folderActions(...paths: string[]) {

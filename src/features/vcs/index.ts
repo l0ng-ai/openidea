@@ -63,7 +63,7 @@ import { VcsDialogHost } from "./dialogs";
 import { installCloneFinishedEvents, installCloneHandoff } from "./clone";
 import { changeMarkers, hasLinkedHistory } from "./gutter";
 import { installHunkPopup } from "./HunkPopup";
-import { LOCAL_HISTORY_KIND } from "./localHistoryKind";
+import { LOCAL_HISTORY_KIND, LOCAL_SELECTION_HISTORY_KIND } from "./localHistoryKind";
 import { DIRECTORY_COMPARE_KIND, directoryCompareTitle, type DirectoryCompareData } from "./directoryCompareKind";
 import { SELECTION_HISTORY_KIND, type SelectionHistoryData } from "./selectionHistoryKind";
 import { registerLocalHistoryActions } from "./localHistoryActions";
@@ -349,6 +349,8 @@ export function installUnavailableReposNotice(): () => void {
             label: tx("Retry"),
             run: () => {
               void refreshNow();
+              // Drops worktrees Git removed; the backend's VcsChanged refreshes again when it does.
+              void call(commands.vcsRefreshRoots()).catch(() => undefined);
               void executeAction("project.refresh");
             },
           },
@@ -497,7 +499,7 @@ export function activate(): () => void {
       kind: "git-merge-diff",
       standalone: true,
       reusesPreviewTab: true,
-      component: lazyComponent(() => import("./GitMergeDiff").then((m) => m.GitMergeDiff)),
+      component: lazyComponent(() => import("./GitMergeDiff").then((m) => m.GitMergeDiffTab)),
       title: (input) => (input.data as { path: string }).path,
       icon: () => "diff",
       restorable: true,
@@ -522,6 +524,15 @@ export function activate(): () => void {
       kind: LOCAL_HISTORY_KIND,
       component: lazyComponent(() => import("./LocalHistory").then((m) => m.LocalHistoryEditor)),
       title: (input) => `Local History: ${baseName((input.data as { path: string }).path)}`,
+      icon: () => "clock",
+    }),
+    registerEditorKind({
+      kind: LOCAL_SELECTION_HISTORY_KIND,
+      component: lazyComponent(() => import("./LocalSelectionHistory").then((m) => m.LocalSelectionHistoryEditor)),
+      title: (input) => {
+        const { path, lines } = input.data as SelectionHistoryData;
+        return `Local History: ${baseName(path)}:${lines[0] + 1}-${lines[1] + 1}`;
+      },
       icon: () => "clock",
     }),
     registerEditorKind({

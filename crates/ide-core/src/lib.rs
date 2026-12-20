@@ -19,6 +19,7 @@ pub mod ipc_bytes;
 pub mod ipc_path;
 pub mod java_runtime;
 pub mod jsonc;
+pub mod maven_config;
 pub mod memory;
 pub mod network_path;
 pub mod output_encoding;

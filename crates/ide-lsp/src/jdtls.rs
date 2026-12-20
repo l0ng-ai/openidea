@@ -54,6 +54,7 @@ pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 const IMPORT_WAIT: Duration = Duration::from_secs(240);
 /// Compile errors listed with a launch; the rest are only counted.
 const MAX_LAUNCH_ERRORS: usize = 10;
+/// Closed Java files rechecked after a project update. Errors are preferred.
 /// Build markers can be published just after `java/buildWorkspace` answers.
 const ERRORS_WAIT: Duration = Duration::from_secs(2);
 
@@ -578,9 +579,23 @@ fn missing_outputs(cp: &JavaClasspath, project_root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// `vscode.java.startDebugSession` answers the port as a number (or numeric string).
-pub fn parse_port(v: &Value) -> Option<u16> {
-    v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).and_then(|p| u16::try_from(p).ok())
+/// `vscode.java.startDebugSession` answers the port as a number (or numeric string); asked for
+/// protocol version 2, java-debug 0.60.1+ answers `{port, authToken}` instead, and a connection
+/// must present that token before its first message ([`java_debug_auth_preamble`]).
+pub fn parse_debug_server(v: &Value) -> Option<(u16, Option<String>)> {
+    let port = |v: &Value| {
+        v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).and_then(|p| u16::try_from(p).ok())
+    };
+    let Some(server) = v.as_object() else { return port(v).map(|p| (p, None)) };
+    let token = server.get("authToken").and_then(Value::as_str);
+    // java-debug's tokens are short and alphanumeric; anything else would break the framing.
+    let valid = |t: &&str| (1..=64).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    Some((port(server.get("port")?)?, Some(token.filter(valid)?.to_owned())))
+}
+
+/// What a connection to java-debug's DAP server sends first when the server handed out `token`.
+pub fn java_debug_auth_preamble(token: &str) -> String {
+    format!("JavaDebug-Auth: {token}\r\n\r\n")
 }
 
 /// `vscode.java.resolveMainClass` → the Java project `main_class` belongs to, or, without a match,
@@ -752,7 +767,7 @@ impl LspManager {
             // Closed files that received diagnostics before import/compiler/generated-sources
             // settled would otherwise keep stale errors until opened.
             if compiler_changed || mgr.has_closed_java_diagnostics(&server) {
-                mgr.refresh_java_diagnostics(&server, &run, true).await;
+                mgr.refresh_java_diagnostics(&server, &run, generation, true).await;
             }
             // The extension only queues bounded, low-priority work; this request
             // never waits for the configuration index itself to be built.
@@ -790,8 +805,38 @@ impl LspManager {
             .into_iter()
             .any(|(path, _)| path.extension().is_some_and(|e| e == "java") && !open.contains(&path))
     }
+}
 
-    async fn refresh_java_diagnostics(&self, server: &Server, run: &Running, include_closed: bool) {
+fn closed_java_refresh_uris(server: &Server, seen: &HashSet<String>) -> Vec<String> {
+    let mut files: Vec<(bool, PathBuf)> = Vec::new();
+    for (path, items) in server.diagnostics_by_path() {
+        if !path.is_absolute() || !path.extension().is_some_and(|e| e == "java") {
+            continue;
+        }
+        let uri = crate::uri::path_to_uri_string(&path);
+        if seen.contains(&uri) {
+            continue;
+        }
+        let has_error = items.iter().any(|d| {
+            !matches!(
+                d.severity,
+                Some(
+                    lsp::DiagnosticSeverity::WARNING
+                        | lsp::DiagnosticSeverity::INFORMATION
+                        | lsp::DiagnosticSeverity::HINT
+                )
+            )
+        });
+        files.push((has_error, path));
+    }
+    // Files with errors first: a newer refresh replaces this one, so the tail may not be reached.
+    files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    files.into_iter().map(|(_, path)| crate::uri::path_to_uri_string(&path)).collect()
+}
+
+impl LspManager {
+    async fn refresh_java_diagnostics(&self, server: &Server, run: &Running, generation: u64, include_closed: bool) {
+        let cancel = server.replace_java_diagnostics_refresh();
         let mut uris: Vec<String> = {
             let docs = self.docs.lock();
             docs.values()
@@ -805,22 +850,26 @@ impl LspManager {
         };
         if include_closed {
             let mut seen: HashSet<String> = uris.iter().cloned().collect();
-            for (path, _) in server.diagnostics_snapshot() {
-                if path.is_absolute() && path.extension().is_some_and(|e| e == "java") {
-                    let uri = crate::uri::path_to_uri_string(&path);
-                    if seen.insert(uri.clone()) {
-                        uris.push(uri);
-                    }
+            for uri in closed_java_refresh_uris(server, &seen) {
+                if seen.insert(uri.clone()) {
+                    uris.push(uri);
                 }
             }
         }
         for uri in uris {
+            if cancel.is_cancelled() || server.running_gen(generation).is_none() {
+                return;
+            }
             let params = json!({ "command": "java.project.refreshDiagnostics", "arguments": [uri, "thisFile", false] });
             let request = run.peer.request::<_, Value>("workspace/executeCommand", params, None);
-            if let Ok(Err(e)) | Err(e) =
-                tokio::time::timeout(COMMAND_TIMEOUT, request).await.map_err(|_| ide_jsonrpc::RpcError::Timeout)
-            {
-                tracing::debug!("jdtls: java.project.refreshDiagnostics {uri}: {e}");
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return,
+                result = tokio::time::timeout(COMMAND_TIMEOUT, request) => {
+                    if let Ok(Err(e)) | Err(e) = result.map_err(|_| ide_jsonrpc::RpcError::Timeout) {
+                        tracing::debug!("jdtls: java.project.refreshDiagnostics {uri}: {e}");
+                    }
+                }
             }
         }
     }
@@ -840,7 +889,7 @@ impl LspManager {
             for kind in [LspRefreshKind::SemanticTokens, LspRefreshKind::Inheritance] {
                 mgr.sink().emit(ide_core::IdeEvent::LspRefresh { server: server.id, kind });
             }
-            mgr.refresh_java_diagnostics(&server, &run, true).await;
+            mgr.refresh_java_diagnostics(&server, &run, generation, true).await;
         });
     }
 
@@ -1189,6 +1238,13 @@ impl LspManager {
 
     fn jdtls_server(&self, path: &Path) -> Option<Arc<Server>> {
         self.servers_for(&LanguageId::new("java"), path).into_iter().find(|s| s.name == SERVER)
+    }
+
+    /// Whether jdtls is among the Java servers serving `path` right now. A `fallback` jdtls
+    /// only appears here once every server before it has given up, so this is false while
+    /// another server (java-analyzer by default) owns Java.
+    pub fn jdtls_serves(&self, path: &Path) -> bool {
+        self.jdtls_server(path).is_some()
     }
 
     /// Whether no jdtls serves `path` and none comes back by itself: not configured, not
@@ -1636,7 +1692,9 @@ impl LspManager {
 
     /// Starts (or reuses) java-debug's DAP server inside jdtls and returns its port.
     pub async fn java_debug_server(&self, path: &Path) -> IdeResult<u16> {
-        let v = self.jdtls_command(path, "vscode.java.startDebugSession", Vec::new()).await.map_err(|e| {
+        // Version 2 hands out a session token; older java-debug ignores the argument.
+        let args = vec![json!(json!({ "protocolVersion": 2 }).to_string())];
+        let v = self.jdtls_command(path, "vscode.java.startDebugSession", args).await.map_err(|e| {
             if missing_bundle(&e) {
                 IdeError::unavailable("the Java debugger (java-debug) is not loaded into jdtls")
             } else {
@@ -1654,9 +1712,9 @@ impl LspManager {
         {
             tracing::debug!("vscode.java.updateDebugSettings: {e}");
         }
-        let port = parse_port(&v)
+        let (port, token) = parse_debug_server(&v)
             .ok_or_else(|| IdeError::new(ErrorKind::Protocol, format!("unexpected debug server port: {v}")))?;
-        self.debug_servers.lock().insert(port, path.to_path_buf());
+        self.debug_servers.lock().insert(port, (path.to_path_buf(), token));
         Ok(port)
     }
 
@@ -1671,7 +1729,12 @@ impl LspManager {
 
     /// The module path whose jdtls started the debug server on `port`.
     pub fn java_debug_server_module(&self, port: u16) -> Option<PathBuf> {
-        self.debug_servers.lock().get(&port).cloned()
+        self.debug_servers.lock().get(&port).map(|(module, _)| module.clone())
+    }
+
+    /// The token a connection to the debug server on `port` presents first (java-debug 0.60.1+).
+    pub fn java_debug_server_token(&self, port: u16) -> Option<String> {
+        self.debug_servers.lock().get(&port).and_then(|(_, token)| token.clone())
     }
 }
 
@@ -1995,6 +2058,34 @@ mod tests {
         assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
     }
 
+    #[tokio::test]
+    async fn a_fallback_jdtls_hidden_behind_an_available_server_is_not_said_to_serve() {
+        let tmp = tempfile::tempdir().unwrap();
+        let languages = Arc::new(ide_language::LanguageRegistry::load(None).unwrap());
+        let manager = LspManager::new(tmp.path().to_owned(), languages, Arc::new(|_: ide_core::IdeEvent| {}));
+        let module = tmp.path().join("module");
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(module.join("pom.xml"), "<project/>").unwrap();
+        let file = module.join("A.kt");
+        // Default order: the java-analyzer route stands before jdtls, so the `fallback`
+        // rule hides jdtls even before anything was launched.
+        assert!(!manager.jdtls_serves(&file), "jdtls is a fallback behind java-analyzer");
+        manager.set_servers_hook(Box::new(|language, servers| {
+            servers
+                .iter()
+                .filter(|s| language.as_str() != "java" || s.name != "java-analyzer")
+                .cloned()
+                .map(|mut s| {
+                    if s.name == "jdtls" {
+                        s.fallback = false;
+                    }
+                    s
+                })
+                .collect()
+        }));
+        assert!(manager.jdtls_serves(&file), "with java-analyzer out of the way, jdtls serves the file");
+    }
+
     #[test]
     fn launch_errors_are_sorted_and_capped() {
         let diag = |line: u32, severity, message: &str| lsp_types::Diagnostic {
@@ -2291,10 +2382,18 @@ mod tests {
 
     #[test]
     fn ports_settings_and_status() {
-        assert_eq!(parse_port(&json!(53122)), Some(53122));
-        assert_eq!(parse_port(&json!("4711")), Some(4711));
-        assert_eq!(parse_port(&json!(70000)), None);
-        assert_eq!(parse_port(&Value::Null), None);
+        assert_eq!(parse_debug_server(&json!(53122)), Some((53122, None)));
+        assert_eq!(parse_debug_server(&json!("4711")), Some((4711, None)));
+        assert_eq!(parse_debug_server(&json!(70000)), None);
+        assert_eq!(parse_debug_server(&Value::Null), None);
+        // java-debug 0.60.1+ asked for protocol version 2.
+        assert_eq!(
+            parse_debug_server(&json!({ "port": 53122, "authToken": "a1B2_c3", "host": "127.0.0.1" })),
+            Some((53122, Some("a1B2_c3".to_owned())))
+        );
+        assert_eq!(parse_debug_server(&json!({ "port": 53122 })), None);
+        assert_eq!(parse_debug_server(&json!({ "port": 53122, "authToken": "x\r\nContent-Length: 2" })), None);
+        assert_eq!(java_debug_auth_preamble("a1B2_c3"), "JavaDebug-Auth: a1B2_c3\r\n\r\n");
         let s = json!({ "org.eclipse.jdt.ls.core.vm.location": "/jdk21" });
         assert_eq!(parse_vm_location(&s), Some(PathBuf::from("/jdk21")));
         assert_eq!(parse_vm_location(&json!({})), None);
@@ -2466,5 +2565,163 @@ mod tests {
         configure_project_structure(&mut cfg, root, root, &structure);
         let include = cfg.settings.as_ref().unwrap().pointer("/java/project/referencedLibraries/include").cloned();
         assert!(!format!("{include:?}").contains("classes/**"), "include={include:?}");
+    }
+
+    struct RefreshHold {
+        entered: std::sync::atomic::AtomicBool,
+        open: std::sync::atomic::AtomicBool,
+    }
+
+    impl RefreshHold {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                entered: std::sync::atomic::AtomicBool::new(false),
+                open: std::sync::atomic::AtomicBool::new(false),
+            })
+        }
+
+        fn hold(&self) {
+            self.entered.store(true, std::sync::atomic::Ordering::SeqCst);
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !self.open.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        fn entered(&self) -> bool {
+            self.entered.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn open(&self) {
+            self.open.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    struct RefreshRecorder {
+        uris: std::sync::Mutex<Vec<String>>,
+        hold_first: Option<Arc<RefreshHold>>,
+        held: std::sync::atomic::AtomicBool,
+    }
+
+    impl ide_jsonrpc::Handler for RefreshRecorder {
+        fn on_notification(&self, _: &str, _: Value) {}
+
+        fn on_request(&self, method: &str, params: Value) -> Result<Value, (i64, String)> {
+            if method == "workspace/executeCommand" && params["command"] == "java.project.refreshDiagnostics" {
+                if let Some(uri) = params["arguments"][0].as_str() {
+                    self.uris.lock().unwrap().push(uri.to_owned());
+                }
+                if let Some(hold) = &self.hold_first
+                    && !self.held.swap(true, std::sync::atomic::Ordering::SeqCst)
+                {
+                    hold.hold();
+                }
+            }
+            Ok(Value::Null)
+        }
+    }
+
+    struct RefreshHarness {
+        _dir: tempfile::TempDir,
+        mgr: Arc<crate::LspManager>,
+        server: Arc<Server>,
+        generation: u64,
+        run: Running,
+        recorder: Arc<RefreshRecorder>,
+        _server_peer: ide_jsonrpc::Peer,
+    }
+
+    fn start_refresh_harness(hold_first: Option<Arc<RefreshHold>>) -> RefreshHarness {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = crate::LspManager::new(
+            dir.path().to_owned(),
+            Arc::new(ide_language::LanguageRegistry::load(None).unwrap()),
+            Arc::new(|_: ide_core::IdeEvent| {}),
+        );
+        let cfg: ide_language::LanguageServerConfig = toml::from_str("name = \"jdtls\"\ncommand = \"jdtls\"").unwrap();
+        let server = Arc::new(Server::new(cfg, dir.path().to_owned(), LanguageId::new("java")));
+        let recorder = Arc::new(RefreshRecorder {
+            uris: std::sync::Mutex::new(Vec::new()),
+            hold_first,
+            held: std::sync::atomic::AtomicBool::new(false),
+        });
+        let (client_io, server_io) = tokio::io::duplex(1 << 16);
+        let (sr, sw) = tokio::io::split(server_io);
+        let server_peer = ide_jsonrpc::Peer::connect(sr, sw, recorder.clone());
+        let (cr, cw) = tokio::io::split(client_io);
+        let client = ide_jsonrpc::Peer::connect(cr, cw, Arc::new(ide_jsonrpc::NoopHandler));
+        let generation = server.begin_start().unwrap();
+        let run = Running {
+            generation,
+            peer: client,
+            caps: Arc::new(parking_lot::RwLock::new(crate::caps::ServerCaps::parse(json!({})))),
+            watchers: Default::default(),
+            documents: Default::default(),
+            opened_projects: Default::default(),
+        };
+        assert!(server.mark_ready(generation, run.clone()));
+        RefreshHarness { _dir: dir, mgr, server, generation, run, recorder, _server_peer: server_peer }
+    }
+
+    fn closed_java_error(path: PathBuf) -> (PathBuf, lsp::Diagnostic) {
+        (
+            path,
+            lsp::Diagnostic {
+                severity: Some(lsp::DiagnosticSeverity::ERROR),
+                message: "stale".into(),
+                ..Default::default()
+            },
+        )
+    }
+
+    async fn wait_until(mut ready: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ready() {
+            assert!(Instant::now() < deadline, "condition not reached in time");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn closed_java_refresh_stops_when_the_generation_is_retired() {
+        let hold = RefreshHold::new();
+        let h = start_refresh_harness(Some(hold.clone()));
+        for i in 0..3 {
+            let (path, diag) = closed_java_error(h._dir.path().join(format!("Closed{i}.java")));
+            h.server.set_diagnostics(path, vec![diag]);
+        }
+        let refresh = {
+            let mgr = h.mgr.clone();
+            let server = h.server.clone();
+            let run = h.run.clone();
+            let generation = h.generation;
+            tokio::spawn(async move { mgr.refresh_java_diagnostics(&server, &run, generation, true).await })
+        };
+        wait_until(|| hold.entered()).await;
+        let sink: ide_core::SharedSink = Arc::new(|_: ide_core::IdeEvent| {});
+        h.server.on_closed(h.generation, &sink, None);
+        hold.open();
+        refresh.await.unwrap();
+        assert_eq!(
+            h.recorder.uris.lock().unwrap().len(),
+            1,
+            "a retired generation must not refresh the remaining closed files"
+        );
+    }
+
+    #[tokio::test]
+    async fn closed_java_refresh_takes_files_with_errors_first() {
+        let h = start_refresh_harness(None);
+        let (warned, mut warning) = closed_java_error(h._dir.path().join("A.java"));
+        warning.severity = Some(lsp::DiagnosticSeverity::WARNING);
+        h.server.set_diagnostics(warned.clone(), vec![warning]);
+        for name in ["B.java", "C.java"] {
+            let (path, diag) = closed_java_error(h._dir.path().join(name));
+            h.server.set_diagnostics(path, vec![diag]);
+        }
+        h.mgr.refresh_java_diagnostics(&h.server, &h.run, h.generation, true).await;
+        let refreshed = h.recorder.uris.lock().unwrap().clone();
+        assert_eq!(refreshed.len(), 3, "{refreshed:?}");
+        assert_eq!(refreshed[2], crate::uri::path_to_uri_string(&warned), "{refreshed:?}");
     }
 }

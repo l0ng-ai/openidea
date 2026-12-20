@@ -34,6 +34,24 @@ describe("response bodies", () => {
     );
   });
 
+  it("preserves text and nested markup in xml:space regions while formatting siblings", () => {
+    const kept = '<code xml:space="preserve">  007  </code>';
+    const nested = "<p xml:space = 'preserve'> one <b>  two  </b> three </p>";
+    expect(prettyBody("xml", `<root>${kept}${nested}<end/></root>`)).toBe(
+      ["<root>", `  ${kept}`, `  ${nested}`, "  <end/>", "</root>"].join("\n"),
+    );
+  });
+
+  it("does not read xml:space in a quoted value as an attribute", () => {
+    const tag = `<p title="xml:space='preserve'">`;
+    expect(prettyMarkup(`${tag}<b>text</b></p>`)).toBe(`${tag}\n  <b>text</b>\n</p>`);
+  });
+
+  it("preserves whitespace-only content and stops at the matching end tag", () => {
+    const kept = '<x xml:space="preserve"><x>  </x><y/><!-- end --><![CDATA[ <b> ]]></x>';
+    expect(prettyMarkup(kept + "<z/>")).toBe(kept + "\n<z/>");
+  });
+
   it("re-indents XML, keeping text-only elements on one line", () => {
     expect(prettyMarkup('<?xml version="1.0"?><a><b>1</b><c/><d><e>x</e></d><f></f></a>')).toBe(
       [
@@ -48,6 +66,15 @@ describe("response bodies", () => {
         "</a>",
       ].join("\n"),
     );
+  });
+
+  it("keeps textarea values verbatim when formatting HTML", () => {
+    const field = '<TEXTAREA name="code">  007  \n<b>text</b>  </TEXTAREA>';
+    expect(prettyBody("html", `<form>${field}<input></form>`)).toBe(
+      ["<form>", `  ${field}`, "  <input>", "</form>"].join("\n"),
+    );
+    expect(prettyMarkup("<textarea>  007  </textarea>", true)).toBe("<textarea>  007  </textarea>");
+    expect(prettyMarkup("<textarea>  007  </textarea>")).toBe("<textarea>007</textarea>");
   });
 
   it("re-indents HTML with void elements and raw script contents", () => {
@@ -66,6 +93,16 @@ describe("response bodies", () => {
         "  </body>",
         "</html>",
       ].join("\n"),
+    );
+  });
+
+  it("ends raw HTML elements at their closing tag after text that lowercases longer", () => {
+    // "İ".toLowerCase() is two UTF-16 units, so a lowercased copy of the body no longer lines up with it.
+    const nav = "<nav>İLETİŞİM · İÇERİK · İNDİRİM · İADE · İŞ İLANLARI</nav>";
+    expect(prettyMarkup(`<body>${nav}<script>x()</script><p>a</p><pre> b </PRE><p>c</p></body>`, true)).toBe(
+      ["<body>", `  ${nav}`, "  <script>x()</script>", "  <p>a</p>", "  <pre> b </PRE>", "  <p>c</p>", "</body>"].join(
+        "\n",
+      ),
     );
   });
 

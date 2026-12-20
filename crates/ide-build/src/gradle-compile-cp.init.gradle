@@ -1,5 +1,5 @@
 // OpenIDEA single-file javac classpath probe for Gradle projects.
-// Prints the target source set's output directory, compile classpath, source dirs and release version.
+// Prints the target source set's output directory, compile classpath, source dirs, encoding and release version.
 import groovy.json.JsonOutput
 
 def identity = { Project p -> try { p.identityPath.toString() } catch (ignored) { p.path } }
@@ -38,9 +38,11 @@ def report = { Project project, String scope ->
     }
     srcDirs = srcDirs.unique()
 
+    def encoding = null
     def release = null
     try {
         def compileTask = project.tasks.findByName(ss.compileJavaTaskName)
+        encoding = compileTask?.options?.encoding
         release = compileTask?.options?.release?.getOrNull()
     } catch (ignored) {}
     if (release == null) {
@@ -53,7 +55,7 @@ def report = { Project project, String scope ->
         } catch (ignored) {}
     }
 
-    '@openidea-compile-cp\t' + JsonOutput.toJson([outDir: outDir, classpath: cp, srcDirs: srcDirs, release: release])
+    '@openidea-compile-cp\t' + JsonOutput.toJson([outDir: outDir, classpath: cp, srcDirs: srcDirs, encoding: encoding, release: release])
 }
 
 if (isolated && gradle.parent == null) {

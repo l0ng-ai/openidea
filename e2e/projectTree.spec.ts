@@ -244,8 +244,17 @@ test("the file deletion form keeps its option and buttons visible in a narrow wi
   await expect(dialog).toContainText("Items are moved to the Trash.");
   const search = dialog.getByRole("checkbox", { name: "Safe delete (with usage search)", exact: true });
   await expect(search).toBeChecked();
-  await expect(dialog.getByRole("button", { name: "Delete", exact: true })).toBeFocused();
-  await expect(dialog.getByRole("button", { name: "Cancel", exact: true })).toBeInViewport();
+  const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
+  const remove = dialog.getByRole("button", { name: "Delete", exact: true });
+  // Cancel has the focus on macOS, Delete elsewhere; the arrow keys move between them.
+  const mac = await page.evaluate(() => /Mac|darwin/i.test(navigator.userAgent));
+  const [first, second] = mac ? [cancel, remove] : [remove, cancel];
+  await expect(first).toBeFocused();
+  await expect(cancel).toBeInViewport();
+  await page.keyboard.press("ArrowRight");
+  await expect(second).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(first).toBeFocused();
   const option = await search.boundingBox();
   const footer = await dialog.locator("[data-dialog-footer]").boundingBox();
   expect(option!.y + option!.height).toBeLessThan(footer!.y);

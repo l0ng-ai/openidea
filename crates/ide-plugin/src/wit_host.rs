@@ -161,6 +161,14 @@ pub(crate) mod hover_append_bindings {
     });
 }
 
+/// The optional rendered-documentation export (API 1.25), bound on its own when present.
+pub(crate) mod rendered_doc_bindings {
+    wasmtime::component::bindgen!({
+        world: "rendered-doc-exports",
+        path: "../../wit",
+    });
+}
+
 /// The optional `completion-resolve-provider` export (API 1.21), bound on its own when present.
 pub(crate) mod completion_resolve_bindings {
     wasmtime::component::bindgen!({
@@ -1021,6 +1029,14 @@ impl ui::Host for StoreData {
     fn locale(&mut self) -> wasmtime::Result<String> {
         Ok(self.host.locale())
     }
+
+    fn http_environment(&mut self, path: Option<String>) -> wasmtime::Result<Option<String>> {
+        Ok(self.host.http_environment(self.client(), path.as_deref()))
+    }
+
+    fn set_http_environment(&mut self, path: Option<String>, environment: Option<String>) -> Fallible<()> {
+        Ok(self.host.set_http_environment(self.client(), path.as_deref(), environment.as_deref()).map_err(to_wit))
+    }
 }
 
 impl storage::Host for StoreData {
@@ -1320,6 +1336,29 @@ impl editor::Host for StoreData {
             None => None,
         };
         Ok(self.host.refresh_line_markers(root, path.as_deref()).map_err(to_wit))
+    }
+
+    fn refresh_rendered_docs(&mut self, project: Resource<ProjectRes>, path: Option<String>) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("editor.refresh-rendered-docs", 25) {
+            return Ok(Err(to_wit(e)));
+        }
+        let root = &self.table.get(&project)?.root;
+        // Like refresh-line-markers: the signal needs no read grant and probes no files.
+        let path = match path {
+            Some(path) => {
+                let relative = Path::new(&path);
+                if path.is_empty()
+                    || path.len() > 4096
+                    || path.contains('\0')
+                    || !relative.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+                {
+                    return Ok(Err(wit::Error::Invalid("expected a project-relative file path".into())));
+                }
+                Some(root.join(relative.components().collect::<PathBuf>()))
+            }
+            None => None,
+        };
+        Ok(self.host.refresh_rendered_docs(root, path.as_deref()).map_err(to_wit))
     }
 
     fn document_at(&mut self, project: Resource<ProjectRes>, path: String) -> Fallible<editor::Document> {
@@ -2057,7 +2096,12 @@ impl events::Host for StoreData {
         {
             return Ok(Err(to_wit(e)));
         }
-        if kind == EventKind::AgentLimitsChanged
+        if kind == EventKind::InputMethodChanged
+            && let Err(e) = self.host.require_api(kind.name(), 25)
+        {
+            return Ok(Err(to_wit(e)));
+        }
+        if matches!(kind, EventKind::AgentLimitsChanged | EventKind::DiffReviewAction)
             && let Err(e) = self.host.require_api(kind.name(), 24)
         {
             return Ok(Err(to_wit(e)));
@@ -3084,18 +3128,102 @@ impl views::Host for StoreData {
             )
             .map_err(to_wit))
     }
+    fn open_review_diff(
+        &mut self,
+        diff: views::FileDiff,
+        key: String,
+        path: String,
+        review: views::DiffReview,
+    ) -> Fallible<()> {
+        if let Err(e) = self.require_presentation_window() {
+            return Ok(Err(e));
+        }
+        Ok(self
+            .host
+            .require_api("views.open-review-diff", 24)
+            .and_then(|()| self.open_diff_review(diff.into(), key, path, review.into(), None))
+            .map_err(to_wit))
+    }
+
+    fn open_review_diff_at(
+        &mut self,
+        diff: views::FileDiff,
+        key: String,
+        path: String,
+        review: views::DiffReview,
+        line: u32,
+        side: views::ReviewSide,
+    ) -> Fallible<()> {
+        if let Err(e) = self.require_presentation_window() {
+            return Ok(Err(e));
+        }
+        let side = match side {
+            views::ReviewSide::Left => crate::ReviewSide::Left,
+            views::ReviewSide::Right => crate::ReviewSide::Right,
+        };
+        let at = crate::DiffPosition { line, side };
+        Ok(self
+            .host
+            .require_api("views.open-review-diff-at", 25)
+            .and_then(|()| self.open_diff_review(diff.into(), key, path, review.into(), Some(at)))
+            .map_err(to_wit))
+    }
+
+    fn reply_diff_review(&mut self, request_id: String, reply: Result<views::DiffReview, String>) -> Fallible<()> {
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        Ok(self
+            .host
+            .require_api("views.reply-diff-review", 24)
+            .and_then(|()| {
+                self.host.reply_diff_review(
+                    self.invocation.client.as_deref().unwrap(),
+                    &request_id,
+                    reply.map(Into::into),
+                )
+            })
+            .map_err(to_wit))
+    }
+
     fn open_diff(&mut self, diff: views::ContentDiff, file_name: Option<String>) -> Fallible<()> {
         if let Err(e) = self.require_presentation_window() {
             return Ok(Err(e));
         }
         let diff = crate::FileDiff::from(crate::ContentDiff::from(diff));
-        Ok(self.host.open_diff(self.invocation.client.as_deref().unwrap(), diff, file_name).map_err(to_wit))
+        Ok(self.host.open_diff(self.invocation.client.as_deref().unwrap(), diff, file_name, None).map_err(to_wit))
     }
     fn open_file_diff(&mut self, diff: views::FileDiff, file_name: Option<String>) -> Fallible<()> {
         if let Err(e) = self.require_presentation_window() {
             return Ok(Err(e));
         }
-        Ok(self.host.open_diff(self.invocation.client.as_deref().unwrap(), diff.into(), file_name).map_err(to_wit))
+        Ok(self
+            .host
+            .open_diff(self.invocation.client.as_deref().unwrap(), diff.into(), file_name, None)
+            .map_err(to_wit))
+    }
+    fn open_file_diff_at(
+        &mut self,
+        diff: views::FileDiff,
+        file_name: Option<String>,
+        line: u32,
+        side: views::ReviewSide,
+    ) -> Fallible<()> {
+        if let Err(e) = self.require_presentation_window() {
+            return Ok(Err(e));
+        }
+        let side = match side {
+            views::ReviewSide::Left => crate::ReviewSide::Left,
+            views::ReviewSide::Right => crate::ReviewSide::Right,
+        };
+        let at = crate::DiffPosition { line, side };
+        Ok(self
+            .host
+            .require_api("views.open-file-diff-at", 24)
+            .and_then(|()| {
+                self.host.open_diff(self.invocation.client.as_deref().unwrap(), diff.into(), file_name, Some(at))
+            })
+            .map_err(to_wit))
     }
     fn open_revision_comparison(&mut self, comparison: views::RevisionComparison) -> Fallible<()> {
         self.request_revision_comparison(comparison)
@@ -3702,6 +3830,35 @@ impl From<bindings::openidea::plugin::views::ContentAction> for crate::ContentAc
     }
 }
 
+impl From<views::DiffReview> for crate::DiffReview {
+    fn from(v: views::DiffReview) -> Self {
+        Self {
+            can_comment: v.can_comment,
+            threads: v
+                .threads
+                .into_iter()
+                .map(|t| crate::ReviewThread {
+                    id: t.id,
+                    start: t.start,
+                    end: t.end,
+                    side: match t.side {
+                        views::ReviewSide::Left => crate::ReviewSide::Left,
+                        views::ReviewSide::Right => crate::ReviewSide::Right,
+                    },
+                    resolved: t.resolved,
+                    can_reply: t.can_reply,
+                    can_resolve: t.can_resolve,
+                    comments: t
+                        .comments
+                        .into_iter()
+                        .map(|c| crate::ReviewComment { author: c.author, body: c.body, date: c.date })
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+}
+
 impl From<bindings::openidea::plugin::views::ContentTab> for crate::ContentTab {
     fn from(v: bindings::openidea::plugin::views::ContentTab) -> Self {
         Self {
@@ -4262,6 +4419,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                 markdown_hover: None,
                 colors: None,
                 actions: vec![],
+                label: None,
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -4282,6 +4440,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                 markdown_hover: d.markdown_hover,
                 colors: None,
                 actions: vec![],
+                label: None,
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -4304,6 +4463,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                     .colors
                     .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
                 actions: vec![],
+                label: None,
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -4339,6 +4499,36 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                         argument: a.argument,
                     })
                     .collect(),
+                label: None,
+            })
+            .collect();
+        self.replace_decorations(path, set_id, items)
+    }
+    fn set_labels(
+        &mut self,
+        path: String,
+        set_id: String,
+        items: Vec<bindings::openidea::plugin::decorations::InlineLabel>,
+    ) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("decorations.set-labels", 25) {
+            return Ok(Err(to_wit(e)));
+        }
+        let items = items
+            .into_iter()
+            .map(|d| {
+                let at = pos(d.position);
+                crate::Decoration {
+                    range: ide_core::Range::new(at, at),
+                    style: String::new(),
+                    hover: None,
+                    after: None,
+                    markdown_hover: None,
+                    colors: d
+                        .colors
+                        .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
+                    actions: vec![],
+                    label: Some(d.text),
+                }
             })
             .collect();
         self.replace_decorations(path, set_id, items)

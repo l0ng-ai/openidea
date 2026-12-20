@@ -534,18 +534,56 @@ fn php_block_end(lines: &[&str], target: &Target) -> usize {
     lines.len().saturating_sub(1)
 }
 
-/// PHPUnit options that take their value in the next argument.
-const PHPUNIT_VALUE_OPTIONS: [&str; 10] = [
+/// PHPUnit 13.4 options with required values. Keep in sync with VALUE_OPTIONS in testing/phpunit.ts.
+const PHPUNIT_VALUE_OPTIONS: &[&str] = &[
     "-c",
-    "--configuration",
+    "-d",
+    "--atleast-version",
     "--bootstrap",
-    "--filter",
-    "--testsuite",
-    "--group",
-    "--exclude-group",
-    "--covers",
-    "--uses",
     "--cache-directory",
+    "--columns",
+    "--configuration",
+    "--coverage-clover",
+    "--coverage-cobertura",
+    "--coverage-crap4j",
+    "--coverage-filter",
+    "--coverage-html",
+    "--coverage-jsonl",
+    "--coverage-openclover",
+    "--coverage-php",
+    "--coverage-xml",
+    "--covers",
+    "--default-time-limit",
+    "--diff-context",
+    "--exclude-filter",
+    "--exclude-group",
+    "--exclude-testsuite",
+    "--extension",
+    "--filter",
+    "--generate-baseline",
+    "--group",
+    "--include-path",
+    "--list-tests-xml",
+    "--log-events-text",
+    "--log-events-verbose-text",
+    "--log-junit",
+    "--log-otr",
+    "--log-teamcity",
+    "--order-by",
+    "--random-order-seed",
+    "--repeat",
+    "--requires-php-extension",
+    "--retry",
+    "--run-test-id",
+    "--test-files-file",
+    "--test-id-filter-file",
+    "--test-suffix",
+    "--testdox-html",
+    "--testdox-text",
+    "--testsuite",
+    "--timeout",
+    "--use-baseline",
+    "--uses",
 ];
 
 re!(PHPUNIT_RUNNER, r"(^|[/\\])(phpunit|pest)(\.phar|\.bat)?$");
@@ -586,8 +624,7 @@ fn escape_filter(s: &str) -> String {
 }
 
 /// `--filter` pattern for a PHPUnit class (`[class]`) or method (`[class, method]`): PHPUnit
-/// matches `Class::method with data set …`, and a class selects every method by its name. Unlike
-/// the editor's filter, a method named with a capital letter is still a method here.
+/// matches `Class::method with data set …`, and a class selects every method by its name.
 fn phpunit_filter(path: &[String]) -> String {
     let part = match path {
         [class, method] => format!("{}::{}( with data set .*)?", escape_filter(class), escape_filter(method)),
@@ -1523,6 +1560,37 @@ mod tests {
                 (5, Kind::Test, "x".into())
             ]
         );
+    }
+
+    #[test]
+    fn phpunit_run_points_keep_option_values_when_replacing_paths_and_filters() {
+        let root = Path::new("/p");
+        let src = "<?php\nclass OrderTest extends TestCase {\n    public function testTotal() {}\n}\n";
+        let rel = "tests/OrderTest.php";
+        let options = [
+            "vendor/bin/phpunit",
+            "-d",
+            "memory_limit=512M",
+            "--coverage-filter",
+            "src",
+            "--coverage-cobertura",
+            "my report.xml",
+            "--coverage-html=build/html",
+            "--log-junit",
+            "report.xml",
+        ];
+        let mut args = options.to_vec();
+        args.extend(["--filter", "old", "--coverage-text", "tests"]);
+        let configs = [phpunit("php", &args)];
+        let file = context_config(root, rel, &configs, src).unwrap();
+        let mut expected = options.to_vec();
+        expected.extend(["--filter", "old", "--coverage-text", rel]);
+        assert_eq!(file.args, expected);
+        let targets = detect(src, rel);
+        let method = target_config(root, &targets[1], rel, &configs, src).unwrap();
+        let mut expected = options.to_vec();
+        expected.extend(["--coverage-text", "--filter", "/(OrderTest::testTotal( with data set .*)?)$/", rel]);
+        assert_eq!(method.args, expected);
     }
 
     #[test]

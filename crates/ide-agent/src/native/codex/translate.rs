@@ -289,6 +289,12 @@ impl Settings {
         Ok(())
     }
 
+    /// Runs `model`, which codex doesn't list: the previous model's effort isn't known to fit it.
+    pub fn set_unlisted_model(&mut self, model: &str) {
+        self.model = model.to_owned();
+        self.effort = None;
+    }
+
     /// `turn/start.serviceTier`: omission inherits; "default" explicitly resets Fast.
     pub fn service_tier_override<'a>(&self, models: &'a [ModelInfo]) -> Option<&'a str> {
         match self.fast_override {
@@ -308,6 +314,38 @@ pub(super) const MODE: &str = "mode";
 pub(super) const COLLABORATION_MODE: &str = "collaboration_mode";
 pub(super) const DEFAULT_COLLABORATION_MODE: &str = "default";
 pub(super) const PLAN_COLLABORATION_MODE: &str = "plan";
+
+/// Reshapes a `config/read` result into what [`Settings::of`] reads, so discovery offers
+/// the model, effort and mode new tasks actually run with instead of catalog defaults
+/// (what Claude's `get_settings` does): the config file speaks `model_reasoning_effort`
+/// kebab-case, a thread result spells it `reasoningEffort` and a sandbox object. Nulls
+/// and empty strings mean unset and are dropped.
+pub(super) fn config_as_thread_result(config: &Value) -> Value {
+    let mut out = serde_json::Map::new();
+    for (key, renamed) in [
+        ("model", "model"),
+        ("model_reasoning_effort", "reasoningEffort"),
+        ("service_tier", "serviceTier"),
+        ("approval_policy", "approvalPolicy"),
+        ("approvals_reviewer", "approvalsReviewer"),
+    ] {
+        if let Some(value) = config.get(key).filter(|v| !v.is_null() && v.as_str().is_none_or(|s| !s.is_empty())) {
+            out.insert(renamed.to_owned(), value.clone());
+        }
+    }
+    if let Some(mode) = config.get("sandbox_mode").and_then(Value::as_str).filter(|mode| !mode.is_empty()) {
+        out.insert(
+            "sandbox".into(),
+            json!({ "type": match mode {
+                "read-only" => "readOnly",
+                "workspace-write" => "workspaceWrite",
+                "danger-full-access" => "dangerFullAccess",
+                other => other,
+            } }),
+        );
+    }
+    Value::Object(out)
+}
 
 fn is_fast_tier(tier: &str) -> bool {
     matches!(tier, "fast" | "priority")
@@ -774,7 +812,8 @@ fn display_path(path: &str, cwd: Option<&str>) -> String {
         .to_owned()
 }
 
-/// `turn/plan/updated` as an ACP `plan`.
+/// `turn/plan/updated` as an ACP `plan`, with the explanation (the goal the steps work
+/// toward) when the model gave one.
 pub(super) fn plan(params: &Value) -> Value {
     let entries: Vec<Value> = params
         .get("plan")
@@ -790,7 +829,13 @@ pub(super) fn plan(params: &Value) -> Value {
             json!({ "content": s.get("step").and_then(Value::as_str).unwrap_or_default(), "priority": "medium", "status": status })
         })
         .collect();
-    json!({ "sessionUpdate": "plan", "entries": entries })
+    let mut update = json!({ "sessionUpdate": "plan", "entries": entries });
+    if let Some(explanation) =
+        params.get("explanation").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+    {
+        update["explanation"] = json!(explanation);
+    }
+    update
 }
 
 /// `thread/tokenUsage/updated` as an ACP `usage_update`: what the last request put in

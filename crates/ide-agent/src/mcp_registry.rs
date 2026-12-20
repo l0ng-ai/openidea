@@ -135,7 +135,8 @@ impl HttpMcpRegistryFetcher {
     pub fn new(search_path: &OsStr) -> IdeResult<Self> {
         let https_http =
             Http::new(search_path)?.https_only().without_github_auth().accept("application/json").compressed();
-        let loopback_http = Http::new(search_path)?.without_github_auth().accept("application/json").compressed();
+        let loopback_http =
+            Http::new(search_path)?.allow_insecure().without_github_auth().accept("application/json").compressed();
         Ok(Self { https_http, loopback_http })
     }
 }
@@ -443,7 +444,7 @@ fn extract_icons(
     (None, None)
 }
 
-fn safe_icon_url(raw: &str) -> Option<String> {
+pub(crate) fn safe_icon_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     let rest = trimmed.strip_prefix("https://")?;
     if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {

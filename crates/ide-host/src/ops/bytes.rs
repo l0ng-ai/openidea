@@ -3,7 +3,7 @@ use crate::Host;
 use ide_command::command;
 
 use crate::ops::blocking;
-use ide_core::IdeResult;
+use ide_core::{IdeError, IdeResult};
 use ide_vfs::{ByteRange, FileProbe};
 use std::path::PathBuf;
 
@@ -28,4 +28,18 @@ pub async fn fs_read_image(host: &Host, path: PathBuf) -> IdeResult<String> {
     blocking(move || ide_vfs::read_data_url(&path, &opened)).await
 }
 
-ide_command::domain!(bytes: fs_probe, fs_read_image, fs_read_range);
+/// An SVG file as icon markup, size-checked and sanitised like a plugin's icons.
+#[command(trust = always)]
+pub async fn fs_read_svg_icon(host: &Host, path: PathBuf) -> IdeResult<String> {
+    let opened: Vec<PathBuf> = host.projects().iter().map(|project| project.root.clone()).collect();
+    blocking(move || {
+        if !ide_vfs::content_path_allowed(&path, &opened) {
+            return Err(IdeError::invalid(format!("{} is not on a local drive or an opened share", path.display())));
+        }
+        let svg = ide_vfs::load_text_bounded(&path, None, crate::plugins::MAX_PLUGIN_ICON)?;
+        crate::plugins::sanitize_svg(&svg.text).map_err(IdeError::invalid)
+    })
+    .await
+}
+
+ide_command::domain!(bytes: fs_probe, fs_read_image, fs_read_range, fs_read_svg_icon);

@@ -315,20 +315,59 @@ async function compareFile(arg: unknown, chooseServer: boolean) {
     );
     const entry = entries.find((item) => item.path === relativePath(root, path) && item.local);
     if (!entry) return notifyNoCoverage(server);
-    const preview = await createDeploymentComparison(server, root).preview(entry, new AbortController().signal);
-    if (projectRoot() !== root) return;
-    if (preview.kind === "text") {
-      await executeAction("vcs.openDiff", preview.data);
-    } else {
-      notifications().notify({
-        group: GROUP,
-        level: "info",
-        title:
-          preview.kind === "binary" ? "Binary files cannot be shown as text" : "This file is too large to compare.",
-      });
-    }
+    await openPreview(server, root, entry);
   } catch (error) {
     showFailure("Cannot open comparison for {server}", server, error);
+  }
+}
+
+/**
+ * Remote Host › Compare with Local Version: the server's file `remote` next to `local`, the project
+ * file its mapping gives (shown as missing when it doesn't exist).
+ */
+export async function compareRemoteFile(
+  server: DeploymentServerValid,
+  local: string,
+  remote: { path: string; size: number },
+) {
+  const root = projectRoot();
+  if (!root) return;
+  if (!local.startsWith(`${root}/`)) {
+    notifications().notify({ group: GROUP, level: "warning", title: "Not mapped to a project path", body: local });
+    return;
+  }
+  const kind = await call(commands.fsEntryKind(local)).catch(() => null);
+  if (projectRoot() !== root) return;
+  if (kind === "dir") {
+    notifications().notify({ group: GROUP, level: "info", title: "Select a file to compare its contents" });
+    return;
+  }
+  const entry: SyncEntry = {
+    path: relativePath(root, local),
+    remotePath: remote.path,
+    // Sizes are only a first limit check; the preview probes both files.
+    local: kind ? { size: 0, mtime: null } : null,
+    remote: { size: remote.size, mtime: null },
+    status: kind ? "different" : "remoteOnly",
+  };
+  try {
+    await openPreview(server, root, entry);
+  } catch (error) {
+    showFailure("Cannot open comparison for {server}", server, error);
+  }
+}
+
+async function openPreview(server: DeploymentServerValid, root: string, entry: SyncEntry) {
+  const preview = await createDeploymentComparison(server, root).preview(entry, new AbortController().signal);
+  if (projectRoot() !== root) return;
+  if (preview.kind === "text") {
+    await executeAction("vcs.openDiff", preview.data);
+  } else {
+    notifications().notify({
+      group: GROUP,
+      level: "info",
+      title: preview.kind === "binary" ? "Binary files cannot be shown as text" : "This file is too large to compare.",
+    });
   }
 }
 
@@ -533,7 +572,14 @@ export function registerDeploymentActions(): () => void {
       hidden: true,
       run: async ({ arg }) => {
         const value = arg as { server: string; paths: string[]; target: string } | undefined;
-        const target = value && resolveRemoteHostTarget(deployment(), workflowSettings().ssh.configs, value.server);
+        const target =
+          value &&
+          resolveRemoteHostTarget(
+            deployment(),
+            workflowSettings().ssh.configs,
+            value.server,
+            useDeployment.getState().irohHosts,
+          );
         if (target && value?.target && Array.isArray(value.paths))
           await (await import("./remoteHost")).uploadLocalInto(target, value.paths, value.target);
       },
@@ -545,7 +591,14 @@ export function registerDeploymentActions(): () => void {
       hidden: true,
       run: async ({ arg }) => {
         const value = arg as { server: string; target: string } | undefined;
-        const target = value && resolveRemoteHostTarget(deployment(), workflowSettings().ssh.configs, value.server);
+        const target =
+          value &&
+          resolveRemoteHostTarget(
+            deployment(),
+            workflowSettings().ssh.configs,
+            value.server,
+            useDeployment.getState().irohHosts,
+          );
         if (target && value?.target) await (await import("./remoteHost")).chooseUploadFiles(target, value.target);
       },
     },
@@ -561,13 +614,31 @@ export function registerDeploymentActions(): () => void {
       },
     },
     {
+      id: "deployment.compareWithLocal",
+      title: "Compare with Local Version",
+      category: CATEGORY,
+      hidden: true,
+      run: async ({ arg }) => {
+        const value = arg as { server: string; path: string } | undefined;
+        const server = value && resolveServer(deployment(), value.server);
+        if (server && value?.path) await (await import("./remoteHost")).compareWithLocal(server, value.path);
+      },
+    },
+    {
       id: "deployment.uploadFolder",
       title: "Upload Folder…",
       category: CATEGORY,
       hidden: true,
       run: async ({ arg }) => {
         const value = arg as { server: string; target: string } | undefined;
-        const target = value && resolveRemoteHostTarget(deployment(), workflowSettings().ssh.configs, value.server);
+        const target =
+          value &&
+          resolveRemoteHostTarget(
+            deployment(),
+            workflowSettings().ssh.configs,
+            value.server,
+            useDeployment.getState().irohHosts,
+          );
         if (target && value?.target) await (await import("./remoteHost")).chooseUploadFolder(target, value.target);
       },
     },
@@ -612,7 +683,14 @@ export function registerDeploymentActions(): () => void {
       description: "Download Remote Host files into a local folder (arg: { server, paths, target })",
       run: async ({ arg }) => {
         const a = arg as { server: string; paths: string[]; target: string } | undefined;
-        const target = a && resolveRemoteHostTarget(deployment(), workflowSettings().ssh.configs, a.server);
+        const target =
+          a &&
+          resolveRemoteHostTarget(
+            deployment(),
+            workflowSettings().ssh.configs,
+            a.server,
+            useDeployment.getState().irohHosts,
+          );
         if (target) await downloadRemoteInto(target, a.paths, a.target);
       },
     },
@@ -706,10 +784,10 @@ export function registerDeploymentActions(): () => void {
     {
       id: "deployment.browseRemoteHost",
       title: "Browse Remote Host",
-      description: "Show the files of a deployment server or SSH host in the Remote Host tool window",
+      description: "Show the files of a deployment server, SSH host, or P2P host in the Remote Host tool window",
       category: CATEGORY,
       icon: "web",
-      keywords: ["deploy", "sftp", "ssh", "remote host", "server files", "browser"],
+      keywords: ["deploy", "sftp", "ssh", "p2p", "iroh", "remote host", "server files", "browser"],
       run: ({ arg }) => {
         const id =
           typeof arg === "string"

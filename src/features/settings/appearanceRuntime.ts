@@ -9,6 +9,7 @@ import { executeAction, type Action } from "@/platform/actions";
 import { editorPrefs } from "@/platform/editorSettings";
 import { uiFontFamily, uiIconFaces } from "@/platform/fonts";
 import { call, commands, isTauri } from "@/platform/ipc";
+import { hasMachineRoute } from "@/platform/tauriCore";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { loadSystemFonts, useSystemFontStore } from "@/platform/systemFonts";
@@ -16,8 +17,14 @@ import { setDragRequiresAlt } from "@/ui";
 import { setCompactMode } from "@/ui/density";
 import { setTreeStickyScroll } from "@/ui/treeStickyScroll";
 import { ZOOM_LIMITS } from "@/platform/zoom";
+import type { ThemeAppearance } from "@/platform/themes";
 import { DEFAULT_SETTINGS, validateSettings, type ValidSettings } from "./model/schema";
-import type { BackgroundImageValid, GlassSettingsValid } from "./model/behaviorSchema";
+import {
+  effectiveBackgroundImage,
+  effectiveGlass,
+  type BackgroundImageValid,
+  type GlassSettingsValid,
+} from "./model/behaviorSchema";
 
 const FONT_VARS = [
   ["--fs-ui", 0],
@@ -50,8 +57,24 @@ export function applyGlassAppearance(glass: GlassSettingsValid, root: HTMLElemen
   root.style.setProperty("--glass-saturation", `${glass.saturation}%`);
 }
 
-/** Root attributes and CSS variables for the Appearance options. */
-export function applyAppearanceOptions(s: ValidSettings, root: HTMLElement = document.documentElement): void {
+/** The background image and glass in effect: the user's, or the selected theme's. Glass needs an image. */
+export function applyThemeAppearance(
+  s: ValidSettings,
+  theme: ThemeAppearance | undefined,
+  root: HTMLElement = document.documentElement,
+): void {
+  const image = effectiveBackgroundImage(s.appearance.backgroundImage, theme?.backgroundImage);
+  applyBackgroundImage(image, root);
+  const glass = effectiveGlass(s.appearance.glass, theme?.glass);
+  applyGlassAppearance({ ...glass, enabled: glass.enabled && !!image.path }, root);
+}
+
+/** Root attributes and CSS variables for the Appearance options; `theme` is the selected theme's. */
+export function applyAppearanceOptions(
+  s: ValidSettings,
+  root: HTMLElement = document.documentElement,
+  theme?: ThemeAppearance,
+): void {
   const a = s.appearance;
   // "Use custom font": family + size; otherwise the theme's.
   const size = a.useCustomFont ? a.uiFontSize : DEFAULT_SETTINGS.appearance.uiFontSize;
@@ -75,7 +98,8 @@ export function applyAppearanceOptions(s: ValidSettings, root: HTMLElement = doc
   flag(root, "redGreen", a.redGreenVision);
   flag(root, "reduceMotion", a.reduceMotion);
   flag(root, "toolWindowBg", a.differentToolWindowBackground, "different");
-  flag(root, "projectColors", !a.projectColorsInToolbar, "off");
+  if (a.projectColorsInToolbar) flag(root, "projectColors", a.projectColorFullWidth, "full-width");
+  else root.dataset.projectColors = "off";
   flag(root, "projectTabs", a.projectTabsFitNames, "fit");
   if (a.projectColorStrength === DEFAULT_SETTINGS.appearance.projectColorStrength)
     root.style.removeProperty("--project-gradient-strength");
@@ -88,9 +112,7 @@ export function applyAppearanceOptions(s: ValidSettings, root: HTMLElement = doc
   root.dataset.aaEditor = a.editorAntialiasing;
   applyZoom(a.zoom, root);
   applySmoothScrolling(a.smoothScrolling);
-  applyBackgroundImage(a.backgroundImage, root);
-  // Glass shows the background image through the surfaces; without one it stays off.
-  applyGlassAppearance({ ...a.glass, enabled: a.glass.enabled && !!a.backgroundImage.path }, root);
+  applyThemeAppearance(s, theme, root);
 }
 
 // ---------------------------------------------------------------------------
@@ -168,6 +190,7 @@ export function applyLigatures(raw: unknown, root: HTMLElement = document.docume
 let lastZoom = 100;
 
 function applyZoom(percent: number, root: HTMLElement) {
+  if (hasMachineRoute()) return;
   if (percent === lastZoom && (isTauri() || !root.style.zoom)) return;
   lastZoom = percent;
   if (isTauri()) {
@@ -182,7 +205,8 @@ let lastSmoothScrolling: boolean | undefined;
 
 /** WebKitGTK only smooth scrolling */
 function applySmoothScrolling(enabled: boolean) {
-  if (enabled === lastSmoothScrolling || !isTauri() || usePlatform.getState().os !== "linux") return;
+  if (enabled === lastSmoothScrolling || !isTauri() || hasMachineRoute() || usePlatform.getState().os !== "linux")
+    return;
   lastSmoothScrolling = enabled;
   call(commands.windowSetSmoothScrolling(enabled)).catch((e) => console.warn("cannot set smooth scrolling", e));
 }
@@ -210,7 +234,17 @@ async function setZoom(percent: number) {
   useProject.setState({ settings });
 }
 
-const currentZoom = () => validateSettings(useProject.getState().settings).appearance.zoom;
+let cachedSettingsRaw: unknown = Symbol();
+let cachedValidatedSettings: ReturnType<typeof validateSettings> | null = null;
+
+function currentValidatedSettings() {
+  const raw = useProject.getState().settings;
+  if (cachedValidatedSettings && raw === cachedSettingsRaw) return cachedValidatedSettings;
+  cachedSettingsRaw = raw;
+  return (cachedValidatedSettings = validateSettings(raw));
+}
+
+const currentZoom = () => currentValidatedSettings().appearance.zoom;
 
 export function zoomActions(): Action[] {
   return [
@@ -243,10 +277,9 @@ export function zoomActions(): Action[] {
 
 type AppearanceFlag = "compactMode" | "showMainToolbar" | "showToolWindowBars" | "showStatusBar";
 
-const appearanceFlag = (key: AppearanceFlag) => validateSettings(useProject.getState().settings).appearance[key];
+const appearanceFlag = (key: AppearanceFlag) => currentValidatedSettings().appearance[key];
 
-const navigationBarPosition = (): NavigationBarPosition =>
-  validateSettings(useProject.getState().settings).appearance.navigationBar;
+const navigationBarPosition = (): NavigationBarPosition => currentValidatedSettings().appearance.navigationBar;
 
 function appearanceToggle(id: string, title: string, key: AppearanceFlag, keywords: string[]): Action {
   return {
@@ -280,7 +313,7 @@ export function appearanceToggleActions(): Action[] {
 
 /** View › Appearance › Presentation Assistant. */
 export function presentationAssistantAction(): Action {
-  const enabled = () => validateSettings(useProject.getState().settings).appearance.presentationAssistant.enabled;
+  const enabled = () => currentValidatedSettings().appearance.presentationAssistant.enabled;
   return {
     id: "view.togglePresentationAssistant",
     title: "Presentation Assistant",
@@ -346,8 +379,9 @@ export function installIdleSave(config: () => { enabled: boolean; seconds: numbe
     clearTimeout(timer);
     const { enabled, seconds } = config();
     if (!enabled || !useProject.getState().project) return;
-    // Only after input: an idle IDE with nothing typed has nothing to save.
-    timer = setTimeout(() => void executeAction("file.save"), seconds * 1000);
+    // Only after input: an idle IDE with nothing typed has nothing to save. Untitled buffers have
+    // no file yet: saving one asks where, which an idle save must not.
+    timer = setTimeout(() => void executeAction("file.save", { skipUntitled: true }), seconds * 1000);
   };
   for (const ev of INPUT_EVENTS) window.addEventListener(ev, arm, { capture: true, passive: true });
   return () => {

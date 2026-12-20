@@ -31,15 +31,17 @@ interface Sample {
   t: number;
 }
 
-/** Hand the push's current translation to the finger before the two motions can add up. */
-function takeOverPush(target: HTMLElement): number {
-  if (!target.matches("[data-phone-detail], [data-entering]")) return 0;
-  const push = target.getAnimations().find((a) => a instanceof CSSAnimation);
-  if (!push) return 0;
+/** Continue at the current offset if a finger interrupts an entrance. */
+function takeOverEntrance(target: HTMLElement, horizontal: boolean): number {
+  if (!target.matches("[data-phone-detail], [data-entering], [data-dialog-backdrop], [data-phone-sheet='bottom']"))
+    return 0;
+  const entrance = target.getAnimations().find((a) => a instanceof CSSAnimation);
+  if (!entrance) return 0;
   const transform = getComputedStyle(target).transform;
-  const offset = transform === "none" ? 0 : new DOMMatrixReadOnly(transform).m41;
-  push.finish();
-  return offset;
+  entrance.finish();
+  if (transform === "none") return 0;
+  const matrix = new DOMMatrixReadOnly(transform);
+  return horizontal ? matrix.m41 : matrix.m42;
 }
 
 export function installSwipe(root: HTMLElement | Window, options: SwipeOptions): () => void {
@@ -70,17 +72,38 @@ export function installSwipe(root: HTMLElement | Window, options: SwipeOptions):
     const remaining = done ? size - position : position;
     const speed = Math.max(0, done ? velocity : -velocity);
     const duration = Math.min(SLIDE_MS, Math.max(90, remaining / Math.max(1, speed)));
-    const cleanup = () => {
+    const detach = () => {
       clearTimeout(timer);
       target.removeEventListener("transitionend", onTransition);
       cancelSlide = undefined;
       el = null;
+    };
+    const cleanup = () => {
+      detach();
       reset(target);
     };
     const finish = () => {
       const complete = done && options.target() === target;
-      cleanup();
-      if (complete) options.complete();
+      if (!complete) {
+        cleanup();
+        return;
+      }
+      // Keep the target off-screen until the caller unmounts it; resetting translate first
+      // lets WebKit paint one frame back at (0, 0) before React commits the close.
+      detach();
+      options.complete();
+      if (target.isConnected && typeof requestAnimationFrame === "function") {
+        let fallback = requestAnimationFrame(() => {
+          fallback = requestAnimationFrame(() => {
+            if (target.isConnected && !el) reset(target);
+          });
+        });
+        cancelSlide = () => {
+          cancelAnimationFrame(fallback);
+          cancelSlide = undefined;
+          reset(target);
+        };
+      }
     };
     const onTransition = (event: TransitionEvent) => {
       if (event.target === target && event.propertyName === "translate") finish();
@@ -89,9 +112,7 @@ export function installSwipe(root: HTMLElement | Window, options: SwipeOptions):
     if (reducedMotion() || remaining <= 0) return finish();
     cancelSlide = cleanup;
     // Match the finger's release speed at the start of the curve and stop without overshooting.
-    const ease = horizontal
-      ? `cubic-bezier(0.33, ${Math.min(1, (0.33 * speed * duration) / remaining)}, 0.67, 1)`
-      : "var(--ease)";
+    const ease = `cubic-bezier(0.33, ${Math.min(1, (0.33 * speed * duration) / remaining)}, 0.67, 1)`;
     target.style.transition = `translate ${duration}ms ${ease}`;
     place(target, done ? size : 0);
     target.addEventListener("transitionend", onTransition);
@@ -130,7 +151,7 @@ export function installSwipe(root: HTMLElement | Window, options: SwipeOptions):
       if (d <= Math.abs(across(touch)) * 1.2) return stopTracking();
       el = options.target();
       if (!el) return stopTracking();
-      offset = horizontal ? takeOverPush(el) : 0;
+      offset = takeOverEntrance(el, horizontal);
       el.dataset.swiping = options.axis;
       el.style.transition = "none";
     }

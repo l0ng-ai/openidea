@@ -1,5 +1,6 @@
 import {
   memo,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -9,9 +10,10 @@ import {
   type MouseEvent,
 } from "react";
 import clsx from "clsx";
-import { defaultRangeExtractor, type Range } from "@tanstack/react-virtual";
+import type { Range } from "@tanstack/react-virtual";
 import { isImeKey } from "@/platform/ime";
 import { copySelectionOnKeyDown, copyText } from "@/ui/selectableText";
+import { useConsoleSelection } from "@/ui/useConsoleSelection";
 import { useConsoleVirtualizer } from "@/ui/useConsoleVirtualizer";
 import { EmptyState, IconButton, showContextMenu, T, type MenuItem } from "@/ui";
 import { formatBinding, hasPrimaryModifier, hostBinding, registerKeyClaim } from "@/platform/keymap";
@@ -32,7 +34,7 @@ import {
 } from "@/ui/consoleRules";
 import { useConsoleLinks, useConsoleRules } from "@/workbench/contributions";
 import { ConsoleFindBar } from "@/ui/ConsoleFindBar";
-import { DEFAULT_FIND_OPTIONS, findInCutLines, marksByRow, type FindOptions, type FindResult } from "@/ui/consoleFind";
+import { AppendedFind, DEFAULT_FIND_OPTIONS, marksByRow, type FindOptions, type FindResult } from "@/ui/consoleFind";
 import {
   appendConsole,
   clearConsole,
@@ -55,14 +57,10 @@ import styles from "./DebugToolWindow.module.css";
 import { textColumns, WidestColumns } from "@/platform/consoleColumns";
 
 // Keep the native field mounted (including its selection and IME composition) while scrolling.
-function includePrompt(range: Range) {
-  const rows = defaultRangeExtractor(range);
-  if (rows.at(-1) !== range.count - 1) rows.push(range.count - 1);
-  return rows;
-}
 
 const EMPTY_LINE: ConsoleLine = { id: -1, category: "", text: "", spans: [] };
 const EMPTY_FIND: FindResult = { matches: [], overflow: false, invalid: false };
+const NO_LINES: readonly ConsoleLine[] = [];
 /** A full row without a line break was cut at MAX_LINE_LENGTH: the next row continues its line. */
 const cut = (line: ConsoleLine) => line.text.length >= MAX_LINE_LENGTH && !line.text.endsWith("\n");
 
@@ -221,10 +219,22 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
   const revealing = useRef(false);
   const lastScrollTop = useRef(0);
 
+  // As in the Run console: a selection keeps its rows mounted and stops following new output, so
+  // scrolling or output arriving doesn't carry it away (#10666).
+  const { rangeExtractor: keepSelection } = useConsoleSelection(scroller, () => setFollow(false));
+  const rangeExtractor = useCallback(
+    (range: Range) => {
+      const rows = keepSelection(range);
+      // The program input sits on the last row: keep it mounted so it holds focus and typed text.
+      if (program && rows.at(-1) !== range.count - 1) rows.push(range.count - 1);
+      return rows;
+    },
+    [keepSelection, program],
+  );
   const virtualizer = useConsoleVirtualizer({
     following: () => follow,
     count: rowCount,
-    ...(program && { rangeExtractor: includePrompt }),
+    rangeExtractor,
     getScrollElement: () => scroller.current,
     estimateSize: () => rowHeight,
     overscan: 30,
@@ -255,10 +265,12 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
   const module = session.runConfig?.module;
   const container = containerTarget(session.runConfig);
 
-  // Find (⌘F): search the whole buffer, not just the rendered rows.
+  // Find (⌘F): search the whole buffer, not just the rendered rows, from the line the search started at.
+  // Streamed output is searched only from the last line on.
+  const [appendedFind] = useState(() => new AppendedFind(cut));
   const found = useMemo(
-    () => (findOpen ? findInCutLines(lines ?? [], cut, query, findOptions) : EMPTY_FIND),
-    [findOpen, lines, query, findOptions],
+    () => (findOpen ? appendedFind.find(lines ?? NO_LINES, query, findOptions, findAnchor.current) : EMPTY_FIND),
+    [appendedFind, findOpen, lines, query, findOptions],
   );
   const activeIndex = found.matches.length ? Math.min(Math.max(activeMatchIndex, 0), found.matches.length - 1) : -1;
   const current = activeIndex >= 0 ? found.matches[activeIndex] : undefined;
@@ -552,7 +564,11 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
           }}
           onClick={(e) => {
             if (!program || e.defaultPrevented || e.detail > 1 || selectedOutput()) return;
-            prompt.current?.focus();
+            // Only a click on the prompt's row or on blank space goes to the input. A click in the
+            // output above leaves it where it is, so it doesn't jump to the end (#10666).
+            const row = e.target instanceof Element ? e.target.closest<HTMLElement>("[data-index]") : null;
+            if (row && Number(row.dataset.index) !== rowCount - 1) return;
+            prompt.current?.focus({ preventScroll: true });
           }}
           onContextMenu={(e) => {
             if (e.target !== prompt.current) onContextMenu(e);
@@ -574,10 +590,15 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
               const atPrompt = program && item.index === rowCount - 1;
               const l = lines?.[item.index] ?? (atPrompt ? EMPTY_LINE : undefined);
               if (!l) return null;
-              // As in the Run console: a whole-line rule replaces the level colour.
+              // As in the Run console: a whole-line rule replaces the level colour, and a line the
+              // program coloured itself keeps its own colours.
               const ruled = matchConsoleRules(l.text, l.category, consoleRules);
               const pluginLinks = matchConsoleLinks(l.text, l.category, consoleLinks);
-              const color = ruled?.line ? ruled.line.fg : logLineColor(l.text, l.category, logColors);
+              const color = ruled?.line
+                ? ruled.line.fg
+                : l.spans.some((s) => s.fg)
+                  ? undefined
+                  : logLineColor(l.text, l.category, logColors);
               return (
                 <span
                   key={item.key}

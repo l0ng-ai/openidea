@@ -74,6 +74,55 @@ manifest fields are described in [`plugins/README.md`](README.md).
 - Metrics (`--fs-*`, `--h-*`, `--radius-*`) and fonts (`--font-ui`,
   `--font-mono`) can be overridden too, but a theme normally leaves them alone
   so that compact mode and the user's font settings keep working.
+- The conversation's layout is themeable through `--agent-conversation-width`
+  and the `--agent-chat-*` variables of the `:root` block in `tokens.css`:
+  `--agent-conversation-width` sets the message column width (ignored while the
+  **Fit conversation to the window width** setting is on),
+  `--agent-chat-line-height` and `--agent-chat-line-height-phone` set the line
+  height of message text, and `--agent-chat-row-gap`, `--agent-chat-process-gap`,
+  `--agent-chat-block-gap`, `--agent-chat-list-gap`, `--agent-chat-head-gap`,
+  `--agent-chat-agent-gap`, `--agent-chat-stream-padding`,
+  `--agent-chat-bubble-padding-x`/`-y` and `--agent-chat-code-padding-x`/`-y`
+  set the gaps and padding around and inside messages. Their values in
+  `tokens.css` are the built-in layout.
+
+### Background image and glass surfaces
+
+A theme can bring a background image and glass surfaces: the workbench, the editor, tool
+windows, menus and dialogs turn translucent and blur the image behind them.
+
+```jsonc
+{
+  "id": "harbor-glass",
+  "name": "Harbor Glass",
+  "kind": "dark",
+  "tokens": { "--bg-island": "#14171c" },
+  "backgroundImage": {
+    "path": "images/harbor.jpg", // in the package; png, jpg, gif, webp, svg, bmp or avif, at most 8 MiB
+    "opacity": 40, // percent (default 15)
+    "fill": "scale", // "scale" | "plain" | "tile" (default "scale")
+    "anchor": "center", // "center", "top-left", "top", … "bottom-right" (default "center")
+  },
+  "glass": {
+    "uiSolidity": 20, // workbench surfaces, percent; 100 is opaque (default 30)
+    "popupSolidity": 40, // menus, popups and dialogs, percent (default 50)
+    "blur": 28, // pixels, 0–40 (default 24)
+    "saturation": 160, // percent, 100–300 (default 180)
+  },
+}
+```
+
+- `backgroundImage.path` is relative to the package directory and may not leave it. The image
+  shows while the theme is selected and the user has no background image of their own; one
+  chosen in _Settings › Appearance › Background Image_ replaces it.
+- Declaring `glass` turns it on; `"enabled": false` declares the values without turning it on.
+  Every value other than the image path is optional, and invalid values are rejected.
+- The glass is tinted with the theme's `--bg-island`, `--bg-popup` and `--bg-frame`.
+- Glass values are defaults too. They apply while the user has not set their own glass in
+  _Settings › Appearance › Background Image_; _Use theme defaults_ there returns to the theme's.
+- Glass needs an image: with neither the theme's nor the user's, surfaces stay opaque.
+- High contrast and _Reduce motion_ keep surfaces opaque.
+- New in plugin API 1.24; older versions of OpenIDEA ignore both fields.
 
 ### The editor colour scheme file
 
@@ -337,7 +386,7 @@ a token.
 
 <!-- BEGIN GENERATED TOKEN REFERENCE: pnpm gen:theme-docs -->
 
-301 themeable tokens: 148 in the UI theme file, 153 in the editor colour scheme file.
+303 themeable tokens: 149 in the UI theme file, 154 in the editor colour scheme file.
 
 ### Surfaces (UI theme)
 
@@ -351,6 +400,7 @@ a token.
 | `--bg-selected` | `#2a4371` | `#d0dffe` |
 | `--bg-selected-strong` | `#2e4d89` | `#bdd3ff` |
 | `--bg-current-line` | `#1f2024` | `#f5f8fe` |
+| `--bg-injected-fragment` | `#332c29` | `#edfced` |
 | `--bg-debug-line` | `#2a5091` | `#d4e2ff` |
 | `--bg-backdrop` | `#26282c` | `#e9eaee` |
 | `--bg-input` | `#191a1c` | `#ffffff` |
@@ -488,6 +538,7 @@ a token.
 | `--syn-python-constant` | `var(--syn-constant)` | `var(--syn-constant)` |
 | `--syn-python-property` | `var(--syn-property)` | `var(--syn-property)` |
 | `--syn-python-type-parameter` | `var(--syn-type)` | `var(--syn-type)` |
+| `--syn-java-type-parameter` | `#16baac` | `#007e8a` |
 | `--syn-python-parentheses` | `var(--syn-punct)` | `var(--syn-punct)` |
 | `--syn-python-brackets` | `var(--syn-punct)` | `var(--syn-punct)` |
 | `--syn-python-braces` | `var(--syn-punct)` | `var(--syn-punct)` |

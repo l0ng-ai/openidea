@@ -1,17 +1,18 @@
 .session {
+  composes: surface glassClear from "../../styles/BackgroundImage.module.css";
+  --background-image-surface: var(--bg-app);
   --session-content-width: var(--agent-conversation-width);
   --session-card-width: 80%;
   --agent-fs-ui: calc(var(--fs-ui) + var(--agent-font-zoom, 0px));
   --agent-fs-small: calc(var(--fs-small) + var(--agent-font-zoom, 0px));
   --agent-fs-code: calc(var(--fs-code) + var(--agent-font-zoom, 0px));
+  position: relative;
   flex: 1;
   min-height: 0;
   min-width: 0;
-  container-type: inline-size;
-  container-name: agent-session;
   display: flex;
   flex-direction: column;
-  background: var(--bg-app);
+  background-color: var(--background-image-surface);
   color: var(--fg);
   font-family: var(--agent-font-ui, var(--font-ui));
   font-size: var(--agent-fs-ui);
@@ -19,7 +20,6 @@
 
 .conversation {
   flex: 1;
-  container-type: inline-size;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -201,10 +201,12 @@
   overscroll-behavior-y: none;
   overflow-anchor: none;
   /* Keep the navigation gutter stable when Jump to Latest appears. */
-  padding: var(--space-3);
-  padding-right: calc(var(--space-3) + var(--nav-size));
-  display: flex;
-  flex-direction: column;
+  padding: var(--agent-chat-stream-padding);
+  padding-right: calc(var(--agent-chat-stream-padding) + var(--nav-size));
+  /* Block flow rather than flex: WebKit maps drag-selection hits on gaps or margins of a
+     scrolled flex container to unscrolled coordinates near the top of the stream, jumping the
+     selection onto off-screen rows and forcing them out of `content-visibility: auto`. */
+  display: block;
   font-size: var(--agent-fs-ui, var(--fs-ui));
 }
 /* Room below the end that keeps the reader's place when the content above it gets shorter
@@ -212,12 +214,11 @@
    the view would make the stream taller than its area. */
 .stream::after {
   content: "";
-  flex: none;
+  display: block;
   height: var(--stream-slack, 0px);
 }
 /* Actual row heights keep WebKit's scrollbar and cross-message selections anchored. */
 .stream > * {
-  flex: none;
   min-width: 0;
   width: min(100%, var(--session-content-width));
   /* Centre capped rows across the whole pane, including the navigation gutter. */
@@ -230,7 +231,16 @@
      40 crossings. */
   will-change: transform;
 }
+/* The one-line working row has no 2048px crossings to guard against, and in its own layer
+   WebKit left old frames of the elapsed time painted under the new ones (#11337). */
+.stream > .working {
+  will-change: auto;
+}
+.stream > svg {
+  display: block;
+}
 .conversationRow {
+  display: flow-root;
   min-width: 0;
   contain-intrinsic-size: auto var(--row-height, 120px);
 }
@@ -246,13 +256,22 @@
    universal adjacent-sibling rule makes Chromium restyle whole sibling subtrees on every
    DOM insertion anywhere in the window, which costs every editor scroll frame. */
 .stream > :where(:not(:first-child)) {
-  margin-top: var(--space-3);
+  margin-top: var(--agent-chat-row-gap);
 }
 .stream > [data-process] + [data-process] {
-  margin-top: var(--space-2);
+  margin-top: var(--agent-chat-process-gap);
 }
 .stream:focus {
   outline: none;
+}
+/* Isolate the conversation stream from sibling layout queries (e.g. Composer's CodeMirror
+   IntersectionObserver measure) while the kept-alive tab is hidden, without blocking WebKit's
+   stale-selection flush when `[data-selection]` is set on the hidden tab. */
+.streamHidden {
+  content-visibility: hidden;
+}
+:global([data-selection]) .streamHidden {
+  content-visibility: visible;
 }
 .jumpToLatest {
   position: absolute;
@@ -266,6 +285,7 @@
   position: absolute;
   top: var(--space-3);
   bottom: calc(var(--space-3) + var(--nav-size));
+  left: 0;
   right: var(--space-3);
   z-index: 4;
   display: flex;
@@ -294,7 +314,6 @@
   padding: 0;
   border: 0;
   background: transparent;
-  cursor: pointer;
 }
 .turnRailTick:focus-visible {
   outline: 1px solid var(--focus-ring);
@@ -335,7 +354,7 @@
   pointer-events: auto;
   display: flex;
   flex-direction: column;
-  width: min(312px, calc(100cqi - 44px));
+  width: min(312px, calc(100% - 32px));
   max-height: min(420px, 100%);
   overflow: hidden;
   border: 1px solid var(--border-popup);
@@ -402,7 +421,6 @@
   font-size: var(--fs-small);
   line-height: 1.4;
   text-align: left;
-  cursor: pointer;
 }
 .turnOutlineItem:hover {
   background: var(--bg-tree-hover);
@@ -479,13 +497,11 @@
   color: var(--fg-muted);
   font-size: var(--fs-small);
 }
-@container (max-width: 560px) {
-  .turnRail {
-    display: none;
-  }
-  .turnNavPinned .turnOutline {
-    width: min(312px, calc(100cqi - 16px));
-  }
+.session[data-narrow-560] .turnRail {
+  display: none;
+}
+.session[data-narrow-560] .turnNavPinned .turnOutline {
+  width: min(312px, calc(100% - 4px));
 }
 /* Your message with its actions, shown on hover. */
 .message {
@@ -501,7 +517,7 @@
   justify-content: flex-start;
   gap: var(--space-2);
   min-height: var(--h-control-small);
-  margin-bottom: calc(var(--space-2) / 2);
+  margin-bottom: var(--agent-chat-head-gap);
 }
 .messageTime {
   -webkit-user-select: none;
@@ -559,7 +575,7 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: var(--space-1);
+  gap: var(--agent-chat-agent-gap);
 }
 .swarmReplyLink {
   margin-top: var(--space-1);
@@ -573,7 +589,7 @@
   margin-bottom: 0;
 }
 :where(.conversationRow[data-author]) > :nth-child(2) {
-  margin-top: calc(var(--space-2) / 2);
+  margin-top: var(--agent-chat-head-gap);
 }
 .conversationRow > .process,
 .conversationRow > .permissionLine {
@@ -586,33 +602,27 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-@container (max-width: 640px) {
-  .stream {
-    --session-card-width: 96%;
-  }
+.session[data-narrow-640] .stream {
+  --session-card-width: 96%;
 }
 /* A narrower session: the provider shows its icon alone. */
-@container (max-width: 560px) {
-  .providerName {
-    display: none;
-  }
+.session[data-narrow-560] .providerName {
+  display: none;
 }
 /* A narrow docked session: what the IDE shows elsewhere (the project's branch) is left out. */
-@container (max-width: 420px) {
-  .shownElsewhere {
-    display: none;
-  }
-  .processBody,
-  .planBody {
-    padding-left: var(--space-2);
-  }
-  .processBody > .thoughtEntry ~ .toolEntry {
-    padding-left: var(--space-3);
-  }
-  .processBody > .thoughtEntry ~ .toolCard {
-    padding-left: 0;
-    margin-left: var(--space-3);
-  }
+.session[data-narrow-420] .shownElsewhere {
+  display: none;
+}
+.session[data-narrow-420] .processBody,
+.session[data-narrow-420] .planBody {
+  padding-left: var(--space-2);
+}
+.session[data-narrow-420] .processBody > .thoughtEntry ~ .toolEntry {
+  padding-left: var(--space-3);
+}
+.session[data-narrow-420] .processBody > .thoughtEntry ~ .toolCard {
+  padding-left: 0;
+  margin-left: var(--space-3);
 }
 .messageActions {
   display: inline-flex;
@@ -697,11 +707,11 @@
 .user {
   width: 100%;
   box-sizing: border-box;
-  padding: 6px 10px;
+  padding: var(--agent-chat-bubble-padding-y) var(--agent-chat-bubble-padding-x);
   border-radius: var(--radius-tab);
   background: var(--bg-hover);
   color: var(--fg);
-  line-height: 1.4;
+  line-height: var(--agent-chat-line-height);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -755,11 +765,11 @@
 }
 
 .markdown {
-  line-height: 1.4;
+  line-height: var(--agent-chat-line-height);
   overflow-wrap: anywhere;
 }
 .markdown :global(p) {
-  margin: 0 0 8px;
+  margin: 0 0 var(--agent-chat-block-gap);
 }
 .markdown :global(p:last-child) {
   margin-bottom: 0;
@@ -786,8 +796,8 @@
     2px 0 0 var(--md-code-bg);
 }
 .markdown :global(pre) {
-  margin: 0 0 8px;
-  padding: 8px 10px;
+  margin: 0 0 var(--agent-chat-block-gap);
+  padding: var(--agent-chat-code-padding-y) var(--agent-chat-code-padding-x);
   border-radius: var(--radius-small);
   background: var(--md-code-bg);
   overflow: auto;
@@ -796,12 +806,12 @@
   display: block;
   background: none;
   box-shadow: none;
-  /* A chosen code size wins over the chat-derived one; inline code stays with the chat. */
-  font-size: var(--agent-fs-code-chosen, var(--agent-fs-small, var(--fs-small)));
+  /* A chosen code size wins; inline code stays with the chat. */
+  font-size: var(--agent-fs-code-chosen, var(--agent-fs-code, var(--fs-code)));
 }
 .codeBlock {
   position: relative;
-  margin: 0 0 8px;
+  margin: 0 0 var(--agent-chat-block-gap);
 }
 .codeBlock > :global(pre) {
   margin: 0;
@@ -859,7 +869,7 @@
 /* Keep the source copyable beside an error and after the diagram hides the code. */
 .markdown :global([data-mermaid]) {
   position: relative;
-  margin: 0 0 8px;
+  margin: 0 0 var(--agent-chat-block-gap);
 }
 .markdown :global([data-mermaid] > pre) {
   margin: 0;
@@ -906,7 +916,7 @@
 .markdown :global(ul),
 .markdown :global(ol) {
   --md-list-indent: 1.55em;
-  margin: 0 0 8px;
+  margin: 0 0 var(--agent-chat-block-gap);
   padding-left: var(--md-list-indent);
   list-style: none;
 }
@@ -920,6 +930,9 @@
    leaving a broken stripe down the gutter when a list is selected. */
 .markdown :global(li) {
   position: relative;
+}
+.markdown :global(li + li) {
+  margin-top: var(--agent-chat-list-gap);
 }
 .markdown :global(li)::before {
   position: absolute;
@@ -946,7 +959,7 @@
 }
 .markdown :global(table) {
   display: block;
-  margin: 0 0 8px;
+  margin: 0 0 var(--agent-chat-block-gap);
   overflow: auto;
   border-collapse: collapse;
 }
@@ -963,7 +976,7 @@
 .markdown :global(h4),
 .markdown :global(h5),
 .markdown :global(h6) {
-  margin: 12px 0 6px;
+  margin: calc(var(--agent-chat-block-gap) * 1.5) 0 calc(var(--agent-chat-block-gap) * 0.75);
   color: var(--fg-strong);
   font-size: 1em;
   font-weight: 600;
@@ -974,13 +987,13 @@
   font-size: calc(var(--fs-input-large) + var(--agent-font-zoom, 0px));
 }
 .markdown :global(blockquote) {
-  margin: 0 0 8px;
+  margin: 0 0 var(--agent-chat-block-gap);
   padding: 0 10px;
   border-left: 3px solid var(--border-strong);
   color: var(--fg-secondary);
 }
 .markdown :global(hr) {
-  margin: 8px 0;
+  margin: var(--agent-chat-block-gap) 0;
   border: 0;
   border-top: 1px solid var(--border);
 }
@@ -1199,10 +1212,8 @@
   color: color-mix(in srgb, var(--danger) 75%, var(--fg-muted));
 }
 
-@container (max-width: 580px) {
-  .processStat:not(.processFailed) {
-    display: none;
-  }
+.session[data-narrow-580] .processStat:not(.processFailed) {
+  display: none;
 }
 
 /* What the run is doing now, after its counts. */
@@ -1278,6 +1289,13 @@
   flex-direction: column;
   gap: var(--space-1);
 }
+.planGoal {
+  color: var(--fg);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  font-weight: 600;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
 .planItem {
   display: flex;
   align-items: flex-start;
@@ -1295,7 +1313,7 @@
   --icon-color: currentColor;
 }
 .planStepActive {
-  color: var(--accent);
+  color: var(--fg-secondary);
 }
 .planStepDone {
   color: var(--fg-muted);
@@ -1325,7 +1343,8 @@
   color: var(--fg-secondary);
 }
 .permissionLine > svg,
-.error > svg {
+.error > svg,
+.notice > svg {
   flex: none;
   margin-top: calc((1.4em - 14px) / 2);
 }
@@ -1531,6 +1550,19 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* A warning the agent reported: kept in the conversation, quieter than an error. */
+.notice {
+  display: flex;
+  gap: var(--space-1-5);
+  align-items: flex-start;
+  color: var(--fg-muted);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.notice > svg {
+  color: var(--warning);
+}
 .errorContent {
   display: flex;
   flex-direction: column;
@@ -1543,6 +1575,8 @@
   align-items: center;
   gap: var(--space-2);
   color: var(--fg-muted);
+  /* The elapsed time ticks every second: fixed-width digits keep the row from reflowing. */
+  font-variant-numeric: tabular-nums;
 }
 
 .retrying {
@@ -1564,19 +1598,26 @@
 .background {
   display: flex;
   flex-direction: column;
+}
+.backgroundList {
+  display: flex;
+  flex-direction: column;
   gap: var(--space-0-5);
+  padding: var(--space-1) var(--space-2);
 }
 .backgroundTask {
   display: flex;
   align-items: center;
   gap: var(--space-1-5);
   min-height: var(--h-row);
-  padding: 0 4px 0 8px;
+  padding: var(--space-0-5) 0 var(--space-0-5) var(--space-1);
   border-radius: var(--radius-row);
-  background: var(--bg-elev);
-  color: var(--fg-muted);
+  color: var(--fg-secondary);
   font-size: var(--fs-small);
   font-variant-numeric: tabular-nums;
+}
+.backgroundTask:hover {
+  background: var(--bg-tree-hover);
 }
 .backgroundText {
   flex: 1;
@@ -1592,19 +1633,24 @@
   gap: var(--space-0-5);
   max-height: 180px;
   overflow-y: auto;
+  padding: var(--space-1) var(--space-2);
 }
 .queued {
   display: flex;
   align-items: center;
   gap: var(--space-1-5);
-  min-height: var(--h-field);
-  padding: 4px 4px 4px 8px;
+  min-height: var(--h-row);
+  padding: var(--space-0-5) 0 var(--space-0-5) var(--space-1);
   border-radius: var(--radius-row);
-  background: var(--bg-elev);
-  font-size: var(--agent-fs-ui, var(--fs-ui));
+  color: var(--fg);
+  font-size: var(--fs-small);
+}
+.queued:hover {
+  background: var(--bg-tree-hover);
 }
 .queuedIcon {
   flex: none;
+  display: inline-flex;
 }
 .queuedText {
   flex: 1;
@@ -1616,6 +1662,10 @@
   line-height: 1.4;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.queuedPrefix {
+  color: var(--fg-secondary);
+  font-weight: 500;
 }
 .queuedActions {
   flex: none;
@@ -1676,29 +1726,10 @@
   align-items: center;
   gap: 5px;
 }
-.meterInlineDivider {
-  flex: none;
-  width: 1px;
-  height: 11px;
-  margin: 0 2px;
-  background: var(--border-strong);
-  opacity: 0.5;
-}
-.meterLimitAlerts {
-  display: inline-flex;
-  align-items: baseline;
-}
-.meterLimitAlert {
-  display: inline-flex;
-  align-items: baseline;
-  font-weight: 500;
-  line-height: 1;
-}
-.meterAlertDot {
-  flex: none;
-  margin: 0 4px;
-  color: var(--fg-faint);
-  opacity: 0.65;
+@container agent-composer (max-width: 420px) {
+  .meterValue {
+    display: none;
+  }
 }
 .meterValue {
   line-height: 1;
@@ -1811,17 +1842,32 @@
 
 /* The Changes tab: the file tree beside the diff of every file, under one toolbar. */
 .changes {
+  composes: surface glassClear from "../../styles/BackgroundImage.module.css";
+  --background-image-surface: var(--bg-app);
   flex: 1;
   height: 100%;
   min-height: 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  background: var(--bg-app);
+  background-color: var(--background-image-surface);
   color: var(--fg);
   font-size: var(--fs-ui);
 }
+.changes .phoneScope {
+  height: var(--h-field);
+  max-width: 36%;
+}
+.changesBase {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .changesSummary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2063,6 +2109,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
 }
 /* Flat like the toolbar chips: no frame at rest, the toolbar hover when the pointer is on it. */
 .subagentChip {
@@ -2071,7 +2118,7 @@
   gap: var(--space-1-5);
   max-width: 240px;
   height: 22px;
-  padding: 0 6px;
+  padding: 0 var(--space-1);
   border: 0;
   border-radius: var(--radius-toolbar-button);
   background: transparent;
@@ -2365,6 +2412,37 @@
   padding: 0;
   border: 0;
 }
+.urlElicitation {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: var(--bg-elev);
+}
+.urlElicitationHeader {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  color: var(--fg-strong);
+  font-weight: 500;
+}
+.urlElicitationHost {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.urlElicitationHref {
+  color: var(--fg-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  overflow-wrap: anywhere;
+  user-select: text;
+}
 
 /* Reasoning while it streams (auto): bounded, its tail in view. */
 .thoughtLive .thoughtBody {
@@ -2377,6 +2455,11 @@
 
 .trayAsk {
   min-width: 0;
+}
+.trayAsk .permissionAsking {
+  border: 0;
+  border-radius: 0;
+  padding: var(--space-2) var(--space-3);
 }
 
 /* Work in progress: the label pulses softly on the compositor (`opacity` only — animating
@@ -2561,10 +2644,13 @@
   gap: var(--space-2);
 }
 .limitsRowName {
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--fg);
   font-size: var(--fs-small);
 }
 .limitsRowPercent {
+  flex-shrink: 0;
   color: var(--fg-secondary);
   font-size: var(--fs-small);
 }
@@ -2600,6 +2686,7 @@
 }
 .contextPopover {
   max-width: calc(100vw - 24px);
+  max-height: min(65vh, 560px);
 }
 .contextPopover[data-positioned],
 .contextClosing[data-positioned] {
@@ -2625,6 +2712,7 @@
 }
 .contextDetails {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2-5, 10px);
   width: min(296px, 82vw);
   padding: var(--space-3);
@@ -2678,7 +2766,20 @@
   padding-top: var(--space-2-5, 10px);
   border-top: 1px solid var(--border);
 }
+.limitPlan {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-transform: capitalize;
+  color: var(--fg-secondary);
+  font-weight: 400;
+}
 .sessionInfoSectionTitle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
   color: var(--fg);
   font-weight: 600;
   font-size: var(--fs-small);
@@ -2785,7 +2886,6 @@
   min-height: 30px;
   padding: var(--space-1) var(--space-3);
   border-bottom: 1px solid var(--border);
-  background: var(--bg-app);
   color: var(--fg-subtle);
   font-size: var(--fs-small);
 }
@@ -2808,23 +2908,22 @@
 .activityBar {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
   border: 1px solid var(--border);
-  border-radius: var(--radius-tab);
+  border-radius: var(--island-radius);
   background: var(--bg-elev);
   overflow: hidden;
+}
+.activityBar > :not(:first-child) {
+  border-top: 1px solid var(--border);
 }
 .activityStrip {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  min-height: var(--h-row);
-  padding: 2px var(--space-2);
+  min-height: 30px;
+  padding: var(--space-1) var(--space-2);
   font-size: var(--fs-small);
-}
-.activityStrip + .background {
-  margin-block-start: calc(-1 * var(--space-1));
 }
 .activityStripMain {
   display: flex;
@@ -2847,7 +2946,7 @@
   height: 22px;
   max-width: 100%;
   min-width: 0;
-  padding: 0 var(--space-1-5);
+  padding: 0 var(--space-1);
   border: 0;
   border-radius: var(--radius-control);
   background: transparent;
@@ -2885,7 +2984,7 @@
   display: inline-flex;
   align-items: center;
   height: 22px;
-  padding: 0 var(--space-2);
+  padding: 0 var(--space-1-5);
   border: 0;
   border-radius: var(--radius-control);
   background: transparent;
@@ -2910,15 +3009,16 @@
   background: var(--bg-app);
   font-size: var(--fs-small);
 }
-.activityDrawer .planItem {
+.activityDrawer .planItem,
+.activityDrawer .planGoal {
   font-size: inherit;
 }
 .activityFileRow {
   display: flex;
   align-items: center;
   gap: var(--space-1);
-  min-height: 24px;
-  padding: 0 var(--space-1) 0 var(--space-1-5);
+  min-height: var(--h-row);
+  padding: 0 0 0 var(--space-1);
   border-radius: var(--radius-row);
 }
 .activityFileRow:hover {
@@ -2936,7 +3036,6 @@
   color: var(--fg);
   font: inherit;
   text-align: left;
-  cursor: pointer;
 }
 .activityFileActions {
   flex: none;
@@ -2980,7 +3079,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-.srOnly {
+.srOnly,
+:global(:root[data-form-factor="phone"]) .userMessage > .messageHead > .role {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -3009,7 +3109,7 @@
   overflow: hidden;
 }
 .conversationRow > .process + .toolCard {
-  margin-top: var(--space-2);
+  margin-top: var(--agent-chat-process-gap);
 }
 .toolCardFailed {
   border-style: dashed;
@@ -3152,7 +3252,6 @@
   text-align: left;
   white-space: pre;
   color: var(--fg-secondary);
-  cursor: pointer;
 }
 .previewLine:hover {
   box-shadow: inset 0 0 0 1px var(--border-strong);
@@ -3225,7 +3324,6 @@
   border: 0;
   font: inherit;
   text-align: left;
-  cursor: pointer;
 }
 .inlineDiffHunkBtn:hover,
 .inlineDiffHunkBtn:focus-visible {
@@ -3258,7 +3356,6 @@
   font-family: var(--agent-font-code, var(--font-mono));
   font-size: var(--agent-fs-small, var(--fs-small));
   text-align: left;
-  cursor: pointer;
 }
 .searchMatchRow:hover {
   background: var(--bg-tree-hover);
@@ -3304,7 +3401,7 @@
   -webkit-user-select: none;
   user-select: none;
 }
-.markdown :is(.fileLink, .entityLink, .commitChip) {
+.markdown :is(.fileLink, .entityLink, .commitChip, .urlLink) {
   border-radius: var(--radius-small);
   background: transparent;
   box-shadow: none;
@@ -3313,9 +3410,13 @@
   text-decoration: none;
   transition: background var(--dur-fast) var(--ease);
 }
-.markdown :is(.fileLink, .entityLink, .commitChip):hover {
+.markdown :is(.fileLink, .entityLink, .commitChip, .urlLink):hover {
   background: var(--bg-toolbar-hover);
   text-decoration: underline;
+}
+.markdown .urlLink > :global(code) {
+  background: transparent;
+  box-shadow: none;
 }
 .entityLink {
   padding-inline-end: var(--space-0-5);
@@ -3356,10 +3457,11 @@
   }
   .markdown,
   .user {
-    line-height: 1.55;
+    line-height: var(--agent-chat-line-height-phone);
   }
   .markdown :global(li + li) {
-    margin-top: var(--space-1);
+    /* Phone lists already had a gap at the default; larger message spacing adds to it. */
+    margin-top: calc(var(--space-1) + var(--agent-chat-list-gap));
   }
   .markdown :global(:not(pre) > code) {
     font-size: var(--agent-fs-code, var(--fs-code));
@@ -3372,9 +3474,61 @@
   .markdown :global(:is(th, td):first-child) {
     min-width: 4.5em;
   }
+  .userMessage > .messageHead {
+    order: 1;
+    margin-bottom: 0;
+    margin-inline-end: calc(-1 * var(--space-2));
+    gap: 0;
+  }
+  .messageHead > .messageActions {
+    order: 1;
+  }
+  .messageFooter {
+    gap: 0;
+  }
   .messageActions {
-    --size-icon-button-small: var(--h-list-row);
+    --size-icon-button-small: 28px;
     align-items: center;
-    gap: var(--space-0-5);
+    /* Room for each button's 44px target (28px plus 8px on each side) without overlap. */
+    gap: var(--space-4);
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .messageActions button {
+    position: relative;
+  }
+  .messageActions button::after {
+    content: "";
+    position: absolute;
+    inset: -8px;
+  }
+  .activityBar button,
+  .question .questionOption,
+  .questionCard button,
+  .permissionAnswers button {
+    min-height: 36px;
+    min-width: 36px;
+  }
+  .question .questionOption {
+    align-items: center;
+  }
+  .questionKey {
+    display: none;
+  }
+  .permissionAnswers .permissionOption {
+    flex: 1 1 auto;
+    height: auto;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .queued {
+    padding-block: 0;
+  }
+  .composerArea {
+    max-height: 54%;
+    overflow-y: auto;
+  }
+  .composerArea > * {
+    flex-shrink: 0;
   }
 }

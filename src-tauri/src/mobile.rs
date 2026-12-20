@@ -20,8 +20,10 @@
 
 use crate::commands::window::OpenProject;
 use crate::remote_dev::{Connection, MirroredEdit};
+use crate::remote_iroh::IrohHostInfo;
 use crate::state::AppState;
 use ide_command::desktop_command;
+use ide_core::remote_settings::SshConfiguration;
 use ide_core::{IdeError, IdeEvent, IdeResult, SharedSink};
 use ide_host::catalogue::TrustClass;
 use ide_host::rpc::{self, BoxFuture, Call, Dispatcher};
@@ -161,6 +163,7 @@ async fn serve(app: AppHandle, session: Session) {
         let app = allowing.clone();
         async move { allow_on_host(&app, &c.window, &c.arg::<String>("location")?).await }
     });
+    add_workspace_commands(&mut dispatcher, &app);
     dispatcher.add("languages", TrustClass::Always, |c| async move {
         Ok(c.host.languages.all().iter().map(LanguageInfo::from).collect::<Vec<_>>())
     });
@@ -191,6 +194,14 @@ async fn serve(app: AppHandle, session: Session) {
     dispatcher.add(OPEN_PROJECTS_COMMAND, TrustClass::Always, move |c| {
         let app = open.clone();
         async move { Ok(open_projects(&app, &c.window)) }
+    });
+    let naming = app.clone();
+    dispatcher.add("mobile_host_names", TrustClass::Always, move |_| {
+        let app = naming.clone();
+        async move {
+            let state = app.state::<AppState>();
+            Ok(host_names(state.ssh.configs(), state.iroh.hosts()))
+        }
     });
     let closing = app.clone();
     dispatcher.add(CLOSE_COMMAND, TrustClass::Always, move |c| {
@@ -245,6 +256,42 @@ async fn serve(app: AppHandle, session: Session) {
     state.mobile.projects_changed();
 }
 
+fn add_workspace_commands(dispatcher: &mut Dispatcher, app: &AppHandle) {
+    #[cfg(unix)]
+    dispatcher.add("host_list_dir", TrustClass::Always, |c| async move {
+        let path: String = c.arg("path")?;
+        let home = dirs::home_dir().ok_or_else(|| IdeError::unavailable("cannot locate the home folder"))?;
+        tokio::task::spawn_blocking(move || ide_host::phones::list_host_dir(&path, &home))
+            .await
+            .map_err(|e| IdeError::internal(e.to_string()))?
+    });
+    let identifying = app.clone();
+    dispatcher.add("mobile_workspace_identity", TrustClass::Always, move |c| {
+        let app = identifying.clone();
+        async move {
+            let state = app.state::<AppState>();
+            let remote = state.mobile.remote.lock().get(&c.window).map(|r| r.connection.clone());
+            if let Some(remote) = remote {
+                let peer = remote.host_peer().ok_or_else(|| IdeError::unavailable("remote disconnected"))?;
+                let instance = crate::remote_dev::host_instance(&peer).await?;
+                return Ok(serde_json::json!({ "instance": instance, "home": remote.home }));
+            }
+            c.host.project(&c.window)?;
+            let instance = state
+                .mobile
+                .listener
+                .get()
+                .map(|listener| format!("desktop:{}:{}", listener.endpoint().id(), std::process::id()));
+            Ok(serde_json::json!({ "instance": instance, "home": dirs::home_dir() }))
+        }
+    });
+    dispatcher.add("mobile_retain_project", TrustClass::Always, |c| async move {
+        let project = c.host.project(&c.window)?;
+        c.host.retain_project(&project);
+        Ok(())
+    });
+}
+
 /// Exposes the desktop's installed font catalog and user font bytes to a paired phone.
 /// `user_font_data` returns the same binary bundle as the desktop IPC command, base64-encoded
 /// so it crosses JSON-RPC cleanly.
@@ -264,6 +311,19 @@ fn add_font_commands(dispatcher: &mut Dispatcher) {
         use base64::Engine as _;
         Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
     });
+}
+
+/// Project locations keep their routing IDs. Send only the labels, not the connection profiles.
+fn host_names(configs: Vec<SshConfiguration>, hosts: Vec<IrohHostInfo>) -> Value {
+    let ssh: HashMap<_, _> = configs
+        .into_iter()
+        .map(|c| {
+            let name = if c.name.trim().is_empty() { c.host } else { c.name };
+            (c.id, name)
+        })
+        .collect();
+    let iroh: HashMap<_, _> = hosts.into_iter().map(|h| (h.id, h.name)).collect();
+    serde_json::json!({ "ssh": ssh, "iroh": iroh })
 }
 
 /// The location of the project `window` shows: a local folder, or `ssh://…` / `wsl://…` through
@@ -525,6 +585,8 @@ struct AllowedHost {
     name: String,
     /// The server's `iroh::EndpointAddr`.
     addr: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pairing_id: Option<String>,
 }
 
 /// The hosts each phone may reach directly, by the host's location (`ssh://name/`), and the
@@ -624,7 +686,11 @@ async fn allow_on_host(app: &AppHandle, window: &str, location: &str) -> IdeResu
         return Err(IdeError::cancelled());
     }
     tracing::info!(device = %name, host = %host_name, "a phone may reach the host directly");
-    Ok(AllowedHost { name: host_name, addr: reply.get("addr").cloned().unwrap_or(Value::Null) })
+    Ok(AllowedHost {
+        name: host_name,
+        addr: reply.get("addr").cloned().unwrap_or(Value::Null),
+        pairing_id: reply.get("pairingId").and_then(Value::as_str).map(str::to_owned),
+    })
 }
 
 /// Takes back device `id`'s access to the hosts it may reach directly: now on the connected ones,
@@ -757,3 +823,32 @@ pub async fn mobile_device_remove(app: AppHandle, state: State<'_, AppState>, id
 }
 
 ide_command::desktop_domain!(mobile_cancel_pairing, mobile_device_remove, mobile_devices, mobile_pair);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phone_host_names_keep_transport_ids_separate_and_omit_connection_details() {
+        let configs = vec![
+            SshConfiguration {
+                id: "one".into(),
+                name: "Build VM".into(),
+                host: "build.example.com".into(),
+                user: "dev".into(),
+                ..Default::default()
+            },
+            SshConfiguration { id: "two".into(), name: "  ".into(), host: "lab".into(), ..Default::default() },
+        ];
+        let hosts = vec![IrohHostInfo {
+            id: "one".into(),
+            name: "Studio".into(),
+            paired_at: 1,
+            ssh_config: Some("two".into()),
+        }];
+        assert_eq!(
+            host_names(configs, hosts),
+            serde_json::json!({ "ssh": { "one": "Build VM", "two": "lab" }, "iroh": { "one": "Studio" } })
+        );
+    }
+}

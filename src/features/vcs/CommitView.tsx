@@ -30,7 +30,7 @@ import clsx from "clsx";
 import { useFormFactor } from "@/platform/formFactor";
 import { EditorSelection } from "@codemirror/state";
 import { TextField, fieldEcho, type TextFieldHandle } from "@/editor/TextField";
-import { useCommitTrailerCompletion } from "./CommitTrailerCompletion";
+import { useCommitMessageCompletion } from "./CommitMessageCompletion";
 import {
   reformatActiveCommitMessage,
   registerCommitMessageField,
@@ -71,6 +71,7 @@ import {
   startPointerDrag,
   tooltipAttrs,
   useFileIconRevision,
+  type DragData,
   type MenuItem,
   type TabItem,
   type TreeHandle,
@@ -123,12 +124,14 @@ import {
   TOGGLE_STAGED_REPOSITORIES,
   hasIndex,
   stagingAreaOn,
+  stagingDropPlan,
   stashableRoots,
   statusForCommit,
   unstagedSelection,
   unstagingPaths,
   useStagingArea,
   useStagedRepositoryScope,
+  type StagingDropSide,
 } from "./staging";
 import { SHOW_THREE_SIDE_DIFF } from "./stagingVersions";
 import { addToChangelist, commitFiles } from "./changelistsUi";
@@ -565,7 +568,16 @@ export function nodeMenu(
   const svnToIgnore = toIgnore.filter((p) => vcsKindOf(repoOf(p)) === "subversion");
   const gitToIgnore = toIgnore.filter((p) => vcsKindOf(repoOf(p)) !== "subversion");
   const conflicted = files.filter((f) => f.unstaged === "conflicted");
-  const rollbackPaths = staging ? unstagedSelection(nodes).map((file) => file.path) : paths;
+  // Grouping by staging state without the staging area still separates an Unstaged Changes row
+  // from a Staged Changes one; only the former rolls back its working side (#11265).
+  const unstagedGroups = nodes.length > 0 && nodes.every((node) => node.group === "unstaged");
+  const unstagedRollback = unstagedSelection(nodes);
+  const rollbackPaths = staging
+    ? unstagedRollback.map((file) => file.path)
+    : unstagedGroups && unstagedRollback.length
+      ? unstagedRollback.map((file) => file.path)
+      : paths;
+  const rollbackAction = staging || (unstagedGroups && unstagedRollback.length) ? ROLLBACK_UNSTAGED : "vcs.rollback";
   const stageFiles = (
     staging ? filesOf(nodes.filter((node) => node.group === "unstaged" || node.group === "unversioned")) : files
   ).filter((file) => file.unstaged);
@@ -576,7 +588,7 @@ export function nodeMenu(
     ? [
         {
           kind: "action",
-          action: staging ? ROLLBACK_UNSTAGED : "vcs.rollback",
+          action: rollbackAction,
           arg: rollbackPaths,
           label: "Rollback…",
         },
@@ -770,6 +782,7 @@ function StageButton({ node, leadSelected }: { node: ChangeNode; leadSelected: b
       title={label}
       size="small"
       className={clsx(styles.stageButton, leadSelected && styles.stageButtonLead)}
+      onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
       onClick={(e) => {
@@ -999,6 +1012,9 @@ export function ChangesTree(props: ChangesTreeProps) {
   return <ChangesTreeContent key={storageKey ?? props.mode} {...props} storageKey={storageKey} />;
 }
 
+/** Source tree nodes of an in-flight `CHANGES_DRAG` without altering the cross-feature `DragData` shape. */
+const changeDragSources = new WeakMap<DragData, readonly ChangeNode[]>();
+
 interface ChangesTreeProps {
   mode: "commit" | "local" | "dialog";
   amended?: ChangeNode | null;
@@ -1007,6 +1023,7 @@ interface ChangesTreeProps {
 function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { storageKey: string | null }) {
   useFileIconRevision();
   const status = useVcs((s) => s.status);
+  const statusLoaded = useVcs((s) => s.statusLoaded);
   const root = useVcs((s) => s.root) ?? "";
   const groupByDir = useCommit((s) => s.groupByDir);
   // With the staging area the Commit tool window shows the index: Staged / Unstaged, no lists or checkboxes.
@@ -1202,13 +1219,15 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
   // (`localChangesMayBeAside`): a status read meanwhile lists none of them, so the overrides
   // wait for a status with no operation running, or the files would come back checked.
   useEffect(() => {
-    if (localChangesMayBeAside()) return;
+    // Until the first refresh, `status` is empty: pruning then would forget the selection
+    // restored from the previous session.
+    if (!statusLoaded || localChangesMayBeAside()) return;
     const live = new Set(status.map((f) => f.path));
     const cur = useCommit.getState().checks;
     if ([...cur.keys()].some((k) => !live.has(k))) {
       useCommit.setState({ checks: new Map([...cur].filter(([k]) => live.has(k))) });
     }
-  }, [status]);
+  }, [status, statusLoaded]);
 
   const toggle = useCallback((nodes: ChangeNode[]) => {
     const files = filesOf(nodes);
@@ -1226,7 +1245,13 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
   const selectedNodes = () => [...selected].map((k) => byKey.get(k)).filter((n): n is ChangeNode => !!n);
   const stagedRepository = (node: ChangeNode) =>
     staging && node.group === "staged" && node.repository && stageScope?.has(node.repository) ? node.repository : null;
-  const rollbackOf = staging ? rollbackOfSelection(selectedNodes()) : null;
+  const selectedForRollback = selectedNodes();
+  const unstagedGroupSelection =
+    !staging &&
+    selectedForRollback.length > 0 &&
+    selectedForRollback.every((n) => n.group === "unstaged") &&
+    unstagedSelection(selectedForRollback).length > 0;
+  const rollbackOf = staging || unstagedGroupSelection ? rollbackOfSelection(selectedForRollback) : null;
   const rollbackPaths = rollbackOf?.paths;
 
   return (
@@ -1490,21 +1515,23 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
               </span>
             );
             // Pointer-driven (HTML5 drag and drop never reaches the Tauri webview):
-            // file, folder, change-list and Unversioned Files rows drag
+            // file, folder, change-list, staging-group and Unversioned Files rows drag
             // (unversioned ones onto a changelist, which adds them to Git); any
-            // changelist takes dropped files into it. Dragging a change-list
-            // header moves all its files, and dragging the Unversioned Files
-            // header adds all of them to Git and into the list, as in PyCharm's
-            // Commit view. Dropped on an agent composer, the files are `@` references.
+            // changelist takes dropped files into it, and Staged / Unstaged Changes
+            // take compatible drops to stage or unstage them. Dragging a group header
+            // moves all its files, as in PyCharm's Commit view. Dropped on an agent
+            // composer, the files are `@` references.
             const list = n.changelist;
+            const stageGroup: StagingDropSide | null = n.group === "staged" || n.group === "unstaged" ? n.group : null;
+            const dropKey = list !== undefined ? `cl:${list}` : stageGroup ? `stage:${stageGroup}` : null;
             const dnd = {
               ...(list !== undefined && {
                 ref: (el: HTMLSpanElement | null) =>
                   el
                     ? registerDropTarget(el, {
                         accepts: (type) => type === CHANGES_DRAG,
-                        over: () => setDropTarget(list),
-                        leave: () => setDropTarget(null),
+                        over: () => setDropTarget(`cl:${list}`),
+                        leave: () => setDropTarget((cur) => (cur === `cl:${list}` ? null : cur)),
                         drop: (data) => {
                           setDropTarget(null);
                           void addToChangelist(data.payload.split("\n"), list);
@@ -1512,27 +1539,62 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
                       })
                     : undefined,
               }),
-              ...((n.type !== "group" || list !== undefined || n.group === "unversioned") &&
+              ...(list === undefined &&
+                stageGroup !== null && {
+                  ref: (el: HTMLSpanElement | null) =>
+                    el
+                      ? registerDropTarget(el, {
+                          accepts: (type, data) => {
+                            if (type !== CHANGES_DRAG) return false;
+                            const nodes = changeDragSources.get(data);
+                            return !!nodes && stagingDropPlan(nodes, stageGroup, useVcs.getState().status) !== null;
+                          },
+                          over: () => setDropTarget(`stage:${stageGroup}`),
+                          leave: () => setDropTarget((cur) => (cur === `stage:${stageGroup}` ? null : cur)),
+                          drop: (data) => {
+                            setDropTarget(null);
+                            const nodes = changeDragSources.get(data);
+                            const plan = nodes ? stagingDropPlan(nodes, stageGroup, useVcs.getState().status) : null;
+                            if (!plan) return;
+                            void runOp(
+                              plan.side === "staged" ? tx`Stage ${plan.count} files` : tx`Unstage ${plan.count} files`,
+                              () =>
+                                call(
+                                  plan.side === "staged"
+                                    ? commands.vcsStage(plan.paths)
+                                    : commands.vcsUnstage(plan.paths),
+                                ),
+                            );
+                          },
+                        })
+                      : undefined,
+                }),
+              ...((n.type !== "group" || list !== undefined || stageGroup !== null || n.group === "unversioned") &&
                 n.group !== "ignored" &&
                 n.files.length > 0 && {
                   onPointerDown: (e: PointerEvent<HTMLSpanElement>) => {
-                    const paths =
+                    const dragNodes =
                       selected.has(n.key) && selected.size > 1
-                        ? filesOf(selectedNodes().filter((node) => node.group !== "ignored")).map((f) => f.path)
-                        : n.files.map((f) => f.path);
-                    const dragPaths = paths.map(stripSlash);
-                    startPointerDrag(e, e.currentTarget, {
+                        ? selectedNodes().filter((node) => node.group !== "ignored")
+                        : [n];
+                    const dragPaths = filesOf(dragNodes).map((f) => stripSlash(f.path));
+                    const data: DragData = {
                       type: CHANGES_DRAG,
                       payload: dragPaths.join("\n"),
                       paths: dragPaths,
-                    });
+                    };
+                    changeDragSources.set(data, dragNodes);
+                    startPointerDrag(e, e.currentTarget, data);
                   },
                 }),
             };
             const iconPath = onDiskFilePath(n);
             return (
               <span
-                className={clsx(styles.nodeRow, n.type === "group" && dropTarget === n.changelist && styles.dropTarget)}
+                className={clsx(
+                  styles.nodeRow,
+                  n.type === "group" && dropKey !== null && dropTarget === dropKey && styles.dropTarget,
+                )}
                 {...dnd}
                 {...tooltipAttrs(n.warning)}
                 data-tooltip-clipped={n.type === "file" ? n.relPath : undefined}
@@ -1786,8 +1848,9 @@ export function CommitMessageField({
   const margin = cfg.limitBody ? cfg.bodyLimit : cfg.subjectLimit;
   const showMargin = cfg.showRightMargin && (cfg.limitBody || cfg.limitSubject);
   const history = messageHistory();
-  const trailerCompletion = useCommitTrailerCompletion({
-    enabled: git,
+  const completion = useCommitMessageCompletion({
+    trailers: git,
+    files: useIncludedFiles(),
     message,
     field,
     fieldAnchor,
@@ -1880,13 +1943,13 @@ export function CommitMessageField({
         value={message}
         placeholder={tx("Commit Message")}
         ariaLabel={tx("Commit message")}
-        ariaControls={trailerCompletion.listboxId}
-        ariaActiveDescendant={trailerCompletion.activeOptionId}
+        ariaControls={completion.listboxId}
+        ariaActiveDescendant={completion.activeOptionId}
         spellCheck
         autoFocus={!focusOnRequest || messageFocus || false}
         onFocus={() => setCommitMessageFocus(getFieldView, true)}
         onBlur={() => {
-          trailerCompletion.onBlur();
+          completion.onBlur();
           setCommitMessageFocus(getFieldView, false);
           if (useCommit.getState().messageFocus) useCommit.setState({ messageFocus: false });
         }}
@@ -1905,10 +1968,14 @@ export function CommitMessageField({
               selection: EditorSelection.cursor(wrapped.caret),
               annotations: fieldEcho.of(true),
             });
-          trailerCompletion.onChange(wrapped?.text ?? text, view);
+          completion.onChange(
+            wrapped?.text ?? text,
+            view,
+            update.transactions.some((tr) => tr.isUserEvent("input.type")),
+          );
         }}
-        onSelectionChange={trailerCompletion.onSelectionChange}
-        onKeyDownFirst={trailerCompletion.onKeyDownFirst}
+        onSelectionChange={completion.onSelectionChange}
+        onKeyDownFirst={completion.onKeyDownFirst}
         onKeyDown={(e) => {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
@@ -1918,7 +1985,7 @@ export function CommitMessageField({
           return false;
         }}
       />
-      {trailerCompletion.popup}
+      {completion.popup}
       {emptyError && (
         <div className={clsx(styles.inspections, styles.inspectionError)} role="alert">
           <T>Specify commit message</T>

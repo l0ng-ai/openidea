@@ -38,6 +38,7 @@ import {
 } from "./compareModel";
 import { Composer } from "./Composer";
 import { canSend, emptyDraft } from "./composerModel";
+import { AgentFontZoomIndicator } from "./AgentFontZoomIndicator";
 import { useAgentFontZoomSurface } from "./fontZoom";
 import { branchLabel, compareKey, isBusy, isInterrupted, sessionKey } from "./model";
 import { ComparisonChangesView, useChangesRefresh } from "./session/ChangesTab";
@@ -321,7 +322,12 @@ function ParallelComparisonBody({ batchId, fallbackTitle }: { batchId: string; f
   const scrollerRef = useRef<HTMLDivElement>(null);
   const composerKey = compareKey(batchId);
   const composer = useAgents((s) => s.composers.get(composerKey)) ?? emptyDraft();
-  const { fontZoom, zoomStyle } = useAgentFontZoomSurface(rootRef, composerKey, false, attempts.length > 0);
+  const { fontZoom, zoomStyle, customChat, indicator } = useAgentFontZoomSurface(
+    rootRef,
+    composerKey,
+    false,
+    attempts.length > 0,
+  );
 
   // Load judge entries whenever a judge task exists.
   useEffect(() => {
@@ -588,7 +594,7 @@ function ParallelComparisonBody({ batchId, fallbackTitle }: { batchId: string; f
   ];
 
   return (
-    <div ref={rootRef} className={styles.root} style={zoomStyle}>
+    <div ref={rootRef} className={styles.root} style={zoomStyle} data-agent-custom-chat={customChat ? "" : undefined}>
       <div
         className={styles.header}
         data-testid="comparison-header"
@@ -1102,6 +1108,7 @@ function ParallelComparisonBody({ batchId, fallbackTitle }: { batchId: string; f
           onUnaccept={(t) => void handleUnaccept(t)}
         />
       )}
+      <AgentFontZoomIndicator indicator={indicator} />
     </div>
   );
 }

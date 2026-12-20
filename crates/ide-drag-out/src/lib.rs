@@ -83,7 +83,7 @@ fn fits_max_path(path: &std::path::Path) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-pub use gtk_impl::start;
+pub use gtk_impl::{pointer_over_other_window, start};
 
 #[cfg(not(target_os = "macos"))]
 pub fn start_promised<W>(
@@ -105,6 +105,16 @@ mod gtk_impl {
     use std::io;
     use std::path::PathBuf;
     use std::rc::Rc;
+
+    pub fn pointer_over_other_window(window: &gtk::ApplicationWindow) -> io::Result<bool> {
+        let pointer = window
+            .display()
+            .default_seat()
+            .and_then(|seat| seat.pointer())
+            .ok_or_else(|| io::Error::other("the display has no pointer"))?;
+        let (front, _, _) = pointer.window_at_position();
+        Ok(front.map(|front| front.toplevel()) != window.window())
+    }
 
     /// Starts dragging `paths` (see [`super::local_paths`]) from `window`; `done` runs on
     /// the UI thread when the drag ends.
@@ -167,12 +177,12 @@ mod gtk_impl {
 #[cfg(windows)]
 mod ole;
 #[cfg(windows)]
-pub use ole::start;
+pub use ole::{pointer_over_other_window, start};
 
 #[cfg(target_os = "macos")]
 mod appkit;
 #[cfg(target_os = "macos")]
-pub use appkit::{start, start_promised};
+pub use appkit::{pointer_over_other_window, start, start_promised};
 
 /// The `CF_HDROP` file list: each path in UTF-16 with `/` as `\\`, NUL-terminated, and a
 /// second NUL after the last.

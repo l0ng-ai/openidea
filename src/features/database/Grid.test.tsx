@@ -8,11 +8,12 @@ import { ContextMenuHost } from "@/ui";
 import { within } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
 import { DataView } from "./DataView";
-import { Grid, gridRowHeight } from "./Grid";
+import { boundRange, Grid, gridRowHeight } from "./Grid";
 import { useProject } from "@/platform/project";
 import { CELL_PREVIEW_LIMIT, cellPreview } from "./cellPreview";
 import { exportData } from "./export";
 import { installCellActions } from "./cellActions";
+import { installValueEditorActions } from "./valueEditorActions";
 
 let disposeCellActions: () => void;
 beforeEach(() => {
@@ -177,6 +178,21 @@ describe("database grid", () => {
       fireEvent.pointerUp(window);
     });
     expect(onMoveColumn).not.toHaveBeenCalled();
+  });
+  it("selects every cell when the corner header above the row numbers is clicked (#11362)", () => {
+    render(
+      <Grid
+        columns={[
+          { name: "a", type: "text" },
+          { name: "b", type: "text" },
+        ]}
+        rowCount={2}
+        value={(r, c) => `${c}${r}`}
+      />,
+    );
+    // The header row's first child is the corner cell above the row numbers column.
+    fireEvent.mouseDown(screen.getAllByRole("row")[0]!.firstElementChild!, { button: 0 });
+    expect(screen.getAllByRole("gridcell").filter((c) => c.getAttribute("aria-selected") === "true")).toHaveLength(4);
   });
   it("adds and removes separate rows with ⌘-click on their numbers, and drags across numbers for a range", () => {
     const writeText = vi.fn();
@@ -614,19 +630,18 @@ describe("JSON value editor (#2333)", () => {
   });
 
   it("moves the Value panel below the grid and back, and remembers where", () => {
-    const { container, unmount } = render(
+    const { unmount } = render(
       <DataView columns={payload} rowCount={1} value={() => json} panel="value" onPanelChange={() => {}} />,
     );
-    const panel = () => screen.getByRole("complementary", { name: "Value panel" });
+    const divider = () => screen.getByRole("separator", { name: "Resize value panel" });
     fireEvent.click(screen.getByRole("button", { name: "Move to Bottom" }));
-    expect(panel().className).toMatch(/sidePanelBottom/);
-    expect((container.firstElementChild as HTMLElement).className).toMatch(/dataViewStacked/);
+    expect(divider().getAttribute("aria-orientation")).toBe("horizontal");
     expect(localStorage.getItem("openidea.database.panelPosition.v1")).toBe("bottom");
     unmount();
     render(<DataView columns={payload} rowCount={1} value={() => json} panel="value" onPanelChange={() => {}} />);
-    expect(panel().className).toMatch(/sidePanelBottom/);
+    expect(divider().getAttribute("aria-orientation")).toBe("horizontal");
     fireEvent.click(screen.getByRole("button", { name: "Move to Right" }));
-    expect(panel().className).not.toMatch(/sidePanelBottom/);
+    expect(divider().getAttribute("aria-orientation")).toBe("vertical");
     expect(localStorage.getItem("openidea.database.panelPosition.v1")).toBe("right");
   });
 
@@ -651,14 +666,37 @@ describe("JSON value editor (#2333)", () => {
     expect(within(screen.getByRole("dialog")).queryByRole("button", { name: "Apply" })).toBeNull();
   });
 
-  it("opens JSON cells of a read-only grid in a read-only window, and nothing else", () => {
-    const cells = [json, "plain", null];
-    const columns = [...payload, { name: "note", type: "text" }, { name: "empty", type: "jsonb" }];
+  it("opens non-null cells of a read-only grid in a read-only viewer and ignores null cells", () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const ddl = "CREATE TABLE analytics.events (\n  id UInt64\n) ENGINE = MergeTree";
+    const cells = [json, ddl, null];
+    const columns = [...payload, { name: "statement", type: "String" }, { name: "empty", type: "jsonb" }];
     render(<Grid columns={columns} rowCount={1} value={(_, c) => cells[c]!} />);
     const [jsonCell, textCell, nullCell] = screen.getAllByRole("gridcell");
-    fireEvent.doubleClick(textCell!);
+
     fireEvent.doubleClick(nullCell!);
     expect(screen.queryByRole("dialog")).toBeNull();
+
+    fireEvent.doubleClick(textCell!);
+    const textDialog = within(screen.getByRole("dialog", { name: "Value of statement" }));
+    const textbox = textDialog.getByRole("textbox", { name: "Value of statement" }) as HTMLTextAreaElement;
+    expect(textbox.readOnly).toBe(true);
+    expect(textbox.value).toBe(ddl);
+    expect(textDialog.queryByRole("button", { name: "Apply" })).toBeNull();
+    fireEvent.click(textDialog.getByRole("button", { name: "Copy" }));
+    expect(writeText).toHaveBeenCalledWith(ddl);
+    fireEvent.click(textDialog.getAllByRole("button", { name: "Close" }).at(-1)!);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("grid"));
+
+    fireEvent.mouseDown(textCell!, { button: 0 });
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "F2" });
+    expect(screen.getByRole("dialog", { name: "Value of statement" })).toBeTruthy();
+    // Escape in the value closes the viewer like Close.
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Value of statement" }), { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("grid"));
 
     fireEvent.doubleClick(jsonCell!);
     const dialog = within(screen.getByRole("dialog"));
@@ -691,21 +729,24 @@ describe("JSON value editor (#2333)", () => {
     await waitFor(() => expect(view().state.doc.toString()).toBe(pretty));
   });
 
-  it("doesn't read a cut text value of a read-only grid, which has nothing to open", () => {
-    const loadFull = vi.fn(async () => ["x".repeat(5000)]);
+  it("reads a cut text value whole before showing it in a read-only grid", async () => {
+    let cell = "x".repeat(100);
+    const fullText = `${"CREATE TABLE demo (\n  id Int64\n)\n"}${"x".repeat(500)}`;
+    const loadFull = vi.fn(async () => [(cell = fullText)]);
     render(
       <Grid
-        columns={[{ name: "note", type: "text" }]}
+        columns={[{ name: "statement", type: "text" }]}
         rowCount={1}
-        value={() => "x".repeat(100)}
-        truncated={() => 5000}
+        value={() => cell}
+        truncated={() => (cell === fullText ? null : fullText.length)}
         loadFull={loadFull}
       />,
     );
     fireEvent.doubleClick(screen.getByRole("gridcell"));
-    fireEvent.keyDown(screen.getByRole("grid"), { key: "Enter" });
-    expect(loadFull).not.toHaveBeenCalled();
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(loadFull).toHaveBeenCalledExactlyOnceWith([{ row: 0, col: 0 }]);
+    await waitFor(() =>
+      expect((screen.getByRole("textbox", { name: "Value of statement" }) as HTMLTextAreaElement).value).toBe(fullText),
+    );
   });
 
   it("treats blank text as invalid for typed JSON and restores the unchanged state when the original text is restored", () => {
@@ -753,6 +794,44 @@ describe("JSON value editor (#2333)", () => {
     expect(screen.getByRole("dialog", { name: "Value of payload" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("shows a text value in the code editor of the Value panel, with Find and without Reformat (#11589)", async () => {
+    const onEdit = vi.fn();
+    const columns = [{ name: "note", type: "nvarchar" }];
+    const data = [["first line\r\nsecond line"]];
+    const disposeActions = installValueEditorActions();
+    render(
+      <DataView
+        columns={columns}
+        rowCount={1}
+        value={(r, c) => data[r]![c]!}
+        panel="value"
+        onPanelChange={() => {}}
+        editable
+        onEdit={onEdit}
+      />,
+    );
+    fireEvent.mouseDown(screen.getByRole("gridcell"), { button: 0 });
+    const editor = screen.getByRole("textbox", { name: "Value of note" });
+    expect(editor.tagName).toBe("DIV");
+    expect(view().state.doc.toString()).toBe("first line\nsecond line");
+    // Line endings the editor reads back as LF are not an edit.
+    const apply = () => screen.getByRole("button", { name: "Apply" }) as HTMLButtonElement;
+    expect(apply().disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Reformat" })).toBeNull();
+
+    act(() => editor.focus());
+    // Find in the value applies; Reformat (a JSON action) doesn't.
+    expect(getContext().dbJsonValueFocus).toBe(true);
+    expect(getContext().dbJsonValueEditable).toBe(false);
+    await act(() => executeAction("db.findInValue"));
+    expect(screen.getByRole("search", { name: "Find in file" })).toBeTruthy();
+
+    editDoc("first line\nthird line");
+    fireEvent.click(apply());
+    expect(onEdit).toHaveBeenCalledWith(0, 0, "first line\nthird line");
+    disposeActions();
   });
 });
 
@@ -1037,6 +1116,57 @@ describe("Set NULL / Set DEFAULT (issue #2331, phase 1)", () => {
     expect(entry.getAttribute("aria-disabled")).toBe("true");
     await act(async () => void fireEvent.click(entry));
     expect(onEdit).toHaveBeenCalledTimes(1); // the disabled item changes nothing
+  });
+
+  const selectSeparateRows = () => {
+    const rows = screen.getAllByRole("row");
+    fireEvent.mouseDown(rows[1]!.firstElementChild!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.mouseDown(rows[3]!.firstElementChild!, { button: 0, metaKey: true });
+    fireEvent.mouseUp(window);
+  };
+
+  it.each([
+    [false, null],
+    [true, "x"],
+  ] as const)("edits separate selected rows with Set NULL / Set DEFAULT (shift: %s)", (shiftKey, value) => {
+    const onEdit = vi.fn();
+    render(<Grid columns={[columns[0]!]} rowCount={3} value={() => "old"} editable onEdit={onEdit} />);
+    selectSeparateRows();
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "Backspace", metaKey: true, shiftKey });
+    expect(onEdit.mock.calls).toEqual([
+      [0, 0, value],
+      [2, 0, value],
+    ]);
+  });
+
+  it("keeps additional rows whole when Shift narrows the lead selection", () => {
+    const onEdit = vi.fn();
+    render(<Grid columns={[columns[0]!, columns[2]!]} rowCount={3} value={() => "old"} editable onEdit={onEdit} />);
+    selectSeparateRows();
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "ArrowLeft", shiftKey: true });
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "Backspace", metaKey: true });
+    expect(onEdit.mock.calls).toEqual([
+      [0, 0, null],
+      [0, 1, null],
+      [2, 0, null],
+    ]);
+  });
+
+  it("checks defaults on earlier selected rows even when the lead row is new", () => {
+    render(
+      <Grid
+        columns={[columns[2]!]}
+        rowCount={3}
+        value={() => "old"}
+        editable
+        onEdit={vi.fn()}
+        onResetCell={vi.fn()}
+        rowState={(r) => (r === 2 ? "inserted" : null)}
+      />,
+    );
+    selectSeparateRows();
+    expect(isActionEnabled(getAction("db.setCellDefault")!)).toBe(false);
   });
 
   it("leaves Set NULL and Set DEFAULT out of a plain-text grid's menu (a CSV file)", () => {
@@ -1478,6 +1608,102 @@ describe("the data view's context menu (DataGrip)", () => {
     });
     expect(writeText).toHaveBeenCalledExactlyOnceWith("WHERE city = 'Beijing'");
   });
+
+  it.each([
+    ["sql", "INSERT INTO cities (id, city) VALUES (2, 'Beijing');"],
+    ["sqlUpdates", "UPDATE cities SET city = 'Beijing' WHERE id = 2;"],
+    ["sqlDeletes", "DELETE FROM cities WHERE id = 2;"],
+    ["where", "WHERE city = 'Beijing'"],
+  ] as const)(
+    "copies selected cells with the %s extractor from the context menu Copy item",
+    async (format, expected) => {
+      const writeText = vi.fn((_text: string) => Promise.resolve());
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+      const keyed = [{ ...columns[0]!, primaryKey: true }, columns[1]!];
+      const table = () => ({ columns: keyed, rows: data, table: "cities", driver: "postgres" as const });
+      render(
+        <>
+          <DataView
+            columns={keyed}
+            rowCount={2}
+            value={value}
+            panel={null}
+            onPanelChange={() => {}}
+            extractor={{ value: format, onChange: () => {}, table }}
+          />
+          <ContextMenuHost />
+        </>,
+      );
+      fireEvent.mouseDown(screen.getAllByRole("gridcell")[3]!, { button: 0 });
+      fireEvent.mouseUp(window);
+      fireEvent.contextMenu(screen.getByRole("grid"), { clientX: 5, clientY: 5 });
+      await act(
+        async () =>
+          void fireEvent.click(screen.getByRole("menuitem", { name: /^Copy\b(?! as| with| Rows| Aggregation)/ })),
+      );
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(expected);
+    },
+  );
+
+  it("writes WHERE across multiple selected cells from the context menu Copy item", async () => {
+    const writeText = vi.fn((_text: string) => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const keyed = [{ ...columns[0]!, primaryKey: true }, columns[1]!];
+    const table = () => ({ columns: keyed, rows: data, table: "cities", driver: "postgres" as const });
+    render(
+      <>
+        <DataView
+          columns={keyed}
+          rowCount={2}
+          value={value}
+          panel={null}
+          onPanelChange={() => {}}
+          extractor={{ value: "where", onChange: () => {}, table }}
+        />
+        <ContextMenuHost />
+      </>,
+    );
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells[1]!, { button: 0 });
+    fireEvent.mouseEnter(cells[3]!);
+    fireEvent.mouseUp(window);
+    fireEvent.contextMenu(screen.getByRole("grid"), { clientX: 5, clientY: 5 });
+    await act(
+      async () =>
+        void fireEvent.click(screen.getByRole("menuitem", { name: /^Copy\b(?! as| with| Rows| Aggregation)/ })),
+    );
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("WHERE city IN ('Shanghai', 'Beijing')");
+  });
+
+  it("keeps non-SQL extractors working from the context menu Copy item", async () => {
+    const writeText = vi.fn((_text: string) => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const table = () => ({ columns, rows: data, table: "cities", driver: "postgres" as const });
+    render(
+      <>
+        <DataView
+          columns={columns}
+          rowCount={2}
+          value={value}
+          panel={null}
+          onPanelChange={() => {}}
+          copyFormat="csv"
+          extractor={{ value: "csv", onChange: () => {}, table }}
+        />
+        <ContextMenuHost />
+      </>,
+    );
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells[0]!, { button: 0 });
+    fireEvent.mouseEnter(cells[1]!);
+    fireEvent.mouseUp(window);
+    fireEvent.contextMenu(screen.getByRole("grid"), { clientX: 5, clientY: 5 });
+    await act(
+      async () =>
+        void fireEvent.click(screen.getByRole("menuitem", { name: /^Copy\b(?! as| with| Rows| Aggregation)/ })),
+    );
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("1,Shanghai");
+  });
 });
 
 describe("revealing a cell", () => {
@@ -1513,5 +1739,372 @@ describe("revealing a cell", () => {
     expect(selected()).toEqual(["Alice"]);
     rerender(<DataView {...props} revealCell={{ row: 2, col: 1 }} />);
     expect(selected()).toEqual(["Paris"]);
+  });
+});
+
+describe("revealing a column", () => {
+  it("selects the column a grid opens at once its columns are measured, and keeps it on focus", () => {
+    const props = {
+      columns: [
+        { name: "name", type: "" },
+        { name: "city", type: "" },
+      ],
+      rowCount: 2,
+      value: (r: number, c: number) =>
+        [
+          ["Alice", "London"],
+          ["Bob", "Tokyo"],
+        ][r]![c]!,
+      panel: null,
+      onPanelChange: () => {},
+    };
+    render(<DataView {...props} revealColumn={{ col: 1 }} />);
+    const selected = screen
+      .getAllByRole("gridcell")
+      .filter((c) => c.getAttribute("aria-selected") === "true")
+      .map((c) => c.textContent);
+    expect(selected).toEqual(["London"]);
+  });
+});
+
+describe("selection and editor bounds when rows shrink", () => {
+  const columns = [
+    { name: "name", type: "text" },
+    { name: "amount", type: "int" },
+  ];
+  const rows = [
+    ["Alice", "10"],
+    ["Bob", "20"],
+    ["Carol", "30"],
+  ];
+
+  it("clears an out-of-bounds selection when a local filter hides the selected row without calling value out of bounds", () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const onEdit = vi.fn();
+    render(
+      <DataView
+        columns={columns}
+        rowCount={rows.length}
+        value={(r, c) => rows[r]![c]!}
+        panel="aggregates"
+        onPanelChange={() => {}}
+        editable
+        onEdit={onEdit}
+      />,
+    );
+    const grid = screen.getByRole("grid");
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells[5]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    grid.focus();
+    const source = { ...getContext() };
+    expect(isActionEnabled(getAction("db.setCellNull")!, source)).toBe(true);
+
+    // Filter to Alice only: row 2 (Carol) is now out of bounds of the 1-row filtered view.
+    fireEvent.click(screen.getByRole("button", { name: "Filter name" }));
+    const popup = screen.getByRole("dialog", { name: "Local filter of name" });
+    fireEvent.click(within(popup).getByRole("checkbox", { name: "Alice" }));
+
+    expect(screen.getByText("Select a cell")).toBeTruthy();
+    expect(isActionEnabled(getAction("db.setCellNull")!, source)).toBe(false);
+    fireEvent.keyDown(grid, { key: "c", ctrlKey: true });
+    fireEvent.keyDown(grid, { key: "Enter" });
+    expect(writeText).not.toHaveBeenCalled();
+    expect(onEdit).not.toHaveBeenCalled();
+
+    // Clearing the filter does not resurrect the dropped row-2 selection.
+    fireEvent.click(screen.getByRole("button", { name: "Clear local filter" }));
+    expect(screen.getAllByRole("gridcell").filter((c) => c.getAttribute("aria-selected") === "true")).toEqual([]);
+  });
+
+  it("clips a multi-row selection to the remaining rows so Aggregates, Copy and Set NULL never touch out-of-bounds rows", async () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const onEdit = vi.fn();
+    const groupedRows = [
+      ["A", "10"],
+      ["A", "20"],
+      ["B", "30"],
+    ];
+    render(
+      <DataView
+        columns={columns}
+        rowCount={groupedRows.length}
+        value={(r, c) => groupedRows[r]?.[c] ?? null}
+        panel="aggregates"
+        onPanelChange={() => {}}
+        editable
+        onEdit={onEdit}
+      />,
+    );
+    const grid = screen.getByRole("grid");
+    const cells = screen.getAllByRole("gridcell");
+    // Select all 3 rows in the `amount` column (10, 20, 30).
+    fireEvent.mouseDown(cells[1]!, { button: 0 });
+    fireEvent.mouseEnter(cells[5]!);
+    fireEvent.mouseUp(window);
+    grid.focus();
+
+    // Filter down to group A (2 rows) in one step.
+    fireEvent.click(screen.getByRole("button", { name: "Filter name" }));
+    const popup = screen.getByRole("dialog", { name: "Local filter of name" });
+    fireEvent.click(within(popup).getByRole("checkbox", { name: "A" }));
+
+    const table = screen.getByRole("table");
+    expect(within(table).getByText("Count").nextElementSibling?.textContent).toBe("2");
+    expect(within(table).getByText("Sum").nextElementSibling?.textContent).toBe("30");
+
+    fireEvent.keyDown(grid, { key: "c", ctrlKey: true });
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("10\n20");
+
+    act(() => grid.focus());
+    await act(async () => void (await executeAction("db.setCellNull")));
+    expect(onEdit.mock.calls).toEqual([
+      [0, 1, null],
+      [1, 1, null],
+    ]);
+  });
+
+  it("drops out-of-bounds Ctrl-selected rows in DataView without shifting selection onto unselected rows", () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const fourRows = [
+      ["A", "10"],
+      ["A", "20"],
+      ["A", "30"],
+      ["B", "40"],
+    ];
+    const { rerender } = render(
+      <DataView
+        columns={columns}
+        rowCount={fourRows.length}
+        value={(r, c) => fourRows[r]![c]!}
+        panel="aggregates"
+        onPanelChange={() => {}}
+      />,
+    );
+    const rowNumbers = () =>
+      screen
+        .getAllByRole("row")
+        .slice(1)
+        .map((row) => row.firstElementChild as HTMLElement);
+    // Select row 0, then Ctrl-click row 1 and row 3 (leaving row 2 unselected; row 3 leads).
+    fireEvent.mouseDown(rowNumbers()[0]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.mouseDown(rowNumbers()[1]!, { button: 0, metaKey: true });
+    fireEvent.mouseUp(window);
+    fireEvent.mouseDown(rowNumbers()[3]!, { button: 0, metaKey: true });
+    fireEvent.mouseUp(window);
+
+    // Filter to A (3 rows): lead row 3 disappears, rows 0 and 1 stay selected, row 2 stays unselected.
+    fireEvent.click(screen.getByRole("button", { name: "Filter name" }));
+    const popup = screen.getByRole("dialog", { name: "Local filter of name" });
+    fireEvent.click(within(popup).getByRole("checkbox", { name: "A" }));
+
+    const selectedTexts = () =>
+      screen
+        .getAllByRole("gridcell")
+        .filter((c) => c.getAttribute("aria-selected") === "true")
+        .map((c) => c.textContent);
+    expect(selectedTexts()).toEqual(["A", "10", "A", "20"]);
+    expect(within(screen.getByRole("table")).getByText("Count").nextElementSibling?.textContent).toBe("4");
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "c", ctrlKey: true });
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("A\t10\nA\t20");
+
+    // Now select row 2 (extra) then Ctrl-click row 0 (lead in bounds), and shrink rowCount to 2:
+    // the out-of-bounds extra row 2 is dropped while lead row 0 remains selected.
+    fireEvent.click(screen.getByRole("button", { name: "Clear local filter" }));
+    fireEvent.mouseDown(rowNumbers()[2]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.mouseDown(rowNumbers()[0]!, { button: 0, metaKey: true });
+    fireEvent.mouseUp(window);
+    const twoRows = fourRows.slice(0, 2);
+    rerender(
+      <DataView
+        columns={columns}
+        rowCount={twoRows.length}
+        value={(r, c) => twoRows[r]![c]!}
+        panel="aggregates"
+        onPanelChange={() => {}}
+      />,
+    );
+    expect(selectedTexts()).toEqual(["A", "10"]);
+    expect(within(screen.getByRole("table")).getByText("Count").nextElementSibling?.textContent).toBe("2");
+  });
+
+  it("clears DataView side panel safely when rowCount shrinks to 0 with Value panel and rowState", () => {
+    const rowState = vi.fn((r: number) => {
+      if (r === undefined || r < 0 || r >= rows.length) throw new Error(`out of bounds rowState(${String(r)})`);
+      return null;
+    });
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      return (
+        <DataView
+          columns={columns}
+          rowCount={rows.length}
+          value={(r, c) => rows[r]![c]!}
+          panel="value"
+          onPanelChange={() => {}}
+          searchOpen={open}
+          onSearchOpenChange={setOpen}
+          editable
+          onEdit={vi.fn()}
+          rowState={rowState}
+        />
+      );
+    }
+    render(<Harness />);
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[0]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    expect(screen.getByRole("textbox", { name: "Value of name" })).toBeTruthy();
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Search in results" }), { target: { value: "no-such-row" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Filter rows" }));
+    expect(screen.getByText("Select a cell")).toBeTruthy();
+  });
+
+  it("clears selection and ignores navigation/edit/copy keys when rowCount shrinks to 0", () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const onSelectionChange = vi.fn();
+    const onEdit = vi.fn();
+    const { rerender } = render(
+      <Grid
+        columns={columns}
+        rowCount={2}
+        value={(r, c) => rows[r]![c]!}
+        editable
+        onEdit={onEdit}
+        onSelectionChange={onSelectionChange}
+      />,
+    );
+    const grid = screen.getByRole("grid");
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[0]!, { button: 0 });
+    fireEvent.mouseUp(window);
+
+    rerender(
+      <Grid
+        columns={columns}
+        rowCount={0}
+        value={(r, c) => rows[r]![c]!}
+        editable
+        onEdit={onEdit}
+        onSelectionChange={onSelectionChange}
+      />,
+    );
+    expect(onSelectionChange).toHaveBeenLastCalledWith(null);
+    fireEvent.keyDown(grid, { key: "c", ctrlKey: true });
+    expect(writeText).not.toHaveBeenCalled();
+    fireEvent.keyDown(grid, { key: "ArrowDown" });
+    fireEvent.keyDown(grid, { key: "Enter" });
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(onEdit).not.toHaveBeenCalled();
+    expect(onSelectionChange).toHaveBeenLastCalledWith(null);
+  });
+
+  it("closes an active editor when its row is removed without editing out of bounds", () => {
+    const onEdit = vi.fn();
+    const { rerender } = render(
+      <Grid columns={columns} rowCount={3} value={(r, c) => rows[r]![c]!} editable onEdit={onEdit} />,
+    );
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells[4]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "Enter", shiftKey: true });
+    expect(screen.getByRole("dialog", { name: "Edit name" })).toBeTruthy();
+
+    // Row 2 is removed while the edit dialog is open.
+    rerender(<Grid columns={columns} rowCount={1} value={(r, c) => rows[r]![c]!} editable onEdit={onEdit} />);
+    expect(screen.queryByRole("dialog", { name: "Edit name" })).toBeNull();
+    expect(onEdit).not.toHaveBeenCalled();
+
+    // Growing rowCount back does not reopen the dismissed dialog.
+    rerender(<Grid columns={columns} rowCount={3} value={(r, c) => rows[r]![c]!} editable onEdit={onEdit} />);
+    expect(screen.queryByRole("dialog", { name: "Edit name" })).toBeNull();
+  });
+
+  it("ignores an async full-cell edit load that resolves after its row disappears", async () => {
+    let resolveLoad!: (cells: string[]) => void;
+    const loadFull = vi.fn(
+      () =>
+        new Promise<string[]>((resolve) => {
+          resolveLoad = resolve;
+        }),
+    );
+    const onEdit = vi.fn();
+    const { rerender } = render(
+      <Grid
+        columns={columns}
+        rowCount={3}
+        value={(r, c) => rows[r]![c]!}
+        truncated={(r, c) => (r === 2 && c === 0 ? 5000 : null)}
+        loadFull={loadFull}
+        editable
+        onEdit={onEdit}
+      />,
+    );
+    fireEvent.doubleClick(screen.getAllByRole("gridcell")[4]!);
+    expect(loadFull).toHaveBeenCalledExactlyOnceWith([{ row: 2, col: 0 }]);
+
+    // Row 2 vanishes before loadFull resolves, even if rowCount grows back before settlement.
+    rerender(
+      <Grid
+        columns={columns}
+        rowCount={1}
+        value={(r, c) => rows[r]![c]!}
+        truncated={(r, c) => (r === 2 && c === 0 ? 5000 : null)}
+        loadFull={loadFull}
+        editable
+        onEdit={onEdit}
+      />,
+    );
+    rerender(
+      <Grid
+        columns={columns}
+        rowCount={3}
+        value={(r, c) => rows[r]![c]!}
+        truncated={(r, c) => (r === 2 && c === 0 ? 5000 : null)}
+        loadFull={loadFull}
+        editable
+        onEdit={onEdit}
+      />,
+    );
+    await act(async () => {
+      resolveLoad(["line1\nline2"]);
+      await Promise.resolve();
+    });
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(onEdit).not.toHaveBeenCalled();
+  });
+
+  it("boundRange clips blocks, filters extra rows, and promotes surviving Ctrl-selected rows", () => {
+    const inBounds = { top: 0, bottom: 1, left: 0, right: 1, lead: { row: 1, col: 0 }, rows: [0] };
+    expect(boundRange(inBounds, 2, 2)).toBe(inBounds);
+    expect(boundRange(inBounds, 0, 2)).toBeNull();
+    expect(boundRange({ top: 0, bottom: 0, left: 0, right: 1, lead: { row: 0, col: 1 }, rows: [2] }, 2, 2)).toEqual({
+      top: 0,
+      bottom: 0,
+      left: 0,
+      right: 1,
+      lead: { row: 0, col: 1 },
+    });
+    expect(boundRange({ top: 3, bottom: 3, left: 0, right: 1, lead: { row: 3, col: 1 }, rows: [0, 1] }, 3, 2)).toEqual({
+      top: 1,
+      bottom: 1,
+      left: 0,
+      right: 1,
+      lead: { row: 1, col: 1 },
+      rows: [0],
+    });
+    expect(boundRange({ top: 2, bottom: 2, left: 0, right: 1, lead: { row: 2, col: 1 }, rows: [0] }, 2, 2)).toEqual({
+      top: 0,
+      bottom: 0,
+      left: 0,
+      right: 1,
+      lead: { row: 0, col: 1 },
+    });
   });
 });

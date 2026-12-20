@@ -1277,6 +1277,41 @@ export function registerDebugActions(): () => void {
       run: () => focusedDebugView()?.setValue?.(),
     },
     {
+      id: "debug.markObject",
+      title: "Mark Object…",
+      category: "Debug",
+      icon: "tag",
+      keyWhen: "debugVariablesFocus",
+      when: paused,
+      run: () => focusedDebugView()?.markObject?.(),
+    },
+    {
+      // IDEA's watches toolbar; they take Move Line Up / Down's shortcut there.
+      id: "debug.moveWatchUp",
+      title: "Move Watch Up",
+      category: "Debug",
+      icon: "arrow-up",
+      keyWhen: "debugVariablesFocus",
+      run: () => focusedDebugView()?.moveWatch?.(-1),
+    },
+    {
+      id: "debug.moveWatchDown",
+      title: "Move Watch Down",
+      category: "Debug",
+      icon: "arrow-down",
+      keyWhen: "debugVariablesFocus",
+      run: () => focusedDebugView()?.moveWatch?.(1),
+    },
+    {
+      // Shift+F4 in IDEA's Variables view, where it takes Edit Source in New Window's shortcut.
+      id: "debug.jumpToTypeSource",
+      title: "Jump to Type Source",
+      category: "Debug",
+      keyWhen: "debugVariablesFocus",
+      when: "debugSessionPaused",
+      run: () => focusedDebugView()?.jumpToTypeSource?.(),
+    },
+    {
       id: "debug.jumpToSource",
       title: "Jump to Source",
       category: "Debug",
@@ -1511,7 +1546,7 @@ export function registerDebugActions(): () => void {
       title: "Evaluate Expression…",
       category: "Debug",
       when: "debugSessionActive",
-      run: () => openEvaluateDialog(evaluateSeed()),
+      run: () => openEvaluateDialog(focusedDebugView()?.evaluateSeed?.() ?? evaluateSeed()),
     },
     {
       id: "debug.traceStreamChain",

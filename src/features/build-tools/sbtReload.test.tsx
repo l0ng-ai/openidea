@@ -6,6 +6,7 @@ import type { BuildModel, ProjectInfo, SbtBuild } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { activate } from "./index";
 import { useBuild } from "./store";
+import { resetSyncLogs, useSyncLog } from "./syncLog";
 
 const mocks = vi.hoisted(() => ({ model: vi.fn(), configs: vi.fn(), sbtSync: vi.fn(), cancel: vi.fn() }));
 vi.mock("@/platform/ipc", async (original) => {
@@ -66,6 +67,42 @@ describe("sbt reload", () => {
     setContext("projectOpen", false);
     setContext("build.sbt", false);
     useProject.setState({ project: null });
+  });
+
+  it("keeps the output of the sbt reload, and opens it when the reload fails", async () => {
+    resetSyncLogs();
+    const print = (lines: string[]) => (_request: number, channel: { onmessage: (p: unknown) => void }) => {
+      for (const line of lines) channel.onmessage({ message: "", fraction: null, line });
+    };
+    mocks.sbtSync.mockImplementationOnce((...args: [number, never]) => {
+      print(["sbt openideaReport", "[info] loading project definition"])(...args);
+      return Promise.resolve(synced);
+    });
+    await act(async () => {
+      await executeAction("sbt.reload");
+    });
+    expect(useSyncLog.getState().logs.sbt).toEqual({
+      lines: [{ text: "sbt openideaReport" }, { text: "[info] loading project definition" }],
+      dropped: 0,
+      running: false,
+      failed: false,
+    });
+    expect(useSyncLog.getState().open.sbt).toBeUndefined();
+
+    // The first reload stored a model without sbt builds: bring the build back for the second.
+    useBuild.setState({ model: { maven: null, gradle: [], sbt: [build] } });
+    mocks.sbtSync.mockImplementationOnce((...args: [number, never]) => {
+      print(["[error] Not a valid command"])(...args);
+      return Promise.reject(new Error("sbt failed"));
+    });
+    await act(async () => {
+      await executeAction("sbt.reload");
+    });
+    expect(useSyncLog.getState().logs.sbt).toMatchObject({
+      lines: [{ text: "[error] Not a valid command" }, { text: "sbt failed" }],
+      failed: true,
+    });
+    expect(useSyncLog.getState().open.sbt).toBe(true);
   });
 
   it("runs the sbt sync and stores the evaluated model", async () => {

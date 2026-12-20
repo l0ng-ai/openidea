@@ -1,0 +1,27 @@
+/* Capture only the dismissed surface. The live page underneath stays interactive. */
+:root[data-phone-exit] {
+  view-transition-name: none;
+}
+:root[data-phone-exit]::view-transition {
+  pointer-events: none;
+}
+:root[data-phone-exit]::view-transition-group(phone-surface) {
+  animation: none;
+}
+:root[data-phone-exit]::view-transition-old(phone-surface) {
+  animation: phone-surface-dismiss 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+:root[data-phone-exit="back"]::view-transition-old(phone-surface) {
+  animation: phone-surface-back 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes phone-surface-dismiss {
+  to {
+    opacity: 0;
+    transform: translateY(calc(var(--space-3) * 2));
+  }
+}
+@keyframes phone-surface-back {
+  to {
+    transform: translateX(100%);
+  }
+}

@@ -47,6 +47,10 @@ commands.lspHover = async () => {
     data: { contents: { kind: "plaintext", value: "dingtalk.driver-class-name String" }, range: null },
   };
 };
+commands.lspMouseHover = async (...args) => {
+  const hover = await commands.lspHover(...args);
+  return hover.status === "ok" ? { status: "ok", data: [hover.data, null] } : hover;
+};
 commands.lspDocumentLinks = async () => ({ status: "ok", data: [] });
 commands.lspDocumentHighlights = async () => ({ status: "ok", data: [] });
 commands.cancelRequest = async () => {};

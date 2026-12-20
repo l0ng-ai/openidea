@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { Checkbox } from "./Checkbox";
 import { Popup } from "./Popup";
 import { isPopupOpen, openLayer } from "./popupState";
 import { usePlatform } from "@/platform/platformInfo";
@@ -498,6 +499,140 @@ describe("Dialog keyboard", () => {
 });
 
 describe("Dialog focus containment", () => {
+  const pushDialog = (disabled: boolean, label = "Push") => (
+    <Dialog
+      open
+      title="Push"
+      onClose={() => {}}
+      footerStart={<Checkbox checked={false} onChange={() => {}} label="Push tags" />}
+      buttons={[
+        { label, role: "default", autoFocus: true, disabled },
+        { label: "Cancel", role: "cancel" },
+      ]}
+    >
+      <p>Loading</p>
+    </Dialog>
+  );
+
+  it("moves focus to the default button once it is enabled if the user has not moved it", () => {
+    const { rerender } = render(pushDialog(true));
+    expect(document.activeElement).toBe(screen.getByRole("checkbox", { name: "Push tags" }));
+    rerender(pushDialog(false));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Push" }));
+  });
+
+  it("moves focus to the relabelled default button that replaced the focused one", () => {
+    const { rerender } = render(pushDialog(false, "Fetch"));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Fetch" }));
+    rerender(pushDialog(false));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Push" }));
+  });
+
+  it("gives focus back to the default button if disabling it dropped focus to the page", () => {
+    const { rerender } = render(pushDialog(false));
+    const push = screen.getByRole("button", { name: "Push" });
+    expect(document.activeElement).toBe(push);
+    // jsdom keeps focus on a disabled button; WebKit drops it to the page.
+    push.blur();
+    rerender(pushDialog(true));
+    expect(document.activeElement).toBe(document.body);
+    rerender(pushDialog(false));
+    expect(document.activeElement).toBe(push);
+  });
+
+  it("keeps focus on the button through a Fetch that disables it and turns it into Push", () => {
+    const { rerender } = render(pushDialog(false, "Fetch"));
+    const fetch = screen.getByRole("button", { name: "Fetch" });
+    expect(document.activeElement).toBe(fetch);
+    fireEvent.keyDown(fetch, { key: "Enter" });
+    fetch.blur();
+    rerender(pushDialog(true, "Fetch"));
+    rerender(pushDialog(false, "Fetch"));
+    expect(document.activeElement).toBe(fetch);
+    rerender(pushDialog(false));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Push" }));
+  });
+
+  it("leaves focus where it is after Cmd+Enter while the default button is disabled", () => {
+    const { rerender } = render(
+      <Dialog
+        open
+        title="Push"
+        onClose={() => {}}
+        primaryEnter
+        footerStart={<Checkbox checked={false} onChange={() => {}} label="Push tags" />}
+        buttons={[
+          { label: "Push", role: "default", autoFocus: true, disabled: true },
+          { label: "Cancel", role: "cancel" },
+        ]}
+      >
+        <p>Loading</p>
+      </Dialog>,
+    );
+    const tags = screen.getByRole("checkbox", { name: "Push tags" });
+    fireEvent.keyDown(tags, { key: "Enter", metaKey: true });
+    rerender(
+      <Dialog
+        open
+        title="Push"
+        onClose={() => {}}
+        primaryEnter
+        footerStart={<Checkbox checked={false} onChange={() => {}} label="Push tags" />}
+        buttons={[
+          { label: "Push", role: "default", autoFocus: true },
+          { label: "Cancel", role: "cancel" },
+        ]}
+      >
+        <p>Loading</p>
+      </Dialog>,
+    );
+    expect(document.activeElement).toBe(tags);
+  });
+
+  it("leaves focus alone while a popup is open over the dialog", () => {
+    const withPopup = (disabled: boolean) => (
+      <>
+        {pushDialog(disabled)}
+        <Popup open anchor={{ x: 0, y: 0 }} onClose={() => {}} autoFocus={false} aria-label="Completion">
+          <p>Suggestions</p>
+        </Popup>
+      </>
+    );
+    const { rerender } = render(withPopup(true));
+    const tags = screen.getByRole("checkbox", { name: "Push tags" });
+    expect(document.activeElement).toBe(tags);
+    rerender(withPopup(false));
+    expect(document.activeElement).toBe(tags);
+  });
+
+  it("leaves focus on the page once the user has clicked outside the dialog", () => {
+    const { rerender } = render(pushDialog(false));
+    const push = screen.getByRole("button", { name: "Push" });
+    fireEvent.pointerDown(document.body);
+    push.blur();
+    rerender(pushDialog(true));
+    rerender(pushDialog(false));
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("leaves focus on the page if the user clicked outside while Push was still disabled", () => {
+    const { rerender } = render(pushDialog(true));
+    fireEvent.pointerDown(document.body);
+    screen.getByRole("checkbox", { name: "Push tags" }).blur();
+    rerender(pushDialog(false));
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it.each([
+    ["a key", (el: Element) => fireEvent.keyDown(el, { key: " " })],
+    ["a click", (el: Element) => fireEvent.pointerDown(el)],
+  ])("leaves focus where it is once the user has pressed %s in the dialog", (_, press) => {
+    const { rerender } = render(pushDialog(true));
+    press(screen.getByRole("checkbox", { name: "Push tags" }));
+    rerender(pushDialog(false));
+    expect(document.activeElement).toBe(screen.getByRole("checkbox", { name: "Push tags" }));
+  });
+
   it("takes focus itself if the requested initial target cannot be focused", () => {
     render(
       <Dialog open title="Commit" onClose={() => {}}>
