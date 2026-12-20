@@ -157,6 +157,10 @@ pub type WorkspaceRootsHook = Arc<dyn Fn() -> Vec<PathBuf> + Send + Sync>;
 pub type GitExecutableHook = Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>;
 /// Whether the project's Git integration is on (Settings › Version Control › Git).
 pub type GitEnabledHook = Arc<dyn Fn() -> bool + Send + Sync>;
+/// Returns the project's already-discovered Git repositories (with project exclusions and VCS
+/// Directory Mappings applied) when `cwd` matches the project root and initial discovery has
+/// finished; `None` lets `ide-agent` fall back to filesystem discovery.
+pub type ReposHook = Arc<dyn Fn(&Path) -> Option<ide_vcs::Repos> + Send + Sync>;
 pub use backend_changes::WorkingCopyHook;
 
 /// Returns the user's transient network retry window and cold-reopen recovery policy.
@@ -416,6 +420,7 @@ struct Shared {
     workspace_roots: RwLock<Option<WorkspaceRootsHook>>,
     git_executable: RwLock<Option<GitExecutableHook>>,
     git_enabled: RwLock<Option<GitEnabledHook>>,
+    repos: RwLock<Option<ReposHook>>,
     working_copy: RwLock<Option<WorkingCopyHook>>,
     change_reads: Arc<tokio::sync::Semaphore>,
     /// Change reads of the same task and view in progress: one runs at a time, and the
@@ -1549,8 +1554,9 @@ impl BatchBaseline {
         let hook = shared.working_copy.read().clone();
         let enabled = git_enabled(shared);
         let git = shared.git_executable.read().as_ref().and_then(|hook| hook());
+        let known = known_repos(shared, cwd);
         let cwd = cwd.to_path_buf();
-        let captured = blocking(move || capture_initial_snapshot(hook, enabled, git, &cwd, None)).await?;
+        let captured = blocking(move || capture_initial_snapshot(hook, enabled, git, known, &cwd, None)).await?;
         match captured {
             InitialCapture::Snapshot(snap) => {
                 *guard = BatchBaselineState::Ready(snap.clone());
@@ -1794,6 +1800,7 @@ impl AgentManager {
             workspace_roots: RwLock::new(None),
             git_executable: RwLock::new(None),
             git_enabled: RwLock::new(None),
+            repos: RwLock::new(None),
             working_copy: RwLock::new(None),
             change_reads: Arc::new(tokio::sync::Semaphore::new(MAX_CHANGE_READS)),
             change_flights: ReadFlights::default(),
@@ -1974,6 +1981,12 @@ impl AgentManager {
     /// Sets the callback that tells whether Git integration is on; off, tasks run no git.
     pub fn set_git_enabled_hook(&self, hook: GitEnabledHook) {
         *self.shared.git_enabled.write() = Some(hook);
+    }
+
+    /// Sets the callback that supplies the project's discovered Git repositories for a folder,
+    /// avoiding repeated directory walks and respecting project exclusions and Directory Mappings.
+    pub fn set_repos_hook(&self, hook: ReposHook) {
+        *self.shared.repos.write() = Some(hook);
     }
 
     /// Sets the callback that finds the working copy of another version control system a task's
@@ -6461,9 +6474,11 @@ impl Task {
                 let hook = self.shared.working_copy.read().clone();
                 let enabled = git_enabled(&self.shared);
                 let git = self.shared.git_executable.read().as_ref().and_then(|hook| hook());
+                let known = known_repos(&self.shared, &cwd);
                 let cancel_scan = cancel.clone();
                 let cwd_scan = cwd.clone();
-                blocking(move || capture_initial_snapshot(hook, enabled, git, &cwd_scan, Some(&cancel_scan))).await
+                blocking(move || capture_initial_snapshot(hook, enabled, git, known, &cwd_scan, Some(&cancel_scan)))
+                    .await
             }
         };
         let cleanup_partial = || {
@@ -12225,6 +12240,12 @@ fn git_enabled(shared: &Shared) -> bool {
     shared.git_enabled.read().as_ref().is_none_or(|hook| hook())
 }
 
+fn known_repos(shared: &Shared, cwd: &Path) -> Option<(PathBuf, ide_vcs::Repos)> {
+    let repos = shared.repos.read().as_ref().and_then(|hook| hook(cwd))?;
+    let canon = ide_core::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    Some((canon, repos))
+}
+
 /// [`blocking`] for work that runs git: the repositories it opens run the project's git.
 /// Fails without running it while Git integration is off.
 async fn vcs<T: Send + 'static>(shared: &Shared, f: impl FnOnce() -> IdeResult<T> + Send + 'static) -> IdeResult<T> {
@@ -12232,7 +12253,8 @@ async fn vcs<T: Send + 'static>(shared: &Shared, f: impl FnOnce() -> IdeResult<T
         return Err(IdeError::unavailable("Git integration is disabled"));
     }
     let git = shared.git_executable.read().as_ref().and_then(|hook| hook());
-    blocking(move || ide_vcs::with_git_executable(git.as_deref(), f)).await
+    let known = known_repos(shared, &shared.paths.project_root);
+    blocking(move || ide_vcs::with_git_executable(git.as_deref(), || worktree::with_known_repos(known, f))).await
 }
 
 /// [`vcs`] for work on a task's folder: `f` gets the working copy of another version control
@@ -12245,6 +12267,7 @@ async fn checkout<T: Send + 'static>(
     let hook = shared.working_copy.read().clone();
     let enabled = git_enabled(shared);
     let git = shared.git_executable.read().as_ref().and_then(|hook| hook());
+    let known = known_repos(shared, &cwd);
     blocking(move || {
         let wc = match hook {
             Some(hook) => backend_changes::find(&hook, enabled, &cwd)?,
@@ -12253,7 +12276,7 @@ async fn checkout<T: Send + 'static>(
         if wc.is_none() && !enabled {
             return Err(IdeError::unavailable("Git integration is disabled"));
         }
-        ide_vcs::with_git_executable(git.as_deref(), || f(wc.as_deref()))
+        ide_vcs::with_git_executable(git.as_deref(), || worktree::with_known_repos(known, || f(wc.as_deref())))
     })
     .await
 }
@@ -12267,6 +12290,7 @@ fn capture_initial_snapshot(
     hook: Option<backend_changes::WorkingCopyHook>,
     enabled: bool,
     git: Option<PathBuf>,
+    known: Option<(PathBuf, ide_vcs::Repos)>,
     cwd: &Path,
     cancel: Option<&ide_core::CancellationToken>,
 ) -> IdeResult<InitialCapture> {
@@ -12286,8 +12310,8 @@ fn capture_initial_snapshot(
                 Ok(InitialCapture::Unread)
             }
         },
-        _ if enabled => {
-            ide_vcs::with_git_executable(git.as_deref(), || match worktree::capture_turn_snapshot(cwd, cancel) {
+        _ if enabled => ide_vcs::with_git_executable(git.as_deref(), || {
+            worktree::with_known_repos(known, || match worktree::capture_turn_snapshot(cwd, cancel) {
                 Ok(snap) => Ok(InitialCapture::Snapshot(snap.map(Arc::new))),
                 Err(e) if e.kind == ide_core::error::ErrorKind::Cancelled => Err(e),
                 Err(e) => {
@@ -12295,7 +12319,7 @@ fn capture_initial_snapshot(
                     Ok(InitialCapture::Snapshot(None))
                 }
             })
-        }
+        }),
         _ => Ok(InitialCapture::Snapshot(None)),
     }
 }
@@ -12306,10 +12330,15 @@ async fn local_head(shared: &Shared, root: PathBuf) -> Option<(String, String)> 
         return None;
     }
     let git = shared.git_executable.read().as_ref().and_then(|hook| hook());
-    blocking(move || Ok(ide_vcs::with_git_executable(git.as_deref(), || worktree::head_of(&root).ok())))
-        .await
-        .ok()
-        .flatten()
+    let known = known_repos(shared, &root);
+    blocking(move || {
+        Ok(ide_vcs::with_git_executable(git.as_deref(), || {
+            worktree::with_known_repos(known, || worktree::head_of(&root).ok())
+        }))
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// A local task's start: the commit (in Git) and the files already changed.
@@ -12320,6 +12349,7 @@ async fn local_baseline(
     let hook = shared.working_copy.read().clone();
     let enabled = git_enabled(shared);
     let git = shared.git_executable.read().as_ref().and_then(|hook| hook());
+    let known = known_repos(shared, &root);
     blocking(move || {
         Ok(match hook.map(|hook| backend_changes::find(&hook, enabled, &root)) {
             // The task starts all the same; what it can't do is roll back to here.
@@ -12335,7 +12365,9 @@ async fn local_baseline(
                 (None, start)
             }
             _ if enabled => ide_vcs::with_git_executable(git.as_deref(), || {
-                (worktree::head_of(&root).ok(), worktree::snapshot_with_untracked(&root).unwrap_or_default())
+                worktree::with_known_repos(known, || {
+                    (worktree::head_of(&root).ok(), worktree::snapshot_with_untracked(&root).unwrap_or_default())
+                })
             }),
             _ => (None, worktree::CheckoutSnapshot::default()),
         })
