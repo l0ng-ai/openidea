@@ -19339,21 +19339,6 @@ export type RemoteTarget =
 /**  A paired remote `openidea-server` host reachable over iroh P2P (`host`: its EndpointId). */
 { kind: "iroh"; host: string };
 
-/**  How an active P2P host's `openidea-server` was updated. */
-export type RemoteUpgradeMethod = 
-/**  Downloaded and verified directly from GitHub/CNB releases on the remote host. */
-"release" | 
-/**  Streamed from this desktop's local/cached binary over a dedicated P2P QUIC stream. */
-"upload" | 
-/**  Installed and restarted in the background through the host's linked SSH configuration. */
-"ssh";
-
-export type RemoteUpgradeResult = {
-	version: string,
-	build: string,
-	method: RemoteUpgradeMethod,
-};
-
 export type RemoteTreeCache = {
 	version: number,
 	/**  The location the window opened (`remoteLocation(target, path)`), the key of the file. */
@@ -19382,6 +19367,21 @@ export type RemoteTreeEntry = {
 export type RemoteTreeListing = {
 	path: string,
 	entries: RemoteTreeEntry[],
+};
+
+/**  How an active P2P host's `openidea-server` was updated. */
+export type RemoteUpgradeMethod = 
+/**  Downloaded and verified directly from GitHub/CNB releases on the remote host. */
+"release" | 
+/**  Streamed from this desktop's local/cached binary over a dedicated P2P QUIC stream. */
+"upload" | 
+/**  Installed and restarted in the background through the host's linked SSH configuration. */
+"ssh";
+
+export type RemoteUpgradeResult = {
+	version: string,
+	build: string,
+	method: RemoteUpgradeMethod,
 };
 
 export type Renamed = {
