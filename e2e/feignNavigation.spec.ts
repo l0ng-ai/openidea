@@ -37,6 +37,24 @@ class UserController {
       [...files]
         .filter(([path, text]) => /\.(java|kt)$/.test(path) && text.includes("Mapping"))
         .map(([path, text]) => ({ path, text }));
+    // Find in Files over the fixture: the query's regex per line, Java and Kotlin sources.
+    window.__ipc.handlers.search_start = ({ query, onEvent }) => {
+      const pattern = new RegExp((query as { pattern: string }).pattern);
+      setTimeout(() => {
+        for (const [path, text] of files) {
+          if (!/\.(java|kt|kts)$/.test(path)) continue;
+          const matches = text
+            .split("\n")
+            .flatMap((line, i) => (pattern.test(line) ? [{ line: i, text: line, ranges: [], textOffset: 0 }] : []));
+          if (matches.length) window.__ipc.send(onEvent, { type: "file", file: { path, relPath: path, matches } });
+        }
+        window.__ipc.send(onEvent, {
+          type: "done",
+          summary: { files: 0, matches: 0, limitHit: false, cancelled: false, elapsedMs: 1 },
+        });
+      }, 20);
+      return null;
+    };
     window.__ipc.handlers.fs_read_text = ({ path }) => {
       if (!files.has(String(path))) throw { kind: "notFound", message: "No fixture file" };
       return files.get(String(path));
@@ -125,7 +143,7 @@ test("Feign navigation selects the named service and offers ambiguous source tar
   await expect(page.locator(".cm-content").last()).toContainText('return "admin"');
 });
 
-test("a Spring endpoint lists Feign clients by module and flags unresolved services", async ({
+test("a Spring endpoint lists Feign and REST clients by module and flags unresolved services", async ({
   workbench: page,
 }, testInfo) => {
   await page.evaluate(async () => {
@@ -158,25 +176,49 @@ interface BillingUsers {
     fun find(): String
 }`,
     );
+    files.set(
+      `${root}/orders/src/main/java/OrderService.java`,
+      `package shop;
+import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestTemplate;
+@Service
+class OrderService {
+    RestTemplate rest;
+    String owner(long id) { return rest.getForObject("http://users/users/{id}", String.class, id); }
+    String audit(long id) { return rest.getForObject("http://admin/users/{id}", String.class, id); }
+}`,
+    );
+    files.set(
+      `${root}/billing/src/main/kotlin/LocalCalls.kt`,
+      `package shop
+import org.springframework.web.reactive.function.client.WebClient
+class LocalCalls(val web: WebClient) {
+    fun user() = web.get().uri("http://localhost:8080/users/7").retrieve()
+}`,
+    );
     await (await import(contributions)).editorService().openFile(`${root}/users/src/main/java/UserController.java`);
   });
 
   await page.locator('[data-icon-source="spring"][title="GET /users/{id}"]').click();
   await expect(page.getByRole("menuitem", { name: "Generate Request in HTTP Client" })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("controller-menu.png"), animations: "disabled" });
-  await page.getByRole("menuitem", { name: "Find Feign Clients" }).click({ timeout: 5_000 });
-  const picker = page.getByRole("dialog", { name: "Feign Clients" });
+  await page.getByRole("menuitem", { name: "Find Clients" }).click({ timeout: 5_000 });
+  const picker = page.getByRole("dialog", { name: "Clients" });
   const rows = picker.getByRole("option");
-  await expect(rows).toHaveCount(3);
+  await expect(rows).toHaveCount(5);
   await expect(rows.nth(0)).toContainText("BillingUsers.find");
   await expect(rows.nth(0)).toContainText("billing");
   await expect(rows.nth(1)).toContainText("OrderUsers.find");
   await expect(rows.nth(1)).toContainText("orders");
-  await expect(rows.nth(2)).toContainText("GatewayUsers.find");
-  await expect(rows.nth(2)).toContainText("Possible match");
-  await page.screenshot({ path: testInfo.outputPath("feign-clients.png"), animations: "disabled" });
-  await rows.nth(0).click();
-  await expect(page.locator(".cm-content").last()).toContainText("interface BillingUsers");
+  await expect(rows.nth(2)).toContainText("OrderService.owner");
+  await expect(rows.nth(2)).toContainText("orders/src/main/java/OrderService.java:7");
+  await expect(rows.nth(3)).toContainText("GatewayUsers.find");
+  await expect(rows.nth(3)).toContainText("Possible match");
+  await expect(rows.nth(4)).toContainText("LocalCalls.user");
+  await expect(rows.nth(4)).toContainText("Possible match");
+  await page.screenshot({ path: testInfo.outputPath("clients.png"), animations: "disabled" });
+  await rows.nth(2).click();
+  await expect(page.locator(".cm-content").last()).toContainText("class OrderService");
 });
 
 test("one possible client requires a choice and a changed workspace invalidates that choice", async ({
@@ -195,7 +237,7 @@ test("one possible client requires a choice and a changed workspace invalidates 
     view.dispatch({ selection: { anchor: view.state.doc.toString().indexOf("return") } });
     await (await import(actions)).executeAction("http.findFeignClients");
   });
-  const picker = page.getByRole("dialog", { name: "Feign Clients" });
+  const picker = page.getByRole("dialog", { name: "Clients" });
   const candidate = picker.getByRole("option");
   await expect(candidate).toHaveCount(1);
   await expect(candidate).toContainText("Possible match");

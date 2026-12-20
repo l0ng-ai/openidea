@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { _emitEditorEvent } from "@/editor/api";
-import { commands, emitLocalIdeEvent, type ProjectInfo } from "@/platform/ipc";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { commands, emitLocalIdeEvent, type ProjectInfo, type SearchEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { controllerMethods, feignMethods } from "./feign";
 import { feignClients, feignTargets, registerFeignNavigation, restTargets } from "./feignNavigation";
@@ -58,10 +59,29 @@ beforeEach(() => {
       hidden: false,
     })),
   }));
+  mockWindows("main");
+  mockIPC(() => null, { shouldMockEvents: true });
+  // Find in Files over the fixture: a regex per line, in the project's content roots.
+  vi.spyOn(commands, "searchStart").mockImplementation(async (_request, query, channel) => {
+    const state = useProject.getState().project;
+    const roots = state?.workspace?.projects ?? [state?.root ?? ""];
+    const pattern = new RegExp(query.pattern);
+    for (const [path, text] of files) {
+      if (!roots.some((r) => path.startsWith(`${r}/`)) || !/\.(java|kt|kts)$/.test(path)) continue;
+      const matches = text
+        .split("\n")
+        .flatMap((line, i) => (pattern.test(line) ? [{ line: i, text: line, textOffset: 0, ranges: [] }] : []));
+      if (matches.length) channel.onmessage({ type: "file", file: { path, relPath: path, matches } } as SearchEvent);
+    }
+    const summary = { files: 0, matches: 0, limitHit: false, cancelled: false, elapsedMs: 0 };
+    channel.onmessage({ type: "done", summary } as SearchEvent);
+    return { status: "ok", data: null };
+  });
   dispose = registerFeignNavigation();
 });
 afterEach(() => {
   dispose();
+  clearMocks();
   vi.restoreAllMocks();
   useProject.setState({ project: null });
 });
@@ -247,6 +267,51 @@ describe("finding Feign declarations from a controller", () => {
       name: "Client.find",
       range: { start: { line: 2, col }, end: { line: 2, col: col + 4 } },
     });
+    expect(commands.springRouteSources).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists RestTemplate, WebClient and RestClient calls to the endpoint, searching only when asked", async () => {
+    files.set(clientPath, client);
+    const orders = "/p/orders/src/main/java/OrderService.java";
+    files.set(
+      orders,
+      `import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestTemplate;
+@Service class OrderService {
+  RestTemplate rest;
+  String load(long id) { return rest.getForObject("http://users/users/{id}", String.class, id); }
+  String create() { return rest.postForObject("http://users/users/{id}", null, String.class); }
+  String built(long id) { return rest.getForObject("http://users/users/" + id, String.class); }
+  String other() { return rest.getForObject("http://admin/users/1", String.class); }
+  String dns() { return rest.getForObject("http://payments/users/1", String.class); }
+}`,
+    );
+    const billing = "/p/billing/src/main/kotlin/Billing.kt";
+    files.set(
+      billing,
+      `import org.springframework.web.reactive.function.client.WebClient
+import org.springframework.web.client.RestClient
+class Billing(val web: WebClient, val rest: RestClient) {
+  fun user() = web.get().uri("http://users/users/42").retrieve()
+  fun local() = rest.get().uri("/users/7").retrieve()
+}`,
+    );
+    await resolve();
+    expect(commands.searchStart).not.toHaveBeenCalled();
+    const results = await clients();
+    expect(results.map((t) => [t.name, !!t.possible])).toEqual([
+      ["Client.find", false],
+      ["Billing.user", false],
+      ["OrderService.load", false],
+      ["Billing.local", true],
+      ["OrderService.dns", true],
+    ]);
+    const line = files.get(orders)!.split("\n")[4]!;
+    expect(results[2]).toMatchObject({
+      path: orders,
+      range: { start: { line: 4, col: line.indexOf("http://") }, end: { line: 4, col: line.indexOf('", String') } },
+    });
+    expect(commands.searchStart).toHaveBeenCalledTimes(1);
     expect(commands.springRouteSources).toHaveBeenCalledTimes(1);
   });
 

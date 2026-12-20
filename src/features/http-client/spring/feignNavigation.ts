@@ -15,9 +15,10 @@ import { locationItems, navigateTo } from "@/editor/lsp/navigation";
 import { caretAnchor, openPopup, type ListPopupItem } from "@/editor/lsp/popupStore";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
-import { call, commands, onIdeEvent, type Location, type ProjectInfo } from "@/platform/ipc";
+import { call, commands, nextRequestId, onIdeEvent, type Location, type ProjectInfo } from "@/platform/ipc";
 import { isSameOrInside } from "@/platform/paths";
 import { projectFolder, relativePath, useProject } from "@/platform/project";
+import { streamSearch } from "@/platform/textSearch";
 import { gutterIconMarkup, type MenuItem } from "@/ui";
 import { notifications, type MenuGroupContext } from "@/workbench/contributions";
 import {
@@ -29,6 +30,7 @@ import {
   type MappedMethod,
 } from "./feign";
 import { restCalls, type RestCall } from "./restCalls";
+import { allClasses, parseSource } from "./source";
 import { clearRouteIndex, controllerIndex, feignClientIndex, isRouteSource, routeSourceTouched } from "./routeIndex";
 import { isServiceConfiguration, loadServiceName, sourceModule } from "./serviceIdentity";
 import styles from "../HttpClient.module.css";
@@ -104,7 +106,7 @@ function controllerService(project: ProjectInfo, path: string): Promise<string |
 
 /** The disk index narrows the search. Open and recently edited files may contain new
  * mappings, and the current source supplies the identifier range we actually open. */
-async function* currentMappings<T extends MappedMethod>(
+async function* currentMappings<T>(
   scope: NonNullable<ReturnType<typeof lookupScope>>,
   indexedPaths: string[],
   parse: (text: string) => T[],
@@ -183,7 +185,73 @@ export async function feignClients(source: string, controller: MappedMethod): Pr
     }
     if (confirmed.length === TARGET_LIMIT) break;
   }
+  if (confirmed.length < TARGET_LIMIT && !scope.stale()) {
+    for await (const { path, doc, methods } of currentMappings(
+      scope,
+      await callerFiles(controller),
+      restCalls,
+      (rest) => callsEndpoint(rest, controller),
+    )) {
+      for (const rest of methods) {
+        const at = callLocation(path, doc, rest);
+        if (service && rest.service === service) confirmed.push(at);
+        else if (!service || !rest.service) {
+          if (possible.length < TARGET_LIMIT) possible.push({ ...at, possible: true });
+        } else if (
+          possible.length < TARGET_LIMIT &&
+          // Another host still reaches this endpoint when Go to Declaration falls back to every service.
+          // oxlint-disable-next-line no-await-in-loop -- rare, and each lookup is checked against the scope before use
+          (await restTargets(path, rest)).some((t) => t.path === source && t.name === controller.name)
+        )
+          possible.push({ ...at, possible: true });
+        if (confirmed.length === TARGET_LIMIT || scope.stale()) break;
+      }
+      if (confirmed.length === TARGET_LIMIT) break;
+    }
+  }
   return scope.stale() ? [] : [...confirmed, ...possible].slice(0, TARGET_LIMIT);
+}
+
+/** Project sources with a string literal shaped like one of `controller`'s paths, as `restCalls` reads URLs. */
+async function callerFiles(controller: MappedMethod): Promise<string[]> {
+  const segment = (s: string) =>
+    /^\{[\w.-]+\}$/.test(s) ? '[^/"?#]+' : `(?:${s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}|\\{[\\w.-]+\\})`;
+  const shapes = controller.paths.map((p) => p.split("/").filter(Boolean).map(segment).join("/+"));
+  const files: string[] = [];
+  // shortcut: a search that hits its match limit leaves later files out; a narrower pattern would be needed then.
+  await streamSearch(
+    nextRequestId(),
+    {
+      pattern: `"(?:https?://[^/"?#]*)?/*(?:${shapes.join("|")})/*["?#]`,
+      isRegex: true,
+      caseSensitive: true,
+      wholeWord: false,
+      include: ["*.java", "*.kt", "*.kts"],
+      exclude: [],
+      scope: { kind: "project" },
+      maxMatches: 0,
+      skipLargeFiles: true,
+    },
+    (file) => files.push(file.path),
+  );
+  return files;
+}
+
+/** A call's URL literal, named after the method that makes it. */
+function callLocation(path: string, doc: Text, rest: RestCall): FeignLocation {
+  const caller = allClasses(parseSource(doc.toString()))
+    .flatMap((cls) => cls.methods.map((method) => ({ cls, method })))
+    .filter(({ method }) => method.start <= rest.from && rest.to <= method.end)
+    .sort((a, b) => b.method.start - a.method.start)[0];
+  const line = doc.lineAt(rest.from);
+  return {
+    path,
+    name: caller ? `${caller.cls.name}.${caller.method.name}` : doc.sliceString(rest.from, rest.to),
+    range: {
+      start: { line: line.number - 1, col: rest.from - line.from },
+      end: { line: line.number - 1, col: rest.to - line.from },
+    },
+  };
 }
 
 /** A bare host is a service id only behind @LoadBalanced; when no module has that name, it is a DNS name. */
@@ -294,7 +362,7 @@ export async function navigateFeign(direction: "endpoint" | "clients", arg?: unk
     if (!targets.length) {
       notifications().notify({
         level: "info",
-        title: direction === "clients" ? tx("No matching Feign clients found") : tx("No matching Feign endpoint found"),
+        title: direction === "clients" ? tx("No matching clients found") : tx("No matching Feign endpoint found"),
         key: "feign-navigation",
       });
     } else if (targets.length === 1 && !targets[0]!.possible) await navigateTo(targets[0]!);
@@ -304,7 +372,7 @@ export async function navigateFeign(direction: "endpoint" | "clients", arg?: unk
       openPopup({
         kind: "list",
         targetKind: "feignEndpoint",
-        title: direction === "clients" ? tx("Feign Clients") : tx("Choose Feign Endpoint"),
+        title: direction === "clients" ? tx("Clients") : tx("Choose Feign Endpoint"),
         anchor: caretAnchor(view, Math.min(offset, before.length)),
         items: items.map((item) => ({ ...item, run: () => (stale() ? undefined : item.run()) })),
       });
@@ -313,7 +381,7 @@ export async function navigateFeign(direction: "endpoint" | "clients", arg?: unk
     if (!stale())
       notifications().notify({
         level: "error",
-        title: direction === "clients" ? tx("Cannot find Feign clients") : tx("Cannot navigate to Feign endpoint"),
+        title: direction === "clients" ? tx("Cannot find clients") : tx("Cannot navigate to Feign endpoint"),
         body: String(error),
         key: "feign-navigation",
       });
