@@ -2792,13 +2792,17 @@ mod tests {
         std::fs::create_dir_all(project.join(".openidea")).unwrap();
         let settings = SettingsStore::load(&config, Some(&project));
         let key = "agents.showClaudeStatusLine";
-        let updated = settings.set(SettingsScope::Global, key, json!(false)).unwrap();
-        assert!(!updated.agents.show_claude_status_line);
+        assert!(!settings.effective().agents.show_claude_status_line);
         assert!(settings.set(SettingsScope::Project, key, json!(true)).is_err());
 
         std::fs::write(project.join(".openidea/settings.toml"), "[agents]\nshowClaudeStatusLine = true\n").unwrap();
         let reloaded = SettingsStore::load(&config, Some(&project));
         assert!(!reloaded.effective().agents.show_claude_status_line);
+
+        let updated = reloaded.set(SettingsScope::Global, key, json!(true)).unwrap();
+        assert!(updated.agents.show_claude_status_line);
+        let again = SettingsStore::load(&config, Some(&project));
+        assert!(again.effective().agents.show_claude_status_line);
     }
 
     #[test]

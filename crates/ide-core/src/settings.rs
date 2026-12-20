@@ -229,7 +229,7 @@ impl Default for AgentSettings {
             show_work_time: true,
             show_usage_limits: true,
             show_cost: false,
-            show_claude_status_line: true,
+            show_claude_status_line: false,
             smooth_text: true,
             fit_window_width: false,
             optimize_prompt_button: true,
@@ -3351,13 +3351,14 @@ mod tests {
     #[test]
     fn claude_status_line_default_and_round_trip() {
         let mut settings: Settings = serde_json::from_str(r#"{"agents":{"showCost":true}}"#).unwrap();
-        assert!(settings.agents.show_claude_status_line);
+        assert!(!settings.agents.show_claude_status_line);
+        assert!(!Settings::default().agents.show_claude_status_line);
 
-        settings.agents.show_claude_status_line = false;
+        settings.agents.show_claude_status_line = true;
         let json = serde_json::to_value(&settings).unwrap();
-        assert_eq!(json["agents"]["showClaudeStatusLine"], false);
+        assert_eq!(json["agents"]["showClaudeStatusLine"], true);
         let restored: Settings = serde_json::from_value(json).unwrap();
-        assert!(!restored.agents.show_claude_status_line);
+        assert!(restored.agents.show_claude_status_line);
     }
 
     #[test]

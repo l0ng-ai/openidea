@@ -25,6 +25,9 @@ impl Fixture {
         let host = Host::new(crate::HostConfig::for_test(tmp.path()));
         let project = host.open_project("main", &root).unwrap();
         host.set_project_trust(&root, true, false).await.unwrap();
+        host.global_settings
+            .set(ide_workspace::settings::SettingsScope::Global, "agents.showClaudeStatusLine", true.into())
+            .unwrap();
         let task = project
             .agents
             .create(NewAgentTask {
@@ -69,6 +72,8 @@ impl Fixture {
 #[tokio::test]
 async fn disabled() {
     let f = Fixture::new("claude").await;
+    assert_eq!(f.request(RequestId(1)).await.text.as_deref(), Some("active"));
+    std::fs::remove_file(f.project().root.join("ran")).unwrap();
     f.host
         .global_settings
         .set(ide_workspace::settings::SettingsScope::Global, "agents.showClaudeStatusLine", false.into())
