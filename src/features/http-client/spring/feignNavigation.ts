@@ -135,8 +135,9 @@ async function* currentMappings<T>(
     ...new Set([...changedSources, ...[...useEditorRegistry.getState().editors].map((e) => e.ctx.path)]),
   ];
   const open = overlays.filter((p) => isRouteSource(p) && inside(scope.project, p));
-  if (unique.length > limit || open.length > TARGET_LIMIT) scope.incomplete = true;
-  const paths = new Set(unique.slice(0, limit));
+  if (unique.length > limit) scope.incomplete = true;
+  const named = new Set(unique.slice(0, limit));
+  const paths = new Set(named);
   for (const path of open.slice(0, TARGET_LIMIT)) paths.add(path);
   for (const path of [...paths].sort()) {
     if (scope.stale()) return;
@@ -146,7 +147,8 @@ async function* currentMappings<T>(
     const text = await pending;
     if (scope.stale()) return;
     if (text === null || text.length > MAX_NAVIGATION_SOURCE) {
-      scope.incomplete = true;
+      // Open files are only rechecked: one unrelated to this lookup leaves it complete.
+      if (named.has(path)) scope.incomplete = true;
       continue;
     }
     const methods = parse(text).filter(matches);
@@ -468,7 +470,7 @@ export async function navigateFeign(direction: "endpoint" | "clients", arg?: unk
     if (!complete)
       notifications().notify({
         level: "warning",
-        title: tx("Some files could not be searched"),
+        title: tx("The results may be incomplete"),
         key: "feign-navigation",
       });
     if (!targets.length) {

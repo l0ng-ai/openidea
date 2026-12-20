@@ -441,6 +441,11 @@ ${Array.from({ length: possible }, (_, i) => `r.getForObject("/users/p${i}", Str
     expect(await lookup()).toMatchObject({ complete: false, targets: [{ name: "Client.find" }, { name: "Calls.f" }] });
     files.delete(big);
     expect((await lookup()).complete).toBe(true);
+    // An open file this lookup did not ask for is only rechecked: too large, it is skipped quietly.
+    const open = "/p/b/src/main/java/Generated.java";
+    files.set(open, `class Generated {}${" ".repeat(200_000)}`);
+    _emitEditorEvent({ type: "docChanged", doc: 9, path: open, baseVersion: 1, version: 2, changes: [] });
+    expect((await lookup()).complete).toBe(true);
     const read = vi.mocked(commands.fsReadText).getMockImplementation()!;
     vi.mocked(commands.fsReadText).mockImplementation(async (path) =>
       path === admin ? { status: "error", error: { kind: "io", message: "unreadable", detail: null } } : read(path),

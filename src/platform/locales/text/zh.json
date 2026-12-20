@@ -1594,7 +1594,7 @@
   "Cannot export the usages": "无法导出用法",
   "Cannot extract changes": "无法提取更改",
   "Cannot find clients": "无法查找客户端",
-  "Some files could not be searched": "部分文件未能搜索",
+  "The results may be incomplete": "结果可能不完整",
   "Cannot find declaration of '{label}'": "找不到 '{label}' 的声明",
   "Cannot find declaration to go to": "找不到要转到的声明",
   "Cannot find module \"{rawSpec}\" from {importerPath}": "无法从 {importerPath} 找到模块 \"{rawSpec}\"",

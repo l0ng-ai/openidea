@@ -928,7 +928,7 @@
   "Cannot export the usages": "Cannot export the usages",
   "Cannot extract changes": "Cannot extract changes",
   "Cannot find clients": "Cannot find clients",
-  "Some files could not be searched": "Some files could not be searched",
+  "The results may be incomplete": "The results may be incomplete",
   "Cannot find module \"{rawSpec}\" from {importerPath}": "Cannot find module \"{rawSpec}\" from {importerPath}",
   "Cannot find root-relative module \"{rawSpec}\"": "Cannot find root-relative module \"{rawSpec}\"",
   "Cannot find the source of {0}": "Cannot find the source of {0}",
