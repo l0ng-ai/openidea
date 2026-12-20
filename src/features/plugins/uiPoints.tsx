@@ -81,6 +81,7 @@ import {
 import { customEditorToolbarSlot, layoutActions, layoutWrapper, registerTabsCustomEditor } from "./views/editorLayout";
 import { editorPanelUpdates, projectEditorPanel, type EditorPanelDecl } from "./views/editorPanel";
 import { projectOverlay, type OverlayDecl } from "./views/overlay";
+import { defineCaretEffectUiPoint } from "./views/caretEffect";
 import { defineProgressBarUiPoint } from "./views/progressBar";
 import { projectDialog, type DialogDecl } from "./views/dialog";
 import { projectRunConfigType, type RunConfigTypeDecl } from "./views/runConfigForm";
@@ -891,6 +892,7 @@ export function defineViewUiPoints(): () => void {
       project: ({ pluginId, decl }) => projectOverlay(pluginId, decl),
     }),
     defineProgressBarUiPoint(),
+    defineCaretEffectUiPoint(),
     defineUiPoint<DialogDecl>("dialogs", {
       title: "Dialogs",
       project: ({ pluginId, decl }) => projectDialog(pluginId, decl),
