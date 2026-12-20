@@ -449,7 +449,7 @@ describe("plugin menus", () => {
     off();
   });
 
-  it("evaluates resource when keys for projectView, editorTab, and openIn", () => {
+  it("evaluates resource when keys for projectView, editorTab, editor, and openIn", () => {
     const off = registerAction({ id: "plugin.res.gen", title: "Generate XML", run: () => {} });
     const plugin = { id: "res", name: "Res", status: "active", enabled: true } as unknown as Parameters<
       typeof syncUiContributions
@@ -475,6 +475,12 @@ describe("plugin menus", () => {
             command: "gen",
             when: "resourceFilename == UserMapper.xml && resourceDir == /p/mappers",
           },
+        },
+        {
+          pluginId: "res",
+          point: "menus",
+          key: "editor.context/mapper",
+          decl: { menu: "editor.context", command: "gen", when: "resourceExtname == .xml" },
         },
         {
           pluginId: "res",
@@ -508,6 +514,11 @@ describe("plugin menus", () => {
       },
     ]);
     expect(pluginMenuItems("editorTab", ["/p/other/UserMapper.xml"], undefined, [false])).toEqual([]);
+    // The editor menu runs on the focused editor, so it carries the file only to the `when`.
+    expect(pluginMenuItems("editor", ["/p/mappers/UserMapper.xml"], undefined, [false])).toEqual([
+      { kind: "action", action: "plugin.res.gen" },
+    ]);
+    expect(pluginMenuItems("editor", ["/p/mappers/UserMapper.java"], undefined, [false])).toEqual([]);
     expect(pluginMenuItems("openIn", ["/p/mappers/UserMapper.xml"], { line: 1, column: 0 }, [false])).toEqual([
       {
         kind: "action",
