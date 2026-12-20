@@ -7439,7 +7439,6 @@
   "No server in this group will run": "本组不会启动任何语言服务器",
   "No servers. Click + to add one.": "没有服务器。点击 + 添加。",
   "No services configured.": "未配置服务。",
-  "No sessions from other apps": "没有来自其他应用的智能体会话",
   "No settings OpenIDEA can import were found": "没有找到 OpenIDEA 可以导入的设置",
   "No shelved changes": "没有已搁置的更改",
   "No simulators": "无模拟器",
@@ -14985,5 +14984,13 @@
   "Sync output": "同步输出",
   "Reload the Gradle projects to see each build's sync here": "重新加载 Gradle 项目，即可在此查看每个构建的同步",
   "Show in Build": "在构建中显示",
-  "Build Output": "构建输出"
+  "Build Output": "构建输出",
+  "All projects": "所有项目",
+  "In use first": "使用中优先",
+  "Newest first": "最新优先",
+  "No sessions in this project": "没有此项目的会话",
+  "No sessions on this machine": "没有此计算机上的会话",
+  "Oldest first": "最早优先",
+  "Sessions to list": "要列出的会话",
+  "Sort sessions": "将会话排序"
 }

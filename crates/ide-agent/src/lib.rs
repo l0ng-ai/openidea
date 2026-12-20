@@ -48,7 +48,7 @@ mod worktree;
 pub use automation::*;
 pub use catalogs::AgentCatalogs;
 pub use cli_update::{AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult};
-pub use external::ExternalSession;
+pub use external::{ExternalSession, SessionScope};
 pub use mcp_registry::{
     DEFAULT_MCP_REGISTRY_URL, McpRegistryInputField, McpRegistryInputKind, McpRegistryInstallOption, McpRegistryPage,
     McpRegistryServer, OFFICIAL_MCP_REGISTRY_URL,
@@ -2396,27 +2396,30 @@ impl AgentManager {
         self.tasks.read().values().filter_map(|t| t.state.lock().session_id.clone()).collect()
     }
 
-    /// Sessions of this project on this machine that no task holds yet, newest first. Reads
-    /// transcripts from disk: call it off the UI and command threads.
-    pub fn external_sessions(&self) -> Vec<ExternalSession> {
+    /// Sessions on this machine that no task holds yet, newest first. Reads transcripts from
+    /// disk: call it off the UI and command threads. [`SessionScope::Project`] keeps the ones that
+    /// ran in the open project; [`SessionScope::All`] lists every project on the machine.
+    pub fn external_sessions(&self, scope: SessionScope) -> Vec<ExternalSession> {
         let mut out = Vec::new();
-        let root = self.shared.paths.project_root.clone();
+        let roots: Option<Vec<PathBuf>> =
+            (scope == SessionScope::Project).then(|| vec![self.shared.paths.project_root.clone()]);
+        let roots = roots.as_deref();
         if let Some(spec) = self.shared.spec("claude")
             && let Some(dir) = native::claude::cli::config_dir(&spec.env)
         {
-            out.extend(external::claude_sessions(&dir, &root));
+            out.extend(external::claude_sessions(&dir, roots));
         }
         let home = self.shared.paths.home_dir.clone().or_else(home_dir);
         if let Some(home) = home.as_deref() {
-            out.extend(external::codex_sessions(&home.join(".codex"), &root));
+            out.extend(external::codex_sessions(&home.join(".codex"), roots));
         }
         if let Some(spec) = self.shared.spec("copilot")
             && let Some(dir) = native::copilot::config_dir(&spec.env, home.as_deref())
         {
-            out.extend(external::copilot_sessions(&dir, home.as_deref(), &root));
+            out.extend(external::copilot_sessions(&dir, home.as_deref(), roots));
         }
         if let Some(home) = home.as_deref() {
-            out.extend(external::jcode_sessions(&home.join(".jcode"), &root));
+            out.extend(external::jcode_sessions(&home.join(".jcode"), roots));
         }
         let known = self.imported_session_ids();
         out.retain(|s| {
@@ -2427,13 +2430,24 @@ impl AgentManager {
         out
     }
 
-    /// Sessions of this project that ACP agents list themselves (`session/list`) and can load
-    /// again (`session/load`), for the agents the transcript scanners of [`Self::external_sessions`]
+    /// The external session `provider` and `session_id` name, listed by the ACP agents that
+    /// reported it or else found by the transcript scanners across every project on this machine:
+    /// a session imported from an all-projects list need not have run in the open project.
+    fn find_external_session(&self, provider: &str, session_id: &str, listed: bool) -> Option<ExternalSession> {
+        let named = |s: &ExternalSession| s.provider == provider && s.session_id == session_id;
+        if listed {
+            return self.shared.listed_sessions.lock().iter().find(|s| named(s)).cloned();
+        }
+        self.external_sessions(SessionScope::All).into_iter().find(|s| named(s))
+    }
+
+    /// Sessions that ACP agents list themselves (`session/list`) and can load again
+    /// (`session/load`), for the agents the transcript scanners of [`Self::external_sessions`]
     /// don't cover; none a task holds yet. Starts each such agent for its listing.
-    pub async fn listed_sessions(&self) -> Vec<ExternalSession> {
+    pub async fn listed_sessions(&self, scope: SessionScope) -> Vec<ExternalSession> {
         let mut out = Vec::new();
         for spec in self.session_list_agents() {
-            out.extend(self.list_agent_sessions(&spec).await);
+            out.extend(self.list_agent_sessions(&spec, scope).await);
         }
         let known = self.imported_session_ids();
         out.retain(|s| {
@@ -2471,7 +2485,7 @@ impl AgentManager {
             .collect()
     }
 
-    async fn list_agent_sessions(&self, spec: &provider::ProviderSpec) -> Vec<ExternalSession> {
+    async fn list_agent_sessions(&self, spec: &provider::ProviderSpec, scope: SessionScope) -> Vec<ExternalSession> {
         let root = self.shared.paths.project_root.clone();
         let launch = {
             let (spec, cwd) = (spec.clone(), root.clone());
@@ -2487,7 +2501,7 @@ impl AgentManager {
                 return Vec::new();
             }
         };
-        let listed = tokio::time::timeout(SESSION_LIST_TIMEOUT, list_sessions(&peer, &spec.id, &root)).await;
+        let listed = tokio::time::timeout(SESSION_LIST_TIMEOUT, list_sessions(&peer, &spec.id, &root, scope)).await;
         peer.kill();
         match listed {
             Ok(Ok(Some(sessions))) => sessions,
@@ -2533,16 +2547,7 @@ impl AgentManager {
         if self.imported_session_ids().contains(session_id) {
             return Err(IdeError::invalid("that session is already a task"));
         }
-        let found = if listed {
-            self.shared
-                .listed_sessions
-                .lock()
-                .iter()
-                .find(|s| s.provider == provider && s.session_id == session_id)
-                .cloned()
-        } else {
-            self.external_sessions().into_iter().find(|s| s.provider == provider && s.session_id == session_id)
-        };
+        let found = self.find_external_session(provider, session_id, listed);
         let found = found.ok_or_else(|| IdeError::not_found(format!("unknown {provider} session {session_id}")))?;
         let root = self.shared.paths.project_root.clone();
         let cwd = found.cwd.map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| root.clone());
@@ -2642,9 +2647,7 @@ impl AgentManager {
             return Err(IdeError::invalid("that session is already a task"));
         }
         let found = self
-            .external_sessions()
-            .into_iter()
-            .find(|s| s.provider == provider && s.session_id == session_id)
+            .find_external_session(provider, session_id, false)
             .ok_or_else(|| IdeError::not_found(format!("unknown {provider} session {session_id}")))?;
         let recorded = found
             .cwd
@@ -12418,20 +12421,29 @@ async fn read_changes<T: Send + 'static>(
     .await
 }
 
-/// The sessions `peer` lists for `root` (`session/list`, following its cursor), or `None` when
-/// the agent can't list sessions or load one again.
-async fn list_sessions(peer: &Peer, provider: &str, root: &Path) -> Result<Option<Vec<ExternalSession>>, RpcError> {
+/// The sessions `peer` lists (`session/list`, following its cursor), or `None` when the agent
+/// can't list sessions or load one again. [`SessionScope::Project`] asks for `root` and keeps the
+/// sessions that ran in it; [`SessionScope::All`] asks for every session the agent has.
+async fn list_sessions(
+    peer: &Peer,
+    provider: &str,
+    root: &Path,
+    scope: SessionScope,
+) -> Result<Option<Vec<ExternalSession>>, RpcError> {
     let reply = peer.request::<_, Value>("initialize", acp::initialize_params(&client_info()), None).await?;
     let init = acp::Negotiated::from_initialize(&reply);
     if !init.session("list") || !init.load_session() {
         return Ok(None);
     }
     // Agents may match `cwd` as a string: pass the project root as it is spelled.
-    let cwd = root.to_string_lossy().into_owned();
+    let project = (scope == SessionScope::Project).then(|| root.to_string_lossy().into_owned());
     let mut out = Vec::new();
     let mut cursor: Option<String> = None;
     for _ in 0..SESSION_LIST_PAGES {
-        let mut params = json!({ "cwd": cwd });
+        let mut params = json!({});
+        if let Some(cwd) = &project {
+            params["cwd"] = json!(cwd);
+        }
         if let Some(c) = &cursor {
             params["cursor"] = json!(c);
         }
@@ -12441,7 +12453,7 @@ async fn list_sessions(peer: &Peer, provider: &str, root: &Path) -> Result<Optio
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
-                .filter_map(|s| listed_session(provider, root, s)),
+                .filter_map(|s| listed_session(provider, project.is_some().then_some(root), s)),
         );
         cursor = page.get("nextCursor").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_owned);
         if cursor.is_none() {
@@ -12451,11 +12463,14 @@ async fn list_sessions(peer: &Peer, provider: &str, root: &Path) -> Result<Optio
     Ok(Some(out))
 }
 
-/// One `session/list` entry as an importable session, when it ran in `root` or below.
-fn listed_session(provider: &str, root: &Path, session: &Value) -> Option<ExternalSession> {
+/// One `session/list` entry as an importable session, when it ran in `root` or below (`None`
+/// keeps every entry).
+fn listed_session(provider: &str, root: Option<&Path>, session: &Value) -> Option<ExternalSession> {
     let session_id = session.get("sessionId").and_then(Value::as_str).filter(|id| !id.is_empty())?;
     let cwd = session.get("cwd").and_then(Value::as_str);
-    if cwd.is_some_and(|cwd| !Path::new(cwd).starts_with(root)) {
+    if let (Some(root), Some(cwd)) = (root, cwd)
+        && !Path::new(cwd).starts_with(root)
+    {
         return None;
     }
     let title =

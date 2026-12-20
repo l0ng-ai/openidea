@@ -119,6 +119,7 @@ import {
   type StashedPrompt,
 } from "./storePersistence";
 import { limitKey, sessionLocation, useAgents, type AgentsState } from "./storeState";
+import type { SessionScope } from "./sessionListOptions";
 import { moveTasksToGroup } from "./storeOrganize";
 
 export {
@@ -2165,11 +2166,11 @@ export async function sendComparisonPrompt(
   remember(composer.text.trim());
   clearSubmittedComposer(composerKey, composer, started);
 }
-export async function refreshExternalSessions() {
+export async function refreshExternalSessions(scope: SessionScope = useAgents.getState().externalScope) {
   const started = generation;
   try {
-    const external = await call(commands.agentExternalSessions());
-    if (generation === started) useAgents.setState({ external, externalError: null });
+    const external = await call(commands.agentExternalSessions(scope));
+    if (generation === started) useAgents.setState({ external, externalScope: scope, externalError: null });
   } catch (e) {
     if (generation === started) useAgents.setState({ externalError: e instanceof Error ? e.message : String(e) });
   }

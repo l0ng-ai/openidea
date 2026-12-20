@@ -114,8 +114,11 @@ export const commands = {
 	 *  executable used for sign-in. Probes each install's `--version`.
 	 */
 	agentExecutables: (id: string) => typedError<AgentExecutables, IdeError>(__TAURI_INVOKE("agent_executables", { id })),
-	/**  Sessions of the project on this machine that no task holds yet, newest first. */
-	agentExternalSessions: () => typedError<ExternalSession[], IdeError>(__TAURI_INVOKE("agent_external_sessions")),
+	/**
+	 *  Sessions on this machine that no task holds yet, newest first: those of the open project
+	 *  (`SessionScope::Project`) or every project (`SessionScope::All`).
+	 */
+	agentExternalSessions: (scope: SessionScope) => typedError<ExternalSession[], IdeError>(__TAURI_INVOKE("agent_external_sessions", { scope })),
 	/**  Copies the task's conversation into a new task, up to its first `turns` turns (all when `None`). */
 	agentFork: (task: string, turns: number | null) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_fork", { task, turns })),
 	/**
@@ -11910,8 +11913,9 @@ export type ExternalSession = {
 	/**  When the session started, when the transcript names it; else unknown. */
 	createdMs: number | null,
 	/**
-	 *  Another live process (VS Code, a terminal Copilot CLI) has it open: importing would let two
-	 *  apps write the same session, so forking a copy is the safe choice.
+	 *  Another live process (VS Code, a terminal Copilot CLI, a running Codex or Jcode) has it
+	 *  open: importing would let two apps write the same session, so forking a copy is the safe
+	 *  choice.
 	 */
 	inUse: boolean,
 	/**
@@ -20500,6 +20504,13 @@ export type SessionSchedule_Serialize = {
 	runs: number,
 	createdMs: number | null,
 };
+
+/**  Which sessions to list: those of the open project, or every session on the machine. */
+export type SessionScope = 
+/**  Sessions that ran in the project (or a folder below it), the default. */
+"project" | 
+/**  Every session on this machine, whatever project it belongs to. */
+"all";
 
 export type Settings = Settings_Serialize | Settings_Deserialize;
 
