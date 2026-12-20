@@ -1121,7 +1121,13 @@ function RecentProjectsLimitRow() {
     <div className={clsx(styles.fontRow, matched && styles.matched)} data-search-match={matched || undefined}>
       <SearchLabel text="Keep recent projects" />
       <span className={styles.idleDuration}>
-        <NumberInput value={limit} onChange={setLimit} {...RECENT_PROJECTS_LIMIT} integer aria-label="Recent projects limit" />
+        <NumberInput
+          value={limit}
+          onChange={setLimit}
+          {...RECENT_PROJECTS_LIMIT}
+          integer
+          aria-label="Recent projects limit"
+        />
         <span className={clsx(limit !== 0 && styles.disabled)}>
           <T>0 = the default of 30</T>
         </span>
