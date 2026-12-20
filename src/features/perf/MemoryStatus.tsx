@@ -6,7 +6,7 @@
  */
 import { useEffect, useRef } from "react";
 import clsx from "clsx";
-import { BarButton, Button, IconButton, Popup, T } from "@/ui";
+import { BarButton, Button, IconButton, Popup, T, tooltipAttrs } from "@/ui";
 import { executeAction } from "@/platform/actions";
 import { call, commands, isTauri, type AppMetrics } from "@/platform/ipc";
 import { formatBytes, formatCount, formatMs, formatSize, formatUptime } from "./format";
@@ -95,7 +95,7 @@ function ProcessRow({ row }: { row: BreakdownRow }) {
   const pid = row.processes > 1 ? tx`PID ${row.pid} · ${row.processes} processes` : tx`PID ${row.pid}`;
   const title = row.detail ? `${row.detail} · ${pid}` : pid;
   return (
-    <div className={clsx(styles.row, styles.indented, styles.processRow)} title={title}>
+    <div className={clsx(styles.row, styles.indented, styles.processRow)} {...tooltipAttrs(title, undefined, true)}>
       <span className={styles.label}>
         {row.label}
         {row.detail && <span className={styles.detail}>{row.detail}</span>}
@@ -108,7 +108,8 @@ function ProcessRow({ row }: { row: BreakdownRow }) {
             icon="close"
             size="small"
             iconSize={14}
-            title={tx`End Process ${row.label}`}
+            aria-label={tx`End Process ${row.label}`}
+            title={tx`End Process ${row.label} (PID ${row.pid})`}
             onClick={() => void endProcess(row.pid)}
           />
         )}

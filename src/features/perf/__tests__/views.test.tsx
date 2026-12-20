@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AppMetrics } from "@/platform/ipc";
+import { TOOLTIP_DELAY, TooltipHost } from "@/ui";
 import { MemoryDetails } from "../MemoryStatus";
 import { PerfOverlay } from "../PerfOverlay";
 import { usePerf } from "../store";
@@ -68,9 +69,41 @@ describe("perf views", () => {
     expect(screen.getByRole("button", { name: /Clear caches/ })).toBeTruthy();
     expect(openidea.textContent).toContain("5.3%");
     expect(servers.textContent).toContain("0%");
-    expect(screen.getByTitle("idea [dev@box] · PID 11")).toBeTruthy();
-    expect(screen.getByTitle("idea · PID 20 · 2 processes")).toBeTruthy();
-    expect(screen.getByTitle("PID 10")).toBeTruthy();
+    expect(openidea.querySelector('[data-tooltip="idea [dev@box] · PID 11"]')).toBeTruthy();
+    expect(servers.querySelector('[data-tooltip="idea · PID 20 · 2 processes"]')).toBeTruthy();
+    expect(openidea.querySelector('[data-tooltip="PID 10"]')).toBeTruthy();
+    // Process rows use TooltipHost (`data-tooltip`), never native `title`, so hovering End Process never stacks two tooltips.
+    expect(servers.querySelector("[title='idea · PID 20 · 2 processes']")).toBeNull();
+    const endJdtls = screen.getByRole("button", { name: "End Process jdtls" });
+    expect(endJdtls.getAttribute("data-tooltip")).toBe("End Process jdtls (PID 20)");
+    expect(endJdtls.getAttribute("title")).toBe("");
+  });
+
+  it("shows only one tooltip when moving from a process row onto its End Process button", () => {
+    vi.useFakeTimers();
+    try {
+      render(
+        <>
+          <TooltipHost />
+          <MemoryDetails metrics={metrics} />
+        </>,
+      );
+      const servers = screen.getByRole("group", { name: "Language servers" });
+      const row = servers.querySelector<HTMLElement>('[data-tooltip="idea · PID 20 · 2 processes"]')!;
+      const endBtn = screen.getByRole("button", { name: "End Process jdtls" });
+
+      fireEvent.pointerOver(row);
+      act(() => vi.advanceTimersByTime(TOOLTIP_DELAY));
+      expect(screen.getAllByRole("tooltip")).toHaveLength(1);
+      expect(screen.getByRole("tooltip").textContent).toBe("idea · PID 20 · 2 processes");
+
+      fireEvent.pointerOut(row, { relatedTarget: endBtn });
+      fireEvent.pointerOver(endBtn);
+      expect(screen.getAllByRole("tooltip")).toHaveLength(1);
+      expect(screen.getByRole("tooltip").textContent).toBe("End Process jdtls (PID 20)");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("ends language servers and processes, never OpenIDEA's own", async () => {

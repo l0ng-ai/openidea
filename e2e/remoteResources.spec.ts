@@ -137,10 +137,24 @@ test("shows compact remote CPU+RAM pill beside SSH status and opens detailed das
   await expect(dialog.getByRole("group", { name: "Language servers" })).toContainText("rust-analyzer");
   await expect(dialog.getByRole("group", { name: "Other host processes" })).toContainText("dockerd");
 
-  // Hover, cancel confirmation first, then confirm ending the remote language server process.
-  const lspRow = dialog.locator("[title='PID 2048 · 2 processes']");
+  // Hover the row and its End Process button: single TooltipHost bubble replaces cleanly with no native title overlap.
+  const lspRow = dialog.locator("[data-tooltip='PID 2048 · 2 processes']");
+  await expect(lspRow).not.toHaveAttribute("title");
   await lspRow.hover();
-  await lspRow.getByRole("button", { name: "End Process rust-analyzer" }).click();
+  const rowTooltip = page.getByRole("tooltip");
+  await expect(rowTooltip).toHaveCount(1);
+  await expect(rowTooltip).toHaveText("PID 2048 · 2 processes");
+
+  const endBtn = lspRow.getByRole("button", { name: "End Process rust-analyzer" });
+  await expect(endBtn).toHaveAttribute("title", "");
+  await endBtn.hover();
+  await expect(page.getByRole("tooltip")).toHaveCount(1);
+  await expect(page.getByRole("tooltip")).toHaveText("End Process rust-analyzer (PID 2048)");
+  const endTipBox = (await page.getByRole("tooltip").boundingBox())!;
+  expect(endTipBox.x + endTipBox.width).toBeLessThanOrEqual(1280);
+
+  // Cancel confirmation first, then confirm ending the remote language server process.
+  await endBtn.click();
   const confirmDialog = page.getByRole("dialog", { name: "End Remote Process" });
   await expect(confirmDialog).toContainText("End 'rust-analyzer' (PID 2048) and its child processes");
   await confirmDialog.getByRole("button", { name: "Cancel" }).click();
