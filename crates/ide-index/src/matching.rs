@@ -479,7 +479,10 @@ pub(crate) fn find_files(
         Some((dir, name)) => FileQuery::Path { dir: Needle::file(dir), name: Needle::file(name) },
         None => FileQuery::Name(Needle::file(&q)),
     };
-    let tiebreak = |a: &Cand, b: &Cand| a.len.cmp(&b.len).then_with(|| data.hot.rel(a.slot).cmp(data.hot.rel(b.slot)));
+    // The slot last: library archives share entry names (`META-INF/MANIFEST.MF`).
+    let tiebreak = |a: &Cand, b: &Cand| {
+        a.len.cmp(&b.len).then_with(|| data.hot.rel(a.slot).cmp(data.hot.rel(b.slot))).then_with(|| a.slot.cmp(&b.slot))
+    };
     let pool = limit * 4 + 64;
     let mut cands = scan(data, pool, &tiebreak, |slot, row, m, acc| {
         let mut buf = Vec::new();
@@ -523,7 +526,10 @@ pub(crate) fn find_files(
             .collect()
     });
     out.sort_by(|a, b| {
-        b.0.cmp(&a.0).then_with(|| a.1.rel.len().cmp(&b.1.rel.len())).then_with(|| a.1.rel.cmp(&b.1.rel))
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.rel.len().cmp(&b.1.rel.len()))
+            .then_with(|| a.1.rel.cmp(&b.1.rel))
+            .then_with(|| a.1.path.cmp(&b.1.path))
     });
     out.truncate(limit);
     out.into_iter()

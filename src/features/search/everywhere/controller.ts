@@ -22,6 +22,8 @@ import type {
   EndpointEntry,
   SettingsSearchEntry,
 } from "@/workbench/contributions";
+import { archiveContainerPath } from "@/platform/fileManager";
+import { basename } from "../common/open";
 import { parseLocationQuery } from "../common/query";
 import { matchRoutes } from "./routes";
 import { passesFilter, type ResolvedFilter } from "./filters";
@@ -55,6 +57,8 @@ export interface SeDeps {
   findFiles(query: string, limit: number): Promise<FileMatch[]>;
   /** Directories by name or path (`relPath` ending in `/`), listed with the files. */
   findDirs?(query: string, limit: number): Promise<FileMatch[]>;
+  /** Entries of the External Libraries archives, for "Include non-project items". */
+  findLibraryFiles?(query: string, limit: number): Promise<FileMatch[]>;
   /** Files outside the project index listed with its matches (Scratches). */
   outsideFiles?(): Promise<OutsideFile[]>;
   databaseObjects?(): Promise<DatabaseSearchObject[]>;
@@ -379,11 +383,38 @@ export class SeController {
           let matches = await search(text);
           const bare = matches.length ? null : withoutWildcards(text, this.deps.root());
           if (bare !== null && this.isLive(id, gen)) matches = await search(bare);
-          this.set(
-            id,
-            gen,
-            matches.slice(0, limit).map(({ m, folder }) => (folder ? folderItem(m) : fileItem(m, q.line, q.col))),
-            matches.length > limit,
+          const show = (all: { m: FileMatch; folder: boolean; archive?: string }[], loading: boolean) =>
+            this.set(
+              id,
+              gen,
+              all
+                .slice(0, limit)
+                .map(({ m, folder, archive }) =>
+                  folder ? folderItem(m) : { ...fileItem(m, q.line, q.col), ...(archive ? { archive } : {}) },
+                ),
+              all.length > limit,
+              loading,
+            );
+          const libraries = req.includeNonProject && !q.directoriesOnly && text && this.deps.findLibraryFiles;
+          if (!libraries) {
+            show(matches, false);
+            break;
+          }
+          // Project files show at once; library archives may still be read in the background.
+          show(matches, true);
+          const found = await libraries.call(this.deps, bare ?? text, want).catch((): FileMatch[] => []);
+          const library = (keep ? found.filter((m) => keep(m.path)) : found).map((m) => ({
+            m,
+            folder: false,
+            archive: basename(archiveContainerPath(m.path) ?? m.path),
+          }));
+          // Ranked with the project's files (theirs first on equal scores); `.class` entries after every other file.
+          const isClass = (e: { m: FileMatch }) => e.m.path.endsWith(".class");
+          show(
+            [
+              ...[...matches, ...library.filter((e) => !isClass(e))].sort((a, b) => b.m.score - a.m.score),
+              ...library.filter(isClass),
+            ],
             false,
           );
           break;

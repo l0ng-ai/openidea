@@ -1036,6 +1036,11 @@ export function setLibraryRoots(owner: string, roots: readonly string[], package
   };
 }
 
+/** Every library root ("External Libraries"), folders and archives (`<archive>!`). */
+export function libraryRootPaths(): string[] {
+  return [...libraryRoots.values()].flatMap((entry) => entry.roots);
+}
+
 /** The library roots that hold Java packages: the JDK's sources, then the dependencies. */
 export function packageLibraryRoots(): string[] {
   return [...libraryRoots.values()].flatMap((entry) => entry.packages);

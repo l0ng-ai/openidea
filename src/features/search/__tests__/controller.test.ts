@@ -40,6 +40,67 @@ function setup(overrides: Partial<SeDeps> = {}) {
 const fm = (rel: string) => ({ path: `/p/${rel}`, relPath: rel, score: 1, indices: [] });
 
 describe("SeController", () => {
+  describe("library archive files", () => {
+    const lib = (entry: string, score: number) => ({
+      path: `/m2/demo-1.0.jar!/${entry}`,
+      relPath: entry,
+      score,
+      indices: [],
+    });
+
+    it("lists them only with non-project items, after the project's files and .class entries last", async () => {
+      const findLibraryFiles = vi.fn(async () => [lib("app.properties", 10), lib("com/demo/App.class", 50)]);
+      const { c, last } = setup({
+        findFiles: async () => [
+          { ...fm("src/app.yml"), score: 10 },
+          { ...fm("src/App.kt"), score: 5 },
+        ],
+        findLibraryFiles,
+      });
+      c.run({ query: "app", tab: "files", includeNonProject: false, extra: {} });
+      await flush();
+      expect(findLibraryFiles).not.toHaveBeenCalled();
+      expect(
+        last()
+          .sections.get("files")
+          ?.items.map((i) => i.key),
+      ).toEqual(["f:/p/src/app.yml", "f:/p/src/App.kt"]);
+
+      c.run({ query: "app", tab: "files", includeNonProject: true, extra: {} });
+      await flush();
+      const items = last().sections.get("files")?.items ?? [];
+      expect(items.map((i) => i.key)).toEqual([
+        "f:/p/src/app.yml",
+        "f:/m2/demo-1.0.jar!/app.properties",
+        "f:/p/src/App.kt",
+        "f:/m2/demo-1.0.jar!/com/demo/App.class",
+      ]);
+      expect(items.map((i) => (i.kind === "file" ? i.archive : undefined))).toEqual([
+        undefined,
+        "demo-1.0.jar",
+        undefined,
+        "demo-1.0.jar",
+      ]);
+    });
+
+    it("shows the project's files before the archives have been read", async () => {
+      const pending = deferred<ReturnType<typeof lib>[]>();
+      const { c, last } = setup({
+        findFiles: async () => [fm("src/app.yml")],
+        findLibraryFiles: () => pending.promise,
+      });
+      c.run({ query: "app", tab: "all", includeNonProject: true, extra: {} });
+      await flush();
+      expect(last().sections.get("files")).toMatchObject({ loading: true, items: [{ key: "f:/p/src/app.yml" }] });
+      pending.resolve([lib("app.properties", 1)]);
+      await flush();
+      expect(last().sections.get("files")).toMatchObject({
+        loading: false,
+        items: [{ key: "f:/p/src/app.yml" }, { key: "f:/m2/demo-1.0.jar!/app.properties" }],
+      });
+    });
+  });
+
   it.each(["all", "symbols"] as const)("finds database tables from the editor in %s", async (tab) => {
     const open = vi.fn();
     const { c, last } = setup({

@@ -487,7 +487,7 @@ function SearchEverywhereDialog() {
       { label: "Copy Path", run: () => copy(nativePath(row.path)) },
       { label: "Copy Path from Project Root", run: () => copy(row.rel) },
       ...(row.kind === "symbol" ? [{ label: "Copy Name", run: () => copy(row.name) }] : []),
-      ...(row.kind === "file" || row.kind === "text"
+      ...((row.kind === "file" && !row.archive) || row.kind === "text"
         ? [
             {
               label: "Find in Directory…",
@@ -1002,6 +1002,7 @@ function ResultRow({
           indices={row.nameIndices}
           line={row.line}
           folder={row.folder}
+          archive={row.archive}
         />
       );
     case "symbol":
@@ -1165,6 +1166,7 @@ function FileRow({
   indices,
   line,
   folder,
+  archive,
 }: {
   path: string;
   name: string;
@@ -1172,6 +1174,7 @@ function FileRow({
   indices: number[];
   line: number | null;
   folder?: boolean;
+  archive?: string;
 }) {
   const deco = useFileDecoration(path);
   const { icon } = useFilePresentation(path);
@@ -1187,6 +1190,7 @@ function FileRow({
         </span>
         {displayDir && <ResultPath path={displayDir} className={styles.location} />}
       </span>
+      {archive && <span className={styles.right}>{archive}</span>}
     </>
   );
 }
