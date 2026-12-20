@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import clsx from "clsx";
 import type { BuildTool, GradleModel, MavenModel, RunConfig } from "@/platform/ipc";
 import { chooseGradleJvmAction, gradleJvmTooOld } from "@/platform/buildToolRecovery";
+import { useBuildSync } from "@/platform/buildSync";
 import { downloadJdkActions } from "@/platform/jdk";
 import { useProject } from "@/platform/project";
 import { editorService } from "@/workbench/contributions";
@@ -53,6 +54,7 @@ import {
 import { SyncOutput } from "./SyncOutput";
 import styles from "./BuildTools.module.css";
 import { tx } from "@/platform/i18n";
+import { executeAction } from "@/platform/actions";
 
 export function MavenView() {
   return <BuildToolView tool="maven" />;
@@ -273,6 +275,7 @@ function Banner({ tool }: { tool: BuildTool }) {
 }
 
 function BuildBanner({ info, tool }: { info: MavenModel | GradleModel; tool: BuildTool }) {
+  const hasSyncRun = useBuildSync((s) => s.run !== null);
   if (info.stale)
     return (
       <div className={styles.banner}>
@@ -290,6 +293,10 @@ function BuildBanner({ info, tool }: { info: MavenModel | GradleModel; tool: Bui
     const fixes = [
       ...(tool === "gradle" && gradleJvmTooOld(info.syncError) ? [chooseGradleJvmAction()] : []),
       ...(jdkFix ? [jdkFix] : []),
+      // The whole failure, build by build, once this session synced.
+      ...(tool === "gradle" && hasSyncRun
+        ? [{ label: tx("Show in Build"), run: () => void executeAction("build.showSync") }]
+        : []),
     ];
     return (
       <div
