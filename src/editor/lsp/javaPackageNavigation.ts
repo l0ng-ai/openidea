@@ -5,7 +5,7 @@
  */
 import type { EditorView } from "@codemirror/view";
 import { packageLibraryRoots } from "@/editor/api";
-import { call, commands } from "@/platform/ipc";
+import { call, commands, type RootKind } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { attachedProjectOf, currentRoots, projectRelative } from "@/platform/projectRoots";
 
@@ -50,12 +50,12 @@ export function packageRoots(path: string, text: string): string[] {
   return other ? [root, other] : [root];
 }
 
-/** The source and test roots of every module of the project, as absolute paths. */
-function projectSourceRoots(): string[] {
+/** The roots of `kinds` (by default source and test) of every module of the project, as absolute paths. */
+export function projectSourceRoots(kinds: readonly RootKind[] = ["source", "test"]): string[] {
   const project = useProject.getState().project;
   if (!project) return [];
   return currentRoots()
-    .filter((r) => r.kind === "source" || r.kind === "test")
+    .filter((r) => kinds.includes(r.kind))
     .map((r) => (/^(?:[A-Za-z]:)?\//.test(r.path) ? r.path : r.path ? `${project.root}/${r.path}` : project.root));
 }
 

@@ -1396,14 +1396,22 @@ const linkField = StateField.define<LinkState | null>({
   ],
 });
 
-/** What ⌘-hover underlines: a whole link, URL or path (always navigable), else the word. */
-function linkAt(view: EditorView, x: number, y: number): { from: number; to: number; link: boolean } | null {
+/**
+ * What ⌘-hover underlines: a whole link, URL or path (always navigable), else the word.
+ * `guess`: the position, when the link is only a path-like string (no server link).
+ */
+function linkAt(
+  view: EditorView,
+  x: number,
+  y: number,
+): { from: number; to: number; link: boolean; guess?: number } | null {
   const pos = view.posAtCoords({ x, y }, false);
   if (pos == null) return null;
   const links = knownLinks(view);
-  const ref =
-    (links && linkReference(view.state.doc, links, pos, docOf(view)?.path ?? "")) ?? textReference(view.state.doc, pos);
-  if (ref) return { from: ref.from, to: ref.to, link: true };
+  const link = links && linkReference(view.state.doc, links, pos, docOf(view)?.path ?? "");
+  if (link) return { from: link.from, to: link.to, link: true };
+  const ref = textReference(view.state.doc, pos);
+  if (ref) return { from: ref.from, to: ref.to, link: true, ...(ref.kind === "path" ? { guess: pos } : {}) };
   const word = navigationWord(view, pos);
   return word && word.from < word.to ? { from: word.from, to: word.to, link: false } : null;
 }
@@ -1639,6 +1647,18 @@ const linkPlugin = ViewPlugin.fromClass(
       if (target.link) {
         this.probing = null;
         this.set({ from: target.from, to: target.to, info: null });
+        // A click asks the navigation providers before it follows a path-like string (a
+        // segment of a class name in Spring XML): underline what they answer instead.
+        if (target.guess !== undefined) {
+          const docAt = view.state.doc;
+          void contributedNavigation(view, target.guess)
+            .then((match) => {
+              const pos = this.last ? view.posAtCoords(this.last, false) : null;
+              if (!match || this.disposed || view.state.doc !== docAt || pos == null) return;
+              if (match.from <= pos && pos <= match.to) this.set({ from: match.from, to: match.to, info: null });
+            })
+            .catch(() => {});
+        }
         return;
       }
       if (

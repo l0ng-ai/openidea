@@ -1,0 +1,254 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { EditorState } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import type { commands, ProjectInfo, WorkspaceSymbol } from "@/platform/ipc";
+import { registerAction } from "@/platform/actions";
+import { resetNavigationModifier } from "@/platform/navigationModifier";
+import { usePlatform } from "@/platform/platformInfo";
+import { useProject } from "@/platform/project";
+import { useProjectRoots } from "@/platform/projectRoots";
+
+const fsFindPackageDir = vi.hoisted(() => vi.fn<typeof commands.fsFindPackageDir>());
+const lspGoto = vi.hoisted(() => vi.fn<typeof commands.lspGoto>());
+const lspWorkspaceSymbols = vi.hoisted(() => vi.fn<typeof commands.lspWorkspaceSymbols>());
+const openFile = vi.hoisted(() => vi.fn(async (_path: string, _selection: unknown) => {}));
+vi.mock("@/platform/ipc", async (orig) => {
+  const real = await orig<typeof import("@/platform/ipc")>();
+  return {
+    ...real,
+    isTauri: () => true,
+    commands: { ...real.commands, fsFindPackageDir, lspGoto, lspWorkspaceSymbols },
+  };
+});
+vi.mock("@/editor/lsp/syntaxFallback", async (orig) => ({
+  ...(await orig<object>()),
+  indexDefinitions: async () => [],
+}));
+vi.mock("@/editor/api", async (orig) => ({
+  ...(await orig<typeof import("@/editor/api")>()),
+  openCodeLocation: (path: string, selection: unknown) => openFile(path, selection),
+}));
+
+const { gotoTargets, navigationExtension } = await import("@/editor/lsp/navigation");
+const { invalidateConfigurationNavigation } = await import("@/editor/lsp/configurationNavigation");
+const { lspDoc } = await import("@/editor/lsp/lsp");
+const { useLspPopup } = await import("@/editor/lsp/popupStore");
+const { editorContributions, setLibraryRoots } = await import("@/editor/api");
+const { activate } = await import(".");
+
+/** Each package folder of the fake file system, under the root that has it. */
+const PACKAGES: Record<string, string[]> = {
+  "/p/app/src/main/java": ["com/acme/web", "com/acme/svc"],
+  "/p/core/src/main/java": ["com/acme/svc"],
+  "/p/app/src/test/java": ["com/acme/web"],
+};
+const SPRING = "/m2/spring-jdbc.jar!";
+const CLASSES: WorkspaceSymbol[] = [
+  sym("HomeServlet", "com.acme.web", "/p/app/src/main/java/com/acme/web/HomeServlet.java"),
+  sym("Outer", "com.acme.web", "/p/app/src/main/java/com/acme/web/Outer.java"),
+  sym("Inner", "com.acme.web.Outer", "/p/app/src/main/java/com/acme/web/Outer.java", 4),
+  sym("HomeServlet", "com.other", "/p/app/src/main/java/com/other/HomeServlet.java"),
+  sym("DriverManagerDataSource", "org.springframework.jdbc.datasource", `${SPRING}/DriverManagerDataSource.class`),
+];
+function sym(name: string, container: string, path: string, line = 2): WorkspaceSymbol {
+  const start = { line, col: 13 };
+  return { name, kind: "class", container, location: { path, range: { start, end: start } } } as WorkspaceSymbol;
+}
+
+const BEANS = [
+  '<?xml version="1.0" encoding="UTF-8"?>',
+  "<!-- Spring -->",
+  '<beans xmlns="http://www.springframework.org/schema/beans">',
+  '  <bean id="home" class="com.acme.web.HomeServlet"/>',
+  '  <bean id="inner" class="com.acme.web.Outer$Inner"/>',
+  '  <bean id="ds" class="org.springframework.jdbc.datasource.DriverManagerDataSource"/>',
+  '  <context:component-scan base-package="com.acme.svc, com.acme.web"/>',
+  '  <bean id="missing" class="com.acme.web.Missing"/>',
+  '  <property name="location" value="db.properties"/>',
+  "  <!-- com.acme.web.HomeServlet -->",
+  "</beans>",
+].join("\n");
+const WEB = [
+  '<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee">',
+  "  <servlet>",
+  "    <servlet-class>",
+  "      com.acme.web.HomeServlet",
+  "    </servlet-class>",
+  "  </servlet>",
+  "</web-app>",
+].join("\n");
+
+describe("Java names in Spring and web.xml files", () => {
+  const select = vi.fn();
+  let view: EditorView;
+  let disposers: (() => void)[];
+
+  const open = (doc: string, path = "/p/app/src/main/resources/beans.xml") => {
+    const ctx = { doc: 1, path, language: "xml", uiMode: "XML", readOnly: false };
+    return new EditorView({
+      state: EditorState.create({
+        doc,
+        extensions: [
+          lspDoc.of(ctx),
+          navigationExtension(),
+          ...editorContributions().map((c) => c.extensions(ctx as never)),
+        ],
+      }),
+      parent: document.body,
+    });
+  };
+  /** An offset inside `segment`, on the line containing `line`. */
+  const at = (line: string, segment: string) => {
+    const text = view.state.doc.toString();
+    const start = text.indexOf(line);
+    return text.indexOf(segment, start) + 1;
+  };
+  const mouse = (type: string, offset: number) => {
+    vi.spyOn(view, "posAtCoords").mockReturnValue(offset);
+    view.contentDOM.dispatchEvent(
+      new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, ctrlKey: true, clientX: offset }),
+    );
+  };
+  const underlined = () => view.dom.querySelector(".cm-lsp-link")?.textContent ?? null;
+  const rows = () => {
+    const popup = useLspPopup.getState().popup;
+    return popup?.kind === "list" ? popup.items.map((item) => item.label) : [];
+  };
+
+  beforeEach(() => {
+    usePlatform.setState({ os: "windows" });
+    resetNavigationModifier();
+    invalidateConfigurationNavigation();
+    vi.clearAllMocks();
+    useLspPopup.setState({ popup: null });
+    lspGoto.mockResolvedValue({ status: "ok", data: [] });
+    lspWorkspaceSymbols.mockImplementation(async (_, query) => ({
+      status: "ok",
+      data: CLASSES.filter((s) => s.name.toLowerCase().includes(query.toLowerCase())),
+    }));
+    fsFindPackageDir.mockImplementation(async (roots, name) => {
+      const dir = name.replaceAll(".", "/");
+      const root = roots.find((r) =>
+        r === SPRING
+          ? "org/springframework/jdbc/datasource/".startsWith(`${dir}/`)
+          : PACKAGES[r]?.some((p) => `${p}/`.startsWith(`${dir}/`)),
+      );
+      return { status: "ok", data: root ? `${root}/${dir}` : null };
+    });
+    useProject.setState({ project: { root: "/p", name: "p" } as ProjectInfo });
+    useProjectRoots.setState({
+      root: "/p",
+      detected: [
+        { path: "app/src/main/java", kind: "source", detectedFrom: "app/pom.xml" },
+        { path: "app/src/main/resources", kind: "resources", detectedFrom: "app/pom.xml" },
+        { path: "app/src/test/java", kind: "test", detectedFrom: "app/pom.xml" },
+        { path: "app/src/test/resources", kind: "testResources", detectedFrom: "app/pom.xml" },
+        { path: "core/src/main/java", kind: "source", detectedFrom: "core/pom.xml" },
+      ],
+    });
+    disposers = [
+      activate(),
+      setLibraryRoots("test", [SPRING], [SPRING]),
+      registerAction({
+        id: "navigate.selectInProjectView",
+        title: "Select in Project View",
+        run: ({ arg }) => select(arg),
+      }),
+    ];
+    view = open(BEANS);
+  });
+  afterEach(() => {
+    view.destroy();
+    for (const dispose of disposers) dispose();
+    document.body.replaceChildren();
+    useProject.setState({ project: null });
+    useProjectRoots.setState({ root: null, detected: [] });
+    resetNavigationModifier();
+    usePlatform.setState({ os: "macos" });
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    ["the class", 'id="home"', "HomeServlet", "/p/app/src/main/java/com/acme/web/HomeServlet.java", 2],
+    ["a nested class", 'id="inner"', "Inner", "/p/app/src/main/java/com/acme/web/Outer.java", 4],
+    ["the outer class of a nested one", 'id="inner"', "Outer", "/p/app/src/main/java/com/acme/web/Outer.java", 2],
+    ["a library class", 'id="ds"', "DriverManagerDataSource", `${SPRING}/DriverManagerDataSource.class`, 2],
+  ])("underlines and opens %s", async (_, line, segment, path, row) => {
+    const offset = at(line, segment);
+    mouse("mousemove", offset);
+    await vi.waitFor(() => expect(underlined()).toBe(segment));
+    mouse("mousedown", offset);
+    await vi.waitFor(() => expect(openFile).toHaveBeenCalledWith(path, expect.objectContaining({ line: row })));
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a class's package", 'id="home"', "web", "/p/app/src/main/java/com/acme/web"],
+    ["a library class's package", 'id="ds"', "jdbc", `${SPRING}/org/springframework/jdbc`],
+    ["a base-package entry", "base-package", "web", "/p/app/src/main/java/com/acme/web"],
+    ["the package of a class that is missing", 'id="missing"', "web", "/p/app/src/main/java/com/acme/web"],
+  ])("underlines and selects %s", async (_, line, segment, dir) => {
+    const offset = at(line, segment);
+    mouse("mousemove", offset);
+    await vi.waitFor(() => expect(underlined()).toBe(segment));
+    mouse("mousedown", offset);
+    await vi.waitFor(() => expect(select).toHaveBeenCalledExactlyOnceWith(dir));
+    expect(openFile).not.toHaveBeenCalled();
+  });
+
+  it("offers each source root of a package several modules have", async () => {
+    await gotoTargets(view, "definition", at("base-package", "svc"));
+    expect(select).not.toHaveBeenCalled();
+    await vi.waitFor(() =>
+      expect(rows()).toEqual(["app/src/main/java/com/acme/svc", "core/src/main/java/com/acme/svc"]),
+    );
+  });
+
+  it("leaves test sources out of a main file, and keeps them for a test file", async () => {
+    await gotoTargets(view, "definition", at("base-package", "web"));
+    expect(select).toHaveBeenCalledExactlyOnceWith("/p/app/src/main/java/com/acme/web");
+    view.destroy();
+    select.mockClear();
+    view = open(BEANS, "/p/app/src/test/resources/beans.xml");
+    await gotoTargets(view, "definition", at("base-package", "web"));
+    expect(select).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(rows()).toHaveLength(2));
+  });
+
+  it("tells a class from another one with the same name", async () => {
+    await gotoTargets(view, "definition", at('id="home"', "HomeServlet"));
+    expect(openFile).toHaveBeenCalledExactlyOnceWith(
+      "/p/app/src/main/java/com/acme/web/HomeServlet.java",
+      expect.anything(),
+    );
+  });
+
+  it("reads a name in the text of a web.xml element", async () => {
+    view.destroy();
+    view = open(WEB, "/p/app/src/main/webapp/WEB-INF/web.xml");
+    await gotoTargets(view, "definition", at("com.acme", "web"));
+    expect(select).toHaveBeenCalledExactlyOnceWith("/p/app/src/main/java/com/acme/web");
+    await gotoTargets(view, "definition", at("com.acme", "HomeServlet"));
+    expect(openFile).toHaveBeenCalledWith("/p/app/src/main/java/com/acme/web/HomeServlet.java", expect.anything());
+  });
+
+  it.each([
+    ["a value that names no package", "db.properties", "db"],
+    ["a comment", "<!-- com", "acme"],
+    ["an attribute name", 'id="home"', "class"],
+  ])("does nothing on %s", async (_, line, segment) => {
+    await gotoTargets(view, "definition", at(line, segment));
+    expect(select).not.toHaveBeenCalled();
+    expect(openFile).not.toHaveBeenCalled();
+  });
+
+  it("leaves other XML files alone", async () => {
+    view.destroy();
+    view = open(BEANS.replaceAll("beans", "project"), "/p/app/pom.xml");
+    await gotoTargets(view, "definition", at('id="home"', "acme"));
+    await gotoTargets(view, "definition", at('id="home"', "HomeServlet"));
+    expect(select).not.toHaveBeenCalled();
+    expect(openFile).not.toHaveBeenCalled();
+    expect(lspWorkspaceSymbols).not.toHaveBeenCalled();
+  });
+});
