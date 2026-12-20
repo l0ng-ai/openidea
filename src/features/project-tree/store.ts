@@ -95,11 +95,9 @@ export interface ViewOptions extends TreeOptions {
   showUnityMetaWarnings: boolean;
   /** Select the active editor's file in the tree (IDEA: Always Select Opened File). */
   autoscrollFromSource: boolean;
-  /** Open the selected file while navigating the tree (preview, no focus change). */
-  autoscrollToSource: boolean;
-  /** Single click opens files (as regular tabs). */
+  /** Open the selected file on single click or keyboard navigation (IDEA: Open Files with Single Click). */
   singleClickOpen: boolean;
-  /** Single click on a folder row expands / collapses it. */
+  /** Single click on a folder row expands / collapses it (IDEA: Open Directories with Single Click). */
   singleClickExpand: boolean;
   /** Show a file's declarations as expandable rows below it. */
   showMembers: boolean;
@@ -119,7 +117,6 @@ export const DEFAULT_VIEW_OPTIONS: ViewOptions = {
   ...DEFAULT_TREE_OPTIONS,
   showUnityMetaWarnings: true,
   autoscrollFromSource: false,
-  autoscrollToSource: false,
   singleClickOpen: false,
   singleClickExpand: false,
   showMembers: false,
@@ -131,9 +128,15 @@ export const DEFAULT_VIEW_OPTIONS: ViewOptions = {
 };
 
 function storedOptions(): ViewOptions {
-  const options = { ...DEFAULT_VIEW_OPTIONS, ...readJson<Partial<ViewOptions>>(OPTIONS_KEY) };
+  const saved = readJson<Partial<ViewOptions> & { previewTab?: unknown; autoscrollToSource?: unknown }>(OPTIONS_KEY);
+  const options = { ...DEFAULT_VIEW_OPTIONS, ...saved };
   // Former view-only switch, now the editor's preview tab setting (`previewTabEnabled`).
   delete (options as { previewTab?: unknown }).previewTab;
+  // Former duplicate of `singleClickOpen` (IDEA's old name for Open Files with Single Click).
+  if (saved?.autoscrollToSource === true && saved.singleClickOpen === undefined) {
+    options.singleClickOpen = true;
+  }
+  delete (options as { autoscrollToSource?: unknown }).autoscrollToSource;
   if (!["name", "type", "modified"].includes(options.sortBy)) options.sortBy = "name";
   return options;
 }

@@ -893,6 +893,8 @@ describe("EditorController", () => {
   });
 
   it("closes read-only tabs and keeps a preview tab open from the tab menu", async () => {
+    useProject.setState({ settings: { editor: { tabs: { previewTab: true } } } });
+    onTestFinished(() => useProject.setState({ project: null, settings: null }));
     ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "", "/p/b.ts": "", "/p/c.ts": "" }));
     ctrl.start();
     await ctrl.openFile("/p/a.ts", { focus: false });
