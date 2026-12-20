@@ -218,6 +218,39 @@ impl Timeline {
         if let Some(k) = update.get("kind").and_then(Value::as_str) {
             *kind = k.to_owned();
         }
+        // Providers that report the generic `other` kind (DeepSeek Harness sends the tool
+        // name as the title and nothing else) carry the real shape only in `rawInput`;
+        // classify the call from it instead of leaving the row unnamed and unclickable.
+        if *kind == "other" {
+            let raw = update.get("rawInput");
+            let field = |key: &str| {
+                raw.and_then(|r| r.get(key)).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+            };
+            let file = field("file_path");
+            let command = field("command").or_else(|| field("cmd"));
+            let pattern = field("pattern");
+            // A call that also carries new text writes the file rather than reading it.
+            let writes = ["content", "new_string", "old_string", "edits"]
+                .iter()
+                .any(|key| raw.and_then(|r| r.get(*key)).is_some());
+            if let Some(file) = file {
+                *kind = if writes { "edit" } else { "read" }.into();
+                let path = crate::tool_diff::agent_path(file);
+                if !locs.contains(&path) {
+                    locs.push(path);
+                }
+                if is_bare_tool_name(title) {
+                    *title = file.rsplit(['/', '\\']).next().unwrap_or(file).to_owned();
+                }
+            } else if command.is_some() {
+                *kind = "execute".into();
+            } else if let Some(pattern) = pattern {
+                *kind = "search".into();
+                if is_bare_tool_name(title) {
+                    *title = pattern.to_owned();
+                }
+            }
+        }
         if let Some(s) = tool_status(update.get("status")) {
             *status = s;
             if matches!(s, AgentToolStatus::Completed | AgentToolStatus::Failed) && ended_ms.is_none() {
@@ -621,6 +654,12 @@ fn locations(v: Option<&Value>) -> Vec<IpcPath> {
         .unwrap_or_default()
 }
 
+/// A lowercase single word like `read`, `glob` or `pwsh` is the tool's name, not a title
+/// a user can act on; a real title has other shapes.
+fn is_bare_tool_name(title: &str) -> bool {
+    !title.is_empty() && title.chars().all(|c| c.is_ascii_lowercase())
+}
+
 fn tail(mut text: String) -> String {
     if text.len() > MAX_OUTPUT {
         let mut cut = text.len() - MAX_OUTPUT;
@@ -687,6 +726,49 @@ mod tests {
             serde_json::from_value(old).unwrap(),
             AgentEntry::Tool { command: None, description: None, .. }
         ));
+    }
+
+    #[test]
+    fn an_other_kind_call_is_classified_from_its_structured_input() {
+        let mut t = Timeline::default();
+        // DeepSeek Harness: the tool name as the title, kind "other", the shape in rawInput.
+        t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "call_1", "title": "read",
+            "kind": "other", "rawInput": {"file_path": "hello.txt"}}));
+        assert!(matches!(&t.entries[0], AgentEntry::Tool { title, kind, locations, .. }
+            if title == "hello.txt" && kind == "read"
+            && locations.iter().any(|l| l.0.ends_with("hello.txt"))));
+        // A later update without rawInput keeps the classification.
+        t.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "call_1", "status": "completed"}));
+        assert!(matches!(&t.entries[0], AgentEntry::Tool { kind, status, .. }
+            if kind == "read" && *status == AgentToolStatus::Completed));
+
+        t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "call_2", "title": "pwsh", "kind": "other",
+            "rawInput": {"command": "Get-Content hello.txt", "description": "Read hello.txt using Get-Content"}}));
+        assert!(matches!(&t.entries[1], AgentEntry::Tool { kind, command: Some(c), description: Some(d), .. }
+            if kind == "execute" && c.contains("Get-Content hello.txt") && d == "Read hello.txt using Get-Content"));
+
+        t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "call_3", "title": "glob", "kind": "other",
+            "rawInput": {"pattern": "src/**/*.rs"}}));
+        assert!(matches!(&t.entries[2], AgentEntry::Tool { title, kind, .. }
+            if title == "src/**/*.rs" && kind == "search"));
+
+        // An unrecognizable other call stays generic instead of being guessed at.
+        t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "call_4", "title": "mcp__x__run",
+            "kind": "other", "rawInput": {"args": [1]}}));
+        assert!(matches!(&t.entries[3], AgentEntry::Tool { title, kind, locations, .. }
+            if title == "mcp__x__run" && kind == "other" && locations.is_empty()));
+
+        // A call that writes the file it names is an edit, not a read.
+        t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "call_6", "title": "write",
+            "kind": "other", "rawInput": {"file_path": "out.txt", "content": "hi"}}));
+        assert!(matches!(&t.entries[4], AgentEntry::Tool { title, kind, .. }
+            if title == "out.txt" && kind == "edit"));
+
+        // A provider that titles its read call properly keeps its title.
+        t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "call_5", "title": "Reading README",
+            "kind": "other", "rawInput": {"file_path": "README.md"}}));
+        assert!(matches!(&t.entries[5], AgentEntry::Tool { title, kind, .. }
+            if title == "Reading README" && kind == "read"));
     }
 
     #[test]
