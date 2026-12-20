@@ -5011,7 +5011,6 @@
   "Compact Middle Packages": "壓縮中間軟體包",
   "Sort Folders First": "資料夾排在前面",
   "Open Files with Single Click": "單擊開啟檔案",
-  "Expand Directories with Single Click": "單擊展開目錄",
   "Enable Preview Tab": "啟用預覽分頁",
   "Analyze Dependencies…": "分析相依性…",
   "Shows a Maven module's dependency tree, version conflicts and where each library comes from": "顯示 Maven 模組的相依性樹、版本衝突以及每個庫的引入路徑",
