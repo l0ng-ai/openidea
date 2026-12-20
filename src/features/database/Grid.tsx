@@ -105,6 +105,12 @@ export interface GridProps {
   firstRowNumber?: number;
   /** Row number shown for a row (local sort / filter reorder them); `firstRowNumber + row` otherwise. */
   rowNumber?: (row: number) => number;
+  /**
+   * The caller's loaded row a displayed row shows (local sort / filter reorder them); the row itself
+   * otherwise. Row actions run from a shortcut or Find Action read the selection through it, so they
+   * act on the same rows as the row menu.
+   */
+  loadedRow?: (row: number) => number;
   /** The selected range changed (the Record / Value / Aggregates panel follows it). */
   onSelectionChange?: (range: GridRange | null) => void;
   /** The header's filter button (IDEA's local filter); `filtered` marks the columns with one. */
@@ -733,7 +739,7 @@ export function Grid(props: GridProps) {
         else if (kind === "rowsCsv") copy("csv", true, true);
         else copy(kind, false);
       },
-      selectedRows,
+      selectedRows: () => (props.loadedRow ? selectedRows().map(props.loadedRow) : selectedRows()),
       aggregates: () => (sel && !editing ? aggregates(selectedCells()) : null),
     };
     Object.assign((cellActions.current ??= {} as CellActions), actions);
