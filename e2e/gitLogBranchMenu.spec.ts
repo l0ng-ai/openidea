@@ -95,7 +95,7 @@ test("opens a commit's branch menu and acts in its linked repository", async ({ 
     .toMatchObject([{ repo: "/dev/acme-web", name: "test-branch", start: "refs/remotes/origin/dev", checkout: true }]);
 });
 
-test("New Branch on a commit suggests the linked repository's branch and keeps the selected commit", async ({
+test("New Branch on a commit with several branches suggests no name and keeps the selected commit", async ({
   workbench: page,
 }) => {
   await openGitLog(page);
@@ -103,11 +103,13 @@ test("New Branch on a commit suggests the linked repository's branch and keeps t
   await page.getByRole("menuitem", { name: /^New Branch…/ }).click();
   const dialog = page.getByRole("dialog", { name: /Create New Branch from/ });
   const input = dialog.getByRole("textbox", { name: "New branch name:" });
-  expect(await input.inputValue()).toBe("release");
+  // `origin/dev`, `topic` and `release` all point at it: no single name to suggest.
+  await expect(input).toHaveValue("");
+  await input.fill("hotfix");
   await dialog.getByRole("button", { name: "Create", exact: true }).click();
   await expect
     .poll(() => ipcCalls(page, "vcs_create_branch"))
-    .toMatchObject([{ repo: "/dev/acme-web", name: "release", start: "1".repeat(40) }]);
+    .toMatchObject([{ repo: "/dev/acme-web", name: "hotfix", start: "1".repeat(40) }]);
 });
 
 test("checks out either a local branch or the detached revision from a commit", async ({ workbench: page }) => {
