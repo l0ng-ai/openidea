@@ -105,7 +105,7 @@ describe("opening what was cloned", () => {
     openFromNotification();
     await settle();
     expect(ask).toHaveBeenCalledOnce();
-    expect(windowOpenProject).toHaveBeenCalledWith(DEST, newWindow, [], false);
+    expect(windowOpenProject).toHaveBeenCalledWith(DEST, newWindow, [], false, null);
     expect(opened()).toBe(root);
   });
 
@@ -130,7 +130,7 @@ describe("opening what was cloned", () => {
     openFromNotification();
     await settle();
     expect(ask).not.toHaveBeenCalled();
-    expect(windowOpenProject).toHaveBeenCalledWith(DEST, newWindow, [], inTab);
+    expect(windowOpenProject).toHaveBeenCalledWith(DEST, newWindow, [], inTab, null);
     expect(opened()).toBe(root);
   });
 
