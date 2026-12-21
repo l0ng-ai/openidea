@@ -93,24 +93,30 @@ mod native {
             }
             None => exe.clone(),
         };
-        let mut changed = false;
+        let (mut changed, mut failed) = (false, false);
         {
             let _com = Com::new();
             for link in shortcuts() {
                 match set_shortcut_icon(&link, &exe, &icon, ico_file) {
                     Ok(true) => changed = true,
                     Ok(false) => {}
-                    Err(error) => tracing::debug!(%error, link = %link.display(), "cannot update a shortcut's icon"),
+                    Err(error) => {
+                        failed = true;
+                        tracing::debug!(%error, link = %link.display(), "cannot update a shortcut's icon");
+                    }
                 }
             }
         }
-        changed |= set_menu_icons(&exe, &icon, ico_file);
+        let (menu_changed, menu_failed) = set_menu_icons(&exe, &icon, ico_file);
+        changed |= menu_changed;
+        failed |= menu_failed;
         if changed {
             // Explorer and the taskbar keep icons cached until told.
             unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
         }
-        // Only now: a shortcut still naming the `.ico` finds it, and the next start retries.
+        // Kept while anything may still name it; the next start retries.
         if pngs.is_none()
+            && !failed
             && let Err(e) = std::fs::remove_file(ico_file)
             && e.kind() != std::io::ErrorKind::NotFound
         {
@@ -177,10 +183,11 @@ mod native {
         }
     }
 
-    /// Like `set_shortcut_icon`, for the menu entries whose command starts `exe`.
-    fn set_menu_icons(exe: &Path, icon: &Path, ico_file: &Path) -> bool {
+    /// Like `set_shortcut_icon`, for the menu entries whose command starts `exe`; returns
+    /// `(changed, failed)`.
+    fn set_menu_icons(exe: &Path, icon: &Path, ico_file: &Path) -> (bool, bool) {
         let value = if icon == exe { format!("\"{}\",0", exe.display()) } else { format!("\"{}\"", icon.display()) };
-        let mut changed = false;
+        let (mut changed, mut failed) = (false, false);
         for parent in MENU_ENTRIES {
             let Ok(shell) = windows_registry::CURRENT_USER.open(format!(r"Software\Classes\{parent}")) else {
                 continue;
@@ -192,18 +199,24 @@ mod native {
                 if !command.get_string("").is_ok_and(|c| is_exe(command_program(&c), exe)) {
                     continue;
                 }
-                let Ok(key) = windows_registry::CURRENT_USER.options().read().write().open(&path) else { continue };
+                let Ok(key) = windows_registry::CURRENT_USER.options().read().write().open(&path) else {
+                    failed = true;
+                    continue;
+                };
                 let current = key.get_string("Icon").unwrap_or_default();
                 if current == value || (icon == exe && !is_exe(command_program(&current), ico_file)) {
                     continue;
                 }
                 match key.set_string("Icon", &value) {
                     Ok(()) => changed = true,
-                    Err(error) => tracing::debug!(%error, key = %path, "cannot update a menu entry's icon"),
+                    Err(error) => {
+                        failed = true;
+                        tracing::debug!(%error, key = %path, "cannot update a menu entry's icon");
+                    }
                 }
             }
         }
-        changed
+        (changed, failed)
     }
 
     fn wide(buffer: &[u16]) -> String {
