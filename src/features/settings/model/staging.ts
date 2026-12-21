@@ -12,6 +12,7 @@ import { lastSettingsPage, rememberSettingsPage } from "./lastPage";
 import { deepEqual, getAt, putAt, setAt, validateSettings, type ValidSettings } from "./schema";
 import { createWebDescriptors } from "@/platform/projectFacets";
 import { validateProjectStructure } from "@/platform/languageSettings";
+import { isQuickListActionId, quickListActionId, validateQuickLists } from "@/platform/quickLists";
 
 export type Scope = "global" | "project";
 
@@ -545,10 +546,59 @@ export async function persistChanges(
 }
 
 /** Apply: writes pending changes; returns whether everything was saved. */
+/**
+ * When Quick Lists are removed on Apply, prune orphaned `quickList.<id>` entries from
+ * `keymapOverrides` and `customKeymaps` without mutating Keymap's staged page ownership
+ * during editing (so per-page Reset on Quick Lists and Keymap stay independent).
+ */
+function withPrunedQuickListBindings(changes: StagedChange[], state: SettingsDialogState): StagedChange[] {
+  const qlChange = changes.find((c) => c.scope === "global" && c.key === "quickLists");
+  if (!qlChange) return changes;
+  const kept = new Set(validateQuickLists(qlChange.value).map((l) => quickListActionId(l.id)));
+  const out = [...changes];
+  const replaceOrPush = (key: string, value: unknown) => {
+    const idx = out.findIndex((c) => c.scope === "global" && c.key === key);
+    const next: StagedChange = { scope: "global", key, value, page: "keymap" };
+    if (idx >= 0) out[idx] = next;
+    else out.push(next);
+  };
+
+  const overrides = stagedValue(state, "global", "keymapOverrides") as Record<string, string[]> | undefined;
+  if (overrides && Object.keys(overrides).some((id) => isQuickListActionId(id) && !kept.has(id))) {
+    const pruned = Object.fromEntries(
+      Object.entries(overrides).filter(([id]) => !isQuickListActionId(id) || kept.has(id)),
+    );
+    replaceOrPush("keymapOverrides", pruned);
+  }
+
+  const customs = stagedValue(state, "global", "customKeymaps") as
+    | Record<string, { name: string; parent: string; overrides: Record<string, string[]> }>
+    | undefined;
+  if (customs) {
+    let changed = false;
+    const prunedCustoms: typeof customs = {};
+    for (const [k, km] of Object.entries(customs)) {
+      if (Object.keys(km.overrides).some((id) => isQuickListActionId(id) && !kept.has(id))) {
+        changed = true;
+        prunedCustoms[k] = {
+          ...km,
+          overrides: Object.fromEntries(
+            Object.entries(km.overrides).filter(([id]) => !isQuickListActionId(id) || kept.has(id)),
+          ),
+        };
+      } else {
+        prunedCustoms[k] = km;
+      }
+    }
+    if (changed) replaceOrPush("customKeymaps", prunedCustoms);
+  }
+  return out;
+}
+
 export async function applySettings(deps: PersistDeps = defaultDeps()): Promise<boolean> {
   const initial = useSettingsDialog.getState();
   if (initial.saving) return false;
-  const changes = pendingChanges(initial);
+  const changes = withPrunedQuickListBindings(pendingChanges(initial), initial);
   const secrets = Object.entries(initial.stagedSecrets);
   const external = Object.entries(initial.stagedExternal);
   if (!changes.length && !secrets.length && !external.length) return true;

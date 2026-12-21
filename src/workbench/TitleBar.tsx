@@ -311,7 +311,6 @@ function ToolbarEntry({ id, items }: { id: string; items: ReadonlyMap<string, Ti
       <IconButton
         icon={icon}
         action={action.id}
-        title={action.title}
         shortcut={shortcutLabel(action.id) ?? (action.id === "navigate.searchEverywhere" ? "⇧⇧" : undefined)}
         iconSize={iconSize}
         className={styles.tool}

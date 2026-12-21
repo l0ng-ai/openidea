@@ -622,6 +622,7 @@ interface ContextMenuState {
         items: MenuItem[];
         document: Document;
         title?: string;
+        verbatimTitle?: boolean;
         numbers: boolean;
         id: number;
         /** The text selection the menu was opened on (see `restoreSelection`). */
@@ -664,21 +665,23 @@ let menuSeq = 0;
 export function showContextMenu(
   at: { clientX: number; clientY: number } | ContextMenuAnchor,
   items: MenuItem[],
-  options?: { numbers?: boolean; owner?: Element | null; title?: string },
+  options?: { numbers?: boolean; owner?: Element | null; title?: string; verbatimTitle?: boolean },
 ) {
   const position: ContextMenuPosition =
     at === "center"
       ? { centered: true }
       : { x: "clientX" in at ? at.clientX : at.x, y: "clientY" in at ? at.clientY : at.y };
   const title = options?.title;
+  const verbatimTitle = !!options?.verbatimTitle;
   const target = typeof at === "object" && "target" in at ? (at.target as Node | null) : null;
   const doc = options?.owner?.ownerDocument ?? target?.ownerDocument ?? focusedPopupDocument();
   useContextMenuStore.setState({
     menu: {
       ...position,
       document: doc,
-      items: title ? [{ kind: "header", label: title }, ...items] : items,
+      items: title ? [{ kind: "header", label: title, verbatim: verbatimTitle }, ...items] : items,
       title,
+      verbatimTitle,
       numbers: !!options?.numbers,
       id: ++menuSeq,
       selection: textSelection(doc),
@@ -758,7 +761,7 @@ export function ContextMenuHost() {
     return () => window.removeEventListener("mouseup", onUp, true);
   }, [press]);
   if (!menu) return null;
-  const label = menu.title ? tx(menu.title) : tx("Actions");
+  const label = menu.title ? (menu.verbatimTitle ? menu.title : tx(menu.title)) : tx("Actions");
   const items = phone && menu.title ? menu.items.slice(1) : menu.items;
   return (
     <PopupDocument.Provider value={menu.document}>
@@ -766,6 +769,7 @@ export function ContextMenuHost() {
         key={menu.id}
         phoneView="actions"
         phoneBack={false}
+        verbatimTitle={menu.verbatimTitle}
         open
         aria-label={phone ? label : undefined}
         anchor={menu.centered ? "center" : { x: menu.x, y: menu.y }}
@@ -780,7 +784,7 @@ export function ContextMenuHost() {
           items={items}
           numbers={menu.numbers}
           onDone={hideContextMenu}
-          aria-label={menu.title ? tx(menu.title) : "Context menu"}
+          aria-label={menu.title ? label : "Context menu"}
         />
       </PickerPopup>
     </PopupDocument.Provider>

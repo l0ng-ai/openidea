@@ -1230,7 +1230,7 @@ export function installKeyboardDispatcher(
         return;
       }
     }
-    if (!restricted && bindings.some(([b]) => b.startsWith(seq + " "))) {
+    if (!restricted && bindings.some(([b, id]) => b.startsWith(seq + " ") && !!getAction(id))) {
       e.preventDefault();
       e.stopPropagation();
       pending.push(stroke);
