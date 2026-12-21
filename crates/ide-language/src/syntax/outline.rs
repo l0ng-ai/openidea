@@ -367,6 +367,10 @@ pub(crate) fn outline_nested(
     block: &impl Fn(&LanguageId, &str) -> Vec<OutlineItem>,
 ) -> Vec<OutlineItem> {
     let mut items = outline(g, q, tree, text);
+    if g.spec.name == "cfml" {
+        attach_cfml_scripts(&mut items, tree, text, block);
+        return items;
+    }
     if g.spec.name != "html" {
         return items;
     }
@@ -385,6 +389,46 @@ pub(crate) fn outline_nested(
         }
     }
     items
+}
+
+/// Adds the declarations of each `<cfscript>` block and script-style component to `items`,
+/// inside the innermost entry that covers them.
+fn attach_cfml_scripts(
+    items: &mut Vec<OutlineItem>,
+    tree: &Tree,
+    text: &str,
+    block: &impl Fn(&LanguageId, &str) -> Vec<OutlineItem>,
+) {
+    let lines = LineIndex::new(text);
+    for region in super::cfml::script_regions(tree, text) {
+        let mut decls = block(&region.language, &region.text);
+        shift_outline(&mut decls, lines.pos(region.base));
+        for decl in decls {
+            insert_by_range(items, decl);
+        }
+    }
+}
+
+fn insert_by_range(items: &mut Vec<OutlineItem>, decl: OutlineItem) {
+    let encloses = |outer: &ide_core::Range, inner: &ide_core::Range| {
+        (outer.start.line, outer.start.col) <= (inner.start.line, inner.start.col)
+            && (inner.end.line, inner.end.col) <= (outer.end.line, outer.end.col)
+    };
+    match items.iter_mut().find(|item| encloses(&item.range, &decl.range)) {
+        Some(parent) => {
+            let mut decl = decl;
+            if parent.kind == SymbolKind::Class && decl.kind == SymbolKind::Function {
+                decl.kind = SymbolKind::Method;
+            }
+            insert_by_range(&mut parent.children, decl);
+        }
+        None => {
+            let at = items.partition_point(|item| {
+                (item.range.start.line, item.range.start.col) <= (decl.range.start.line, decl.range.start.col)
+            });
+            items.insert(at, decl);
+        }
+    }
 }
 
 /// Recursively shifts region-local positions in `items` to document coordinates.
