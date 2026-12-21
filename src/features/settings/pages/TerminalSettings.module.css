@@ -43,6 +43,17 @@
   grid-template-columns: repeat(auto-fit, minmax(min(245px, 100%), 1fr));
 }
 
+.focusedSection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  background: color-mix(in srgb, var(--bg-selected) 35%, transparent);
+  box-shadow: 0 0 0 1px var(--focus-ring);
+  border-radius: var(--radius-control);
+  padding: var(--space-1-5);
+  margin: calc(var(--space-1-5) * -1);
+}
+
 .focusedFontRow {
   background: color-mix(in srgb, var(--bg-selected) 35%, transparent);
   box-shadow: 0 0 0 1px var(--focus-ring);

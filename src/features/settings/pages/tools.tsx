@@ -19,6 +19,7 @@ import {
 import { Button, Checkbox, IconButton, Input, Menu, type SelectOption, T } from "@/ui";
 import { FormGroup, NumberInput, Row, SearchLabel, Section, Select, SettingSelect, Toggle } from "../components/Form";
 import { useLabelMatch, usePageContext, useSetting, useSettingsFormFor } from "../components/context";
+import { useSettingsPageFocus } from "@/workbench/contributions";
 import { selectPage, setQuery } from "../model/staging";
 import { MirrorPrefixRow } from "./DownloadSources";
 import { ReadAloudVoice } from "./ReadAloudVoice";
@@ -31,7 +32,6 @@ import { DEFAULT_WORKFLOW, TERMINAL_MAX_FPS_OPTIONS } from "@/platform/workflowS
 import { AGENT_IDLE_RELEASE_LIMITS } from "@/platform/agentSettings";
 import { DEFAULT_SETTINGS } from "../model/schema";
 import { updateWebSettings, useWebSettings } from "@/features/web/settings";
-import { useSettingsPageFocus } from "@/workbench/contributions";
 
 export const TOOLS_GROUP = "Tools";
 
@@ -441,6 +441,9 @@ function TerminalFont() {
 // Agents › Chat
 
 function ChatTextFont() {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const focusTimers = useRef<{ raf: number; timeout: number } | null>(null);
+  const { focus, consume } = useSettingsPageFocus();
   const [useUi, setUseUi] = useSetting<boolean>("agents.chatUseUiFont");
   const [family, setFamily] = useSetting<string>("agents.chatFontFamily");
   const [fallback, setFallback] = useSetting<string>("agents.chatFontFallback");
@@ -458,8 +461,43 @@ function ChatTextFont() {
         size: DEFAULT_SETTINGS.appearance.uiFontSize,
       };
   const matched = useLabelMatch("Use interface font");
+
+  useEffect(() => {
+    return () => {
+      if (!focusTimers.current) return;
+      cancelAnimationFrame(focusTimers.current.raf);
+      window.clearTimeout(focusTimers.current.timeout);
+      focusTimers.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (focus !== "font") return;
+    const root = rootRef.current;
+    if (!root) return;
+    consume();
+    if (focusTimers.current) {
+      cancelAnimationFrame(focusTimers.current.raf);
+      window.clearTimeout(focusTimers.current.timeout);
+    }
+    const highlightClass = terminalStyles.focusedSection;
+    if (highlightClass) root.classList.add(highlightClass);
+    (root.closest("section") ?? root).scrollIntoView({ block: "center", inline: "nearest" });
+    const raf = requestAnimationFrame(() => {
+      const target = useUi
+        ? root.querySelector<HTMLElement>('input[type="checkbox"]')
+        : root.querySelector<HTMLElement>('input[aria-label="Chat font size"]');
+      target?.focus({ preventScroll: true });
+    });
+    const timeout = window.setTimeout(() => {
+      if (highlightClass) root.classList.remove(highlightClass);
+      focusTimers.current = null;
+    }, 2200);
+    focusTimers.current = { raf, timeout };
+  }, [focus, consume, useUi]);
+
   return (
-    <>
+    <div ref={rootRef}>
       <div className={clsx(styles.inlineRow, matched && styles.matched)}>
         <Checkbox checked={useUi} onChange={setUseUi} label={<SearchLabel text="Use interface font" />} />
         <span className={styles.note}>
@@ -502,7 +540,7 @@ function ChatTextFont() {
           />
         </Row>
       </div>
-    </>
+    </div>
   );
 }
 

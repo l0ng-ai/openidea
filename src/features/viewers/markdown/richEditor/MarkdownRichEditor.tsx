@@ -39,7 +39,8 @@ import {
   selectionMatchesInNode,
   usePreviewHighlights,
 } from "../highlight";
-import { forwardDraftFocus, stepMarkdownPreviewFontZoom, useLiveMarkdown } from "../live";
+import { forwardDraftFocus, useLiveMarkdown } from "../live";
+import { MarkdownFontZoomIndicator, useMarkdownFontZoomIndicator } from "../MarkdownFontZoomIndicator";
 import { headingLine, resolveLink } from "../render";
 import { draftSpacing, markdownToTipTapDoc, minimalTextDiff, tipTapDocToMarkdown } from "./markdownCodec";
 import { RichEditorHostContext } from "./NodeViews";
@@ -117,6 +118,16 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
   const fontZoom = useLiveMarkdown((s) => s[path]?.fontZoom ?? 0);
   const fontSize = useMarkdownPreviewFontSize();
   const zoomScale = Number((Math.max(4, fontSize + fontZoom) / fontSize).toFixed(4));
+  const { stepZoom, indicator: zoomIndicator } = useMarkdownFontZoomIndicator(
+    path,
+    scrollRef,
+    fontSize,
+    fontZoom,
+    () => {
+      const editable = proseHostRef.current?.querySelector<HTMLElement>("[contenteditable='true']");
+      (editable ?? scrollRef.current)?.focus();
+    },
+  );
 
   const findBackingEditor = useCallback(() => {
     if (draftView) return { view: draftView, readOnly: false };
@@ -370,17 +381,17 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
       if ((e.target as Element | null)?.closest?.('[data-zoomed="true"]')) return;
       e.preventDefault();
       e.stopPropagation();
-      if (zoom) stepMarkdownPreviewFontZoom(path, root, zoom);
+      if (zoom) stepZoom(zoom);
     };
     root.addEventListener("wheel", onWheel, { capture: true, passive: false });
-    const release = registerFontZoomSurface(root, (delta) => stepMarkdownPreviewFontZoom(path, root, delta));
+    const release = registerFontZoomSurface(root, stepZoom);
     return () => {
       root.removeEventListener("wheel", onWheel, { capture: true });
       release();
       const focused = document.activeElement;
       if (!focused || focused === document.body || root.contains(focused)) setContext("markdownPreviewFocus", false);
     };
-  }, [path]);
+  }, [path, stepZoom]);
 
   const hostContext = useMemo(() => ({ filePath, readOnly }), [filePath, readOnly]);
   const surfaceStyle = {
@@ -408,6 +419,7 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
             </div>
           </div>
           <Scrollbar target={scrollRef} />
+          <MarkdownFontZoomIndicator indicator={zoomIndicator} />
         </div>
       </div>
     </RichEditorHostContext.Provider>
