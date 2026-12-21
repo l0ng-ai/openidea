@@ -1,5 +1,6 @@
-//! Settings › Appearance › App icon: a custom icon for the running app (Dock, windows, tray). Nothing
-//! the OS reads from disk changes, so the installed icon is back while the app is closed.
+//! Settings › Appearance › App icon: a custom icon for the running app (Dock, windows, tray). On macOS
+//! nothing the OS reads from disk changes, so the installed icon is back while the app is closed. On
+//! Windows this user's shortcuts and Explorer menu entries show it too (see `shortcuts`).
 //!
 //! The settings page renders the chosen SVG once; the images are stored here, so a launch shows the
 //! icon before any page loads.
@@ -11,6 +12,9 @@ use std::sync::Arc;
 use tauri::image::Image;
 use tauri::plugin::TauriPlugin;
 use tauri::{AppHandle, Manager, RunEvent, Wry};
+
+#[cfg_attr(not(windows), allow(dead_code))]
+mod shortcuts;
 
 /// Pixel sizes the settings page renders, so no size is scaled from another: Windows' 16 and 32 px
 /// icons at 100–200 % scaling, and the sizes of a macOS icon.
@@ -61,6 +65,15 @@ impl Icon {
     }
 }
 
+/// Brings this user's shortcuts and menu entries in line with `icon`, saved as an `.ico` beside `file`.
+#[cfg(windows)]
+fn update_shortcuts(file: &Path, icon: Option<&Icon>) {
+    let pngs = icon.map(|icon| {
+        SIZES.into_iter().zip(&icon.pngs).filter(|(s, _)| *s <= 256).map(|(s, p)| (s, p.clone())).collect()
+    });
+    shortcuts::update(file.with_extension("ico"), pngs);
+}
+
 fn load(file: &Path) -> Option<Icon> {
     let text = std::fs::read(file).ok()?;
     let icon = serde_json::from_slice::<Vec<String>>(&text)
@@ -91,8 +104,11 @@ pub fn init() -> TauriPlugin<Wry> {
         .setup(|app, _| {
             if let Ok(config) = ide_host::data_dirs::config_dir(&app.config().identifier) {
                 let file = config.join("app-icon.json");
-                let icon = parking_lot::Mutex::new(load(&file).map(Arc::new));
-                app.manage(AppIcon { file, icon });
+                let icon = load(&file).map(Arc::new);
+                // Again at each start: an update writes the installed icon back.
+                #[cfg(windows)]
+                update_shortcuts(&file, icon.as_deref());
+                app.manage(AppIcon { file, icon: parking_lot::Mutex::new(icon) });
             }
             Ok(())
         })
@@ -132,6 +148,8 @@ pub fn set(app: &AppHandle, images: Option<&[String]>) -> IdeResult<()> {
     {
         let mut icon = state.icon.lock();
         *icon = store(&state.file, images)?.map(Arc::new);
+        #[cfg(windows)]
+        update_shortcuts(&state.file, icon.as_deref());
     }
     let handle = app.clone();
     app.run_on_main_thread(move || {
