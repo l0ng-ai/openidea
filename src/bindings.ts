@@ -25617,6 +25617,8 @@ export type VcsRoot = {
 	hasTags?: boolean | null,
 	/**  The project was just opened and is still searched for nested repositories: more may follow. */
 	searching?: boolean,
+	/**  An agent worktree opened read-only through an external log, not a project repository. */
+	external?: boolean,
 };
 
 /**  Version Control (main page) and its sub-pages. */
