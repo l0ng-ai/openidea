@@ -1195,7 +1195,7 @@ export const TOOLS_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "agents.showClaudeStatusLine",
             label: "Show Claude Code status line",
-            hint: "Runs the statusLine command from your Claude Code settings, in trusted projects.",
+            hint: "Runs the statusLine command from your Claude Code settings. Nothing runs in untrusted projects.",
           },
         ],
       },

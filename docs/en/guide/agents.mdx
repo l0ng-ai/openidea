@@ -178,7 +178,7 @@ In **Settings › Agents › General › Session Info**, choose whether to show 
 
 ### Claude Code status line
 
-In trusted projects, Claude Code sessions (including `claude-acp`) can show a status line below the message box controls. **Settings › Agents › General › Claude Code › Show Claude Code status line** is on by default. Only you can change it in your global settings.
+Claude Code sessions (including `claude-acp`) can show a status line below the message box controls. It is off by default: turn on **Settings › Agents › General › Claude Code › Show Claude Code status line**. Only you can change it, in your global settings. In an untrusted project (Restricted Mode) the command never runs and there is no status line.
 
 OpenIDEA runs the `statusLine` command on the project host. In Remote Development, that’s the remote machine. OpenIDEA checks `.claude/settings.local.json`, then `.claude/settings.json`, then your user settings (`~/.claude/settings.json` by default). It uses the first `statusLine` it finds. Both project files come from the task’s working directory. If it has no `.claude` directory, OpenIDEA looks in the project root.
 

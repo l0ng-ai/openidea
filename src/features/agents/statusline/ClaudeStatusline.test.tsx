@@ -17,12 +17,17 @@ beforeEach(() => {
     status: "ok",
     data: { text: "\x1b[32m" + label + "overflow\x1b[0m", refreshIntervalSeconds: null },
   });
-  useProject.setState({ project: { root: "/repo", name: "repo", isGit: true, trusted: true, settings: {} } });
+  enable(true);
 });
+
+function enable(on: boolean) {
+  const settings = { agents: { showClaudeStatusLine: on } };
+  useProject.setState({ project: { root: "/repo", name: "repo", isGit: true, trusted: true, settings }, settings });
+}
 
 afterEach(() => {
   cleanup();
-  useProject.setState({ project: null });
+  useProject.setState({ project: null, settings: null });
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -90,6 +95,16 @@ it.each(["claude", "claude-acp"])(
     expect(screen.getByRole("tooltip").textContent).toBe(label);
   },
 );
+
+it("shows nothing and runs nothing while the setting is off", async () => {
+  enable(false);
+  session("claude");
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10_000);
+  });
+  expect(screen.queryByRole("group", { name })).toBeNull();
+  expect(commands.agentStatusline).not.toHaveBeenCalled();
+});
 
 it("leaves the Codex composer without a status line", async () => {
   session("codex");

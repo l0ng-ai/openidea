@@ -108,11 +108,11 @@ describe("agent chat settings", () => {
       ),
     );
     const toggle = screen.getByRole("checkbox", { name: "Show Claude Code status line" });
-    expect(toggle).toBeChecked();
+    expect(toggle).not.toBeChecked();
     fireEvent.click(toggle);
     const state = useSettingsDialog.getState();
-    expect(stagedValue(state, "global", "agents.showClaudeStatusLine")).toBe(false);
-    expect(stagedValue(state, "project", "agents.showClaudeStatusLine")).toBe(true);
+    expect(stagedValue(state, "global", "agents.showClaudeStatusLine")).toBe(true);
+    expect(stagedValue(state, "project", "agents.showClaudeStatusLine")).toBe(false);
   });
 
   it("keeps the voice choices and drops invalid ones", () => {
