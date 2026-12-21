@@ -1341,6 +1341,16 @@ mod tests {
     }
 
     #[test]
+    fn mutes_a_notification_and_persists_it() {
+        let config = tempfile::tempdir().unwrap();
+        let store = SettingsStore::load(config.path(), None);
+        assert!(Settings::default().notifications.muted.is_empty());
+        store.set(SettingsScope::Global, "notifications.muted", json!(["app.update.available"])).unwrap();
+        let reloaded = store.reload();
+        assert_eq!(reloaded.notifications.muted, vec!["app.update.available".to_string()]);
+    }
+
+    #[test]
     fn applies_several_global_changes_keeping_comments() {
         let config = tempfile::tempdir().unwrap();
         let file = config.path().join("settings.toml");

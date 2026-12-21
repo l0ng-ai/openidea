@@ -74,6 +74,11 @@ export function mutedNotifications(): string[] {
   return Array.isArray(n?.muted) ? [...n.muted] : [];
 }
 
+/** Title of a muted notification for the Settings list: its live title, else the stored id. */
+export function mutedNotificationTitle(id: string, items: Array<Pick<IdeNotification, "key" | "title">>): string {
+  return items.find((x) => notificationSuppressionId(x) === id)?.title ?? id;
+}
+
 export function isMuted(n: { key?: string; title?: string }): boolean {
   const id = notificationSuppressionId(n);
   return !!id && mutedNotifications().includes(id);

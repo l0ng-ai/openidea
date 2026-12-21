@@ -17223,6 +17223,8 @@ export type NotificationSettings = {
 	terminalThresholdSeconds?: number,
 	/**  Group id → display; groups not listed use their default. */
 	groups?: { [key in string]: NotificationGroupSettings },
+	/**  Notification ids muted via "Don't Show Again" (Settings › Notifications). */
+	muted?: string[],
 };
 
 export type NotifyLevel = "info" | "warning" | "error";

@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useProject } from "@/platform/project";
-import { canSuppress, clearNotifications, notify, suppressKey, useNotifications } from "./notificationStore";
+import {
+  canSuppress,
+  clearNotifications,
+  mutedNotificationTitle,
+  notify,
+  suppressKey,
+  useNotifications,
+} from "./notificationStore";
 
 const { showSystemNotification, settingsSet } = vi.hoisted(() => ({
   showSystemNotification: vi.fn(async (_title: string, _body: string) => ({ status: "ok", data: null })),
@@ -250,5 +257,27 @@ describe("muted notifications", () => {
     });
     const initiated = notify({ level: "error", title: "Command failure", userInitiated: true });
     expect(useNotifications.getState().items.find((x) => x.id === initiated)).toMatchObject({ balloon: true });
+  });
+
+  it("shows a muted notification's live title, falling back to its id", () => {
+    useNotifications.setState({
+      items: [
+        {
+          id: 1,
+          key: "k1",
+          level: "info",
+          title: "Shown title",
+          time: 0,
+          read: false,
+          balloon: false,
+          sticky: false,
+          group: "system",
+          logged: true,
+        },
+      ],
+    });
+    const items = useNotifications.getState().items;
+    expect(mutedNotificationTitle("k1", items)).toBe("Shown title");
+    expect(mutedNotificationTitle("gone", items)).toBe("gone");
   });
 });

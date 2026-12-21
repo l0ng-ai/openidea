@@ -1426,6 +1426,9 @@ pub struct NotificationSettings {
     pub terminal_threshold_seconds: u32,
     /// Group id → display; groups not listed use their default.
     pub groups: BTreeMap<String, NotificationGroupSettings>,
+    /// Notification ids muted via "Don't Show Again" (Settings › Notifications).
+    #[serde(default)]
+    pub muted: Vec<String>,
 }
 
 fn default_true() -> bool {
@@ -1450,6 +1453,7 @@ impl Default for NotificationSettings {
             terminal_completion: default_terminal_completion(),
             terminal_threshold_seconds: default_terminal_threshold_seconds(),
             groups: BTreeMap::new(),
+            muted: Vec::new(),
         }
     }
 }

@@ -18,7 +18,7 @@ import { ZOOM_LIMITS } from "@/platform/zoom";
 import { customSchemes } from "@/platform/colorScheme";
 import { formatTimestamp } from "@/platform/dateFormat";
 import { Button, Checkbox, IconButton, Input, List, Popup, type SelectOption, T } from "@/ui";
-import { NOTIFICATION_GROUPS } from "@/workbench/notificationStore";
+import { mutedNotificationTitle, NOTIFICATION_GROUPS, useNotifications } from "@/workbench/notificationStore";
 import {
   ColorSwatches,
   FormGroup,
@@ -1204,6 +1204,7 @@ const DISPLAY_OPTIONS: SelectOption<NotificationDisplay>[] = [
 function NotificationGroups() {
   const [groups, setGroups] = useSetting<Record<string, NotificationGroupValid>>("notifications.groups");
   const [muted, setMuted] = useSetting<string[]>("notifications.muted");
+  const notificationItems = useNotifications((s) => s.items);
   const query = useSearchQuery();
   const [selection, setSelection] = useState({ query: "", index: 0 });
   const matched = NOTIFICATION_GROUPS.findIndex((group) => labelMatches(group.title, query));
@@ -1262,7 +1263,9 @@ function NotificationGroups() {
           <ul className={styles.mutedNotificationList}>
             {muted.map((mutedId) => (
               <li key={mutedId} className={styles.mutedNotificationRow}>
-                <span className={styles.mutedNotificationId}>{mutedId}</span>
+                <span className={styles.mutedNotificationId} title={mutedId}>
+                  {mutedNotificationTitle(mutedId, notificationItems)}
+                </span>
                 <Button size="small" onClick={() => setMuted(muted.filter((x) => x !== mutedId))}>
                   <T>Restore</T>
                 </Button>
