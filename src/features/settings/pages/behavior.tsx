@@ -727,7 +727,7 @@ function AppIconRow() {
     error ??
     (wayland
       ? "On Wayland the desktop shows the launcher's icon, which this setting does not change"
-      : "Shown in the Dock or taskbar while OpenIDEA is running");
+      : "Shown in the Dock or taskbar instead of the installed icon, also while OpenIDEA is closed");
   return (
     <div className={styles.appIconGroup}>
       <Row label="App icon" hint={hint}>

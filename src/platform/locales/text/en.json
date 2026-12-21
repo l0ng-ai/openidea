@@ -721,7 +721,7 @@
   "Background & Reboot Survival": "Background & Reboot Survival",
   "App icon": "App icon",
   "Choose SVG…": "Choose SVG…",
-  "Shown in the Dock or taskbar while OpenIDEA is running": "Shown in the Dock or taskbar while OpenIDEA is running",
+  "Shown in the Dock or taskbar instead of the installed icon, also while OpenIDEA is closed": "Shown in the Dock or taskbar instead of the installed icon, also while OpenIDEA is closed",
   "On Wayland the desktop shows the launcher's icon, which this setting does not change": "On Wayland the desktop shows the launcher's icon, which this setting does not change",
   "The agent cannot read a path with both spaces and double quotes.": "The agent cannot read a path with both spaces and double quotes.",
   "This agent does not accept image attachments": "This agent does not accept image attachments",
