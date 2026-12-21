@@ -65,6 +65,7 @@ mod plugin_merge_editor;
 mod plugin_project_structure;
 mod plugin_project_view;
 mod plugin_refactoring;
+mod plugin_remote_events;
 mod plugin_rename;
 mod plugin_run_anything;
 mod plugin_run_output;

@@ -4636,6 +4636,28 @@ impl StoreData {
     }
 }
 
+fn decoration_font(font: bindings::openidea::plugin::decorations::DecorationFont) -> crate::DecorationFont {
+    use bindings::openidea::plugin::decorations as w;
+    crate::DecorationFont {
+        family: font.family.map(|f| match f {
+            w::DecorationFontFamily::Editor => crate::DecorationFontFamily::Editor,
+            w::DecorationFontFamily::Monospace => crate::DecorationFontFamily::Monospace,
+            w::DecorationFontFamily::Ui => crate::DecorationFontFamily::Ui,
+        }),
+        size_percent: font.size_percent,
+        weight: font.weight.map(|weight| match weight {
+            w::DecorationFontWeight::Normal => crate::DecorationFontWeight::Normal,
+            w::DecorationFontWeight::Medium => crate::DecorationFontWeight::Medium,
+            w::DecorationFontWeight::Semibold => crate::DecorationFontWeight::Semibold,
+            w::DecorationFontWeight::Bold => crate::DecorationFontWeight::Bold,
+        }),
+        style: font.style.map(|style| match style {
+            w::DecorationFontStyle::Normal => crate::DecorationFontStyle::Normal,
+            w::DecorationFontStyle::Italic => crate::DecorationFontStyle::Italic,
+        }),
+    }
+}
+
 impl bindings::openidea::plugin::decorations::Host for StoreData {
     fn set(
         &mut self,
@@ -4654,6 +4676,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                 colors: None,
                 actions: vec![],
                 label: None,
+                font: None,
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -4675,6 +4698,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                 colors: None,
                 actions: vec![],
                 label: None,
+                font: None,
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -4698,6 +4722,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                     .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
                 actions: vec![],
                 label: None,
+                font: None,
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -4734,6 +4759,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                     })
                     .collect(),
                 label: None,
+                font: None,
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -4762,6 +4788,74 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                         .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
                     actions: vec![],
                     label: Some(d.text),
+                    font: None,
+                }
+            })
+            .collect();
+        self.replace_decorations(path, set_id, items)
+    }
+    fn set_fonts(
+        &mut self,
+        path: String,
+        set_id: String,
+        items: Vec<bindings::openidea::plugin::decorations::FontDecoration>,
+    ) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("decorations.set-fonts", 26) {
+            return Ok(Err(to_wit(e)));
+        }
+        let items = items
+            .into_iter()
+            .map(|d| crate::Decoration {
+                range: core_range(d.range),
+                style: d.style,
+                hover: d.hover,
+                after: d.after,
+                markdown_hover: d.markdown_hover,
+                colors: d
+                    .colors
+                    .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
+                actions: d
+                    .actions
+                    .into_iter()
+                    .map(|a| crate::CardAction {
+                        icon: a.icon,
+                        label: a.label,
+                        tooltip: a.tooltip,
+                        command: a.command,
+                        argument: a.argument,
+                    })
+                    .collect(),
+                label: None,
+                font: d.font.map(decoration_font),
+            })
+            .collect();
+        self.replace_decorations(path, set_id, items)
+    }
+    fn set_label_fonts(
+        &mut self,
+        path: String,
+        set_id: String,
+        items: Vec<bindings::openidea::plugin::decorations::FontInlineLabel>,
+    ) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("decorations.set-label-fonts", 26) {
+            return Ok(Err(to_wit(e)));
+        }
+        let items = items
+            .into_iter()
+            .map(|d| {
+                let at = pos(d.position);
+                crate::Decoration {
+                    range: ide_core::Range::new(at, at),
+                    style: String::new(),
+                    hover: None,
+                    after: None,
+                    markdown_hover: None,
+                    colors: d
+                        .colors
+                        .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
+                    actions: vec![],
+                    label: Some(d.text),
+                    font: d.font.map(decoration_font),
                 }
             })
             .collect();

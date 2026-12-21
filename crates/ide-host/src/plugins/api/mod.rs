@@ -5478,6 +5478,15 @@ impl PluginApi {
         items
             .iter_mut()
             .for_each(|d| d.colors = d.colors.take().filter(|c| c.foreground.is_some() || c.background.is_some()));
+        // Typography (API 1.26): a size outside 50-200% is rejected; an empty override is dropped.
+        for item in &items {
+            if let Some(size) = item.font.as_ref().and_then(|f| f.size_percent)
+                && !(50..=200).contains(&size)
+            {
+                return Err(HostError::Invalid("decoration font size must be 50-200 percent".into()));
+            }
+        }
+        items.iter_mut().for_each(|d| d.font = d.font.take().filter(|f| !f.is_empty()));
         // Hover-card actions (API 1.21): bounded, and each command must be one the plugin declares.
         for item in &items {
             if item.actions.len() > 4 {
@@ -5514,9 +5523,11 @@ impl PluginApi {
         }) {
             return Err(HostError::Invalid("a label is 1-8 characters on one line".into()));
         }
-        // An item with its own colors (API 1.17) may leave the style empty, and so may a label.
+        // An item with its own colors (API 1.17) may leave the style empty, and so may a
+        // label or a typography override (API 1.26).
         items.retain(|d| {
-            decoration_style(&d.style) || (d.style.is_empty() && (d.colors.is_some() || d.label.is_some()))
+            decoration_style(&d.style)
+                || (d.style.is_empty() && (d.colors.is_some() || d.label.is_some() || d.font.is_some()))
         });
         if items.iter().any(|d| d.range.start > d.range.end) {
             return Err(HostError::Invalid("reversed decoration range".into()));

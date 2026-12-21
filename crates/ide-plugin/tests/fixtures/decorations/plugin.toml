@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Minimal plugin API 1.21 example: line-end labels with Markdown hover cards, their own colors and hover-card actions."
 authors = ["OpenIDEA contributors"]
 license = "Apache-2.0"
-engines.openidea = "^1.21"
+engines.openidea = "^1.26"
 wasm = "dist/plugin.wasm"
 activation = ["on-command:*"]
 
@@ -34,3 +34,15 @@ title = "Decorations: Continue"
 [[contributes.commands]]
 id = "clear"
 title = "Decorations: Clear"
+
+[[contributes.commands]]
+id = "fonts"
+title = "Decorations: Publish Typography"
+
+[[contributes.commands]]
+id = "label-fonts"
+title = "Decorations: Publish Label Typography"
+
+[[contributes.commands]]
+id = "fonts-bad"
+title = "Decorations: Publish Invalid Typography"

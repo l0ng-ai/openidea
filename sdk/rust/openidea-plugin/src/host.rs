@@ -633,6 +633,71 @@ mod imp {
             .collect::<Vec<_>>();
         wit::decorations::set_labels(path, set, &items).map_err(error)
     }
+    fn decoration_font_out(font: &DecorationFont) -> wit::decorations::DecorationFont {
+        use wit::decorations as w;
+        w::DecorationFont {
+            family: font.family.map(|family| match family {
+                DecorationFontFamily::Editor => w::DecorationFontFamily::Editor,
+                DecorationFontFamily::Monospace => w::DecorationFontFamily::Monospace,
+                DecorationFontFamily::Ui => w::DecorationFontFamily::Ui,
+            }),
+            size_percent: font.size_percent,
+            weight: font.weight.map(|weight| match weight {
+                DecorationFontWeight::Normal => w::DecorationFontWeight::Normal,
+                DecorationFontWeight::Medium => w::DecorationFontWeight::Medium,
+                DecorationFontWeight::Semibold => w::DecorationFontWeight::Semibold,
+                DecorationFontWeight::Bold => w::DecorationFontWeight::Bold,
+            }),
+            style: font.style.map(|style| match style {
+                DecorationFontStyle::Normal => w::DecorationFontStyle::Normal,
+                DecorationFontStyle::Italic => w::DecorationFontStyle::Italic,
+            }),
+        }
+    }
+    pub fn set_font_decorations(path: &str, set: &str, items: &[FontDecoration]) -> Result<(), Error> {
+        let items = items
+            .iter()
+            .map(|d| wit::decorations::FontDecoration {
+                range: range_out(d.range),
+                style: d.style.clone(),
+                hover: d.hover.clone(),
+                after: d.after.clone(),
+                markdown_hover: d.markdown_hover.clone(),
+                colors: d.colors.as_ref().map(|c| wit::decorations::DecorationColors {
+                    foreground: c.foreground.clone(),
+                    background: c.background.clone(),
+                }),
+                actions: d
+                    .actions
+                    .iter()
+                    .map(|a| wit::types::CardAction {
+                        icon: a.icon.clone(),
+                        label: a.label.clone(),
+                        tooltip: a.tooltip.clone(),
+                        command: a.command.clone(),
+                        argument: a.argument.clone(),
+                    })
+                    .collect(),
+                font: d.font.as_ref().map(decoration_font_out),
+            })
+            .collect::<Vec<_>>();
+        wit::decorations::set_fonts(path, set, &items).map_err(error)
+    }
+    pub fn set_font_labels(path: &str, set: &str, items: &[FontInlineLabel]) -> Result<(), Error> {
+        let items = items
+            .iter()
+            .map(|d| wit::decorations::FontInlineLabel {
+                position: wit::types::Position { line: d.position.line, character: d.position.character },
+                text: d.text.clone(),
+                colors: d.colors.as_ref().map(|c| wit::decorations::DecorationColors {
+                    foreground: c.foreground.clone(),
+                    background: c.background.clone(),
+                }),
+                font: d.font.as_ref().map(decoration_font_out),
+            })
+            .collect::<Vec<_>>();
+        wit::decorations::set_label_fonts(path, set, &items).map_err(error)
+    }
     pub fn clear_decorations(set: &str) -> Result<(), Error> {
         wit::decorations::clear(set).map_err(error)
     }
@@ -3328,6 +3393,18 @@ pub fn set_actionable_decorations(path: &str, set: &str, items: &[ActionableDeco
 /// set ids as [`set_decorations`].
 pub fn set_inline_labels(path: &str, set: &str, items: &[InlineLabel]) -> Result<(), Error> {
     imp::set_inline_labels(path, set, items)
+}
+/// Replace a file's editor decorations with typography overrides (API 1.26). Unset
+/// dimensions keep the decoration's normal styling; `size_percent` is 50-200.
+/// Requires project.read; the same limits and set ids as [`set_decorations`].
+pub fn set_font_decorations(path: &str, set: &str, items: &[FontDecoration]) -> Result<(), Error> {
+    imp::set_font_decorations(path, set, items)
+}
+/// Replace a file's inline labels with typography overrides (API 1.26). The label
+/// text uses `font`; the characters under it are unchanged. Requires project.read;
+/// the same limits and set ids as [`set_decorations`].
+pub fn set_font_labels(path: &str, set: &str, items: &[FontInlineLabel]) -> Result<(), Error> {
+    imp::set_font_labels(path, set, items)
 }
 /// Clear this plugin's editor decoration set in all projects. Requires project.read.
 pub fn clear_decorations(set: &str) -> Result<(), Error> {

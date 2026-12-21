@@ -570,3 +570,40 @@ host::set_file_decoration(&path, "status", &FileDecoration {
   metadata. Disabling, unloading or a crash withdraws them; idle reclaim keeps them.
 
 A blame plugin, for example, turns `Project::vcs_blame` into end-of-line decorations.
+
+API 1.26 adds typography overrides through `host::set_font_decorations` and
+`host::set_font_labels` (WIT `decorations.set-fonts` and `decorations.set-label-fonts`,
+requiring `project.read`):
+
+```rust
+use openidea_plugin::{
+    DecorationFont, DecorationFontFamily, DecorationFontStyle, DecorationFontWeight, FontDecoration, Position,
+    Range, host,
+};
+
+let at = Position::new(3, 20);
+host::set_font_decorations(&path, "blame", &[FontDecoration {
+    range: Range::new(at, at),
+    style: "muted".into(),
+    hover: Some("Ada · 1a2b3c4d".into()),
+    after: Some("  Ada · 1a2b3c4d".into()),
+    markdown_hover: None,
+    colors: None,
+    actions: vec![],
+    font: Some(DecorationFont {
+        family: Some(DecorationFontFamily::Editor),
+        size_percent: Some(90),
+        weight: Some(DecorationFontWeight::Medium),
+        style: Some(DecorationFontStyle::Italic),
+    }),
+}])?;
+```
+
+- `family` is `editor`, `monospace` or `ui`; `size_percent` is 50–200 (percent of the
+  editor font size); `weight` is `normal`, `medium`, `semibold` or `bold`; `style` is
+  `normal` or `italic`. Unset dimensions keep the normal styling.
+- An empty `font` override is dropped; a size outside 50–200 rejects the call and stores
+  nothing. An item may leave `style` empty when it carries colors or a font.
+- `set_font_labels` applies the font to the inline label text only; the characters under
+  it are unchanged. Set ids, limits and `clear_decorations` are shared with the other
+  decoration functions.

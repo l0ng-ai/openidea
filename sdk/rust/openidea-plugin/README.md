@@ -42,6 +42,18 @@ merge editor's Apply does; it fails with `Error::Invalid` for a file outside
 the project or not in conflict. `MockHost::set_conflicts` and
 `MockHost::resolved_conflicts` cover it in tests.
 
+## Typography overrides (API 1.26)
+
+`host::set_font_decorations(path, set, &[FontDecoration])` and
+`host::set_font_labels(path, set, &[FontInlineLabel])` publish editor
+decorations and inline labels with a `DecorationFont { family, size_percent,
+weight, style }`. `family` is `Editor`, `Monospace` or `Ui`; `size_percent` is
+50–200; `weight` is `Normal`, `Medium`, `Semibold` or `Bold`; `style` is
+`Normal` or `Italic`. Unset dimensions keep normal styling, empty overrides are
+dropped, and a size outside 50–200 fails the call. Set ids and limits are
+shared with the other decoration functions. Requires `project.read` and
+`engines.openidea = "^1.26"`.
+
 ## Background document edits
 
 `host::subscribe_paths("document-changed", &["src/**/*.md"])` delivers each
