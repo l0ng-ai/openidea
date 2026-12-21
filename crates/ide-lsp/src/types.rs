@@ -351,6 +351,10 @@ pub struct SemanticTokens {
     pub data: Vec<u32>,
     pub token_types: Vec<String>,
     pub token_modifiers: Vec<String>,
+    /// The server can't send the whole file's tokens (gopls refuses files over 100 KB): `data`
+    /// is empty, and the editor asks `lsp_semantic_tokens_range` for the lines it shows.
+    #[serde(default)]
+    pub by_range: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]

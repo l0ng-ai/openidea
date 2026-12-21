@@ -2349,7 +2349,23 @@ pub async fn vcs_revert_resolved(host: &Host, window: &str, paths: Vec<PathBuf>)
 pub async fn vcs_mark_resolved(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<()> {
     host.require_trust(window)?;
     let project = host.project(window)?;
-    blocking(move || per_backend(&project, &paths, Some("Mark resolved"), |b, paths| b.mark_resolved(paths))).await
+    blocking(move || mark_resolved(&project, &paths)).await
+}
+
+fn mark_resolved(project: &Project, paths: &[PathBuf]) -> IdeResult<()> {
+    per_backend(project, paths, Some("Mark resolved"), |b, paths| b.mark_resolved(paths))
+}
+
+/// [`vcs_mark_resolved`] for a plugin's merge editor (`vcs.mark-resolved`, API 1.26): one file,
+/// which must be in conflict, so the call can't stage other changes.
+pub(crate) fn mark_conflict_resolved(project: &Project, path: &Path) -> IdeResult<()> {
+    let paths = [path.to_path_buf()];
+    let status = project.with_backend_of(path, |b| b.status_paths(&paths))?;
+    let conflicted = |kind: Option<ChangeKind>| kind == Some(ChangeKind::Conflicted);
+    if !status.iter().any(|s| s.path.0 == path && (conflicted(s.staged) || conflicted(s.unstaged))) {
+        return Err(ide_core::IdeError::invalid(format!("{} is not in conflict", path.display())));
+    }
+    mark_resolved(project, &paths)
 }
 
 /// The conflicts of `path` the merge editor does not show (property and tree conflicts of

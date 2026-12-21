@@ -457,6 +457,41 @@ pub(crate) fn base_text(
     Ok(then.map(|entry| worktree::decode(path, &entry.bytes)))
 }
 
+/// Pre-task content of `path` for recorded-change inspection in a non-Git working copy: returns
+/// only the saved baseline copy when present (never fails on expired/missing checkpoints).
+pub(crate) fn before_text(
+    wc: &dyn Backend,
+    path: &Path,
+    before: &BTreeMap<String, Stamp>,
+    saved: Option<&Path>,
+) -> IdeResult<Option<String>> {
+    let abs = worktree::normalize_lexical(path);
+    let rel = worktree::rel_in(wc.root(), &abs)?;
+    if matches!(before.get(&rel), Some(Some(_))) {
+        return Ok(saved
+            .and_then(|dir| worktree::saved_copy(dir, &rel))
+            .filter(|entry| !entry.is_link())
+            .map(|entry| worktree::decode(&abs, &entry.bytes)));
+    }
+    Ok(None)
+}
+
+/// Checks whether a pre-task saved copy exists for each `rel` in a non-Git working copy.
+pub(crate) fn before_availability(
+    rel_paths: &[String],
+    before: &BTreeMap<String, Stamp>,
+    saved: Option<&Path>,
+) -> BTreeMap<String, bool> {
+    rel_paths
+        .iter()
+        .map(|rel| {
+            let has =
+                matches!(before.get(rel), Some(Some(_))) && saved.is_some_and(|dir| worktree::has_saved_copy(dir, rel));
+            (rel.clone(), has)
+        })
+        .collect()
+}
+
 /// Adds to the task's baseline the files a turn changed that it has no copy of yet, as the turn
 /// found them: what to add to `before`, the copies saved in `into`.
 pub(crate) fn keep_task_start(

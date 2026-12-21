@@ -447,6 +447,11 @@ fn read_chunk(buf: &[u8], mode: ProfileMode, out: &mut Samples) -> Result<usize>
 
 /// Adds the samples of `mode` in the recording `bytes` to `b`. Returns the smallest line each
 /// method was sampled at (1-based), by frame name.
+/// Whether `bytes` start like a flight recording.
+pub(crate) fn is_recording(bytes: &[u8]) -> bool {
+    bytes.starts_with(MAGIC)
+}
+
 pub(crate) fn add_recording(b: &mut TreeBuilder, bytes: &[u8], mode: ProfileMode) -> Result<HashMap<String, u32>> {
     if !bytes.starts_with(MAGIC) {
         return Err("no JFR header".into());
@@ -456,9 +461,13 @@ pub(crate) fn add_recording(b: &mut TreeBuilder, bytes: &[u8], mode: ProfileMode
     while pos < bytes.len() {
         match read_chunk(&bytes[pos..], mode, &mut samples) {
             Ok(size) => pos += size,
-            // A later chunk cut short (a JVM ended while writing): keep what came before.
+            // A later chunk cut short (a JVM ended while writing, a copy made while it recorded):
+            // keep what came before, and say what was dropped.
             Err(e) if pos > 0 => {
-                tracing::debug!("JFR chunk at {pos}: {e}");
+                tracing::warn!(
+                    "JFR recording: dropped the {} bytes from offset {pos}, a chunk that cannot be read: {e}",
+                    bytes.len() - pos
+                );
                 break;
             }
             Err(e) => return Err(e),

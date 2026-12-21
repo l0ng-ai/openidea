@@ -333,6 +333,10 @@ pub enum PluginEvent {
     EditorOpen { path: ide_core::IpcPath, selection: Option<ide_core::Range>, as_text: bool },
     /// Change selection or scrolling only in this window's already open editor.
     EditorRanges { path: ide_core::IpcPath, ranges: Vec<ide_core::Range>, reveal: bool },
+    /// A plugin's merge editor marked `path` resolved (`vcs.mark-resolved`, API 1.26): refresh
+    /// and go back to the Conflicts dialog, as after the built-in merge editor's Apply.
+    #[serde(rename_all = "camelCase")]
+    ConflictResolved { plugin_id: String, path: ide_core::IpcPath },
     /// A bounded output channel snapshot, or withdrawal when the plugin stops.
     #[serde(rename_all = "camelCase")]
     OutputChanged { plugin_id: String, channel: String, text: Option<String> },
@@ -557,6 +561,7 @@ impl PluginEvent {
             | Self::ViewBadgeChanged { plugin_id, .. }
             | Self::OpenSettings { plugin_id, .. }
             | Self::CommitRequested { plugin_id, .. }
+            | Self::ConflictResolved { plugin_id, .. }
             | Self::ClipboardRequested { plugin_id, .. } => Some(plugin_id),
             Self::RunTargetsChanged
             | Self::CommandsChanged

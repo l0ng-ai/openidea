@@ -15,7 +15,7 @@ import {
 } from "@codemirror/state";
 import { EditorView, ViewPlugin, keymap, type ViewUpdate } from "@codemirror/view";
 import { history, historyKeymap, undoDepth } from "@codemirror/commands";
-import type { Diagnostic, MergeSides } from "@/bindings";
+import type { Diagnostic, MergeSides, MergeVersions } from "@/bindings";
 import { embeddedEditorExtensions, scrollbarMarks, type ScrollbarMark } from "@/editor/api";
 import { setFindOpen } from "@/editor/core/cm/find";
 import { FindPanel, searchAgain, seedFind, type FindTarget } from "@/editor/core/view/FindBar";
@@ -89,9 +89,10 @@ import {
   type MergeSummary,
 } from "./mergeModel";
 import { MergeFooter, MergeToolbar } from "./MergeToolbar";
+import { conflictStateInVcs, trackMountedMergeEditor } from "./mergeSync";
 import { baseName } from "./model";
 import { errorMessage, runOp, writeFileText } from "./ops";
-import { refreshNow, repoOf, vcsKindOf } from "./store";
+import { refreshNow, repoOf, useVcs, vcsKindOf, type VcsState } from "./store";
 import styles from "./MergeEditor.module.css";
 
 import type { MergeData } from "./mergeKind";
@@ -148,6 +149,42 @@ const NO_LANGUAGE: Extension = [];
 
 type MergePane = MergeSide | "result";
 type FindWatcher = (u: { docChanged: boolean; selectionSet: boolean }) => void;
+type ExternalResolution = "closed" | "dirty" | "changed" | null;
+type LoadedMergeState = {
+  ours: string;
+  theirs: string;
+  base: string | null;
+  sides: MergeSides;
+};
+
+function isBinaryConflict(v: MergeVersions): boolean {
+  return !!v.binary || [v.base, v.ours, v.theirs].some((text) => text?.includes("\0"));
+}
+
+function hasNoConflictStages(v: MergeVersions, binaryContent: boolean): boolean {
+  return !binaryContent && v.base === null && v.ours === null && v.theirs === null;
+}
+
+function sameMergeSides(a: MergeSides, b: MergeSides): boolean {
+  return (
+    a.operation === b.operation &&
+    a.reversed === b.reversed &&
+    a.branch === b.branch &&
+    a.commit === b.commit &&
+    a.otherBranch === b.otherBranch
+  );
+}
+
+function sameConflictVersions(loaded: LoadedMergeState | null, v: MergeVersions, binaryContent: boolean): boolean {
+  return (
+    !binaryContent &&
+    loaded !== null &&
+    loaded.base === v.base &&
+    loaded.ours === (v.ours ?? "") &&
+    loaded.theirs === (v.theirs ?? "") &&
+    sameMergeSides(loaded.sides, v.sides)
+  );
+}
 
 const FIND_ACTIONS = ["find.inFile", "find.replaceInFile", "find.next", "find.previous"];
 const RESULT_DIAGNOSTICS_DELAY = 400;
@@ -263,12 +300,8 @@ function isStrokeOf(e: React.KeyboardEvent, actionId: string): boolean {
 
 export function MergeEditor({ input }: { input: EditorInput }) {
   const { path } = input.data as MergeData;
-  const [state, setState] = useState<{
-    ours: string;
-    theirs: string;
-    base: string | null;
-    sides: MergeSides;
-  } | null>(null);
+  const [state, setState] = useState<LoadedMergeState | null>(null);
+  const stateRef = useRef<LoadedMergeState | null>(null);
   const [binary, setBinary] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lang, setLang] = useState<Extension | null>(null);
@@ -276,7 +309,21 @@ export function MergeEditor({ input }: { input: EditorInput }) {
   const [autoApply, setAutoApply] = useState(readAutoApply);
   const [resolveImports, setResolveImports] = useState(readResolveImports);
   const [resolved, setResolved] = useState(false);
+  const [externalResolution, setExternalResolution] = useState<ExternalResolution>(null);
+  const externalResolutionRef = useRef<ExternalResolution>(null);
+  const setLoadedState = useCallback((next: LoadedMergeState | null) => {
+    stateRef.current = next;
+    setState(next);
+  }, []);
+  const setExternalState = useCallback((next: ExternalResolution) => {
+    externalResolutionRef.current = next;
+    setExternalResolution(next);
+  }, []);
+  const stale = externalResolution !== null;
   const accepting = useRef(false);
+  const resolving = useRef(false);
+  const resolvedRef = useRef(false);
+  const loadSeq = useRef(0);
   const paneId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
   const { surfaceKey: fontZoomKey, fontZoom } = useDiffFontZoomSurface(rootRef, {
@@ -364,31 +411,141 @@ export function MergeEditor({ input }: { input: EditorInput }) {
   const txt = useTxTemplate();
   const titles = mergeTitles(state?.sides);
 
-  const load = useCallback(async () => {
-    try {
-      const v = await call(commands.vcsConflictVersions(path));
-      const binaryContent = !!v.binary || [v.base, v.ours, v.theirs].some((text) => text?.includes("\0"));
-      setBinary(binaryContent);
-      setError(null);
-      if (binaryContent) {
-        setState(null);
-        return;
+  const load = useCallback(
+    async (cancelled?: () => boolean) => {
+      const seq = ++loadSeq.current;
+      try {
+        const v = await call(commands.vcsConflictVersions(path));
+        if (seq !== loadSeq.current || cancelled?.()) return;
+        const binaryContent = isBinaryConflict(v);
+        if (hasNoConflictStages(v, binaryContent)) {
+          setError(null);
+          const view = resultView.current;
+          if (view && undoDepth(view.state) > 0) {
+            setExternalState("dirty");
+          } else {
+            setBinary(false);
+            setLoadedState(null);
+            setExternalState("closed");
+            void editorService().closeInput?.(input.key);
+          }
+          return;
+        }
+        setExternalState(null);
+        setBinary(binaryContent);
+        setError(null);
+        if (binaryContent) {
+          setLoadedState(null);
+          return;
+        }
+        setLoadedState({
+          ours: v.ours ?? "",
+          theirs: v.theirs ?? "",
+          base: v.base,
+          sides: v.sides,
+        });
+      } catch (e) {
+        if (seq !== loadSeq.current || cancelled?.()) return;
+        setBinary(false);
+        setError(errorMessage(e));
       }
-      setState({
-        ours: v.ours ?? "",
-        theirs: v.theirs ?? "",
-        base: v.base,
-        sides: v.sides,
-      });
-    } catch (e) {
-      setBinary(false);
-      setError(errorMessage(e));
-    }
-  }, [path]);
+    },
+    [input.key, path, setExternalState, setLoadedState],
+  );
+
+  useEffect(() => trackMountedMergeEditor(input.key), [input.key]);
 
   useEffect(() => {
-    void Promise.resolve().then(load);
+    let cancelled = false;
+    void Promise.resolve().then(() => load(() => cancelled));
+    return () => {
+      cancelled = true;
+    };
   }, [load]);
+
+  useEffect(() => {
+    let alive = true;
+    const recheck = async () => {
+      const seq = ++loadSeq.current;
+      try {
+        const v = await call(commands.vcsConflictVersions(path));
+        if (!alive || seq !== loadSeq.current) return;
+        const binaryContent = isBinaryConflict(v);
+        if (hasNoConflictStages(v, binaryContent)) {
+          const view = resultView.current;
+          if (view && undoDepth(view.state) > 0) {
+            setExternalState("dirty");
+          } else {
+            setBinary(false);
+            setLoadedState(null);
+            setExternalState("closed");
+            void editorService().closeInput?.(input.key);
+          }
+          return;
+        }
+        if (sameConflictVersions(stateRef.current, v, binaryContent)) {
+          setExternalState(null);
+          return;
+        }
+        const view = resultView.current;
+        if (view && undoDepth(view.state) > 0) {
+          setExternalState("changed");
+        } else {
+          setExternalState(null);
+          setError(null);
+          setBinary(binaryContent);
+          setLoadedState(
+            binaryContent
+              ? null
+              : {
+                  ours: v.ours ?? "",
+                  theirs: v.theirs ?? "",
+                  base: v.base,
+                  sides: v.sides,
+                },
+          );
+        }
+      } catch {
+        if (!alive || seq !== loadSeq.current) return;
+        setExternalState("changed");
+      }
+    };
+    const sync = (vcs: VcsState) => {
+      if (!alive) return;
+      const conflict = conflictStateInVcs(vcs, path);
+      if (conflict === "unknown") return;
+      if (conflict === "conflicted") {
+        if (externalResolutionRef.current === "dirty") void recheck();
+        return;
+      }
+      if (resolvedRef.current || resolving.current || accepting.current) return;
+      loadSeq.current++;
+      const view = resultView.current;
+      if (view && undoDepth(view.state) > 0) {
+        setExternalState("dirty");
+      } else {
+        setExternalState("closed");
+        void editorService().closeInput?.(input.key);
+      }
+    };
+    const off = useVcs.subscribe((next, prev) => {
+      if (
+        next.byPath !== prev.byPath ||
+        next.roots !== prev.roots ||
+        next.statusLoaded !== prev.statusLoaded ||
+        next.available !== prev.available
+      ) {
+        sync(next);
+      }
+    });
+    if (conflictStateInVcs(useVcs.getState(), path) === "resolved") {
+      void Promise.resolve().then(() => sync(useVcs.getState()));
+    }
+    return () => {
+      alive = false;
+      off();
+    };
+  }, [input.key, path, setExternalState, setLoadedState]);
   // From a side's first line (hashbang-only scripts): the file on disk may start with a conflict marker.
   const firstLine = state ? firstLineOf(state.ours || state.theirs) : undefined;
   useEffect(() => {
@@ -566,6 +723,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
   };
 
   const closeResolved = async () => {
+    resolvedRef.current = true;
     setResolved(true);
     await refreshNow();
     await editorService().closeInput?.(input.key);
@@ -574,22 +732,27 @@ export function MergeEditor({ input }: { input: EditorInput }) {
 
   /** Saves the edited merge result as text and marks the conflict resolved (`git add`, `svn resolve`). */
   const writeResolved = async (text: string) => {
-    const ok = await runOp(
-      tx`Resolve ${baseName(path)}`,
-      async () => {
-        await writeFileText(path, text, { save: true, exact: true });
-        // Git stages the result; another system marks the file resolved (`svn resolve`).
-        await call(vcsKindOf(repoOf(path)) === "git" ? commands.vcsStage([path]) : commands.vcsMarkResolved([path]));
-        return true;
-      },
-      { success: tx`${baseName(path)}: conflicts resolved` },
-    );
-    if (ok) await closeResolved();
+    resolving.current = true;
+    try {
+      const ok = await runOp(
+        tx`Resolve ${baseName(path)}`,
+        async () => {
+          await writeFileText(path, text, { save: true, exact: true });
+          // Git stages the result; another system marks the file resolved (`svn resolve`).
+          await call(vcsKindOf(repoOf(path)) === "git" ? commands.vcsStage([path]) : commands.vcsMarkResolved([path]));
+          return true;
+        },
+        { success: tx`${baseName(path)}: conflicts resolved` },
+      );
+      if (ok) await closeResolved();
+    } finally {
+      resolving.current = false;
+    }
   };
 
   const apply = async () => {
     const v = resultView.current;
-    if (!v) return;
+    if (!v || stale) return;
     const remaining = unresolved(v.state).length;
     if (
       remaining > 0 &&
@@ -615,7 +778,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
 
   /** Accept Yours / Accept Theirs: that version as it is, whatever was done in the result. */
   const acceptSide = async (side: MergeSide) => {
-    if ((!state && !binary) || accepting.current) return;
+    if ((!state && !binary) || accepting.current || stale) return;
     accepting.current = true;
     try {
       if (
@@ -713,10 +876,13 @@ export function MergeEditor({ input }: { input: EditorInput }) {
   };
 
   const enabled = (id: MergeCommand) => {
-    if (id === "reload" || id === "cancel") return !resolved;
-    if (binary && !resolved) return id === "acceptYours" || id === "acceptTheirs";
+    if (id === "cancel") return !resolved;
+    if (id === "reload") return !resolved && externalResolution !== "dirty" && externalResolution !== "closed";
+    if (resolved) return false;
+    if (stale && (id === "apply" || id === "acceptYours" || id === "acceptTheirs")) return false;
+    if (binary) return id === "acceptYours" || id === "acceptTheirs";
     const v = resultView.current;
-    if (!v || error || resolved) return false;
+    if (!v || error) return false;
     const available = summarize(v.state);
     switch (id) {
       case "applyLeft":
@@ -951,21 +1117,30 @@ export function MergeEditor({ input }: { input: EditorInput }) {
     },
   };
 
-  if (error)
-    return (
-      <div ref={rootRef} className={styles.message} {...focusProps}>
-        {error}
-        <Button onClick={() => void executeAction("merge.reload")}>
-          <T>Retry</T>
-        </Button>
-      </div>
-    );
   if (resolved)
     return (
       <div className={styles.message}>
         {tx`${baseName(path)} has been resolved and staged.`}
         <Button onClick={() => void editorService().openFile(path, { focus: true })}>
           <T>Open File</T>
+        </Button>
+      </div>
+    );
+  if (externalResolution === "closed")
+    return (
+      <div className={styles.message}>
+        {tx`${baseName(path)} has no merge conflicts.`}
+        <Button onClick={() => void editorService().openFile(path, { focus: true })}>
+          <T>Open File</T>
+        </Button>
+      </div>
+    );
+  if (error)
+    return (
+      <div ref={rootRef} className={styles.message} {...focusProps}>
+        {error}
+        <Button onClick={() => void executeAction("merge.reload")}>
+          <T>Retry</T>
         </Button>
       </div>
     );
@@ -1000,8 +1175,45 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       onKeyDownCapture={navigation.interrupt}
       onKeyDown={onKeyDown}
     >
-      <MergeToolbar summary={summary} step={goto} run={(c) => void runAction(c)} />
-      {state && lang !== null && summary !== NOTHING_LEFT && !summary.pending && (
+      <MergeToolbar
+        summary={summary}
+        step={goto}
+        run={(c) => void runAction(c)}
+        stale={externalResolution === "changed" ? "changed" : stale ? "resolved" : undefined}
+      />
+      {(externalResolution === "dirty" || externalResolution === "changed") && (
+        <div className={styles.stale} role="status">
+          <span className={styles.processedText}>
+            {externalResolution === "changed" ? (
+              <T>Merge conflicts changed on disk.</T>
+            ) : (
+              <T>This file no longer has merge conflicts.</T>
+            )}
+          </span>
+          <div className={styles.staleActions}>
+            {externalResolution === "changed" && (
+              <button type="button" className={styles.processedLink} onClick={() => void runAction("reload")}>
+                <T>Discard and Reload</T>
+              </button>
+            )}
+            <button
+              type="button"
+              className={styles.processedLink}
+              onClick={() => void editorService().openFile(path, { focus: true })}
+            >
+              <T>Open File</T>
+            </button>
+            <button
+              type="button"
+              className={styles.processedLink}
+              onClick={() => void editorService().closeInput?.(input.key)}
+            >
+              <T>Discard and Close</T>
+            </button>
+          </div>
+        </div>
+      )}
+      {!stale && state && lang !== null && summary !== NOTHING_LEFT && !summary.pending && (
         <div className={styles.processed} role="status">
           <span className={styles.processedText}>
             <T>All changes have been processed.</T>
@@ -1077,7 +1289,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
           </SplitPanel>
         </SplitGroup>
       </div>
-      <MergeFooter run={(c) => void runAction(c)} />
+      <MergeFooter run={(c) => void runAction(c)} disabled={stale} />
     </div>
   );
 }

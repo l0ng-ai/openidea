@@ -16,6 +16,7 @@ agent_automation_save                        trusted            project_host bin
 agent_automation_set_enabled                 trusted            project_host bindings async
 agent_automation_snapshot                    always             project_host bindings async
 agent_base_text                              trusted            project_host bindings async
+agent_before_text                            trusted            project_host bindings async
 agent_cancel                                 always             project_host bindings sync
 agent_changes                                trusted            project_host bindings async
 agent_checkout_branch                        trusted            project_host bindings async
@@ -81,6 +82,7 @@ agent_probe                                  trusted            project_host bin
 agent_prompt                                 trusted            project_host bindings async
 agent_providers                              trusted            project_host bindings async
 agent_reconcile_interrupted                  trusted            project_host bindings async
+agent_recorded_changes                       trusted            project_host bindings async
 agent_refresh_models                         trusted            project_host bindings async
 agent_refresh_usage_limits                   trusted            project_host bindings async
 agent_registry_install                       always             project_host bindings async
@@ -594,6 +596,7 @@ lsp_restart                                  outside_project    project_host bin
 lsp_restart_named                            trusted            project_host bindings async
 lsp_restore_revision                         trusted            project_host bindings sync
 lsp_semantic_tokens                          trusted_file       project_host bindings async
+lsp_semantic_tokens_range                    trusted_file       project_host bindings async
 lsp_servers                                  always             project_host bindings sync
 lsp_signature_help                           trusted_file       project_host bindings async
 lsp_signature_info                           trusted_file       project_host bindings async
@@ -917,6 +920,7 @@ sdk_php_effective                            trusted            project_host bin
 sdk_php_language_level                       trusted            project_host bindings async
 sdk_php_xdebug                               outside_restricted project_host bindings async
 sdk_project_libraries                        trusted            project_host bindings async
+sdk_python_add_package                       trusted            project_host bindings async
 sdk_python_create_venv                       outside_restricted project_host bindings async
 sdk_python_effective                         trusted            project_host bindings async
 sdk_python_hatch_envs                        outside_restricted project_host bindings async

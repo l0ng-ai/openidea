@@ -66,6 +66,7 @@ import {
   maybeDatabaseService,
   maybeEditorService,
   maybeHttpClientEnvironmentService,
+  notifyMergeResolved,
   onHttpEnvironmentChanged,
   registerStatusItem,
 } from "@/workbench/contributions";
@@ -1007,6 +1008,9 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       return true;
     case "consoleLinksChanged":
       setPluginConsoleLinks(e.pluginId, e.rules);
+      return true;
+    case "conflictResolved":
+      notifyMergeResolved(e.path);
       return true;
     case "editorOpen": {
       const r = e.selection;

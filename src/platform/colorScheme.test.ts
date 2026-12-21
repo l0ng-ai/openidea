@@ -444,6 +444,39 @@ describe("color schemes", () => {
     expect(resolvedAttribute("dark", "pyKeyword")).toMatchObject({ foreground: "#cf8e6d" });
   });
 
+  it("offers IntelliJ's JSON page and scopes its overrides to JSON editors", () => {
+    expect(
+      ATTRIBUTES.filter((a) => a.path[0] === "JSON")
+        .map((a) => a.name)
+        .sort(),
+    ).toEqual([
+      "Braces",
+      "Brackets",
+      "Colon",
+      "Comma",
+      "Invalid escape sequence",
+      "Keyword",
+      "Number",
+      "Property key",
+      "String",
+      "Valid escape sequence",
+    ]);
+    // A shared token stays on the Language Defaults colour until overridden, and only in JSON editors.
+    const keyword = schemeCss("dark", { dark: { jsonKeyword: { foreground: "#224466" } } });
+    expect(keyword).toContain('.cm-editor[data-language="JSON"]');
+    expect(keyword.slice(keyword.indexOf('.cm-editor[data-language="JSON"]'))).toContain(
+      "--syn-keyword: #224466 !important",
+    );
+    expect(keyword.slice(0, keyword.indexOf('.cm-editor[data-language="JSON"]'))).not.toContain("#224466");
+    // The punctuation and the property key have tokens of their own, so they recolour apart from the generic ones.
+    const colon = schemeCss("dark", { dark: { jsonColon: { foreground: "#aa0000" } } });
+    expect(colon).toContain("--syn-json-colon: #aa0000 !important");
+    expect(ATTRIBUTES.find((a) => a.id === "jsonPropertyKey")).toMatchObject({
+      token: "json-property-key",
+      inherit: "property",
+    });
+  });
+
   it("re-resolves Python fallback tokens inside the Python block, as PY.METHOD_CALL falls back to PY.FUNCTION_CALL", () => {
     const block = (css: string) => css.slice(css.indexOf('.cm-editor[data-language="Python"]'));
     // `--syn-python-method-call: var(--syn-function-call)` is computed on :root; the Python block re-declares it.

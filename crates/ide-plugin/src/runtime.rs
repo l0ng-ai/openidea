@@ -23,6 +23,7 @@ use crate::wit_host::completion_list_bindings::exports::openidea::plugin::comple
 use crate::wit_host::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider as wit_cr;
 use crate::wit_host::hover_actions_bindings::exports::openidea::plugin::hover_actions as wit_hia;
 use crate::wit_host::injections_bindings::exports::openidea::plugin::injections as wit_inj;
+use crate::wit_host::inline_suggestions_bindings::exports::openidea::plugin::inline_suggestions_provider as wit_is;
 use crate::wit_host::language_features_bindings::exports::openidea::plugin::language_features as wit_lf;
 use crate::wit_host::project_view_bindings::exports::openidea::plugin::project_view_provider as wit_pvp;
 use crate::wit_host::rename_bindings::exports::openidea::plugin::rename_provider as wit_rename;
@@ -662,6 +663,9 @@ pub trait HostApi: Send + Sync {
     fn vcs_roots(&self, root: &Path) -> Result<Vec<String>, HostError>;
     fn vcs_repository_at(&self, root: &Path, path: &str) -> Result<Option<crate::RepositoryInfo>, HostError>;
     fn vcs_fetch(&self, root: &Path, cancel: &CancellationToken) -> Result<(), HostError>;
+    /// Marks conflicted `path` (resolved inside the project) resolved and tells `client`'s
+    /// window, or every window, to refresh its conflicts (API 1.26).
+    fn vcs_mark_resolved(&self, client: Option<&str>, root: &Path, path: &Path) -> Result<(), HostError>;
     /// The commit being prepared in `client`'s window (`None`: no repository),
     /// waiting for the window until `cancel` fires.
     fn pending_commit(
@@ -1365,6 +1369,7 @@ struct Exports {
     search: Option<wit_search::Guest>,
     hover_actions: Option<wit_hia::Guest>,
     completion_list: Option<wit_cl::Guest>,
+    inline_suggestions: Option<wit_is::Guest>,
     completion_resolve: Option<wit_cr::Guest>,
     rename: Option<wit_rename::Guest>,
     run_configurations: Option<wit_configs::Guest>,
@@ -1374,6 +1379,8 @@ struct Exports {
     mcp: Option<crate::wit_host::mcp_bindings::exports::openidea::plugin::mcp_provider::Guest>,
 }
 
+/// Most ghost text variants one plugin may return (more are dropped).
+const MAX_INLINE_SUGGESTIONS: usize = 8;
 /// Most results one syntax call may return (more are dropped).
 const MAX_SYNTAX_ITEMS: usize = 200_000;
 /// Most HTML one `rendered-doc` provider may return (API 1.25).
@@ -1575,6 +1582,7 @@ impl Runtime {
         let project_view_indices = wit_pvp::GuestIndices::new(&pre).ok();
         let hover_actions_indices = wit_hia::GuestIndices::new(&pre).ok();
         let completion_list_indices = wit_cl::GuestIndices::new(&pre).ok();
+        let inline_suggestions_indices = wit_is::GuestIndices::new(&pre).ok();
         let completion_resolve_indices = wit_cr::GuestIndices::new(&pre).ok();
         let rename_indices = wit_rename::GuestIndices::new(&pre).ok();
         let configs_indices = wit_configs::GuestIndices::new(&pre).ok();
@@ -1661,6 +1669,8 @@ impl Runtime {
             hover_actions_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let completion_list =
             completion_list_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
+        let inline_suggestions =
+            inline_suggestions_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let completion_resolve =
             completion_resolve_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let rename = rename_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
@@ -1698,6 +1708,7 @@ impl Runtime {
                 search,
                 hover_actions,
                 completion_list,
+                inline_suggestions,
                 completion_resolve,
                 rename,
                 run_configurations,
@@ -2271,18 +2282,39 @@ impl Runtime {
             .map_err(|e| CallError::Guest(e.into()))
     }
 
+    /// Ghost text variants, best first: `inline-suggestions-provider` (API 1.26) when
+    /// exported, else `providers.inline-completion`'s one suggestion.
     pub fn provide_inline_completion(
         &mut self,
         doc: &ProviderDocument,
         at: ide_core::Pos,
         timeout: Duration,
-    ) -> Result<Option<InlineSuggestion>, CallError> {
-        let d = doc_to_wit(doc);
-        let s = self.provider_call(&doc.path, timeout, |p, s| p.call_inline_completion(s, &d, pos_to_wit(at)))?;
-        Ok(s.map(|s| InlineSuggestion {
-            insert_text: clip(s.insert_text, 64 << 10),
-            replace: s.replace.map(range_from_wit),
-        }))
+    ) -> Result<Vec<InlineSuggestion>, CallError> {
+        let found: Vec<_> = if self.exports.inline_suggestions.is_some() {
+            let d = wit_is::Document {
+                path: to_ipc(&doc.path),
+                language: doc.language.clone(),
+                version: doc.version,
+                text: doc.text.clone(),
+            };
+            let invocation = self.invocation_for_path(&doc.path);
+            let list = self.call(invocation, timeout, |exports, store| {
+                exports.inline_suggestions.as_ref().expect("checked").call_inline_completions(store, &d, pos_to_wit(at))
+            })?;
+            list.into_iter().map(|s| (s.insert_text, s.replace)).collect()
+        } else {
+            let d = doc_to_wit(doc);
+            let s = self.provider_call(&doc.path, timeout, |p, s| p.call_inline_completion(s, &d, pos_to_wit(at)))?;
+            s.into_iter().map(|s| (s.insert_text, s.replace)).collect()
+        };
+        Ok(found
+            .into_iter()
+            .take(MAX_INLINE_SUGGESTIONS)
+            .map(|(text, replace)| InlineSuggestion {
+                insert_text: clip(text, 64 << 10),
+                replace: replace.map(range_from_wit),
+            })
+            .collect())
     }
 
     pub fn provide_code_actions(

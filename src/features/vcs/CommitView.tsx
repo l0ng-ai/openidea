@@ -6,15 +6,7 @@ import { writeClipboardText } from "@/platform/clipboard";
 import { formatDateTime } from "@/platform/dateFormat";
 import { canOpenWithSystemApp } from "@/platform/fileManager";
 import { useWorkflowSettings, workflowSettings } from "@/platform/workflowSettings";
-import {
-  bindingsFor,
-  formatBinding,
-  isMacHost,
-  macStroke,
-  normalizeBinding,
-  shortcutLabel,
-  strokeOf,
-} from "@/platform/keymap";
+import { formatBinding, hostBinding, macStroke, normalizeBinding, shortcutLabel, strokeOf } from "@/platform/keymap";
 import {
   useCallback,
   useEffect,
@@ -109,6 +101,7 @@ import { AmendTargetMenu } from "./AmendTargetMenu";
 import { useChangeModules } from "./changeModules";
 import { changeTreeKey, loadCollapsed, saveCollapsed } from "./changeTreeState";
 import { commitChanges, deleteFiles } from "./changeOps";
+import { deleteShortcut, isDeleteStroke } from "./deleteKey";
 import { CommitOptionsPopup } from "./CommitOptions";
 import { CommitCheckSummary } from "./CommitCheckSummary";
 import { DEFAULT_LIST_NAME, dialogListChecks, inDialogList, useChangelists, withListDefaults } from "./changelists";
@@ -206,13 +199,6 @@ import styles from "./CommitView.module.css";
 const EMPTY_ATTACHED: AttachedProject[] = [];
 
 /** Shown text of a node: group names are translated, except the names of user change lists. */
-/** The menu label of project.delete's key, or none when it is unbound. */
-function deleteShortcut(): string | undefined {
-  const keys = bindingsFor("project.delete");
-  const key = isMacHost() && keys.includes("Backspace") ? "Backspace" : keys[0];
-  return key ? formatBinding(key) : undefined;
-}
-
 function nodeText(n: ChangeNode): string {
   if (n.group === "amend" && n.historicalFileCount !== undefined) return n.label;
   return n.type === "group" && (!n.changelist || n.label === DEFAULT_LIST_NAME) ? tx(n.label) : n.label;
@@ -1408,7 +1394,7 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
             // binding is Delete only; macOS also binds Backspace (its delete key).
             // When speed search is active the Tree consumes Backspace first (bubble
             // reaches us only if the Tree left it unhandled, e.g. empty query).
-            const deleteHit = !!stroke && bindingsFor("project.delete").some((b) => normalizeBinding(b) === stroke);
+            const deleteHit = isDeleteStroke(e.nativeEvent);
             if (deleteHit) {
               const nodes = selectedNodes();
               const group = nodes.find((x) => x.type === "group" && x.changelist);
@@ -2151,7 +2137,12 @@ function CommitPanel({ included }: { included: number }) {
         </div>
       )}
       <div className={styles.commitActions}>
-        <Button variant="primary" disabled={!canCommit} onClick={() => void runner.run(false)} title="⌘↩">
+        <Button
+          variant="primary"
+          disabled={!canCommit}
+          onClick={() => void runner.run(false)}
+          title={formatBinding(hostBinding("Meta+Enter"))}
+        >
           <T>{commitLabel(amend, blocked, commitAll, perforce)}</T>
         </Button>
         {fixup ? (
@@ -2172,7 +2163,7 @@ function CommitPanel({ included }: { included: number }) {
               className={styles.pushButton}
               disabled={!canCommit || !!remoteBusy}
               onClick={() => void runner.run(true)}
-              title={`${tx(commitAndPushLabel(amend))} (⌥⌘↩)`}
+              title={`${tx(commitAndPushLabel(amend))} (${formatBinding(hostBinding("Alt+Meta+Enter"))})`}
             >
               <span>
                 <T>{commitAndPushLabel(amend)}</T>
