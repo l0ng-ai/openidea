@@ -1398,12 +1398,18 @@ function loadPage(replace: boolean, id: string, before = false): Promise<void> {
       const keptAsIs = new Set<string>();
       const branchSets = new Map<string, Set<string> | null>();
       const tagSets = new Map<string, Set<string>>();
+      const cachedSets = new Set<string>();
       const routedByRepo = new Map<string, string[]>();
       if (!f.branchTargets?.length && !f.range) {
         await Promise.all(
           nonNullRoots.map(async (repo) => {
             const fresh = retryLists?.get(repo);
-            branchSets.set(repo, fresh ? fresh.branches : await repoBranches(repo));
+            if (fresh) {
+              branchSets.set(repo, fresh.branches);
+              return;
+            }
+            if (cachedGitBranches(repo)) cachedSets.add(repo);
+            branchSets.set(repo, await repoBranches(repo));
           }),
         );
         const plain = activeBranches.filter(isPlainBranchRef);
@@ -1425,6 +1431,19 @@ function loadPage(replace: boolean, id: string, before = false): Promise<void> {
             for (const ref of suspects) keptAsIs.add(ref);
           } else {
             for (const [repo, tagSet] of tags) tagSets.set(repo, tagSet!);
+            // A cached list can predate a branch created or renamed just now (the reload a rename
+            // triggers races the refs refresh that invalidates the cache). A suspect that is no
+            // repository's tag is confirmed against freshly read branch lists before it is
+            // dropped, so only a name git itself lacks leaves the query.
+            const untagged = suspects.some((ref) => [...tagSets.values()].every((set) => !holdsName(set, "tags", ref)));
+            if (untagged && cachedSets.size) {
+              await Promise.all(
+                [...cachedSets].map(async (repo) => {
+                  const fresh = await repoBranches(repo, { refresh: true });
+                  if (fresh) branchSets.set(repo, fresh);
+                }),
+              );
+            }
           }
         }
         for (const repo of nonNullRoots) {

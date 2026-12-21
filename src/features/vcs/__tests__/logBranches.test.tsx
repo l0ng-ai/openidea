@@ -61,7 +61,14 @@ import { BranchesPanel } from "../log/BranchesPanel";
 import { FilterBar } from "../log/FilterBar";
 import { setLogOptions } from "../logOptions";
 import { useBranchesPane } from "../logPaneActions";
-import { emptyFilters, reloadLog, setLogBranches, setLogFilters, useGitLog } from "../logStore";
+import {
+  emptyFilters,
+  reloadLog,
+  renameBranchInLogFilters,
+  setLogBranches,
+  setLogFilters,
+  useGitLog,
+} from "../logStore";
 import { useVcs } from "../store";
 
 const b = (name: string, opts: Partial<Branch> = {}): Branch => ({
@@ -1493,7 +1500,7 @@ describe("a Branch filter entry the Log fails to resolve", () => {
     useVcs.setState({ roots: [], unavailableRoots: [] });
   });
 
-  it("keeps a stale plain branch in the filter but does not send it to the repository when its cache is valid", async () => {
+  it("keeps a stale plain branch in the filter but does not send it to the repository once the fresh list lacks it", async () => {
     const recentKey = ["openidea", "vcs", "logRecent", "v1"].join(".") + ":/p:branches";
     const branchKey = "openidea.vcs.logBranches:/p";
     localStorage.removeItem(recentKey);
@@ -1503,13 +1510,27 @@ describe("a Branch filter entry the Log fails to resolve", () => {
     await waitFor(() => expect(vcsLog).toHaveBeenCalled());
     // The filter the UI shows is untouched; only the query sent to the repository is routed.
     expect(useGitLog.getState().filters.branches).toEqual(["ghost", "main"]);
-    expect(repoData.branchReads).toEqual([]);
+    // The cached list may predate a newly created branch, so the list is read again to confirm.
+    expect(repoData.branchReads).toEqual(["/p"]);
     expect(repoData.tagReads).toEqual(["/p"]);
     expect(vcsLog.mock.calls.map(([, query]) => query.branches)).toEqual([["main"]]);
     expect(useGitLog.getState().error).toBeNull();
     // Routing a query writes no filter history or branch memory.
     expect(localStorage.getItem(recentKey)).toBeNull();
     expect(localStorage.getItem(branchKey)).toBeNull();
+  });
+
+  it("keeps a renamed branch in the query when the cached list predates the rename", async () => {
+    // The rename has landed in git, while the cached branch list still names the old branch.
+    useVcs.setState({ branches: [b("main", { current: true }), b("old")], branchesLoaded: true });
+    repoData.branches = { "/p": [b("main", { current: true }), b("renamed")] };
+    useGitLog.setState({ filters: { ...emptyFilters(), branches: ["old"] } });
+    renameBranchInLogFilters("/p", "old", "renamed");
+    await waitFor(() => expect(vcsLog).toHaveBeenCalled());
+    expect(repoData.branchReads).toEqual(["/p"]);
+    expect(vcsLog.mock.calls.map(([, query]) => query.branches)).toEqual([["renamed"]]);
+    expect(useGitLog.getState().filters.branches).toEqual(["renamed"]);
+    expect(useGitLog.getState().error).toBeNull();
   });
 
   it("after a failed query reads fresh ref lists and retries routed, keeping the filter", async () => {
