@@ -44,6 +44,7 @@ import { tx } from "@/platform/i18n";
 import { isImeKey } from "@/platform/ime";
 import { executeAction } from "@/platform/actions";
 import { ConsoleFindBar } from "@/ui/ConsoleFindBar";
+import { COMMAND_LINE_FOLD_LENGTH, commandLinePlaceholder } from "@/ui/commandLineFold";
 import { AppendedFind, DEFAULT_FIND_OPTIONS, marksByRow, type FindOptions } from "@/ui/consoleFind";
 
 /** A row cut at MAX_LINE_LENGTH: the next row continues its line. */
@@ -201,20 +202,48 @@ export function stepFileLink(links: readonly FileLink[], from: LinkPosition | nu
   return index >= 0 && index < links.length ? index : null;
 }
 
-/** A run of folded lines (Settings › Console › Fold lines that contain). */
+/** A run of folded lines (Settings › Console › Fold lines that contain), or a long command line. */
 export interface Fold {
   start: number;
   count: number;
   /** Id of the first folded line (stable across trimming). */
   id: number;
   expanded: boolean;
+  /** A command line the IDE printed (its rows, when cut): shown collapsed as its program and ` ...`. */
+  command?: string;
+}
+
+/**
+ * The rows of the command line starting at `i` (one line, or a line cut at MAX_LINE_LENGTH and
+ * the rows continuing it) when it is long enough to fold: a line the IDE printed itself, so a
+ * program's own long output is never folded. `null` otherwise, or while its last row is still open.
+ */
+function commandLineRows(lines: readonly ConsoleLine[], i: number): number | null {
+  const first = lines[i]!;
+  if (first.kind !== "system" || lines[i - 1]?.continues) return null;
+  let end = i;
+  let length = first.text.length;
+  while (lines[end]!.continues) {
+    if (end + 1 >= lines.length) return null;
+    end++;
+    length += lines[end]!.text.length;
+  }
+  return length >= COMMAND_LINE_FOLD_LENGTH ? end - i + 1 : null;
 }
 
 /**
  * A visible console row: one line (carrying the fold of the lines after it, IDEA attaches
  * the `<N internal lines>` placeholder to the previous line), or a fold with no line before it.
  */
-export type DisplayRow = { kind: "line"; index: number; fold?: Fold } | { kind: "fold"; fold: Fold };
+export type DisplayRow =
+  | {
+      kind: "line";
+      index: number;
+      fold?: Fold;
+      /** The last row of an expanded command line: it ends with a button that folds it again. */
+      foldEnd?: Fold;
+    }
+  | { kind: "fold"; fold: Fold };
 
 /**
  * IDEA's Fold Lines Like This: the selection when it stays on one line, else the clicked line;
@@ -259,6 +288,27 @@ function foldFrom(
   for (let i = from; i < lines.length;) {
     tail = i;
     tailRow = rows.length;
+    const command = commandLineRows(lines, i);
+    if (command !== null) {
+      const j = i + command;
+      run = i;
+      runRow = rows.length;
+      runEnd = j;
+      const id = lines[i]!.id;
+      const fold: Fold = { start: i, count: command, id, expanded: expanded.has(id), command: lines[i]!.text };
+      // Its own row, not a placeholder after the line before (that's the `Building…` notice).
+      if (fold.expanded) {
+        for (let k = i; k < j; k++)
+          rows.push({
+            kind: "line",
+            index: k,
+            fold: k === i ? fold : undefined,
+            foldEnd: k === j - 1 ? fold : undefined,
+          });
+      } else rows.push({ kind: "fold", fold });
+      i = j;
+      continue;
+    }
     if (patterns.length && matches(lines[i]!)) {
       let j = i + 1;
       while (j < lines.length && matches(lines[j]!)) j++;
@@ -1016,7 +1066,18 @@ export function ConsoleView({
     </span>
   );
   const foldButton = (fold: Fold, attached: boolean) =>
-    fold.expanded ? (
+    fold.command !== undefined && !fold.expanded ? (
+      <button
+        key={fold.id}
+        type="button"
+        className={clsx(styles.fold, styles.commandFold)}
+        title={tx("Expand folded lines")}
+        aria-expanded={false}
+        onClick={() => toggleFold(fold.id)}
+      >
+        {commandLinePlaceholder(fold.command)}
+      </button>
+    ) : fold.expanded ? (
       <button
         key={fold.id}
         type="button"
@@ -1229,6 +1290,20 @@ export function ConsoleView({
                   currentLink={currentLink?.lineId === line.id ? currentLink.start : undefined}
                 />
                 {row.fold && !row.fold.expanded && foldButton(row.fold, true)}
+                {row.foldEnd && (
+                  // A long line wraps over many rows and the arrow before it scrolls away: fold it from its end too.
+                  <button
+                    type="button"
+                    className={styles.commandFoldEnd}
+                    data-caret-skip=""
+                    title={tx("Collapse folded lines")}
+                    aria-label={tx("Collapse folded lines")}
+                    aria-expanded={true}
+                    onClick={() => toggleFold(row.foldEnd!.id)}
+                  >
+                    <Icon name="chevron-up" size={10} />
+                  </button>
+                )}
                 {inputInline && item.index === rows.length - 1 && pendingInput}
                 {/* A row cut at MAX_LINE_LENGTH continues on the next: no line break in a copied selection. */}
                 {!line.continues && "\n"}
