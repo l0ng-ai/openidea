@@ -134,7 +134,10 @@ describe("maybeWarnSystemHotkeys", () => {
     systemProbeHotkeys.mockResolvedValue(ok(["Alt+Shift+R"]));
     const settings = useProject.getState().settings;
     useProject.setState({
-      settings: { ...settings, notifications: { muted: [SYSTEM_HOTKEY_KEY] } },
+      settings: {
+        ...settings,
+        notifications: { muted: [{ id: SYSTEM_HOTKEY_KEY, title: "Some shortcuts are already used by another app" }] },
+      },
     } as never);
     try {
       await maybeWarnSystemHotkeys();

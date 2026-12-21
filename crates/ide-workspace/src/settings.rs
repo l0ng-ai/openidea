@@ -1347,9 +1347,17 @@ mod tests {
         let config = tempfile::tempdir().unwrap();
         let store = SettingsStore::load(config.path(), None);
         assert!(Settings::default().notifications.muted.is_empty());
-        store.set(SettingsScope::Global, "notifications.muted", json!(["app.update.available"])).unwrap();
+        let muted = json!([{ "id": "app.update.available", "title": "Update available", "verbatim": false }]);
+        store.set(SettingsScope::Global, "notifications.muted", muted).unwrap();
         let reloaded = store.reload();
-        assert_eq!(reloaded.notifications.muted, vec!["app.update.available".to_string()]);
+        assert_eq!(
+            reloaded.notifications.muted,
+            vec![ide_core::settings::MutedNotification {
+                id: "app.update.available".into(),
+                title: "Update available".into(),
+                verbatim: false,
+            }]
+        );
     }
 
     #[test]

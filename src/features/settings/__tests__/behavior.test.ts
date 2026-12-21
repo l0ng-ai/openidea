@@ -297,7 +297,14 @@ describe("appearance & behavior settings", () => {
       groups: { vcs: { display: "balloon", log: false } },
       muted: [],
     });
-    expect(validateNotifications({ muted: ["k1", "", "   ", 42, "Some Title"] }).muted).toEqual(["k1", "Some Title"]);
+    expect(
+      validateNotifications({
+        muted: [{ id: "k1", title: "Shown" }, { id: "" }, { id: "  " }, 42, "k2", { id: "k3", verbatim: true }],
+      }).muted,
+    ).toEqual([
+      { id: "k1", title: "Shown", verbatim: false },
+      { id: "k3", title: "k3", verbatim: true },
+    ]);
     expect(validateNotifications({ systemNotifications: false }).systemNotifications).toBe(false);
     expect(
       validateNotifications({

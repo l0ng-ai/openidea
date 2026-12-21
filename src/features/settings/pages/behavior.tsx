@@ -18,7 +18,7 @@ import { ZOOM_LIMITS } from "@/platform/zoom";
 import { customSchemes } from "@/platform/colorScheme";
 import { formatTimestamp } from "@/platform/dateFormat";
 import { Button, Checkbox, IconButton, Input, List, Popup, type SelectOption, T } from "@/ui";
-import { mutedNotificationTitle, NOTIFICATION_GROUPS, useNotifications } from "@/workbench/notificationStore";
+import { NOTIFICATION_GROUPS } from "@/workbench/notificationStore";
 import {
   ColorSwatches,
   FormGroup,
@@ -78,7 +78,12 @@ import {
 } from "@/workbench/theme";
 import { themePreview } from "@/workbench/quickSwitch";
 import { selectPage } from "../model/staging";
-import { effectiveBackgroundImage, effectiveGlass, type GlassSettingsValid } from "../model/behaviorSchema";
+import {
+  effectiveBackgroundImage,
+  effectiveGlass,
+  type GlassSettingsValid,
+  type MutedNotificationValid,
+} from "../model/behaviorSchema";
 
 const BUILTIN_THEME_LABELS = BUILTIN_THEMES.map((t) => t.label);
 
@@ -1203,8 +1208,7 @@ const DISPLAY_OPTIONS: SelectOption<NotificationDisplay>[] = [
 
 function NotificationGroups() {
   const [groups, setGroups] = useSetting<Record<string, NotificationGroupValid>>("notifications.groups");
-  const [muted, setMuted] = useSetting<string[]>("notifications.muted");
-  const notificationItems = useNotifications((s) => s.items);
+  const [muted, setMuted] = useSetting<MutedNotificationValid[]>("notifications.muted");
   const query = useSearchQuery();
   const [selection, setSelection] = useState({ query: "", index: 0 });
   const matched = NOTIFICATION_GROUPS.findIndex((group) => labelMatches(group.title, query));
@@ -1261,12 +1265,12 @@ function NotificationGroups() {
             <T>Muted notifications</T>
           </h4>
           <ul className={styles.mutedNotificationList}>
-            {muted.map((mutedId) => (
-              <li key={mutedId} className={styles.mutedNotificationRow}>
-                <span className={styles.mutedNotificationId} title={mutedId}>
-                  {mutedNotificationTitle(mutedId, notificationItems)}
+            {muted.map((entry) => (
+              <li key={entry.id} className={styles.mutedNotificationRow}>
+                <span className={styles.mutedNotificationId} title={entry.id}>
+                  {entry.verbatim ? entry.title : tx(entry.title)}
                 </span>
-                <Button size="small" onClick={() => setMuted(muted.filter((x) => x !== mutedId))}>
+                <Button size="small" onClick={() => setMuted(muted.filter((x) => x.id !== entry.id))}>
                   <T>Restore</T>
                 </Button>
               </li>

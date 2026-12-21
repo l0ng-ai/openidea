@@ -190,7 +190,10 @@ describe("distraction free mode", () => {
     it("stays off once its notification is muted", () => {
       const settings = useProject.getState().settings;
       useProject.setState({
-        settings: { ...settings, notifications: { muted: [DISTRACTION_FREE_HINT_KEY] } } as never,
+        settings: {
+          ...settings,
+          notifications: { muted: [{ id: DISTRACTION_FREE_HINT_KEY, title: "Distraction Free Mode" }] },
+        } as never,
       });
       try {
         setDistractionFree(true);

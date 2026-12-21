@@ -68,20 +68,23 @@ export function notificationSuppressionId(n: { key?: string; title?: string }): 
   return n.key ?? n.title ?? "";
 }
 
-/** Notification ids muted via "Don't Show Again" (Settings › Notifications). */
-export function mutedNotifications(): string[] {
-  const n = useProject.getState().settings?.notifications as { muted?: string[] } | undefined;
-  return Array.isArray(n?.muted) ? [...n.muted] : [];
+/** A notification muted with "Don't Show Again": matched by `id`, listed by `title` (a catalog key unless `verbatim`). */
+export interface MutedNotification {
+  id: string;
+  title: string;
+  verbatim: boolean;
 }
 
-/** Title of a muted notification for the Settings list: its live title, else the stored id. */
-export function mutedNotificationTitle(id: string, items: Array<Pick<IdeNotification, "key" | "title">>): string {
-  return items.find((x) => notificationSuppressionId(x) === id)?.title ?? id;
+/** Notifications muted via "Don't Show Again" (Settings › Notifications). */
+export function mutedNotifications(): MutedNotification[] {
+  return (useProject.getState().settings?.notifications?.muted ?? []).flatMap((m) =>
+    m.id ? [{ id: m.id, title: m.title || m.id, verbatim: m.verbatim === true }] : [],
+  );
 }
 
 export function isMuted(n: { key?: string; title?: string }): boolean {
   const id = notificationSuppressionId(n);
-  return !!id && mutedNotifications().includes(id);
+  return !!id && mutedNotifications().some((m) => m.id === id);
 }
 
 /** Errors always show; other notifications offer Don't Show Again, which mutes this notification only (Settings › Notifications lists muted ones). */
@@ -100,10 +103,12 @@ export function canSuppress(
  * "Don't Show Again": mutes this notification by key (or title when it has no
  * key) without changing its group setting (Settings › Notifications lists muted ones).
  */
-export async function suppressKey(n: { key?: string; title?: string }): Promise<void> {
+export async function suppressKey(n: { key?: string; title?: string; verbatim?: boolean }): Promise<void> {
   const id = notificationSuppressionId(n);
   if (!id) return;
-  const muted = [...new Set([...mutedNotifications(), id])].sort();
+  // The title is kept for Settings: a muted notification never shows again to name itself.
+  const entry: MutedNotification = { id, title: n.title || id, verbatim: n.verbatim === true };
+  const muted = [...mutedNotifications().filter((m) => m.id !== id), entry].sort((a, b) => a.id.localeCompare(b.id));
   const settings = await call(commands.settingsSet("global", "notifications.muted", JSON.stringify(muted)));
   useProject.setState({ settings });
   useNotifications.setState((s) => ({

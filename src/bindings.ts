@@ -17043,6 +17043,16 @@ export type MoveInfo = {
 export type MoveKind = "type" | "staticMember" | "instanceMethod";
 
 /**
+ *  A notification muted with "Don't Show Again": matched by `id` (its key, else its title), listed
+ *  by `title` (a catalog key unless `verbatim`).
+ */
+export type MutedNotification = {
+	id?: string,
+	title?: string,
+	verbatim?: boolean,
+};
+
+/**
  *  A named set of files: `file:src//*.ts && !file:*.test.ts` (project-relative path patterns
  *  joined with `||`, `&&`, `!` and parentheses).
  */
@@ -17340,8 +17350,8 @@ export type NotificationSettings = {
 	terminalThresholdSeconds?: number,
 	/**  Group id → display; groups not listed use their default. */
 	groups?: { [key in string]: NotificationGroupSettings },
-	/**  Notification ids muted via "Don't Show Again" (Settings › Notifications). */
-	muted?: string[],
+	/**  Notifications muted via "Don't Show Again" (Settings › Notifications). */
+	muted?: MutedNotification[],
 };
 
 export type NotifyLevel = "info" | "warning" | "error";

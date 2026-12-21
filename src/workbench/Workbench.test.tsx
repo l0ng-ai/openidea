@@ -760,7 +760,9 @@ describe("Don't Show Again", () => {
       key: "distractionFree.hint",
       title: "Distraction Free Mode",
     } as const;
-    useProject.setState({ settings: { notifications: { muted: ["distractionFree.hint"] } } } as never);
+    useProject.setState({
+      settings: { notifications: { muted: [{ id: "distractionFree.hint", title: "Distraction Free Mode" }] } },
+    } as never);
     try {
       expect(
         canSuppress({
