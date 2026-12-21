@@ -621,9 +621,9 @@ const EXTRA_TAGS: Record<string, Parameters<typeof styleTags>[0]> = {
 const bracedIndent = delimitedIndent({ closing: "}" });
 
 /** Whitespace and comments only: what may sit between an annotation and the code it annotates. */
-const AFTER_ANNOTATION = /^(?:\s|\/\/[^\n]*|\/\*(?:[^*]|\*(?!\/))*\*\/)*$/;
+const AFTER_ANNOTATION = /^(?:\s|\/\/[^\n]*(?:\n|$)|\/\*(?:[^*]|\*(?!\/))*\*\/)*$/;
 
-const memberContinuation = continuedIndent({ except: /^\{/ });
+const memberContinuation = continuedIndent({ except: /^\s*\{/ });
 
 /** Whether `cx.pos` is inside a text block's content, closed or not. */
 function inTextBlock(cx: TreeIndentContext): boolean {

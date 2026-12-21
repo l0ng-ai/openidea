@@ -747,6 +747,10 @@ describe("language modes", () => {
     expect(getIndentation(new IndentContext(midState, { simulateBreak: at }), at)).toBe(8);
     // Two block comments do not hide the code between them.
     expect(enter("class A {\n    @A /* note */\n    int x = /* units */")).toBe(8);
+    // A long run of slashes after an annotation is one line comment, not a backtracking trap.
+    const started = performance.now();
+    expect(enter(`class A {\n    @Deprecated\n    ${"/".repeat(40)}\n    int x =`)).toBe(8);
+    expect(performance.now() - started).toBeLessThan(500);
     // A text block's content, closed or not, keeps the stock indentation.
     const reindent = (doc: string, line: number) => {
       const state = EditorState.create({ doc, extensions: [support!, indentUnit.of("    ")] });
@@ -810,6 +814,8 @@ describe("language modes", () => {
     expect(lines("class A {\n    int x = foo(;\n    int y;\n    void g() {}\n}", 3, 5)).toEqual([4, 4, 0]);
     expect(lines("class A {\n    int x = 1\n    // next\n    int y;\n}", 3, 5)).toEqual([4, 4, 0]);
     expect(lines("class A {\n    int x = 1\n    /** d */\n    int y;\n}", 3, 5)).toEqual([4, 4, 0]);
+    // An initializer's `{` on a line of its own stays at the member's column.
+    expect(lines("class A {\n    int[] b =\n    {\n        1\n    };\n}", 3, 3)).toEqual([4]);
     // The declaration's own continuation lines still continue.
     expect(lines("class A {\n    String s = a\n            + b\n    int y;\n}", 3, 4)).toEqual([8, 4]);
     const breakAt = (doc: string, pos: number) => {
