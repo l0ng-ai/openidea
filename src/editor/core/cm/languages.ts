@@ -11,6 +11,7 @@ import {
   LanguageDescription,
   LanguageSupport,
   StreamLanguage,
+  continuedIndent,
   delimitedIndent,
   type Language,
   indentNodeProp,
@@ -18,6 +19,7 @@ import {
   language as languageFacet,
   syntaxTree,
   type StreamParser,
+  type TreeIndentContext,
 } from "@codemirror/language";
 import { NodeProp, type SyntaxNode } from "@lezer/common";
 import { styleTags, tags as t } from "@lezer/highlight";
@@ -616,6 +618,23 @@ const EXTRA_TAGS: Record<string, Parameters<typeof styleTags>[0]> = {
 
 const bracedIndent = delimitedIndent({ closing: "}" });
 
+/** Whitespace and comments only: what may sit between an annotation and the code it annotates. */
+const AFTER_ANNOTATION = /^(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*$/;
+
+const memberContinuation = continuedIndent({ except: /^\{/ });
+
+/** A member's annotations are part of its declaration; the line after one starts the member, not a continuation. */
+function javaMemberIndent(cx: TreeIndentContext): number | null {
+  for (let mod = cx.node.getChild("Modifiers")?.firstChild; mod; mod = mod.nextSibling)
+    if (
+      (mod.name === "Annotation" || mod.name === "MarkerAnnotation") &&
+      mod.to <= cx.pos &&
+      AFTER_ANNOTATION.test(cx.state.sliceDoc(mod.to, cx.pos))
+    )
+      return cx.baseIndent;
+  return memberContinuation(cx);
+}
+
 /**
  * JSX tags pair up as HTML's do: Enter between `<div>` and `</div>` puts the caret on an
  * indented line of its own with the closing tag below, and the tags match each other.
@@ -629,6 +648,9 @@ const JSX_TAG_PAIRS = [
 const EXTRA_PROPS: Record<string, NonNullable<Parameters<LRLanguage["configure"]>[0]["props"]>> = {
   JSX: JSX_TAG_PAIRS,
   TSX: JSX_TAG_PAIRS,
+  // The stock grammar continues only statements: a member's unfinished initializer stayed at the
+  // member's column, where a local variable's goes one level deeper.
+  Java: [indentNodeProp.add({ "FieldDeclaration ConstantDeclaration": javaMemberIndent })],
   // clang-format's built-in styles (NamespaceIndentation: None, no extern block indent) keep the
   // contents of `namespace x { … }` and `extern "C" { … }` at the level of the braces' line.
   "C++": [
@@ -658,7 +680,7 @@ const annotationIndent = indentService.of((cx, pos) => {
   for (let node: SyntaxNode | null = tree.resolveInner(pos, -1); node; node = node.parent) {
     if (node.name !== "Annotation" && node.name !== "MarkerAnnotation") continue;
     // The break must follow the whole annotation, with at most whitespace or a comment between.
-    if (node.to > pos || !/^(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*$/.test(state.sliceDoc(node.to, pos))) return undefined;
+    if (node.to > pos || !AFTER_ANNOTATION.test(state.sliceDoc(node.to, pos))) return undefined;
     if (!JAVA_ANNOTATION.test(state.sliceDoc(node.from, node.to))) return undefined;
     const line = state.doc.lineAt(node.from);
     return cx.countColumn(line.text, line.text.search(/\S|$/));

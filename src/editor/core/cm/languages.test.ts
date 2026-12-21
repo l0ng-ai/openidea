@@ -3,7 +3,7 @@ import { EditorView } from "@codemirror/view";
 import { insertNewlineAndIndent } from "@codemirror/commands";
 import { LanguageDescription, ensureSyntaxTree, foldable, indentUnit, type Language } from "@codemirror/language";
 import { describe, expect, it } from "vitest";
-import { getIndentation } from "@codemirror/language";
+import { IndentContext, getIndentation } from "@codemirror/language";
 import { highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
 import { TreeFragment } from "@lezer/common";
 import { registerLanguageMode } from "@/editor/api";
@@ -717,6 +717,58 @@ describe("language modes", () => {
     expect(enter("@Api(")).toBe("@Api(\n  ");
     expect(enter("class A {\n  void f() {\n    if (x) {")).toBe("class A {\n  void f() {\n    if (x) {\n      ");
     expect(enter("@interface Foo {")).toBe("@interface Foo {\n  ");
+  });
+
+  it("continues an unfinished field or constant declaration on an indented line after Enter", async () => {
+    const support = await loadSupport(findLanguageDescription("Java", "/p/A.java")!);
+    const enter = (doc: string) => {
+      const state = EditorState.create({ doc, extensions: [support!, indentUnit.of("    ")] });
+      return getIndentation(new IndentContext(state, { simulateBreak: doc.length }), doc.length);
+    };
+    // A member's initializer continues one level deeper, as a local variable's does in a method body.
+    expect(enter("class A {\n    void f() {\n        String s =")).toBe(12);
+    expect(enter("class A {\n    private final Map<String, Integer> m =")).toBe(8);
+    expect(enter('class A {\n    String s = "a" +')).toBe(8);
+    expect(enter("class A {\n    Runnable r = () ->")).toBe(8);
+    expect(enter("interface I {\n    int X = 1 +")).toBe(8);
+    expect(enter("enum E {\n    A;\n    int x = a +")).toBe(8);
+    expect(enter("record R(int a) {\n    static int x = a +")).toBe(8);
+    // A finished declaration, a block opened in the initializer and an annotation keep their own indentation.
+    expect(enter("class A {\n    int x = 1;")).toBe(4);
+    expect(enter('class A {\n    static final String S = "a"\n            + "b";')).toBe(4);
+    expect(enter("class A {\n    Runnable r = () -> {")).toBe(8);
+    expect(enter("class A {\n    int[] a = {")).toBe(8);
+    expect(enter("class A {\n    @Override")).toBe(4);
+    expect(enter("class A {\n    @Override\n")).toBe(4);
+    // Mid-file, with members and the closing brace after the caret.
+    const mid = "class A {\n    Map<String, Integer> m =\n    int y;\n}";
+    const midState = EditorState.create({ doc: mid, extensions: [support!, indentUnit.of("    ")] });
+    const at = mid.indexOf("=") + 1;
+    expect(getIndentation(new IndentContext(midState, { simulateBreak: at }), at)).toBe(8);
+  });
+
+  it("keeps an annotated member's lines at the member's indentation", async () => {
+    const support = await loadSupport(findLanguageDescription("Java", "/p/A.java")!);
+    const doc = [
+      "class A {",
+      "    @Autowired",
+      "    private Foo foo;",
+      "    @Id",
+      "    Foo bar;",
+      '    @Value("x") // note',
+      "    static final int Y = 1;",
+      "    @Override",
+      "",
+      "    private Foo baz;",
+      "}",
+      "interface I {",
+      "    @Deprecated",
+      "    int X = 1;",
+      "}",
+    ].join("\n");
+    const state = EditorState.create({ doc, extensions: [support!, indentUnit.of("    ")] });
+    const indent = (line: number) => getIndentation(state, state.doc.line(line).from);
+    expect([3, 5, 7, 9, 10, 14].map(indent)).toEqual([4, 4, 4, 4, 4, 4]);
   });
 
   it("colours `this`, `super` and Rust's `self` as keywords", async () => {
