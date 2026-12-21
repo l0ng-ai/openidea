@@ -349,7 +349,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     autoCheckUpdates: true,
     autoDownloadUpdates: false,
   },
-  mobile: { relayUrls: "https://122.51.164.233" },
+  mobile: { relayUrls: "" },
   settingsSync: DEFAULT_SETTINGS_SYNC,
   languages: DEFAULT_LANGUAGES,
   cmake: {},

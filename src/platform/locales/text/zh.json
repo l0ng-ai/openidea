@@ -9211,7 +9211,7 @@
   "Relative to the project; empty uses the project's default file.": "相对于项目；留空则使用项目的默认文件。",
   "Relative within the project": "项目内使用相对路径",
   "Relay URLs": "中继 URL",
-  "Relay servers that phones and this computer pair through, separated by commas. Defaults to the built-in relay (https://122.51.164.233); run your own relay to cut latency or when the built-in one is unreachable. The server and the phone read their own configuration. Takes effect after a restart.": "手机与这台电脑配对时使用的中继服务器，多个以逗号分隔。默认使用内置中继（https://122.51.164.233）；可以配置自己的中继来降低延迟，或在内置中继不可用时使用。服务器和手机各自读取自己的配置。重启后生效。",
+  "Extra relay servers that phones and this computer pair through, separated by commas. Empty by default: only iroh's public relays are used. Add your own relay to cut latency or when those are unreachable. The server and the phone read their own configuration. Takes effect after a restart.": "手机与这台电脑配对时额外使用的中继服务器，多个以逗号分隔。默认留空，仅使用 iroh 的公共中继；可以添加自己的中继来降低延迟，或在公共中继不可用时使用。服务器和手机各自读取自己的配置。重启后生效。",
   "Release": "发布",
   "Reload": "重新加载",
   "Reload '{fileName}' into the running debug session?": "要将 '{fileName}' 重新加载到正在运行的调试会话中吗？",

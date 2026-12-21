@@ -7,8 +7,8 @@ OpenIDEA supports **P2P (iroh)** remote development (`iroh://`), letting your de
 Linux or macOS host behind residential NAT, firewalls, or private networks without exposing SSH or installing a VPN.
 
 Every connection is mutually authenticated by Ed25519 endpoint keys and encrypted end-to-end over QUIC. Direct UDP hole
-punching is used whenever reachable, with automatic encrypted relay fallback (`OPENIDEA_IROH_RELAY_URL` overrides the
-default relay). One multiplexed QUIC connection carries multiple project windows, remote folder browsing, and forwarded
+punching is used whenever reachable, with automatic encrypted relay fallback (add your own relay under **Settings › Tools › Mobile Pairing**; the
+deprecated `OPENIDEA_IROH_RELAY_URL` still works while that setting is empty). One multiplexed QUIC connection carries multiple project windows, remote folder browsing, and forwarded
 TCP ports.
 
 ## Choosing a first-time setup path
@@ -171,8 +171,10 @@ Paired P2P hosts appear as **`P2P: <host>`** in the **Remote Host** tool window 
   and internal/private network services. Mobile peers are restricted from opening TCP forwarding streams and cannot
   escalate to the Desktop role on reconnect. Only pair trusted desktop machines, and revoke lost or untrusted devices
   immediately with `openidea-server devices revoke <id>`.
-- **Custom relay server:** Set `OPENIDEA_IROH_RELAY_URL=https://relay.example.com` on both `openidea-server` and
-  OpenIDEA Desktop to route relay fallback traffic through your own iroh relay.
+- **Custom relay server:** Add `https://relay.example.com` to **Settings › Tools › Mobile Pairing** (`[mobile] relayUrls`)
+  on both `openidea-server` and OpenIDEA Desktop to route relay fallback traffic through your own iroh relay. The
+  setting is empty by default. The environment variable `OPENIDEA_IROH_RELAY_URL` is deprecated: it applies only
+  while the setting is empty, and replaces the relay list instead of adding to it.
 
 ## Managing paired devices
 

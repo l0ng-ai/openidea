@@ -241,11 +241,11 @@ impl Phone {
     }
 
     /// The relay URLs the user configured, parsed; invalid ones are skipped. With no
-    /// `relays.json` (or nothing usable in it), pairs through the built-in relay.
+    /// `relays.json` (or nothing usable in it), pairs through iroh's default relays only.
     fn relays(&self) -> Vec<iroh::RelayUrl> {
         let urls: Vec<String> =
             std::fs::read(&self.relays_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        ide_pair::configured_relays(&urls.join(","))
+        ide_pair::parse_relays(&urls.join(","))
     }
 
     fn identity_key(&self) -> Reply<iroh::SecretKey> {
@@ -1071,8 +1071,8 @@ mod tests {
     fn the_configured_relays_are_parsed_and_invalid_ones_skipped() {
         let dir = tempfile::tempdir().unwrap();
         let phone = Phone::new(dir.path());
-        // Without relays.json, pairing falls back to the built-in relay.
-        assert_eq!(phone.relays(), vec![ide_pair::OPENIDEA_RELAY.parse().unwrap()]);
+        // Without relays.json, pairing uses iroh's default relays only.
+        assert!(phone.relays().is_empty());
         std::fs::write(&phone.relays_file, r#"["https://relay.example.net", "not-a-url"]"#).unwrap();
         let relays = phone.relays();
         assert_eq!(relays.len(), 1);

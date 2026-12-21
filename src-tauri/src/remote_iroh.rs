@@ -210,7 +210,7 @@ impl RemoteIroh {
     async fn endpoint(&self) -> IdeResult<&Endpoint> {
         self.endpoint
             .get_or_try_init(|| async {
-                let relays = ide_pair::configured_relays(
+                let relays = ide_pair::parse_relays(
                     &ide_workspace::SettingsStore::load(&self.config_dir, None).effective().mobile.relay_urls,
                 );
                 ide_pair::bind_client(&self.key_file, &relays)
