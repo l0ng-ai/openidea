@@ -81,6 +81,7 @@ import { registerWorktreeIncludeEditor } from "./worktreeInclude";
 import { activate as activateConflictMarkers } from "./conflictMarkers";
 import { MergeRebaseWidget } from "./MergeRebaseWidget";
 import { installFileConfirmations } from "./confirmations";
+import { installIgnoredAdditions } from "./ignoredAdditions";
 import { installIncomingCheck } from "./incoming";
 import { closeLogTab, installGitLog, selectGitTab, useGitLog } from "./logStore";
 import { installSvnToolWindow } from "./svnWorkingCopies";
@@ -450,6 +451,7 @@ export function activate(): () => void {
         .map(stripSlash);
     }),
     installFileConfirmations(),
+    installIgnoredAdditions(),
     installDiffEditorHost(),
     auxiliaryWindow() === null ? installInclusionSync(null) : () => {},
     // Settings › Git › Sign-off commit: the default of Commit Options › Sign-off Commit.

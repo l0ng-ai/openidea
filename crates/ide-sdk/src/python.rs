@@ -750,6 +750,60 @@ pub fn install_package(
     pip_install(python, &installer, &requirement, upgrade, editable, cancel, on_line)
 }
 
+/// The uv project `python` is the environment of: the nearest folder from `dir` up to `top` with
+/// a `pyproject.toml` and a `uv.lock` (or a `[tool.uv]` table), when `python` is in its `.venv`.
+pub fn uv_project(python: &Path, dir: &Path, top: &Path) -> Option<PathBuf> {
+    let venv = venv_of(python)?;
+    let project = dir.ancestors().take_while(|d| d.starts_with(top)).find(|d| d.join("pyproject.toml").is_file())?;
+    let is_uv = project.join("uv.lock").is_file()
+        || std::fs::read_to_string(project.join("pyproject.toml"))
+            .is_ok_and(|text| text.lines().any(|l| l.trim_start().starts_with("[tool.uv")));
+    let same = |a: &Path, b: &Path| a == b || a.canonicalize().ok().is_some_and(|a| b.canonicalize().ok() == Some(a));
+    (is_uv && same(&venv, &project.join(".venv"))).then(|| project.to_path_buf())
+}
+
+/// Installs the package an unresolved import names, for the file in `dir`: `uv add` in a uv
+/// project whose `.venv` is `python`'s (PyCharm does the same for a uv interpreter), so the
+/// dependency is also recorded in `pyproject.toml`; otherwise as the Python Packages tool window
+/// installs it (pip, `uv pip`, conda).
+pub fn add_package(
+    python: &Path,
+    package: &str,
+    dir: &Path,
+    top: &Path,
+    cancel: &CancellationToken,
+    on_line: &dyn Fn(String),
+) -> IdeResult<()> {
+    let uv = ide_core::tool_path::find_command("uv", &crate::exec::search_path(), Path::new(""));
+    add_package_with(python, package, dir, top, uv, cancel, on_line)
+}
+
+pub(crate) fn add_package_with(
+    python: &Path,
+    package: &str,
+    dir: &Path,
+    top: &Path,
+    uv: Option<PathBuf>,
+    cancel: &CancellationToken,
+    on_line: &dyn Fn(String),
+) -> IdeResult<()> {
+    let valid = !package.is_empty()
+        && package.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        && package.starts_with(|c: char| c.is_ascii_alphanumeric());
+    if !valid {
+        return Err(IdeError::invalid(format!("{package} is not a package name")));
+    }
+    if let (Some(project), Some(uv)) = (uv_project(python, dir, top), uv) {
+        let _busy = Busy::take(python)?;
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let args = ["add".to_owned(), package.to_owned()];
+        return stream(&uv, &args, Some(&project), &pip_env(python), cancel, on_line).map(|_| ());
+    }
+    install_package(python, package, false, false, Some(top), cancel, on_line)
+}
+
 /// Installs Django stubs into the IDE-owned container analysis venv. Only call on explicit install.
 pub fn install_container_django_stubs(
     python: &Path,

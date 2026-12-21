@@ -234,3 +234,29 @@ describe("projectHas", () => {
     expect([...found].sort()).toEqual(["config/routes.rb", "pom.xml"]);
   });
 });
+
+describe("projectHas with extension patterns", () => {
+  afterEach(() => useProject.setState({ project: null }));
+
+  it("matches indexed extensions ignoring case, beside exact paths", async () => {
+    useProject.setState({ project: { root: "/p" } as never });
+    const listed: string[] = [];
+    const list = async (dir: string) => {
+      listed.push(dir);
+      return ["pom.xml"];
+    };
+    const found = await projectHas(["*.PIO", "*.uf2", "pom.xml"], list, async () => ["pio", "txt"]);
+    expect([...found].sort()).toEqual(["*.PIO", "pom.xml"]);
+    expect(listed).toEqual(["/p"]);
+  });
+
+  it("keeps path suggestions when the index can't be read", async () => {
+    useProject.setState({ project: { root: "/p" } as never });
+    const found = await projectHas(
+      ["*.pio", "pom.xml"],
+      async () => ["pom.xml"],
+      () => Promise.reject(new Error("no index")),
+    );
+    expect([...found]).toEqual(["pom.xml"]);
+  });
+});

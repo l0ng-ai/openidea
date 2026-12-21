@@ -495,7 +495,8 @@ export const commands = {
 	androidPreviewInstallEngine: (reinstall: boolean, request: RequestId, onEvent: Channel<InstallEvent>) => typedError<AndroidPreviewStatus, IdeError>(__TAURI_INVOKE("android_preview_install_engine", { reinstall, request, onEvent })),
 	/**
 	 *  Discovers Jetpack Compose `@Preview` functions (including Multipreview expansions and `@file:JvmName`)
-	 *  in a Kotlin file by compiling on demand via Gradle and scanning compiled `.class` bytecode with ASM.
+	 *  in a Kotlin file in pure Rust without spawning a JVM worker: falls back to source scanning before
+	 *  the first compile and scans compiled `.class` bytecode directly once class outputs exist.
 	 */
 	androidPreviewListPreviews: (request: RequestId, req: AndroidPreviewListRequest) => typedError<AndroidPreviewListResult, IdeError>(__TAURI_INVOKE("android_preview_list_previews", { request, req })),
 	/**
@@ -2932,6 +2933,12 @@ export const commands = {
 	 */
 	sdkProjectLibraries: (request: RequestId, onGroups: Channel<LibraryGroup[]>) => typedError<LibraryGroup[], IdeError>(__TAURI_INVOKE("sdk_project_libraries", { request, onGroups })),
 	/**
+	 *  Installs package `name`, which an unresolved import in the file `path` names, for the interpreter
+	 *  that file uses (`uv add` in a uv project, else pip); output streams through `on_output`.
+	 *  The project's Python type checkers then restart: they read installed packages when they start.
+	 */
+	sdkPythonAddPackage: (path: string, name: string, request: RequestId, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("sdk_python_add_package", { path, name, request, onOutput })),
+	/**
 	 *  Creates a Python environment and streams its output through `on_output`.
 	 *  With Pipenv, `install_packages` also installs the packages declared in the project's `Pipfile`.
 	 *  With venv / uv, `system_site_packages` lets the environment see the base interpreter's packages.
@@ -3519,6 +3526,7 @@ export const commands = {
 	/**  Whether the repository has the executable Git hook `name` (Push dialog › Run Git hooks). */
 	vcsHasHook: (repo: string | null, name: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("vcs_has_hook", { repo, name })),
 	vcsIgnoreBlameRevision: (path: string, commit: string) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_ignore_blame_revision", { path, commit })),
+	vcsIgnoredAdditions: (path: string) => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("vcs_ignored_additions", { path })),
 	vcsIgnoredFiles: () => typedError<FileStatus_Serialize[], IdeError>(__TAURI_INVOKE("vcs_ignored_files")),
 	/**  An image at the selected Git revision or index stage as a data URL, absent if the path is missing. */
 	vcsImageAt: (path: string, rev: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("vcs_image_at", { path, rev })),
@@ -3695,6 +3703,7 @@ export const commands = {
 	 */
 	vcsUnshelve: (id: string, remove: boolean, path: string | null) => typedError<ApplyOutcome, IdeError>(__TAURI_INVOKE("vcs_unshelve", { id, remove, path })),
 	vcsUnstage: (paths: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_unstage", { paths })),
+	vcsUnstageIgnoredAdditions: (path: string, paths: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_unstage_ignored_additions", { path, paths })),
 	/**
 	 *  Branches › Update Selected: fast-forwards local `branches` to their upstreams, one
 	 *  fetch per remote; the result says what happened to each. Cancellable.
@@ -14120,7 +14129,8 @@ export type IndexEntry_Deserialize = {
 	featured?: boolean,
 	/**
 	 *  Project-relative paths whose presence makes the plugin worth suggesting
-	 *  (`pom.xml`, `config/routes.rb`).
+	 *  (`pom.xml`, `config/routes.rb`), or `*.<extension>` patterns matching files
+	 *  in any folder (`*.pio`).
 	 */
 	suggest?: string[],
 };
@@ -14165,7 +14175,8 @@ export type IndexEntry_Serialize = {
 	featured: boolean,
 	/**
 	 *  Project-relative paths whose presence makes the plugin worth suggesting
-	 *  (`pom.xml`, `config/routes.rb`).
+	 *  (`pom.xml`, `config/routes.rb`), or `*.<extension>` patterns matching files
+	 *  in any folder (`*.pio`).
 	 */
 	suggest: string[],
 };
