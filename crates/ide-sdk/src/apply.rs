@@ -1651,6 +1651,17 @@ pub fn configure_server_with_trust(
         }
     }
 
+    // `gleam lsp` runs on the Gleam the project pins for mise / asdf, as `gleam` in the
+    // project's terminal does; an explicit executable still wins. A `path:` pin can name any
+    // folder, so an untrusted project keeps the `gleam` on `PATH`.
+    if name == "gleam"
+        && trusted
+        && let Some(dir) =
+            pinned::pinned_install(server_root, Tool::Gleam).and_then(|(dir, _)| pinned::gleam_dir_in_install(&dir))
+    {
+        path_dirs.push(dir);
+    }
+
     if name == "jdtls" {
         // The jdtls launcher forwards `--jvm-arg=` values to the JVM it starts.
         let args = s.languages.java.jdtls_vm_args.split_whitespace().map(|a| format!("--jvm-arg={a}"));

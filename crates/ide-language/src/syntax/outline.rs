@@ -536,6 +536,8 @@ fn implicit_visibility(
             (name.starts_with('_') && !(name.starts_with("__") && name.ends_with("__"))).then_some(Visibility::Private)
         }
         "dart" => name.starts_with('_').then_some(Visibility::Private),
+        // Labelled fields take their type's visibility, so only declarations default to private.
+        "gleam" => matches!(kind, K::Function | K::Constant | K::Enum | K::TypeAlias).then_some(Visibility::Private),
         "typescript" | "tsx" | "javascript" => name.starts_with('#').then_some(Visibility::Private),
         _ => None,
     }
