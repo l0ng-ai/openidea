@@ -3521,6 +3521,37 @@ fn conditional_and_grouped_views_need_api_1_3() {
 }
 
 #[test]
+fn web_tab_reviews_are_bound_to_the_declared_tab_key_revision_and_window() {
+    use ide_plugin::review::{ReviewReply as Reply, ReviewRequest as Request};
+    let f = fixture(Limits::default());
+    let info = f.install(&sample("change-review"));
+    assert!(info.error.is_none(), "{:?}", info.error);
+    let call = |window: &str, view: &str, mount: &str, request| {
+        f.host.review("change-review", view, mount.into(), request, f.host.review_window(window)?, f.project.clone())
+    };
+    let first = "tab:comparison:1:sample:1";
+    for invalid in ["tab:changes:1:a", "tab:comparison:1:", "tab:comparison:x:a", "tab:comparison:4294967296:a"] {
+        assert!(call("main", invalid, "", Request::Open).is_err(), "{invalid}");
+    }
+    let open = |view| {
+        let Reply::Mounted(id) = call("main", view, "", Request::Open).unwrap() else { panic!("missing mount") };
+        id
+    };
+    let second = "tab:comparison:1:sample:2";
+    let a = open(first);
+    let b = open(second);
+    assert_ne!(a, b);
+    assert!(call("main", second, &a, Request::Render).is_err());
+    assert!(call("main", "tab:comparison:2:sample:1", &a, Request::Render).is_err());
+    assert!(call("other", first, &a, Request::Render).is_err());
+    call("main", first, &a, Request::Locate("notes:added".into())).unwrap();
+    call("main", first, &a, Request::Close).unwrap();
+    assert!(call("main", first, &a, Request::Render).is_err());
+    assert!(matches!(call("main", second, &b, Request::Render).unwrap(), Reply::Model(_)));
+    call("main", second, &b, Request::Close).unwrap();
+}
+
+#[test]
 fn change_review_binds_snapshots_and_activation_to_the_live_mount() {
     use ide_plugin::review::{ReviewReply as Reply, ReviewRequest as Request, ReviewTarget};
     let f = fixture(Limits::default());
