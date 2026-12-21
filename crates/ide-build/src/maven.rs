@@ -1247,13 +1247,19 @@ fn project_inputs(
             // Skip it without resolving the property: `<build><directory>` may be custom, and
             // hashing its rewritten files would make every launch look changed.
             if !(input && el.text.contains("${project.build.directory}")) {
+                // `user.home` is machine-level, not overridable by project settings, and
+                // profile activation resolves it the same way, so expand it like `${basedir}`.
                 // Other properties can be overridden by -D, profiles or settings. Without
                 // Maven's effective model, leave them unresolved to conservatively disable reuse.
-                let value = el
+                let mut value = el
                     .text
                     .trim()
                     .replace("${project.basedir}", &dir.to_string_lossy())
                     .replace("${basedir}", &dir.to_string_lossy());
+                if value.contains("${user.home}") {
+                    let home = dirs::home_dir()?;
+                    value = value.replace("${user.home}", &home.to_string_lossy());
+                }
                 if value.contains("${") {
                     return None;
                 }
@@ -3598,6 +3604,25 @@ mod tests {
         let inputs = launch_inputs(root, &projects, None).expect("portable launch inputs");
         assert!(!inputs.contains(&root.join("app/target/generated-sources/java")), "{inputs:?}");
         assert!(inputs.contains(&root.join("app/src")), "conventional sources stay fingerprinted");
+    }
+
+    #[test]
+    fn launch_inputs_expand_user_home_in_file_activation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "pom.xml",
+            r#"<project><groupId>demo</groupId><artifactId>app</artifactId><version>1</version>
+               <profiles><profile><id>home</id><activation><file>
+                 <missing>${user.home}/.openidea-launch-inputs-absent</missing>
+               </file></activation></profile></profiles></project>"#,
+        );
+        let model = load_with_repo(root, None);
+        let projects: Vec<&MavenProject> = model.projects.iter().collect();
+        let inputs = launch_inputs(root, &projects, None).expect("user.home resolves like activation does");
+        let home = dirs::home_dir().unwrap();
+        assert!(inputs.contains(&home.join(".openidea-launch-inputs-absent")), "{inputs:?}");
     }
 
     #[test]

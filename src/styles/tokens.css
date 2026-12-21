@@ -89,6 +89,9 @@ html[data-os="windows"] {
   --bg-selected: #2a4371;
   --bg-selected-strong: #2e4d89;
   --bg-current-line: #1f2024;
+  /* The current rows of a striped data grid: IDEA's Table.hoverBackground (Darcula scheme 464A4D, Default
+     scheme EDF5FC). */
+  --bg-grid-row-hover: #464a4d;
   --bg-injected-fragment: #332c29;
   --bg-debug-line: #2a5091;
   --bg-breakpoint-line: #3b2425;
@@ -121,6 +124,12 @@ html[data-os="windows"] {
   /* charts (IDEA's first series colour) */
   --chart-series: #e07a7c;
   --chart-series-secondary: #d59637;
+
+  /* Table Color Mapping: the strongest wash of the lowest and of the highest value. The ends of IDEA's
+     gradients for dark themes (TableHeatmapColorLayer: 87,150,92 and 189,87,87), which IDEA paints
+     opaque, at the strength that keeps the cell's text at 4.5:1. */
+  --db-heatmap-low: #57965c70;
+  --db-heatmap-high: #bd575770;
 
   /* status */
   --danger: #f57e84;
@@ -654,6 +663,7 @@ html[data-os="windows"] {
   --bg-selected: #d0dffe;
   --bg-selected-strong: #bdd3ff;
   --bg-current-line: #f5f8fe;
+  --bg-grid-row-hover: #edf5fc;
   --bg-injected-fragment: #edfced;
   --bg-debug-line: #d4e2ff;
   --bg-breakpoint-line: #faeae6;
@@ -686,6 +696,10 @@ html[data-os="windows"] {
   /* charts */
   --chart-series: #d9686a;
   --chart-series-secondary: #b55e12;
+
+  /* table heatmap (the ends of IDEA's gradients for light themes: 54,150,80 and 228,108,120) */
+  --db-heatmap-low: #36965099;
+  --db-heatmap-high: #e46c7899;
 
   /* status */
   --danger: #c54e58;
@@ -997,6 +1011,9 @@ html[data-os="windows"] {
   --bg-selected: #1f3a73;
   --bg-selected-strong: #2a4b8f;
   --bg-current-line: #131418;
+  /* Chosen for contrast, darker than Darcula's 464A4D: muted text (a NULL) keeps 7:1 on it, as on the other
+     surfaces of this theme, and it still differs from the plain row and from the current line. */
+  --bg-grid-row-hover: #26282c;
   --bg-injected-fragment: #2b2420;
   --bg-debug-line: #002673;
   --bg-breakpoint-line: #3a1c1f;
@@ -1025,6 +1042,9 @@ html[data-os="windows"] {
 
   --chart-series: #ff9b9f;
   --chart-series-secondary: #f2c55c;
+
+  --db-heatmap-low: #57965c99;
+  --db-heatmap-high: #bd575799;
 
   --danger: #ff9b9f;
   --warning: #f2c55c;
@@ -1356,6 +1376,7 @@ html[data-os="windows"] {
   --bg-matched-tag: var(--palette-selection);
   --bg-identifier-under-caret: var(--palette-selection);
   --bg-current-line: var(--palette-line);
+  --bg-grid-row-hover: var(--palette-hover);
   --bg-injected-fragment: color-mix(in srgb, var(--palette-orange) 8%, var(--palette-bg));
   --border: var(--palette-border);
   --border-gutter: var(--palette-border);
@@ -1428,6 +1449,8 @@ html[data-os="windows"] {
   --syn-invalid: var(--palette-red);
   --chart-series: var(--palette-red);
   --chart-series-secondary: var(--palette-yellow);
+  --db-heatmap-low: color-mix(in srgb, var(--palette-green) 18%, transparent);
+  --db-heatmap-high: color-mix(in srgb, var(--palette-red) 18%, transparent);
   --warning: var(--palette-yellow);
   --wave-warning: var(--palette-yellow);
   --fg-bulb: var(--palette-yellow);
@@ -1791,6 +1814,8 @@ html[data-os="windows"] {
   --success: #6aa6f0;
   --db-connected: var(--success);
   --db-connected-ring: var(--success);
+  /* The low end in the blue of IDEA's earlier gradients (54,106,207; light 88,140,243), apart from the red high end. */
+  --db-heatmap-low: #366acf70;
 }
 :root[data-theme="light"][data-red-green] {
   --vcs-added: #0a5bd1;
@@ -1800,6 +1825,7 @@ html[data-os="windows"] {
   --success: #1f66cc;
   --db-connected: var(--success);
   --db-connected-ring: var(--success);
+  --db-heatmap-low: #588cf399;
 }
 /*
  * The bundled schemes' red-green variants (IDEA's deuteranopia / protanopia values): syntax

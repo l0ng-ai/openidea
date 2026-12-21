@@ -203,6 +203,12 @@ Closing a selected result activates its left neighbor, or its right neighbor if 
 - A side panel with **Record**, **Value** and **Aggregates** (count, distinct, nulls, sum, average, median, min, max).
 - JSON values get a JSON editor with **Reformat** and **Open in Window**. In a read-only grid, double-click a JSON cell or press `Enter` to view it.
 - **Alternate row colors** under **Settings** → **Tools** → **Database** shades every second row of every data grid, including query workspaces and CSV tables. **Alternate Row Colors** in Find Action toggles the same switch. It is off by default.
+- **Table Coloring Options** in the toolbar of a query result or a table shades cells by value, in every data grid, including query workspaces and CSV tables. It is off by default, and its choices are also in Find Action:
+  - **Table Color Mapping**: **Sequential** shades numeric cells in one color, strongest at the lowest value and faint at the highest. **Diverging** uses two colors, one growing toward the lowest value and one toward the highest, with none at the middle of the range.
+  - **Options**: **Whole Table** (the default) places a value in the range of all numeric columns, **Each Column Independently** in the range of its own column. A range covers the loaded rows (in a query workspace, the page shown), so a local filter or the search bar's **Filter rows** does not change the colors.
+  - **Color Boolean Columns** (on by default) also shades the true and false cells of boolean columns while a mapping is on.
+  - A selected cell, a search match and a cell with a pending change keep their own colors.
+- Every data grid shades each row that holds a selected cell, its row number included. With **Alternate row colors** on, that color differs from the stripes.
 
 ### Edit data
 
@@ -210,6 +216,7 @@ Closing a selected result activates its left neighbor, or its right neighbor if 
 
 - Double-click, `Enter` or `F2` edits a cell; `Shift+Enter` opens a larger editor. Pasting tab-separated text fills several cells.
 - **Add Row** (`⌘N` / `Alt+Insert`), **Delete Rows** (`Ctrl+Y` on Windows and Linux), **Set NULL** (`⌘⌫` / `Ctrl+Backspace`), **Set DEFAULT** (`⌘⇧⌫` / `Ctrl+Shift+Backspace`). `Space` toggles booleans.
+- **Add Row** and **Delete Rows** are also buttons on the toolbar. **Delete Rows** marks the selected rows; **Submit** deletes them.
 - **Reload Page** (`⌘R` / `Ctrl+F5`), **Previous Page** and **Next Page** (`⌘⌥↑` / `⌘⌥↓`, `Ctrl+Alt+Up` / `Ctrl+Alt+Down`). These, the copy commands and **Export Data** are actions: find them with **Find Action** and assign shortcuts in **Settings › Keymap**.
 - **Submit** (`⌘Enter` / `Ctrl+Enter`) sends all pending changes in one transaction; **Revert** (`⌘⌥Z` / `Ctrl+Alt+Z`) discards them.
 

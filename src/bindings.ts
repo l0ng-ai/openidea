@@ -7778,6 +7778,33 @@ export type BuildSettings = {
 	javacOptions?: string,
 };
 
+/**
+ *  The sync of one Gradle build, as the Build tool window's Sync tab shows it: when it started,
+ *  its steps, and how it ended.
+ */
+export type BuildSyncEvent = 
+/**  The build's sync began. `name` is its root project's name. */
+{ kind: "started"; name: string; startedAtMs: number } | 
+/**  A step began: waiting for another build, loading the tasks, configuring a project. */
+{ kind: "step"; title: string } | { kind: "finished"; durationMs: number; outcome: BuildSyncOutcome };
+
+/**
+ *  One failure of a sync: Gradle's `* What went wrong:` section, with its stack trace when Gradle
+ *  printed one (`--stacktrace`, `org.gradle.logging.stacktrace`).
+ */
+export type BuildSyncFailure = {
+	/**  The innermost cause, one line: "Dependency requires at least JVM runtime version 25. …". */
+	cause: string,
+	/**  The whole section, then the stack trace. */
+	detail: string,
+	/**  "Gradle runs on Java 17, but this build needs JDK 25 or newer.", when the failure says so. */
+	hint: string | null,
+};
+
+export type BuildSyncOutcome = { status: "succeeded" } | 
+/**  At least one failure, in the order the build tool reported them. */
+{ status: "failed"; failures: BuildSyncFailure[] } | { status: "cancelled" };
+
 export type BuildSystem = "maven" | "gradle" | "cargo" | "go" | "typescript" | "cmake" | "dotnet" | "sbt" | 
 /**  A Java project without a build tool, compiled from its Project Structure. */
 "javac";
@@ -9336,9 +9363,18 @@ export type DataSource_Serialize = {
 export type DatabaseOutputDestination = "databaseOutput" | "services";
 
 /**  Database settings: Data Editor and Viewer, Query Execution and SQL Resolution Scopes. */
-export type DatabaseSettings = {
+export type DatabaseSettings = DatabaseSettings_Serialize | DatabaseSettings_Deserialize;
+
+/**  Database settings: Data Editor and Viewer, Query Execution and SQL Resolution Scopes. */
+export type DatabaseSettings_Deserialize = {
 	/**  Data grids shade every second row (IDEA's Data Editor and Viewer › Alternate row colors). */
 	alternateRowColors?: boolean,
+	/**  Data grids shade numeric cells by value (IDEA's Table Color Mapping). */
+	tableColorMapping?: TableColorMapping,
+	/**  The range a value is placed in for Table Color Mapping. */
+	tableColorMappingScope?: TableColorMappingScope,
+	/**  Table Color Mapping also shades the cells of boolean columns (IDEA's Color Boolean Columns). */
+	colorBooleanColumns?: boolean,
 	/**
 	 *  A console's result sets show under the statements that produced them, in the editor,
 	 *  instead of in the output window's result tabs.
@@ -9354,6 +9390,33 @@ export type DatabaseSettings = {
 	globalSqlDialect?: SqlFileDialect | null,
 	projectSqlDialect?: SqlFileDialect | null,
 	sqlDialectRules?: SqlDialectRule[],
+};
+
+/**  Database settings: Data Editor and Viewer, Query Execution and SQL Resolution Scopes. */
+export type DatabaseSettings_Serialize = {
+	/**  Data grids shade every second row (IDEA's Data Editor and Viewer › Alternate row colors). */
+	alternateRowColors: boolean,
+	/**  Data grids shade numeric cells by value (IDEA's Table Color Mapping). */
+	tableColorMapping: TableColorMapping,
+	/**  The range a value is placed in for Table Color Mapping. */
+	tableColorMappingScope: TableColorMappingScope,
+	/**  Table Color Mapping also shades the cells of boolean columns (IDEA's Color Boolean Columns). */
+	colorBooleanColumns: boolean,
+	/**
+	 *  A console's result sets show under the statements that produced them, in the editor,
+	 *  instead of in the output window's result tabs.
+	 */
+	inEditorResults: boolean,
+	/**  The tool window that receives SQL query output and plans. */
+	outputDestination: DatabaseOutputDestination,
+	/**
+	 *  Languages & Frameworks › SQL Resolution Scopes: the data source SQL in a file or folder
+	 *  resolves against (completion, inspections, navigation), most specific path first.
+	 */
+	resolutionScopes: SqlResolutionScope[],
+	globalSqlDialect: SqlFileDialect | null,
+	projectSqlDialect: SqlFileDialect | null,
+	sqlDialectRules: SqlDialectRule[],
 };
 
 /**  System Settings › Date Formats (Git log, Local History, blame). */
@@ -20641,7 +20704,7 @@ export type Settings_Deserialize = {
 	/**  Appearance & Behavior › File Colors. */
 	fileColors?: FileColorSettings,
 	/**  Database › Query Execution, Languages & Frameworks › SQL Resolution Scopes. */
-	database?: DatabaseSettings,
+	database?: DatabaseSettings_Deserialize,
 	/**  Settings › Settings Sync (global only, never synced itself). */
 	settingsSync?: SettingsSyncSettings,
 	/**  Tools › Mobile Pairing: the relay servers phones pair through. */
@@ -20728,7 +20791,7 @@ export type Settings_Serialize = {
 	/**  Appearance & Behavior › File Colors. */
 	fileColors: FileColorSettings,
 	/**  Database › Query Execution, Languages & Frameworks › SQL Resolution Scopes. */
-	database: DatabaseSettings,
+	database: DatabaseSettings_Serialize,
 	/**  Settings › Settings Sync (global only, never synced itself). */
 	settingsSync: SettingsSyncSettings,
 	/**  Tools › Mobile Pairing: the relay servers phones pair through. */
@@ -21928,6 +21991,13 @@ export type SyncProgress = {
 	fraction: number | null,
 	/**  One line of the build tool's output; `message` and `fraction` then carry nothing. */
 	line: string | null,
+	/**
+	 *  The Gradle build this progress is about, as `GradleModel::dir` names it in the published
+	 *  model; `None` for Maven and sbt.
+	 */
+	build: string | null,
+	/**  A change in the state of that build's sync: started, a step, finished. */
+	event: BuildSyncEvent | null,
 };
 
 export type SyncStatus = "localOnly" | "remoteOnly" | "localNewer" | "remoteNewer" | 
@@ -22049,6 +22119,23 @@ export type TabBadge = "none" | "neutral" | "accent" | "warning" | "danger" | "s
 
 /**  Where to open a plugin web tab relative to the active editor group (API 1.23). */
 export type TabPlacement = "active" | "splitLeft" | "splitRight" | "splitBottom" | "besideLeft" | "besideRight" | "besideBottom";
+
+/**
+ *  Table Coloring Options › Table Color Mapping: how data grids shade numeric cells by value. The
+ *  modes of IDEA's table heatmap, which is off until one is picked.
+ */
+export type TableColorMapping = "off" | 
+/**  One colour, strongest at the lowest value and faint at the highest. */
+"sequential" | 
+/**  Two colours, each strongest at its end of the range and gone at the middle. */
+"diverging";
+
+/**  Table Coloring Options › Options: the range a value is placed in. */
+export type TableColorMappingScope = 
+/**  The value's own column (IDEA's Each Column Independently). */
+"column" | 
+/**  All numeric columns of the table (IDEA's Whole Table, its default). */
+"table";
 
 /**  A sortable table's order: the column and the direction. */
 export type TableSort = {

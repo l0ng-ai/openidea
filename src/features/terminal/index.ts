@@ -436,6 +436,9 @@ export function activate(): () => void {
         keywords: ["search", "scrollback"],
         run: () => {
           const rt = terminalRuntime();
+          // A focused terminal editor tab searches its own session.
+          const cli = rt?.cliSessionFromElement(document.activeElement);
+          if (cli) return rt?.openTerminalFind(cli);
           if (!rt?.activeSession()) return;
           toolWindowService().show(WINDOW);
           rt.openTerminalFind();

@@ -460,11 +460,21 @@ impl Default for LogLevelColors {
 }
 
 /// Database settings: Data Editor and Viewer, Query Execution and SQL Resolution Scopes.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DatabaseSettings {
     /// Data grids shade every second row (IDEA's Data Editor and Viewer › Alternate row colors).
     pub alternate_row_colors: bool,
+    /// Data grids shade numeric cells by value (IDEA's Table Color Mapping).
+    #[serde(deserialize_with = "crate::settings::or_default")]
+    #[specta(type = TableColorMapping)]
+    pub table_color_mapping: TableColorMapping,
+    /// The range a value is placed in for Table Color Mapping.
+    #[serde(deserialize_with = "crate::settings::or_default")]
+    #[specta(type = TableColorMappingScope)]
+    pub table_color_mapping_scope: TableColorMappingScope,
+    /// Table Color Mapping also shades the cells of boolean columns (IDEA's Color Boolean Columns).
+    pub color_boolean_columns: bool,
     /// A console's result sets show under the statements that produced them, in the editor,
     /// instead of in the output window's result tabs.
     pub in_editor_results: bool,
@@ -476,6 +486,47 @@ pub struct DatabaseSettings {
     pub global_sql_dialect: Option<SqlFileDialect>,
     pub project_sql_dialect: Option<SqlFileDialect>,
     pub sql_dialect_rules: Vec<SqlDialectRule>,
+}
+
+impl Default for DatabaseSettings {
+    fn default() -> Self {
+        Self {
+            alternate_row_colors: false,
+            table_color_mapping: TableColorMapping::default(),
+            table_color_mapping_scope: TableColorMappingScope::default(),
+            color_boolean_columns: true,
+            in_editor_results: false,
+            output_destination: DatabaseOutputDestination::default(),
+            resolution_scopes: Vec::new(),
+            global_sql_dialect: None,
+            project_sql_dialect: None,
+            sql_dialect_rules: Vec::new(),
+        }
+    }
+}
+
+/// Table Coloring Options › Table Color Mapping: how data grids shade numeric cells by value. The
+/// modes of IDEA's table heatmap, which is off until one is picked.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum TableColorMapping {
+    #[default]
+    Off,
+    /// One colour, strongest at the lowest value and faint at the highest.
+    Sequential,
+    /// Two colours, each strongest at its end of the range and gone at the middle.
+    Diverging,
+}
+
+/// Table Coloring Options › Options: the range a value is placed in.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum TableColorMappingScope {
+    /// The value's own column (IDEA's Each Column Independently).
+    Column,
+    /// All numeric columns of the table (IDEA's Whole Table, its default).
+    #[default]
+    Table,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
