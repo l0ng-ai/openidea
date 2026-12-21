@@ -295,14 +295,15 @@
 .codeBlock {
   font-family: var(--font-mono);
   font-size: var(--fs-small);
-  background: var(--bg-editor-inline, var(--bg-elev));
+  background: var(--bg-hover, var(--bg-editor-inline, var(--bg-elev)));
   box-shadow:
     inset 1px 0 0 var(--border),
     inset -1px 0 0 var(--border);
-  padding: 0 8px;
+  padding: 2px 8px;
 }
 .codeBlockFirst {
   margin-top: 2px;
+  padding-top: 4px;
   box-shadow:
     inset 1px 0 0 var(--border),
     inset -1px 0 0 var(--border),
@@ -312,6 +313,7 @@
 }
 .codeBlockLast {
   margin-bottom: 4px;
+  padding-bottom: 4px;
   box-shadow:
     inset 1px 0 0 var(--border),
     inset -1px 0 0 var(--border),

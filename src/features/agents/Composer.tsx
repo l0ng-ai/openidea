@@ -88,6 +88,7 @@ import {
   fenceAutoCreateAt,
   fenceAutoCreateAtLine,
   fenceBlockDeleteAt,
+  fenceExitBeforeAt,
   indentLineChange,
   insideFencedBlock,
   isPathQuery,
@@ -452,15 +453,11 @@ export function Composer(props: ComposerProps) {
     });
     view.focus();
   }, []);
-  /** Applies the deferred code-block transform, retrying until the input method's composition ends. */
-  const tryFenceTransformRef = useRef<(retry: number) => void>(() => {});
-  const tryFenceTransform = (retry: number) => {
+  /** Applies the deferred code-block transform after the current update tick. */
+  const tryFenceTransformRef = useRef<() => void>(() => {});
+  const tryFenceTransform = () => {
     const view = viewRef.current;
     if (!pendingFence.current || !view || view.state.readOnly) return;
-    if (view.composing || view.compositionStarted) {
-      if (retry < 20) setTimeout(() => tryFenceTransform(retry + 1), 50);
-      return;
-    }
     pendingFence.current = false;
     const change = fenceAutoCreateAtLine(view.state.doc.toString(), view.state.selection.main.head);
     if (change) replace(change.from, change.to, change.insert, change.caret);
@@ -506,7 +503,7 @@ export function Composer(props: ComposerProps) {
               // An input method that keeps a composition open reconciles any dispatch made
               // while it is open back to the DOM: transform the block once it ends.
               compositionend: () => {
-                if (pendingFence.current) setTimeout(() => tryFenceTransformRef.current(0), 0);
+                if (pendingFence.current) setTimeout(() => tryFenceTransformRef.current(), 0);
                 return false;
               },
             }),
@@ -611,11 +608,12 @@ export function Composer(props: ComposerProps) {
           u.state.selection.main.head,
         );
       if (change) {
-        // An input method that keeps a composition open (a dead key) reconciles any dispatch
-        // made while it is open back to the DOM: wait for compositionend instead.
+        // Dead-key input sources on macOS WebKit keep `composing` true on the 3rd backtick
+        // commit; run the transform on the next tick so it fires immediately instead of
+        // waiting for a 4th key to end composition.
         if (u.view.composing || u.view.compositionStarted) {
           pendingFence.current = true;
-          setTimeout(() => tryFenceTransform(0), 0);
+          setTimeout(() => tryFenceTransformRef.current(), 0);
         } else replace(change.from, change.to, change.insert, change.caret);
         return;
       }
@@ -1697,15 +1695,22 @@ export function Composer(props: ComposerProps) {
       !e.metaKey &&
       !e.ctrlKey &&
       !e.altKey &&
-      (e.key === "`" || e.key === "Backspace")
+      (e.key === "`" || e.key === "Backspace" || e.key === "ArrowLeft")
     ) {
+      const docText = view.state.doc.toString();
+      const head = view.state.selection.main.head;
       const change =
         e.key === "`"
-          ? fenceAutoCreateAt(view.state.doc.toString(), view.state.selection.main.head)
-          : fenceBlockDeleteAt(view.state.doc.toString(), view.state.selection.main.head);
+          ? fenceAutoCreateAt(docText, head)
+          : e.key === "Backspace"
+            ? fenceBlockDeleteAt(docText, head)
+            : fenceExitBeforeAt(docText, head);
       if (change) {
         e.preventDefault();
-        replace(change.from, change.to, change.insert, change.caret);
+        if (change.insert === "" && change.from === change.to) {
+          view.dispatch({ selection: { anchor: change.caret }, scrollIntoView: true });
+          view.focus();
+        } else replace(change.from, change.to, change.insert, change.caret);
         return true;
       }
     }

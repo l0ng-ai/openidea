@@ -542,6 +542,32 @@ export function fenceBlockDeleteAt(
   return null;
 }
 
+/**
+ * Moves the caret outside a fenced code block when the user presses ArrowLeft at the start
+ * of the first code line. If a line already precedes the opening fence, jumps to its end
+ * without modifying text; if the block starts the document, inserts a blank line above it.
+ */
+export function fenceExitBeforeAt(
+  text: string,
+  pos: number,
+): { from: number; to: number; insert: string; caret: number } | null {
+  const lines = text.split("\n");
+  for (const fence of fencedBlocks(lines)) {
+    const firstCodeIdx = fence.open + 1;
+    if (firstCodeIdx >= fence.close) continue;
+    let firstCodeStart = 0;
+    for (let i = 0; i < firstCodeIdx; i++) firstCodeStart += (lines[i]?.length ?? 0) + 1;
+    if (pos !== firstCodeStart) continue;
+    if (fence.open > 0) {
+      let prevLineEnd = 0;
+      for (let i = 0; i < fence.open; i++) prevLineEnd += (lines[i]?.length ?? 0) + 1;
+      return { from: pos, to: pos, insert: "", caret: prevLineEnd - 1 };
+    }
+    return { from: 0, to: 0, insert: "\n", caret: 0 };
+  }
+  return null;
+}
+
 const UNORDERED_LIST_LINE = /^([ \t]*)([-*+])( \[[ xX]\])? (.*)$/;
 const ORDERED_LIST_LINE = /^([ \t]*)(\d+)([.)]) (.*)$/;
 

@@ -33,6 +33,7 @@ import {
   fenceAutoCreateAfterInsert,
   fenceAutoCreateAt,
   fenceBlockDeleteAt,
+  fenceExitBeforeAt,
   indentLineChange,
   insideFencedBlock,
   listContinuationAt,
@@ -146,6 +147,16 @@ describe("composerModel markdown & code-block ergonomics", () => {
     // Elsewhere, Backspace deletes one character as usual.
     expect(fenceBlockDeleteAt("``\n", 2)).toBeNull();
     expect(fenceBlockDeleteAt("plain", 5)).toBeNull();
+  });
+
+  it("exits before a fenced code block on ArrowLeft at the start of its first code line", () => {
+    // At the start of the document: inserts a blank line above the block.
+    expect(fenceExitBeforeAt("```\n\n```", 4)).toEqual({ from: 0, to: 0, insert: "\n", caret: 0 });
+    // With a line before the block: jumps to that line's end without editing text.
+    expect(fenceExitBeforeAt("intro\n```\ncode\n```", 10)).toEqual({ from: 10, to: 10, insert: "", caret: 5 });
+    // Mid-line inside the code block: leaves normal ArrowLeft alone.
+    expect(fenceExitBeforeAt("```\ncode\n```", 6)).toBeNull();
+    expect(fenceExitBeforeAt("plain", 0)).toBeNull();
   });
 
   it("indents and outdents lines inside lists and fenced blocks, leaving plain text to cycle mode", () => {
