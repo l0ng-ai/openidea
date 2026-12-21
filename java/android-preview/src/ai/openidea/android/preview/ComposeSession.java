@@ -94,10 +94,18 @@ public final class ComposeSession {
             if (val == 0L) {
                 return null;
             }
-            return PreviewClassScanner.formatBackgroundColor(val);
+            return formatBackgroundColor(val);
         } catch (NumberFormatException ignored) {
             return s;
         }
+    }
+
+    public static String formatBackgroundColor(long raw) {
+        long unsigned = raw & 0xFFFFFFFFL;
+        if ((unsigned & 0xFF000000L) == 0L) {
+            unsigned |= 0xFF000000L;
+        }
+        return String.format(Locale.ROOT, "#%08X", unsigned);
     }
 
     public static boolean isComposeViewAdapterAvailable(ClassLoader classLoader) {

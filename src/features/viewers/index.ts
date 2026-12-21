@@ -13,6 +13,7 @@ import { onFileTypesChange } from "@/platform/fileTypes";
 import { basename, useProject } from "@/platform/project";
 import { fileIconName, lazyComponent } from "@/ui";
 import {
+  defaultTextEditorWrapperFor,
   provideMarkdownDraftEditor,
   registerEditorKind,
   registerExternalFileOpenHandler,
@@ -112,6 +113,11 @@ function imageActions(): Action[] {
   ];
 }
 
+function activeWrapperId(path: string, virtual = false): string | undefined {
+  const { wrappers, overrides } = useTextEditorWrappers.getState();
+  return textEditorWrapperFor(wrappers, path, virtual, overrides)?.id;
+}
+
 /**
  * The tab whose layout an Editor Only / Editor and Preview / Preview Only action sets: the one its
  * tab button passes, else the focused editor's when it's a Markdown, reStructuredText or SVG file.
@@ -130,10 +136,17 @@ function layoutTarget(
   const editor = activeEditor();
   const path = editor?.ctx.path ?? "";
   if (!editor?.tabId) return null;
-  if (isSvgPath(path)) return { tabId: editor.tabId, set: svgModes.set };
-  if (isRstPath(path)) return { tabId: editor.tabId, set: rstModes.set };
-  if (isMarkdownPath(path) || useMarkdownModes.getState().byTab[editor.tabId])
-    return { tabId: editor.tabId, set: setMarkdownMode };
+  const virtual = !!editor.ctx.virtual;
+  if (isSvgPath(path)) {
+    return activeWrapperId(path, virtual) === "viewers.svg" ? { tabId: editor.tabId, set: svgModes.set } : null;
+  }
+  if (isRstPath(path)) {
+    return activeWrapperId(path, virtual) === "viewers.rst" ? { tabId: editor.tabId, set: rstModes.set } : null;
+  }
+  if (isMarkdownPath(path)) {
+    return activeWrapperId(path, virtual) === "viewers.markdown" ? { tabId: editor.tabId, set: setMarkdownMode } : null;
+  }
+  if (useMarkdownModes.getState().byTab[editor.tabId]) return { tabId: editor.tabId, set: setMarkdownMode };
   return null;
 }
 
@@ -148,7 +161,9 @@ function markdownLiveTarget(arg: unknown = getContext().markdownDraftTab): strin
   const editor = activeEditor();
   const path = editor?.ctx.path ?? "";
   if (!editor?.tabId || isMdxPath(path)) return null;
-  if (isMarkdownPath(path) || useMarkdownModes.getState().byTab[editor.tabId]) return editor.tabId;
+  if (isMarkdownPath(path))
+    return activeWrapperId(path, !!editor.ctx.virtual) === "viewers.markdown" ? editor.tabId : null;
+  if (useMarkdownModes.getState().byTab[editor.tabId]) return editor.tabId;
   return null;
 }
 
@@ -242,7 +257,8 @@ export function activate(): () => void {
     registerFileEditorProvider({
       id: "viewers.image",
       order: 10,
-      matches: (path) => isImagePath(path) && !textEditorWrapperFor(useTextEditorWrappers.getState().wrappers, path),
+      matches: (path) =>
+        isImagePath(path) && !defaultTextEditorWrapperFor(useTextEditorWrappers.getState().wrappers, path),
       resolve: imageInput,
     }),
     // Audio and video play in the media viewer; past the size it loads, they get the hex view.
@@ -269,6 +285,8 @@ export function activate(): () => void {
     }),
     registerTextEditorWrapper({
       id: "viewers.markdown",
+      title: "Markdown preview",
+      fallback: true,
       keepAlive: true,
       matches: isMarkdownPath,
       matchesVirtual: isMarkdownRevision,
@@ -285,6 +303,7 @@ export function activate(): () => void {
     ),
     registerTextEditorWrapper({
       id: "viewers.svg",
+      title: "SVG image",
       fallback: true,
       matches: isSvgPath,
       component: lazyComponent(() => import("./svg/SvgEditor").then((m) => m.SvgEditor)),
@@ -294,6 +313,8 @@ export function activate(): () => void {
     registerSvgLiveSource(),
     registerTextEditorWrapper({
       id: "viewers.rst",
+      title: "reStructuredText preview",
+      fallback: true,
       matches: isRstPath,
       component: lazyComponent(() => import("./rst/RstEditor").then((m) => m.RstEditor)),
       tabActions: RstLayoutActions,

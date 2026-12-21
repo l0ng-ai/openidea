@@ -2447,9 +2447,10 @@ pub fn setting(key: &str) -> Option<String> {
 /// Opens Settings at one of the plugin's own pages in the window the current
 /// command or event came from (API 1.19): `page` is the `id` of a
 /// `[[contributes.settings.pages]]` entry, `None` for the plugin's settings
-/// node itself. Lets a notice say "change it in Settings" with a button that
+/// node itself, or `#<key>` / `<page>#<key>` to scroll to and focus a specific
+/// setting field. Lets a notice say "change it in Settings" with a button that
 /// goes there. `Invalid` outside a command or event; `NotFound` for an
-/// undeclared page.
+/// undeclared page or setting key.
 pub fn open_settings(page: Option<&str>) -> Result<(), Error> {
     imp::open_settings(page)
 }

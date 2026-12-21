@@ -4,7 +4,7 @@
 //! text check on `.kt` files to decide whether the editor should show the preview entry.
 //! The authoritative preview list, Multipreview meta-annotation expansion, `@file:JvmName`
 //! FQCN, constant annotation arguments, and `@PreviewParameter` metadata are extracted
-//! from compiled `.class` bytecode by `PreviewClassScanner.java`.
+//! from compiled `.class` bytecode by [`crate::scanner`].
 
 use serde::{Deserialize, Serialize};
 use specta::Type;

@@ -26,13 +26,16 @@ import {
 } from "@/editor/api";
 import {
   clearProjectViewLead,
+  clearTextEditorWrapperOverrides,
+  defaultTextEditorWrapperFor,
   getFileDecoration,
+  moveTextEditorWrapperOverrides,
   notifications,
   openFileExternally,
   opensExternally,
+  pruneClosedOptionWrapperOverrides,
   registerEditorKind,
   resolveFileEditor,
-  textEditorWrapperFor,
   uriOpenerFor,
   useContributions,
   useEditorDocuments,
@@ -576,6 +579,7 @@ export class EditorController implements SlotHost {
           this.restoredTabs.clear();
           this.restoredViews.clear();
           this.closedViews.clear();
+          clearTextEditorWrapperOverrides();
           this.projectTransition = Promise.all([
             this.releaseDocuments(documents.values()).catch((e) => this.documentError(e)),
             ...Array.from(restoredDrafts, (id) => this.ensureSlot(id)),
@@ -609,6 +613,7 @@ export class EditorController implements SlotHost {
         this.nav.movePaths(moved);
         this.vimNav.movePaths(moved);
         this.edits.movePaths(moved);
+        moveTextEditorWrapperOverrides(moved);
       }),
     );
     if (this.manager.backend.onDiskConflict)
@@ -668,6 +673,7 @@ export class EditorController implements SlotHost {
     this.slots.clear();
     this.lastTextTabId = null;
     clearBreadcrumbOverrides();
+    clearTextEditorWrapperOverrides();
     this.selectionRequests.clear();
     this.manager.stop();
     useTabs.setState(initialTabsState(), true);
@@ -692,8 +698,24 @@ export class EditorController implements SlotHost {
 
   private onTabsChanged(prev: TabsState, next: TabsState) {
     const live = new Set<string>();
-    for (const p of Object.values(next.panes)) for (const t of p.tabs) live.add(t.id);
+    const nextFilePaths = new Set<string>();
+    for (const p of Object.values(next.panes)) {
+      for (const t of p.tabs) {
+        live.add(t.id);
+        if (t.input.kind === "file" && t.input.path) nextFilePaths.add(ipcPath(t.input.path));
+      }
+    }
+    const closedFilePaths = new Set<string>();
+    for (const p of Object.values(prev.panes)) {
+      for (const t of p.tabs) {
+        if (t.input.kind === "file" && t.input.path) {
+          const key = ipcPath(t.input.path);
+          if (!nextFilePaths.has(key)) closedFilePaths.add(key);
+        }
+      }
+    }
     pruneBreadcrumbOverrides(live);
+    pruneClosedOptionWrapperOverrides(closedFilePaths);
     for (const id of this.selectionRequests.keys()) if (!live.has(id)) this.selectionRequests.delete(id);
 
     for (const [id, slot] of this.slots) {
@@ -772,7 +794,7 @@ export class EditorController implements SlotHost {
         if (
           tab.input.kind === "image" &&
           path &&
-          textEditorWrapperFor(wrappers, path) &&
+          defaultTextEditorWrapperFor(wrappers, path) &&
           !pane.tabs.some((other) => other.id !== tab.id && other.input.key === fileKey(path))
         ) {
           paneChanged = true;

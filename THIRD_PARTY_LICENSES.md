@@ -172,7 +172,8 @@ Svelte, …). Those using the page-with-corner-badge layout (`goMod`, `goWork`,
 expui `fileTypes/h.svg`; that outline is modified from the original by JetBrains.
 `goTest` adds a scaled copy of the Apache-2.0 expui `nodes/test.svg` as its badge.
 `src/ui/openidea/runConfigurations/springBoot*.svg` (the Spring Boot run configuration
-leaf) is OpenIDEA's own drawing.
+leaf) and `src/ui/openidea/fileTypes/springConfig*.svg` (the badge-free leaf for Spring
+configuration files) are OpenIDEA's own drawings.
 
 The lettering in `src-tauri/icons/source/openidea-wordmark*.svg` is outlined from
 Inter Tight (Copyright 2022 The Inter Project Authors, SIL Open Font License 1.1,

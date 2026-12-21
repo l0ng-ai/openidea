@@ -411,7 +411,6 @@
   border-radius: 3px;
   padding: 0 6px 0 2px;
   font: inherit;
-  cursor: pointer;
 }
 .commandFold:hover {
   color: var(--fg);
@@ -426,7 +425,6 @@
   color: var(--fg-subtle);
   background: none;
   border: none;
-  cursor: pointer;
 }
 .commandFoldToggle:hover {
   color: var(--fg);
@@ -443,7 +441,6 @@
   background: none;
   color: var(--fg-faint);
   vertical-align: middle;
-  cursor: pointer;
 }
 .commandFoldEnd:hover {
   color: var(--fg);
