@@ -1250,8 +1250,15 @@ impl Shared {
             }
             if !rescan {
                 self.scan(Some(&roots), &[], None, SystemTime::now());
-                changed.retain(|p| !roots.iter().any(|root| p.starts_with(root)));
-                removed.retain(|p| !roots.iter().any(|root| p.starts_with(root)));
+                // A content root nested below a scanned folder is walked on its own, not by that scan.
+                let filter = self.filter();
+                let covered = |p: &PathBuf| {
+                    roots.iter().any(|root| {
+                        p.starts_with(root) && !filter.roots_below(root).any(|(_, nested)| p.starts_with(nested))
+                    })
+                };
+                changed.retain(|p| !covered(p));
+                removed.retain(|p| !covered(p));
             }
         }
         if rescan {
@@ -1788,11 +1795,49 @@ mod metric_tests {
 
         std::fs::remove_dir_all(root.join("build")).unwrap();
         // `/build` added then dropped again, both queued before the worker ran.
-        shared.process(vec![Job::PruneExcluded, Job::Removed(vec![root.join("build")])]);
+        let filter = |excludes: &[&str]| {
+            let excludes: Vec<String> = excludes.iter().map(|e| (*e).to_owned()).collect();
+            Arc::new(PathFilter::new(&root, &crate::IndexRoots::from(Vec::new()), &excludes))
+        };
+        let (before, excluded, reopened) = (shared.filter(), filter(&["/build"]), filter(&[]));
+        let mut jobs = crate::scope_jobs(&before, &excluded);
+        jobs.extend(crate::scope_jobs(&excluded, &reopened));
+        shared.replace_filter(reopened);
+        shared.process(jobs);
 
         let data = shared.data.read();
         assert_eq!(data.file_count, 1);
         assert!(data.get(&root.join("build/gen.rs")).is_none());
+    }
+
+    /// Ignore rules that change in the same batch rescan the project's folder, whose walk leaves
+    /// a content root nested in an ignored folder to its own walk: a folder reopened there is not
+    /// covered by that scan.
+    #[test]
+    fn a_folder_reopened_in_a_nested_content_root_is_walked_beside_an_ignore_rule_rescan() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
+        let sdk = root.join("vendor/sdk");
+        std::fs::create_dir_all(sdk.join("build")).unwrap();
+        std::fs::write(root.join(".gitignore"), "vendor/\n").unwrap();
+        std::fs::write(sdk.join("build/Foo.java"), "class Foo {}\n").unwrap();
+        let roots = |excludes: &[&str]| crate::IndexRoots {
+            include_root: true,
+            folders: vec![sdk.clone()],
+            excludes: [(sdk.clone(), excludes.iter().map(|e| (*e).to_owned()).collect())].into(),
+        };
+        let shared = shared(&root);
+        shared.replace_filter(Arc::new(PathFilter::new(&root, &roots(&["/build"]), &[])));
+        shared.scan(None, &[], None, SystemTime::now()).unwrap();
+        let indexed = |name: &str| shared.data.read().get(&sdk.join(name)).is_some();
+        assert!(!indexed("build/Foo.java"));
+
+        let next = Arc::new(PathFilter::new(&root, &roots(&[]), &[]));
+        let mut jobs = vec![Job::IgnoreRules(vec![root.clone()])];
+        jobs.extend(crate::scope_jobs(&shared.replace_filter(next.clone()), &next));
+        shared.process(jobs);
+
+        assert!(indexed("build/Foo.java"));
     }
 
     #[test]

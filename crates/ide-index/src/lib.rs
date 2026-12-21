@@ -149,6 +149,21 @@ impl From<Vec<PathBuf>> for IndexRoots {
     }
 }
 
+/// The work that takes the index from `previous`'s scope to `next`'s.
+pub(crate) fn scope_jobs(previous: &filter::PathFilter, next: &filter::PathFilter) -> Vec<Job> {
+    let Some((paths, narrowed)) = previous.reopened(next) else { return vec![Job::Rescan] };
+    let mut jobs = Vec::new();
+    if narrowed {
+        jobs.push(Job::PruneExcluded);
+    }
+    // Only the folders that left the excludes can bring files back: walk those alone, as
+    // removed paths are (walked when there, dropped from the index when gone meanwhile).
+    if !paths.is_empty() {
+        jobs.push(Job::Removed(paths));
+    }
+    jobs
+}
+
 impl ProjectIndex {
     /// Opens (or creates) the persistent index at `cache_dir` and starts a
     /// background full scan that skips files whose content hash is unchanged.
@@ -214,18 +229,8 @@ impl ProjectIndex {
         // Compared with the filter this one actually replaces: another scope change may have
         // landed since `current` was read, and the jobs must answer for this step.
         let previous = self.shared.replace_filter(next.clone());
-        match previous.reopened(&next) {
-            // Only the folders that left the excludes can bring files back: walk those alone.
-            Some((paths, narrowed)) => {
-                if narrowed {
-                    self.shared.enqueue(Job::PruneExcluded);
-                }
-                // As removed: walked when there, dropped from the index when gone meanwhile.
-                if !paths.is_empty() {
-                    self.shared.enqueue(Job::Removed(paths));
-                }
-            }
-            None => self.shared.enqueue(Job::Rescan),
+        for job in scope_jobs(&previous, &next) {
+            self.shared.enqueue(job);
         }
         true
     }
