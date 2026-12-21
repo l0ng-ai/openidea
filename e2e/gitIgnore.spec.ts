@@ -1,7 +1,7 @@
 /** Linux browser acceptance: synthetic MemoryFs + mocked native IPC, real menu/action/refresh UI. */
 import { expect, test } from "./fixtures";
 
-test("saving .gitignore offers to unstage a matching new file and waits for confirmation", async ({
+test("saving .gitignore offers to unstage a matching new file and waits for the action", async ({
   workbench: page,
 }) => {
   await page.evaluate(async () => {
@@ -24,11 +24,10 @@ test("saving .gitignore offers to unstage a matching new file and waits for conf
   const editor = page.locator(".cm-editor .cm-content").first();
   await editor.fill(".openidea/\n");
   await editor.press("Meta+s");
-  const dialog = page.getByRole("dialog", { name: "Unstage Ignored Files" });
-  await expect(dialog).toContainText(".openidea/.gitignore");
-  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+  const balloon = page.getByRole("status").filter({ hasText: "Unstage Ignored Files" });
+  await expect(balloon).toContainText(".openidea/.gitignore");
   await expect(page.locator("body")).not.toHaveAttribute("data-unstaged");
-  await dialog.getByRole("button", { name: "Unstage", exact: true }).click();
+  await balloon.getByRole("button", { name: "Unstage", exact: true }).click();
   await expect(page.locator("body")).toHaveAttribute(
     "data-unstaged",
     JSON.stringify(["/dev/acme-api/.gitignore", "/dev/acme-api/.openidea/.gitignore"]),

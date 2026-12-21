@@ -2,10 +2,12 @@ import { onEditorEvent } from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { ask } from "@/workbench/messages";
+import { notifications } from "@/workbench/contributions";
 import { baseName, dirName, relTo } from "./model";
 import { runOp } from "./ops";
 import { repoOf, useVcs, vcsKindOf } from "./store";
+
+const MAX_LISTED = 5;
 
 /** A save can make a staged addition ignorable, but only the user can take it out of the index. */
 export function installIgnoredAdditions() {
@@ -32,23 +34,28 @@ export function installIgnoredAdditions() {
     else declined.delete(path);
     if (!files.length) return;
 
+    // Offered once per set of files: a later save asks again only about newly matched ones.
+    declined.set(path, new Set(matches));
     const rule = relTo(repo, path);
-    const question = tx`Unstage the new files matched by ${rule}? Git will ignore them and keep the local copies.`;
     const title = tx("Unstage Ignored Files");
-    const body = [question, "", ...files.map((file) => relTo(repo, file))].join("\n");
-    const { button } = await ask({
+    const shown = files.slice(0, MAX_LISTED).map((file) => relTo(repo, file));
+    if (files.length > MAX_LISTED) shown.push("…");
+    notifications().notify({
+      group: "vcs",
+      level: "info",
+      key: `vcs.ignoredAdditions:${path}`,
       title,
-      body,
-      buttons: [{ id: "unstage", label: "Unstage", primary: true }],
-      focusCancel: true,
-      signal,
+      body: `${tx`Unstage the new files matched by ${rule}? Git will ignore them and keep the local copies.`} ${shown.join(", ")}`,
+      actions: [
+        {
+          label: tx("Unstage"),
+          run: () => {
+            if (signal.aborted || repoOf(path) !== repo) return;
+            void runOp(title, () => call(commands.vcsUnstageIgnoredAdditions(path, files)));
+          },
+        },
+      ],
     });
-    if (signal.aborted || repoOf(path) !== repo) return;
-    if (button !== "unstage") {
-      declined.set(path, new Set(matches));
-      return;
-    }
-    await runOp(title, () => call(commands.vcsUnstageIgnoredAdditions(path, files)));
   }
 
   const stopEditor = onEditorEvent((event) => {

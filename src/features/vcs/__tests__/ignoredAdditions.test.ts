@@ -9,7 +9,7 @@ import { useVcs } from "../store";
 const mocks = vi.hoisted(() => ({
   matches: vi.fn(),
   unstage: vi.fn(),
-  ask: vi.fn(),
+  notify: vi.fn(),
   refresh: vi.fn(),
 }));
 vi.mock("@/platform/ipc", async (original) => {
@@ -24,7 +24,6 @@ vi.mock("@/platform/ipc", async (original) => {
     },
   };
 });
-vi.mock("@/workbench/messages", () => ({ ask: mocks.ask }));
 vi.mock("../store", async (original) => ({
   ...(await original<typeof import("../store")>()),
   refreshNow: mocks.refresh,
@@ -44,6 +43,12 @@ const save = async (path = ignore) => {
   _emitEditorEvent({ type: "docSaved", doc: 1, path });
   await vi.runAllTimersAsync();
 };
+/** The offer's body, and its Unstage action run as the user would. */
+const offer = (n = 0) => mocks.notify.mock.calls[n]![0] as { body: string; actions: { run(): void }[] };
+const unstage = async (n = 0) => {
+  offer(n).actions[0]!.run();
+  await vi.runAllTimersAsync();
+};
 let dispose: () => void;
 
 beforeEach(() => {
@@ -51,9 +56,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.matches.mockResolvedValue({ status: "ok", data: [local.path] });
   mocks.unstage.mockResolvedValue({ status: "ok", data: null });
-  mocks.ask.mockResolvedValue({ button: "unstage", checked: false });
   mocks.refresh.mockResolvedValue(undefined);
-  provideNotificationService({ notify: vi.fn() });
+  provideNotificationService({ notify: mocks.notify });
   useProject.setState({ project: { root: "/p", trusted: true } as ProjectInfo, opening: false });
   useVcs.setState({
     available: true,
@@ -74,39 +78,37 @@ afterEach(() => {
 });
 
 describe("staged additions after saving .gitignore", () => {
-  it("shows only matching additions and refreshes after unstaging the confirmed paths", async () => {
+  it("offers only matching additions and refreshes after unstaging them", async () => {
     await save();
     expect(mocks.matches).toHaveBeenCalledExactlyOnceWith(ignore);
-    expect(mocks.ask).toHaveBeenCalledOnce();
-    const { body } = mocks.ask.mock.calls[0]![0];
-    expect(body).toContain(local.relPath);
-    expect(body).not.toContain(source.relPath);
+    expect(mocks.notify).toHaveBeenCalledOnce();
+    expect(offer().body).toContain(local.relPath);
+    expect(offer().body).not.toContain(source.relPath);
+    expect(mocks.unstage).not.toHaveBeenCalled();
+    await unstage();
     expect(mocks.unstage).toHaveBeenCalledExactlyOnceWith(ignore, [local.path]);
     expect(mocks.refresh).toHaveBeenCalledAfter(mocks.unstage);
   });
 
-  it("keeps declined additions staged without asking again until the matches change", async () => {
-    mocks.ask.mockResolvedValueOnce({ button: "cancel", checked: false });
+  it("keeps offered additions staged without offering them again until the matches change", async () => {
     await save();
     await save();
-    expect(mocks.ask).toHaveBeenCalledOnce();
+    expect(mocks.notify).toHaveBeenCalledOnce();
     expect(mocks.unstage).not.toHaveBeenCalled();
     mocks.matches.mockResolvedValue({ status: "ok", data: [local.path, source.path] });
     await save();
-    expect(mocks.ask).toHaveBeenCalledTimes(2);
-    expect(mocks.ask.mock.calls[1]![0].body).not.toContain(local.relPath);
+    expect(mocks.notify).toHaveBeenCalledTimes(2);
+    expect(offer(1).body).not.toContain(local.relPath);
+    await unstage(1);
     expect(mocks.unstage).toHaveBeenCalledExactlyOnceWith(ignore, [source.path]);
   });
 
-  it.each(["project switch", "disposal"])("ignores a confirmation after %s", async (reason) => {
-    mocks.ask.mockImplementationOnce(async () => {
-      if (reason === "project switch") {
-        useProject.setState({ project: { root: "/other", trusted: true } as ProjectInfo });
-      } else dispose();
-      return { button: "unstage", checked: false };
-    });
+  it.each(["project switch", "disposal"])("ignores Unstage after %s", async (reason) => {
     await save();
-    expect(mocks.ask).toHaveBeenCalledOnce();
+    if (reason === "project switch") {
+      useProject.setState({ project: { root: "/other", trusted: true } as ProjectInfo });
+    } else dispose();
+    await unstage();
     expect(mocks.unstage).not.toHaveBeenCalled();
   });
 
@@ -114,7 +116,7 @@ describe("staged additions after saving .gitignore", () => {
     mocks.matches.mockResolvedValue({ status: "ok", data: [] });
     await save();
     expect(mocks.matches).toHaveBeenCalledExactlyOnceWith(ignore);
-    expect(mocks.ask).not.toHaveBeenCalled();
+    expect(mocks.notify).not.toHaveBeenCalled();
     expect(mocks.unstage).not.toHaveBeenCalled();
   });
 
@@ -134,6 +136,7 @@ describe("staged additions after saving .gitignore", () => {
       data: ["/p/pkg-other/output.js", child.path, "/p/pkg/nested/output.js"],
     });
     await save(nested);
+    await unstage();
     expect(mocks.unstage).toHaveBeenCalledExactlyOnceWith(nested, [child.path]);
   });
 
@@ -149,6 +152,7 @@ describe("staged additions after saving .gitignore", () => {
   it("finds additions staged just before saving even when the cached status is stale", async () => {
     useVcs.setState({ status: [{ ...local, staged: null, unstaged: "untracked" }] });
     await save();
+    await unstage();
     expect(mocks.unstage).toHaveBeenCalledExactlyOnceWith(ignore, [local.path]);
   });
 });
