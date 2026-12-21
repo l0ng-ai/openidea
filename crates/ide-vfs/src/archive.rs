@@ -285,6 +285,18 @@ fn archive(path: &Path) -> IdeResult<Arc<Archive>> {
     Ok(parsed)
 }
 
+/// The file entries of an archive (`/`-separated), read from its central directory (a tar's
+/// headers) without the browsing cache: listing every library archive for search must not evict
+/// the archives being browsed.
+pub fn archive_file_names(path: &Path) -> IdeResult<Vec<String>> {
+    let file = File::open(path)?;
+    let nodes = match tar_kind(path) {
+        Some(kind) => tar_nodes(kind, &file)?,
+        None => zip_nodes(&mut zip::ZipArchive::new(file).map_err(|e| zip_error(path, e))?)?,
+    };
+    Ok(nodes.into_iter().filter(|(_, n)| !n.dir).map(|(name, _)| name).collect())
+}
+
 /// Lists one folder of an archive (`dir` = `""` for its root): directories
 /// first, then files, in natural order. Entries are never ignored or excluded.
 pub fn read_archive_dir(archive_path: &Path, dir: &str) -> IdeResult<Vec<FileEntry>> {

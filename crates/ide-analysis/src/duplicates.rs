@@ -11,7 +11,7 @@
 
 use crate::lines::Lines;
 use crate::{Loader, SourceFile};
-use ide_core::{CancellationToken, IpcPath, LanguageId, Range};
+use ide_core::{CancellationToken, IdeError, IdeResult, IpcPath, LanguageId, Range};
 use ide_language::Syntax;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,7 @@ use specta::Type;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::Instant;
 
 /// Fragments of one group whose text is sent with the report (each capped).
@@ -27,6 +28,9 @@ const MAX_FRAGMENT_TEXT: usize = 32 * 1024;
 const MAX_BUCKET: usize = 64;
 /// Groups reported at most.
 const MAX_GROUPS: usize = 500;
+/// Token budget for one run: about 2 GB of tokens, prefix hashes and window index.
+/// Past it the run is refused instead of risking the process's memory.
+const MAX_TOKENS: u64 = 50_000_000;
 /// Base of the polynomial rolling hash.
 const BASE: u64 = 0x100_0000_01b3;
 
@@ -91,7 +95,6 @@ struct Token {
 struct Tokenized {
     file: SourceFile,
     language: LanguageId,
-    text: String,
     tokens: Vec<Token>,
     /// `prefix[i]` = rolling hash of `tokens[..i]`.
     prefix: Vec<u64>,
@@ -129,17 +132,36 @@ pub fn find_duplicates(
     load: Loader<'_>,
     options: &DuplicateOptions,
     cancel: &CancellationToken,
-) -> DuplicatesReport {
+) -> IdeResult<DuplicatesReport> {
+    find_duplicates_limited(syntax, files, load, options, cancel, MAX_TOKENS)
+}
+
+fn find_duplicates_limited(
+    syntax: &Syntax,
+    files: &[SourceFile],
+    load: Loader<'_>,
+    options: &DuplicateOptions,
+    cancel: &CancellationToken,
+    max_tokens: u64,
+) -> IdeResult<DuplicatesReport> {
     let started = Instant::now();
     let k = options.min_tokens.max(5) as usize;
+    let tokens_seen = AtomicU64::new(0);
+    let over_budget = AtomicBool::new(false);
     let docs: Vec<Tokenized> = files
         .par_iter()
         .filter_map(|file| {
-            if cancel.is_cancelled() {
+            if cancel.is_cancelled() || over_budget.load(Relaxed) {
                 return None;
             }
             let (language, text) = load(&file.path)?;
             let tokens = tokenize(syntax, &language, &text, options, cancel)?;
+            let n = tokens.len() as u64;
+            let prev = tokens_seen.fetch_add(n, Relaxed);
+            if prev.saturating_add(n) > max_tokens {
+                over_budget.store(true, Relaxed);
+                return None;
+            }
             (tokens.len() >= k).then(|| {
                 let mut prefix = Vec::with_capacity(tokens.len() + 1);
                 let mut h = 0u64;
@@ -148,7 +170,7 @@ pub fn find_duplicates(
                     h = h.wrapping_mul(BASE).wrapping_add(t.hash);
                     prefix.push(h);
                 }
-                Tokenized { file: file.clone(), language, text, tokens, prefix }
+                Tokenized { file: file.clone(), language, tokens, prefix }
             })
         })
         .collect();
@@ -159,66 +181,87 @@ pub fn find_duplicates(
     };
     if cancel.is_cancelled() {
         report.cancelled = true;
-        return report;
+        report.elapsed_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+        return Ok(report);
+    }
+    if over_budget.load(Relaxed) {
+        return Err(IdeError::invalid(format!(
+            "Locate Duplicates counted {} tokens, over the limit of {max_tokens}. Narrow the scope and try again.",
+            tokens_seen.load(Relaxed)
+        )));
     }
     let pow = Pow::new(docs.iter().map(|d| d.tokens.len()).max().unwrap_or(0));
 
-    // Window hash -> positions, per language (mixed in so languages never collide).
-    let mut index: HashMap<u64, Vec<(u32, u32)>> = HashMap::new();
+    // (window hash, file, position), sorted so equal hashes sit together.
+    // Language is mixed into the hash so files of different languages never collide.
+    let windows: usize = docs.iter().map(|d| d.tokens.len().saturating_sub(k) + 1).sum();
+    let mut index: Vec<(u64, u32, u32)> = Vec::with_capacity(windows);
     for (fi, d) in docs.iter().enumerate() {
         let salt = hash_str(d.language.as_str());
         for at in 0..=d.tokens.len() - k {
-            index.entry(d.window(at, k, &pow) ^ salt).or_default().push((fi as u32, at as u32));
+            index.push((d.window(at, k, &pow) ^ salt, fi as u32, at as u32));
         }
         if cancel.is_cancelled() {
             report.cancelled = true;
-            return report;
+            report.elapsed_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+            return Ok(report);
         }
     }
+    index.sort_unstable();
 
     // (length, content hash) -> occurrences.
     let mut groups: HashMap<(usize, u64), Vec<(u32, u32)>> = HashMap::new();
-    for bucket in index.values().filter(|b| b.len() > 1) {
+    let mut start = 0;
+    while start < index.len() {
         if cancel.is_cancelled() {
             report.cancelled = true;
-            return report;
+            report.elapsed_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+            return Ok(report);
         }
-        let bucket = &bucket[..bucket.len().min(MAX_BUCKET)];
-        for (i, &(fa, pa)) in bucket.iter().enumerate() {
-            for &(fb, pb) in &bucket[i + 1..] {
-                let (a, b) = (&docs[fa as usize], &docs[fb as usize]);
-                let (pa, pb) = (pa as usize, pb as usize);
-                if a.language != b.language || !same(a, pa, b, pb, k) {
-                    continue;
-                }
-                // Not maximal: the pair also matches one token earlier.
-                if pa > 0 && pb > 0 && a.tokens[pa - 1].hash == b.tokens[pb - 1].hash {
-                    continue;
-                }
-                let mut len = k;
-                while pa + len < a.tokens.len()
-                    && pb + len < b.tokens.len()
-                    && a.tokens[pa + len].hash == b.tokens[pb + len].hash
-                {
-                    len += 1;
-                }
-                if fa == fb {
-                    // Overlapping copies within one file (repetitive code): keep the disjoint part.
-                    let (lo, hi) = (pa.min(pb), pa.max(pb));
-                    len = len.min(hi - lo);
-                    if len < k {
+        let hash = index[start].0;
+        let mut end = start + 1;
+        while end < index.len() && index[end].0 == hash {
+            end += 1;
+        }
+        if end - start > 1 {
+            let bucket = &index[start..start + (end - start).min(MAX_BUCKET)];
+            for (i, &(_, fa, pa)) in bucket.iter().enumerate() {
+                for &(_, fb, pb) in &bucket[i + 1..] {
+                    let (a, b) = (&docs[fa as usize], &docs[fb as usize]);
+                    let (pa, pb) = (pa as usize, pb as usize);
+                    if a.language != b.language || !same(a, pa, b, pb, k) {
                         continue;
                     }
-                }
-                let key = (len, a.window(pa, len, &pow));
-                let occ = groups.entry(key).or_default();
-                for o in [(fa, pa as u32), (fb, pb as u32)] {
-                    if !occ.contains(&o) {
-                        occ.push(o);
+                    // Not maximal: the pair also matches one token earlier.
+                    if pa > 0 && pb > 0 && a.tokens[pa - 1].hash == b.tokens[pb - 1].hash {
+                        continue;
+                    }
+                    let mut len = k;
+                    while pa + len < a.tokens.len()
+                        && pb + len < b.tokens.len()
+                        && a.tokens[pa + len].hash == b.tokens[pb + len].hash
+                    {
+                        len += 1;
+                    }
+                    if fa == fb {
+                        // Overlapping copies within one file (repetitive code): keep the disjoint part.
+                        let (lo, hi) = (pa.min(pb), pa.max(pb));
+                        len = len.min(hi - lo);
+                        if len < k {
+                            continue;
+                        }
+                    }
+                    let key = (len, a.window(pa, len, &pow));
+                    let occ = groups.entry(key).or_default();
+                    for o in [(fa, pa as u32), (fb, pb as u32)] {
+                        if !occ.contains(&o) {
+                            occ.push(o);
+                        }
                     }
                 }
             }
         }
+        start = end;
     }
 
     // Largest duplication (length × copies) first; ties in source order, so runs are stable.
@@ -231,38 +274,55 @@ pub fn find_duplicates(
         .collect();
     ranked.sort_by(|a, b| (b.0 * b.1.len()).cmp(&(a.0 * a.1.len())).then_with(|| a.1.cmp(&b.1)));
     report.truncated = ranked.len() > MAX_GROUPS;
+    let mut texts: HashMap<u32, String> = HashMap::new();
     report.groups = ranked
         .into_iter()
         .take(MAX_GROUPS)
         .map(|(len, occ)| {
-            let fragments: Vec<Fragment> =
-                occ.iter().map(|&(f, p)| fragment(&docs[f as usize], p as usize, len)).collect();
+            let fragments: Vec<Fragment> = occ
+                .iter()
+                .map(|&(f, p)| {
+                    let text = texts
+                        .entry(f)
+                        .or_insert_with(|| load(&docs[f as usize].file.path).map(|(_, t)| t).unwrap_or_default());
+                    fragment(&docs[f as usize], text, p as usize, len)
+                })
+                .collect();
             let lines = fragments.first().map_or(0, |f| f.range.end.line - f.range.start.line + 1);
             DuplicateGroup { tokens: len as u32, lines, language: docs[occ[0].0 as usize].language.clone(), fragments }
         })
         .collect();
     report.elapsed_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
-    report
+    Ok(report)
+}
+
+fn floor_char_boundary(text: &str, at: usize) -> usize {
+    let mut at = at.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
 }
 
 fn same(a: &Tokenized, pa: usize, b: &Tokenized, pb: usize, k: usize) -> bool {
     a.tokens[pa..pa + k].iter().zip(&b.tokens[pb..pb + k]).all(|(x, y)| x.hash == y.hash)
 }
 
-fn fragment(d: &Tokenized, at: usize, len: usize) -> Fragment {
-    let start = d.tokens[at].start as usize;
-    let end = d.tokens[at + len - 1].end as usize;
-    let lines = Lines::new(&d.text);
-    let from = d.text[..start].rfind('\n').map_or(0, |i| i + 1);
+fn fragment(d: &Tokenized, text: &str, at: usize, len: usize) -> Fragment {
+    // The text is read again for the report; if the file changed since, keep the offsets inside it.
+    let start = floor_char_boundary(text, d.tokens[at].start as usize);
+    let end = floor_char_boundary(text, d.tokens[at + len - 1].end as usize).max(start);
+    let lines = Lines::new(text);
+    let from = text[..start].rfind('\n').map_or(0, |i| i + 1);
     let mut to = end.min(from + MAX_FRAGMENT_TEXT);
-    while !d.text.is_char_boundary(to) {
+    while !text.is_char_boundary(to) {
         to -= 1;
     }
     Fragment {
         path: IpcPath(d.file.path.clone()),
         rel_path: d.file.rel_path.clone(),
         range: lines.range(start, end),
-        text: d.text[from..to].to_owned(),
+        text: text[from..to].to_owned(),
     }
 }
 
@@ -383,7 +443,7 @@ fn grand_total(entries: &[Entry]) -> u64 {
             files.iter().map(|(name, _)| SourceFile { path: PathBuf::from(name), rel_path: (*name).into() }).collect();
         let map: HashMap<PathBuf, String> = files.iter().map(|(n, t)| (PathBuf::from(n), (*t).to_owned())).collect();
         let load = |p: &Path| map.get(p).map(|t| (LanguageId::new("rust"), t.clone()));
-        find_duplicates(&syntax, &sources, &load, &options, &CancellationToken::new())
+        find_duplicates(&syntax, &sources, &load, &options, &CancellationToken::new()).unwrap()
     }
 
     #[test]
@@ -446,8 +506,93 @@ fn grand_total(entries: &[Entry]) -> u64 {
         cancel.cancel();
         let files = vec![SourceFile { path: PathBuf::from("a.rs"), rel_path: "a.rs".into() }];
         let load = |_: &Path| Some((LanguageId::new("rust"), A.to_owned()));
-        let r = find_duplicates(&syntax, &files, &load, &DuplicateOptions::default(), &cancel);
+        let r = find_duplicates(&syntax, &files, &load, &DuplicateOptions::default(), &cancel).unwrap();
         assert!(r.cancelled);
         assert!(r.groups.is_empty());
+    }
+
+    #[test]
+    fn refuses_when_the_token_budget_is_exceeded() {
+        let syntax = Syntax::new();
+        let sources: Vec<SourceFile> = [("a.rs", A), ("b.rs", B)]
+            .iter()
+            .map(|(name, _)| SourceFile { path: PathBuf::from(name), rel_path: (*name).into() })
+            .collect();
+        let map: HashMap<PathBuf, String> =
+            [("a.rs", A), ("b.rs", B)].iter().map(|(n, t)| (PathBuf::from(n), (*t).to_owned())).collect();
+        let load = |p: &Path| map.get(p).map(|t| (LanguageId::new("rust"), t.clone()));
+        let options = DuplicateOptions { min_tokens: 20, ..Default::default() };
+        let found =
+            find_duplicates_limited(&syntax, &sources, &load, &options, &CancellationToken::new(), MAX_TOKENS).unwrap();
+        assert_eq!(found.groups.len(), 1);
+        let err =
+            find_duplicates_limited(&syntax, &sources, &load, &options, &CancellationToken::new(), 10).unwrap_err();
+        assert!(err.message.contains("Narrow the scope"), "{}", err.message);
+    }
+
+    #[test]
+    fn report_fragments_reload_text_after_tokenising() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+        let syntax = Syntax::new();
+        let sources: Vec<SourceFile> = [("a.rs", A), ("b.rs", B), ("c.rs", C)]
+            .iter()
+            .map(|(name, _)| SourceFile { path: PathBuf::from(name), rel_path: (*name).into() })
+            .collect();
+        let map: HashMap<PathBuf, String> =
+            [("a.rs", A), ("b.rs", B), ("c.rs", C)].iter().map(|(n, t)| (PathBuf::from(n), (*t).to_owned())).collect();
+        let loads = AtomicUsize::new(0);
+        let load = |p: &Path| {
+            loads.fetch_add(1, Relaxed);
+            map.get(p).map(|t| (LanguageId::new("rust"), t.clone()))
+        };
+        let r = find_duplicates(
+            &syntax,
+            &sources,
+            &load,
+            &DuplicateOptions { min_tokens: 20, ..Default::default() },
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(r.groups.len(), 1);
+        assert!(r.groups[0].fragments[0].text.starts_with("fn total"));
+        assert!(r.groups[0].fragments[1].text.starts_with("fn grand_total"));
+        // Three files tokenised, then the two reported files reloaded.
+        assert_eq!(loads.load(Relaxed), 5);
+    }
+
+    #[test]
+    fn a_file_changed_before_the_report_does_not_split_a_character() {
+        use std::sync::Mutex;
+
+        let syntax = Syntax::new();
+        let sources: Vec<SourceFile> = [("a.rs", A), ("b.rs", B)]
+            .iter()
+            .map(|(name, _)| SourceFile { path: PathBuf::from(name), rel_path: (*name).into() })
+            .collect();
+        let seen = Mutex::new(Vec::<PathBuf>::new());
+        let load = |p: &Path| {
+            let mut seen = seen.lock().unwrap();
+            let again = seen.iter().any(|s| s == p);
+            seen.push(p.to_path_buf());
+            // Reloaded for the report: every character now takes two bytes.
+            let text = if again {
+                "é".repeat(A.len())
+            } else if p == Path::new("a.rs") {
+                A.into()
+            } else {
+                B.into()
+            };
+            Some((LanguageId::new("rust"), text))
+        };
+        let r = find_duplicates(
+            &syntax,
+            &sources,
+            &load,
+            &DuplicateOptions { min_tokens: 20, ..Default::default() },
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(r.groups.len(), 1);
     }
 }

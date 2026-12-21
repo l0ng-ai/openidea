@@ -286,7 +286,7 @@ impl Default for EditorTabsSettings {
             show_close_button: true,
             close_button_position: "right".into(),
             sort_alphabetically: false,
-            preview_tab: true,
+            preview_tab: false,
             open_at_end: false,
             tab_limit: 30,
             closing_policy: "lru".into(),

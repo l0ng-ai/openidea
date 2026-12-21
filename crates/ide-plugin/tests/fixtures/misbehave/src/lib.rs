@@ -5,10 +5,10 @@ wit_bindgen::generate!({
     inline: "
         package fixture:misbehave;
         world misbehave {
-            include openidea:plugin/plugin-syntax@1.25.0;
-            export openidea:plugin/providers@1.25.0;
-            export openidea:plugin/file-actions@1.25.0;
-            export openidea:plugin/syntax-decorations-provider@1.25.0;
+            include openidea:plugin/plugin-syntax@1.26.0;
+            export openidea:plugin/providers@1.26.0;
+            export openidea:plugin/file-actions@1.26.0;
+            export openidea:plugin/syntax-decorations-provider@1.26.0;
         }
     ",
     path: "../../../../../wit",

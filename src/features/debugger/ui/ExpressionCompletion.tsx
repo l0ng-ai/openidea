@@ -5,6 +5,9 @@
  * own `source` (the language server at the breakpoint's line), which needs no debug session.
  */
 import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { isolateHistory } from "@codemirror/commands";
+import { fieldEcho, type TextFieldHandle } from "@/editor/TextField";
+import { minimalChanges } from "@/editor/core/sync/diff";
 import clsx from "clsx";
 import type { DebugCompletion } from "@/bindings";
 import { useTx } from "@/platform/i18n";
@@ -17,7 +20,19 @@ import { importingCompletion, qualifyIn } from "../classImports";
 import { JAVA_ADAPTER } from "../java";
 import styles from "./ExpressionCompletion.module.css";
 
-type Field = HTMLInputElement | HTMLTextAreaElement;
+type Field = HTMLInputElement | HTMLTextAreaElement | TextFieldHandle;
+
+const textOf = (el: Field) => ("view" in el ? (el.view()?.state.doc.toString() ?? "") : el.value);
+const caretOf = (el: Field) =>
+  "view" in el ? (el.view()?.state.selection.main.head ?? 0) : (el.selectionStart ?? el.value.length);
+const domOf = (el: Field | null) => (el && "view" in el ? (el.view()?.contentDOM ?? null) : el);
+/** The visible box: an editor's content element is as tall as its whole, scrolled text. */
+const anchorOf = (el: Field | null) => (el && "view" in el ? (el.view()?.dom ?? null) : el);
+
+function placeCaret(el: HTMLInputElement | HTMLTextAreaElement, at: number) {
+  el.focus();
+  el.setSelectionRange(at, at);
+}
 
 /** A completion; `caret` is where the caret goes within the inserted text (default: its end). */
 export type ExpressionCompletionItem = DebugCompletion & { caret?: number };
@@ -89,7 +104,7 @@ export function useExpressionCompletion(
   const seq = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const list = useRef<HTMLDivElement | null>(null);
-  const caret = field.current?.selectionStart ?? value.length;
+  const caret = field.current ? caretOf(field.current) : value.length;
   const shown = items ? matchingCompletions(items, completionPrefix(value, caret)) : [];
   const open = shown.length > 0;
 
@@ -100,13 +115,16 @@ export function useExpressionCompletion(
   };
   useEffect(() => () => clearTimeout(timer.current), []);
   // ⌃Space in the field asks for completions here, not for the editor's behind a non-modal popup.
-  useEffect(() => registerKeyClaim((e, stroke) => stroke === "Ctrl+Space" && e.target === field.current), [field]);
+  useEffect(
+    () => registerKeyClaim((e, stroke) => stroke === "Ctrl+Space" && e.target === domOf(field.current)),
+    [field],
+  );
 
   const request = (explicit: boolean) => {
     const el = field.current;
     if (!el || (!source && (!session || !isLive(session) || session.status !== "paused"))) return;
-    const text = el.value;
-    const at = el.selectionStart ?? text.length;
+    const text = textOf(el);
+    const at = caretOf(el);
     const prefix = completionPrefix(text, at);
     if (!explicit && !prefix && text[at - 1] !== ".") {
       close();
@@ -138,13 +156,24 @@ export function useExpressionCompletion(
     const el = field.current;
     if (!el) return;
     const chosen = !source && session?.adapter === JAVA_ADAPTER ? importingCompletion(session.id, item) : item;
-    const next = applyCompletion(el.value, el.selectionStart ?? el.value.length, chosen);
+    const next = applyCompletion(textOf(el), caretOf(el), chosen);
     close();
+    if ("view" in el) {
+      const view = el.view();
+      if (!view) return;
+      // One transaction with only the inserted text, as typing it would be (Vim's `.`, undo).
+      const text = view.state.toText(next.text).toString();
+      view.dispatch({
+        changes: minimalChanges(view.state.doc.toString(), text),
+        selection: { anchor: view.state.toText(next.text.slice(0, next.caret)).length },
+        annotations: [fieldEcho.of(true), isolateHistory.of("full")],
+      });
+      view.focus();
+      setValue(text);
+      return;
+    }
     setValue(next.text);
-    requestAnimationFrame(() => {
-      el.focus();
-      el.setSelectionRange(next.caret, next.caret);
-    });
+    requestAnimationFrame(() => placeCaret(el, next.caret));
   };
 
   useEffect(() => {
@@ -158,8 +187,8 @@ export function useExpressionCompletion(
       timer.current = setTimeout(() => request(false), DELAY);
     },
     /** Handles the popup's keys first; true when the key was consumed. */
-    onKeyDown: (e: KeyboardEvent<Field>): boolean => {
-      if (isImeKey(e.nativeEvent)) return false;
+    onKeyDown: (e: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement> | globalThis.KeyboardEvent): boolean => {
+      if (isImeKey("nativeEvent" in e ? e.nativeEvent : e)) return false;
       if (e.key === " " && e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         request(true);
@@ -178,40 +207,47 @@ export function useExpressionCompletion(
         accept(shown[Math.min(index, shown.length - 1)]!);
         return true;
       }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        close();
+        return true;
+      }
       if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End") close();
       return false;
     },
     close,
-    popup: open ? (
-      <Popup
-        open
-        anchor={field}
-        placement="bottom-start"
-        autoFocus={false}
-        restoreFocus={false}
-        onClose={close}
-        className={styles.popup}
-      >
-        <div ref={list} className={styles.list} role="listbox" aria-label={tx("Completions")}>
-          {shown.map((item, i) => (
-            <div
-              // oxlint-disable-next-line react/no-array-index-key -- completions can repeat; position is the identity
-              key={i}
-              data-index={i}
-              role="option"
-              aria-selected={i === index}
-              className={clsx(styles.item, i === Math.min(index, shown.length - 1) && styles.active)}
-              onMouseDown={(e) => e.preventDefault()}
-              onMouseMove={() => i !== index && setIndex(i)}
-              onClick={() => accept(item)}
-            >
-              <SymbolBadge kind={badgeKind(item.kind ?? "variable")} />
-              <span className={styles.label}>{item.label}</span>
-              {item.detail && <span className={styles.detail}>{item.detail}</span>}
-            </div>
-          ))}
-        </div>
-      </Popup>
-    ) : null,
+    popup:
+      open && anchorOf(field.current) ? (
+        <Popup
+          open
+          anchor={anchorOf(field.current)!}
+          placement="bottom-start"
+          autoFocus={false}
+          restoreFocus={false}
+          onClose={close}
+          className={styles.popup}
+        >
+          <div ref={list} className={styles.list} role="listbox" aria-label={tx("Completions")}>
+            {shown.map((item, i) => (
+              <div
+                // oxlint-disable-next-line react/no-array-index-key -- completions can repeat; position is the identity
+                key={i}
+                data-index={i}
+                role="option"
+                aria-selected={i === index}
+                className={clsx(styles.item, i === Math.min(index, shown.length - 1) && styles.active)}
+                onMouseDown={(e) => e.preventDefault()}
+                onMouseMove={() => i !== index && setIndex(i)}
+                onClick={() => accept(item)}
+              >
+                <SymbolBadge kind={badgeKind(item.kind ?? "variable")} />
+                <span className={styles.label}>{item.label}</span>
+                {item.detail && <span className={styles.detail}>{item.detail}</span>}
+              </div>
+            ))}
+          </div>
+        </Popup>
+      ) : null,
   };
 }

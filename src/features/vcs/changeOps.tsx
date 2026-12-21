@@ -31,7 +31,7 @@ import { confirmDialog, openDialog } from "./dialogs";
 import { validateBranchName } from "./branchOps";
 import { useBranches, useBranchInfo } from "./gitMenuDialogs";
 import { RepoPicker } from "./RepoPicker";
-import { addFilesTitle, baseName, effectiveKind, stripSlash, vcsNameOf } from "./model";
+import { addFilesTitle, baseName, committedRevisions, effectiveKind, stripSlash, vcsNameOf } from "./model";
 import { errorMessage, logConsole, runOp, saveAll } from "./ops";
 import { ensureCommitIdentity } from "./commitIdentity";
 import { startPostCommitChecks, startPostCommitTests } from "./postCommitChecks";
@@ -488,7 +488,7 @@ async function prepareAndCommit(
         }
         return false;
       },
-      success: () => {
+      success: (commits) => {
         const n = plan.included.length;
         const summary = firstLine(message);
         const several = selection.repositories.length;
@@ -508,7 +508,16 @@ async function prepareAndCommit(
             : n === 1
               ? tx("1 file committed")
               : tx`${n} files committed`;
-        return summary ? `${done}: ${summary}` : done;
+        const fallback = useVcs.getState().root;
+        const revisions = committedRevisions(
+          commits.flatMap(({ repo, id }) => {
+            const root = repo ?? fallback;
+            return root && vcsKindOf(root) === "subversion" ? [{ root, id }] : [];
+          }),
+          project?.root ?? null,
+        );
+        const result = revisions ? `${done} — ${revisions}` : done;
+        return summary ? `${result}: ${summary}` : result;
       },
     },
   );

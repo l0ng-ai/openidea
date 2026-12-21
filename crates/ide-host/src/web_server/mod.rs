@@ -314,7 +314,7 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
         std::fs::create_dir_all(dir)
             .map_err(|e| IdeError::internal(format!("cannot create {}: {e}", dir.display())))?;
     }
-    let web_dir = dunce::canonicalize(&config.web_dir).map_err(|e| {
+    let web_dir = ide_core::canonicalize(&config.web_dir).map_err(|e| {
         IdeError::invalid(format!(
             "web assets directory {} is not readable: {e} (build the frontend with `pnpm build` or pass --web-dir)",
             config.web_dir.display()
@@ -355,7 +355,7 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
         tracing::warn!("cannot trust {}: {e}", root.to_string_lossy());
     }
 
-    let default_project = config.project.as_ref().map(|p| dunce::canonicalize(p).unwrap_or_else(|_| p.clone()));
+    let default_project = config.project.as_ref().map(|p| ide_core::canonicalize(p).unwrap_or_else(|_| p.clone()));
     if config.trust_project
         && let Some(ref root) = default_project
         && let Err(e) = host.trust.inherit(root)
@@ -1505,7 +1505,7 @@ fn resolve_static_asset(web_dir: &Path, request_path: &str) -> Option<(PathBuf, 
         if candidate.components().any(|c| matches!(c, Component::ParentDir)) {
             continue;
         }
-        if let Ok(canon) = dunce::canonicalize(&candidate)
+        if let Ok(canon) = ide_core::canonicalize(&candidate)
             && canon.starts_with(web_dir)
             && canon.is_file()
         {
@@ -1687,7 +1687,7 @@ mod tests {
     #[test]
     fn resolves_direct_and_reverse_proxy_prefixed_assets_safely() {
         let dir = tempfile::tempdir().unwrap();
-        let web_dir = dunce::canonicalize(dir.path()).unwrap();
+        let web_dir = ide_core::canonicalize(dir.path()).unwrap();
         std::fs::create_dir_all(web_dir.join("assets")).unwrap();
         std::fs::write(web_dir.join("boot.js"), "console.log('boot');").unwrap();
         std::fs::write(web_dir.join("assets/app.js"), "export {};").unwrap();

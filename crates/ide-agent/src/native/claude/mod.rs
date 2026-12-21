@@ -24,10 +24,10 @@ use serde_json::{Value, json};
 use settings::Settings;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 use translate::{Translator, Update};
 
@@ -71,7 +71,8 @@ pub(crate) fn connect(
         remote: false,
     };
     let shim = Shim::new(config, Arc::new(cli::Process), Arc::from(on_stderr));
-    Ok(super::serve(shim, client))
+    let pid = shim.pid.clone();
+    Ok(super::serve_with_pid(shim, client, pid))
 }
 
 /// [`connect`] to `claude` on another machine, started in `cwd` there by `start`.
@@ -119,20 +120,23 @@ pub(crate) async fn discover(spec: ProviderSpec, cwd: PathBuf) -> Result<Discove
         args.extend(["--strict-mcp-config".into(), "--mcp-config".into(), "{\"mcpServers\":{}}".into()]);
         let mut launch = Launch { program: spec.command, args, cwd, env: spec.env };
         let mut no_bypass = false;
-        let (init, mut stdin, _stop, mut lines) = loop {
+        let (init, mut stdin, _stop, mut reader, mut line_buf) = loop {
             let output = Arc::new(Mutex::new(VecDeque::new()));
             let on_stderr: OnStderr = {
                 let output = output.clone();
                 Arc::new(move |line: String| keep_output(&output, &line))
             };
-            let mut io = cli::Process.launch(&launch, on_stderr).map_err(|e| e.to_string())?;
+            let mut io = cli::Process.launch(&launch, on_stderr.clone()).map_err(|e| e.to_string())?;
             let stop = io.kill.clone().drop_guard();
-            let mut lines = BufReader::new(io.stdout).lines();
+            let mut reader = BufReader::new(io.stdout);
+            let mut line_buf = Vec::new();
             let init = control(
                 &mut io.stdin,
-                &mut lines,
+                &mut reader,
+                &mut line_buf,
                 "commands",
                 json!({ "subtype": "initialize", "perTaskStopAffordance": true }),
+                Some(&on_stderr),
             )
             .await;
             match init {
@@ -142,14 +146,14 @@ pub(crate) async fn discover(spec: ProviderSpec, cwd: PathBuf) -> Result<Discove
                 }
                 init => {
                     let init = init?.ok_or("Claude Code did not initialize")?;
-                    break (init, io.stdin, stop, lines);
+                    break (init, io.stdin, stop, reader, line_buf);
                 }
             }
         };
         // The effort and model the user configured; without them the options show the defaults.
         let applied = tokio::time::timeout(
             Duration::from_secs(2),
-            control(&mut stdin, &mut lines, "settings", json!({ "subtype": "get_settings" })),
+            control(&mut stdin, &mut reader, &mut line_buf, "settings", json!({ "subtype": "get_settings" }), None),
         )
         .await
         .ok()
@@ -169,17 +173,24 @@ pub(crate) async fn discover(spec: ProviderSpec, cwd: PathBuf) -> Result<Discove
 }
 
 /// Sends one control request and waits for its response; `None` when the CLI answered with an error.
-async fn control(
+async fn control<R: AsyncRead + Unpin>(
     stdin: &mut (impl AsyncWriteExt + Unpin),
-    lines: &mut tokio::io::Lines<impl AsyncBufReadExt + Unpin>,
+    reader: &mut BufReader<R>,
+    line_buf: &mut Vec<u8>,
     id: &str,
     request: Value,
+    log: Option<&OnStderr>,
 ) -> Result<Option<Value>, String> {
     let line = json!({ "type": "control_request", "request_id": id, "request": request });
     stdin.write_all(format!("{line}\n").as_bytes()).await.map_err(|e| e.to_string())?;
     stdin.flush().await.map_err(|e| e.to_string())?;
-    while let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? {
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+    while read_stdout_line(reader, line_buf).await {
+        let Ok(msg) = serde_json::from_slice::<Value>(line_buf) else {
+            if let Some(on_stderr) = log {
+                emit_stdout_diagnostic(line_buf, on_stderr);
+            }
+            continue;
+        };
         if msg["type"] == "control_response" && msg["response"]["request_id"] == id {
             let response = &msg["response"];
             return Ok((response["subtype"] == "success").then(|| response["response"].clone()));
@@ -232,6 +243,8 @@ pub(super) struct Shim {
     cli: Arc<dyn Cli>,
     on_stderr: OnStderr,
     client: OnceLock<Peer>,
+    /// Live local OS PID of the active `claude` CLI process (`0` = none / remote).
+    pid: Arc<AtomicU32>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     /// The client shows subagents as sessions (`clientCapabilities.subagents`).
     subagents: AtomicBool,
@@ -332,6 +345,8 @@ struct Proc {
     /// Client permission requests in flight, by the CLI's request id.
     asks: Mutex<HashMap<String, CancellationToken>>,
     kill: CancellationToken,
+    pid: Option<u32>,
+    shim_pid: Arc<AtomicU32>,
     next: AtomicU64,
     gone: AtomicBool,
 }
@@ -345,6 +360,27 @@ fn keep_output(output: &Mutex<VecDeque<String>>, line: &str) {
         output.pop_front();
     }
     output.push_back(line.trim_end().to_owned());
+}
+
+/// One stdout line as raw bytes. `false` on EOF or I/O error (not on invalid UTF-8).
+async fn read_stdout_line<R: AsyncRead + Unpin>(reader: &mut BufReader<R>, buf: &mut Vec<u8>) -> bool {
+    buf.clear();
+    match reader.read_until(b'\n', buf).await {
+        Ok(0) => false,
+        Ok(_) => true,
+        Err(_) => false,
+    }
+}
+
+fn stdout_diagnostic(line: &[u8]) -> Option<String> {
+    let text = ide_jsonrpc::output::decode(ide_jsonrpc::output::trim_line_end(line));
+    if text.trim().is_empty() { None } else { Some(text) }
+}
+
+fn emit_stdout_diagnostic(line: &[u8], on_stderr: &OnStderr) {
+    if let Some(text) = stdout_diagnostic(line) {
+        on_stderr(text);
+    }
 }
 
 /// Whether the exited process said it refuses bypass mode as root. Its stderr is read apart from
@@ -430,6 +466,9 @@ impl Proc {
 
     fn end(&self) {
         self.gone.store(true, Ordering::Release);
+        if let Some(pid) = self.pid {
+            let _ = self.shim_pid.compare_exchange(pid, 0, Ordering::Release, Ordering::Relaxed);
+        }
         for (_, tx) in self.pending.lock().drain() {
             let _ = tx.send(Err("Claude Code exited".into()));
         }
@@ -448,6 +487,7 @@ impl Shim {
             cli,
             on_stderr,
             client: OnceLock::new(),
+            pid: Arc::new(AtomicU32::new(0)),
             sessions: Mutex::new(HashMap::new()),
             subagents: AtomicBool::new(false),
             closed: AtomicBool::new(false),
@@ -645,7 +685,7 @@ impl Shim {
                         "promptCapabilities": { "image": true, "embeddedContext": true },
                         "sessionCapabilities": { "fork": {}, "additionalDirectories": {} },
                         "mcpCapabilities": { "stdio": true, "http": true, "sse": true },
-                        "_meta": { "openidea": { "rollback": true, "steer": true, "steerWaits": true, "backgroundTasks": true, "contextUsage": true } },
+                        "_meta": { "openidea": { "rollback": true, "steer": true, "steerWaits": true, "backgroundTasks": true, "contextUsage": true, "documents": true } },
                     },
                     "agentInfo": { "name": "claude", "title": "Claude Code", "version": self.version() },
                     "authMethods": [],
@@ -1033,9 +1073,14 @@ impl Session {
             pending: Mutex::new(HashMap::new()),
             asks: Mutex::new(HashMap::new()),
             kill: io.kill.clone(),
+            pid: io.pid,
+            shim_pid: shim.pid.clone(),
             next: AtomicU64::new(1),
             gone: AtomicBool::new(false),
         });
+        if let Some(pid) = io.pid {
+            shim.pid.store(pid, Ordering::Release);
+        }
         let mut guard = LaunchGuard::new(proc.clone(), io.kill.clone());
         let mut stdin = io.stdin;
         let kill = io.kill.clone();
@@ -1060,18 +1105,21 @@ impl Session {
         let stdout = io.stdout;
         let kill = io.kill.clone();
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
+            let mut reader = BufReader::new(stdout);
+            let mut line_buf = Vec::new();
             loop {
-                let line = tokio::select! {
-                    l = lines.next_line() => l.ok().flatten(),
-                    _ = kill.cancelled() => None,
+                let read = tokio::select! {
+                    r = read_stdout_line(&mut reader, &mut line_buf) => r,
+                    _ = kill.cancelled() => false,
                 };
-                let Some(line) = line else { break };
-                let Ok(msg) = serde_json::from_str::<Value>(&line) else {
-                    if !line.trim().is_empty() {
-                        keep_output(&reader_proc.output, &line);
+                if !read {
+                    break;
+                }
+                let Ok(msg) = serde_json::from_slice::<Value>(&line_buf) else {
+                    if let Some(text) = stdout_diagnostic(&line_buf) {
+                        keep_output(&reader_proc.output, &text);
                         if let Some(s) = weak.upgrade().and_then(|s| s.shim()) {
-                            (s.on_stderr)(line);
+                            (s.on_stderr)(text);
                         }
                     }
                     continue;
@@ -1904,11 +1952,27 @@ fn user_message(prompt: &Value, uuid: &str, steer: bool) -> Value {
             "resource" => {
                 let r = block.get("resource").cloned().unwrap_or_default();
                 let uri = r.get("uri").and_then(Value::as_str).unwrap_or_default();
-                if let Some(text) = r.get("text").and_then(Value::as_str) {
+                if let Some(blob) = r.get("blob").and_then(Value::as_str).filter(|b| !b.is_empty())
+                    && r.get("mimeType").and_then(Value::as_str) == Some("application/pdf")
+                {
+                    let mut doc = json!({
+                        "type": "document",
+                        "source": { "type": "base64", "media_type": "application/pdf", "data": blob },
+                    });
+                    let decoded = crate::images::uri_path(uri);
+                    if let Some(title) =
+                        Path::new(&decoded).file_name().and_then(|n| n.to_str()).filter(|t| !t.is_empty())
+                    {
+                        doc["title"] = json!(title);
+                    }
+                    content.push(doc);
+                } else if let Some(text) = r.get("text").and_then(Value::as_str) {
                     content.push(json!({ "type": "text", "text": link(uri) }));
                     context.push(
                         json!({ "type": "text", "text": format!("\n<context ref=\"{uri}\">\n{text}\n</context>") }),
                     );
+                } else if !uri.is_empty() {
+                    content.push(json!({ "type": "text", "text": link(uri) }));
                 }
             }
             "image" if !s("data").is_empty() => content.push(json!({

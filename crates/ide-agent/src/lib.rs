@@ -9,6 +9,7 @@
 
 mod acp;
 mod async_questions;
+mod attachments;
 pub mod automation;
 mod backend_changes;
 mod catalogs;
@@ -39,6 +40,7 @@ pub mod security;
 mod shell;
 pub mod skill_installer;
 pub mod skills;
+pub mod statusline;
 pub mod swarm;
 mod swarm_mcp;
 mod timeline;
@@ -48,7 +50,7 @@ mod worktree;
 pub use automation::*;
 pub use catalogs::AgentCatalogs;
 pub use cli_update::{AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult};
-pub use external::ExternalSession;
+pub use external::{ExternalSession, SessionScope};
 pub use mcp_registry::{
     DEFAULT_MCP_REGISTRY_URL, McpRegistryInputField, McpRegistryInputKind, McpRegistryInstallOption, McpRegistryPage,
     McpRegistryServer, OFFICIAL_MCP_REGISTRY_URL,
@@ -157,6 +159,10 @@ pub type WorkspaceRootsHook = Arc<dyn Fn() -> Vec<PathBuf> + Send + Sync>;
 pub type GitExecutableHook = Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>;
 /// Whether the project's Git integration is on (Settings › Version Control › Git).
 pub type GitEnabledHook = Arc<dyn Fn() -> bool + Send + Sync>;
+/// Returns the project's already-discovered Git repositories (with project exclusions and VCS
+/// Directory Mappings applied) when `cwd` matches the project root and initial discovery has
+/// finished; `None` lets `ide-agent` fall back to filesystem discovery.
+pub type ReposHook = Arc<dyn Fn(&Path) -> Option<ide_vcs::Repos> + Send + Sync>;
 pub use backend_changes::WorkingCopyHook;
 
 /// Returns the user's transient network retry window and cold-reopen recovery policy.
@@ -237,12 +243,23 @@ pub(crate) const STEER_TAKEN_NOTIFICATION: &str = "_openidea/steer_taken";
 pub(crate) const STEER_DROPPED_NOTIFICATION: &str = "_openidea/steer_dropped";
 /// Asks the agent to take the steered message `id` that waits for it at once.
 const STEER_NOW_METHOD: &str = "_openidea/steer_now";
-/// Referenced files up to this size are embedded in the prompt (when the agent takes it).
-const MAX_EMBED: u64 = 256 * 1024;
+/// Small UTF-8 referenced files up to this size are embedded in the prompt when the agent
+/// requests `embeddedContext`. Larger files (CSVs, Markdown, logs, large sources) are sent as
+/// `resource_link` references with `mimeType` and `size` so coding agents inspect them on demand.
+const MAX_EMBED: u64 = 32 * 1024;
+/// Maximum audio file size inlined as an ACP `audio` block when `promptCapabilities.audio` is advertised.
+const MAX_AUDIO_INLINE_BYTES: u64 = 10 * 1024 * 1024;
+/// Maximum PDF size inlined as an ACP `resource` blob when native document support is advertised;
+/// larger PDFs stay `resource_link` so agent tools can paginate them on disk.
+const MAX_DOCUMENT_INLINE_BYTES: u64 = 10 * 1024 * 1024;
 /// How long a probe waits for the agent to answer `initialize`.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the session import waits for an ACP agent to start and list its sessions.
 const SESSION_LIST_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a scheduled turn waits for the agent to apply a setting. A Send Later or `/loop`
+/// message stays claimed until its settings are in place, and Send Now refuses while it is.
+const SCHEDULED_CONFIG_TIMEOUT: Duration =
+    if cfg!(test) { Duration::from_millis(500) } else { Duration::from_secs(30) };
 /// Pages of `session/list` read from one agent.
 const SESSION_LIST_PAGES: usize = 10;
 /// How long deleting a task waits for its agent to exit before removing the worktree.
@@ -250,6 +267,116 @@ const EXIT_WAIT: Duration = Duration::from_secs(5);
 /// Change lists can each open several Git pipes; leave room for interactive VCS operations.
 const MAX_CHANGE_READS: usize = 4;
 const MAX_BATCH_TARGETS: usize = 8;
+/// Bounded ring of watched filesystem/VCS events retained for incremental live turn previews.
+const MAX_TRACKED_FS_EVENTS: usize = 512;
+/// Above this many dirty paths since the last preview refresh, fall back to a full turn scan.
+const SCOPED_PREVIEW_PATH_LIMIT: usize = 128;
+
+#[derive(Clone, Debug)]
+enum WatchedChange {
+    Paths(Vec<PathBuf>),
+    RepoRoot(PathBuf),
+    FullRescan,
+}
+
+#[derive(Debug, Default)]
+struct FsChangeLog {
+    attached: bool,
+    seq: u64,
+    base_seq: u64,
+    events: VecDeque<(u64, WatchedChange)>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WatchedDelta {
+    Unwatched,
+    Clean,
+    Scoped { seq: u64, paths: Vec<PathBuf>, repo_roots: Vec<PathBuf> },
+    FullRescan { seq: u64 },
+}
+
+impl FsChangeLog {
+    fn set_attached(&mut self, attached: bool) {
+        if self.attached != attached {
+            self.attached = attached;
+            self.seq = self.seq.wrapping_add(1);
+            self.base_seq = self.seq;
+            self.events.clear();
+        }
+    }
+
+    fn record(&mut self, change: WatchedChange) -> u64 {
+        self.seq = self.seq.wrapping_add(1);
+        self.events.push_back((self.seq, change));
+        while self.events.len() > MAX_TRACKED_FS_EVENTS {
+            self.events.pop_front();
+            self.base_seq = self.events.front().map_or(self.seq, |(s, _)| *s);
+        }
+        self.seq
+    }
+
+    fn since(&self, last_seq: u64) -> WatchedDelta {
+        if !self.attached {
+            return WatchedDelta::Unwatched;
+        }
+        if last_seq >= self.seq {
+            return WatchedDelta::Clean;
+        }
+        if last_seq < self.base_seq {
+            return WatchedDelta::FullRescan { seq: self.seq };
+        }
+        let mut paths = Vec::new();
+        let mut seen_paths = HashSet::new();
+        let mut repo_roots = Vec::new();
+        let mut seen_roots = HashSet::new();
+        for (seq, ev) in &self.events {
+            if *seq <= last_seq {
+                continue;
+            }
+            match ev {
+                WatchedChange::FullRescan => return WatchedDelta::FullRescan { seq: self.seq },
+                WatchedChange::RepoRoot(root) => {
+                    if seen_roots.insert(root.clone()) {
+                        repo_roots.push(root.clone());
+                    }
+                }
+                WatchedChange::Paths(batch) => {
+                    for path in batch {
+                        if seen_paths.insert(path.clone()) {
+                            paths.push(path.clone());
+                            if paths.len() > SCOPED_PREVIEW_PATH_LIMIT {
+                                return WatchedDelta::FullRescan { seq: self.seq };
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if paths.is_empty() && repo_roots.is_empty() {
+            return WatchedDelta::Clean;
+        }
+        WatchedDelta::Scoped { seq: self.seq, paths, repo_roots }
+    }
+}
+
+/// Incremental working-tree snapshot state for the currently running turn's live previews.
+struct PreviewCursor {
+    turn: Arc<worktree::TurnStart>,
+    last_fs_seq: u64,
+    live_end: BTreeMap<String, worktree::Stamp>,
+    committed: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// Whether `cwd` is the watched project root and not a subdirectory inside a larger outer Git
+/// repository (whose sibling directories sit outside the project watcher).
+fn is_watched_local_root(project_root: &Path, cwd: &Path) -> bool {
+    let canon_proj = ide_core::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+    let canon_cwd = ide_core::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    if canon_cwd != canon_proj {
+        return false;
+    }
+    !canon_proj.ancestors().skip(1).any(|dir| dir.join(".git").exists())
+}
 
 /// The agent tasks of one project.
 pub struct AgentManager {
@@ -258,6 +385,17 @@ pub struct AgentManager {
     swarms: swarm::Swarms,
     catalog_generation: AtomicU64,
     organization: Mutex<()>,
+}
+
+/// A live local OS process owned by a task in an [`AgentManager`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentProcess {
+    pub pid: u32,
+    pub task_id: String,
+    pub provider_id: String,
+    pub provider_name: String,
+    pub title: String,
+    pub project_root: Option<PathBuf>,
 }
 
 pub struct AgentPaths {
@@ -412,7 +550,9 @@ struct Shared {
     workspace_roots: RwLock<Option<WorkspaceRootsHook>>,
     git_executable: RwLock<Option<GitExecutableHook>>,
     git_enabled: RwLock<Option<GitEnabledHook>>,
+    repos: RwLock<Option<ReposHook>>,
     working_copy: RwLock<Option<WorkingCopyHook>>,
+    fs_changes: Mutex<FsChangeLog>,
     change_reads: Arc<tokio::sync::Semaphore>,
     /// Change reads of the same task and view in progress: one runs at a time, and the
     /// requests that wait for it share the next one (`ReadFlights`).
@@ -482,7 +622,7 @@ impl Shared {
         let Some(hook) = self.workspace_roots.read().clone().filter(|_| init.session("additionalDirectories")) else {
             return Vec::new();
         };
-        let canonical = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let canonical = |p: &Path| ide_core::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         let own: Vec<PathBuf> = std::iter::once(cwd).chain(project_root).map(canonical).collect();
         let mut roots = Vec::new();
         for root in hook().iter().map(|r| canonical(r)) {
@@ -699,7 +839,7 @@ impl Shared {
 
     fn copilot_binary_key(&self, spec: &provider::ProviderSpec) -> CopilotBinaryKey {
         let resolved = spec.clone().resolve_for_launch(&self.paths.project_root);
-        let executable = dunce::canonicalize(&resolved.command).unwrap_or_else(|_| PathBuf::from(&resolved.command));
+        let executable = ide_core::canonicalize(&resolved.command).unwrap_or_else(|_| PathBuf::from(&resolved.command));
         let metadata = std::fs::metadata(&executable).ok();
         CopilotBinaryKey {
             command: executable.to_string_lossy().into_owned(),
@@ -1153,6 +1293,7 @@ impl History {
     fn read(path: &Path) -> Self {
         match read_body(path) {
             Ok(mut history) => {
+                overlay_subagent_sidecar(&mut history, path);
                 history.conversation.settle(now_ms());
                 history
             }
@@ -1170,8 +1311,16 @@ const MAX_LOADED_IDLE_HISTORIES: usize = 8;
 
 static NEXT_HISTORY_ACCESS: AtomicU64 = AtomicU64::new(1);
 
+/// How many times a save cloned the whole task, in test builds.
+#[cfg(test)]
+static TASK_FILE_COPIES: std::sync::LazyLock<Mutex<HashMap<String, u32>>> = std::sync::LazyLock::new(Mutex::default);
+
 /// What the task file holds of `s`.
 fn task_file(s: &TaskState) -> TaskFile {
+    #[cfg(test)]
+    {
+        *TASK_FILE_COPIES.lock().entry(s.task.id.clone()).or_default() += 1;
+    }
     TaskFile {
         task: s.task.clone(),
         session_id: s.session_id.clone(),
@@ -1440,6 +1589,9 @@ pub struct McpCallerSession {
     /// Task id of the live agent session owning this capability nonce.
     pub task_id: String,
     pub is_automation_session: bool,
+    /// Automation id owning this task when it was created for an [`AgentAutomation`], regardless
+    /// of whether a scheduled turn is currently active (used for session-start `tools/list` gating).
+    pub task_automation_id: Option<String>,
     /// `true` while the task is actively executing an unattended scheduled turn
     /// (`AgentAutomation`, `Send Later`, or `/loop`).
     pub in_scheduled_turn: bool,
@@ -1536,8 +1688,9 @@ impl BatchBaseline {
         let hook = shared.working_copy.read().clone();
         let enabled = git_enabled(shared);
         let git = shared.git_executable.read().as_ref().and_then(|hook| hook());
+        let known = known_repos(shared, cwd);
         let cwd = cwd.to_path_buf();
-        let captured = blocking(move || capture_initial_snapshot(hook, enabled, git, &cwd, None)).await?;
+        let captured = blocking(move || capture_initial_snapshot(hook, enabled, git, known, &cwd, None)).await?;
         match captured {
             InitialCapture::Snapshot(snap) => {
                 *guard = BatchBaselineState::Ready(snap.clone());
@@ -1579,6 +1732,8 @@ struct Task {
     /// Set once an ACP v2 agent sends `replay_complete` during a resumed session replay.
     replay_complete: AtomicBool,
     replay_notify: tokio::sync::Notify,
+    /// During replay the new peer hasn't been published to `live` yet.
+    loading_session: Mutex<Option<String>>,
     /// The task has a session but none of its history (an imported session): the next load's
     /// replay becomes the task's history instead of being dropped.
     adopting_replay: AtomicBool,
@@ -1602,6 +1757,8 @@ struct Task {
     /// Notified on browser `online`, explicit Stop, Resume Now, or recovery window edits.
     network_poke: tokio::sync::Notify,
     preview_requested: tokio::sync::Notify,
+    /// Incremental live-preview snapshot state for the active turn, keyed by `TurnStart` identity.
+    preview_cursor: Mutex<Option<PreviewCursor>>,
     /// Sliding-window timestamps of automatic resumes to guard against crash/retry loops.
     auto_resume_times: Mutex<VecDeque<f64>>,
     /// The agent reported something for the current turn.
@@ -1634,6 +1791,8 @@ struct Task {
     /// Saves asked for (see `persist`); the file holds those up to `file.saved`.
     saves_asked: AtomicU64,
     save_scheduled: AtomicBool,
+    /// A coalesced save must rewrite the whole task file, not only the subagent sidecar.
+    save_full: AtomicBool,
     /// Held while the file is written, so saves land in order and none follows a delete.
     file: Mutex<SavedFile>,
 }
@@ -1777,7 +1936,9 @@ impl AgentManager {
             workspace_roots: RwLock::new(None),
             git_executable: RwLock::new(None),
             git_enabled: RwLock::new(None),
+            repos: RwLock::new(None),
             working_copy: RwLock::new(None),
+            fs_changes: Mutex::new(FsChangeLog::default()),
             change_reads: Arc::new(tokio::sync::Semaphore::new(MAX_CHANGE_READS)),
             change_flights: ReadFlights::default(),
             grouped_flights: ReadFlights::default(),
@@ -1872,6 +2033,32 @@ impl AgentManager {
         })
     }
 
+    /// Live local OS processes currently owned by tasks in this manager.
+    pub fn running_processes(&self) -> Vec<AgentProcess> {
+        let tasks: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
+        let mut out = Vec::new();
+        for task in tasks {
+            let pid =
+                task.live.lock().as_ref().and_then(|l| (!l.peer.is_closed()).then(|| l.peer.pid()).flatten()).or_else(
+                    || task.connecting_peer.lock().as_ref().and_then(|p| (!p.is_closed()).then(|| p.pid()).flatten()),
+                );
+            let Some(pid) = pid else { continue };
+            let (provider_id, title, project_root) = {
+                let state = task.state.lock();
+                (
+                    state.task.provider.clone(),
+                    state.task.title.clone(),
+                    state.task.project_root.as_ref().map(|p| p.to_path_buf()),
+                )
+            };
+            let provider_name =
+                self.shared.provider_metadata(&provider_id).map(|p| p.name).unwrap_or_else(|| provider_id.clone());
+            out.push(AgentProcess { pid, task_id: task.id.clone(), provider_id, provider_name, title, project_root });
+        }
+        out.sort_by_key(|p| p.pid);
+        out
+    }
+
     /// Sets the callback used to read the active command execution security policy.
     pub fn set_security_hook(&self, hook: SecurityHook) {
         *self.shared.security.write() = Some(hook);
@@ -1959,10 +2146,88 @@ impl AgentManager {
         *self.shared.git_enabled.write() = Some(hook);
     }
 
+    /// Sets the callback that supplies the project's discovered Git repositories for a folder,
+    /// avoiding repeated directory walks and respecting project exclusions and Directory Mappings.
+    pub fn set_repos_hook(&self, hook: ReposHook) {
+        *self.shared.repos.write() = Some(hook);
+    }
+
     /// Sets the callback that finds the working copy of another version control system a task's
     /// folder is in, whose changes the task then lists.
     pub fn set_working_copy_hook(&self, hook: WorkingCopyHook) {
         *self.shared.working_copy.write() = Some(hook);
+    }
+
+    /// Marks whether the host's native filesystem watcher is actively reporting worktree changes
+    /// for `project_root`. When attached, live turn preview refreshes gate on and scope to
+    /// watched changes instead of re-walking every repository after every tool call.
+    pub fn set_fs_watcher_attached(&self, attached: bool) {
+        self.shared.fs_changes.lock().set_attached(attached);
+    }
+
+    /// Records worktree paths reported by the project's filesystem watcher and wakes active local
+    /// turns whose live previews may have been affected.
+    pub fn notify_fs_changes(&self, paths: &[PathBuf], full_rescan: bool) {
+        if !full_rescan && paths.is_empty() {
+            return;
+        }
+        {
+            let mut log = self.shared.fs_changes.lock();
+            if full_rescan {
+                log.record(WatchedChange::FullRescan);
+            } else {
+                log.record(WatchedChange::Paths(paths.to_vec()));
+            }
+        }
+        self.wake_local_turn_previews();
+    }
+
+    /// Records Git metadata changes (`.git/HEAD`, `.git/index`, refs) for `roots` (or a full
+    /// rescan when `full_rescan` is true) and wakes active local turns for preview updates.
+    pub fn notify_vcs_changes(&self, roots: &[PathBuf], full_rescan: bool) {
+        if !full_rescan && roots.is_empty() {
+            return;
+        }
+        {
+            let mut log = self.shared.fs_changes.lock();
+            if full_rescan {
+                log.record(WatchedChange::FullRescan);
+            } else {
+                for root in roots {
+                    log.record(WatchedChange::RepoRoot(root.clone()));
+                }
+            }
+        }
+        self.wake_local_turn_previews();
+    }
+
+    fn wake_local_turn_previews(&self) {
+        let project_root = &self.shared.paths.project_root;
+        let tasks: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
+        for task in tasks {
+            let needs_wake = {
+                let s = task.state.lock();
+                if !s.busy || !is_watched_local_root(project_root, &s.task.cwd.0) {
+                    false
+                } else {
+                    let entries = &s.history.conversation.main.entries;
+                    running_turn(entries).is_some_and(|index| {
+                        entries[index..].iter().any(|entry| {
+                            matches!(
+                                entry,
+                                AgentEntry::Tool { kind, diffs, status, .. }
+                                    if may_write_files(kind)
+                                        && diffs.is_empty()
+                                        && matches!(status, AgentToolStatus::Completed | AgentToolStatus::Failed)
+                            )
+                        })
+                    })
+                }
+            };
+            if needs_wake {
+                task.preview_requested.notify_one();
+            }
+        }
     }
 
     /// Directory holding linked Git worktrees created for agent tasks of this project.
@@ -2379,27 +2644,30 @@ impl AgentManager {
         self.tasks.read().values().filter_map(|t| t.state.lock().session_id.clone()).collect()
     }
 
-    /// Sessions of this project on this machine that no task holds yet, newest first. Reads
-    /// transcripts from disk: call it off the UI and command threads.
-    pub fn external_sessions(&self) -> Vec<ExternalSession> {
+    /// Sessions on this machine that no task holds yet, newest first. Reads transcripts from
+    /// disk: call it off the UI and command threads. [`SessionScope::Project`] keeps the ones that
+    /// ran in the open project; [`SessionScope::All`] lists every project on the machine.
+    pub fn external_sessions(&self, scope: SessionScope) -> Vec<ExternalSession> {
         let mut out = Vec::new();
-        let root = self.shared.paths.project_root.clone();
+        let roots: Option<Vec<PathBuf>> =
+            (scope == SessionScope::Project).then(|| vec![self.shared.paths.project_root.clone()]);
+        let roots = roots.as_deref();
         if let Some(spec) = self.shared.spec("claude")
             && let Some(dir) = native::claude::cli::config_dir(&spec.env)
         {
-            out.extend(external::claude_sessions(&dir, &root));
+            out.extend(external::claude_sessions(&dir, roots));
         }
         let home = self.shared.paths.home_dir.clone().or_else(home_dir);
         if let Some(home) = home.as_deref() {
-            out.extend(external::codex_sessions(&home.join(".codex"), &root));
+            out.extend(external::codex_sessions(&home.join(".codex"), roots));
         }
         if let Some(spec) = self.shared.spec("copilot")
             && let Some(dir) = native::copilot::config_dir(&spec.env, home.as_deref())
         {
-            out.extend(external::copilot_sessions(&dir, home.as_deref(), &root));
+            out.extend(external::copilot_sessions(&dir, home.as_deref(), roots));
         }
         if let Some(home) = home.as_deref() {
-            out.extend(external::jcode_sessions(&home.join(".jcode"), &root));
+            out.extend(external::jcode_sessions(&home.join(".jcode"), roots));
         }
         let known = self.imported_session_ids();
         out.retain(|s| {
@@ -2410,13 +2678,24 @@ impl AgentManager {
         out
     }
 
-    /// Sessions of this project that ACP agents list themselves (`session/list`) and can load
-    /// again (`session/load`), for the agents the transcript scanners of [`Self::external_sessions`]
+    /// The external session `provider` and `session_id` name, listed by the ACP agents that
+    /// reported it or else found by the transcript scanners across every project on this machine:
+    /// a session imported from an all-projects list need not have run in the open project.
+    fn find_external_session(&self, provider: &str, session_id: &str, listed: bool) -> Option<ExternalSession> {
+        let named = |s: &ExternalSession| s.provider == provider && s.session_id == session_id;
+        if listed {
+            return self.shared.listed_sessions.lock().iter().find(|s| named(s)).cloned();
+        }
+        self.external_sessions(SessionScope::All).into_iter().find(|s| named(s))
+    }
+
+    /// Sessions that ACP agents list themselves (`session/list`) and can load again
+    /// (`session/load`), for the agents the transcript scanners of [`Self::external_sessions`]
     /// don't cover; none a task holds yet. Starts each such agent for its listing.
-    pub async fn listed_sessions(&self) -> Vec<ExternalSession> {
+    pub async fn listed_sessions(&self, scope: SessionScope) -> Vec<ExternalSession> {
         let mut out = Vec::new();
         for spec in self.session_list_agents() {
-            out.extend(self.list_agent_sessions(&spec).await);
+            out.extend(self.list_agent_sessions(&spec, scope).await);
         }
         let known = self.imported_session_ids();
         out.retain(|s| {
@@ -2454,7 +2733,7 @@ impl AgentManager {
             .collect()
     }
 
-    async fn list_agent_sessions(&self, spec: &provider::ProviderSpec) -> Vec<ExternalSession> {
+    async fn list_agent_sessions(&self, spec: &provider::ProviderSpec, scope: SessionScope) -> Vec<ExternalSession> {
         let root = self.shared.paths.project_root.clone();
         let launch = {
             let (spec, cwd) = (spec.clone(), root.clone());
@@ -2470,7 +2749,7 @@ impl AgentManager {
                 return Vec::new();
             }
         };
-        let listed = tokio::time::timeout(SESSION_LIST_TIMEOUT, list_sessions(&peer, &spec.id, &root)).await;
+        let listed = tokio::time::timeout(SESSION_LIST_TIMEOUT, list_sessions(&peer, &spec.id, &root, scope)).await;
         peer.kill();
         match listed {
             Ok(Ok(Some(sessions))) => sessions,
@@ -2516,16 +2795,7 @@ impl AgentManager {
         if self.imported_session_ids().contains(session_id) {
             return Err(IdeError::invalid("that session is already a task"));
         }
-        let found = if listed {
-            self.shared
-                .listed_sessions
-                .lock()
-                .iter()
-                .find(|s| s.provider == provider && s.session_id == session_id)
-                .cloned()
-        } else {
-            self.external_sessions().into_iter().find(|s| s.provider == provider && s.session_id == session_id)
-        };
+        let found = self.find_external_session(provider, session_id, listed);
         let found = found.ok_or_else(|| IdeError::not_found(format!("unknown {provider} session {session_id}")))?;
         let root = self.shared.paths.project_root.clone();
         let cwd = found.cwd.map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| root.clone());
@@ -2625,16 +2895,14 @@ impl AgentManager {
             return Err(IdeError::invalid("that session is already a task"));
         }
         let found = self
-            .external_sessions()
-            .into_iter()
-            .find(|s| s.provider == provider && s.session_id == session_id)
+            .find_external_session(provider, session_id, false)
             .ok_or_else(|| IdeError::not_found(format!("unknown {provider} session {session_id}")))?;
         let recorded = found
             .cwd
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
             .ok_or_else(|| IdeError::invalid("the recorded session has no working directory"))?;
-        let canonical = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let canonical = |p: &Path| ide_core::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         if canonical(cwd) != canonical(&recorded) {
             return Err(IdeError::invalid("the session was recorded in another directory"));
         }
@@ -2797,7 +3065,7 @@ impl AgentManager {
                         "worktrees need a git repository: run the task in the local checkout",
                     ));
                 };
-                let canon_repo = dunce::canonicalize(repo.root())?;
+                let canon_repo = ide_core::canonicalize(repo.root())?;
                 if let Some(check) = self.shared.repo_trust.read().clone()
                     && !check(&canon_repo)
                 {
@@ -3094,7 +3362,7 @@ impl AgentManager {
                         "worktrees need a git repository: run the task in the local checkout",
                     ));
                 };
-                let canon_repo = dunce::canonicalize(repo.root())?;
+                let canon_repo = ide_core::canonicalize(repo.root())?;
                 if let Some(check) = self.shared.repo_trust.read().clone()
                     && !check(&canon_repo)
                 {
@@ -3803,7 +4071,7 @@ impl AgentManager {
             let roots = source.shared.additional_directories(&live.init, &cwd, project_root.as_deref());
             let skills_delivery = source.stage_skills(stage_key(live.driver), &cwd).await;
             let memory_delivery = source.memory_delivery(live.driver, &base_id);
-            let cwd_s = dunce::canonicalize(&cwd).unwrap_or(cwd).to_string_lossy().into_owned();
+            let cwd_s = ide_core::canonicalize(&cwd).unwrap_or(cwd).to_string_lossy().into_owned();
             let reply: Value = live
                 .peer
                 .request(
@@ -4424,7 +4692,7 @@ impl AgentManager {
         let mut interrupted_local_counts: HashMap<PathBuf, usize> = HashMap::new();
         let mut candidates: Vec<ReconcileCandidate> = Vec::new();
 
-        let canon = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let canon = |p: &Path| ide_core::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         for handle in &handles {
             let s = handle.state.lock();
             if s.task.status == AgentStatus::Archived {
@@ -4869,10 +5137,17 @@ impl AgentManager {
             .is_some_and(|l| !l.peer.is_closed() && l.mcp_nonce.as_ref().is_some_and(|guard| guard.nonce == nonce));
         let s = task.state.lock();
         let is_automation_session = s.task.automation.is_some();
+        let task_automation_id = s.task.automation.as_ref().map(|a| a.automation_id.clone());
         let in_scheduled_turn = s.active_scheduled_turn.is_some();
         let active_automation_id =
             if ready { s.active_scheduled_turn.as_ref().and_then(|m| m.automation_id.clone()) } else { None };
-        Some(McpCallerSession { task_id, is_automation_session, in_scheduled_turn, active_automation_id })
+        Some(McpCallerSession {
+            task_id,
+            is_automation_session,
+            task_automation_id,
+            in_scheduled_turn,
+            active_automation_id,
+        })
     }
 
     /// Returns the store directory holding persisted task files and local observability summaries.
@@ -5137,7 +5412,7 @@ impl AgentManager {
             task.verify_worktree_cwd_confined()?
         } else {
             if let Some(repo) = Repo::discover(&raw_cwd)? {
-                let canon_repo = dunce::canonicalize(repo.root())?;
+                let canon_repo = ide_core::canonicalize(repo.root())?;
                 if let Some(check) = self.shared.repo_trust.read().clone()
                     && !check(&canon_repo)
                 {
@@ -5150,7 +5425,7 @@ impl AgentManager {
             raw_cwd
         };
         let local_repo_key = if isolation == Isolation::Local {
-            Repo::discover(&cwd)?.and_then(|r| dunce::canonicalize(r.root()).ok()).map(worktree::normalize_path_key)
+            Repo::discover(&cwd)?.and_then(|r| ide_core::canonicalize(r.root()).ok()).map(worktree::normalize_path_key)
         } else {
             None
         };
@@ -5181,7 +5456,7 @@ impl AgentManager {
                         Repo::discover(&other_cwd)
                             .ok()
                             .flatten()
-                            .and_then(|r| dunce::canonicalize(r.root()).ok())
+                            .and_then(|r| ide_core::canonicalize(r.root()).ok())
                             .map(worktree::normalize_path_key)
                             .as_ref()
                             == Some(target_repo)
@@ -5320,7 +5595,7 @@ impl AgentManager {
         let saved = task.state.lock().saved.clone();
         if let Some(saved) = saved
             && !self.tasks.read().values().any(|t| t.state.lock().saved.as_ref() == Some(&saved))
-            && let Ok(store) = dunce::canonicalize(&self.shared.paths.store_dir)
+            && let Ok(store) = ide_core::canonicalize(&self.shared.paths.store_dir)
         {
             let path = store.join(saved);
             if Self::store_contains(&store, &path) {
@@ -5370,10 +5645,14 @@ impl AgentManager {
     /// the skills farm it was given. Only the id is needed, so it also clears a task that
     /// [`Self::delete`] was handed without a task behind it.
     fn forget(&self, id: &str) {
-        if let Ok(store) = dunce::canonicalize(&self.shared.paths.store_dir) {
+        if let Ok(store) = ide_core::canonicalize(&self.shared.paths.store_dir) {
             let record = store.join(format!("{id}.json"));
             if Self::store_contains(&store, &record) {
                 let _ = std::fs::remove_file(record);
+            }
+            let subagents = store.join(format!("{id}.subagents"));
+            if Self::store_contains(&store, &subagents) {
+                let _ = std::fs::remove_file(subagents);
             }
             let turn = store.join(format!("{id}.turn"));
             if Self::store_contains(&store, &turn) {
@@ -5382,6 +5661,10 @@ impl AgentManager {
             let applied = store.join(format!("{id}.applied"));
             if Self::store_contains(&store, &applied) {
                 let _ = std::fs::remove_dir_all(applied);
+            }
+            let staged = attachments::task_dir(&store, id);
+            if Self::store_contains(&store, &staged) {
+                attachments::remove_dir(&staged);
             }
             if Self::store_contains(&store, &skills::farm_dir(&store, id)) {
                 skills::remove_farm(&store, id);
@@ -5394,7 +5677,47 @@ impl AgentManager {
     }
 
     fn store_contains(store: &Path, path: &Path) -> bool {
-        dunce::canonicalize(path).is_ok_and(|resolved| resolved != store && resolved.starts_with(store))
+        ide_core::canonicalize(path).is_ok_and(|resolved| resolved != store && resolved.starts_with(store))
+    }
+
+    /// Stages client-uploaded attachment bytes (for remote, web, or mobile windows) into a
+    /// read-only host folder scoped to `task` (or the draft staging folder before creation).
+    pub async fn stage_attachment(
+        &self,
+        task: Option<&str>,
+        name: String,
+        data_base64: String,
+    ) -> IdeResult<AgentStagedAttachment> {
+        let max_b64 = attachments::MAX_UPLOAD_BYTES.div_ceil(3) * 4 + 16;
+        if data_base64.len() > max_b64 {
+            return Err(IdeError::invalid("attachment exceeds 25 MB upload limit"));
+        }
+        let dir = match task {
+            Some(id) => {
+                if !attachments::valid_task_id(id) {
+                    return Err(IdeError::invalid("invalid task id"));
+                }
+                attachments::task_dir(&self.shared.paths.store_dir, id)
+            }
+            None => attachments::draft_dir(&self.shared.paths.store_dir),
+        };
+        let staged = tokio::task::spawn_blocking(move || -> IdeResult<attachments::StagedFile> {
+            let trimmed: String = data_base64.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+            let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, trimmed.as_bytes())
+                .map_err(|_| IdeError::invalid("invalid base64 attachment payload"))?;
+            if bytes.len() > attachments::MAX_UPLOAD_BYTES {
+                return Err(IdeError::invalid("attachment exceeds 25 MB upload limit"));
+            }
+            attachments::stage_bytes(&dir, &name, &bytes)
+        })
+        .await
+        .map_err(|e| IdeError::internal(format!("staging task failed: {e}")))??;
+        Ok(AgentStagedAttachment {
+            path: IpcPath(staged.path),
+            name: staged.name,
+            size: staged.size,
+            mime_type: staged.mime_type.map(str::to_owned),
+        })
     }
 
     /// Files the task changed since it started.
@@ -5836,7 +6159,7 @@ impl AgentManager {
             s.applied_files.clear();
             s.task.applied = false;
         }
-        if let Ok(store) = dunce::canonicalize(&self.shared.paths.store_dir)
+        if let Ok(store) = ide_core::canonicalize(&self.shared.paths.store_dir)
             && Self::store_contains(&store, &applied_dir)
         {
             let _ = std::fs::remove_dir_all(&applied_dir);
@@ -6313,6 +6636,7 @@ impl Task {
             replaying: AtomicBool::new(false),
             replay_complete: AtomicBool::new(false),
             replay_notify: tokio::sync::Notify::new(),
+            loading_session: Mutex::new(None),
             adopting_replay: AtomicBool::new(adopt),
             recorded_load_started: AtomicBool::new(false),
             start_fresh: AtomicBool::new(false),
@@ -6323,6 +6647,7 @@ impl Task {
             force_resume_now: AtomicBool::new(false),
             network_poke: tokio::sync::Notify::new(),
             preview_requested: tokio::sync::Notify::new(),
+            preview_cursor: Mutex::new(None),
             auto_resume_times: Mutex::new(VecDeque::new()),
             turn_started: AtomicBool::new(false),
             prompt_sent: AtomicBool::new(false),
@@ -6340,6 +6665,7 @@ impl Task {
             stderr: Mutex::new(VecDeque::new()),
             saves_asked: AtomicU64::new(0),
             save_scheduled: AtomicBool::new(false),
+            save_full: AtomicBool::new(false),
             file: Mutex::new(SavedFile::default()),
         })
     }
@@ -6387,6 +6713,7 @@ impl Task {
             self.checkout_initial_baseline_and_turn(epoch, cancel, cwd, baseline_dir, dir, index, earlier).await;
             return;
         }
+        let fs_seq_before = self.shared.fs_changes.lock().seq;
         let kept = earlier.clone();
         let cancel_for_work = cancel.clone();
         let turn = match checkout(&self.shared, cwd.clone(), move |wc| {
@@ -6406,6 +6733,12 @@ impl Task {
                 None
             }
         };
+        let cursor = turn.as_ref().map(|t| PreviewCursor {
+            turn: t.clone(),
+            last_fs_seq: fs_seq_before,
+            live_end: t.before.clone(),
+            committed: BTreeMap::new(),
+        });
         {
             let mut s = self.state.lock();
             if self.shared.shut_down_since(epoch) || cancel.is_cancelled() {
@@ -6415,6 +6748,7 @@ impl Task {
             s.history.turns.resize(index, None);
             s.history.turns.push(turn);
         }
+        *self.preview_cursor.lock() = cursor;
         self.persist_soon_for_epoch(epoch);
     }
 
@@ -6432,15 +6766,18 @@ impl Task {
         earlier: Vec<Option<Arc<worktree::TurnStart>>>,
     ) {
         let shared_batch = self.shared_baseline.lock().clone();
+        let fs_seq_before = if shared_batch.is_some() { 0 } else { self.shared.fs_changes.lock().seq };
         let captured = match shared_batch {
             Some(batch) => batch.get_or_capture(&self.shared, &cwd, &cancel).await,
             None => {
                 let hook = self.shared.working_copy.read().clone();
                 let enabled = git_enabled(&self.shared);
                 let git = self.shared.git_executable.read().as_ref().and_then(|hook| hook());
+                let known = known_repos(&self.shared, &cwd);
                 let cancel_scan = cancel.clone();
                 let cwd_scan = cwd.clone();
-                blocking(move || capture_initial_snapshot(hook, enabled, git, &cwd_scan, Some(&cancel_scan))).await
+                blocking(move || capture_initial_snapshot(hook, enabled, git, known, &cwd_scan, Some(&cancel_scan)))
+                    .await
             }
         };
         let cleanup_partial = || {
@@ -6522,6 +6859,12 @@ impl Task {
                 }
             }
         };
+        let cursor = turn.as_ref().map(|t| PreviewCursor {
+            turn: t.clone(),
+            last_fs_seq: fs_seq_before,
+            live_end: t.before.clone(),
+            committed: BTreeMap::new(),
+        });
         {
             let mut s = self.state.lock();
             if self.shared.shut_down_since(epoch) || cancel.is_cancelled() {
@@ -6538,6 +6881,7 @@ impl Task {
             s.history.turns.resize(index, None);
             s.history.turns.push(turn);
         }
+        *self.preview_cursor.lock() = cursor;
         *self.shared_baseline.lock() = None;
         self.persist_soon_for_epoch(epoch);
     }
@@ -6546,7 +6890,7 @@ impl Task {
     // concurrent commands and the user can all be changing the same checkout.
     async fn refresh_turn_previews(self: &Arc<Self>, epoch: u64) {
         let (cwd, Some(start), dir) = self.last_turn() else { return };
-        let (index, reported, anchor, previous) = {
+        let (index, reported, anchor, previous, writes) = {
             let s = self.state.lock();
             let entries = &s.history.conversation.main.entries;
             let Some(index) = running_turn(entries) else { return };
@@ -6570,25 +6914,127 @@ impl Task {
                 self.set_turn_previews(index, Vec::new(), None, epoch);
                 return;
             }
-            let AgentEntry::User { turn_diffs, .. } = &entries[index] else { return };
+            let AgentEntry::User { turn_diffs, sent_ms, .. } = &entries[index] else { return };
             let previous: Vec<_> = turn_diffs.iter().map(|diff| diff.path.0.clone()).collect();
-            (index, reported, anchor.cloned(), previous)
+            (index, reported, anchor.cloned(), previous, unreported_writes(&entries[index..], *sent_ms))
         };
-        let read = read_changes(&self.shared, cwd.clone(), move |wc| {
-            let live;
-            let changed = if let Some(changed) = &start.changed {
-                changed
-            } else {
-                live = match wc {
-                    Some(wc) => backend_changes::changed_in_turn(wc, &start)?.1,
-                    None => worktree::changed_in_turn(&cwd, &start)?.1,
-                };
-                &live
+        // During a live turn on the watched project root, consult the FS/VCS change log so
+        // read-only commands do zero `git status` work and small edits only scan the affected
+        // repository/paths via `status_paths`.
+        enum PreviewPlan {
+            Recorded,
+            FullUnwatched,
+            FullRescan {
+                seq: u64,
+            },
+            Scoped {
+                seq: u64,
+                paths: Vec<PathBuf>,
+                repo_roots: Vec<PathBuf>,
+                live_end: BTreeMap<String, worktree::Stamp>,
+                committed: BTreeMap<String, BTreeSet<String>>,
+            },
+        }
+        let plan = if start.changed.is_some() {
+            PreviewPlan::Recorded
+        } else if is_watched_local_root(&self.shared.paths.project_root, &cwd) {
+            let cursor_snap = {
+                let guard = self.preview_cursor.lock();
+                guard
+                    .as_ref()
+                    .filter(|c| Arc::ptr_eq(&c.turn, &start))
+                    .map(|c| (c.last_fs_seq, c.live_end.clone(), c.committed.clone()))
             };
-            worktree::turn_previews(&cwd, wc, &start, &dir, changed, &reported, &previous)
+            match cursor_snap {
+                Some((last_seq, live_end, committed)) => match self.shared.fs_changes.lock().since(last_seq) {
+                    WatchedDelta::Clean => return,
+                    WatchedDelta::Unwatched => PreviewPlan::FullUnwatched,
+                    WatchedDelta::FullRescan { seq } => PreviewPlan::FullRescan { seq },
+                    WatchedDelta::Scoped { seq, paths, repo_roots } => {
+                        PreviewPlan::Scoped { seq, paths, repo_roots, live_end, committed }
+                    }
+                },
+                None => {
+                    let log = self.shared.fs_changes.lock();
+                    if log.attached { PreviewPlan::FullRescan { seq: log.seq } } else { PreviewPlan::FullUnwatched }
+                }
+            }
+        } else {
+            PreviewPlan::FullUnwatched
+        };
+
+        struct PreviewCursorUpdate {
+            seq: u64,
+            live_end: BTreeMap<String, worktree::Stamp>,
+            committed: BTreeMap<String, BTreeSet<String>>,
+        }
+        // Dropping `refresh_turn_previews` (e.g. when `tokio::select!` ends `stream_turn_previews`
+        // at turn completion) cancels any in-flight `gix` walk instead of letting it run on top of
+        // `record_turn_changes`.
+        let cancel = ide_core::CancellationToken::new();
+        let _cancel_guard = cancel.clone().drop_guard();
+        let cancel_worker = cancel.clone();
+        let start_for_cursor = start.clone();
+        let read = read_changes(&self.shared, cwd.clone(), move |wc| {
+            let mut next_cursor: Option<PreviewCursorUpdate> = None;
+            let live;
+            let changed = match plan {
+                PreviewPlan::Recorded => start.changed.as_ref().expect("checked above"),
+                PreviewPlan::FullUnwatched => {
+                    live = match wc {
+                        Some(wc) => backend_changes::changed_in_turn(wc, &start)?.1,
+                        None => worktree::changed_in_turn_cancellable(&cwd, &start, Some(&cancel_worker))?.1,
+                    };
+                    &live
+                }
+                PreviewPlan::FullRescan { seq } => {
+                    live = match wc {
+                        Some(wc) => backend_changes::changed_in_turn(wc, &start)?.1,
+                        None => {
+                            let full = worktree::changed_in_turn_full(&cwd, &start, Some(&cancel_worker))?;
+                            next_cursor =
+                                Some(PreviewCursorUpdate { seq, live_end: full.end, committed: full.committed });
+                            full.all
+                        }
+                    };
+                    &live
+                }
+                PreviewPlan::Scoped { seq, paths, repo_roots, mut live_end, mut committed } => {
+                    live = match wc {
+                        Some(wc) => backend_changes::changed_in_turn(wc, &start)?.1,
+                        None => {
+                            let all = worktree::changed_in_turn_scoped(
+                                &cwd,
+                                &start,
+                                &mut live_end,
+                                &mut committed,
+                                &paths,
+                                &repo_roots,
+                                Some(&cancel_worker),
+                            )?
+                            .1;
+                            next_cursor = Some(PreviewCursorUpdate { seq, live_end, committed });
+                            all
+                        }
+                    };
+                    &live
+                }
+            };
+            if cancel_worker.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            let diffs =
+                worktree::turn_previews(&cwd, wc, &start, &dir, changed, &reported, &previous, writes.as_ref())?;
+            Ok((diffs, next_cursor))
         })
         .await;
-        if let Ok(diffs) = read {
+        if let Ok((diffs, next_cursor)) = read {
+            if let Some(PreviewCursorUpdate { seq, live_end, committed }) = next_cursor {
+                let mut guard = self.preview_cursor.lock();
+                if guard.as_ref().is_none_or(|c| Arc::ptr_eq(&c.turn, &start_for_cursor)) {
+                    *guard = Some(PreviewCursor { turn: start_for_cursor, last_fs_seq: seq, live_end, committed });
+                }
+            }
             self.set_turn_previews(index, diffs, anchor, epoch);
         }
     }
@@ -7020,6 +7466,21 @@ impl Task {
             return;
         }
         self.saves_asked.fetch_add(1, Ordering::AcqRel);
+        self.save_full.store(true, Ordering::Release);
+        self.schedule_save(epoch);
+    }
+
+    /// Like [`Self::persist_soon_for_epoch`], but a save that only has subagent progress
+    /// writes the sidecar instead of cloning and rewriting the whole task file.
+    fn persist_subagents_soon_for_epoch(self: &Arc<Self>, epoch: u64) {
+        if self.shared.shut_down_since(epoch) {
+            return;
+        }
+        self.saves_asked.fetch_add(1, Ordering::AcqRel);
+        self.schedule_save(epoch);
+    }
+
+    fn schedule_save(self: &Arc<Self>, epoch: u64) {
         if !self.save_scheduled.swap(true, Ordering::AcqRel) {
             let task = self.clone();
             self.shared.runtime.spawn(async move {
@@ -7028,7 +7489,15 @@ impl Task {
                     return;
                 }
                 task.save_scheduled.store(false, Ordering::Release);
-                let _ = tokio::task::spawn_blocking(move || task.save_for_epoch(epoch)).await;
+                let full = task.save_full.swap(false, Ordering::AcqRel);
+                let _ = tokio::task::spawn_blocking(move || {
+                    if full {
+                        task.save_for_epoch(epoch);
+                    } else {
+                        task.save_subagents_for_epoch(epoch);
+                    }
+                })
+                .await;
             });
         }
     }
@@ -7047,6 +7516,18 @@ impl Task {
             return;
         }
         self.save_locked(&mut file);
+    }
+
+    fn save_subagents_for_epoch(&self, epoch: u64) {
+        let mut file = self.file.lock();
+        if self.shared.shut_down_since(epoch) {
+            return;
+        }
+        if self.save_full.load(Ordering::Acquire) {
+            self.save_locked(&mut file);
+            return;
+        }
+        self.save_subagents_locked(&mut file);
     }
 
     fn save_locked(&self, file: &mut SavedFile) {
@@ -7071,9 +7552,40 @@ impl Task {
         match bytes.map_err(|e| e.to_string()).and_then(|b| write_file(&path, &b)) {
             Ok(()) => {
                 file.saved = asked;
-                self.state.lock().history.set_file(path);
+                self.state.lock().history.set_file(path.clone());
+                remove_subagent_sidecar(&path);
             }
             Err(e) => tracing::warn!("saving agent task {}: {e}", self.id),
+        }
+    }
+
+    /// Writes only the subagent conversations and cards, so a long transcript is neither
+    /// cloned under the state lock nor rewritten while subagents tick.
+    fn save_subagents_locked(&self, file: &mut SavedFile) {
+        if file.deleted || self.state.lock().ephemeral {
+            return;
+        }
+        let copy = {
+            let s = self.state.lock();
+            if s.history.unreadable {
+                tracing::warn!("not saving agent task {}: its conversation couldn't be read", self.id);
+                return;
+            }
+            SubagentSidecar {
+                subagents: s.history.conversation.saved_subagents(),
+                cards: s
+                    .history
+                    .conversation
+                    .saved_subagent_cards()
+                    .into_iter()
+                    .map(|(owner, entry)| SavedSubagentCard { owner, entry })
+                    .collect(),
+            }
+        };
+        let path = subagent_sidecar_path(&self.shared.paths.store_dir.join(format!("{}.json", self.id)));
+        match serde_json::to_vec(&copy).map_err(|e| e.to_string()).and_then(|b| write_sidecar(&path, &b)) {
+            Ok(()) => {}
+            Err(e) => tracing::warn!("saving subagents of agent task {}: {e}", self.id),
         }
     }
 
@@ -7114,7 +7626,8 @@ impl Task {
             return false;
         }
         file.saved = asked;
-        s.history.set_file(path);
+        s.history.set_file(path.clone());
+        remove_subagent_sidecar(&path);
         s.history.unload()
     }
 
@@ -7373,7 +7886,9 @@ impl Task {
                 }
                 let (method, mut params) = config::set_request(&target_opt, &choice.value);
                 params["sessionId"] = json!(live.session);
-                match live.peer.request::<_, Value>(method, params, None).await {
+                let reply =
+                    tokio::time::timeout(SCHEDULED_CONFIG_TIMEOUT, live.peer.request::<_, Value>(method, params, None));
+                match reply.await.unwrap_or(Err(ide_jsonrpc::RpcError::Timeout)) {
                     Ok(reply) => {
                         let mut s = self.state.lock();
                         if let Some(options) = reply.get("configOptions") {
@@ -7436,7 +7951,8 @@ impl Task {
                 }
                 let (method, mut params) = config::set_request(&target_opt, &val);
                 params["sessionId"] = json!(live.session);
-                let reply: Value = live.peer.request(method, params, None).await.map_err(|e| {
+                let reply = tokio::time::timeout(SCHEDULED_CONFIG_TIMEOUT, live.peer.request(method, params, None));
+                let reply: Value = reply.await.unwrap_or(Err(ide_jsonrpc::RpcError::Timeout)).map_err(|e| {
                     IdeError::internal(format!(
                         "Agent rejected required approval setting ({opt_id}={val}): {}",
                         self.describe(e)
@@ -8747,13 +9263,44 @@ impl Task {
 
     /// The prompt as ACP content blocks for `live`'s agent.
     async fn content(&self, live: &Live, prompt: &AgentPrompt) -> Vec<Value> {
-        let contents = if live.embedded && !prompt.files.is_empty() {
+        let prepared = if !prompt.files.is_empty() {
             let files: Vec<PathBuf> = prompt.files.iter().map(|f| f.0.clone()).collect();
-            tokio::task::spawn_blocking(move || files.iter().map(|f| embeddable(f)).collect()).await.unwrap_or_default()
+            let options = PrepareOptions {
+                embedded: live.embedded,
+                audio: live.capabilities.audio,
+                documents: live.capabilities.documents,
+            };
+            let (cwd, root) = {
+                let s = self.state.lock();
+                (
+                    s.task.cwd.0.clone(),
+                    s.task
+                        .project_root
+                        .as_ref()
+                        .map(|r| r.0.clone())
+                        .unwrap_or_else(|| self.shared.paths.project_root.clone()),
+                )
+            };
+            let extra_roots = self.shared.workspace_roots.read().clone();
+            let task_stage = attachments::task_dir(&self.shared.paths.store_dir, &self.id);
+            let draft_stage = attachments::draft_dir(&self.shared.paths.store_dir);
+            tokio::task::spawn_blocking(move || {
+                let mut workspace_roots = vec![cwd, root];
+                if let Some(hook) = extra_roots {
+                    workspace_roots.extend(hook());
+                }
+                let stage_roots = [task_stage.clone(), draft_stage];
+                files
+                    .iter()
+                    .map(|f| prepare_prompt_file(f, options, &workspace_roots, &stage_roots, &task_stage))
+                    .collect()
+            })
+            .await
+            .unwrap_or_default()
         } else {
             Vec::new()
         };
-        blocks(prompt, &contents, self.editor_note(prompt).await)
+        blocks(prompt, &prepared, self.editor_note(prompt).await)
     }
 
     async fn editor_note(&self, prompt: &AgentPrompt) -> Option<String> {
@@ -9256,7 +9803,7 @@ impl Task {
                 // No IDE tools, project MCP servers, skills, memory or additional workspace roots.
                 let off = disabled_servers();
                 let cwd_s =
-                    dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()).to_string_lossy().into_owned();
+                    ide_core::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()).to_string_lossy().into_owned();
                 (McpForSession { servers: Vec::new(), off }, Vec::new(), None, None, cwd_s)
             }
             None => {
@@ -9270,7 +9817,7 @@ impl Task {
                 let skills_delivery = self.stage_skills(stage_key(spec.driver), cwd).await;
                 // Agents that compare canonical paths fail in a symlinked directory (macOS `/tmp`).
                 let cwd_s =
-                    dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()).to_string_lossy().into_owned();
+                    ide_core::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()).to_string_lossy().into_owned();
                 (mcp_servers, roots, skills_delivery, memory_delivery, cwd_s)
             }
         };
@@ -9348,6 +9895,7 @@ impl Task {
                 // The replay goes before what this turn already showed (the user's message).
                 let shown = self.adopts_replay().then(|| self.take_entries());
                 self.replay_complete.store(false, Ordering::Release);
+                *self.loading_session.lock() = Some(id.clone());
                 self.replaying.store(true, Ordering::Release);
                 let mut params = opening_params.clone();
                 params["sessionId"] = json!(&id);
@@ -9370,6 +9918,7 @@ impl Task {
                     let _ = tokio::time::timeout(REPLAY_GRACE, self.wait_replay_complete()).await;
                 }
                 self.replaying.store(false, Ordering::Release);
+                *self.loading_session.lock() = None;
                 if let Some(shown) = shown {
                     if loaded.is_ok() {
                         self.adopting_replay.store(false, Ordering::Release);
@@ -9930,6 +10479,14 @@ impl Task {
         );
     }
 
+    fn is_foreign_session(&self, session: &str) -> bool {
+        if let Some(loading) = self.loading_session.lock().as_deref() {
+            return session != loading;
+        }
+        // Before new/fork replies, neither a saved id nor a disconnected peer identifies the parent.
+        self.live.lock().as_ref().is_some_and(|live| !live.peer.is_closed() && live.session != session)
+    }
+
     fn on_update_for_epoch(
         self: &Arc<Self>,
         session: Option<&str>,
@@ -9941,6 +10498,26 @@ impl Task {
             return;
         }
         let kind = update.get("sessionUpdate").and_then(Value::as_str).unwrap_or_default();
+        let (provider, is_child) = {
+            let s = self.state.lock();
+            (s.task.provider.clone(), s.history.conversation.owner(session).is_some())
+        };
+        let base = self.shared.base_id(&provider);
+        if base == "cursor" {
+            if !is_child && session.is_some_and(|id| self.is_foreign_session(id)) {
+                return;
+            }
+            if is_child && matches!(kind, "replay_complete" | "notice") {
+                return;
+            }
+            // AIR terminal events can only update a child already announced by its parent.
+            if kind == "subagent_update" && !timeline::is_announcement(update) {
+                let child = update.get("sessionId").and_then(Value::as_str);
+                if self.state.lock().history.conversation.owner(child).is_none() {
+                    return;
+                }
+            }
+        }
         if kind == "replay_complete" {
             self.replay_complete.store(true, Ordering::Release);
             self.replay_notify.notify_waiters();
@@ -9968,7 +10545,7 @@ impl Task {
             return;
         }
         // A subagent's title, settings and usage are its own, not the task's.
-        if self.state.lock().history.conversation.owner(session).is_some() {
+        if is_child {
             if !SESSION_STATE.contains(&kind) && (!self.replaying.load(Ordering::Acquire) || self.adopts_replay()) {
                 self.apply(session, kind, update, epoch);
             }
@@ -9982,7 +10559,6 @@ impl Task {
         }
         if kind == LIMITS_UPDATE {
             if !self.replaying.load(Ordering::Acquire) {
-                let provider = self.state.lock().task.provider.clone();
                 if update["signedOut"] == true {
                     if self.shared.clear_limits_if_current(&provider, Some(limits_generation)) {
                         self.shared.paths.catalogs.clear_peer_limits(&self.shared, &provider);
@@ -10054,8 +10630,6 @@ impl Task {
             return;
         }
         // Session state (also while `session/load` replays history).
-        let provider = self.state.lock().task.provider.clone();
-        let base = self.shared.base_id(&provider);
         let driver = self.live.lock().as_ref().map(|live| live.driver);
         let task_changed = {
             let mut s = self.state.lock();
@@ -10220,7 +10794,9 @@ impl Task {
             self.cancel_requests_of(&Some(child.to_owned()));
         }
         // A subagent can start or finish after the turn that started it: nothing else saves it then.
-        if matches!(kind, "subagent_update" | "user_question") {
+        if kind == "subagent_update" {
+            self.persist_subagents_soon_for_epoch(epoch);
+        } else if kind == "user_question" {
             self.persist_soon_for_epoch(epoch);
         }
     }
@@ -10912,9 +11488,35 @@ fn asked_questions(params: &Value) -> (Vec<AgentQuestion>, bool) {
     (Vec::new(), false)
 }
 
+/// Capability flags that govern inline file encoding for a connected agent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PrepareOptions {
+    embedded: bool,
+    audio: bool,
+    documents: bool,
+}
+
+/// Inline representation prepared for a referenced file when the agent supports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PreparedInline {
+    Text(String),
+    Audio { mime_type: &'static str, data: String },
+    Blob { mime_type: &'static str, data: String },
+}
+
+/// On-disk metadata and optional inline payload gathered for a referenced file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct PreparedFile {
+    inline: Option<PreparedInline>,
+    mime_type: Option<&'static str>,
+    size: Option<u64>,
+    staged_path: Option<PathBuf>,
+    readonly_snapshot: bool,
+}
+
 /// ACP content blocks, with text and inline images in prompt order. File references and
 /// attachments without an inline label follow the prompt.
-fn blocks(prompt: &AgentPrompt, contents: &[Option<String>], editor: Option<String>) -> Vec<Value> {
+fn blocks(prompt: &AgentPrompt, prepared: &[PreparedFile], editor: Option<String>) -> Vec<Value> {
     let mut out = Vec::new();
     let mut inline: HashMap<_, _> =
         prompt.images.iter().filter_map(|image| Some((image.inline_number?, image))).collect();
@@ -10950,12 +11552,70 @@ fn blocks(prompt: &AgentPrompt, contents: &[Option<String>], editor: Option<Stri
             "_meta": { "openidea": { "editorContext": true } },
         }));
     }
+    let mut readonly_notes = Vec::new();
     for (i, f) in prompt.files.iter().enumerate() {
-        let uri = file_uri(&f.0);
-        out.push(match contents.get(i).cloned().flatten() {
-            Some(text) => json!({ "type": "resource", "resource": { "uri": uri, "text": text } }),
-            None => json!({ "type": "resource_link", "uri": uri, "name": file_name(&f.0) }),
+        let file = prepared.get(i);
+        let effective = file.and_then(|p| p.staged_path.as_deref()).unwrap_or(&f.0);
+        let uri = file_uri(effective);
+        let mime_type = match file {
+            Some(p) => p.mime_type,
+            None => mime_type_for_path(effective),
+        };
+        let is_readonly_snapshot = file.is_some_and(|p| p.readonly_snapshot);
+        out.push(match file.and_then(|p| p.inline.as_ref()) {
+            Some(PreparedInline::Text(text)) => {
+                let mut resource = json!({ "uri": uri, "text": text });
+                if let Some(mime) = mime_type {
+                    resource["mimeType"] = json!(mime);
+                }
+                if is_readonly_snapshot {
+                    readonly_notes.push(ide_core::ipc_path::to_ipc(effective));
+                }
+                json!({ "type": "resource", "resource": resource })
+            }
+            Some(PreparedInline::Audio { mime_type, data }) => {
+                json!({ "type": "audio", "mimeType": mime_type, "data": data })
+            }
+            Some(PreparedInline::Blob { mime_type, data }) => {
+                json!({ "type": "resource", "resource": { "uri": uri, "mimeType": mime_type, "blob": data } })
+            }
+            None => {
+                let mut link = json!({ "type": "resource_link", "uri": uri, "name": file_name(&f.0) });
+                if let Some(mime) = mime_type {
+                    link["mimeType"] = json!(mime);
+                }
+                if let Some(size) = file.and_then(|p| p.size) {
+                    link["size"] = json!(size);
+                }
+                if is_readonly_snapshot {
+                    readonly_notes.push(ide_core::ipc_path::to_ipc(effective));
+                }
+                link
+            }
         });
+    }
+    if !readonly_notes.is_empty() {
+        let lines: Vec<String> = readonly_notes
+            .into_iter()
+            .map(|p| {
+                let safe: String = p
+                    .chars()
+                    .flat_map(|c| match c {
+                        '<' => "&lt;".chars().collect::<Vec<_>>(),
+                        '>' => "&gt;".chars().collect(),
+                        '&' => "&amp;".chars().collect(),
+                        c if c.is_control() => vec!['\u{FFFD}'],
+                        c => vec![c],
+                    })
+                    .collect();
+                format!("Read-only attached file snapshot (do not edit): {safe}")
+            })
+            .collect();
+        out.push(json!({
+            "type": "text",
+            "text": format!("<ide-context>\n{}\n</ide-context>", lines.join("\n")),
+            "_meta": { "openidea": { "stagedAttachments": true } },
+        }));
     }
     out.extend(prompt.images.iter().filter(|i| i.inline_number.is_none()).map(images::content));
     out
@@ -11008,13 +11668,151 @@ fn editor_context_text(editor: &EditorContext, cwd: &Path, project_root: Option<
     }
 }
 
-/// The text of a referenced file, when it is a small UTF-8 file.
-fn embeddable(path: &Path) -> Option<String> {
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > MAX_EMBED {
-        return None;
+/// MIME type inferred from a path's extension for ACP `resource_link` / `resource` metadata.
+pub(crate) fn mime_type_for_path(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        // Documents
+        "pdf" => "application/pdf",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "odt" => "application/vnd.oasis.opendocument.text",
+        "rtf" => "application/rtf",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        // Structured & plain text
+        "md" | "markdown" | "mdx" => "text/markdown",
+        "csv" => "text/csv",
+        "tsv" => "text/tab-separated-values",
+        "txt" | "log" => "text/plain",
+        "json" | "jsonc" | "jsonl" => "application/json",
+        "xml" => "application/xml",
+        "yaml" | "yml" => "application/yaml",
+        "toml" => "application/toml",
+        "html" | "htm" => "text/html",
+        "css" => "text/css",
+        "sql" => "application/sql",
+        // Source code
+        "rs" => "text/x-rust",
+        "ts" | "tsx" => "text/typescript",
+        "js" | "jsx" | "mjs" | "cjs" => "text/javascript",
+        "py" => "text/x-python",
+        "java" => "text/x-java-source",
+        "kt" | "kts" => "text/x-kotlin",
+        "go" => "text/x-go",
+        "c" | "h" => "text/x-c",
+        "cpp" | "cc" | "cxx" | "hpp" => "text/x-c++",
+        "cs" => "text/x-csharp",
+        "rb" => "text/x-ruby",
+        "php" => "text/x-php",
+        "swift" => "text/x-swift",
+        "sh" | "bash" | "zsh" => "text/x-shellscript",
+        // Images
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "svg" => "image/svg+xml",
+        "avif" => "image/avif",
+        "heic" => "image/heic",
+        "heif" => "image/heif",
+        "tif" | "tiff" => "image/tiff",
+        "ico" => "image/x-icon",
+        // Audio
+        "wav" => "audio/wav",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "ogg" | "oga" => "audio/ogg",
+        "opus" => "audio/opus",
+        "flac" => "audio/flac",
+        "weba" => "audio/webm",
+        // Video
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "avi" => "video/x-msvideo",
+        // Archives
+        "zip" => "application/zip",
+        "gz" => "application/gzip",
+        "tar" => "application/x-tar",
+        "7z" => "application/x-7z-compressed",
+        _ => return None,
+    })
+}
+
+fn is_non_text_mime(mime: &str) -> bool {
+    mime == "application/pdf"
+        || mime == "application/msword"
+        || mime == "application/rtf"
+        || mime == "application/zip"
+        || mime == "application/gzip"
+        || mime == "application/x-tar"
+        || mime == "application/x-7z-compressed"
+        || mime.starts_with("application/vnd.")
+        || (mime.starts_with("image/") && mime != "image/svg+xml")
+        || mime.starts_with("audio/")
+        || mime.starts_with("video/")
+}
+
+/// Metadata (MIME type, size) and capability-gated inline representation for a referenced file.
+fn prepare_file(path: &Path, options: PrepareOptions) -> PreparedFile {
+    let mime_type = mime_type_for_path(path);
+    let Ok(meta) = std::fs::metadata(path) else {
+        return PreparedFile { mime_type, ..PreparedFile::default() };
+    };
+    if !meta.is_file() {
+        return PreparedFile::default();
     }
-    String::from_utf8(std::fs::read(path).ok()?).ok()
+    let size = Some(meta.len());
+    let inline = if options.audio
+        && let Some(mime) = mime_type.filter(|m| m.starts_with("audio/"))
+        && meta.len() <= MAX_AUDIO_INLINE_BYTES
+    {
+        std::fs::read(path).ok().filter(|b| !b.is_empty()).map(|bytes| PreparedInline::Audio {
+            mime_type: mime,
+            data: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes),
+        })
+    } else if options.documents && mime_type == Some("application/pdf") && meta.len() <= MAX_DOCUMENT_INLINE_BYTES {
+        std::fs::read(path).ok().filter(|b| !b.is_empty()).map(|bytes| PreparedInline::Blob {
+            mime_type: "application/pdf",
+            data: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes),
+        })
+    } else if options.embedded && meta.len() <= MAX_EMBED && !mime_type.is_some_and(is_non_text_mime) {
+        std::fs::read(path).ok().and_then(|bytes| String::from_utf8(bytes).ok()).map(PreparedInline::Text)
+    } else {
+        None
+    };
+    PreparedFile { inline, mime_type, size, staged_path: None, readonly_snapshot: false }
+}
+
+/// Resolves a prompt file against workspace roots and stages external files as read-only copies.
+fn prepare_prompt_file(
+    path: &Path,
+    options: PrepareOptions,
+    workspace_roots: &[PathBuf],
+    stage_roots: &[PathBuf],
+    task_stage_dir: &Path,
+) -> PreparedFile {
+    if attachments::is_within_any(path, stage_roots) {
+        let mut prepared = prepare_file(path, options);
+        prepared.readonly_snapshot = true;
+        return prepared;
+    }
+    if attachments::is_within_any(path, workspace_roots) {
+        return prepare_file(path, options);
+    }
+    if let Ok(staged) = attachments::stage_external_file(task_stage_dir, path, workspace_roots) {
+        let mut prepared = prepare_file(&staged.path, options);
+        prepared.staged_path = Some(staged.path);
+        prepared.readonly_snapshot = true;
+        return prepared;
+    }
+    prepare_file(path, options)
 }
 
 /// A task file from before a field existed, with that field's empty value.
@@ -11302,6 +12100,8 @@ fn capabilities_of(init: &acp::Negotiated) -> (AgentCapabilities, bool) {
         background_tasks: meta("/openidea/backgroundTasks"),
         context_usage: meta("/openidea/contextUsage"),
         usage_limits: false,
+        audio: init.prompt("audio"),
+        documents: init.prompt("documents") || meta("/openidea/documents"),
     };
     (capabilities, init.prompt("embeddedContext"))
 }
@@ -11366,6 +12166,24 @@ fn turn_starts(entries: &[AgentEntry]) -> Vec<usize> {
 
 fn may_write_files(kind: &str) -> bool {
     matches!(kind, "execute" | "other" | "edit" | "delete" | "move")
+}
+
+/// When the turn's tool calls that may write files without reporting them, and its subagents,
+/// ran: a file the turn didn't write itself (the user's save, another task's edit) is told
+/// apart by its modification time (#11694). `None` when a time is missing (tasks saved before).
+fn unreported_writes(entries: &[AgentEntry], sent_ms: Option<f64>) -> Option<worktree::WriteWindows> {
+    let now = now_ms();
+    let mut windows = Vec::new();
+    for entry in entries {
+        match entry {
+            AgentEntry::Tool { kind, diffs, started_ms, ended_ms, .. } if may_write_files(kind) && diffs.is_empty() => {
+                windows.push(((*started_ms)?, ended_ms.unwrap_or(now)));
+            }
+            AgentEntry::Subagent { started_ms, ended_ms, .. } => windows.push((*started_ms, ended_ms.unwrap_or(now))),
+            _ => {}
+        }
+    }
+    Some(worktree::WriteWindows { turn_start: sent_ms?, windows })
 }
 
 /// The turn running now: the last message that started one, until the turn ends.
@@ -12032,12 +12850,63 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Subagent progress saved beside the task file, without rewriting the transcript.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SubagentSidecar {
+    subagents: Vec<SavedSubagent>,
+    cards: Vec<SavedSubagentCard>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedSubagentCard {
+    owner: Option<String>,
+    entry: AgentEntry,
+}
+
+fn subagent_sidecar_path(task_file: &Path) -> PathBuf {
+    task_file.with_extension("subagents")
+}
+
+fn overlay_subagent_sidecar(history: &mut History, task_file: &Path) {
+    let path = subagent_sidecar_path(task_file);
+    let Ok(bytes) = std::fs::read(&path) else { return };
+    match serde_json::from_slice::<SubagentSidecar>(&bytes) {
+        Ok(save) => {
+            history.conversation.restore_subagents(
+                save.subagents,
+                save.cards.into_iter().map(|card| (card.owner, card.entry)).collect(),
+            );
+        }
+        Err(e) => tracing::warn!("reading subagents of agent task {}: {e}", path.display()),
+    }
+}
+
+fn write_sidecar(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let tmp = path.with_extension("subagents.tmp");
+    std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| e.to_string())
+}
+
+fn remove_subagent_sidecar(task_file: &Path) {
+    let _ = std::fs::remove_file(subagent_sidecar_path(task_file));
+}
+
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> IdeResult<T> + Send + 'static) -> IdeResult<T> {
     tokio::task::spawn_blocking(f).await.map_err(|e| IdeError::internal(e.to_string()))?
 }
 
 fn git_enabled(shared: &Shared) -> bool {
     shared.git_enabled.read().as_ref().is_none_or(|hook| hook())
+}
+
+fn known_repos(shared: &Shared, cwd: &Path) -> Option<(PathBuf, ide_vcs::Repos)> {
+    let repos = shared.repos.read().as_ref().and_then(|hook| hook(cwd))?;
+    let canon = ide_core::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    Some((canon, repos))
 }
 
 /// [`blocking`] for work that runs git: the repositories it opens run the project's git.
@@ -12047,7 +12916,8 @@ async fn vcs<T: Send + 'static>(shared: &Shared, f: impl FnOnce() -> IdeResult<T
         return Err(IdeError::unavailable("Git integration is disabled"));
     }
     let git = shared.git_executable.read().as_ref().and_then(|hook| hook());
-    blocking(move || ide_vcs::with_git_executable(git.as_deref(), f)).await
+    let known = known_repos(shared, &shared.paths.project_root);
+    blocking(move || ide_vcs::with_git_executable(git.as_deref(), || worktree::with_known_repos(known, f))).await
 }
 
 /// [`vcs`] for work on a task's folder: `f` gets the working copy of another version control
@@ -12060,6 +12930,7 @@ async fn checkout<T: Send + 'static>(
     let hook = shared.working_copy.read().clone();
     let enabled = git_enabled(shared);
     let git = shared.git_executable.read().as_ref().and_then(|hook| hook());
+    let known = known_repos(shared, &cwd);
     blocking(move || {
         let wc = match hook {
             Some(hook) => backend_changes::find(&hook, enabled, &cwd)?,
@@ -12068,7 +12939,7 @@ async fn checkout<T: Send + 'static>(
         if wc.is_none() && !enabled {
             return Err(IdeError::unavailable("Git integration is disabled"));
         }
-        ide_vcs::with_git_executable(git.as_deref(), || f(wc.as_deref()))
+        ide_vcs::with_git_executable(git.as_deref(), || worktree::with_known_repos(known, || f(wc.as_deref())))
     })
     .await
 }
@@ -12082,6 +12953,7 @@ fn capture_initial_snapshot(
     hook: Option<backend_changes::WorkingCopyHook>,
     enabled: bool,
     git: Option<PathBuf>,
+    known: Option<(PathBuf, ide_vcs::Repos)>,
     cwd: &Path,
     cancel: Option<&ide_core::CancellationToken>,
 ) -> IdeResult<InitialCapture> {
@@ -12101,8 +12973,8 @@ fn capture_initial_snapshot(
                 Ok(InitialCapture::Unread)
             }
         },
-        _ if enabled => {
-            ide_vcs::with_git_executable(git.as_deref(), || match worktree::capture_turn_snapshot(cwd, cancel) {
+        _ if enabled => ide_vcs::with_git_executable(git.as_deref(), || {
+            worktree::with_known_repos(known, || match worktree::capture_turn_snapshot(cwd, cancel) {
                 Ok(snap) => Ok(InitialCapture::Snapshot(snap.map(Arc::new))),
                 Err(e) if e.kind == ide_core::error::ErrorKind::Cancelled => Err(e),
                 Err(e) => {
@@ -12110,7 +12982,7 @@ fn capture_initial_snapshot(
                     Ok(InitialCapture::Snapshot(None))
                 }
             })
-        }
+        }),
         _ => Ok(InitialCapture::Snapshot(None)),
     }
 }
@@ -12121,10 +12993,15 @@ async fn local_head(shared: &Shared, root: PathBuf) -> Option<(String, String)> 
         return None;
     }
     let git = shared.git_executable.read().as_ref().and_then(|hook| hook());
-    blocking(move || Ok(ide_vcs::with_git_executable(git.as_deref(), || worktree::head_of(&root).ok())))
-        .await
-        .ok()
-        .flatten()
+    let known = known_repos(shared, &root);
+    blocking(move || {
+        Ok(ide_vcs::with_git_executable(git.as_deref(), || {
+            worktree::with_known_repos(known, || worktree::head_of(&root).ok())
+        }))
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// A local task's start: the commit (in Git) and the files already changed.
@@ -12135,6 +13012,7 @@ async fn local_baseline(
     let hook = shared.working_copy.read().clone();
     let enabled = git_enabled(shared);
     let git = shared.git_executable.read().as_ref().and_then(|hook| hook());
+    let known = known_repos(shared, &root);
     blocking(move || {
         Ok(match hook.map(|hook| backend_changes::find(&hook, enabled, &root)) {
             // The task starts all the same; what it can't do is roll back to here.
@@ -12150,7 +13028,9 @@ async fn local_baseline(
                 (None, start)
             }
             _ if enabled => ide_vcs::with_git_executable(git.as_deref(), || {
-                (worktree::head_of(&root).ok(), worktree::snapshot_with_untracked(&root).unwrap_or_default())
+                worktree::with_known_repos(known, || {
+                    (worktree::head_of(&root).ok(), worktree::snapshot_with_untracked(&root).unwrap_or_default())
+                })
             }),
             _ => (None, worktree::CheckoutSnapshot::default()),
         })
@@ -12233,20 +13113,29 @@ async fn read_changes<T: Send + 'static>(
     .await
 }
 
-/// The sessions `peer` lists for `root` (`session/list`, following its cursor), or `None` when
-/// the agent can't list sessions or load one again.
-async fn list_sessions(peer: &Peer, provider: &str, root: &Path) -> Result<Option<Vec<ExternalSession>>, RpcError> {
+/// The sessions `peer` lists (`session/list`, following its cursor), or `None` when the agent
+/// can't list sessions or load one again. [`SessionScope::Project`] asks for `root` and keeps the
+/// sessions that ran in it; [`SessionScope::All`] asks for every session the agent has.
+async fn list_sessions(
+    peer: &Peer,
+    provider: &str,
+    root: &Path,
+    scope: SessionScope,
+) -> Result<Option<Vec<ExternalSession>>, RpcError> {
     let reply = peer.request::<_, Value>("initialize", acp::initialize_params(&client_info()), None).await?;
     let init = acp::Negotiated::from_initialize(&reply);
     if !init.session("list") || !init.load_session() {
         return Ok(None);
     }
     // Agents may match `cwd` as a string: pass the project root as it is spelled.
-    let cwd = root.to_string_lossy().into_owned();
+    let project = (scope == SessionScope::Project).then(|| root.to_string_lossy().into_owned());
     let mut out = Vec::new();
     let mut cursor: Option<String> = None;
     for _ in 0..SESSION_LIST_PAGES {
-        let mut params = json!({ "cwd": cwd });
+        let mut params = json!({});
+        if let Some(cwd) = &project {
+            params["cwd"] = json!(cwd);
+        }
         if let Some(c) = &cursor {
             params["cursor"] = json!(c);
         }
@@ -12256,7 +13145,7 @@ async fn list_sessions(peer: &Peer, provider: &str, root: &Path) -> Result<Optio
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
-                .filter_map(|s| listed_session(provider, root, s)),
+                .filter_map(|s| listed_session(provider, project.is_some().then_some(root), s)),
         );
         cursor = page.get("nextCursor").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_owned);
         if cursor.is_none() {
@@ -12266,11 +13155,14 @@ async fn list_sessions(peer: &Peer, provider: &str, root: &Path) -> Result<Optio
     Ok(Some(out))
 }
 
-/// One `session/list` entry as an importable session, when it ran in `root` or below.
-fn listed_session(provider: &str, root: &Path, session: &Value) -> Option<ExternalSession> {
+/// One `session/list` entry as an importable session, when it ran in `root` or below (`None`
+/// keeps every entry).
+fn listed_session(provider: &str, root: Option<&Path>, session: &Value) -> Option<ExternalSession> {
     let session_id = session.get("sessionId").and_then(Value::as_str).filter(|id| !id.is_empty())?;
     let cwd = session.get("cwd").and_then(Value::as_str);
-    if cwd.is_some_and(|cwd| !Path::new(cwd).starts_with(root)) {
+    if let (Some(root), Some(cwd)) = (root, cwd)
+        && !Path::new(cwd).starts_with(root)
+    {
         return None;
     }
     let title =
@@ -12405,6 +13297,9 @@ fn entry_event(
         _ => None,
     };
     let Some(text) = text else {
+        if matches!(entry, AgentEntry::Subagent { .. }) {
+            streamed.tools.remove(&(subagent.clone(), i));
+        }
         if streamed.messages.get(&subagent).is_some_and(|sent| sent.index == i) {
             streamed.messages.remove(&subagent);
         }
@@ -12682,5 +13577,41 @@ mod prompt_suggestion_tests {
         });
         assert_eq!(prompt_suggestions_of(&update), vec!["Run the unit tests", "Explain @src/lib.rs"]);
         assert!(prompt_suggestions_of(&json!({ "suggestions": [] })).is_empty());
+    }
+
+    #[test]
+    fn fs_change_log_tracks_clean_scoped_overflow_and_detach() {
+        use super::{FsChangeLog, MAX_TRACKED_FS_EVENTS, SCOPED_PREVIEW_PATH_LIMIT, WatchedChange, WatchedDelta};
+        use std::path::PathBuf;
+
+        let mut log = FsChangeLog::default();
+        assert_eq!(log.since(0), WatchedDelta::Unwatched);
+
+        log.set_attached(true);
+        let s0 = log.seq;
+        assert_eq!(log.since(s0), WatchedDelta::Clean);
+
+        let p1 = PathBuf::from("/work/repo-a/file.rs");
+        let r1 = PathBuf::from("/work/repo-b");
+        log.record(WatchedChange::Paths(vec![p1.clone(), p1.clone()]));
+        let s1 = log.record(WatchedChange::RepoRoot(r1.clone()));
+        assert_eq!(log.since(s0), WatchedDelta::Scoped { seq: s1, paths: vec![p1], repo_roots: vec![r1] });
+        assert_eq!(log.since(s1), WatchedDelta::Clean);
+
+        // Exceeding the scoped path limit falls back to FullRescan.
+        let many: Vec<PathBuf> =
+            (0..=SCOPED_PREVIEW_PATH_LIMIT).map(|i| PathBuf::from(format!("/work/f_{i}"))).collect();
+        let s2 = log.record(WatchedChange::Paths(many));
+        assert_eq!(log.since(s1), WatchedDelta::FullRescan { seq: s2 });
+
+        // Overflowing the bounded event ring also falls back to FullRescan for stale cursors.
+        for i in 0..=MAX_TRACKED_FS_EVENTS {
+            log.record(WatchedChange::Paths(vec![PathBuf::from(format!("/work/ring_{i}"))]));
+        }
+        assert!(matches!(log.since(s2), WatchedDelta::FullRescan { .. }));
+
+        // Detaching returns Unwatched cleanly.
+        log.set_attached(false);
+        assert_eq!(log.since(log.seq), WatchedDelta::Unwatched);
     }
 }

@@ -264,3 +264,42 @@ describe("rows cut off by their panel", () => {
     expect(screen.getByRole("tooltip").textContent).toBe("Modified");
   });
 });
+
+it("replaces a parent row's tooltip with an inner control's tooltip so only one is shown", () => {
+  vi.useFakeTimers();
+  render(
+    <>
+      <TooltipHost />
+      <div data-testid="row" {...tooltipAttrs("openidea_server · PID 417", undefined, true)}>
+        <span>rustc</span>
+        <button type="button" title="" {...tooltipAttrs("End Process rustc (PID 417)", undefined, true)}>
+          End
+        </button>
+      </div>
+    </>,
+  );
+
+  const row = screen.getByTestId("row");
+  const button = screen.getByRole("button", { name: "End" });
+
+  fireEvent.pointerOver(row);
+  act(() => vi.advanceTimersByTime(TOOLTIP_DELAY));
+  expect(screen.getAllByRole("tooltip")).toHaveLength(1);
+  expect(screen.getByRole("tooltip").textContent).toBe("openidea_server · PID 417");
+
+  // Moving onto the inner button immediately replaces the row tooltip rather than stacking a second one.
+  fireEvent.pointerOut(row, { relatedTarget: button });
+  fireEvent.pointerOver(button);
+  expect(screen.getAllByRole("tooltip")).toHaveLength(1);
+  expect(screen.getByRole("tooltip").textContent).toBe("End Process rustc (PID 417)");
+
+  // Moving back onto the row restores the row tooltip via the warm transition.
+  fireEvent.pointerOut(button, { relatedTarget: row });
+  fireEvent.pointerOver(row);
+  act(() => vi.advanceTimersByTime(0));
+  expect(screen.getAllByRole("tooltip")).toHaveLength(1);
+  expect(screen.getByRole("tooltip").textContent).toBe("openidea_server · PID 417");
+
+  cleanup();
+  vi.useRealTimers();
+});

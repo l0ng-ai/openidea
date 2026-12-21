@@ -21,7 +21,7 @@ crates/ide-plugin/tests/fixtures/  # test plugins: hello, jobs, language-toy, mi
 crates/ide-host/src/bin/openidea-plugin/theme-template/  # the theme new themes start from
 ```
 
-The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.25.0`, world
+The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.26.0`, world
 `plugin`).
 
 ## 1. Quick start
@@ -450,10 +450,40 @@ are always available. Calling a gated function without its capability returns
 
 ## 3. Writing code (Rust SDK)
 
+### API 1.26
+
+API 1.26.0 is in development on `main`. Use `engines.openidea = "^1.26"` and the
+matching SDK. Plugins for 1.25 and earlier keep working.
+
+`WebSocket::send_text` (`net.websocket.send-text`) sends an RFC 6455 text frame,
+for servers that reject binary frames; `send` still sends binary frames.
+
+`host::appearance()` (`ui.appearance`) returns `Appearance::Light` or
+`Appearance::Dark`: the active theme's appearance, the same value HTML views get
+in `data-theme`. No capability; a plugin declaring an older API gets `Light`.
+
+Before starting a blocking operation, `host::call_budget()` gives a snapshot
+of the time left in the current call. `answer_ms` already accounts for time
+spent in the queue. It is `None` when the caller waits for completion. A soft
+deadline can expire while the plugin is still running. `interrupt_ms` includes
+any time added by prompts or task reports, up to the caller's hard deadline.
+Both values round down to whole milliseconds and stop at zero.
+
+For example, before an IPC read, reserve time to return the result and skip
+the read if the wait would be zero:
+
+```rust
+let budget = host::call_budget();
+let answer = budget.answer_ms.unwrap_or(budget.interrupt_ms);
+let wait_ms = answer.min(budget.interrupt_ms).saturating_sub(2);
+```
+
+Use `MockHost::set_call_budget(answer_ms, interrupt_ms)` to test this decision
+without sleeping.
+
 ### API 1.25
 
-API 1.25.0 is in development on `main`. Use `engines.openidea = "^1.25"` and the
-matching SDK. Plugins for 1.24 and earlier keep working.
+API 1.25.0 shipped with OpenIDEA 0.1.62. New in 1.25:
 
 Add a `rendered-doc` provider to supply alternate HTML for documentation comments
 rendered in the editor (Render Documentation Comments) — for example, a translation
@@ -477,6 +507,10 @@ focusing a document to receive it.
 `host::set_inline_labels` (`decorations.set-labels`, `project.read`) draws short labels at
 positions over the text without moving it, for jump labels such as EasyMotion's. See
 _Decorations_.
+
+`host::open_review_diff_at` (`views.open-review-diff-at`) opens an immutable reviewable diff
+scrolled to a zero-based line of a side (clamped to that side's last line), combining inline
+discussions with the positioning of `views.open-file-diff-at`. See _Reviewable diffs_.
 
 ### API 1.24
 
@@ -1179,7 +1213,7 @@ then run `openidea-plugin check`.
 | `Plugin::activate` / `deactivate`                                                                              | export `lifecycle`                           | Per instance: after a crash or idle reclaim a new one is activated.                                                                                                                                                                                                                                                                                                                                                                         |
 | `TextEditor::document()` → `{version, text}`                                                                   | `editor.text-editor.document`                | `selections()` are those when the command ran (0-based lines, UTF-16 columns).                                                                                                                                                                                                                                                                                                                                                              |
 | `Project::document`, `apply_document_edits`                                                                    | `editor.{document,apply-edits}-at`           | API 1.6: versioned access to an explicitly named open project document from background events. Requires `project.read` and `editor.read`/`editor.write`; stale edits change nothing.                                                                                                                                                                                                                                                        |
-| `WebSocket::{connect,send,drain,close}`                                                                        | `net.websocket-*`                            | API 1.6: project-bound, bounded host-owned WSS transport with secret-filled headers, close state and event-driven wakeups.                                                                                                                                                                                                                                                                                                                  |
+| `WebSocket::{connect,send,send_text,drain,close}`                                                              | `net.websocket-*`                            | API 1.6: project-bound, bounded host-owned WSS transport with secret-filled headers, close state and event-driven wakeups. `send` sends binary frames; `send_text` (API 1.26) sends text frames.                                                                                                                                                                                                                                            |
 | `Project::{upsert_data_source,remove_data_source,data_sources,set_data_source_credential,connect_data_source}` | `database`                                   | API 1.4: owned project sources; requires `database.sources` and trust. See _Database sources_.                                                                                                                                                                                                                                                                                                                                              |
 | `host::mcp_stdio_command()`                                                                                    | `mcp.stdio-command`                          | API 1.4: invoking project bridge argv, `None` while off. No URL/token.                                                                                                                                                                                                                                                                                                                                                                      |
 | `McpProvider::call(tool, arguments, ctx)`                                                                      | export `mcp-provider.call`                   | API 1.4: declared tools under plugin grants and command budget. See _Plugin MCP tools_.                                                                                                                                                                                                                                                                                                                                                     |
@@ -1213,6 +1247,7 @@ then run `openidea-plugin check`.
 | `Project::vcs_status()`, `vcs_remotes()`, `vcs_fetch()`                                                        | `vcs`                                        | `vcs_remotes` returns `(name, url)` pairs; fetch runs git, so only in trusted projects (call it inside a task).                                                                                                                                                                                                                                                                                                                             |
 | `host::pending_commit()`, `host::set_commit_message(revision, text)`                                           | `commit`                                     | The commit being prepared in the calling window and its message; see _Commits_.                                                                                                                                                                                                                                                                                                                                                             |
 | `host::subscribe(kind)`                                                                                        | `events.subscribe`                           | For the session, across idle reclaim (an event activates the plugin). Or declare `on-event:<kind>`.                                                                                                                                                                                                                                                                                                                                         |
+| `host::call_budget()` → `CallBudget`                                                                           | `call-budget.remaining`                      | API 1.26. Whole milliseconds left for the answer and for execution. Reading the clock never extends a deadline. No capability required.                                                                                                                                                                                                                                                                                                     |
 | `host::begin_task(title, cancellable)` → `Task`                                                                | `tasks.begin`                                | Shown with the background tasks; `report`, `is_cancelled`; the call may run 60 s instead of 5 s while it is open; dropping it ends it.                                                                                                                                                                                                                                                                                                      |
 | `host::storage::{get, set, delete, keys}`                                                                      | `storage`                                    | Survives restarts; the instance's memory does not. Deleted on uninstall.                                                                                                                                                                                                                                                                                                                                                                    |
 | `host::set_status_item(id, item)`, `remove_status_item`                                                        | `ui`                                         | `text`, `tooltip`, `command` (one of yours, run on click); at most 8; kept while the plugin is idle.                                                                                                                                                                                                                                                                                                                                        |
@@ -1236,6 +1271,7 @@ then run `openidea-plugin check`.
 | `host::confirm(title, body)`                                                                                   | `ui.confirm`                                 | OK / Cancel; `true` on OK. Same rules as `pick`.                                                                                                                                                                                                                                                                                                                                                                                            |
 | `host::message(kind, title, body)`                                                                             | `ui.message`                                 | API 1.23: info, warning or error dialog with one OK button. OK / Escape succeeds; request or window cancellation returns an error. Same window and budget rules as `confirm`.                                                                                                                                                                                                                                                               |
 | `host::locale()`                                                                                               | `ui.locale`                                  | The IDE's UI language as a BCP 47 tag (`en`, `fr`, `zh-CN`); no capability. See _Translations_.                                                                                                                                                                                                                                                                                                                                             |
+| `host::appearance()`                                                                                           | `ui.appearance`                              | API 1.26: `Light` or `Dark`, the active theme's appearance as HTML views get it in `data-theme` (High Contrast is `Dark`); follows theme and OS changes; no capability.                                                                                                                                                                                                                                                                     |
 | `host::log(level, msg)`                                                                                        | `log`                                        | IDE log, tagged with the plugin id. `eprintln!` output is logged too and shown when the plugin crashes.                                                                                                                                                                                                                                                                                                                                     |
 | `Project::find_files(glob, limit)`                                                                             | `workspace.project.find-files`               | Project-relative glob (`**/*Mapper.xml`); honours `.gitignore`; at most `limit` paths. Stops before the call deadline and returns an error instead of trapping when cancelled or timed out.                                                                                                                                                                                                                                                 |
 | `Project::symbols(query, limit)`                                                                               | `workspace.symbols`                          | New in 1.3; `project.read`. Fuzzy in-memory search (no LSP): name, camelCase kind, container and UTF-16 location. Queries ≤ 256 UTF-8 bytes; limits capped at 1000. Snapshot notes below.                                                                                                                                                                                                                                                   |
@@ -1811,9 +1847,12 @@ API 1.16 adds `set_markdown_decorations`: the same items, limits and set ids, wi
 code highlighting and safe links) while the pointer rests on the range or its
 `after` label. `hover` remains the plain-text fallback. API 1.17 adds
 `set_styled_decorations`: those items plus `colors` (`foreground` / `background`,
-each `#rrggbb` or `#rrggbbaa`). Palette styles follow the theme; use colors only
-when the user chose them (or the plugin's own data defines them), since they do not
-adapt to light and dark themes. The line-end `after` label takes the foreground only. A plugin that pushes
+each `#rrggbb` or `#rrggbbaa`). Palette styles follow the theme, and the `warning`,
+`error` and `typo` marks also follow the color scheme's Error / Warning / Typo Bold and
+Italic attributes like diagnostics; their line-end `after` labels keep the surrounding
+text's weight and slant. Use colors only when the user chose them (or the plugin's own
+data defines them), since they do not adapt to light and dark themes. The line-end
+`after` label takes the foreground only. A plugin that pushes
 labels when a file is opened or focused should subscribe to
 `file-opened`/`editor-focused` and call `clear_decorations` when its data no
 longer applies; the host already bounds what a set can carry.
@@ -1995,6 +2034,10 @@ headers go with the handshake (secret placeholders are expanded by the host);
 `Host`, `Connection`, `Upgrade` and `Sec-WebSocket-*` belong to the handshake and
 are rejected. An empty subprotocol requests none; otherwise the server must
 accept it. A plugin may hold eight connections; dropping the handle closes it.
+`send` sends a binary frame; since API 1.26, `send_text` sends a text frame, for
+servers that only accept text (JSON-RPC, Socket.IO, many chat relays). Both share
+the outgoing queue and keep their order. Incoming text and binary frames both
+arrive as bytes.
 
 Incoming frames use a separate bounded FIFO. Activate on
 `on-event:websocket-ready`, then call `drain`; the returned batch includes the
@@ -2003,7 +2046,8 @@ connection instead of reporting delivery or growing memory. Connections are
 removed on disconnect, plugin stop or transport failure.
 
 Native plugin tests use the same `WebSocket` wrapper with `MockHost`. Inspect
-opened connections and outbound frames with `websockets`, queue an inbound
+opened connections and outbound frames with `websockets` (`sent` holds binary
+frames, `sent_text` text frames), queue an inbound
 binary frame with `push_websocket_message`, and finish the peer side with
 `close_websocket`. The mock expands declared secret placeholders, enforces the
 network grant and project binding, and reports
@@ -2274,12 +2318,12 @@ languages = ["*"]
 [[contributes.commands]]
 id = "translate-doc"
 title = "Translate Documentation"
-when = "editorRenderedDoc && !editorRenderedDocTranslated"
 hidden = true
 
 [[contributes.menus]]
 menu = "renderedDoc.context"
 command = "translate-doc"
+when = "editorRenderedDoc && !editorRenderedDocTranslated"
 ```
 
 Register with `register_plugin!(MyPlugin, rendered_doc)` and implement
@@ -2294,8 +2338,11 @@ answer changes; at most 256 KiB of HTML is accepted. Only enabled plugins with t
 
 `renderedDoc.context` is the right-click menu of a rendered doc comment. Only the
 menu's `when` sees `editorRenderedDoc` (true there) and `editorRenderedDocTranslated`
-(whether the comment currently shows the provider's HTML); the command's argument
-is JSON `{path, language, style, start, end, text, html, translated}`. See the
+(whether the comment currently shows the provider's HTML). Put these conditions on
+the menu entry, not the command: a command's own `when` is evaluated against the
+workbench context, where those keys are absent, so the entry would show greyed out.
+The command's argument is JSON
+`{path, language, style, start, end, text, html, translated}`. See the
 `rendered-doc` fixture.
 
 #### Diagnostics while typing
@@ -2870,10 +2917,15 @@ text reaches the plugin unchanged.
 ### Reviewable diffs
 
 With `engines.openidea = "^1.24"`, call
-`host::open_review_diff(&file_diff, key, path, &review)` from a window command or event.
+`host::open_review_diff(&file_diff, key, path, &review)` from a window command or event
+(or with `^1.25`, `host::open_review_diff_at(&file_diff, key, path, &review, line, side)`
+to scroll to zero-based `line` of `side`, clamped to that side's last line).
 The existing `open_diff` and `open_file_diff` calls stay read-only. The key identifies
 the immutable revision in your plugin. The path names the file and picks its syntax
-highlighting. Neither value grants access to a local file.
+highlighting. Neither value grants access to a local file. Opening the same key, path
+and diff again while its tab is open in that window focuses the tab and replaces its
+threads and permissions with the new snapshot (unsent drafts stay); its session and
+pending action are kept. Another key or diff opens its own tab.
 
 `DiffReview` contains `can_comment` and a list of threads. Each thread has a unique
 ID, an existing side, a zero-based inclusive line range, resolved state, reply and
@@ -4160,7 +4212,9 @@ not a JSON object of strings.
 
 Text the plugin builds itself (notifications, error messages, `html` bodies, cell data)
 is not translated: read `host::locale()` when making it. It follows a change of
-language, and `MockHost::set_locale` sets it in tests.
+language, and `MockHost::set_locale` sets it in tests. Colours the plugin picks
+itself (decorations it draws, generated images) can follow `host::appearance()`
+the same way; `MockHost::set_appearance` sets it in tests.
 
 ### Settings
 

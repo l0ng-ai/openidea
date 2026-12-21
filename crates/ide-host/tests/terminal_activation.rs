@@ -12,7 +12,7 @@ fn terminal_activation_uses_the_resolved_default_shell() {
     // SAFETY: no runtime or worker threads have been started.
     unsafe { std::env::set_var("SHELL", "/not-the-terminal/docker") };
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     let bin = root.join(".venv/bin");
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::write(root.join(".venv/pyvenv.cfg"), "home = /usr/bin\n").unwrap();

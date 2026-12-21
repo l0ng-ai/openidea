@@ -89,9 +89,9 @@ Put environments in `http-client.env.json`, and secrets in `http-client.private.
 }
 ```
 
-OpenIDEA looks for each file in the request file's folder, then in each parent folder up to the project root, and uses the closest one. For requests started with `run`, OpenIDEA looks from the folder of the file where you started `run` or Run All. Files at different levels are not merged. Only string, number and boolean values are used.
+OpenIDEA looks for environment files in the request file's folder, then in each parent folder up to the project root (or the containing scratch or mounted folder root, never leaving the mount), and uses the closest one by default. For requests started with `run`, OpenIDEA looks from the folder of the file where you started `run` or Run All. Files in different directories are not merged, and private overrides are not mixed across directories when choosing a source. Only string, number and boolean values are used.
 
-Pick the environment in the editor toolbar under **Run with:** (**No Environment** or one of the names). The choice is remembered per file. Click **Reload Environments** after editing the files.
+When more than one folder along the ancestor chain has environment files, an **Environment file** selector appears next to **Run with:** showing each source's relative path so you can pick the file and then an environment from that file. Both choices are remembered per request file and apply to Run, Run All, Copy as cURL, and variable navigation. Click **Reload Environments** after editing the files.
 
 ## Run requests
 
@@ -185,6 +185,18 @@ ASP.NET Core routes are indexed too, from the C# files and Razor Pages that decl
 - Route parameters are written `{name}` (`{id:int}`, `{id?}` and `{**path}` become `{id}` and `{path}`). The routes show in the **Endpoints** tool window and the **Endpoints** tab of Search Everywhere, and complete in `.http` files.
 - Each route gets an **Open in HTTP Client** gutter icon, which follows the file as you type; the request goes to the `applicationUrl` of the project's `Properties/launchSettings.json` (its `http://` address), or `http://localhost:5000` without one.
 
+### Node.js (Express, Fastify, NestJS, Koa and Hono)
+
+Node.js routes are indexed too, from the JavaScript and TypeScript files (`.js`, `.ts`, `.mjs`, `.cjs`, `.mts`, `.cts`, `.jsx`, `.tsx`) that use Express, Fastify, NestJS, Koa (`@koa/router` / `koa-router`) or Hono (`node_modules`, `dist`, `build` and excluded folders are skipped):
+
+- Express: `app.get` / `post` / `put` / `patch` / `delete` / `head` / `options` / `all`, `router.route(path).get(…).post(…)`, `express.Router()` / `Router({ mergeParams: true })`, and `app.use(prefix, router)` including nested routers, mounted sub-apps, router factories and routers imported via ESM `import` or CommonJS `require`. Only resolved Express apps and routers count (and single-argument `app.get("port")` setting reads are skipped).
+- Fastify: `fastify.get` / `post` / … (including TypeScript generic type arguments), `fastify.route({ method, url })`, and plugins registered with `fastify.register(plugin, { prefix })` (inline callbacks, typed or plain-JS plugin modules, and `fastify-plugin` wrappers).
+- NestJS: `@Controller(…)` classes (string, array, or `{ path }`, plus inherited routes from base controllers) with `@Get` / `@Post` / `@Put` / `@Patch` / `@Delete` / `@Head` / `@Options` / `@All` methods, and `app.setGlobalPrefix(…)` (including `{ exclude }`).
+- Koa: `@koa/router` and `koa-router` instances with `{ prefix }` or `.prefix(…)`, HTTP verbs including `.del(…)`, named routes, `.register(…)`, and nested `parent.use(prefix, child.routes())`.
+- Hono: `new Hono()` (including `hono/tiny` and `hono/quick`), `.basePath(…)`, `.get` / `post` / … / `.on(method, path, …)`, chained declarations, and `.route(prefix, subApp)` sub-applications.
+- Paths and prefixes may be string literals, static template literals, `+` concatenations, or constants (including imported constants, object constants and string enums). Routes whose path or prefix is only known at runtime (dynamic template expressions, regex paths, environment lookups) are left out rather than shown under a wrong URL.
+- Path parameters are written `{name}` (`:id`, `:id?`, `:id(\d+)`, Hono's `:id{[0-9]+}` and `*splat` become `{id}` and `{splat}`). The routes show in the **Endpoints** tool window and Search Everywhere's **Endpoints** tab, complete and navigate in `.http` files, and get an **Open in HTTP Client** gutter icon (requesting `http://localhost:3000` by default) that follows the file as you type.
+
 Plugins can contribute endpoints of other frameworks; they get an **Open in HTTP Client** gutter icon.
 
 ### Feign navigation
@@ -193,7 +205,7 @@ In Java and Kotlin `@FeignClient` interfaces, click the **Go to Feign Endpoint**
 
 The built-in index matches HTTP methods and literal paths, including whole `{variable}` segments. A literal Feign `name` or `value` narrows candidates against an unambiguous `spring.application.name` in the destination module's `src/main/resources/application.properties`, `.yml` or `.yaml` (also under `resources/config`). Configuration is never inherited from a parent module or test sources. Conflicting profile names, dynamic or missing identities, and clients with explicit/dynamic `url` retain method/path candidates. No HTTP request is sent.
 
-To see which Feign interfaces declare a request to a Spring endpoint, open the endpoint’s gutter menu and choose **Find Feign Clients**. You can also invoke the action from the editor menu or Find Action with the caret in the controller method. A single service match opens directly. When several clients match, the chooser shows each interface method and its source path. Clients whose service cannot be established appear below known matches as **Possible match**, even when only one is found. A client known to target another service is excluded.
+To see what calls a Spring endpoint, open the endpoint’s gutter menu and choose **Find Clients**. You can also invoke the action from the editor menu or Find Action with the caret in the controller method. The chooser lists Feign interface methods together with `RestTemplate`, `WebClient` and `RestClient` calls whose URL is a single string literal, each call named after the method that makes it. The project is searched for those calls only when you run the action. A single service match opens directly. When a file could not be read, the search stopped early or more than 256 clients were found, a warning says the results may be incomplete and the chooser is shown instead; **Go to Feign Endpoint** does the same. Clients whose service cannot be established, such as a call to `localhost` or to a path without a host, appear below known matches as **Possible match**, even when only one is found. A client known to target another service is excluded.
 
 Navigation reads local source and module configuration, including unsaved editor changes. Custom source sets, composed or aliased annotations, inherited mappings, dynamic mapping paths, `@RequestLine`, Ant/regex path patterns, and runtime service discovery are outside its scope.
 

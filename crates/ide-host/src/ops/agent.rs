@@ -4,24 +4,25 @@ use super::{Channel, blocking, blocking_value};
 use crate::Host;
 use crate::agent_secrets::{AgentSecrets, Kept};
 use ide_agent::registry::{AgentRegistry, RegistryPaths};
+use ide_agent::statusline::{input, run};
 use ide_agent::{
     AcpImportOutcome, AgentAcceptOutcome, AgentAutomation, AgentBatchCreated, AgentChange, AgentChanges,
     AgentChangesView, AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult, AgentCommand, AgentContextUsage,
     AgentEntry, AgentEvent, AgentLoginEvent, AgentMarketplaceBrowseResult, AgentMemoryCatalog, AgentMemoryOverrides,
     AgentMemorySettings, AgentModelCatalog, AgentPluginCatalog, AgentPluginPreview, AgentPluginSettings, AgentProbe,
     AgentPrompt, AgentProvider, AgentProviderMemoryPolicy, AgentQueued, AgentRecoveryReport, AgentSkillMode,
-    AgentSkillPolicy, AgentSkillState, AgentTask, AutoMemoryMode, AutomationRun, AutomationRunsPage,
-    AutomationSnapshot, AutomationTrigger, AutomationWorkspace, CopilotAuthStatus, CreateAgentMemoryInput,
-    CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
+    AgentSkillPolicy, AgentSkillState, AgentStagedAttachment, AgentTask, AutoMemoryMode, AutomationRun,
+    AutomationRunsPage, AutomationSnapshot, AutomationTrigger, AutomationWorkspace, CopilotAuthStatus,
+    CreateAgentMemoryInput, CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
     InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult,
     McpRegistryPage, McpScope, McpServer, McpServerInput, McpTransport, NewAgentBatch, NewAgentBatchTarget,
     NewAgentTask, ObservabilityCatalog, ObservabilityScope, OtelExportResult, PromoteAgentMemoryInput,
     RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput, SessionObservabilityReport, SessionSchedule,
-    SkillsPolicy, WorkspaceObservabilityFilter, WorkspaceObservabilityReport,
+    SessionScope, SkillsPolicy, WorkspaceObservabilityFilter, WorkspaceObservabilityReport,
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
-use ide_core::{IdeError, IdeEvent, IdeResult, IpcPath, RequestId, SharedSink, TaskId};
+use ide_core::{CancellationToken, IdeError, IdeEvent, IdeResult, IpcPath, RequestId, SharedSink, TaskId};
 use ide_tools::InstallEvent;
 use std::collections::HashSet;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -660,7 +661,7 @@ pub struct MobileImageRef {
     height: u32,
 }
 
-mod mobile_images;
+pub(in crate::ops) mod mobile_images;
 
 /// Read backwards from an exclusive entry index. An explicit start is for Find or a turn jump.
 #[command(trust = always)]
@@ -788,19 +789,24 @@ fn gzip_json(value: &(impl serde::Serialize + ?Sized)) -> IdeResult<String> {
     Ok(base64::engine::general_purpose::STANDARD.encode(encoder.finish()?))
 }
 
-/// Sessions of the project on this machine that no task holds yet, newest first.
+/// Sessions on this machine that no task holds yet, newest first: those of the open project
+/// (`SessionScope::Project`) or every project (`SessionScope::All`).
 #[command(trust = trusted)]
-pub async fn agent_external_sessions(host: &Host, window: &str) -> IdeResult<Vec<ExternalSession>> {
+pub async fn agent_external_sessions(
+    host: &Host,
+    window: &str,
+    scope: SessionScope,
+) -> IdeResult<Vec<ExternalSession>> {
     // Reads transcripts from disk on the blocking pool.
     let agents = host.project(window)?.agents.clone();
     let mut sessions = blocking_value({
         let agents = agents.clone();
-        move || agents.external_sessions()
+        move || agents.external_sessions(scope)
     })
     .await?;
     // Other ACP agents list their own sessions, which starts them: only in a trusted project.
     if host.require_trust(window).is_ok() {
-        sessions.extend(agents.listed_sessions().await);
+        sessions.extend(agents.listed_sessions(scope).await);
         sessions.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
     }
     Ok(sessions)
@@ -890,6 +896,19 @@ pub async fn agent_checkout_branch(
 pub async fn agent_prompt(host: &Host, window: &str, task: String, prompt: AgentPrompt, now: bool) -> IdeResult<()> {
     host.require_trust_if_project(window)?;
     host.automations.route_prompt(host, window, task, prompt, now).await
+}
+
+/// Stages client-uploaded attachment bytes into a read-only folder on the project host.
+#[command(trust = trusted)]
+pub async fn agent_stage_attachment(
+    host: &Host,
+    window: &str,
+    task: Option<String>,
+    name: String,
+    data_base64: String,
+) -> IdeResult<AgentStagedAttachment> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.stage_attachment(task.as_deref(), name, data_base64).await
 }
 
 /// Runs a `!` line of the composer in the task's folder with the user's shell, without
@@ -1081,6 +1100,146 @@ pub async fn agent_refresh_usage_limits(host: &Host, window: &str, task: String)
 pub async fn agent_context_usage(host: &Host, window: &str, task: String) -> IdeResult<AgentContextUsage> {
     host.require_trust(window)?;
     host.project(window)?.agents.context_usage(&task).await
+}
+
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentStatusline {
+    pub text: Option<String>,
+    pub refresh_interval_seconds: Option<u32>,
+}
+
+#[derive(Default)]
+pub(crate) struct StatuslineSlot {
+    latest: CancellationToken,
+    gate: Arc<tokio::sync::Mutex<()>>,
+    users: usize,
+}
+
+struct StatuslineRequest<'a> {
+    host: &'a Host,
+    project: &'a crate::Project,
+    task: &'a str,
+    id: RequestId,
+    cancel: CancellationToken,
+    gate: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl<'a> StatuslineRequest<'a> {
+    fn begin(host: &'a Host, window: &str, project: &'a crate::Project, task: &'a str, id: RequestId) -> Self {
+        let cancel = host.begin_project_request(window, id);
+        let mut slots = project.statuslines.lock();
+        let slot = slots.entry(task.to_owned()).or_default();
+        slot.users += 1;
+        if !cancel.is_cancelled() {
+            slot.latest.cancel();
+            slot.latest = cancel.clone();
+        }
+        Self { host, project, task, id, cancel, gate: slot.gate.clone() }
+    }
+}
+
+impl Drop for StatuslineRequest<'_> {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        self.host.end_request(self.id);
+        let mut slots = self.project.statuslines.lock();
+        if let Some(slot) = slots.get_mut(self.task) {
+            slot.users -= 1;
+            if slot.users == 0 {
+                slots.remove(self.task);
+            }
+        }
+    }
+}
+
+/// A failing command is retried every `refreshInterval` (5 s at the least); the log gets the
+/// failure when its category changes and then at most once a minute per task.
+static STATUSLINE_WARNED: LazyLock<Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>> =
+    LazyLock::new(Mutex::default);
+const STATUSLINE_WARN_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn statusline_warning_due(
+    last: Option<&(String, std::time::Instant)>,
+    category: &str,
+    now: std::time::Instant,
+) -> bool {
+    last.is_none_or(|(prev, at)| prev != category || now.duration_since(*at) >= STATUSLINE_WARN_EVERY)
+}
+
+fn warn_statusline_failure(task_id: &str, category: &run::Category) {
+    let label = format!("{category:?}");
+    let now = std::time::Instant::now();
+    let mut warned = STATUSLINE_WARNED.lock().unwrap();
+    if statusline_warning_due(warned.get(task_id), &label, now) {
+        tracing::warn!(?category, "Claude Code status line failed");
+        warned.insert(task_id.to_owned(), (label, now));
+    }
+}
+
+/// Reads and runs Claude Code's status line on the project host.
+#[command(trust = trusted)]
+pub async fn agent_statusline(
+    host: &Host,
+    window: &str,
+    task_id: String,
+    request_id: RequestId,
+) -> IdeResult<AgentStatusline> {
+    let project = host.project(window)?;
+    project.require_trust()?;
+    let enabled = || host.global_settings.read_effective(|s| s.agents.show_claude_status_line);
+    if !enabled() {
+        return Ok(AgentStatusline::default());
+    }
+    let task = project.agents.task_snapshot(&task_id).ok_or_else(|| IdeError::not_found("unknown agent task"))?;
+    if task.status == ide_agent::AgentStatus::Archived || !matches!(task.provider.as_str(), "claude" | "claude-acp") {
+        return Ok(AgentStatusline::default());
+    }
+
+    let request = StatuslineRequest::begin(host, window, &project, &task_id, request_id);
+    // Cancellation starts teardown. Wait for it to finish before spawning the replacement.
+    let _turn = tokio::select! {
+        biased;
+        () = request.cancel.cancelled() => return Ok(AgentStatusline::default()),
+        guard = request.gate.lock() => guard,
+    };
+    let source = project.clone();
+    let cancel = request.cancel.clone();
+    let prepared = blocking_value(move || {
+        if cancel.is_cancelled() || !source.is_trusted() || source.closed.is_cancelled() {
+            return None;
+        }
+        let config = source.agents.statusline_settings(&task, &source.root, source.is_trusted())?;
+        let stdin_json = input::build(&task, &source.root).to_string();
+        let spec = run::RunSpec {
+            command: config.command,
+            cwd: task.cwd.into_path_buf(),
+            stdin_json,
+            columns: run::COLUMNS,
+            timeout: run::DEFAULT_TIMEOUT,
+            env: Vec::new(),
+        };
+        Some((spec, config.refresh_interval_secs))
+    })
+    .await?;
+    let Some((spec, refresh_interval_seconds)) = prepared else {
+        return Ok(AgentStatusline::default());
+    };
+    if !project.is_trusted() || project.closed.is_cancelled() || !enabled() {
+        return Ok(AgentStatusline::default());
+    }
+    let text = match run::run(spec, request.cancel.clone()).await {
+        run::Outcome::Line(line) => {
+            STATUSLINE_WARNED.lock().unwrap().remove(&task_id);
+            Some(line)
+        }
+        run::Outcome::Failed(category) => {
+            warn_statusline_failure(&task_id, &category);
+            None
+        }
+        run::Outcome::Cancelled => return Ok(AgentStatusline::default()),
+    };
+    Ok(AgentStatusline { text, refresh_interval_seconds })
 }
 
 /// Stops the task's current turn, or with `subagent` only that subagent's work.
@@ -2811,8 +2970,8 @@ fn validate_project_root(root: &std::path::Path, requested: Option<&std::path::P
     if !requested.is_absolute() {
         return Err(IdeError::invalid("Choose an absolute project root"));
     }
-    let requested = dunce::canonicalize(requested)?;
-    let window_root = dunce::canonicalize(root)?;
+    let requested = ide_core::canonicalize(requested)?;
+    let window_root = ide_core::canonicalize(root)?;
     if requested == window_root
         || ide_workspace::workspace::Workspace::load(root)?.is_some_and(|w| w.projects.contains(&requested))
     {
@@ -2835,10 +2994,10 @@ fn host_label_for(remote: bool) -> String {
 fn window_automation_scope(host: &Host, window: &str) -> (Option<Vec<std::path::PathBuf>>, bool) {
     if let Some(p) = host.project(window).ok().filter(|p| !p.light) {
         let trusted = host.trust.window_trusted(&p.root).unwrap_or(false);
-        let mut roots = vec![dunce::canonicalize(&p.root).unwrap_or_else(|_| p.root.clone())];
+        let mut roots = vec![ide_core::canonicalize(&p.root).unwrap_or_else(|_| p.root.clone())];
         if let Ok(Some(ws)) = ide_workspace::workspace::Workspace::load(&p.root) {
             for member in ws.projects {
-                let canon = dunce::canonicalize(&member).unwrap_or(member);
+                let canon = ide_core::canonicalize(&member).unwrap_or(member);
                 if !roots.contains(&canon) {
                     roots.push(canon);
                 }
@@ -2868,7 +3027,7 @@ fn ensure_window_owns_automation(host: &Host, window: &str, id: &str) -> IdeResu
                 return Err(IdeError::invalid("Trust the project before accessing automations"));
             }
             AutomationWorkspace::Project { root, .. } => {
-                let cand = dunce::canonicalize(&root.0).unwrap_or_else(|_| root.0.clone());
+                let cand = ide_core::canonicalize(&root.0).unwrap_or_else(|_| root.0.clone());
                 if !roots.contains(&cand) {
                     return Err(IdeError::invalid("Automation belongs to a different project"));
                 }
@@ -2934,7 +3093,7 @@ pub async fn agent_automation_save(
                 if !host.trust.window_trusted(&root.0)? {
                     return Err(IdeError::invalid("Trust the project before creating an automation in it"));
                 }
-                dunce::canonicalize(&root.0)?
+                ide_core::canonicalize(&root.0)?
             }
         };
         input.workspace =
@@ -3126,6 +3285,9 @@ pub async fn agent_session_schedule_delete(host: &std::sync::Arc<Host>, window: 
     let h = host.clone();
     host.blocking(move || h.automations.delete_session_schedule(&h, &id)).await
 }
+
+#[cfg(all(test, unix))]
+mod statusline_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3326,10 +3488,10 @@ mod tests {
             std::fs::create_dir_all(dir).unwrap();
         }
         assert_eq!(validate_project_root(&root, None).unwrap(), root);
-        assert_eq!(validate_project_root(&root, Some(&root)).unwrap(), dunce::canonicalize(&root).unwrap());
+        assert_eq!(validate_project_root(&root, Some(&root)).unwrap(), ide_core::canonicalize(&root).unwrap());
         assert!(validate_project_root(&root, Some(&member)).is_err());
         ide_workspace::workspace::Workspace::save(&root, "Workspace", vec![member.clone()], true).unwrap();
-        assert_eq!(validate_project_root(&root, Some(&member)).unwrap(), dunce::canonicalize(&member).unwrap());
+        assert_eq!(validate_project_root(&root, Some(&member)).unwrap(), ide_core::canonicalize(&member).unwrap());
         for rejected in [other, member.join("child"), member.join("../other"), "relative".into()] {
             assert!(validate_project_root(&root, Some(&rejected)).is_err(), "{rejected:?}");
         }
@@ -3653,7 +3815,7 @@ async fn build_observability_catalog(host: &Host, window: &str) -> Observability
         .as_ref()
         .map(|p| p.settings.effective().mcp_server.enabled)
         .unwrap_or_else(|| host.global_settings.effective().mcp_server.enabled);
-    let ide_mcp_tool_count = crate::mcp::list_tools_for_window(host, window).len() as u32;
+    let ide_mcp_tool_count = crate::mcp::active_tool_count_for_window(host, window);
 
     let ide_wasm_plugins = match host.plugin_host() {
         Some(plugin_host) => {
@@ -4061,6 +4223,7 @@ ide_command::domain!(
     agent_preview_copilot_models,
     agent_probe,
     agent_prompt,
+    agent_stage_attachment,
     agent_providers,
     agent_model_services,
     agent_set_model_services,
@@ -4099,6 +4262,7 @@ ide_command::domain!(
     agent_skills_list,
     agent_skills_preview,
     agent_skills_set_mode,
+    agent_statusline,
     agent_stop_background,
     agent_subscribe,
     agent_subscribe_mobile,

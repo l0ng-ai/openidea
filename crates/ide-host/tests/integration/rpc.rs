@@ -311,7 +311,7 @@ async fn serves_projects_files_documents_search_and_runs() {
 
     // Real project-host ignore writes travel through the remote command dispatcher.
     assert!(Dispatcher::standard().commands().contains(&"vcs_add_to_ignore"));
-    let ignore_root = dunce::canonicalize(&project).unwrap();
+    let ignore_root = ide_core::canonicalize(&project).unwrap();
     // Not `.tmp`: a machine's global excludes file (often `*.tmp`) already
     // ignores those, so the backend never writes the entry anywhere.
     for (name, destination) in [("shared.ignore-me", "gitignore"), ("private.ignore-me", "localExclude")] {
@@ -427,7 +427,7 @@ async fn local_deployment_runs_on_the_project_host() {
     let target = tmp.path().join("mounted");
     std::fs::create_dir(&project).unwrap();
     std::fs::create_dir(&target).unwrap();
-    let project = dunce::canonicalize(project).unwrap();
+    let project = ide_core::canonicalize(project).unwrap();
     let file = project.join("local.txt");
     std::fs::write(&file, "host file").unwrap();
     let slot = Arc::new(OnceLock::new());
@@ -455,6 +455,7 @@ async fn local_deployment_runs_on_the_project_host() {
         "remote_mkdir",
         "remote_rename",
         "remote_download_into",
+        "http_environment_sources",
         "http_environments",
         "http_execute",
         "http_history",
@@ -636,7 +637,7 @@ async fn serves_builtin_mcp_over_remote_dispatch_and_routes_ui_requests() {
     let root = tmp.path().join("remote-mcp");
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(root.join("src/hello.txt"), "from remote mcp\n").unwrap();
-    let root = dunce::canonicalize(root).unwrap();
+    let root = ide_core::canonicalize(root).unwrap();
     let base = tmp.path().join("server");
     let data_dir = base.join("data");
 
@@ -789,7 +790,7 @@ async fn a_scoped_client_only_reaches_its_own_windows() {
 async fn a_second_client_window_joins_the_servers_project() {
     const PHONE: &str = "mobile-0123456789ab-main";
     let tmp = tempfile::tempdir().unwrap();
-    let project = dunce::canonicalize(tmp.path()).unwrap().join("demo");
+    let project = ide_core::canonicalize(tmp.path()).unwrap().join("demo");
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(project.join("a.txt"), "hello\n").unwrap();
     let peer_slot = Arc::new(OnceLock::new());
@@ -914,7 +915,7 @@ async fn a_build_sync_without_its_reply_answers_null() {
     use std::os::unix::fs::PermissionsExt;
 
     let tmp = tempfile::tempdir().unwrap();
-    let project = dunce::canonicalize(tmp.path()).unwrap().join("app");
+    let project = ide_core::canonicalize(tmp.path()).unwrap().join("app");
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(
         project.join("pom.xml"),

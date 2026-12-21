@@ -39,6 +39,7 @@ import { resharperWindows } from "./keymaps/resharper-windows";
 import { usePlatform } from "./platformInfo";
 import { tx } from "./i18n";
 import { isImeKey } from "./ime";
+import { FIELD_EDIT_EVENT, fieldEditChange } from "./fieldEdit";
 import { insertPastCmdGuard } from "./webkitCmdInput";
 import { isPageSwipe, PAGE_SWIPE_EVENT } from "./pageSwipe";
 
@@ -738,23 +739,27 @@ function moveFieldCaret(field: HTMLInputElement | HTMLTextAreaElement, key: stri
 /**
  * Runs an editor action's `fieldEdit` on a writable text field: on its selection, or on the
  * word at its caret. The new text is typed in, so the field's undo and change events see it.
+ * An editor-based field (`TextField`) gets it as an event and makes the change itself.
  * False when there is nothing to change.
  */
-function editField(target: EventTarget | null, { edit, word }: NonNullable<Action["fieldEdit"]>): boolean {
+function editField(target: EventTarget | null, fieldEdit: NonNullable<Action["fieldEdit"]>): boolean {
+  const editorField = target instanceof Element ? target.closest<HTMLElement>("[data-editor-text-field]") : null;
+  if (editorField) {
+    const event = new CustomEvent(FIELD_EDIT_EVENT, { detail: fieldEdit, cancelable: true });
+    const content = editorField.querySelector(".cm-content");
+    return !!content && !content.dispatchEvent(event);
+  }
   if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) return false;
   if (target.readOnly || target.disabled) return false;
   if (target instanceof HTMLInputElement && !TEXT_INPUT_TYPES.has(target.type)) return false;
-  const value = target.value;
-  let from = target.selectionStart ?? 0;
-  let to = target.selectionEnd ?? from;
-  const isWord = (at: number) => at >= 0 && at < value.length && word.test(value[at]!);
-  if (from === to) {
-    while (isWord(from - 1)) from--;
-    while (isWord(to)) to++;
-  }
-  if (from === to) return false;
-  const text = edit(value.slice(from, to));
-  if (text === null || text === value.slice(from, to)) return false;
+  const change = fieldEditChange(
+    target.value,
+    target.selectionStart ?? 0,
+    target.selectionEnd ?? target.selectionStart ?? 0,
+    fieldEdit,
+  );
+  if (!change) return false;
+  const { from, to, text } = change;
   target.setSelectionRange(from, to);
   const typed =
     typeof document.execCommand === "function" &&

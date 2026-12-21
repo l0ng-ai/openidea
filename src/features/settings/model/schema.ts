@@ -49,6 +49,15 @@ import {
 } from "./behaviorSchema";
 import { isThemeChoiceId, type ThemeChoiceId } from "@/platform/themes";
 import { DEFAULT_REMOTE_IDLE_MINUTES, validRemoteIdleMinutes } from "@/platform/remoteIdle";
+import {
+  COLOR_MAPPINGS,
+  COLOR_MAPPING_SCOPES,
+  DEFAULT_COLOR_BOOLEAN_COLUMNS,
+  DEFAULT_COLOR_MAPPING,
+  DEFAULT_COLOR_MAPPING_SCOPE,
+  type ColorMapping,
+  type ColorMappingScope,
+} from "@/platform/tableColorMapping";
 import { validateSqlDialectSettings } from "@/platform/sqlDialectSettings";
 
 /** Agents › IDE MCP Server › Port: its default (`ide-core::settings::DEFAULT_MCP_PORT`) and range. */
@@ -58,6 +67,7 @@ export const MCP_PORT_LIMITS = { min: 1, max: 65535 };
 export const MCP_BACKGROUND_IDLE_LIMITS = { min: 0, max: 1440 };
 export const MCP_BACKGROUND_PROJECT_LIMITS = { min: 1, max: 32 };
 export const MCP_BACKGROUND_MODES = ["off", "trusted", "listed"] as const;
+export const MCP_TOOL_PROFILES = ["all", "ideOnly"] as const;
 /** Agents › IDE MCP Server › Listen address: its default (`ide-core::settings::DEFAULT_MCP_ADDRESS`). */
 export const DEFAULT_MCP_ADDRESS = "127.0.0.1";
 
@@ -102,6 +112,12 @@ export interface ValidSettings extends WorkflowSettings {
   database: ReturnType<typeof validateSqlDialectSettings> & {
     /** Data grids shade every second row (IDEA's Data Editor and Viewer › Alternate row colors). */
     alternateRowColors: boolean;
+    /** Data grids shade numeric cells by value (IDEA's Table Color Mapping). */
+    tableColorMapping: ColorMapping;
+    /** The range a value is placed in for Table Color Mapping. */
+    tableColorMappingScope: ColorMappingScope;
+    /** Table Color Mapping also shades the cells of boolean columns (IDEA's Color Boolean Columns). */
+    colorBooleanColumns: boolean;
     inEditorResults: boolean;
     outputDestination: "databaseOutput" | "services";
     resolutionScopes: Array<{ path: string; dataSource: string; schema: string }>;
@@ -214,6 +230,10 @@ export interface ValidSettings extends WorkflowSettings {
     backgroundProjectLimit: number;
     /** Exposed IDE Tools turned off: neither listed to clients nor run. */
     disabledTools: string[];
+    /** Built-in tool preset exposed before per-tool `disabledTools` overrides. */
+    toolProfile: (typeof MCP_TOOL_PROFILES)[number];
+    /** Hide optional tool groups whose backing features are absent from the project. */
+    contextualTools: boolean;
   };
 }
 
@@ -269,6 +289,9 @@ export const DEFAULT_SETTINGS: ValidSettings = {
   fileColors: DEFAULT_FILE_COLORS,
   database: {
     alternateRowColors: false,
+    tableColorMapping: DEFAULT_COLOR_MAPPING,
+    tableColorMappingScope: DEFAULT_COLOR_MAPPING_SCOPE,
+    colorBooleanColumns: DEFAULT_COLOR_BOOLEAN_COLUMNS,
     inEditorResults: false,
     outputDestination: "databaseOutput",
     resolutionScopes: [],
@@ -347,6 +370,8 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     backgroundIdleMinutes: 30,
     backgroundProjectLimit: 8,
     disabledTools: [],
+    toolProfile: "all",
+    contextualTools: false,
   },
   webServer: { username: "", password: "", token: "", port: null, host: null },
   ...DEFAULT_WORKFLOW,
@@ -563,6 +588,13 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
     database: {
       ...validateSqlDialectSettings(root.database),
       alternateRowColors: bool(obj(root.database).alternateRowColors, d.database.alternateRowColors),
+      tableColorMapping: oneOf(obj(root.database).tableColorMapping, COLOR_MAPPINGS, d.database.tableColorMapping),
+      tableColorMappingScope: oneOf(
+        obj(root.database).tableColorMappingScope,
+        COLOR_MAPPING_SCOPES,
+        d.database.tableColorMappingScope,
+      ),
+      colorBooleanColumns: bool(obj(root.database).colorBooleanColumns, d.database.colorBooleanColumns),
       inEditorResults: bool(obj(root.database).inEditorResults, d.database.inEditorResults),
       outputDestination:
         obj(root.database).outputDestination === "services" ? "services" : d.database.outputDestination,
@@ -675,6 +707,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       showWorkTime: bool(agents.showWorkTime, d.agents.showWorkTime),
       showUsageLimits: bool(agents.showUsageLimits, d.agents.showUsageLimits),
       showCost: bool(agents.showCost, d.agents.showCost),
+      showClaudeStatusLine: bool(agents.showClaudeStatusLine, d.agents.showClaudeStatusLine),
       smoothText: bool(agents.smoothText, d.agents.smoothText),
       fitWindowWidth: bool(agents.fitWindowWidth, d.agents.fitWindowWidth),
       optimizePromptButton: bool(agents.optimizePromptButton, d.agents.optimizePromptButton),
@@ -740,6 +773,8 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       ),
       backgroundProjectPaths: [...new Set(stringList(obj(root.mcpServer).backgroundProjectPaths))],
       disabledTools: [...new Set(stringList(obj(root.mcpServer).disabledTools))],
+      toolProfile: oneOf(obj(root.mcpServer).toolProfile, MCP_TOOL_PROFILES, d.mcpServer.toolProfile),
+      contextualTools: bool(obj(root.mcpServer).contextualTools, d.mcpServer.contextualTools),
       backgroundIdleMinutes: num(
         obj(root.mcpServer).backgroundIdleMinutes,
         d.mcpServer.backgroundIdleMinutes,

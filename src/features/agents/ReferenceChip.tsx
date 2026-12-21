@@ -12,6 +12,7 @@ import { iconNode } from "@/ui/iconNode";
 import { executeAction } from "@/platform/actions";
 import { openExternalUrl } from "@/platform/openUrl";
 import { tx, useTx } from "@/platform/i18n";
+import { Markdown } from "./Markdown";
 import { call, commands } from "@/platform/ipc";
 import { isImagePath } from "@/platform/fileTypes";
 import { basename } from "@/platform/project";
@@ -227,13 +228,21 @@ export function ReferencedText({ text, cwd, names }: { text: string; cwd: string
   return (
     <span ref={setRoot} className={styles.text}>
       {blocks.map((block, n) => {
-        if (block.kind === "code")
+        if (block.kind === "code") {
+          if (block.info.trim() === "")
+            return (
+              // oxlint-disable-next-line react/no-array-index-key -- blocks can repeat; position is the identity
+              <div key={n} className={styles.markdownBlock}>
+                <Markdown text={block.text} cwd={cwd} />
+              </div>
+            );
           // oxlint-disable-next-line react/no-array-index-key -- blocks can repeat; position is the identity
           return <CodeCard key={n} info={block.info} body={block.text} />;
+        }
         if (block.kind === "quote")
           return (
             // oxlint-disable-next-line react/no-array-index-key -- quotes can repeat; position is the identity
-            <div key={n} className={styles.quote}>
+            <div key={n} className={styles.quote} dir="auto">
               {block.text}
             </div>
           );

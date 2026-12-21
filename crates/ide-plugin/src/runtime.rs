@@ -74,7 +74,7 @@ use views_bindings::exports::openidea::plugin::view_provider as wit_view;
 use views_bindings::openidea::plugin::view_types as wit_vt;
 
 /// The API version of the world above, `major.minor` of [`host_api`].
-pub const API_VERSION: &str = "1.25";
+pub const API_VERSION: &str = "1.26";
 const EPOCH_TICK: Duration = Duration::from_millis(10);
 pub(crate) const MAX_TEXT: usize = 1 << 20;
 /// The most text, and the most PNG bytes, `ui.read-clipboard` returns.
@@ -405,6 +405,7 @@ pub trait HostApi: Send + Sync {
         timeout: Duration,
     ) -> Result<(), HostError>;
     /// Register the session before presenting it as an activation reply or a standalone event.
+    /// A `standalone` review of a key, path and diff already open in `client` gets its session back.
     fn register_diff_review(
         &self,
         client: &str,
@@ -412,6 +413,7 @@ pub trait HostApi: Send + Sync {
         key: String,
         path: &str,
         review: &crate::DiffReview,
+        standalone: bool,
     ) -> Result<String, HostError>;
     fn show_diff_review(
         &self,
@@ -420,6 +422,7 @@ pub trait HostApi: Send + Sync {
         diff: crate::FileDiff,
         path: String,
         review: crate::DiffReview,
+        at: Option<crate::DiffPosition>,
     );
     fn close_diff_review(&self, client: &str, session: &str);
     fn reply_diff_review(
@@ -698,6 +701,7 @@ pub trait HostApi: Send + Sync {
         timeout: Duration,
     ) -> Result<u64, HostError>;
     fn websocket_send(&self, connection: u64, bytes: Vec<u8>) -> Result<(), HostError>;
+    fn websocket_send_text(&self, connection: u64, text: String) -> Result<(), HostError>;
     fn websocket_drain(&self, connection: u64, limit: usize) -> Result<crate::WebSocketBatch, HostError>;
     fn websocket_close(&self, connection: u64);
     /// The `net:ask` answer for a request to HTTPS host `host` of this plugin
@@ -885,6 +889,8 @@ pub trait HostApi: Send + Sync {
     -> Result<(), HostError>;
     /// The IDE's UI language as a BCP 47 tag.
     fn locale(&self) -> String;
+    /// The active window theme's light/dark appearance (API 1.26).
+    fn appearance(&self) -> crate::Appearance;
     /// HTTP Client environment selected in `client`'s window for `path`, or selected there last.
     fn http_environment(&self, _client: Option<&str>, _path: Option<&str>) -> Option<String> {
         None
@@ -1142,7 +1148,26 @@ impl CallCancel {
     }
 }
 
+/// The actor starts this clock when it queues a job. A soft limit only
+/// discards late answers, while a bounded call also stops the running job.
+#[derive(Clone, Copy)]
+pub(crate) enum CallerDeadline {
+    None,
+    Soft(Instant),
+    Bounded(Instant),
+}
+
+impl CallerDeadline {
+    pub(crate) fn answer_by(self) -> Option<Instant> {
+        match self {
+            Self::None => None,
+            Self::Soft(t) | Self::Bounded(t) => Some(t),
+        }
+    }
+}
+
 pub struct StoreData {
+    pub(crate) caller_deadline: CallerDeadline,
     /// The running call is interrupted at the next epoch tick past this.
     pub(crate) deadline: Instant,
     /// Wall-clock limit of the running call (for the message).
@@ -1470,6 +1495,7 @@ impl Runtime {
         let wasi = WasiCtx::builder().stderr(stderr.clone()).build();
         let now = Instant::now();
         let data = StoreData {
+            caller_deadline: CallerDeadline::None,
             deadline: now + setup.limits.timeout,
             timeout: setup.limits.timeout,
             call_started: now,
@@ -2866,6 +2892,13 @@ impl Runtime {
         self.store.data().cancel.clone()
     }
 
+    pub(crate) fn with_caller_deadline<R>(&mut self, deadline: CallerDeadline, run: impl FnOnce(&mut Self) -> R) -> R {
+        self.store.data_mut().caller_deadline = deadline;
+        let result = run(self);
+        self.store.data_mut().caller_deadline = CallerDeadline::None;
+        result
+    }
+
     fn call<R>(
         &mut self,
         invocation: Invocation,
@@ -3851,13 +3884,13 @@ mod tests {
     fn the_revision_comparison_import_links() {
         let engine = PluginEngine::new().unwrap();
         let fixture = r#"(component
-            (import "openidea:plugin/types@1.25.0" (instance $types
+            (import "openidea:plugin/types@1.26.0" (instance $types
                 (type $error (variant (case "denied" string) (case "stale")
                     (case "not-found" string) (case "invalid" string)
                     (case "cancelled") (case "failed" string)))
                 (export "error" (type (eq $error)))))
             (alias export $types "error" (type $error))
-            (import "openidea:plugin/views@1.25.0" (instance
+            (import "openidea:plugin/views@1.26.0" (instance
                 (export "error" (type $view-error (eq $error)))
                 (type $comparison (record (field "repository" string)
                     (field "left" string) (field "right" string)

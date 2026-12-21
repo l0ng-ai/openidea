@@ -27,7 +27,15 @@ import { ToolWindowContentTabs } from "@/workbench/toolwindows/ToolWindows";
 import { ChartView } from "./ChartView";
 import { ColumnsPopup } from "./ColumnsPopup";
 import { cellOf, cutLength, hasCutCells, loadCells, loadPage, rowsOf, useCutCells } from "./cutCells";
-import { DataView, ExtractorSelect, PanelToggle, copyFormatOf, exportMenu, type DataPanel } from "./DataView";
+import {
+  TableColoringMenu,
+  DataView,
+  ExtractorSelect,
+  PanelToggle,
+  copyFormatOf,
+  exportMenu,
+  type DataPanel,
+} from "./DataView";
 import { queryTable, type ExportData, type ExportFormat } from "./export";
 import {
   buildRowEdits,
@@ -502,6 +510,24 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
 
   // Submit / Revert / Go to Column (⌘↩ / ⌥⌘Z / ⌘F12) reach the latest state through the handle, as in the table editor.
   const canSubmit = editable && dirty && !busy;
+  const rowsEditable = editable && !busy && view === "table";
+  // As in IDEA, rows already marked for deletion cannot be deleted again.
+  const canDeleteRows = useCallback(
+    (rows: number[]) => rowsEditable && rows.length > 0 && !rows.every((row) => edits.deletes.has(row)),
+    [rowsEditable, edits.deletes],
+  );
+  // The grid's selected rows, read by the Delete Rows button. Only whether they can be deleted is state, so moving the
+  // selection re-renders the result only when the button turns on or off. The grid reports the rows again when this
+  // callback changes, which is when the rule does.
+  const selectedRows = useRef<number[]>([]);
+  const [canDeleteSelected, setCanDeleteSelected] = useState(false);
+  const onSelectedRowsChange = useCallback(
+    (rows: number[]) => {
+      selectedRows.current = rows;
+      setCanDeleteSelected(canDeleteRows(rows));
+    },
+    [canDeleteRows],
+  );
   const viewRef = useRef<HTMLDivElement>(null);
   const handleRef = useRef<TableEditorHandle>({
     dirty: false,
@@ -525,7 +551,6 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
       if (view === "table" && rect) setColumnsAt({ x: rect.left + rect.width / 2, y: rect.top + 48 });
     };
     const pager = r ? pagerOf(tab) : null;
-    const rowsEditable = editable && !busy && view === "table";
     handle.commands = pager
       ? {
           reload: { enabled: () => !busy, run: rerun },
@@ -541,7 +566,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
               if (rect) void showExport({ x: rect.left, y: rect.bottom });
             },
           },
-          deleteRows: { enabled: (rows) => rowsEditable && rows.length > 0, run: deleteRows },
+          deleteRows: { enabled: canDeleteRows, run: deleteRows },
           restoreRows: {
             enabled: (rows) => rowsEditable && rows.some((row) => edits.deletes.has(row)),
             run: restoreRows,
@@ -608,6 +633,14 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
               disabled={busy}
               onClick={addRow}
             />
+            {/* After Add Row, as in IDEA's data editor toolbar. */}
+            <IconButton
+              icon="minus"
+              title="Delete Rows"
+              shortcut={shortcutLabel("db.deleteRows")}
+              disabled={!canDeleteSelected}
+              onClick={() => deleteRows(selectedRows.current)}
+            />
             <IconButton
               icon="revert"
               title="Revert"
@@ -635,6 +668,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
           onClick={(e) => void showExport({ x: e.clientX, y: e.clientY })}
         />
         {view === "table" && <PanelToggle panel={panel} onChange={setPanel} />}
+        {view === "table" && <TableColoringMenu />}
         {onClose && <IconButton icon="close" title="Close" onClick={onClose} />}
       </Toolbar>
       {view === "chart" ? (
@@ -659,6 +693,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
               loadFull={loadFull}
               panel={panel}
               onPanelChange={setPanel}
+              onSelectedRowsChange={onSelectedRowsChange}
               copyFormat={copyFormatOf(extractor)}
               extractor={{ value: extractor, onChange: setExtractor, table: exportSource }}
               searchOpen={searchOpen}
@@ -678,7 +713,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
                       {
                         kind: "action",
                         action: "db.deleteRows",
-                        icon: "trash",
+                        icon: "minus",
                         arg: { rows, editor: handleRef.current },
                       },
                       { kind: "action", action: "db.restoreRows", arg: { rows, editor: handleRef.current } },

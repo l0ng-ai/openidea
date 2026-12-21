@@ -124,3 +124,19 @@ test("overview marks and vertical scrollbar thumb stay in separate lanes in narr
   await page.mouse.up();
   expect(await scroller.evaluate((s) => s.scrollTop)).toBeGreaterThan(0);
 });
+
+test("selecting text marks its off-screen occurrences and a mark jumps there (#11759)", async ({ workbench: page }) => {
+  const editor = await openFromTree(page, "build.gradle.kts");
+  await editor.locator(".cm-content").click();
+  await page.keyboard.press("Meta+a");
+  const lines = Array.from({ length: 400 }, (_, i) => (i % 150 === 0 ? "needle" : `val v${i} = ${i}`));
+  await page.keyboard.insertText(lines.join("\n"));
+  const scroller = editor.locator(".cm-scroller");
+  await scroller.evaluate((s) => (s.scrollTop = 0));
+  await editor.locator(".cm-line", { hasText: "needle" }).first().dblclick();
+  const marks = editor.locator(".cm-openidea-overviewMark");
+  await expect(marks).toHaveCount(2);
+  await marks.last().click({ position: { x: 1, y: 1 } });
+  await expect(editor.locator(".cm-line", { hasText: "needle" })).toBeInViewport();
+  expect(await scroller.evaluate((s) => s.scrollTop)).toBeGreaterThan(0);
+});

@@ -1,4 +1,4 @@
-package openidea:plugin@1.25.0;
+package openidea:plugin@1.26.0;
 
 /// Workbench events, delivered in batches to `event-handler.handle`.
 interface events {
@@ -129,6 +129,22 @@ interface events {
     schedule: func(id: string, after-ms: u32) -> result<_, error>;
     /// Cancels the pending `schedule` with this `id` (API 1.21); an unknown id does nothing.
     cancel-schedule: func(id: string);
+}
+
+/// Time left in the running call (API 1.26). No capability required.
+interface call-budget {
+    record budget {
+        /// Time until the caller drops the answer, including time already spent
+        /// in the queue. None when the caller waits for the whole call.
+        answer-ms: option<u32>,
+        /// Time until interruption, including task renewals and prompt waits
+        /// so far, capped by any hard deadline imposed by the caller.
+        interrupt-ms: u32,
+    }
+
+    /// Whole milliseconds on the host's monotonic clock, clamped to 0..u32-max.
+    /// Reading the snapshot never renews a deadline.
+    remaining: func() -> budget;
 }
 
 /// Long-running work with a progress indicator. While a task is open, the

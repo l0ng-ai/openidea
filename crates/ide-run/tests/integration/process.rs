@@ -171,7 +171,7 @@ fn dotnet_executable_profile_runs_a_host_with_spaces_from_path() {
 
     let (id, chunks) = start(&h, &launch);
     assert_eq!(wait_exit(&h, id, Duration::from_secs(10)), Some(0), "{}", text(&chunks, stderr));
-    let work = dunce::canonicalize(root.join("work")).unwrap();
+    let work = ide_core::canonicalize(root.join("work")).unwrap();
     assert_eq!(text(&chunks, stdout), format!("editor\n0\n{}\n", work.display()));
 }
 

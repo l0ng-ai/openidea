@@ -16,6 +16,7 @@ import { SessionEditor } from "./SessionEditor";
 import { conversationRows } from "./session/conversationRows";
 import { CHANGES_KIND, changesKey, entriesKey, SESSION_KIND, sessionKey, type SubagentEntry } from "./model";
 import { ChangesTab } from "./session/ChangesTab";
+import * as ChangesTabMod from "./session/ChangesTab";
 import {
   acceptChanges,
   loadEarlierEntries,
@@ -35,6 +36,7 @@ import {
   useAgents,
 } from "./store";
 import { ImportSessionsOverlay } from "./ImportSessionsDialog";
+import { useSessionListOptions } from "./sessionListOptions";
 import { useChangesOptions } from "./changesOptions";
 import { taskActions } from "./taskActions";
 import { replyActions } from "./replyActions";
@@ -76,6 +78,7 @@ const backend = vi.hoisted(() => ({
   errors: [] as Array<[string, string]>,
   errorWait: null as Promise<void> | null,
   externalCalls: 0,
+  externalScopes: [] as string[],
   externalWait: null as Promise<void> | null,
   externalError: null as string | null,
   accepted: [] as Array<[string, string[] | null]>,
@@ -151,8 +154,9 @@ vi.mock("@/platform/ipc", async (original) => ({
       if (backend.questionError) throw new Error(backend.questionError);
       return { status: "ok", data: null };
     },
-    agentExternalSessions: async () => {
+    agentExternalSessions: async (scope: string) => {
       backend.externalCalls += 1;
+      backend.externalScopes.push(scope);
       await backend.externalWait;
       if (backend.externalError !== null) throw new Error(backend.externalError);
       return { status: "ok", data: backend.external };
@@ -331,6 +335,7 @@ beforeEach(() => {
   backend.errors = [];
   backend.errorWait = null;
   backend.externalCalls = 0;
+  backend.externalScopes = [];
   backend.externalWait = null;
   backend.externalError = null;
   backend.accepted = [];
@@ -352,8 +357,10 @@ beforeEach(() => {
     tasks: new Map([task("A"), task("B")].map((t) => [t.id, t])),
     entries: new Map(backend.entries),
     external: [],
+    externalScope: "project",
     externalError: null,
   });
+  useSessionListOptions.setState({ scope: "project", sort: "newest" });
 });
 
 it("shows a Codex auto approval as a completed permission and keeps other warnings as alerts", async () => {
@@ -2607,6 +2614,43 @@ describe("session state across tasks and hosts", () => {
     expect(textOf(message)).toBe("Draft to keep");
   });
 
+  it("rolls back or accepts all of a task's changed files from the activity strip (#11595)", async () => {
+    const change = (name: string) => ({
+      path: `/project/${name}`,
+      relPath: name,
+      kind: "modified" as const,
+      added: 1,
+      removed: 0,
+      oldPath: null,
+      repo: null,
+    });
+    backend.changes = [change("a.ts"), change("b.ts")];
+    const rollback = vi.spyOn(ChangesTabMod, "rollbackTaskFile").mockResolvedValue(true);
+    const accept = vi.spyOn(ChangesTabMod, "acceptTaskFile").mockResolvedValue(true);
+    try {
+      useAgents.setState({ docked: "A", sessionLocation: "toolWindow" });
+      render(<AgentsView />);
+      await screen.findByText("Answer A");
+      fireEvent.click(await screen.findByRole("button", { name: "Rollback All Changes…" }));
+      expect(rollback).toHaveBeenCalledWith(expect.objectContaining({ id: "A" }), ["a.ts", "b.ts"]);
+      // Accepting copies a worktree's changes into the checkout: a local task has nothing to accept.
+      expect(screen.queryByRole("button", { name: "Accept All Changes…" })).toBeNull();
+      act(() =>
+        useAgents.setState({
+          tasks: new Map(useAgents.getState().tasks).set("A", {
+            ...useAgents.getState().tasks.get("A")!,
+            isolation: "worktree",
+          }),
+        }),
+      );
+      fireEvent.click(await screen.findByRole("button", { name: "Accept All Changes…" }));
+      expect(accept).toHaveBeenCalledWith(expect.objectContaining({ id: "A" }), ["a.ts", "b.ts"]);
+    } finally {
+      rollback.mockRestore();
+      accept.mockRestore();
+    }
+  });
+
   it.each([false, true])("retains scrolling and follow-output (%s) when moving in both directions", async (stick) => {
     // Give jsdom measurable scroll geometry; each host has a different viewport.
     let viewport = 400;
@@ -3952,7 +3996,52 @@ describe("import sessions dialog", () => {
     open();
     expect(screen.queryByText("No sessions from other apps")).toBeNull();
     await act(async () => release());
-    await waitFor(() => expect(screen.getByText("No sessions from other apps")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("No sessions in this project")).toBeInTheDocument());
+  });
+
+  it("lists every project when All projects is chosen, and names the folder of each", async () => {
+    useProject.setState({ project: { root: "/work/app" } as never });
+    backend.external = [...sessions, third];
+    open();
+    await listed("Login fix");
+    expect(backend.externalScopes).toEqual(["project"]);
+    expect(screen.queryByText("api")).toBeNull();
+
+    fireEvent.click(screen.getByRole("radio", { name: "All projects" }));
+    await waitFor(() => expect(backend.externalScopes).toEqual(["project", "all"]));
+    await listed("Fix flaky test");
+    // Another project's session names its own folder, not the whole path.
+    expect(within(row(/Fix flaky test/)).getByText("api")).toBeInTheDocument();
+    // A session of the open project keeps the folder it always had.
+    expect(within(row(/Login fix/)).queryByText("app")).toBeNull();
+    expect(useAgents.getState().externalScope).toBe("all");
+  });
+
+  it("orders the sessions by the chosen sort", async () => {
+    const rows = [
+      { ...sessions[0]!, sessionId: "old", title: "Older", updatedMs: 100 },
+      { ...sessions[0]!, sessionId: "new", title: "Newer", updatedMs: 300 },
+      { ...sessions[0]!, sessionId: "live", title: "Live now", updatedMs: 200, inUse: true },
+    ];
+    backend.external = rows;
+    open();
+    await listed("Newer");
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toMatchObject([
+      expect.stringContaining("Newer"),
+      expect.stringContaining("Live now"),
+      expect.stringContaining("Older"),
+    ]);
+
+    const sortTrigger = () => screen.getByRole("button", { name: "Sort sessions" });
+    fireEvent.click(sortTrigger());
+    fireEvent.click(screen.getByRole("option", { name: /Oldest first/ }));
+    await waitFor(() => expect(sortTrigger()).toHaveTextContent("Oldest first"));
+    await waitFor(() => expect(screen.getAllByRole("option")[0]?.textContent).toContain("Older"));
+
+    fireEvent.click(sortTrigger());
+    fireEvent.click(screen.getByRole("option", { name: /In use first/ }));
+    await waitFor(() => expect(sortTrigger()).toHaveTextContent("In use first"));
+    await waitFor(() => expect(screen.getAllByRole("option")[0]?.textContent).toContain("Live now"));
   });
 
   it("shows listing errors instead of rows", async () => {
@@ -4224,7 +4313,9 @@ describe("last turn changes", () => {
     expect(useChangesOptions.getState().scope).toBe("turn");
     expect(screen.getByRole("button", { name: /2 changed files/ })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Rollback All Changes…" }));
+    // The Changes tab's own action; the session's strip rolls back the whole task's files.
+    const changesTab = screen.getByRole("region", { name: "Changes" });
+    fireEvent.click(within(changesTab).getByRole("button", { name: "Rollback All Changes…" }));
     await waitFor(() => expect(backend.rolledBack).toEqual([["A", null, "lastTurn"]]));
 
     backend.turnChanges = [];

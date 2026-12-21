@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { TerminalFindBar, useTerminalFind } from "./FindBar";
+import { openTerminalFind, TerminalFindBar, useTerminalFind } from "./FindBar";
 
 const session = vi.hoisted(() => ({
   find: vi.fn(),
@@ -57,4 +57,31 @@ it("cancels a pending search when cleared or closed", () => {
   act(() => vi.advanceTimersByTime(250));
   expect(session.find).not.toHaveBeenCalled();
   expect(session.focus).toHaveBeenCalledOnce();
+});
+
+it("searches a terminal editor tab's own session, and only that tab shows the bar (#11720)", () => {
+  const own = {
+    ...session,
+    find: vi.fn(),
+    clearSearch: vi.fn(),
+    focus: vi.fn(),
+    isSearchSelection: false,
+    term: { ...session.term, getSelection: () => "" },
+  };
+  useTerminalFind.setState({ open: false });
+  render(
+    <>
+      <TerminalFindBar sessionKey="shell" />
+      <TerminalFindBar sessionKey="cli" session={own as never} />
+    </>,
+  );
+  act(() => openTerminalFind(own as never));
+  const field = screen.getByRole("textbox", { name: "Find in terminal" });
+  fireEvent.change(field, { target: { value: "needle" } });
+  act(() => vi.advanceTimersByTime(250));
+  expect(own.find).toHaveBeenCalledExactlyOnceWith("needle", expect.anything(), "next", true);
+  expect(session.find).not.toHaveBeenCalled();
+  fireEvent.keyDown(field, { key: "Escape" });
+  expect(own.focus).toHaveBeenCalledOnce();
+  expect(screen.queryByRole("textbox", { name: "Find in terminal" })).toBeNull();
 });

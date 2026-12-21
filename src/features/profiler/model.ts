@@ -6,17 +6,19 @@ function programName(command: string): string {
   return name.replace(/\.(exe|cmd|bat)$/i, "");
 }
 
-/** Whether async-profiler's live-object mode applies: JVM programs only. */
-export function liveObjectProfilerSupports(config: Pick<RunConfig, "command">): boolean {
-  return programName(config.command) === "java";
+const isJava = (config: Pick<RunConfig, "command">) => programName(config.command) === "java";
+
+/** Whether async-profiler's live-object mode applies: JVM programs, except on Windows where async-profiler doesn't run. */
+export function liveObjectProfilerSupports(config: Pick<RunConfig, "command">, windows = isWindows()): boolean {
+  return !windows && isJava(config);
 }
 
-/** Whether allocations can be profiled: JVM programs (async-profiler), and Python (memray) except on Windows. */
+/** Whether allocations can be profiled: JVM programs (async-profiler or JFR), and Python (memray) except on Windows. */
 export function allocationProfilerSupports(
   config: Pick<RunConfig, "command" | "args" | "kind">,
   windows = isWindows(),
 ): boolean {
-  if (liveObjectProfilerSupports(config)) return true;
+  if (isJava(config)) return true;
   return !windows && config.kind !== "native" && isPython(config);
 }
 

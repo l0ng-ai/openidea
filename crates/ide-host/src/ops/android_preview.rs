@@ -8,13 +8,18 @@ use crate::{Host, Project};
 use ide_android_preview::cache::{CacheMeta, CacheStats, DEFAULT_MAX_CACHED_PNGS, PreviewCache};
 use ide_android_preview::compose::{
     ComposePreviewItem, ComposeRenderConfig, detect_compose_preview_in_file, parse_kotlin_package,
+    scan_compose_previews_in_source,
 };
 use ide_android_preview::engine::{
     ENGINE_VERSION, engine_dir, estimated_download_bytes, install_engine, installed_engine, required_jvm_arch,
     uninstall_engine,
 };
+use ide_android_preview::image_vector::{ParsedImageVector, parse_image_vectors_in_file};
 use ide_android_preview::jdk::{MIN_PREVIEW_JAVA, resolve_jdk};
-use ide_android_preview::res::{ResolvedLayoutContext, resolve_layout_context};
+use ide_android_preview::res::{
+    ResolvedLayoutContext, derive_gradle_module_path, find_enclosing_gradle_root, resolve_layout_context,
+};
+use ide_android_preview::scanner::scan_compose_previews;
 use ide_android_preview::worker::{
     COMPOSE_RENDER_TIMEOUT, PreviewDiagnostic, RenderConfig, WorkerLaunchSpec, XML_RENDER_TIMEOUT,
 };
@@ -202,45 +207,122 @@ fn collect_preview_jdks(data_dir: &Path) -> Vec<Jdk> {
 }
 
 struct GradleTarget {
+    root: PathBuf,
+    cache_dir: PathBuf,
     gradle: ide_build::GradleModel,
     build_dir: PathBuf,
     module_path: String,
     variant: String,
 }
 
-fn find_gradle_target(project: &Project, ctx: &ResolvedLayoutContext) -> Option<GradleTarget> {
-    let settings = project.settings.effective();
-    let model = build_ops::load(&project.root, &project.build_cache_dir(), &settings);
-    if model.gradle.is_empty() {
-        return None;
+fn norm_path(path: &Path) -> PathBuf {
+    ide_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn pick_gradle_for_module_dir<'a>(
+    model: &'a ide_build::BuildModel,
+    root: &Path,
+    module_dir: &Path,
+) -> Option<&'a ide_build::GradleModel> {
+    if let Some(exact) = model.gradle_for_module(root, module_dir) {
+        return Some(exact);
+    }
+    let norm_dir = norm_path(module_dir);
+    model
+        .gradle
+        .iter()
+        .filter(|g| norm_dir.starts_with(norm_path(&root.join(&g.dir))))
+        .max_by_key(|g| norm_path(&root.join(&g.dir)).components().count())
+}
+
+fn scope_for_file(project: &Project, file_path: &Path) -> build_ops::workspace::Scope {
+    let primary_norm = norm_path(&project.root);
+    if let Ok(scope) = build_ops::workspace::scope_for(project, file_path)
+        && (norm_path(&scope.root) != primary_norm || norm_path(file_path).starts_with(&primary_norm))
+    {
+        return scope;
     }
 
-    let module_dir = ctx.module_dir.as_deref();
-    let chosen_gradle = module_dir
-        .and_then(|dir| model.gradle_for_module(&project.root, dir))
-        .or_else(|| {
-            ctx.module_path
-                .as_deref()
-                .and_then(|mp| model.gradle.iter().find(|g| g.projects.iter().any(|p| p.path == mp)))
-        })
-        .or_else(|| model.gradle.first())?
-        .clone();
+    let owner_root = project.root_of(file_path);
+    let norm_owner = norm_path(&owner_root);
+    if norm_owner != primary_norm {
+        let cache = build_ops::workspace::cache_at(&project.root, &project.build_cache_dir(), &owner_root);
+        let settings = project.settings.for_project(&owner_root).effective();
+        return build_ops::workspace::Scope { root: owner_root, cache, settings };
+    }
 
+    build_ops::workspace::Scope {
+        root: project.root.clone(),
+        cache: project.build_cache_dir(),
+        settings: project.settings.effective(),
+    }
+}
+
+fn resolve_layout_context_for_project(project: &Project, file_path: &Path) -> ResolvedLayoutContext {
+    let scope = scope_for_file(project, file_path);
+    let reported =
+        ide_build::reported_gradle_projects(&scope.root, &scope.cache, &scope.settings.languages.java.gradle);
+    resolve_layout_context(&scope.root, &reported, &scope.settings.languages.android.build_variants, file_path)
+}
+
+fn find_gradle_target(project: &Project, file_path: &Path, ctx: &ResolvedLayoutContext) -> Option<GradleTarget> {
+    let scope = scope_for_file(project, file_path);
+    let module_dir = ctx.module_dir.as_deref();
+    let scope_norm = norm_path(&scope.root);
+
+    let scope_model = build_ops::load(&scope.root, &scope.cache, &scope.settings);
+
+    let dir_match = module_dir.and_then(|dir| pick_gradle_for_module_dir(&scope_model, &scope.root, dir));
+
+    let (effective_root, effective_cache, effective_settings, chosen_gradle) = if let Some(found) = dir_match {
+        (scope.root, scope.cache, scope.settings, found.clone())
+    } else {
+        // Check whether the file lives inside an external sibling Gradle repo outside `scope.root`.
+        let external_root = module_dir
+            .and_then(find_enclosing_gradle_root)
+            .or_else(|| find_enclosing_gradle_root(file_path))
+            .filter(|r| norm_path(r) != scope_norm);
+
+        if let Some(ext_root) = external_root {
+            let ext_cache = build_ops::workspace::cache_at(&project.root, &project.build_cache_dir(), &ext_root);
+            let ext_settings = project.settings.for_project(&ext_root).effective();
+            let ext_model = build_ops::load(&ext_root, &ext_cache, &ext_settings);
+            let chosen = module_dir
+                .and_then(|dir| pick_gradle_for_module_dir(&ext_model, &ext_root, dir))
+                .or_else(|| {
+                    ctx.module_path
+                        .as_deref()
+                        .and_then(|mp| ext_model.gradle.iter().find(|g| g.projects.iter().any(|p| p.path == mp)))
+                })
+                .or_else(|| ext_model.gradle.first())?
+                .clone();
+            (ext_root, ext_cache, ext_settings, chosen)
+        } else {
+            let can_fallback_to_scope_first = module_dir.is_none_or(|d| norm_path(d).starts_with(&scope_norm));
+            let chosen = ctx
+                .module_path
+                .as_deref()
+                .and_then(|mp| scope_model.gradle.iter().find(|g| g.projects.iter().any(|p| p.path == mp)))
+                .or_else(|| can_fallback_to_scope_first.then(|| scope_model.gradle.first()).flatten())?
+                .clone();
+            (scope.root, scope.cache, scope.settings, chosen)
+        }
+    };
+
+    let build_dir = effective_root.join(&chosen_gradle.dir);
     let module_path = ctx
         .module_path
         .clone()
         .or_else(|| {
             let dir = module_dir?;
-            let norm_dir = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+            let norm_dir = norm_path(dir);
             chosen_gradle
                 .projects
                 .iter()
-                .find(|p| {
-                    let p_dir = project.root.join(&p.dir);
-                    dunce::canonicalize(&p_dir).unwrap_or(p_dir) == norm_dir
-                })
+                .find(|p| norm_path(&effective_root.join(&p.dir)) == norm_dir)
                 .map(|p| p.path.clone())
         })
+        .or_else(|| module_dir.and_then(|dir| derive_gradle_module_path(&build_dir, dir)))
         .unwrap_or_else(|| {
             chosen_gradle
                 .projects
@@ -253,11 +335,17 @@ fn find_gradle_target(project: &Project, ctx: &ResolvedLayoutContext) -> Option<
     let variant = ctx
         .variant
         .clone()
-        .or_else(|| settings.languages.android.build_variants.get(&module_path).cloned())
+        .or_else(|| effective_settings.languages.android.build_variants.get(&module_path).cloned())
         .unwrap_or_else(|| "debug".into());
 
-    let build_dir = project.root.join(&chosen_gradle.dir);
-    Some(GradleTarget { gradle: chosen_gradle, build_dir, module_path, variant })
+    Some(GradleTarget {
+        root: effective_root,
+        cache_dir: effective_cache,
+        gradle: chosen_gradle,
+        build_dir,
+        module_path,
+        variant,
+    })
 }
 
 fn dir_has_class_files(dirs: &[PathBuf]) -> bool {
@@ -285,19 +373,24 @@ fn dir_has_class_files(dirs: &[PathBuf]) -> bool {
 /// Returns `(Option<PreviewGradleModel>, did_compile)`.
 fn resolve_gradle_preview_model(
     project: &Project,
+    file_path: &Path,
     ctx: &ResolvedLayoutContext,
     compile: bool,
     require_compiled_classes: bool,
     cancel: &CancellationToken,
 ) -> IdeResult<(Option<PreviewGradleModel>, bool)> {
-    let Some(target) = find_gradle_target(project, ctx) else {
+    let Some(target) = find_gradle_target(project, file_path, ctx) else {
         return Ok((None, false));
     };
-    let cache_dir = project.build_cache_dir();
 
     if !compile
-        && let Some(cached) =
-            load_cached_preview_model(&project.root, &cache_dir, &target.gradle, &target.module_path, &target.variant)
+        && let Some(cached) = load_cached_preview_model(
+            &target.root,
+            &target.cache_dir,
+            &target.gradle,
+            &target.module_path,
+            &target.variant,
+        )
         && (!require_compiled_classes || dir_has_class_files(&cached.class_dirs))
     {
         return Ok((Some(cached), false));
@@ -307,9 +400,9 @@ fn resolve_gradle_preview_model(
 
     let run_extract = |should_compile: bool| -> IdeResult<PreviewGradleModel> {
         let req = PreviewModelRequest {
-            project_root: &project.root,
+            project_root: &target.root,
             build_dir: &target.build_dir,
-            cache_dir: &cache_dir,
+            cache_dir: &target.cache_dir,
             gradle_command: &target.gradle.command,
             env: &target.gradle.env,
             module_path: &target.module_path,
@@ -364,14 +457,11 @@ fn build_status(data_dir: &Path, project: Option<&Project>, file_path: Option<Pa
 
     let (default_theme, res_dirs, module_path, variant, has_ui_tooling) = match (project, file_path) {
         (Some(p), Some(path)) => {
-            let settings = p.settings.effective();
-            let reported =
-                ide_build::reported_gradle_projects(&p.root, &p.build_cache_dir(), &settings.languages.java.gradle);
-            let ctx = resolve_layout_context(&p.root, &reported, &settings.languages.android.build_variants, &path);
-            let cached_ui_tooling = find_gradle_target(p, &ctx).and_then(|target| {
+            let ctx = resolve_layout_context_for_project(p, &path);
+            let cached_ui_tooling = find_gradle_target(p, &path, &ctx).and_then(|target| {
                 load_cached_preview_model(
-                    &p.root,
-                    &p.build_cache_dir(),
+                    &target.root,
+                    &target.cache_dir,
                     &target.gradle,
                     &target.module_path,
                     &target.variant,
@@ -513,6 +603,18 @@ pub async fn android_preview_download_jdk(
     result
 }
 
+/// Parses Compose `ImageVector.Builder` Kotlin files and Android `<vector>` drawable XML files
+/// into standalone SVG previews in pure Rust (zero Gradle or JVM required).
+#[command(trust = always)]
+pub async fn android_preview_image_vectors(
+    host: &Host,
+    window: &str,
+    file_path: PathBuf,
+) -> IdeResult<Vec<ParsedImageVector>> {
+    let _ = (host, window);
+    blocking(move || Ok(parse_image_vectors_in_file(&file_path))).await
+}
+
 /// Clears all cached Android layout preview PNGs and returns how many files/bytes were removed.
 #[command(trust = trusted)]
 pub async fn android_preview_clear_cache(host: &Host, window: &str) -> IdeResult<CacheStats> {
@@ -522,7 +624,8 @@ pub async fn android_preview_clear_cache(host: &Host, window: &str) -> IdeResult
 }
 
 /// Discovers Jetpack Compose `@Preview` functions (including Multipreview expansions and `@file:JvmName`)
-/// in a Kotlin file by compiling on demand via Gradle and scanning compiled `.class` bytecode with ASM.
+/// in a Kotlin file in pure Rust without spawning a JVM worker: falls back to source scanning before
+/// the first compile and scans compiled `.class` bytecode directly once class outputs exist.
 #[command(trust = trusted)]
 pub async fn android_preview_list_previews(
     host: &Host,
@@ -538,65 +641,39 @@ pub async fn android_preview_list_previews(
 
     let result = blocking(move || {
         let platform = Platform::current();
-        let engine = installed_engine(&data_dir, platform).ok_or_else(|| {
+        let _engine = installed_engine(&data_dir, platform).ok_or_else(|| {
             IdeError::unavailable("Android preview engine is not installed. Download it to preview Compose.")
         })?;
-        let jdks = collect_preview_jdks(&data_dir);
-        let jdk = resolve_jdk(&jdks, platform, None)?;
-        let helper_jar = ide_sdk::java::android_preview_jar(&data_dir)
-            .ok_or_else(|| IdeError::internal("Failed to extract embedded Android preview helper jar."))?;
 
-        let settings = project.settings.effective();
-        let reported = ide_build::reported_gradle_projects(
-            &project.root,
-            &project.build_cache_dir(),
-            &settings.languages.java.gradle,
-        );
-        let mut ctx = resolve_layout_context(
-            &project.root,
-            &reported,
-            &settings.languages.android.build_variants,
-            &req.file_path,
-        );
+        let mut ctx = resolve_layout_context_for_project(&project, &req.file_path);
 
-        let (gradle_model, compiled) = resolve_gradle_preview_model(&project, &ctx, req.compile, true, &cancel)?;
+        let (gradle_model, compiled) =
+            resolve_gradle_preview_model(&project, &req.file_path, &ctx, req.compile, true, &cancel)?;
         if let Some(gm) = gradle_model.as_ref() {
             ctx.apply_gradle_preview_model(gm);
         }
 
         let has_ui_tooling = ctx.has_ui_tooling.unwrap_or(false);
         if ctx.class_dirs.is_empty() {
+            let source_previews = scan_compose_previews_in_source(&req.file_path);
             return Ok(AndroidPreviewListResult {
-                previews: Vec::new(),
+                previews: source_previews,
                 has_ui_tooling,
                 module_path: ctx.module_path,
                 variant: ctx.variant,
                 compiled,
             });
         }
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
 
         let expected_package = std::fs::read_to_string(&req.file_path).ok().and_then(|s| parse_kotlin_package(&s));
-        let cp_fp = PreviewCache::fingerprint_classpath(&ctx.class_dirs, &ctx.classpath);
-        let spec = WorkerLaunchSpec {
-            java: jdk.java,
-            helper_jar,
-            engine_dir: engine.root,
-            res_dirs: ctx.res_dirs,
-            aar_res_dirs: ctx.aar_res_dirs,
-            asset_dirs: ctx.asset_dirs,
-            classpath: ctx.classpath,
-            classpath_fingerprint: cp_fp,
-            application_id: ctx.application_id,
-        };
-
-        let previews = project.android_preview.list_compose_previews(
-            &spec,
-            &ctx.class_dirs,
-            Some(&req.file_path),
-            expected_package.as_deref(),
-            req.compile,
-            &cancel,
-        )?;
+        let mut previews =
+            scan_compose_previews(&ctx.class_dirs, &ctx.classpath, Some(&req.file_path), expected_package.as_deref())?;
+        if previews.is_empty() && !req.compile {
+            previews = scan_compose_previews_in_source(&req.file_path);
+        }
 
         Ok(AndroidPreviewListResult {
             previews,
@@ -643,32 +720,31 @@ pub async fn android_preview_render(
         let helper_jar = ide_sdk::java::android_preview_jar(&data_dir)
             .ok_or_else(|| IdeError::internal("Failed to extract embedded Android preview helper jar."))?;
 
-        let settings = project.settings.effective();
-        let reported = ide_build::reported_gradle_projects(
-            &project.root,
-            &project.build_cache_dir(),
-            &settings.languages.java.gradle,
-        );
-        let mut ctx = resolve_layout_context(
-            &project.root,
-            &reported,
-            &settings.languages.android.build_variants,
-            &req.file_path,
-        );
+        let mut ctx = resolve_layout_context_for_project(&project, &req.file_path);
 
         match req.kind {
             AndroidPreviewKind::Xml => {
-                // Best-effort external AAR res/merged_assets/classpath from Gradle (non-fatal if Gradle unavailable).
-                match resolve_gradle_preview_model(&project, &ctx, false, false, &cancel) {
-                    Ok((Some(gm), _)) => ctx.apply_gradle_preview_model(&gm),
+                // Best-effort external AAR res/merged_assets/classpath from Gradle.
+                // When `req.compile` is explicitly requested (e.g. Build & Refresh), surface Gradle errors.
+                let mut gradle_classpath_note: Option<String> = None;
+                let mut compiled = false;
+                match resolve_gradle_preview_model(&project, &req.file_path, &ctx, req.compile, false, &cancel) {
+                    Ok((Some(gm), did_compile)) => {
+                        compiled = did_compile;
+                        ctx.apply_gradle_preview_model(&gm);
+                    }
                     Ok((None, _)) => {}
-                    Err(e) if e.kind == ide_core::error::ErrorKind::Cancelled => return Err(e),
+                    Err(e) if e.kind == ide_core::error::ErrorKind::Cancelled || req.compile => return Err(e),
                     Err(e) => {
                         tracing::debug!(
                             target: "ide_host::android_preview",
                             error = %e.message,
                             "continuing XML preview without Gradle AAR model"
                         );
+                        gradle_classpath_note = Some(format!(
+                            "Preview classpath was not loaded from Gradle ({}). Custom View and AndroidX classes may render as placeholders until the module builds.",
+                            e.message
+                        ));
                     }
                 }
 
@@ -708,14 +784,25 @@ pub async fn android_preview_render(
                 )?;
 
                 if !req.force
+                    && !req.compile
                     && let Some(hit) = cache.lookup(&key)
                 {
+                    let mut diagnostics = hit.meta.diagnostics;
+                    if let Some(note) = gradle_classpath_note.take()
+                        && diagnostics.iter().any(|d| d.code == "MISSING_CLASS")
+                    {
+                        diagnostics.push(PreviewDiagnostic {
+                            level: "info".to_owned(),
+                            code: "GRADLE_CLASSPATH".to_owned(),
+                            message: note,
+                        });
+                    }
                     return Ok(AndroidPreviewRenderResult {
                         png_path: hit.png_path.into(),
                         version: key,
                         width: hit.meta.width,
                         height: hit.meta.height,
-                        diagnostics: hit.meta.diagnostics,
+                        diagnostics,
                         cached: true,
                         resolved_theme,
                         module_path: ctx.module_path,
@@ -738,8 +825,14 @@ pub async fn android_preview_render(
                     application_id: ctx.application_id,
                 };
 
-                let rendered =
-                    project.android_preview.render_xml(&spec, &req.file_path, &out_png, &config, req.force, &cancel)?;
+                let rendered = project.android_preview.render_xml(
+                    &spec,
+                    &req.file_path,
+                    &out_png,
+                    &config,
+                    req.force || req.compile,
+                    &cancel,
+                )?;
                 let meta = CacheMeta {
                     width: rendered.width,
                     height: rendered.height,
@@ -748,7 +841,18 @@ pub async fn android_preview_render(
                 let _ = cache.write_meta(&key, &meta);
                 cache.prune(DEFAULT_MAX_CACHED_PNGS);
 
-                let version = if req.force {
+                let mut diagnostics = rendered.diagnostics;
+                if let Some(note) = gradle_classpath_note
+                    && diagnostics.iter().any(|d| d.code == "MISSING_CLASS")
+                {
+                    diagnostics.push(PreviewDiagnostic {
+                        level: "info".to_owned(),
+                        code: "GRADLE_CLASSPATH".to_owned(),
+                        message: note,
+                    });
+                }
+
+                let version = if req.force || req.compile || compiled {
                     format!("{key}-{}", FORCED_RENDER_SEQ.fetch_add(1, Ordering::Relaxed))
                 } else {
                     key
@@ -759,7 +863,7 @@ pub async fn android_preview_render(
                     version,
                     width: rendered.width,
                     height: rendered.height,
-                    diagnostics: rendered.diagnostics,
+                    diagnostics,
                     cached: false,
                     resolved_theme,
                     module_path: ctx.module_path,
@@ -782,7 +886,7 @@ pub async fn android_preview_render(
                     .ok_or_else(|| IdeError::invalid("Compose preview render requires `method`."))?;
 
                 let (gradle_model, compiled) =
-                    resolve_gradle_preview_model(&project, &ctx, req.compile, true, &cancel)?;
+                    resolve_gradle_preview_model(&project, &req.file_path, &ctx, req.compile, true, &cancel)?;
                 if let Some(gm) = gradle_model.as_ref() {
                     ctx.apply_gradle_preview_model(gm);
                 }
@@ -943,6 +1047,7 @@ ide_command::domain!(
     android_preview:
     android_preview_clear_cache,
     android_preview_download_jdk,
+    android_preview_image_vectors,
     android_preview_install_engine,
     android_preview_list_previews,
     android_preview_render,
@@ -958,7 +1063,7 @@ mod tests {
     #[tokio::test]
     async fn untrusted_project_reports_status_but_rejects_render_and_install() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let root = base.join("android-app");
         let layout = root.join("app/src/main/res/layout/activity_main.xml");
         std::fs::create_dir_all(layout.parent().unwrap()).unwrap();
@@ -1041,5 +1146,63 @@ mod tests {
         let install_err =
             android_preview_install_engine(&host, "main", false, RequestId(3), Channel::new(|_| {})).await.unwrap_err();
         assert_eq!(install_err.kind, ErrorKind::Unavailable);
+    }
+
+    #[tokio::test]
+    async fn find_gradle_target_derives_library_subproject_path_without_app_or_sync() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
+        let root = base.join("library-suite");
+        let feature_dir = root.join("featureLib");
+        let layout = feature_dir.join("src/main/res/layout/fragment_list.xml");
+        std::fs::create_dir_all(layout.parent().unwrap()).unwrap();
+        // Dynamic/unsynced settings.gradle where static parser sees only root ":" and no ":app".
+        std::fs::write(root.join("settings.gradle"), "// dynamically included modules\n").unwrap();
+        std::fs::write(feature_dir.join("build.gradle"), "apply plugin: 'com.android.library'\n").unwrap();
+        std::fs::write(&layout, "<FrameLayout/>").unwrap();
+
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.open_project("main", &root).unwrap();
+        let project = host.project("main").unwrap();
+        let ctx = resolve_layout_context_for_project(&project, &layout);
+
+        let target = find_gradle_target(&project, &layout, &ctx).expect("gradle target");
+        assert_eq!(norm_path(&target.build_dir), root);
+        assert_eq!(target.module_path, ":featureLib");
+    }
+
+    #[tokio::test]
+    async fn find_gradle_target_resolves_external_sibling_gradle_repo_without_colliding_on_app_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
+        let primary_root = base.join("host-repo");
+        let sibling_root = base.join("feature-repo");
+        let primary_app = primary_root.join("app");
+        let sibling_app = sibling_root.join("app");
+        let layout = sibling_app.join("src/main/res/layout/fragment_feed.xml");
+
+        std::fs::create_dir_all(&primary_app).unwrap();
+        std::fs::create_dir_all(layout.parent().unwrap()).unwrap();
+        std::fs::write(primary_root.join("settings.gradle"), "include ':app'\n").unwrap();
+        std::fs::write(primary_app.join("build.gradle"), "apply plugin: 'com.android.application'\n").unwrap();
+        std::fs::write(sibling_root.join("settings.gradle"), "include ':app'\n").unwrap();
+        std::fs::write(sibling_app.join("build.gradle"), "apply plugin: 'com.android.library'\n").unwrap();
+        std::fs::write(&layout, "<FrameLayout/>").unwrap();
+
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.open_project("main", &primary_root).unwrap();
+        let project = host.project("main").unwrap();
+        let mut ctx = resolve_layout_context_for_project(&project, &layout);
+        // Even when `module_path` collides with primary repo's `:app`, directory ownership must pick `sibling_root`.
+        ctx.module_path = Some(":app".into());
+
+        let target = find_gradle_target(&project, &layout, &ctx).expect("external gradle target");
+        assert_eq!(norm_path(&target.root), sibling_root);
+        assert_eq!(norm_path(&target.build_dir), sibling_root);
+        assert_eq!(target.module_path, ":app");
+        assert_eq!(
+            target.cache_dir,
+            build_ops::workspace::cache_at(&project.root, &project.build_cache_dir(), &sibling_root)
+        );
     }
 }

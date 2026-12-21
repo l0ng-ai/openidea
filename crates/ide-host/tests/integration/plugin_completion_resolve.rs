@@ -27,7 +27,7 @@ impl Drop for Clear {
 async fn completion_resolve_preserves_data_and_resolves_with_capabilities() {
     let _providers = crate::common::editor_providers_guard();
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir(&root).unwrap();
     let file = root.join("query.txt");
     std::fs::write(&file, "select").unwrap();

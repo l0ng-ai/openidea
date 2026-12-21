@@ -141,6 +141,7 @@ Cypress 运行时使用 Cypress 内置的 `teamcity` 报告器（配置里指定
 - **Svelte**：使用 Svelte Language Server；有专门的高亮模式：标记中的块（`{#if}`、`{#each}`）和表达式按 TypeScript 高亮，style 按 CSS、SCSS 或 Less 高亮；块还可以折叠，块内内容自动缩进。标记部分可用 Emmet。
 - **Astro**：使用 Astro Language Server，有专门的高亮模式。它需要 Node.js，找不到时请在 **设置 › 语言和框架 › JavaScript 运行时** 中选择。
 - **Angular**：在含 `angular.json` 或已安装 `@angular/core` 的项目中，HTML 模板和组件里内联的 `template:` 字符串使用 Angular 高亮，Angular Language Server 提供模板补全、跳转和重命名，并按项目的 Angular 版本配置。
+- **Node.js HTTP 端点**：使用 Express、Fastify、NestJS、Koa（`@koa/router` / `koa-router`）和 Hono 声明的路由会建立索引，用于 **端点** 工具窗口、随处搜索的 **端点** 标签页、`.http` 文件 URL 补全与跳转以及编辑器边栏的 **在 HTTP 客户端中打开** 图标。详见 [HTTP 客户端](/zh/guide/http-client#node-js（express、fastify、nestjs、koa-和-hono）)。
 
 ## 已知限制
 

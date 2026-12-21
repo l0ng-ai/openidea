@@ -39,7 +39,13 @@ import { isRemoteWindow, projectLocation } from "@/platform/remote";
 import { defaultTaskProject } from "./project";
 import { call, commands, isTauri, nextRequestId } from "@/platform/ipc";
 import { editorContext } from "./composerContext";
-import { editorService, notifications, notifyTabTitlesChanged, toolWindowService } from "@/workbench/contributions";
+import {
+  editorService,
+  maybeEditorService,
+  notifications,
+  notifyTabTitlesChanged,
+  toolWindowService,
+} from "@/workbench/contributions";
 import { tx } from "@/platform/i18n";
 import { confirm, showError } from "@/workbench/messages";
 import {
@@ -119,6 +125,7 @@ import {
   type StashedPrompt,
 } from "./storePersistence";
 import { limitKey, sessionLocation, useAgents, type AgentsState } from "./storeState";
+import type { SessionScope } from "./sessionListOptions";
 import { moveTasksToGroup } from "./storeOrganize";
 
 export {
@@ -1906,6 +1913,16 @@ function sessionChoices(options: AgentConfigOption[], serviceTier?: string): Age
   });
 }
 
+/**
+ * Agents read and edit the files on disk, so a selection or file sent with a message must not be
+ * older there than in the editor: unsaved documents are saved first, as before running a tool.
+ * Undefined without an editor service, so callers only wait when there is something to save.
+ */
+function saveDocumentsForAgent(): Promise<void> | undefined {
+  const editor = maybeEditorService();
+  return editor?.saveAll?.({ skipUntitled: true }).catch(() => undefined);
+}
+
 /** `isolation` overrides the draft's (a project without git can only use the local checkout). */
 export async function startTask(
   isolation: Isolation = useAgents.getState().draft.isolation,
@@ -1944,6 +1961,8 @@ export async function startTask(
   const swarm = canStartSwarm && ((draft.swarm ?? false) || typedSwarm !== null);
   const sent = typedSwarm !== null ? { ...composer, text: typedSwarm } : composer;
   try {
+    const saving = saveDocumentsForAgent();
+    if (saving) await saving;
     const task = await call(
       commands.agentCreate({
         projectRoot,
@@ -2074,6 +2093,8 @@ export async function startCompareTasks(
     : null;
 
   try {
+    const saving = saveDocumentsForAgent();
+    if (saving) await saving;
     const created = await call(
       commands.agentCreateBatch({
         projectRoot,
@@ -2144,6 +2165,8 @@ export async function sendComparisonPrompt(
   const started = generation;
   const prompt = outgoingPrompt(composerKey, composer);
   const clearPreviews = taskIds.map((id) => previewSubmittedPrompt(id, prompt));
+  const saving = saveDocumentsForAgent();
+  if (saving) await saving;
   const results = await Promise.allSettled(taskIds.map((id) => call(commands.agentPrompt(id, prompt, now))));
   const failures: string[] = [];
   results.forEach((res, idx) => {
@@ -2165,11 +2188,11 @@ export async function sendComparisonPrompt(
   remember(composer.text.trim());
   clearSubmittedComposer(composerKey, composer, started);
 }
-export async function refreshExternalSessions() {
+export async function refreshExternalSessions(scope: SessionScope = useAgents.getState().externalScope) {
   const started = generation;
   try {
-    const external = await call(commands.agentExternalSessions());
-    if (generation === started) useAgents.setState({ external, externalError: null });
+    const external = await call(commands.agentExternalSessions(scope));
+    if (generation === started) useAgents.setState({ external, externalScope: scope, externalError: null });
   } catch (e) {
     if (generation === started) useAgents.setState({ externalError: e instanceof Error ? e.message : String(e) });
   }
@@ -2633,6 +2656,8 @@ export async function sendMessage(task: string, now: boolean): Promise<void> {
   const clearPreview = previewSubmittedPrompt(task, prompt);
   const taken = takeSubmittedComposer(task, composer);
   try {
+    const saving = saveDocumentsForAgent();
+    if (saving) await saving;
     await call(commands.agentPrompt(task, prompt, now));
   } catch (error) {
     clearPreview?.();
@@ -2737,6 +2762,8 @@ export async function rerunFrom(
   try {
     await stopForEdit(task);
     await call(commands.agentRollback(task, turn, true));
+    const saving = saveDocumentsForAgent();
+    if (saving) await saving;
     await call(commands.agentPrompt(task, { text, files, images }, false));
   } catch (e) {
     restoreComposer(task, text, images);
@@ -2948,6 +2975,22 @@ export function composerReferenceContext() {
     members: project?.workspace?.projects,
   };
   return { key, task, roots };
+}
+
+/** The task (null: New Task) "Send to Agent" adds to; null when no agent task or message is in use. */
+export function agentMessageTarget(): { task: AgentTask | null } | null {
+  const { task } = composerReferenceContext();
+  const { tasks, homeOpen } = useAgents.getState();
+  const home = composerDraft(HOME);
+  const used =
+    homeOpen ||
+    !!home.text.trim() ||
+    home.files.length > 0 ||
+    [...tasks.values()].some((t) => t.status !== "archived") ||
+    !!editorService()
+      .openTabs?.()
+      .some((tab) => tab.input.kind === HOME_KIND);
+  return task || used ? { task } : null;
 }
 
 /**

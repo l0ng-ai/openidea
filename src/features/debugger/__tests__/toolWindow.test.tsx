@@ -97,9 +97,11 @@ vi.mock("@/platform/actions", async (orig) => {
   return { ...real, executeAction };
 });
 const readClipboardPlainText = vi.hoisted(() => vi.fn(async () => ""));
+const writeClipboardText = vi.hoisted(() => vi.fn(async (_text: string) => {}));
 vi.mock("@/platform/clipboard", async (orig) => ({
   ...(await orig<typeof import("@/platform/clipboard")>()),
   readClipboardPlainText,
+  writeClipboardText,
 }));
 
 import type { RunConfig } from "@/platform/ipc";
@@ -680,6 +682,24 @@ describe("variables the adapter computes after the stop", () => {
       } finally {
         adapterData.rows = false;
       }
+    });
+  });
+
+  describe("Copy shortcut", () => {
+    it("copies the selected variable's value", async () => {
+      writeClipboardText.mockClear();
+      debugEvaluateIn.mockImplementationOnce(async () => ({
+        status: "ok" as const,
+        data: { name: "label", value: "'hello, world'", typeName: "str", variablesReference: 0, evaluateName: null },
+      }));
+      setup();
+      await screen.findByText("'hi'");
+      const row = screen.getByText("label").closest("[role=treeitem]")! as HTMLElement;
+      fireEvent.mouseDown(row, { button: 0 });
+      fireEvent.focusIn(row);
+      const event = fireEvent.copy(row);
+      expect(event).toBe(false);
+      await waitFor(() => expect(writeClipboardText).toHaveBeenCalledWith("'hello, world'"));
     });
   });
 

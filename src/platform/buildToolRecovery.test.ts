@@ -84,3 +84,14 @@ it.each([
   result.actions[0]!.run();
   expect(executeAction).toHaveBeenCalledWith("file.settings", "languages.android");
 });
+
+it("offers the Gradle JVM first when a sync's build needs a newer JVM than Gradle runs on", () => {
+  const message =
+    "Gradle runs on Java 17, but this build needs JDK 25 or newer.\n" +
+    "Dependency requires at least JVM runtime version 25. This build uses a Java 17 JVM.";
+  const result = buildToolRecovery(message);
+  expect(result.body).toBe(message);
+  expect(result.actions[0]!.label).toBe("Choose Gradle JVM");
+  result.actions[0]!.run();
+  expect(executeAction).toHaveBeenCalledWith("file.settings", "build.gradle");
+});

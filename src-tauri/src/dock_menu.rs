@@ -4,6 +4,7 @@
 //! menu's current labels and recent lists and needs no refresh. Its items act without a page: the
 //! app may have no window, or only windows that are minimized, hidden or on another Space.
 use crate::{
+    macos::on_active_space,
     menu::{self, MenuState, RenderedItem},
     state::AppState,
     windows,
@@ -14,7 +15,7 @@ use objc2::{
     runtime::{AnyClass, AnyObject, Imp, Sel},
     sel,
 };
-use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem, NSWindow};
+use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
 use objc2_foundation::{NSString, ns_string};
 use std::{
     ffi::CStr,
@@ -124,9 +125,4 @@ fn open_recent(app: &AppHandle, path: PathBuf) {
             tracing::warn!("cannot open the project chosen in the Dock menu: {}", e.message);
         }
     });
-}
-
-fn on_active_space(window: &tauri::WebviewWindow) -> bool {
-    // SAFETY: the pointer is the window's live NSWindow, used on the main thread.
-    window.ns_window().is_ok_and(|w| unsafe { (*w.cast::<NSWindow>()).isOnActiveSpace() })
 }

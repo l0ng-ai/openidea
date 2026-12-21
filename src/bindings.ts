@@ -114,8 +114,11 @@ export const commands = {
 	 *  executable used for sign-in. Probes each install's `--version`.
 	 */
 	agentExecutables: (id: string) => typedError<AgentExecutables, IdeError>(__TAURI_INVOKE("agent_executables", { id })),
-	/**  Sessions of the project on this machine that no task holds yet, newest first. */
-	agentExternalSessions: () => typedError<ExternalSession[], IdeError>(__TAURI_INVOKE("agent_external_sessions")),
+	/**
+	 *  Sessions on this machine that no task holds yet, newest first: those of the open project
+	 *  (`SessionScope::Project`) or every project (`SessionScope::All`).
+	 */
+	agentExternalSessions: (scope: SessionScope) => typedError<ExternalSession[], IdeError>(__TAURI_INVOKE("agent_external_sessions", { scope })),
 	/**  Copies the task's conversation into a new task, up to its first `turns` turns (all when `None`). */
 	agentFork: (task: string, turns: number | null) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_fork", { task, turns })),
 	/**
@@ -371,6 +374,10 @@ export const commands = {
 	 *  updated list. `SKILL.md` files are never touched; the default `auto` removes the entry.
 	 */
 	agentSkillsSetMode: (name: string, scope: McpScope, mode: AgentSkillMode) => typedError<AgentSkillState_Serialize[], IdeError>(__TAURI_INVOKE("agent_skills_set_mode", { name, scope, mode })),
+	/**  Stages client-uploaded attachment bytes into a read-only folder on the project host. */
+	agentStageAttachment: (task: string | null, name: string, dataBase64: string) => typedError<AgentStagedAttachment, IdeError>(__TAURI_INVOKE("agent_stage_attachment", { task, name, dataBase64 })),
+	/**  Reads and runs Claude Code's status line on the project host. */
+	agentStatusline: (taskId: string, requestId: RequestId) => typedError<AgentStatusline, IdeError>(__TAURI_INVOKE("agent_statusline", { taskId, requestId })),
 	/**  Stops one of the task's background tasks. */
 	agentStopBackground: (task: string, background: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_stop_background", { task, background })),
 	/**
@@ -475,6 +482,11 @@ export const commands = {
 	 */
 	androidPreviewDownloadJdk: (request: RequestId, onEvent: Channel<InstallEvent>) => typedError<AndroidPreviewStatus, IdeError>(__TAURI_INVOKE("android_preview_download_jdk", { request, onEvent })),
 	/**
+	 *  Parses Compose `ImageVector.Builder` Kotlin files and Android `<vector>` drawable XML files
+	 *  into standalone SVG previews in pure Rust (zero Gradle or JVM required).
+	 */
+	androidPreviewImageVectors: (filePath: string) => typedError<ParsedImageVector[], IdeError>(__TAURI_INVOKE("android_preview_image_vectors", { filePath })),
+	/**
 	 *  Downloads and verifies the pinned layoutlib preview engine (~188 MiB) into `<local_data>/android-preview/engine/<version>/`.
 	 * 
 	 *  Requires a trusted project (or Settings outside a restricted project); stops all running preview
@@ -538,7 +550,7 @@ export const commands = {
 	 *  Snapshot of process memory and subsystem sizes, summed over all projects.
 	 *  Async: the process walk runs on the blocking pool, not the main thread.
 	 */
-	appMetrics: () => typedError<AppMetrics, IdeError>(__TAURI_INVOKE("app_metrics")),
+	appMetrics: () => typedError<AppMetrics_Serialize, IdeError>(__TAURI_INVOKE("app_metrics")),
 	/**  Quits: closes every window in parallel, each of which runs its own unsaved-changes check. */
 	appQuit: () => __TAURI_INVOKE<void>("app_quit"),
 	/**
@@ -559,7 +571,7 @@ export const commands = {
 	appUpdateWindowReady: (ready: boolean, systemLocale: string) => typedError<null, IdeError>(__TAURI_INVOKE("app_update_window_ready", { ready, systemLocale })),
 	/**  Applies a (previewed) workspace edit, e.g. after rename confirmation. */
 	applyWorkspaceEdit: (edit: WorkspaceEdit) => typedError<null, IdeError>(__TAURI_INVOKE("apply_workspace_edit", { edit })),
-	/**  ASP.NET Core route sources (controllers, Minimal APIs, Razor Pages) for the request-path index. */
+	/**  Every ASP.NET Core route source of the project, for the request-path index. */
 	aspnetRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("aspnet_route_sources")),
 	/**  `type_name` (at `member`, when given) decompiled to a read-only C# file, or IL with `il`. */
 	assemblyDecompile: (request: RequestId, path: string, typeName: string, member: string | null, il: boolean) => typedError<DecompiledType, IdeError>(__TAURI_INVOKE("assembly_decompile", { request, path, typeName, member, il })),
@@ -707,8 +719,10 @@ export const commands = {
 	 *  or which tool is missing.
 	 */
 	coveragePrepare: (config: RunConfig_Deserialize) => typedError<CoveragePrepared_Serialize, IdeError>(__TAURI_INVOKE("coverage_prepare", { config })),
-	/**  Cucumber feature files and step definition files, for step navigation. */
+	/**  Every Cucumber source of the project (its folder and the content roots outside it). */
 	cucumberSources: () => typedError<StepSource[], IdeError>(__TAURI_INVOKE("cucumber_sources")),
+	/**  The Cucumber sources among `paths`, without walking the project. */
+	cucumberSourcesFor: (paths: string[]) => typedError<StepSource[], IdeError>(__TAURI_INVOKE("cucumber_sources_for", { paths })),
 	dbApplyEdits: (id: string, schema: string, table: string, edits: DbRowEdit[]) => typedError<number | null, IdeError>(__TAURI_INVOKE("db_apply_edits", { id, schema, table, edits })),
 	dbApproveDucklakeSource: (source: DataSource_Deserialize) => typedError<null, IdeError>(__TAURI_INVOKE("db_approve_ducklake_source", { source })),
 	/**  Records the exact helper and destination reviewed in the local data-source dialog. */
@@ -784,7 +798,7 @@ export const commands = {
 	dbSetSshSecret: (id: string, secret: string | null, save: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_set_ssh_secret", { id, secret, save })),
 	dbSourceFolders: () => typedError<DbSourceFolder_Serialize[], IdeError>(__TAURI_INVOKE("db_source_folders")),
 	dbSources: () => typedError<DataSource_Serialize[], IdeError>(__TAURI_INVOKE("db_sources")),
-	dbStatements: (id: string, text: string, from: number, to: number) => typedError<SqlStatement[], IdeError>(__TAURI_INVOKE("db_statements", { id, text, from, to })),
+	dbStatements: (id: string, text: string, from: number, to: number, request: number | null) => typedError<SqlStatement[], IdeError>(__TAURI_INVOKE("db_statements", { id, text, from, to, request })),
 	dbTableDetails: (id: string, schema: string, table: string) => typedError<DbTableDetails, IdeError>(__TAURI_INVOKE("db_table_details", { id, schema, table })),
 	dbTableGrants: (id: string, schema: string, table: string) => typedError<DbTableGrant[], IdeError>(__TAURI_INVOKE("db_table_grants", { id, schema, table })),
 	dbTablePage: (request: RequestId, id: string, schema: string, table: string, filter: string | null, sort: DbSortKey[], offset: number, limit: number) => typedError<DbTablePage, IdeError>(__TAURI_INVOKE("db_table_page", { request, id, schema, table, filter, sort, offset, limit })),
@@ -1132,10 +1146,20 @@ export const commands = {
 	 *  window opens projects with it), so no trust check.
 	 */
 	fileDialogNeedsGtk: () => __TAURI_INVOKE<boolean>("file_dialog_needs_gtk"),
+	/**  Trusts file `path` (with `folder`, its whole folder) or takes that trust back. */
+	fileTrustSet: (path: string, trusted: boolean, folder: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("file_trust_set", { path, trusted, folder })),
+	/**  Whether file `path`, open without a project, may use language servers and external formatters. */
+	fileTrustStatus: (path: string) => __TAURI_INVOKE<boolean>("file_trust_status", { path }),
 	/**  Folders holding indexed files, for `@` references. */
 	findDirs: (query: string, limit: number) => typedError<FileMatch[], IdeError>(__TAURI_INVOKE("find_dirs", { query, limit })),
 	findFiles: (query: string, limit: number) => typedError<FileMatch[], IdeError>(__TAURI_INVOKE("find_files", { query, limit })),
 	findFilesNamed: (name: string) => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("find_files_named", { name })),
+	/**
+	 *  Entries of the library archives among `roots` (`<archive>!`, or a folder inside one such as the
+	 *  JDK's `src.zip!/java.base`) matching a Files query, scored like project files: up to `limit` other
+	 *  files, then up to `limit` `.class` entries.
+	 */
+	findLibraryFiles: (roots: IpcPath[], query: string, limit: number) => typedError<FileMatch[], IdeError>(__TAURI_INVOKE("find_library_files", { roots, query, limit })),
 	findSymbols: (query: string, filter: SymbolFilter, limit: number) => typedError<SymbolMatch[], IdeError>(__TAURI_INVOKE("find_symbols", { query, filter, limit })),
 	/**  Index symbols named exactly one of `names` inside `within` (an agent task's folder). */
 	findSymbolsNamed: (names: string[], within: IpcPath) => typedError<SymbolMatch[], IdeError>(__TAURI_INVOKE("find_symbols_named", { names, within })),
@@ -1200,6 +1224,11 @@ export const commands = {
 	fsFindPackageDir: (roots: string[], name: string, within: string | null) => typedError<string | null, IdeError>(__TAURI_INVOKE("fs_find_package_dir", { roots, name, within })),
 	/**  Whether this host, where the window's file commands run, has a Trash for [`fs_delete`]. */
 	fsHasTrash: () => __TAURI_INVOKE<boolean>("fs_has_trash"),
+	/**
+	 *  Width and height an image file is shown at, from the file's head only; null when the head
+	 *  doesn't tell (SVG, formats not decoded here, damaged files).
+	 */
+	fsImageSize: (path: string) => typedError<[number, number] | null, IdeError>(__TAURI_INVOKE("fs_image_size", { path })),
 	/**
 	 *  Opens a project file with its default application (Office, PDF readers). The checks run here,
 	 *  in the backend, instead of widening the webview's opener permissions: the window must be a
@@ -1310,24 +1339,29 @@ export const commands = {
 	 *  Snapshot of host-wide resource counters (CPU, memory, network, disk) and, when
 	 *  `include_processes` is true, the process breakdown of OpenIDEA and top host processes.
 	 */
-	hostMetrics: (includeProcesses: boolean) => typedError<HostMetrics, IdeError>(__TAURI_INVOKE("host_metrics", { includeProcesses })),
+	hostMetrics: (includeProcesses: boolean) => typedError<HostMetrics_Serialize, IdeError>(__TAURI_INVOKE("host_metrics", { includeProcesses })),
 	/**
 	 *  Convert to cURL and Copy: request `index` of `text` (the editor buffer of `path`), with
 	 *  the variables of `env` substituted, as a cURL command.
 	 */
-	httpCurl: (path: string | null, text: string, index: number, env: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("http_curl", { path, text, index, env })),
+	httpCurl: (path: string | null, text: string, index: number, env: string | null, envDir: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("http_curl", { path, text, index, env, envDir })),
 	/**
 	 *  The environment file for the request file `path` (`is_private`: the private one): the nearest
-	 *  existing one, else a new one next to it.
+	 *  existing one, else a new one next to it (or in `env_dir` when selected).
 	 */
-	httpEnvironmentFile: (path: IpcPath, isPrivate: boolean) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("http_environment_file", { path, isPrivate })),
+	httpEnvironmentFile: (path: IpcPath, isPrivate: boolean, envDir: string | null) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("http_environment_file", { path, isPrivate, envDir })),
+	/**
+	 *  Environment sources discovered for `path` (from its folder up to the containing scratch mount
+	 *  or project root), ordered nearest first.
+	 */
+	httpEnvironmentSources: (path: string | null) => typedError<HttpEnvironmentSource[], IdeError>(__TAURI_INVOKE("http_environment_sources", { path })),
 	/**  Environment names from the `http-client(.private).env.json` files that apply to `path`. */
-	httpEnvironments: (path: string | null) => typedError<string[], IdeError>(__TAURI_INVOKE("http_environments", { path })),
+	httpEnvironments: (path: string | null, envDir: string | null) => typedError<string[], IdeError>(__TAURI_INVOKE("http_environments", { path, envDir })),
 	/**
 	 *  Sends request `index` of `text` (the editor buffer of `path`) and records
 	 *  the exchange in the response history. Cancel with `cancel_request(request)`.
 	 */
-	httpExecute: (request: RequestId, path: string | null, text: string, index: number, env: string | null, envPath: string | null, overrides: ([string, string])[]) => typedError<HttpExchange_Serialize, IdeError>(__TAURI_INVOKE("http_execute", { request, path, text, index, env, envPath, overrides })),
+	httpExecute: (request: RequestId, path: string | null, text: string, index: number, env: string | null, envPath: string | null, overrides: ([string, string])[], envDir: string | null) => typedError<HttpExchange_Serialize, IdeError>(__TAURI_INVOKE("http_execute", { request, path, text, index, env, envPath, overrides, envDir })),
 	/**  A pasted `curl …` command as `.http` request text; `None` when it isn't one. */
 	httpFromCurl: (command: string) => __TAURI_INVOKE<string | null>("http_from_curl", { command }),
 	httpHistory: () => typedError<HttpHistoryEntry[], IdeError>(__TAURI_INVOKE("http_history")),
@@ -1345,7 +1379,7 @@ export const commands = {
 	 *  (Navigate › Declaration on a variable), private file first. With `env`, only the key a request
 	 *  run in that environment reads.
 	 */
-	httpVariableDefinitions: (path: IpcPath, name: string, env: string | null) => typedError<Location[], IdeError>(__TAURI_INVOKE("http_variable_definitions", { path, name, env })),
+	httpVariableDefinitions: (path: IpcPath, name: string, env: string | null, envDir: string | null) => typedError<Location[], IdeError>(__TAURI_INVOKE("http_variable_definitions", { path, name, env, envDir })),
 	indexFileExtensions: () => typedError<ExtensionCount[], IdeError>(__TAURI_INVOKE("index_file_extensions")),
 	indexSetPaused: (id: TaskId, paused: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("index_set_paused", { id, paused })),
 	indexStatus: () => typedError<IndexStatus_Serialize, IdeError>(__TAURI_INVOKE("index_status")),
@@ -1677,7 +1711,10 @@ export const commands = {
 	 */
 	lspResolveLibrarySource: (path: string) => typedError<LibrarySourceDocument, IdeError>(__TAURI_INVOKE("lsp_resolve_library_source", { path })),
 	lspRestart: (server: ServerId) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_restart", { server })),
-	/**  Restarts the language servers named `name` in every open project (after a tool update). */
+	/**
+	 *  Restarts the language servers named `name` in every open project, so a tool installed or
+	 *  updated from one window is what all of them run (not only that window's project).
+	 */
 	lspRestartNamed: (name: string) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_restart_named", { name })),
 	/**  Puts the working copy back on `path`'s servers when a revision pane goes away, so the pane's session never outlives it (a file nobody else has open closes with the pane and needs no restore). */
 	lspRestoreRevision: (path: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("lsp_restore_revision", { path })),
@@ -1950,6 +1987,8 @@ export const commands = {
 	 *  no project or content root has it.
 	 */
 	navResolveModule: (name: string, from: IpcPath) => typedError<string | null, IdeError>(__TAURI_INVOKE("nav_resolve_module", { name, from })),
+	/**  Every Express / Fastify / NestJS / Koa / Hono route source of the project, for the request-path index. */
+	nodeRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("node_route_sources")),
 	notebookCellDocs: (id: string) => typedError<NotebookCellDoc[], IdeError>(__TAURI_INVOKE("notebook_cell_docs", { id })),
 	notebookClose: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("notebook_close", { id })),
 	/**
@@ -2016,7 +2055,7 @@ export const commands = {
 	p4Workspaces: () => typedError<P4WorkspaceInfo[], IdeError>(__TAURI_INVOKE("p4_workspaces")),
 	/**  Files and folders that continue `prefix`, a path being typed in `from`. */
 	pathCompletions: (from: IpcPath, prefix: string) => typedError<PathCompletion[], IdeError>(__TAURI_INVOKE("path_completions", { from, prefix })),
-	/**  Laravel and Symfony route sources for the request-path index of Search Everywhere. */
+	/**  Every Laravel / Symfony route source of the project, for the request-path index. */
 	phpRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("php_route_sources")),
 	/**  Deletes figures the Plots tool window dropped; only figures in this project's plots folder. */
 	plotsDelete: (paths: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("plots_delete", { paths })),
@@ -2254,6 +2293,8 @@ export const commands = {
 	 *  which new windows open in before their page loads.
 	 */
 	pluginSetThemeFrame: (color: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_set_theme_frame", { color })),
+	/**  The light/dark appearance of the active theme that plugin code reads with `ui.appearance()`. */
+	pluginSetUiAppearance: (appearance: Appearance) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_set_ui_appearance", { appearance })),
 	/**  The UI language (BCP 47) that plugin code reads with `ui.locale()`. */
 	pluginSetUiLocale: (tag: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_set_ui_locale", { tag })),
 	/**  Writes a package the UI generated (an imported theme); returns the folder for the install page. */
@@ -2329,6 +2370,12 @@ export const commands = {
 	 *  run that is gone, remote, or has no JVM with an attach listener.
 	 */
 	profilerGcBeforeStop: (run: RunId) => typedError<number, IdeError>(__TAURI_INVOKE("profiler_gc_before_stop", { run })),
+	/**
+	 *  Asks the JVM of `run` that records into the JFR `spec`'s file to write the recording now.
+	 *  Stop on Windows ends the process tree at once, before the JVM writes it on exit; elsewhere
+	 *  Stop lets the JVM exit and this does nothing. Returns whether the recording was written.
+	 */
+	profilerJfrDumpBeforeStop: (run: RunId, spec: ProfileSpec) => typedError<boolean, IdeError>(__TAURI_INVOKE("profiler_jfr_dump_before_stop", { run, spec })),
 	/**  How to run `config` under a profiler, or which profiler is missing. */
 	profilerPrepare: (config: RunConfig_Deserialize, mode: ProfileMode) => typedError<ProfilePrepared_Serialize, IdeError>(__TAURI_INVOKE("profiler_prepare", { config, mode })),
 	/**  The project open in this window (a settings window: its parent's), if any. */
@@ -2416,7 +2463,7 @@ export const commands = {
 	/**  Lines every install from this manifest starts with (its indexes, constraints, hash mode). */
 	options: string[],
 } | null, IdeError>(__TAURI_INVOKE("python_requirements", { doc, request })),
-	/**  Flask and FastAPI sources for the request-path index of Search Everywhere. */
+	/**  Every Flask / FastAPI source of the project, for the request-path index. */
 	pythonRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("python_route_sources")),
 	/**  Recently opened files, most recent first (⌘E). */
 	recentFiles: () => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("recent_files")),
@@ -3022,7 +3069,10 @@ export const commands = {
 	spellSaveToDictionary: (dictionary: string, word: string) => typedError<string, IdeError>(__TAURI_INVOKE("spell_save_to_dictionary", { dictionary, word })),
 	/**  Replacements for a misspelt `word`, best first (Typo › Change to…). */
 	spellSuggest: (word: string) => typedError<string[], IdeError>(__TAURI_INVOKE("spell_suggest", { word })),
-	/**  Spring Web mapping sources for the request-path index of Search Everywhere. */
+	/**
+	 *  Every Spring / JAX-RS mapping source of the project, for the request-path index. Walks the
+	 *  whole tree, so it runs on the blocking pool.
+	 */
 	springRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("spring_route_sources")),
 	/**  Answers an `IdeEvent::Askpass` prompt (`None`: cancelled); every window drops it. */
 	sshAskpassAnswer: (id: number, answer: string | null, remember: boolean) => __TAURI_INVOKE<void>("ssh_askpass_answer", { id, answer, remember }),
@@ -3203,6 +3253,8 @@ export const commands = {
 	 *  already registered to another app. Empty everywhere but Windows.
 	 */
 	systemProbeHotkeys: (combos: string[]) => typedError<string[], IdeError>(__TAURI_INVOKE("system_probe_hotkeys", { combos })),
+	/**  The agent CLIs (`claude`, `codex`, …) reading input in this window's terminals right now. */
+	termAgents: () => typedError<TerminalAgent[], IdeError>(__TAURI_INVOKE("term_agents")),
 	/**
 	 *  Reattaches to an existing terminal session `id`, returning its buffered output
 	 *  and streaming subsequent chunks to `on_output`.
@@ -3237,6 +3289,12 @@ export const commands = {
 	termSpawn: (options: TerminalOptions, onOutput: Channel<string>) => typedError<TerminalInfo, IdeError>(__TAURI_INVOKE("term_spawn", { options, onOutput })),
 	termStoreImage: (id: TerminalId, data: IpcBytes, mime: string) => typedError<string, IdeError>(__TAURI_INVOKE("term_store_image", { id, data, mime })),
 	termWrite: (id: TerminalId, data: string) => typedError<null, IdeError>(__TAURI_INVOKE("term_write", { id, data })),
+	/**
+	 *  Highlighting of a text that is not an open document (a diff side, another revision), as
+	 *  an editor of `path` colours it: the language detected for `path` and the text's first
+	 *  line, then its grammar, a plugin's syntax provider or the built-in parser.
+	 */
+	textHighlights: (path: string, text: string) => typedError<SyntaxHighlights, IdeError>(__TAURI_INVOKE("text_highlights", { path, text })),
 	/**
 	 *  Settings › Toolchains: which executable each tool of `toolchain` resolves to, and its version.
 	 *  Only `--version` runs; the settings are IDE-wide, so no project needs to be trusted.
@@ -4291,6 +4349,10 @@ export type AgentCapabilities_Deserialize = {
 	contextUsage?: boolean,
 	/**  The live session can report account usage without sending a prompt. */
 	usageLimits?: boolean,
+	/**  Audio in messages (`promptCapabilities.audio`). */
+	audio?: boolean,
+	/**  Native document attachments (e.g. PDF document blocks or document blobs). */
+	documents?: boolean,
 };
 
 /**
@@ -4312,6 +4374,10 @@ export type AgentCapabilities_Serialize = {
 	contextUsage: boolean,
 	/**  The live session can report account usage without sending a prompt. */
 	usageLimits?: boolean,
+	/**  Audio in messages (`promptCapabilities.audio`). */
+	audio?: boolean,
+	/**  Native document attachments (e.g. PDF document blocks or document blobs). */
+	documents?: boolean,
 };
 
 /**
@@ -5778,6 +5844,8 @@ export type AgentSettings_Deserialize = {
 	showUsageLimits?: boolean,
 	/**  What the session has cost so far, as the agent reports it. */
 	showCost?: boolean,
+	/**  Run the statusLine command from Claude Code settings and show its output. */
+	showClaudeStatusLine?: boolean,
 	/**  Streaming text is revealed at a steady pace rather than chunk by chunk. */
 	smoothText?: boolean,
 	/**  Conversations and the composer expand to the full width of the pane instead of staying in a centred column. */
@@ -5890,6 +5958,8 @@ export type AgentSettings_Serialize = {
 	showUsageLimits: boolean,
 	/**  What the session has cost so far, as the agent reports it. */
 	showCost: boolean,
+	/**  Run the statusLine command from Claude Code settings and show its output. */
+	showClaudeStatusLine: boolean,
 	/**  Streaming text is revealed at a steady pace rather than chunk by chunk. */
 	smoothText: boolean,
 	/**  Conversations and the composer expand to the full width of the pane instead of staying in a centred column. */
@@ -6150,6 +6220,14 @@ export type AgentSource = { kind: "builtin" } |
 /**  A newer version the registry offers. */
 update: string | null };
 
+/**  A file staged as a read-only copy in the task's host attachment directory. */
+export type AgentStagedAttachment = {
+	path: IpcPath,
+	name: string,
+	size: number,
+	mimeType: string | null,
+};
+
 export type AgentStatus = 
 /**  Creating the worktree / starting the agent. */
 "starting" | "running" | 
@@ -6159,6 +6237,11 @@ export type AgentStatus =
 "ready" | "failed" | 
 /**  The account's usage limit was reached; the conversation can go on once it resets. */
 "limited" | "archived";
+
+export type AgentStatusline = {
+	text: string | null,
+	refreshIntervalSeconds: number | null,
+};
 
 /**  What a subagent is doing, as its parent reports it. */
 export type AgentSubagentStatus = "running" | 
@@ -6833,7 +6916,9 @@ export type AppInfo = {
 	windowButtons: WindowButtonLayout,
 };
 
-export type AppMetrics = {
+export type AppMetrics = AppMetrics_Serialize | AppMetrics_Deserialize;
+
+export type AppMetrics_Deserialize = {
 	/**  Resident memory of the backend process (the WebView runs in its own processes). */
 	rssBytes: number | null,
 	/**
@@ -6859,8 +6944,40 @@ export type AppMetrics = {
 	 *  each language server (with its child processes), debug adapters, Run
 	 *  processes and terminals.
 	 */
-	memory: ProcessMemory[],
+	memory: ProcessMemory_Deserialize[],
 };
+
+export type AppMetrics_Serialize = {
+	/**  Resident memory of the backend process (the WebView runs in its own processes). */
+	rssBytes: number | null,
+	/**
+	 *  Bytes allocated through malloc in the backend process (macOS only; there
+	 *  is no garbage-collected heap).
+	 */
+	heapBytes: number | null,
+	/**  Physical memory of the machine. */
+	totalMemoryBytes: number | null,
+	uptimeMs: number | null,
+	startup: StartupMetrics,
+	/**  Open projects (windows with a project). */
+	projects: number,
+	openDocuments: number,
+	indexFiles: number,
+	indexSymbols: number,
+	indexing: boolean,
+	/**  Language server processes that are starting or running. */
+	languageServers: number,
+	syntax: SyntaxCacheStats,
+	/**
+	 *  Footprint per process group: the backend and its WebView processes,
+	 *  each language server (with its child processes), debug adapters, Run
+	 *  processes and terminals.
+	 */
+	memory: ProcessMemory_Serialize[],
+};
+
+/**  Whether the IDE window is light or dark, as `ui.appearance()` reports it. */
+export type Appearance = "light" | "dark";
 
 export type AppearanceSettings = AppearanceSettings_Serialize | AppearanceSettings_Deserialize;
 
@@ -7744,6 +7861,33 @@ export type BuildSettings = {
 	 */
 	javacOptions?: string,
 };
+
+/**
+ *  The sync of one Gradle build, as the Build tool window's Sync tab shows it: when it started,
+ *  its steps, and how it ended.
+ */
+export type BuildSyncEvent = 
+/**  The build's sync began. `name` is its root project's name. */
+{ kind: "started"; name: string; startedAtMs: number } | 
+/**  A step began: waiting for another build, loading the tasks, configuring a project. */
+{ kind: "step"; title: string } | { kind: "finished"; durationMs: number; outcome: BuildSyncOutcome };
+
+/**
+ *  One failure of a sync: Gradle's `* What went wrong:` section, with its stack trace when Gradle
+ *  printed one (`--stacktrace`, `org.gradle.logging.stacktrace`).
+ */
+export type BuildSyncFailure = {
+	/**  The innermost cause, one line: "Dependency requires at least JVM runtime version 25. …". */
+	cause: string,
+	/**  The whole section, then the stack trace. */
+	detail: string,
+	/**  "Gradle runs on Java 17, but this build needs JDK 25 or newer.", when the failure says so. */
+	hint: string | null,
+};
+
+export type BuildSyncOutcome = { status: "succeeded" } | 
+/**  At least one failure, in the order the build tool reported them. */
+{ status: "failed"; failures: BuildSyncFailure[] } | { status: "cancelled" };
 
 export type BuildSystem = "maven" | "gradle" | "cargo" | "go" | "typescript" | "cmake" | "dotnet" | "sbt" | 
 /**  A Java project without a build tool, compiled from its Project Structure. */
@@ -9303,9 +9447,18 @@ export type DataSource_Serialize = {
 export type DatabaseOutputDestination = "databaseOutput" | "services";
 
 /**  Database settings: Data Editor and Viewer, Query Execution and SQL Resolution Scopes. */
-export type DatabaseSettings = {
+export type DatabaseSettings = DatabaseSettings_Serialize | DatabaseSettings_Deserialize;
+
+/**  Database settings: Data Editor and Viewer, Query Execution and SQL Resolution Scopes. */
+export type DatabaseSettings_Deserialize = {
 	/**  Data grids shade every second row (IDEA's Data Editor and Viewer › Alternate row colors). */
 	alternateRowColors?: boolean,
+	/**  Data grids shade numeric cells by value (IDEA's Table Color Mapping). */
+	tableColorMapping?: TableColorMapping,
+	/**  The range a value is placed in for Table Color Mapping. */
+	tableColorMappingScope?: TableColorMappingScope,
+	/**  Table Color Mapping also shades the cells of boolean columns (IDEA's Color Boolean Columns). */
+	colorBooleanColumns?: boolean,
 	/**
 	 *  A console's result sets show under the statements that produced them, in the editor,
 	 *  instead of in the output window's result tabs.
@@ -9321,6 +9474,33 @@ export type DatabaseSettings = {
 	globalSqlDialect?: SqlFileDialect | null,
 	projectSqlDialect?: SqlFileDialect | null,
 	sqlDialectRules?: SqlDialectRule[],
+};
+
+/**  Database settings: Data Editor and Viewer, Query Execution and SQL Resolution Scopes. */
+export type DatabaseSettings_Serialize = {
+	/**  Data grids shade every second row (IDEA's Data Editor and Viewer › Alternate row colors). */
+	alternateRowColors: boolean,
+	/**  Data grids shade numeric cells by value (IDEA's Table Color Mapping). */
+	tableColorMapping: TableColorMapping,
+	/**  The range a value is placed in for Table Color Mapping. */
+	tableColorMappingScope: TableColorMappingScope,
+	/**  Table Color Mapping also shades the cells of boolean columns (IDEA's Color Boolean Columns). */
+	colorBooleanColumns: boolean,
+	/**
+	 *  A console's result sets show under the statements that produced them, in the editor,
+	 *  instead of in the output window's result tabs.
+	 */
+	inEditorResults: boolean,
+	/**  The tool window that receives SQL query output and plans. */
+	outputDestination: DatabaseOutputDestination,
+	/**
+	 *  Languages & Frameworks › SQL Resolution Scopes: the data source SQL in a file or folder
+	 *  resolves against (completion, inspections, navigation), most specific path first.
+	 */
+	resolutionScopes: SqlResolutionScope[],
+	globalSqlDialect: SqlFileDialect | null,
+	projectSqlDialect: SqlFileDialect | null,
+	sqlDialectRules: SqlDialectRule[],
 };
 
 /**  System Settings › Date Formats (Git log, Local History, blame). */
@@ -10575,7 +10755,10 @@ export type DiffLaunch_Serialize = {
 
 export type DiffLineSide = "left" | "middle" | "right";
 
-/**  Where `open-file-diff-at` scrolls the diff viewer (API 1.24): a zero-based line of one side. */
+/**
+ *  Where `open-file-diff-at` (API 1.24) or `open-review-diff-at` (API 1.25) scrolls the diff
+ *  viewer: a zero-based line of one side.
+ */
 export type DiffPosition = {
 	line: number,
 	side: ReviewSide,
@@ -11811,8 +11994,9 @@ export type ExternalSession = {
 	/**  When the session started, when the transcript names it; else unknown. */
 	createdMs: number | null,
 	/**
-	 *  Another live process (VS Code, a terminal Copilot CLI) has it open: importing would let two
-	 *  apps write the same session, so forking a copy is the safe choice.
+	 *  Another live process (VS Code, a terminal Copilot CLI, a running Codex or Jcode) has it
+	 *  open: importing would let two apps write the same session, so forking a copy is the safe
+	 *  choice.
 	 */
 	inUse: boolean,
 	/**
@@ -12417,6 +12601,8 @@ export type GeneralSettings = {
 	closeTabsWithWindow?: boolean,
 	/**  Where Open… puts a project while one is open: `ask` | `new` | `same` | `attach`. */
 	openProjectIn?: string,
+	/**  macOS: Next / Previous Window skip windows on other desktops (Spaces). */
+	cycleWindowsOnCurrentDesktop?: boolean,
 	/**  What closing a remote development window does with its backend: `ask` | `keep` | `stop`. */
 	closeRemoteWindow?: string,
 	/**  Initial folder of the Open / Clone dialogs; empty = the OS default. */
@@ -13174,7 +13360,10 @@ export type HistoryTip = {
 };
 
 /**  Snapshot of host-wide CPU, memory, network, disk and process usage. */
-export type HostMetrics = {
+export type HostMetrics = HostMetrics_Serialize | HostMetrics_Deserialize;
+
+/**  Snapshot of host-wide CPU, memory, network, disk and process usage. */
+export type HostMetrics_Deserialize = {
 	/**  Overall CPU utilization across all logical cores (`0..=100`); `null` on the first sample. */
 	cpuPercent: number | null,
 	/**  Logical CPU cores available to this host or container. */
@@ -13200,7 +13389,39 @@ export type HostMetrics = {
 	/**  Uptime of the backend process in milliseconds. */
 	uptimeMs: number | null,
 	/**  OpenIDEA backend, language servers, runs, terminals, debug adapters and agents (`includeProcesses = true`). */
-	processes: ProcessMemory[],
+	processes: ProcessMemory_Deserialize[],
+	/**  Highest-usage processes on the host outside OpenIDEA's own process tree (`includeProcesses = true`). */
+	externalProcesses: HostProcess[],
+};
+
+/**  Snapshot of host-wide CPU, memory, network, disk and process usage. */
+export type HostMetrics_Serialize = {
+	/**  Overall CPU utilization across all logical cores (`0..=100`); `null` on the first sample. */
+	cpuPercent: number | null,
+	/**  Logical CPU cores available to this host or container. */
+	cpuCores: number,
+	/**  Unix 1m, 5m, 15m load averages; `null` on Windows. */
+	loadAverage: [(number | null), (number | null), (number | null)] | null,
+	/**  Host or container memory in use, in bytes. */
+	memoryUsedBytes: number | null,
+	/**  Total physical (or container limit) memory, in bytes. */
+	memoryTotalBytes: number | null,
+	/**  Bytes/s received across non-loopback network interfaces; `null` on the first sample or unsupported OS. */
+	netRxBytesPerSec: number | null,
+	/**  Bytes/s sent across non-loopback network interfaces; `null` on the first sample or unsupported OS. */
+	netTxBytesPerSec: number | null,
+	/**  Bytes/s read from block storage; `null` on the first sample or unsupported OS. */
+	diskReadBytesPerSec: number | null,
+	/**  Bytes/s written to block storage; `null` on the first sample or unsupported OS. */
+	diskWriteBytesPerSec: number | null,
+	/**  Free bytes available to the user on the project volume (or `$HOME` fallback). */
+	diskAvailableBytes: number | null,
+	/**  Total capacity in bytes of the project volume (or `$HOME` fallback). */
+	diskTotalBytes: number | null,
+	/**  Uptime of the backend process in milliseconds. */
+	uptimeMs: number | null,
+	/**  OpenIDEA backend, language servers, runs, terminals, debug adapters and agents (`includeProcesses = true`). */
+	processes: ProcessMemory_Serialize[],
 	/**  Highest-usage processes on the host outside OpenIDEA's own process tree (`includeProcesses = true`). */
 	externalProcesses: HostProcess[],
 };
@@ -13269,6 +13490,21 @@ export type HoverAction = {
 export type HttpEnvironmentChangedEvent = {
 	path: string,
 	environment: string | null,
+};
+
+/**
+ *  One directory along a request file's ancestor chain that holds `http-client.env.json`
+ *  and/or `http-client.private.env.json`.
+ */
+export type HttpEnvironmentSource = {
+	/**  Directory containing this source's environment file(s). */
+	dir: IpcPath,
+	/**  Path relative to the containing mount or project root (e.g. `requests/orders/http-client.env.json`). */
+	label: string,
+	/**  Environment names (excluding `$shared`) from this directory alone, sorted. */
+	environments: string[],
+	/**  Parse or read error for this directory's environment file(s), if any. */
+	error: string | null,
 };
 
 /**  One request with its outcome. */
@@ -13439,6 +13675,8 @@ export type IdeEvent_Deserialize =
 oomMessage?: string | null; 
 /**  Local configuration file (`devcontainer.json` or Compose file) that sets the container's limit. */
 oomConfigPath?: string | null }) & { actions?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | ({ type: "projectTrustChanged"; root: IpcPath; trusted: boolean }) & { actions?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
+/**  Trust decisions changed: the files open without a project may have gained or lost it. */
+({ type: "fileTrustChanged" }) & { actions?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**  What the project's Android SDK is, or what it lacks, may have changed (Settings › Android). */
 ({ type: "androidSdkChanged"; root: IpcPath }) & { actions?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**
@@ -13620,6 +13858,8 @@ export type IdeEvent_Serialize =
 oomMessage?: string | null; 
 /**  Local configuration file (`devcontainer.json` or Compose file) that sets the container's limit. */
 oomConfigPath?: string | null }) & { actions?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | ({ type: "projectTrustChanged"; root: IpcPath; trusted: boolean }) & { actions?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
+/**  Trust decisions changed: the files open without a project may have gained or lost it. */
+({ type: "fileTrustChanged" }) & { actions?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**  What the project's Android SDK is, or what it lacks, may have changed (Settings › Android). */
 ({ type: "androidSdkChanged"; root: IpcPath }) & { actions?: never; baseVersion?: never; body?: never; branches?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; entries?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; run?: never; scan?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**
@@ -16066,6 +16306,17 @@ export type McpServerSettings_Deserialize = {
 	 *  own settings only, never a project's.
 	 */
 	disabledTools?: string[],
+	/**
+	 *  Preset controlling whether built-in IDE tools that overlap with CLI agent tools are exposed.
+	 *  Read from the IDE's own settings only, never a project's.
+	 */
+	toolProfile?: McpToolProfile,
+	/**
+	 *  Omit tool groups whose backing features are absent from the project (Database with no data
+	 *  sources, Dev Containers without a `devcontainer.json`, HTTP Client without `.http`/`.rest`
+	 *  files, and Plugin views with no declared views). Read from the IDE's own settings only.
+	 */
+	contextualTools?: boolean,
 };
 
 /**  Agents › MCP Server: agents use the IDE's built-in tools. */
@@ -16120,6 +16371,17 @@ export type McpServerSettings_Serialize = {
 	 *  own settings only, never a project's.
 	 */
 	disabledTools: string[],
+	/**
+	 *  Preset controlling whether built-in IDE tools that overlap with CLI agent tools are exposed.
+	 *  Read from the IDE's own settings only, never a project's.
+	 */
+	toolProfile: McpToolProfile,
+	/**
+	 *  Omit tool groups whose backing features are absent from the project (Database with no data
+	 *  sources, Dev Containers without a `devcontainer.json`, HTTP Client without `.http`/`.rest`
+	 *  files, and Plugin views with no declared views). Read from the IDE's own settings only.
+	 */
+	contextualTools: boolean,
 };
 
 /**  What Settings › Agents › IDE MCP Server shows. */
@@ -16242,6 +16504,17 @@ export type McpServer_Serialize = {
 	registryUrl?: string | null,
 };
 
+/**  Which built-in IDE tools the MCP server exposes before per-tool `disabled_tools` overrides. */
+export type McpToolProfile = 
+/**  Expose all built-in IDE tools (default). */
+"all" | 
+/**
+ *  Expose IDE-exclusive tools (code insight, diagnostics, refactoring, editors, run/debug,
+ *  database, dev containers, HTTP client, automations, plugins) and omit tools that duplicate
+ *  an agent's built-in file, text-search, shell, and Git CLI tools.
+ */
+"ideOnly";
+
 /**  One tool advertised by an MCP server during `tools/list`. */
 export type McpToolSummary = {
 	name: string,
@@ -16309,6 +16582,8 @@ export type MemoryBlock = {
 export type MemoryCategory = 
 /**  The backend and its WebView processes. */
 "app" | "languageServer" | 
+/**  Coding agents (Copilot, Claude Code, Codex, ACP agents…) and their tools/MCP children. */
+"agent" | 
 /**  Debug adapters, Run processes, terminal shells and other children. */
 "process";
 
@@ -17062,6 +17337,21 @@ export type PackageFile = {
 	text: string,
 };
 
+/**  One parsed `ImageVector.Builder(...)` icon discovered in a Kotlin source file. */
+export type ParsedImageVector = {
+	/**  Icon display name (`name = "..."` or enclosing `val`/`fun` identifier). */
+	name: string,
+	/**  1-based source line where the icon declaration or `ImageVector.Builder` starts. */
+	line: number,
+	defaultWidthDp: number | null,
+	defaultHeightDp: number | null,
+	viewportWidth: number | null,
+	viewportHeight: number | null,
+	pathCount: number,
+	/**  Standalone `<svg ...>...</svg>` markup ready for preview rendering. */
+	svg: string,
+};
+
 /**  A file of a partial commit: which of its changes against HEAD to commit. */
 export type PartialCommitFile = PartialCommitFile_Serialize | PartialCommitFile_Deserialize;
 
@@ -17407,7 +17697,9 @@ export type PluginEvent_Deserialize =
 /**  Open two texts in this window's diff viewer. */
 ({ type: "openDiff"; pluginId: string; diff: FileDiff; fileName: string | null; 
 /**  The line the viewer scrolls to (`open-file-diff-at`). */
-at?: DiffPosition | null }) & { actions?: never; arg?: never; args?: never; asText?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; directory?: never; done?: never; environment?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | ({ type: "openReviewDiff"; pluginId: string; session: string; diff: FileDiff; path: string; review: DiffReview }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; root?: never; rules?: never; schema?: never; selection?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
+at?: DiffPosition | null }) & { actions?: never; arg?: never; args?: never; asText?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; directory?: never; done?: never; environment?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | ({ type: "openReviewDiff"; pluginId: string; session: string; diff: FileDiff; path: string; review: DiffReview; 
+/**  The line the viewer scrolls to (`open-review-diff-at`). */
+at?: DiffPosition | null }) & { actions?: never; arg?: never; args?: never; asText?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; root?: never; rules?: never; schema?: never; selection?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  Plugins, their status or their contributions changed: re-fetch `plugin_list`. */
 ({ type: "commandsChanged" }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; pluginId?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  Complete replacement of one plugin's project-scoped decorations. */
@@ -17563,7 +17855,9 @@ export type PluginEvent_Serialize =
 /**  Open two texts in this window's diff viewer. */
 ({ type: "openDiff"; pluginId: string; diff: FileDiff; fileName: string | null; 
 /**  The line the viewer scrolls to (`open-file-diff-at`). */
-at?: DiffPosition | null }) & { actions?: never; arg?: never; args?: never; asText?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; directory?: never; done?: never; environment?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | ({ type: "openReviewDiff"; pluginId: string; session: string; diff: FileDiff; path: string; review: DiffReview }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; root?: never; rules?: never; schema?: never; selection?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
+at?: DiffPosition | null }) & { actions?: never; arg?: never; args?: never; asText?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; directory?: never; done?: never; environment?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | ({ type: "openReviewDiff"; pluginId: string; session: string; diff: FileDiff; path: string; review: DiffReview; 
+/**  The line the viewer scrolls to (`open-review-diff-at`). */
+at?: DiffPosition | null }) & { actions?: never; arg?: never; args?: never; asText?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; root?: never; rules?: never; schema?: never; selection?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  Plugins, their status or their contributions changed: re-fetch `plugin_list`. */
 ({ type: "commandsChanged" }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; pluginId?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  Complete replacement of one plugin's project-scoped decorations. */
@@ -18151,13 +18445,58 @@ export type ProblemSeverity = "info" | "warning" | "error" |
 /**  The refactoring can't run at all; there is no edit. */
 "fatal";
 
+/**
+ *  One process inside a multi-process [`ProcessMemory`] row: either the root
+ *  process's own footprint (`is_self = true`) or a descendant process.
+ */
+export type ProcessChild = ProcessChild_Serialize | ProcessChild_Deserialize;
+
+/**
+ *  One process inside a multi-process [`ProcessMemory`] row: either the root
+ *  process's own footprint (`is_self = true`) or a descendant process.
+ */
+export type ProcessChild_Deserialize = {
+	pid: number,
+	label: string,
+	/**  Short, secret-safe context (e.g. `"MCP"`, crate name, script or subcommand). */
+	detail?: string | null,
+	bytes: number | null,
+	cpuPercent: number | null,
+	/**
+	 *  `true` for the row's own top process (showing its self CPU/memory);
+	 *  `false` for descendant processes.
+	 */
+	isSelf?: boolean,
+};
+
+/**
+ *  One process inside a multi-process [`ProcessMemory`] row: either the root
+ *  process's own footprint (`is_self = true`) or a descendant process.
+ */
+export type ProcessChild_Serialize = {
+	pid: number,
+	label: string,
+	/**  Short, secret-safe context (e.g. `"MCP"`, crate name, script or subcommand). */
+	detail?: string | null,
+	bytes: number | null,
+	cpuPercent: number | null,
+	/**
+	 *  `true` for the row's own top process (showing its self CPU/memory);
+	 *  `false` for descendant processes.
+	 */
+	isSelf?: boolean,
+};
+
 /**  Memory of one row of the breakdown. */
-export type ProcessMemory = {
+export type ProcessMemory = ProcessMemory_Serialize | ProcessMemory_Deserialize;
+
+/**  Memory of one row of the breakdown. */
+export type ProcessMemory_Deserialize = {
 	category: MemoryCategory,
 	label: string,
-	/**  Project, run kind or similar. */
+	/**  Project, task, run kind or similar. */
 	detail: string | null,
-	/**  The row's top process (the language server, run or terminal shell). */
+	/**  The row's top process (the language server, agent, run or terminal shell). */
 	pid: number,
 	/**  Number of processes counted in this row. */
 	processes: number,
@@ -18167,6 +18506,34 @@ export type ProcessMemory = {
 	 *  Monitor's "% CPU"); `None` on the first measurement of every process.
 	 */
 	cpuPercent: number | null,
+	/**
+	 *  Per-process breakdown when `processes > 1` (the root process itself plus
+	 *  its highest-usage descendants). Empty for single-process rows.
+	 */
+	children?: ProcessChild_Deserialize[],
+};
+
+/**  Memory of one row of the breakdown. */
+export type ProcessMemory_Serialize = {
+	category: MemoryCategory,
+	label: string,
+	/**  Project, task, run kind or similar. */
+	detail: string | null,
+	/**  The row's top process (the language server, agent, run or terminal shell). */
+	pid: number,
+	/**  Number of processes counted in this row. */
+	processes: number,
+	bytes: number | null,
+	/**
+	 *  CPU use since the previous measurement, in percent of one core (Activity
+	 *  Monitor's "% CPU"); `None` on the first measurement of every process.
+	 */
+	cpuPercent: number | null,
+	/**
+	 *  Per-process breakdown when `processes > 1` (the root process itself plus
+	 *  its highest-usage descendants). Empty for single-process rows.
+	 */
+	children?: ProcessChild_Serialize[],
 };
 
 export type Profile = {
@@ -18263,6 +18630,11 @@ export type ProfileSpec =
  *  allocation modes the last frame of a JVM stack is the allocated type.
  */
 { kind: "folded"; profiler: string; dir: IpcPath; ext: string; base: IpcPath; jvmRoot: IpcPath | null; mode: ProfileMode } | 
+/**
+ *  The Java Flight Recorder recording the JVM wrote when it exited: CPU samples, or
+ *  allocation samples for [`ProfileMode::Allocations`]. Class frames map to sources below `root`.
+ */
+{ kind: "jfr"; file: IpcPath; root: IpcPath; mode: ProfileMode } | 
 /**
  *  The speedscope JSON `dotnet-trace` wrote: CPU samples of every thread. When the tracer
  *  was ended before it converted (Stop on Windows ends the process tree at once), `tracer`
@@ -19459,6 +19831,7 @@ export type ReviewReply = { kind: "mounted"; value: string } | { kind: "fallback
 	diff: FileDiff,
 	path: string,
 	review: DiffReview,
+	at?: DiffPosition | null,
 } } | { kind: "done" };
 
 export type ReviewRequest = { kind: "open" } | { kind: "render" } | { kind: "preview"; value: ReviewTarget } | { kind: "activate"; value: ReviewTarget } | { kind: "tree"; value: ViewEvent } | { kind: "groupByDirectory"; value: boolean } | { kind: "expandAll" } | { kind: "collapseAll" } | { kind: "locate"; value: string } | { kind: "close" };
@@ -20390,6 +20763,13 @@ export type SessionSchedule_Serialize = {
 	createdMs: number | null,
 };
 
+/**  Which sessions to list: those of the open project, or every session on the machine. */
+export type SessionScope = 
+/**  Sessions that ran in the project (or a folder below it), the default. */
+"project" | 
+/**  Every session on this machine, whatever project it belongs to. */
+"all";
+
 export type Settings = Settings_Serialize | Settings_Deserialize;
 
 export type SettingsImport = SettingsImport_Serialize | SettingsImport_Deserialize;
@@ -20593,7 +20973,7 @@ export type Settings_Deserialize = {
 	/**  Appearance & Behavior › File Colors. */
 	fileColors?: FileColorSettings,
 	/**  Database › Query Execution, Languages & Frameworks › SQL Resolution Scopes. */
-	database?: DatabaseSettings,
+	database?: DatabaseSettings_Deserialize,
 	/**  Settings › Settings Sync (global only, never synced itself). */
 	settingsSync?: SettingsSyncSettings,
 	/**  Tools › Mobile Pairing: the relay servers phones pair through. */
@@ -20680,7 +21060,7 @@ export type Settings_Serialize = {
 	/**  Appearance & Behavior › File Colors. */
 	fileColors: FileColorSettings,
 	/**  Database › Query Execution, Languages & Frameworks › SQL Resolution Scopes. */
-	database: DatabaseSettings,
+	database: DatabaseSettings_Serialize,
 	/**  Settings › Settings Sync (global only, never synced itself). */
 	settingsSync: SettingsSyncSettings,
 	/**  Tools › Mobile Pairing: the relay servers phones pair through. */
@@ -21880,6 +22260,13 @@ export type SyncProgress = {
 	fraction: number | null,
 	/**  One line of the build tool's output; `message` and `fraction` then carry nothing. */
 	line: string | null,
+	/**
+	 *  The Gradle build this progress is about, as `GradleModel::dir` names it in the published
+	 *  model; `None` for Maven and sbt.
+	 */
+	build: string | null,
+	/**  A change in the state of that build's sync: started, a step, finished. */
+	event: BuildSyncEvent | null,
 };
 
 export type SyncStatus = "localOnly" | "remoteOnly" | "localNewer" | "remoteNewer" | 
@@ -21959,7 +22346,33 @@ export type SyntaxForeground = {
 /**  Highlight classes sent to the UI, which maps each onto a Lezer tag. */
 export type SyntaxHighlightKind = "keyword" | "string" | "stringSpecial" | "escape" | "regexp" | "atom" | "number" | "constant" | "comment" | "docComment" | "function" | "functionCall" | "builtin" | "type" | "namespace" | "variable" | "selfVariable" | "property" | "attribute" | "macro" | "label" | "tag" | "operator" | "punctuation" | "parameter" | 
 /**  A shell command name (`pgrep`, a script's own function). */
-"command";
+"command" | 
+/**  A class declaration's name (Scala class). */
+"class" | 
+/**  A trait declaration's name (Scala trait). */
+"trait" | 
+/**  An object declaration's name (Scala object). */
+"object" | 
+/**  An enum declaration's name (Scala enum). */
+"enum" | 
+/**  An enum case's name (Scala enum entry). */
+"enumEntry" | 
+/**  A type alias' name (Scala `type Alias = …`). */
+"typeAlias" | 
+/**  A type parameter's name. */
+"typeParameter" | 
+/**  A `val` (Scala field or top-level value). */
+"val" | 
+/**  A `var` (Scala field or top-level variable). */
+"var" | 
+/**  A local `val`/`var` inside a block. */
+"localVariable" | 
+/**  A name bound by a pattern (`case x =>`). */
+"patternVariable" | 
+/**  An `implicit` parameter (Scala implicit parameter). */
+"implicitParameter" | 
+/**  A tag in a documentation comment (`@param`). */
+"docCommentTag";
 
 /**  Highlighted ranges of a whole document, packed like LSP semantic tokens. */
 export type SyntaxHighlights = {
@@ -22002,6 +22415,23 @@ export type TabBadge = "none" | "neutral" | "accent" | "warning" | "danger" | "s
 /**  Where to open a plugin web tab relative to the active editor group (API 1.23). */
 export type TabPlacement = "active" | "splitLeft" | "splitRight" | "splitBottom" | "besideLeft" | "besideRight" | "besideBottom";
 
+/**
+ *  Table Coloring Options › Table Color Mapping: how data grids shade numeric cells by value. The
+ *  modes of IDEA's table heatmap, which is off until one is picked.
+ */
+export type TableColorMapping = "off" | 
+/**  One colour, strongest at the lowest value and faint at the highest. */
+"sequential" | 
+/**  Two colours, each strongest at its end of the range and gone at the middle. */
+"diverging";
+
+/**  Table Coloring Options › Options: the range a value is placed in. */
+export type TableColorMappingScope = 
+/**  The value's own column (IDEA's Each Column Independently). */
+"column" | 
+/**  All numeric columns of the table (IDEA's Whole Table, its default). */
+"table";
+
 /**  A sortable table's order: the column and the direction. */
 export type TableSort = {
 	column: number,
@@ -22018,6 +22448,14 @@ export type TaskRemote = {
 	/**  The machine's name, as the user knows it. */
 	label: string,
 	/**  The agent's folder there. */
+	cwd: string,
+};
+
+export type TerminalAgent = {
+	id: TerminalId,
+	/**  The CLI's command name (`claude`). */
+	agent: string,
+	/**  The directory it works in, else the one its shell reported. */
 	cwd: string,
 };
 
@@ -22672,6 +23110,11 @@ export type TrustDecisions = {
 	projects: string[],
 	locations: string[],
 	restricted: string[],
+	/**
+	 *  Files trusted on their own, for editing them without a project. They grant nothing to their folder.
+	 *  Optional for the UI: an older server of a remote window doesn't send it.
+	 */
+	files?: string[],
 };
 
 export type TrustStatus = {

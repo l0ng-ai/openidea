@@ -579,6 +579,19 @@ describe("Agents task menu", () => {
     expect(menu).not.toContainEqual(expect.objectContaining({ action: "agents.moveToNewWindow" }));
   });
 
+  it("includes Delete… for non-archived tasks in the phone action sheet, matching desktop", () => {
+    const ready = useAgents.getState().tasks.get("one")!;
+    const running = { ...ready, id: "busy", status: "running" as const };
+    const archived = { ...ready, id: "old", status: "archived" as const };
+    const phoneActions = [{ id: "changes", label: "Show Changes", run: () => {} }];
+    for (const current of [ready, running, archived]) {
+      const menu = taskMenu([current], [], { phoneActions });
+      expect(menu).toContainEqual(
+        expect.objectContaining({ action: "agents.deleteTasks", label: "Delete…", arg: [current.id] }),
+      );
+    }
+  });
+
   it("marks tasks unread, then offers to mark them read", async () => {
     await taskActions.find((action) => action.id === "agents.markTasksUnread")!.run({ ctx: {}, arg: ["one"] });
     expect(useAgents.getState().unread.has("one")).toBe(true);

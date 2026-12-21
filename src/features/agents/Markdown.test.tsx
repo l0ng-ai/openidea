@@ -150,6 +150,35 @@ it.each([
   expect(openExternalUrl).not.toHaveBeenCalled();
 });
 
+it("gives each text block the direction of its first letter outside code, keeping code blocks left to right", () => {
+  const { container } = render(
+    <Markdown
+      text={[
+        "سلام، این یک پیام است.",
+        "",
+        "- `run()` مورد اول",
+        "- second",
+        "",
+        "> نقل قول",
+        "",
+        "```ts",
+        "const a = 1;",
+        "```",
+        "",
+        "English paragraph.",
+      ].join("\n")}
+      cwd="/repo"
+    />,
+  );
+  const dir = (selector: string) => [...container.querySelectorAll(selector)].map((el) => el.getAttribute("dir"));
+  expect(dir("p")).toEqual(["rtl", "rtl", "ltr"]);
+  expect(dir("ul")).toEqual(["rtl"]);
+  expect(dir("li")).toEqual(["rtl", "ltr"]);
+  expect(dir("blockquote")).toEqual(["rtl"]);
+  expect(dir("li > code")).toEqual(["auto"]);
+  expect(dir("pre")).toEqual(["ltr"]);
+});
+
 it("keeps web links external", () => {
   render(<Markdown text="[Website](https://example.com/image.jpg)" cwd="/repo" />);
   fireEvent.click(screen.getByRole("link"));

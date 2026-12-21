@@ -38,6 +38,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("gitattributes", include_str!("../../../languages/gitattributes.toml")),
     ("gdscript", include_str!("../../../languages/gdscript.toml")),
     ("gdshader", include_str!("../../../languages/gdshader.toml")),
+    ("gleam", include_str!("../../../languages/gleam.toml")),
     ("go", include_str!("../../../languages/go.toml")),
     ("gotmpl", include_str!("../../../languages/gotmpl.toml")),
     ("gherkin", include_str!("../../../languages/gherkin.toml")),
@@ -1571,7 +1572,7 @@ mod tests {
     fn templates_spelt_differently_from_the_project_use_framework_modes() {
         let reg = reg();
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join("Develop/shop");
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("Develop/shop");
         std::fs::create_dir_all(root.join("node_modules/@angular/core")).unwrap();
         let template = root.join("apps/myapp/src/app/example.component.html");
         std::fs::create_dir_all(template.parent().unwrap()).unwrap();
@@ -1751,6 +1752,7 @@ mod tests {
             ("main.dart", "dart"),
             ("build.zig", "zig"),
             ("main.odin", "odin"),
+            ("main.gleam", "gleam"),
             ("mix.exs", "elixir"),
             ("Main.hs", "haskell"),
             ("a.ml", "ocaml"),

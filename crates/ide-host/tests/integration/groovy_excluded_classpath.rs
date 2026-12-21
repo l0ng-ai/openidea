@@ -112,7 +112,7 @@ async fn drops_dep(groovy: &Groovy) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pattern_from_the_window_root_leaves_a_nested_projects_classpath() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let (app, module) = (base.join("app"), base.join("app/mod"));
     project(&module);
     ide_workspace::workspace::Workspace::attach(&app, "app", vec![app.clone(), module.clone()]).unwrap();
@@ -126,7 +126,7 @@ async fn a_pattern_from_the_window_root_leaves_a_nested_projects_classpath() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_folder_excluded_from_the_window_leaves_a_nested_projects_classpath() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let (app, module) = (base.join("app"), base.join("app/mod"));
     project(&module);
     ide_workspace::workspace::Workspace::attach(&app, "app", vec![app.clone(), module.clone()]).unwrap();
@@ -147,7 +147,7 @@ async fn a_folder_excluded_from_the_window_leaves_a_nested_projects_classpath() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_folder_excluded_in_an_attached_project_leaves_its_classpath() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let (app, lib) = (base.join("app"), base.join("lib"));
     std::fs::create_dir_all(&app).unwrap();
     project(&lib);
@@ -170,7 +170,7 @@ async fn a_folder_excluded_in_an_attached_project_leaves_its_classpath() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_nested_project_in_an_excluded_folder_leaves_the_classpath_whole() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let (app, module) = (base.join("app"), base.join("app/modules/mod"));
     project(&module);
     ide_workspace::workspace::Workspace::attach(&app, "app", vec![app.clone(), module.clone()]).unwrap();
@@ -188,7 +188,7 @@ async fn a_nested_project_in_an_excluded_folder_leaves_the_classpath_whole() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_project_in_a_folder_the_window_skips_keeps_its_own_classpath() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     // An agent worktree the window excludes and git ignores, attached as a project of its own.
     let (app, feature) = (base.join("app"), base.join("app/.worktrees/feature"));
     project(&feature);

@@ -1151,6 +1151,8 @@ pub(super) struct Shared {
     pub registry: Arc<ide_extension::ExtensionRegistry>,
     /// The UI language the windows report (BCP 47).
     pub locale: RwLock<String>,
+    /// The light/dark appearance of the windows' theme.
+    pub appearance: RwLock<ide_plugin::Appearance>,
     /// Active HTTP Client environment per window: window -> (file_path -> env_name, plus "" -> last active).
     pub http_environments: RwLock<HashMap<String, HashMap<String, String>>>,
     /// (plugin, window) → the log tabs its code opened there, oldest first:
@@ -1203,6 +1205,7 @@ impl Shared {
             ui,
             registry,
             locale: RwLock::new("en".into()),
+            appearance: RwLock::default(),
             http_environments: RwLock::default(),
             sink: sink.clone(),
             websockets: super::websocket::WebSocketHub::new(sink.clone()),
@@ -2226,8 +2229,8 @@ fn project_subdirectory(root: &Path, cwd: &str) -> Result<PathBuf, HostError> {
     if relative.is_absolute() || relative.has_root() {
         return Err(invalid("must be relative to the project root"));
     }
-    let base = dunce::canonicalize(root).map_err(|_| invalid("the project root is gone"))?;
-    let dir = dunce::canonicalize(base.join(relative)).map_err(|_| invalid("no such directory"))?;
+    let base = ide_core::canonicalize(root).map_err(|_| invalid("the project root is gone"))?;
+    let dir = ide_core::canonicalize(base.join(relative)).map_err(|_| invalid("no such directory"))?;
     if !dir.starts_with(&base) {
         return Err(invalid("outside the project"));
     }
@@ -2886,8 +2889,9 @@ impl HostApi for PluginApi {
         key: String,
         path: &str,
         review: &ide_plugin::DiffReview,
+        standalone: bool,
     ) -> Result<String, HostError> {
-        self.shared.register_diff_review(self.id(), client, diff, key, path, review)
+        self.shared.register_diff_review(self.id(), client, diff, key, path, review, standalone)
     }
 
     fn show_diff_review(
@@ -2897,10 +2901,11 @@ impl HostApi for PluginApi {
         diff: ide_plugin::FileDiff,
         path: String,
         review: ide_plugin::DiffReview,
+        at: Option<ide_plugin::DiffPosition>,
     ) {
         self.shared.sink.emit(
             Some(client),
-            PluginEvent::OpenReviewDiff { plugin_id: self.id().into(), session, diff, path, review },
+            PluginEvent::OpenReviewDiff { plugin_id: self.id().into(), session, diff, path, review, at },
         );
     }
 
@@ -3534,14 +3539,11 @@ impl HostApi for PluginApi {
                 let Some(decl) = decls.first().map(|i| &i.decl) else {
                     return Err(HostError::NotFound("the plugin declares no [contributes.settings]".into()));
                 };
-                if let Some(page) = &page {
-                    let pages = decl.get("pages").and_then(|p| p.as_array());
-                    if !pages.is_some_and(|ps| ps.iter().any(|p| p.get("id").and_then(|id| id.as_str()) == Some(page)))
-                    {
-                        return Err(HostError::NotFound(format!("the plugin declares no settings page {page:?}")));
-                    }
-                }
-                (page, false)
+                let resolved = match page {
+                    None => None,
+                    Some(raw) => Some(resolve_settings_page_target(decl, &raw)?),
+                };
+                (resolved, false)
             }
         };
         self.shared
@@ -4301,6 +4303,10 @@ impl HostApi for PluginApi {
 
     fn websocket_send(&self, connection: u64, bytes: Vec<u8>) -> Result<(), HostError> {
         self.shared.websockets.send(self.id(), connection, bytes).map_err(HostError::Failed)
+    }
+
+    fn websocket_send_text(&self, connection: u64, text: String) -> Result<(), HostError> {
+        self.shared.websockets.send_text(self.id(), connection, text).map_err(HostError::Failed)
     }
 
     fn websocket_drain(&self, connection: u64, limit: usize) -> Result<ide_plugin::WebSocketBatch, HostError> {
@@ -5099,6 +5105,10 @@ impl HostApi for PluginApi {
         self.shared.locale.read().clone()
     }
 
+    fn appearance(&self) -> ide_plugin::Appearance {
+        *self.shared.appearance.read()
+    }
+
     fn http_environment(&self, client: Option<&str>, path: Option<&str>) -> Option<String> {
         // Only the calling window's own selection: another window's file may share the path.
         let map = self.shared.http_environments.read();
@@ -5159,11 +5169,11 @@ impl HostApi for PluginApi {
         ide_vfs::create_private_dir(&data).map_err(failed)?;
         let files = data.join("files");
         ide_vfs::create_private_dir(&files).map_err(failed)?;
-        dunce::canonicalize(files).map_err(failed)
+        ide_core::canonicalize(files).map_err(failed)
     }
 
     fn install_dir(&self) -> Result<PathBuf, HostError> {
-        dunce::canonicalize(&self.pkg.dir).map_err(failed)
+        ide_core::canonicalize(&self.pkg.dir).map_err(failed)
     }
 
     fn read_text_file(&self, real: &Path, max: usize) -> Result<String, HostError> {
@@ -5660,6 +5670,55 @@ fn flatten_outline_symbols(
     }
 }
 
+fn has_setting_key(properties: Option<&serde_json::Value>, key: &str) -> bool {
+    properties
+        .and_then(|p| p.as_array())
+        .is_some_and(|props| props.iter().any(|p| p.get("key").and_then(|k| k.as_str()) == Some(key)))
+}
+
+/// Validates and normalizes `settings.open(page)` targets:
+/// - `"<page>"`: a declared `[[contributes.settings.pages]]` id.
+/// - `"#<key>"`: a declared setting key on a single-page plugin, or resolved to the sub-page
+///   that owns `<key>` on a multi-page plugin (`"<page>#<key>"`).
+/// - `"<page>#<key>"`: a declared setting key on the named sub-page.
+fn resolve_settings_page_target(decl: &serde_json::Value, raw: &str) -> Result<String, HostError> {
+    let pages = decl.get("pages").and_then(|p| p.as_array()).map(Vec::as_slice).unwrap_or(&[]);
+    let (page_id, focus_key) = match raw.split_once('#') {
+        Some((p, f)) => (p, Some(f)),
+        None => (raw, None),
+    };
+    if let Some(key) = focus_key {
+        if key.is_empty() {
+            return Err(HostError::NotFound(format!("the plugin declares no setting {key:?}")));
+        }
+        if page_id.is_empty() {
+            if pages.is_empty() {
+                if has_setting_key(decl.get("properties"), key) {
+                    return Ok(format!("#{key}"));
+                }
+                return Err(HostError::NotFound(format!("the plugin declares no setting {key:?}")));
+            }
+            if let Some(owner) = pages.iter().find(|p| has_setting_key(p.get("properties"), key))
+                && let Some(owner_id) = owner.get("id").and_then(|id| id.as_str())
+            {
+                return Ok(format!("{owner_id}#{key}"));
+            }
+            return Err(HostError::NotFound(format!("the plugin declares no setting {key:?}")));
+        }
+        let Some(page_decl) = pages.iter().find(|p| p.get("id").and_then(|id| id.as_str()) == Some(page_id)) else {
+            return Err(HostError::NotFound(format!("the plugin declares no settings page {page_id:?}")));
+        };
+        if !has_setting_key(page_decl.get("properties"), key) {
+            return Err(HostError::NotFound(format!("settings page {page_id:?} declares no setting {key:?}")));
+        }
+        return Ok(format!("{page_id}#{key}"));
+    }
+    if !pages.iter().any(|p| p.get("id").and_then(|id| id.as_str()) == Some(page_id)) {
+        return Err(HostError::NotFound(format!("the plugin declares no settings page {page_id:?}")));
+    }
+    Ok(page_id.to_owned())
+}
+
 fn map_lsp_err(e: ide_core::IdeError) -> HostError {
     use ide_core::error::ErrorKind;
     match e.kind {
@@ -5668,5 +5727,43 @@ fn map_lsp_err(e: ide_core::IdeError) -> HostError {
         ErrorKind::Cancelled => HostError::Cancelled,
         ErrorKind::PermissionDenied => HostError::Denied(e.message),
         _ => HostError::Failed(e.message),
+    }
+}
+
+#[cfg(test)]
+mod open_settings_tests {
+    use super::*;
+
+    #[test]
+    fn resolves_single_page_and_multi_page_setting_focus_targets() {
+        let single_page = serde_json::json!({
+            "title": "Slack",
+            "properties": [
+                { "key": "workspaceHost", "title": "Workspace Host" },
+                { "key": "defaultChatFontSize", "title": "Default Chat Font Size" }
+            ],
+            "pages": []
+        });
+        assert_eq!(resolve_settings_page_target(&single_page, "#defaultChatFontSize").unwrap(), "#defaultChatFontSize");
+        assert!(resolve_settings_page_target(&single_page, "#missingKey").is_err());
+        assert!(resolve_settings_page_target(&single_page, "#").is_err());
+        assert!(resolve_settings_page_target(&single_page, "general").is_err());
+
+        let multi_page = serde_json::json!({
+            "title": "Helper",
+            "properties": [
+                { "key": "enabled", "title": "Enabled" },
+                { "key": "profiles", "title": "Model profiles" }
+            ],
+            "pages": [
+                { "id": "defaults", "title": "Defaults", "properties": [{ "key": "enabled" }] },
+                { "id": "llm", "title": "LLM", "properties": [{ "key": "profiles" }] }
+            ]
+        });
+        assert_eq!(resolve_settings_page_target(&multi_page, "llm").unwrap(), "llm");
+        assert_eq!(resolve_settings_page_target(&multi_page, "llm#profiles").unwrap(), "llm#profiles");
+        assert_eq!(resolve_settings_page_target(&multi_page, "#profiles").unwrap(), "llm#profiles");
+        assert!(resolve_settings_page_target(&multi_page, "llm#enabled").is_err());
+        assert!(resolve_settings_page_target(&multi_page, "unknown#profiles").is_err());
     }
 }

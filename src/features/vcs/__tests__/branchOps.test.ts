@@ -164,6 +164,64 @@ it("prefills nothing when HEAD is detached", async () => {
   expect(mocks.prompt.mock.calls[0]?.[0].initial).toBe("");
 });
 
+it("suggests the branch pointing at the selected commit", async () => {
+  const commit = "a".repeat(40);
+  useVcs.setState({
+    branches: [
+      local("feature/ui", true),
+      { ...local("origin/other"), remote: true },
+      { ...local("修复/限制"), commit },
+    ],
+  });
+  await newBranch(commit);
+  expect(mocks.prompt.mock.calls[0]?.[0].initial).toBe("修复/限制");
+});
+
+it("suggests nothing when the branches at the commit have different names", async () => {
+  const commit = "e".repeat(40);
+  useVcs.setState({
+    branches: [
+      local("feature/ui", true),
+      { ...local("origin/other"), remote: true, commit },
+      { ...local("fix"), commit },
+    ],
+  });
+  await newBranch(commit);
+  expect(mocks.prompt.mock.calls[0]?.[0].initial).toBe("");
+});
+
+it("strips configured remote names when only remote branches point at the commit", async () => {
+  const commit = "b".repeat(40);
+  useVcs.setState({
+    branches: ["team/ops", "origin"].map((remote) => ({
+      ...local(`${remote}/feature/ui`),
+      remote: true,
+      commit,
+    })),
+    branch: branch(null),
+  });
+  mocks.remotes.mockResolvedValue(ok([{ name: "team/ops" }, { name: "origin" }]));
+  await newBranch(commit);
+  expect(mocks.prompt.mock.calls[0]?.[0].initial).toBe("feature/ui");
+});
+
+it("suggests nothing for an older commit without a branch tip", async () => {
+  await newBranch("c".repeat(40));
+  expect(mocks.prompt.mock.calls[0]?.[0].initial).toBe("");
+});
+
+it("does not use the commit id or pick an arbitrary branch when detached", async () => {
+  const commit = "d".repeat(40);
+  useVcs.setState({ branch: branch(null), branches: [local("a"), local("b")].map((b) => ({ ...b, commit })) });
+  await newBranch(commit);
+  expect(mocks.prompt.mock.calls[0]?.[0].initial).toBe("");
+});
+
+it("keeps an explicit suggestion when creating from a local branch", async () => {
+  await newBranch(local("main"), "/p/front", { suggestedName: "issue-42" });
+  expect(mocks.prompt.mock.calls[0]?.[0].initial).toBe("issue-42");
+});
+
 it("still suggests a remote branch's name without the prefix", async () => {
   await newBranch({ name: "origin/main", remote: true });
   expect(mocks.prompt.mock.calls[0]?.[0].initial).toBe("main");

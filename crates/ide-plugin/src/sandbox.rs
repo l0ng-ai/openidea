@@ -105,7 +105,7 @@ fn joined_path(root: &Path, path: &str) -> Result<Option<(PathBuf, PathBuf)>, St
     if path.is_empty() {
         return Err("empty path".into());
     }
-    let real_root = dunce::canonicalize(root).map_err(|e| format!("project root unavailable: {e}"))?;
+    let real_root = ide_core::canonicalize(root).map_err(|e| format!("project root unavailable: {e}"))?;
     let requested = Path::new(path);
     let joined = if requested.is_absolute() { requested.to_path_buf() } else { real_root.join(requested) };
     match judge(&joined, &[root, &real_root]) {
@@ -121,7 +121,7 @@ pub fn resolve_in_root(root: &Path, path: &str) -> Result<PathBuf, String> {
     let Some((root, joined)) = joined_path(root, path)? else {
         return Err(format!("{path}: access outside the project root is not allowed"));
     };
-    let real = dunce::canonicalize(&joined).map_err(|_| format!("{path}: no such file"))?;
+    let real = ide_core::canonicalize(&joined).map_err(|_| format!("{path}: no such file"))?;
     if strip_real_prefix(&real, &root).is_none() {
         return Err(format!("{path}: access outside the project root is not allowed"));
     }
@@ -164,7 +164,7 @@ pub fn resolve_background_document_in_root(root: &Path, path: &str) -> Result<Pa
     if path.is_empty() || Path::new(path).is_absolute() {
         return Err(format!("{path}: background document paths must be project-relative"));
     }
-    let root = dunce::canonicalize(root).map_err(|e| format!("project root unavailable: {e}"))?;
+    let root = ide_core::canonicalize(root).map_err(|e| format!("project root unavailable: {e}"))?;
     let components: Vec<_> = Path::new(path).components().collect();
     if components.is_empty() || components.iter().any(|part| !matches!(part, std::path::Component::Normal(_))) {
         return Err(format!("{path}: background document paths must not leave the project"));
@@ -296,7 +296,7 @@ pub fn resolve_new_in_root(root: &Path, path: &str) -> Result<PathBuf, String> {
         missing.push(dir);
         existing = above;
     }
-    let mut real = dunce::canonicalize(existing).map_err(|e| format!("{path}: {e}"))?;
+    let mut real = ide_core::canonicalize(existing).map_err(|e| format!("{path}: {e}"))?;
     real.extend(missing.into_iter().rev());
     real.push(name);
     if strip_real_prefix(&real, &root).is_none() {
@@ -349,7 +349,7 @@ fn first_root_resolving(
 }
 
 fn resolve_write_target(path: &Path, links_left: usize) -> Result<PathBuf, std::io::Error> {
-    match dunce::canonicalize(path) {
+    match ide_core::canonicalize(path) {
         Ok(real) => return Ok(real),
         Err(error) => match std::fs::symlink_metadata(path) {
             Ok(meta) if meta.is_symlink() => {
@@ -488,7 +488,7 @@ fn resolve(granted: &[Capability], path: &str, wanted: Wanted) -> Result<PathBuf
             }
             _ => None,
         })
-        .flat_map(|base| [dunce::canonicalize(&base).ok(), Some(base)])
+        .flat_map(|base| [ide_core::canonicalize(&base).ok(), Some(base)])
         .flatten()
         .collect();
     match judge(&asked, &bases.iter().map(PathBuf::as_path).collect::<Vec<_>>()) {
@@ -496,7 +496,7 @@ fn resolve(granted: &[Capability], path: &str, wanted: Wanted) -> Result<PathBuf
         Lexical::Outside => return Err(Refusal::Denied(wanted.capability(strip_verbatim(&asked)).to_string())),
         Lexical::Refused => return Err(Refusal::Invalid(refused(path))),
     }
-    let (real, missing) = match (wanted, dunce::canonicalize(&asked)) {
+    let (real, missing) = match (wanted, ide_core::canonicalize(&asked)) {
         (_, Ok(real)) => (real, false),
         (Wanted::Read, Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {
             // Check the grant at the missing path's destination, including dangling links.
@@ -523,7 +523,7 @@ fn resolve(granted: &[Capability], path: &str, wanted: Wanted) -> Result<PathBuf
         }
         // The grant is compared where it really is too: `/tmp/x` is `/private/tmp/x`
         // on macOS, and `~` is the home directory.
-        let base = match dunce::canonicalize(expand_tilde(base)) {
+        let base = match ide_core::canonicalize(expand_tilde(base)) {
             Ok(real) => strip_verbatim(&real),
             Err(_) => strip_verbatim(&expand_tilde(base)),
         };
@@ -581,7 +581,7 @@ mod tests {
         let root = tmp.path().join("project");
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("a.txt"), "text").unwrap();
-        let plain = dunce::canonicalize(&root).unwrap();
+        let plain = ide_core::canonicalize(&root).unwrap();
         let verbatim = std::fs::canonicalize(&root).unwrap();
         assert_ne!(plain, verbatim);
         let file = plain.join("a.txt");
@@ -638,13 +638,13 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let root = tmp.path().join("project");
             std::fs::create_dir(&root).unwrap();
-            let root = dunce::canonicalize(root).unwrap();
+            let root = ide_core::canonicalize(root).unwrap();
             let verbatim = std::fs::canonicalize(&root).unwrap();
             let relative = long_relative(&root, "record.json");
             let destination = resolve_writable_in_root(&root, &relative).unwrap();
             std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
             std::fs::write(&destination, "archive record").unwrap();
-            let expected = dunce::canonicalize(&destination).unwrap();
+            let expected = ide_core::canonicalize(&destination).unwrap();
 
             for project in [&root, &verbatim] {
                 for path in [relative.as_str(), destination.to_str().unwrap(), expected.to_str().unwrap()] {
@@ -679,7 +679,7 @@ mod tests {
             let file = outside.join(&relative);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(&file, "outside sentinel").unwrap();
-            let canonical = dunce::canonicalize(&file).unwrap();
+            let canonical = ide_core::canonicalize(&file).unwrap();
             let relative_escape = format!("../project-other/{relative}");
 
             for path in [relative_escape.as_str(), file.to_str().unwrap(), canonical.to_str().unwrap()] {
@@ -705,14 +705,14 @@ mod tests {
             let file = root.join(&relative);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(&file, "git sentinel").unwrap();
-            let canonical = dunce::canonicalize(&file).unwrap();
+            let canonical = ide_core::canonicalize(&file).unwrap();
 
             for path in [relative.as_str(), file.to_str().unwrap(), canonical.to_str().unwrap()] {
                 assert!(resolve_in_root(&root, path).is_ok());
                 assert!(resolve_writable_in_root(&root, path).unwrap_err().contains("writing git's own files"));
                 assert!(resolve_new_in_root(&root, path).unwrap_err().contains("writing git's own files"));
             }
-            assert!(reaches_git_dir(&dunce::canonicalize(&root).unwrap(), &canonical));
+            assert!(reaches_git_dir(&ide_core::canonicalize(&root).unwrap(), &canonical));
             assert_eq!(std::fs::read_to_string(file).unwrap(), "git sentinel");
         }
 
@@ -721,11 +721,11 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let root = tmp.path().join(long_relative(tmp.path(), "project"));
             std::fs::create_dir_all(&root).unwrap();
-            let verbatim = dunce::canonicalize(&root).unwrap();
+            let verbatim = ide_core::canonicalize(&root).unwrap();
             let file = root.join("record.json");
             let destination = resolve_writable_in_root(&root, "record.json").unwrap();
             std::fs::write(destination, "record").unwrap();
-            let expected = dunce::canonicalize(&file).unwrap();
+            let expected = ide_core::canonicalize(&file).unwrap();
             for project in [&root, &verbatim] {
                 assert_eq!(resolve_in_root(project, "record.json").unwrap(), expected);
                 assert_eq!(resolve_writable_in_root(project, "record.json").unwrap(), expected);
@@ -787,9 +787,9 @@ mod tests {
         for dir in [&container, &alpha, &beta] {
             std::fs::create_dir_all(dir).unwrap();
         }
-        let container = dunce::canonicalize(container).unwrap();
-        let alpha = dunce::canonicalize(alpha).unwrap();
-        let beta = dunce::canonicalize(beta).unwrap();
+        let container = ide_core::canonicalize(container).unwrap();
+        let alpha = ide_core::canonicalize(alpha).unwrap();
+        let beta = ide_core::canonicalize(beta).unwrap();
         (container, alpha.clone(), vec![alpha, beta])
     }
 
@@ -858,7 +858,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("proj");
         std::fs::create_dir_all(root.join("src")).unwrap();
-        let root_real = dunce::canonicalize(&root).unwrap();
+        let root_real = ide_core::canonicalize(&root).unwrap();
 
         assert_eq!(resolve_new_in_root(&root, "src/new/a.txt").unwrap(), root_real.join("src/new/a.txt"));
         assert_eq!(resolve_new_in_root(&root, "src/../b.txt").unwrap(), root_real.join("b.txt"));
@@ -945,7 +945,7 @@ mod tests {
         std::fs::write(root.join("target.txt"), "t").unwrap();
         std::os::unix::fs::symlink(root.join("target.txt"), root.join("link.txt")).unwrap();
         std::os::unix::fs::symlink(tmp.path(), root.join("out")).unwrap();
-        let root_real = dunce::canonicalize(&root).unwrap();
+        let root_real = ide_core::canonicalize(&root).unwrap();
 
         assert_eq!(resolve_new_in_root(&root, "link.txt").unwrap(), root_real.join("link.txt"));
         assert!(resolve_new_in_root(&root, "out/x.txt").unwrap_err().contains("outside"));
@@ -975,7 +975,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("proj");
         std::fs::create_dir(&root).unwrap();
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         let outside = tmp.path().join("outside.txt");
         std::fs::write(&outside, "unchanged").unwrap();
         std::fs::write(root.join("inside.txt"), "before").unwrap();
@@ -1014,7 +1014,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("granted");
         std::fs::create_dir(&root).unwrap();
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         let grant = Capability::FsWrite(strip_verbatim(&root));
         symlink("../missing.txt", root.join("outside")).unwrap();
         symlink("new.txt", root.join("inside")).unwrap();
@@ -1090,13 +1090,13 @@ mod tests {
     /// The grant a manifest author would write for `dir`: the plain path, no
     /// `\\?\` prefix.
     fn grant_for(dir: &Path) -> Capability {
-        Capability::FsRead(strip_verbatim(&dunce::canonicalize(dir).unwrap()))
+        Capability::FsRead(strip_verbatim(&ide_core::canonicalize(dir).unwrap()))
     }
 
     fn text_at(dir: &Path, name: &str, body: &str) -> PathBuf {
         let file = dir.join(name);
         std::fs::write(&file, body).unwrap();
-        dunce::canonicalize(file).unwrap()
+        ide_core::canonicalize(file).unwrap()
     }
 
     #[test]
@@ -1215,7 +1215,7 @@ mod tests {
     fn a_grant_for_another_platform_grants_nothing() {
         let tmp = tempfile::tempdir().unwrap();
         let file = text_at(tmp.path(), "a.txt", "hi");
-        let real = strip_verbatim(&dunce::canonicalize(tmp.path()).unwrap());
+        let real = strip_verbatim(&ide_core::canonicalize(tmp.path()).unwrap());
         // The same directory written the other platform's way: drive-less on Windows, with one on Unix.
         #[cfg(windows)]
         let base = real.replace('\\', "/")[2..].to_owned();
@@ -1278,7 +1278,7 @@ mod tests {
             ("resolve_writable_in_roots", |root, path| resolve_writable_in_roots(&[root.to_path_buf()], path).is_ok()),
             ("resolve_granted", |root, path| resolve_granted(&[grant_for(root)], path).is_ok()),
             ("resolve_writable", |root, path| {
-                resolve_writable(&[Capability::FsWrite(strip_verbatim(&dunce::canonicalize(root).unwrap()))], path)
+                resolve_writable(&[Capability::FsWrite(strip_verbatim(&ide_core::canonicalize(root).unwrap()))], path)
                     .is_ok()
             }),
             ("project_of", |root, path| innermost_root(vec![root.to_path_buf()], Path::new(path)).is_some()),
@@ -1325,7 +1325,7 @@ mod tests {
             let root = tmp.path().join("project");
             std::fs::create_dir(&root).unwrap();
             std::fs::write(root.join("a.txt"), "text").unwrap();
-            let root = dunce::canonicalize(root).unwrap();
+            let root = ide_core::canonicalize(root).unwrap();
             let mut accepted = Vec::new();
             for rel in ["a.txt:hidden", "a.txt::$DATA", "NUL", "con.txt", "sub/COM1", "LPT1.log", "CONIN$"] {
                 for path in [rel.to_owned(), root.join(rel).to_string_lossy().into_owned()] {

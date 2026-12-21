@@ -10,7 +10,7 @@
  * or code template (indented like the directive; a line whose include is
  * empty disappears).
  */
-import { formatDate, pascalCase, snakeCase, kebabCase } from "../live/model";
+import { formatDate, isPascalName, pascalCase, snakeCase, kebabCase } from "../live/model";
 import { BUILTIN_CODE_TEMPLATES, BUILTIN_INCLUDES } from "./builtins";
 
 import type { FileTemplate, FileTemplateKind, NameStyle } from "@/platform/fileTemplates";
@@ -82,7 +82,7 @@ export function styleName(name: string, style: NameStyle): string {
     case "snake":
       return snakeCase(name) || name;
     case "pascal":
-      return /^[A-Z][A-Za-z0-9]*$/.test(name) ? name : pascalCase(name) || name;
+      return isPascalName(name) ? name : pascalCase(name) || name;
     case "kebab":
       return kebabCase(name) || name;
     default:

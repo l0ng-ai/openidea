@@ -251,8 +251,8 @@ describe("table comments", () => {
   });
 });
 
-describe("column defaults", () => {
-  it("shows a column's default after its type and omits it when the column has none", () => {
+describe("column details", () => {
+  it("keeps defaults inline and shows column tooltips only when comments are enabled", async () => {
     useDatabase.setState({
       tables: {
         [tablesKey("pg", "public")]: { status: "ok", value: [{ name: "orders", kind: "table" }] },
@@ -262,8 +262,15 @@ describe("column defaults", () => {
           status: "ok",
           value: {
             columns: [
-              { name: "status", dataType: "varchar(16)", nullable: false, default: "'new'", primaryKey: false },
-              { name: "note", dataType: "text", nullable: true, default: null, primaryKey: false },
+              {
+                name: "status",
+                dataType: "varchar(16)",
+                nullable: false,
+                default: "'new'",
+                comment: "  Status code  ",
+                primaryKey: false,
+              },
+              { name: "note", dataType: "text", nullable: true, default: null, comment: "   ", primaryKey: false },
             ],
             indexes: [],
             foreignKeys: [],
@@ -282,9 +289,17 @@ describe("column defaults", () => {
     render(<DatabaseView />);
     const status = screen.getByText("status").closest('[role="treeitem"]')!;
     expect(status).toHaveTextContent("varchar(16) = 'new'");
+    expect(status).toHaveAttribute("title", "Status code");
+    expect(status).not.toHaveTextContent("Status code");
     const note = screen.getByText("note").closest('[role="treeitem"]')!;
     expect(note).toHaveTextContent("text");
     expect(note).not.toHaveTextContent("=");
+    expect(note).not.toHaveAttribute("title");
+
+    await act(() => executeAction("db.showTableComments"));
+    const updated = screen.getByText("status").closest('[role="treeitem"]')!;
+    expect(updated).not.toHaveAttribute("title");
+    expect(updated).toHaveTextContent("varchar(16) = 'new'");
   });
 });
 

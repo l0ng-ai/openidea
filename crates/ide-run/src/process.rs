@@ -217,7 +217,7 @@ pub struct StartOptions {
     pub python_paths: Vec<PathBuf>,
     /// Where the Ruby test reporter is installed (see [`crate::ruby_reporter`]); Ruby test runs load it.
     pub ruby_reporter: Option<PathBuf>,
-    /// The Plots tool window's matplotlib backend (see [`crate::plots`]); Python runs use it.
+    /// Python and R hooks for the Plots tool window (see [`crate::plots`]).
     pub plots: Option<crate::plots::Plots>,
     /// JUnit XML snapshot captured before this test run starts.
     pub junit_report_snapshot: Option<Arc<ReportSnapshot>>,
@@ -630,8 +630,13 @@ impl ProcessManager {
                 let user_set = |key: &str| config.env.contains_key(key);
                 crate::python_path::activate_conda(&mut env.vars, &conda.prefix, !env.clear, user_set)?;
             }
-            if let Some(plots) = &options.plots {
-                crate::plots::add(&mut env.vars, plots, (!env.clear).then_some(cwd.as_path()))?;
+        }
+        if let Some(plots) = &options.plots {
+            let inherit_in = (!env.clear).then_some(cwd.as_path());
+            if python {
+                crate::plots::add(&mut env.vars, plots, inherit_in)?;
+            } else if config.kind == "r" {
+                crate::plots::add_r(&mut env.vars, plots, inherit_in);
             }
         }
         if let Some(dir) = options.ruby_reporter.as_deref().filter(|_| crate::ruby_reporter::applies(config)) {
@@ -874,9 +879,7 @@ impl ProcessManager {
             }
         }
         #[cfg(windows)]
-        if let Some(path) =
-            cmd.get_env("PATH").and_then(|path| ide_core::process::windows_child_path(inv.program.as_os_str(), path))
-        {
+        if let Some(path) = cmd.get_env("PATH").and_then(ide_core::process::windows_run_path) {
             cmd.env("PATH", path);
         }
         #[cfg(unix)]
@@ -1422,7 +1425,7 @@ fn apply_env(cmd: &mut Command, env: &LaunchEnv) {
     }
     cmd.envs(&env.vars);
     #[cfg(windows)]
-    ide_core::process::prepare_windows_path(cmd, !env.clear);
+    ide_core::process::prepare_windows_run_path(cmd, !env.clear);
 }
 
 /// Runs `stop` and waits for it (bounded), echoing it and any error output to the console.

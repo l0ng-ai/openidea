@@ -71,6 +71,7 @@ import { formatDuration } from "../conversation";
 import { useEffortFocus } from "../effortFocus";
 import { age, interruptionBannerText, isBusy, isInterrupted, isWaitingForNetwork, providerLogo } from "../model";
 import { asksInCard, type PermissionEntry } from "../permission";
+import { ClaudeStatusline } from "../statusline/ClaudeStatusline";
 import {
   agentIcon,
   cancelQueuedEdit,
@@ -417,6 +418,39 @@ function ActivityBar({
           </div>
           {hasEdits && (
             <div className={styles.activityStripActions}>
+              {changes && changes.length > 0 && (
+                <>
+                  {task.isolation === "worktree" && (
+                    <IconButton
+                      size="small"
+                      icon="check"
+                      title="Accept All Changes…"
+                      onClick={() =>
+                        void acceptTaskFile(
+                          task,
+                          changes.map((c) => c.relPath),
+                        )
+                      }
+                    />
+                  )}
+                  <IconButton
+                    size="small"
+                    icon="revert"
+                    title={
+                      task.expiredCheckpoints?.baseline
+                        ? "File rollback is unavailable because this checkpoint expired."
+                        : "Rollback All Changes…"
+                    }
+                    disabled={task.expiredCheckpoints?.baseline}
+                    onClick={() =>
+                      void rollbackTaskFile(
+                        task,
+                        changes.map((c) => c.relPath),
+                      )
+                    }
+                  />
+                </>
+              )}
               <button type="button" className={styles.activityAction} onClick={onOpenChanges}>
                 <T>Review</T>
               </button>
@@ -926,6 +960,7 @@ export function SessionComposer({
         }
         root={task.cwd}
         projectRoot={task.projectRoot ?? project?.root ?? task.cwd}
+        capabilities={task.capabilities}
         commands={agentCommands}
         history={history}
         config={changingAgent ? config : task.config}
@@ -1133,6 +1168,7 @@ export function SessionComposer({
             )}
           </>
         }
+        footer={<ClaudeStatusline task={task} />}
       />
       <span className={styles.srOnly} role="status" aria-live="polite" aria-atomic="true">
         {effortAnnouncement ? tx("Effort: {level}").replace("{level}", effortAnnouncement) : ""}

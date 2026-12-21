@@ -224,7 +224,7 @@ export function MenuList({
       if (n < 9 && selectable(r)) numbersOf[i] = ++n;
     });
   }
-  const [active, setActive] = useState(() => (autoFocusFirst ? resolved.findIndex(selectable) : -1));
+  const [active, setActive] = useState(() => (autoFocusFirst && !phone ? resolved.findIndex(selectable) : -1));
   const [openSub, setOpenSubIndex] = useState<number | null>(null);
   const [subAnchor, setSubAnchor] = useState<HTMLElement | null>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -724,6 +724,7 @@ export function hideContextMenu() {
 /** Renders the active context menu; mount once (the workbench does). */
 export function ContextMenuHost() {
   const menu = useContextMenuStore((s) => s.menu);
+  const phone = useFormFactor((s) => s.formFactor === "phone");
   const selection = menu?.selection ?? null;
   // The document the menu opened in: a detached tool window has a selection of its own.
   const menuDocument = menu?.document ?? document;
@@ -757,11 +758,16 @@ export function ContextMenuHost() {
     return () => window.removeEventListener("mouseup", onUp, true);
   }, [press]);
   if (!menu) return null;
+  const label = menu.title ? tx(menu.title) : tx("Actions");
+  const items = phone && menu.title ? menu.items.slice(1) : menu.items;
   return (
     <PopupDocument.Provider value={menu.document}>
-      <Popup
+      <PickerPopup
         key={menu.id}
+        phoneView="actions"
+        phoneBack={false}
         open
+        aria-label={phone ? label : undefined}
         anchor={menu.centered ? "center" : { x: menu.x, y: menu.y }}
         placement="bottom-start"
         offset={2}
@@ -771,12 +777,12 @@ export function ContextMenuHost() {
         className={styles.popup}
       >
         <MenuList
-          items={menu.items}
+          items={items}
           numbers={menu.numbers}
           onDone={hideContextMenu}
           aria-label={menu.title ? tx(menu.title) : "Context menu"}
         />
-      </Popup>
+      </PickerPopup>
     </PopupDocument.Provider>
   );
 }

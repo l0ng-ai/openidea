@@ -44,6 +44,7 @@ import {
   useDocumentLabels,
   useFileDecoration,
   useFileDecorations,
+  useFileIconThumbnail,
   type DecorationSegment,
 } from "@/workbench/contributions";
 import { useFileColors } from "@/workbench/fileColors";
@@ -549,7 +550,8 @@ const Row = memo(function Row({
   );
   const typeBadge = !deco.icon && projectType ? projectTypeFolderBadge(projectType) : undefined;
   const fileRow = !node.dir && !node.placeholder && !node.icon;
-  const codeBadge = !deco.icon && fileRow ? presentationBadge(node.path, file, roots, root) : null;
+  const iconThumb = useFileIconThumbnail(!deco.icon && fileRow ? node.path : "", node.entry?.mtimeMs ?? undefined);
+  const codeBadge = !deco.icon && !iconThumb && fileRow ? presentationBadge(node.path, file, roots, root) : null;
   const icon =
     deco.icon ??
     (projectType && !typeBadge
@@ -592,7 +594,18 @@ const Row = memo(function Row({
       onPointerDown={(e) => onPointerDown(node, e)}
     >
       <span className={styles.iconStack}>
-        <Icon name={icon} size={16} className={clsx(styles.icon, dimIcon && styles.faded)} />
+        {iconThumb ? (
+          <img
+            src={iconThumb}
+            alt=""
+            width={16}
+            height={16}
+            className={clsx(styles.icon, dimIcon && styles.faded)}
+            style={{ objectFit: "contain" }}
+          />
+        ) : (
+          <Icon name={icon} size={16} className={clsx(styles.icon, dimIcon && styles.faded)} />
+        )}
         {typeBadge && projectType && (
           <Icon
             name={typeBadge}
@@ -1143,13 +1156,17 @@ export function ProjectView() {
     setExpanded(next);
   }, []);
 
+  // Avoid opening the same file twice when mouseDown changes selection and click follows.
+  const openedOnSelection = useRef<string | null>(null);
+
   const onSelectionChange = useCallback((next: Set<string>, lead: ProjectNode | null, reason?: "contextMenu") => {
     setSelection(next, lead?.key ?? null);
     const { options: o } = useProjectTree.getState();
+    const preview = previewTabEnabled();
     if (
       reason === "contextMenu" ||
       revealing.current ||
-      !o.autoscrollToSource ||
+      (!o.singleClickOpen && !preview) ||
       !lead ||
       lead.dir ||
       isArchiveNode(lead) ||
@@ -1158,7 +1175,9 @@ export function ProjectView() {
       next.size !== 1
     )
       return;
-    const opts = { preview: previewTabEnabled(), focus: false, external: false };
+    if (opensExternally(lead.path)) return;
+    openedOnSelection.current = lead.key;
+    const opts = { preview, focus: false, external: false };
     void openClassRow(lead, opts);
   }, []);
 
@@ -1234,8 +1253,13 @@ export function ProjectView() {
       return;
     }
     if (opensExternally(node.path)) return;
-    if (!o.singleClickOpen && !previewTabEnabled()) return;
-    const opts = { preview: o.singleClickOpen ? undefined : true, focus: false };
+    if (openedOnSelection.current === node.key) {
+      openedOnSelection.current = null;
+      return;
+    }
+    const preview = previewTabEnabled();
+    if (!o.singleClickOpen && !preview) return;
+    const opts = { preview, focus: false };
     void openClassRow(node, opts);
   }, []);
 
@@ -1247,7 +1271,10 @@ export function ProjectView() {
   }, []);
 
   const onRowPointerDown = useCallback((node: ProjectNode, e: ReactPointerEvent) => {
-    if (e.button === 0) dragged.current = false;
+    if (e.button === 0) {
+      dragged.current = false;
+      openedOnSelection.current = null;
+    }
     if (
       e.button !== 0 ||
       (e.pointerType === "touch" && e.currentTarget.closest("[data-mobile-shell]")) ||
@@ -1662,7 +1689,6 @@ export function ProjectView() {
         selected={selected}
         onSelectionChange={onSelectionChange}
         onActivate={onActivate}
-        showPhoneMenu={(n) => n.key === lead && !n.placeholder && !n.member && (!n.group || !!n.virtualFolder)}
         onContextMenu={onContextMenu}
       />
       {drag &&

@@ -301,7 +301,7 @@ fn collect(
     seen: &mut HashSet<PathBuf>,
     implicit: Option<PathBuf>,
 ) -> Result<(), String> {
-    let key = dunce::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+    let key = ide_core::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
     if !seen.insert(key) {
         // CMake allows a file to be included from several places; its presets count once.
         return Ok(());
@@ -541,7 +541,7 @@ fn relative(root: &Path, dir: &str) -> String {
         return slash(inner);
     }
     // The build directory may not exist yet: resolve its deepest existing ancestor.
-    let canonical = |p: &Path| dunce::canonicalize(p).ok();
+    let canonical = |p: &Path| ide_core::canonicalize(p).ok();
     canonical(root)
         .and_then(|canonical_root| {
             let (existing, resolved) = normal.ancestors().find_map(|a| Some((a, canonical(a)?)))?;

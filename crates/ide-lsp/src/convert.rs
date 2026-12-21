@@ -949,7 +949,7 @@ pub fn dedup_locations(v: &mut Vec<Location>) {
         let mut key = location.clone();
         if location.uri.is_none() {
             let real =
-                canonical.entry(location.path.clone()).or_insert_with(|| dunce::canonicalize(&location.path).ok());
+                canonical.entry(location.path.clone()).or_insert_with(|| ide_core::canonicalize(&location.path).ok());
             if let Some(real) = real {
                 key.path = real.clone().into();
                 if !roslyn_metadata_source(&location.path) || !roslyn_metadata_source(real) {
@@ -1856,7 +1856,7 @@ mod tests {
         .unwrap();
         let w = workspace_edit(&conv, e);
         let FileEdit::Edit { path: edited, edits, .. } = &w.files[0] else { panic!("expected a notebook edit") };
-        assert_eq!(edited, &dunce::canonicalize(&path).unwrap());
+        assert_eq!(edited, &ide_core::canonicalize(&path).unwrap());
         assert_eq!(edits.len(), 1, "the notebook is replaced as valid JSON, not edited at cell coordinates");
         let document = ide_notebook::NotebookDocument::from_text(path, edits[0].new_text.clone()).unwrap();
         let snapshot = document.snapshot();
@@ -2192,7 +2192,7 @@ mod alias_tests {
         let mut locations =
             vec![Location { path: alias.into(), range: Range::new(Pos::new(0, 6), Pos::new(0, 10)), uri: None }];
         dedup_locations(&mut locations);
-        assert_eq!(locations[0].path.as_ref(), dunce::canonicalize(src).unwrap());
+        assert_eq!(locations[0].path.as_ref(), ide_core::canonicalize(src).unwrap());
     }
 
     #[test]
@@ -2208,7 +2208,7 @@ mod alias_tests {
             .collect();
         dedup_locations(&mut locations);
         assert_eq!(locations.len(), 1);
-        assert_eq!(locations[0].path.as_ref(), dunce::canonicalize(real).unwrap());
+        assert_eq!(locations[0].path.as_ref(), ide_core::canonicalize(real).unwrap());
     }
 
     #[test]
@@ -2224,7 +2224,8 @@ mod alias_tests {
             range: Range::new(Pos::new(line, 0), Pos::new(line, 1)),
             uri: None,
         };
-        let mut locations = vec![at(0), Location { path: dunce::canonicalize(&file).unwrap().into(), ..at(0) }, at(2)];
+        let mut locations =
+            vec![at(0), Location { path: ide_core::canonicalize(&file).unwrap().into(), ..at(0) }, at(2)];
         dedup_locations(&mut locations);
         assert_eq!(locations, vec![at(0), at(2)]);
     }

@@ -22,7 +22,7 @@ import { useWindowGroup } from "@/platform/windowGroups";
 import { isUntitledUri, untitledTitle } from "@/platform/virtualDocs";
 import { useT, useTx } from "@/platform/i18n";
 import { Button, ProgressBar, T } from "@/ui";
-import logo from "@/assets/openidea-logo.svg";
+import { useAppIcon } from "@/platform/appIcon";
 import { useDistractionFree } from "./distractionFree";
 import { useFormFactor } from "@/platform/formFactor";
 import { MobileShell } from "./mobile/MobileShell";
@@ -72,6 +72,7 @@ function LightEditFrame({ title }: { title?: string }) {
 }
 
 function ProjectOpening({ path }: { path: string }) {
+  const logo = useAppIcon();
   const t = useT();
   const tx = useTx();
   const remoteProgress = useRemoteProgress((s) => (s.location === path ? s.progress : null));

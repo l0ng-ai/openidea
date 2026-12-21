@@ -6,6 +6,9 @@
         class="ai.openidea.maven.Java8Environment" runsAfter="org.eclipse.m2e.jdt.javaConfigurator"/>
   </extension>
   <extension point="org.eclipse.jdt.ls.core.delegateCommandHandler">
+    <delegateCommandHandler class="ai.openidea.StaticMethodsCommand">
+      <command id="openidea.java.staticMethods"/>
+    </delegateCommandHandler>
     <delegateCommandHandler class="ai.openidea.usages.CoveredFilesCommand">
       <command id="openidea.workspace.coveredFiles"/>
     </delegateCommandHandler>

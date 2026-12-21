@@ -50,7 +50,8 @@ import {
   type PresentationAssistantPosition,
   type PresentationAssistantSize,
 } from "../model/behaviorSchema";
-import { defaultAppIcon, pngDataUrl, readAppIcon } from "../appIcon";
+import { readAppIcon } from "../appIcon";
+import { appIconChanged, bundledLogo, useCustomAppIcon } from "@/platform/appIcon";
 import { labelMatches } from "../model/pages";
 import { ACCENT_PRESETS, LIMITS, type ThemeId } from "../model/schema";
 import type { PageSpec } from "./spec";
@@ -709,25 +710,14 @@ function AppIconRow() {
   const wayland = usePlatform((s) => s.wayland);
   const input = useRef<HTMLInputElement>(null);
   const choose = useRef<HTMLButtonElement>(null);
-  const [custom, setCustom] = useState<string | null>(null);
+  const custom = useCustomAppIcon();
   const [error, setError] = useState<string>();
   const tr = useTx();
-  useEffect(() => {
-    if (!isTauri()) return;
-    let live = true;
-    commands.appIconPreview().then(
-      (png) => live && setCustom(png && pngDataUrl(png)),
-      (e: unknown) => console.warn("cannot read the app icon", e),
-    );
-    return () => {
-      live = false;
-    };
-  }, []);
   const change = async (file: File | null) => {
     try {
       const icon = file && (await readAppIcon(file));
       if (isTauri()) await call(commands.appIconSet(icon && icon.images));
-      setCustom(icon && icon.preview);
+      appIconChanged(icon && icon.preview);
       setError(undefined);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -741,7 +731,7 @@ function AppIconRow() {
   return (
     <div className={styles.appIconGroup}>
       <Row label="App icon" hint={hint}>
-        <img className={styles.appIconPreview} src={custom ?? defaultAppIcon} alt="" draggable={false} />
+        <img className={styles.appIconPreview} src={custom ?? bundledLogo} alt="" draggable={false} />
         <Button ref={choose} size="small" onClick={() => input.current?.click()}>
           Choose SVG…
         </Button>
@@ -921,6 +911,19 @@ function OpenProjectInRow() {
         ))}
       </div>
     </Row>
+  );
+}
+
+/** Desktops (Spaces) are a macOS feature; the backend ignores the setting elsewhere. */
+function CycleWindowsOption() {
+  const mac = usePlatform((s) => s.os === "macos");
+  if (!mac) return null;
+  return (
+    <SettingToggle
+      k="general.cycleWindowsOnCurrentDesktop"
+      label="Switch only between windows on the current desktop"
+      hint="Next Project Window and Previous Project Window skip minimized windows and windows on other desktops. A full-screen window is a desktop of its own."
+    />
   );
 }
 
@@ -1475,6 +1478,11 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             label: "Open project in",
             keywords: ["New window", "Current window", "Ask"],
             component: OpenProjectInRow,
+          },
+          {
+            kind: "custom",
+            label: "Switch only between windows on the current desktop",
+            component: CycleWindowsOption,
           },
           { kind: "custom", label: "Default directory", component: DefaultDirectoryRow },
         ],

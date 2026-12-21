@@ -150,6 +150,12 @@
 .fileRow:hover {
   background: var(--bg-hover);
 }
+/* A choice the caller offers but knows is gone: struck through and muted, still selectable. The
+   text sits in the last span of the Checkbox's <label>, which is where `className` lands. */
+.gone > span:last-child {
+  color: var(--fg-muted);
+  text-decoration: line-through;
+}
 .fileName {
   min-width: 0;
   overflow: hidden;
@@ -799,11 +805,43 @@
 .pushRowInput[data-changed]:not(:focus-visible) {
   box-shadow: inset 0 0 0 1px var(--accent);
 }
+/* Log filter › Select… (Branch / User): only the list shrinks, so OK / Cancel stay in a short window. */
+.choicePopup {
+  width: 360px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.choiceForm {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.choiceForm > :first-child {
+  margin: var(--space-2);
+}
 .choiceList {
-  max-height: 240px;
+  min-height: 0;
+  max-height: min(240px, 40vh);
   overflow: auto;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-small);
+  padding: var(--space-1) 0;
+  border-block: 1px solid var(--border-popup);
+}
+.choiceEmpty {
+  padding: var(--space-1) var(--space-2);
+  color: var(--fg-faint);
+}
+.choiceCustom {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2);
+}
+.choiceFooter {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding: 0 var(--space-2) var(--space-2);
 }
 /* Pull / Merge / Rebase dialogs. */
 .fieldRow {

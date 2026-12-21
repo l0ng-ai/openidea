@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { executeAction } from "@/platform/actions";
 import type { Settings } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { useRemote } from "@/platform/remote";
 import { useWindowGroup } from "@/platform/windowGroups";
 import { setDragRequiresAlt } from "@/ui";
 import { useContextMenuStore } from "@/ui/Menu";
@@ -18,6 +19,7 @@ beforeEach(() => {
   vi.mocked(executeAction).mockClear();
   localStorage.clear();
   useProject.setState({ settings: null });
+  useRemote.setState({ session: null, lost: null, takenOver: false, reconnecting: false, irohLink: null });
   useWindowGroup.setState({
     tabs: [
       { label: "main", name: "Frontend", root: "/front", current: true },
@@ -200,6 +202,84 @@ it("renders a flat remote host label on remote project tabs and leaves local tab
   expect(remoteItem.querySelector('[role="tab"]')?.getAttribute("title")).toBe(
     "SSH: deng@deng-thinkpad.local — /home/deng/openidea_all",
   );
+});
+
+it("keeps direct P2P tabs quiet and surfaces relay state with warning tint and link tooltips", () => {
+  useWindowGroup.setState({
+    tabs: [
+      {
+        label: "main",
+        name: "acme-api",
+        root: "iroh://host-1/home/dev/acme-api",
+        remoteHost: "dev-box",
+        current: true,
+      },
+      {
+        label: "project-1",
+        name: "companion",
+        root: "iroh://host-1/home/dev/companion",
+        remoteHost: "dev-box",
+        current: false,
+      },
+      {
+        label: "project-2",
+        name: "other",
+        root: "iroh://host-2/home/dev/other",
+        remoteHost: "lab-box",
+        current: false,
+      },
+    ],
+  });
+
+  // Direct P2P: quiet chip label, no warning attribute, tooltip carries path & RTT.
+  useRemote.setState({
+    irohLink: { hostId: "host-1", direct: true, rttMs: 12, customRelay: false },
+  });
+  const { rerender } = render(<WindowGroupTabs />);
+  const mainChip = () => document.querySelector('[data-project-tab="main"] [data-remote-kind="iroh"]')!;
+  const siblingChip = () => document.querySelector('[data-project-tab="project-1"] [data-remote-kind="iroh"]')!;
+  const otherChip = () => document.querySelector('[data-project-tab="project-2"] [data-remote-kind="iroh"]')!;
+
+  expect(mainChip().textContent).toBe("P2P · dev-box");
+  expect(mainChip()).not.toHaveAttribute("data-remote-relayed");
+  expect(mainChip()).not.toHaveClass(styles.remoteChipRelayed!);
+  expect(document.querySelector('[data-project-tab="main"] [role="tab"]')).toHaveAttribute(
+    "title",
+    "P2P: dev-box — /home/dev/acme-api (Direct P2P, 12 ms)",
+  );
+
+  // Public relay: host-1 tabs show P2P (Relay) + warning class; other host stays unaffected.
+  useRemote.setState({
+    irohLink: { hostId: "host-1", direct: false, rttMs: 84, customRelay: false },
+  });
+  rerender(<WindowGroupTabs />);
+  expect(mainChip().textContent).toBe("P2P (Relay) · dev-box");
+  expect(mainChip()).toHaveAttribute("data-remote-relayed", "");
+  expect(mainChip()).toHaveClass(styles.remoteChipRelayed!);
+  expect(siblingChip().textContent).toBe("P2P (Relay) · dev-box");
+  expect(siblingChip()).toHaveAttribute("data-remote-relayed", "");
+  expect(otherChip().textContent).toBe("P2P · lab-box");
+  expect(otherChip()).not.toHaveAttribute("data-remote-relayed");
+  expect(document.querySelector('[data-project-tab="main"] [role="tab"]')).toHaveAttribute(
+    "title",
+    "P2P (Relay): dev-box — /home/dev/acme-api (Public iroh relay, 84 ms)",
+  );
+
+  // Custom relay without RTT omits the ms suffix.
+  useRemote.setState({
+    irohLink: { hostId: "host-1", direct: false, rttMs: null, customRelay: true },
+  });
+  rerender(<WindowGroupTabs />);
+  expect(document.querySelector('[data-project-tab="main"] [role="tab"]')).toHaveAttribute(
+    "title",
+    "P2P (Relay): dev-box — /home/dev/acme-api (Custom iroh relay)",
+  );
+
+  // Lost connection clears relay cue on the tab.
+  useRemote.setState({ lost: "dev-box" });
+  rerender(<WindowGroupTabs />);
+  expect(mainChip().textContent).toBe("P2P · dev-box");
+  expect(mainChip()).not.toHaveAttribute("data-remote-relayed");
 });
 
 describe("WindowGroupTabs drag reordering", () => {
