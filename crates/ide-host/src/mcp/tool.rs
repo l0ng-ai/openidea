@@ -4,6 +4,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 /// The argument that names the project a call is for; the server routes the call by it.
 pub(crate) const PROJECT_PATH: &str = "projectPath";
@@ -22,9 +24,15 @@ pub struct Call {
     pub window: String,
     pub args: Value,
     pub cancel: CancellationToken,
+    pub confirm_wait_ms: Arc<AtomicU64>,
 }
 
 impl Call {
+    pub(crate) fn record_confirm_wait(&self, elapsed: Duration) {
+        let ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+        self.confirm_wait_ms.fetch_add(ms, Ordering::Relaxed);
+    }
+
     pub fn opt_str(&self, name: &str) -> IdeResult<Option<String>> {
         self.args
             .get(name)

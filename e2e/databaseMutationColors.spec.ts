@@ -92,7 +92,7 @@ test("a row marked for deletion fills its cells and row number over the stripe a
     await executeAction("db.toggleAlternateRowColors");
   });
   const stripe = await tokenColor(page, "--bg-current-line");
-  const deleted = await tokenColor(page, "--db-row-deleted");
+  const deleted = await tokenColor(page, "--diff-deleted");
   const editor = await shown(grid);
   expect([deleted === editor, deleted === stripe]).toEqual([false, false]);
   // Rows 1 and 3 are striped.

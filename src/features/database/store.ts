@@ -3,7 +3,7 @@
  * cache of the tree, query consoles (file → data source) and their results.
  */
 import { readDesktopText } from "@/platform/desktopFiles";
-import { executeAction } from "@/platform/actions";
+import { executeActionQuietly } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
 import { hasMachineRoute } from "@/platform/tauriCore";
@@ -2368,7 +2368,7 @@ export function readableDdl(text: string, driver: DbDriver | undefined): string 
 /** Writes a generated DDL file; its file lives outside the project, so an open editor is reloaded here. */
 async function writeDdl(path: string, text: string): Promise<void> {
   await call(commands.dbExportFile(path, text));
-  await executeAction("file.reloadFromDisk", [path]);
+  await executeActionQuietly("file.reloadFromDisk", [path]);
 }
 
 /** Go to DDL: the definition of a table / view, in a SQL file next to the data source's console. */

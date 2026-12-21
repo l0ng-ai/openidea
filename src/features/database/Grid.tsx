@@ -105,6 +105,12 @@ export interface GridProps {
   firstRowNumber?: number;
   /** Row number shown for a row (local sort / filter reorder them); `firstRowNumber + row` otherwise. */
   rowNumber?: (row: number) => number;
+  /**
+   * The caller's loaded row a displayed row shows (local sort / filter reorder them); the row itself
+   * otherwise. Row actions run from a shortcut or Find Action read the selection through it, so they
+   * act on the same rows as the row menu.
+   */
+  loadedRow?: (row: number) => number;
   /** The selected range changed (the Record / Value / Aggregates panel follows it). */
   onSelectionChange?: (range: GridRange | null) => void;
   /** The header's filter button (IDEA's local filter); `filtered` marks the columns with one. */
@@ -238,6 +244,13 @@ function boundSelection(sel: Sel | null, rowCount: number, colCount: number): Se
   const lead = keptRows.at(-1)!;
   const rest = keptRows.slice(0, -1);
   return { r0: lead, c0: 0, r1: lead, c1: lastCol, ...(rest.length ? { rows: rest } : {}) };
+}
+
+/** The rows of a selection, top to bottom: its block's rows and the whole rows ⌘/Ctrl-click added. */
+export function rangeRows(range: Pick<GridRange, "top" | "bottom" | "rows">): number[] {
+  const block = Array.from({ length: range.bottom - range.top + 1 }, (_, i) => range.top + i);
+  if (!range.rows?.length) return block;
+  return [...new Set([...range.rows, ...block])].sort((a, b) => a - b);
 }
 
 /** Keeps a reported `GridRange` inside `rowCount × colCount` before `Grid`'s effect syncs it. */
@@ -489,13 +502,7 @@ export function Grid(props: GridProps) {
     return (r >= n.top && r <= n.bottom && c >= n.left && c <= n.right) || !!sel.rows?.includes(r);
   };
 
-  const selectedRows = (): number[] => {
-    if (!sel) return [];
-    const n = norm(sel);
-    const block = Array.from({ length: n.bottom - n.top + 1 }, (_, i) => n.top + i);
-    if (!sel.rows?.length) return block;
-    return [...new Set([...sel.rows, ...block])].sort((a, b) => a - b);
-  };
+  const selectedRows = (): number[] => (sel ? rangeRows({ ...norm(sel), rows: sel.rows }) : []);
   const selectedCols = (): number[] => {
     if (!sel) return [];
     const n = norm(sel);
@@ -733,7 +740,7 @@ export function Grid(props: GridProps) {
         else if (kind === "rowsCsv") copy("csv", true, true);
         else copy(kind, false);
       },
-      selectedRows,
+      selectedRows: () => (props.loadedRow ? selectedRows().map(props.loadedRow) : selectedRows()),
       aggregates: () => (sel && !editing ? aggregates(selectedCells()) : null),
     };
     Object.assign((cellActions.current ??= {} as CellActions), actions);
@@ -1125,6 +1132,7 @@ export function Grid(props: GridProps) {
               className={clsx(
                 styles.gridRow,
                 striped && r % 2 === 1 && styles.rowStripe,
+                rowSelected(r) && styles.rowCurrent,
                 state === "deleted" && styles.rowDeleted,
                 state === "inserted" && styles.rowInserted,
               )}

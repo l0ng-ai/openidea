@@ -134,15 +134,12 @@
   background-color: var(--diff-modified);
 }
 /* IDEA TDIFF_INSERTED (DIFF_INSERTED) */
-:where(.rowInserted) .cell,
-.rowInserted .rowNumber {
+:where(.rowInserted) .cell {
   background-color: var(--diff-inserted);
 }
-/* IDEA paints a deleted row with TDIFF_DELETED (DIFF_DELETED, grey). Red is used here on purpose, so a
-   pending deletion reads as a warning. */
-:where(.rowDeleted) .cell,
-.rowDeleted .rowNumber {
-  background-color: var(--db-row-deleted);
+/* IDEA TDIFF_DELETED (DIFF_DELETED) */
+:where(.rowDeleted) .cell {
+  background-color: var(--diff-deleted);
 }
 .cellSelected {
   background: var(--bg-editor-selection);
@@ -155,6 +152,27 @@
 .gridStriped .cell,
 .gridStriped .gridRow:not(.gridHeader) .rowNumber {
   border-bottom-color: transparent;
+}
+/* Every row that holds a selected cell and its row number, as IDEA's SelectionColorLayer paints them
+   (getCellBackground, getRowHeaderBackground): GRID_CURRENT_ROW (the caret row colour) in a plain grid, and
+   Table.hoverBackground in a striped grid, whose stripes already use the caret row colour. Each rule is more
+   specific than the ones it overrides (.rowStripe, .rowNumber and the plain grid's rules here). Selected and
+   matched cells paint their own background above this. The header row is never a current row. */
+.rowCurrent,
+.rowCurrent .rowNumber {
+  background-color: var(--bg-current-line);
+}
+.gridStriped .rowCurrent,
+.gridStriped .rowCurrent .rowNumber {
+  background-color: var(--bg-grid-row-hover);
+}
+/* The row number of an added or deleted row keeps its fill on the current row too: IDEA's mutation layer
+   paints under its selection layer, which only softens a colour that is already there. */
+.gridRow.rowInserted .rowNumber {
+  background-color: var(--diff-inserted);
+}
+.gridRow.rowDeleted .rowNumber {
+  background-color: var(--diff-deleted);
 }
 /* IDEA draws no line-through. It is kept so a deleted row can be told from an added one without colour. */
 .rowDeleted .cell {

@@ -3,6 +3,7 @@ import { writeClipboardText } from "@/platform/clipboard";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import clsx from "clsx";
 import type { BuildTool, GradleModel, MavenModel, RunConfig } from "@/platform/ipc";
+import { chooseGradleJvmAction, gradleJvmTooOld } from "@/platform/buildToolRecovery";
 import { downloadJdkActions } from "@/platform/jdk";
 import { useProject } from "@/platform/project";
 import { editorService } from "@/workbench/contributions";
@@ -286,15 +287,22 @@ function BuildBanner({ info, tool }: { info: MavenModel | GradleModel; tool: Bui
     );
   if (info.syncError) {
     const [jdkFix] = downloadJdkActions(info.syncError);
+    const fixes = [
+      ...(tool === "gradle" && gradleJvmTooOld(info.syncError) ? [chooseGradleJvmAction()] : []),
+      ...(jdkFix ? [jdkFix] : []),
+    ];
     return (
-      <div className={clsx(styles.banner, styles.bannerWarning)} title={info.syncError}>
+      <div
+        className={clsx(styles.banner, styles.bannerWarning, fixes.length > 0 && styles.bannerFixes)}
+        title={info.syncError}
+      >
         <Icon name="warning" size={16} />
         <span className={styles.bannerText}>{info.syncError.split("\n")[0]}</span>
-        {jdkFix && (
-          <Button size="small" variant="ghost" onClick={jdkFix.run}>
-            {jdkFix.label}
+        {fixes.map((fix) => (
+          <Button key={fix.label} size="small" variant="ghost" onClick={fix.run}>
+            {fix.label}
           </Button>
-        )}
+        ))}
       </div>
     );
   }

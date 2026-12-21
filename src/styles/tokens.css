@@ -89,6 +89,9 @@ html[data-os="windows"] {
   --bg-selected: #2a4371;
   --bg-selected-strong: #2e4d89;
   --bg-current-line: #1f2024;
+  /* The current rows of a striped data grid: IDEA's Table.hoverBackground (Darcula scheme 464A4D, Default
+     scheme EDF5FC). */
+  --bg-grid-row-hover: #464a4d;
   --bg-injected-fragment: #332c29;
   --bg-debug-line: #2a5091;
   --bg-breakpoint-line: #3b2425;
@@ -154,11 +157,6 @@ html[data-os="windows"] {
   --diff-conflict-stripe: #8f5247;
   /* diff folded-unchanged separator wave (IDEA DIFF_SEPARATOR_WAVE): follows the theme's subtle text. */
   --diff-separator-wave: var(--fg-subtle);
-  /* a data grid row marked for deletion. IDEA fills it with DIFF_DELETED grey; red, at about the strength of
-     --diff-inserted, makes the pending deletion read as a warning. It is mixed from the theme's danger
-     colour and the editor background the grid sits on, so every theme gets its own red: the built-in
-     ones, imported IntelliJ themes and plugin themes, which have no value of their own for it. */
-  --db-row-deleted: color-mix(in srgb, var(--danger) 26%, var(--bg-editor));
 
   /* coverage (IDEA LINE_FULL / PARTIAL / NONE_COVERAGE), following the theme's status colours */
   --coverage-covered: var(--gutter-added);
@@ -659,6 +657,7 @@ html[data-os="windows"] {
   --bg-selected: #d0dffe;
   --bg-selected-strong: #bdd3ff;
   --bg-current-line: #f5f8fe;
+  --bg-grid-row-hover: #edf5fc;
   --bg-injected-fragment: #edfced;
   --bg-debug-line: #d4e2ff;
   --bg-breakpoint-line: #faeae6;
@@ -1002,6 +1001,9 @@ html[data-os="windows"] {
   --bg-selected: #1f3a73;
   --bg-selected-strong: #2a4b8f;
   --bg-current-line: #131418;
+  /* Chosen for contrast, darker than Darcula's 464A4D: muted text (a NULL) keeps 7:1 on it, as on the other
+     surfaces of this theme, and it still differs from the plain row and from the current line. */
+  --bg-grid-row-hover: #26282c;
   --bg-injected-fragment: #2b2420;
   --bg-debug-line: #002673;
   --bg-breakpoint-line: #3a1c1f;
@@ -1361,6 +1363,7 @@ html[data-os="windows"] {
   --bg-matched-tag: var(--palette-selection);
   --bg-identifier-under-caret: var(--palette-selection);
   --bg-current-line: var(--palette-line);
+  --bg-grid-row-hover: var(--palette-hover);
   --bg-injected-fragment: color-mix(in srgb, var(--palette-orange) 8%, var(--palette-bg));
   --border: var(--palette-border);
   --border-gutter: var(--palette-border);

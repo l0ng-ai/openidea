@@ -185,7 +185,11 @@ fn the_negotiating_request_carries_both_versions() {
     // What we sent in the capture is what claude-agent-acp negotiated v2 and v1 from.
     let sent = frames(TURN, "out")[0]["params"]["clientCapabilities"].clone();
     let mut expected = sent;
-    expected["_meta"] = p["clientCapabilities"]["_meta"].clone();
+    expected["_meta"] = json!({
+        "parameterizedModelPicker": true,
+        "subagents": {},
+        "jetbrains": { "air": { "capabilities": ["modelList", "knownModels", "providerModels"] } },
+    });
     expected["elicitation"] = p["clientCapabilities"]["elicitation"].clone();
     expected["session"] = p["clientCapabilities"]["session"].clone();
     assert_eq!(expected, p["clientCapabilities"]);
@@ -656,6 +660,75 @@ impl Handler for Recorder {
     fn on_request(&self, method: &str, params: Value) -> Result<Value, (i64, String)> {
         self.seen.lock().push((method.to_owned(), params));
         Ok(json!({ "outcome": { "outcome": "selected", "optionId": "allow-once" } }))
+    }
+}
+
+#[test]
+fn air_subagent_updates_reach_the_task_in_both_generations() {
+    for generation in [1, 2] {
+        let recorder = Arc::new(Recorder::default());
+        let dialect = Dialect::wrap(recorder.clone());
+        dialect.generation.store(generation, Ordering::Release);
+        let translate = |update: Value| {
+            dialect.on_notification("session/update", json!({ "sessionId": "parent", "update": update }));
+            let mut seen = recorder.seen.lock();
+            assert_eq!(seen.len(), 1);
+            let (method, params) = seen.pop().unwrap();
+            assert_eq!(method, "session/update");
+            assert_eq!(params["sessionId"], "parent");
+            params["update"].clone()
+        };
+        let spawn = translate(json!({
+            "sessionUpdate": "subagent_spawned", "subagentSessionId": "child.2",
+            "name": "Explore", "task": "Find tests", "capabilities": { "cancel": true },
+            "_meta": { "cursor": { "toolCallId": "t" } }
+        }));
+        assert_eq!(
+            spawn,
+            json!({
+                "sessionUpdate": "subagent_update", "sessionId": "child.2",
+                "title": "Explore", "description": "Find tests", "capabilities": { "cancel": true },
+                "state": { "state": "running" },
+                "_meta": { "cursor": { "toolCallId": "t" }, "openidea": { "announce": true } }
+            })
+        );
+        for (state, reason) in
+            [("completed", "end_turn"), ("failed", "error"), ("cancelled", "cancelled"), ("disconnected", "cancelled")]
+        {
+            let done = translate(json!({
+                "sessionUpdate": "subagent_state_update", "subagentSessionId": "child.2", "state": state,
+                "_meta": { "cursor": { "toolCallId": "t" } }
+            }));
+            assert_eq!(
+                done,
+                json!({
+                    "sessionUpdate": "subagent_update", "sessionId": "child.2",
+                    "state": { "state": "idle", "stopReason": reason },
+                    "_meta": { "cursor": { "toolCallId": "t" } }
+                })
+            );
+        }
+        let native =
+            json!({ "sessionUpdate": "subagent_update", "sessionId": "child", "state": { "state": "running" } });
+        assert_eq!(translate(native.clone()), native);
+    }
+}
+
+#[test]
+fn invalid_air_subagent_updates_are_ignored() {
+    for generation in [1, 2] {
+        let recorder = Arc::new(Recorder::default());
+        let dialect = Dialect::wrap(recorder.clone());
+        dialect.generation.store(generation, Ordering::Release);
+        for update in [
+            json!({ "sessionUpdate": "subagent_spawned", "subagentSessionId": "" }),
+            json!({ "sessionUpdate": "subagent_spawned", "subagentSessionId": "parent" }),
+            json!({ "sessionUpdate": "subagent_state_update", "subagentSessionId": "", "state": "completed" }),
+            json!({ "sessionUpdate": "subagent_state_update", "subagentSessionId": "child", "state": "unknown" }),
+        ] {
+            dialect.on_notification("session/update", json!({ "sessionId": "parent", "update": update }));
+        }
+        assert!(recorder.seen.lock().is_empty());
     }
 }
 
