@@ -4395,6 +4395,7 @@ version = "0.1.62"
 dependencies = [
  "base64 0.22.1",
  "blake3",
+ "dunce",
  "encoding_rs",
  "ide-ai",
  "ide-core",
@@ -4467,6 +4468,7 @@ dependencies = [
 name = "ide-android-preview"
 version = "0.1.62"
 dependencies = [
+ "dunce",
  "hex",
  "ide-build",
  "ide-core",
@@ -4491,6 +4493,7 @@ dependencies = [
  "blake3",
  "chardetng",
  "dirs 6.0.0",
+ "dunce",
  "encoding_rs",
  "ide-core",
  "roxmltree",
@@ -4568,6 +4571,7 @@ dependencies = [
 name = "ide-coverage"
 version = "0.1.62"
 dependencies = [
+ "dunce",
  "ide-core",
  "ide-run",
  "quick-xml 0.42.0",
@@ -4622,6 +4626,7 @@ dependencies = [
  "base64 0.22.1",
  "bb8",
  "blake3",
+ "dunce",
  "flate2",
  "futures",
  "ide-core",
@@ -4886,6 +4891,7 @@ version = "0.1.62"
 dependencies = [
  "blake3",
  "criterion",
+ "dunce",
  "globset",
  "ide-core",
  "ide-index",
@@ -4957,6 +4963,7 @@ version = "0.1.62"
 dependencies = [
  "blake3",
  "criterion",
+ "dunce",
  "ide-core",
  "ide-extension",
  "ide-text",
@@ -5097,6 +5104,7 @@ dependencies = [
 name = "ide-p4"
 version = "0.1.62"
 dependencies = [
+ "dunce",
  "encoding_rs",
  "ide-core",
  "ide-vcs",
@@ -5170,6 +5178,7 @@ dependencies = [
 name = "ide-remote"
 version = "0.1.62"
 dependencies = [
+ "dunce",
  "futures",
  "globset",
  "ide-core",
@@ -5236,6 +5245,7 @@ version = "0.1.62"
 dependencies = [
  "base64 0.22.1",
  "dirs 6.0.0",
+ "dunce",
  "flate2",
  "ide-core",
  "ide-language",
@@ -5332,6 +5342,7 @@ dependencies = [
 name = "ide-svn"
 version = "0.1.62"
 dependencies = [
+ "dunce",
  "encoding_rs",
  "globset",
  "ide-core",
@@ -5430,6 +5441,7 @@ name = "ide-vcs"
 version = "0.1.62"
 dependencies = [
  "blake3",
+ "dunce",
  "encoding_rs",
  "gix",
  "ide-core",
@@ -5452,6 +5464,7 @@ name = "ide-vfs"
 version = "0.1.62"
 dependencies = [
  "chardetng",
+ "dunce",
  "encoding_rs",
  "flate2",
  "gix",
@@ -5495,6 +5508,7 @@ version = "0.1.62"
 dependencies = [
  "base64 0.22.1",
  "blake3",
+ "dunce",
  "encoding_rs",
  "globset",
  "ide-core",

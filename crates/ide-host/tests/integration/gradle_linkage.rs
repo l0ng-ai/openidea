@@ -59,7 +59,7 @@ async fn a_sync_reports_each_linked_build_by_the_dir_the_model_gives_it() {
     use ide_build::{BuildSyncEvent, BuildSyncOutcome, BuildTool, SyncProgress};
     use std::sync::{Arc, Mutex};
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("workspace");
     for (dir, name) in [("legacy", "mod-legacy"), ("modern", "mod-modern")] {
         std::fs::create_dir_all(root.join(dir)).unwrap();

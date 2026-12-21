@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+dunce.workspace = true
 encoding_rs.workspace = true
 ide-core.workspace = true
 ide-vcs.workspace = true
@@ -17,5 +18,6 @@ tracing.workspace = true
 which = "8"
 
 [dev-dependencies]
+dunce.workspace = true
 encoding_rs.workspace = true
 tempfile.workspace = true

@@ -154,7 +154,7 @@ fn discovers_nested_run_and_idea_run_configuration_subdirectories() {
 #[test]
 fn imports_dockerfile_build_and_run_options_and_nested_project_paths() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
     let full = r#"<configuration default="false" name="NAME" type="docker-deploy" factoryName="dockerfile" server-name="Docker">
   <deployment type="dockerfile">
     <settings>
@@ -246,7 +246,7 @@ fn imports_dockerfile_build_and_run_options_and_nested_project_paths() {
 #[test]
 fn imports_docker_image_and_docker_compose_configurations() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
     let image_xml = r#"<configuration default="false" name="NAME" type="docker-deploy" factoryName="docker-image" server-name="Docker">
   <deployment type="docker-image">
     <settings>
@@ -350,7 +350,7 @@ fn imports_docker_image_and_docker_compose_configurations() {
 #[test]
 fn docker_import_handles_single_quoted_cli_options_cross_platform_paths_pull_never_and_whitespace() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
     let df_xml = r#"<configuration default="false" name="NAME" type="docker-deploy" factoryName="dockerfile" server-name="Docker">
   <deployment type="dockerfile">
     <settings>
