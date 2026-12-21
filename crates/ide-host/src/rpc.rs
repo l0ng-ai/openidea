@@ -369,7 +369,7 @@ impl Dispatcher {
         let Some((trust, handler)) = self.handlers.get(cmd).cloned() else {
             return Err(IdeError::unavailable(format!("command {cmd} is not available")));
         };
-        host.authorize(&window, trust)?;
+        host.authorize_call(&window, trust, &args)?;
         let call = Call { host, window, args, channel_sink };
         handler(call).await
     }
@@ -521,6 +521,7 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::AutomationsChanged
         | IdeEvent::PlotAdded { .. }
         | IdeEvent::ProjectTrustChanged { .. }
+        | IdeEvent::FileTrustChanged
         | IdeEvent::AndroidSdkChanged { .. }
         | IdeEvent::AndroidPreviewAnimation { .. }
         | IdeEvent::Direnv { .. }
@@ -791,7 +792,7 @@ impl Handler for ServerHandler {
                             format!("command {} is not available remotely", call.cmd),
                         ));
                     };
-                    self.host.authorize(&c.window, trust).map_err(error_reply)?;
+                    self.host.authorize_call(&c.window, trust, &c.args).map_err(error_reply)?;
                     self.host.runtime.block_on(handler(c)).map_err(error_reply)
                 })();
                 for id in channels.unclaimed() {

@@ -7,7 +7,7 @@ import clsx from "clsx";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BranchFilterPopup } from "../BranchFilterPopup";
 import { PathsFilterPopup } from "../PathsFilterPopup";
-import { chooseDateRange, chooseMany } from "../dialogs";
+import { ChooseManyPopup, chooseDateRange, type ChooseManyOptions } from "../dialogs";
 import styles from "../GitLog.module.css";
 import { LogIdContext } from "../logContext";
 import { refreshLogView } from "../logRefresh";
@@ -151,6 +151,21 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
   const [overflowTrigger, setOverflowTrigger] = useState<HTMLButtonElement | null>(null);
   const pathEditorAnchor = overflowTrigger ?? pathsTrigger;
   if (!active && pathEditor) setPathEditor(null);
+  // Branch / User › Select…, under the filter it was opened from.
+  const [chooser, setChooser] = useState<
+    (ChooseManyOptions & { anchor: HTMLElement; apply: (values: string[]) => void }) | null
+  >(null);
+  if (!active && chooser) setChooser(null);
+  const openChooser = (next: NonNullable<typeof chooser>) => {
+    // The popup hands focus back to what had it when it opened.
+    next.anchor.focus({ preventScroll: true });
+    setChooser(next);
+  };
+  const closeChooserAt = (anchor: HTMLElement) => {
+    if (chooser?.anchor !== anchor) return false;
+    setChooser(null);
+    return true;
+  };
   const [menuBelow, dropdown] = useDropdownMenu();
   const [pathsMenu, setPathsMenu] = useState<HTMLElement | null>(null);
   // Select None in the open Paths menu: every row shows unchecked, and the next ticked repository
@@ -195,7 +210,7 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
 
   const branchNames = () => branches.filter((b) => !b.name.endsWith("/HEAD")).map((b) => b.name);
 
-  const selectBranches = async () => {
+  const selectBranches = (anchor: HTMLElement) => {
     setBranchAnchor(null);
     const real = branchNames();
     // Every branch of the selected repositories plus the filter's own choices: a selected name
@@ -213,17 +228,19 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
     // stays diagnosable, while patterns, exclusions, ranges, hashes and tag forms are left alone.
     const present = new Set(real);
     const branchRef = (ref: string) => isPlainBranchRef(ref) && !/^(?:refs\/)?tags\//.test(ref);
-    const r = await chooseMany({
+    openChooser({
+      anchor,
+      apply: setLogBranches,
       title: "Filter by Branch",
       options: offered,
       initial: filters.branches,
       unavailable: new Set(offered.filter((o) => branchRef(o) && !holdsName(present, "branches", o))),
       customLabel: "Branches, patterns, exclusions or ranges (comma-separated):",
     });
-    if (r) setLogBranches(r);
   };
 
   const openUser = (anchor: HTMLElement) => {
+    if (closeChooserAt(anchor)) return;
     const roots = filters.repositories?.length
       ? filters.repositories
       : repositories.length
@@ -250,13 +267,15 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
       {
         label: "Select…",
         run: async () => {
-          const r = await chooseMany({
+          const options = [ME, ...authorsOf(await fetching)];
+          openChooser({
+            anchor,
+            apply: (authors) => setLogFilters({ authors }),
             title: "Filter by User",
-            options: [ME, ...authorsOf(await fetching)],
+            options,
             initial: filters.authors,
             customLabel: "Other names or emails (comma-separated):",
           });
-          if (r) setLogFilters({ authors: r });
         },
       },
       // A click sets the filter to that user alone, as IDEA does (several users go through Select…), so the
@@ -349,7 +368,9 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
           {
             label: "Branch",
             value: filters.range || filters.branches.join(", ") || null,
-            onOpen: (anchor: HTMLElement) => setBranchAnchor((open) => (open === anchor ? null : anchor)),
+            onOpen: (anchor: HTMLElement) => {
+              if (!closeChooserAt(anchor)) setBranchAnchor((open) => (open === anchor ? null : anchor));
+            },
             onClear: () => setLogBranches([]),
           },
         ]),
@@ -438,7 +459,7 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
             aria-haspopup="menu"
             onClick={(e) => {
               const anchor = e.currentTarget;
-              if (closePathEditorAt(anchor)) return;
+              if (closePathEditorAt(anchor) || closeChooserAt(anchor)) return;
               // The Paths menu opened from here: a second click closes it, as for the other filters.
               if (pathsMenu === anchor || pathsMenuAnchor === anchor) {
                 closePathsMenu();
@@ -511,7 +532,16 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
             setLogBranches([branch]);
             setBranchAnchor(null);
           }}
-          onSelectMany={() => void selectBranches()}
+          onSelectMany={() => selectBranches(branchAnchor)}
+        />
+      )}
+      {chooser && (
+        <ChooseManyPopup
+          {...chooser}
+          onDone={(values) => {
+            setChooser(null);
+            if (values) chooser.apply(values);
+          }}
         />
       )}
       <div className={styles.filterActions}>

@@ -16,6 +16,7 @@ import {
   locationBreadcrumb,
   locationTime,
   switcherItems,
+  withListedEditors,
   switcherPaths,
   switcherSelection,
   switcherToolWindows,
@@ -179,6 +180,30 @@ describe("recent files switcher", () => {
     expect(items[1]!.editor).toBeUndefined();
     expect(items[3]).toMatchObject({ path: "diff:x", dir: "src" });
     expect(switcherItems([], tabs, "parser", "/p").map((i) => i.name)).toEqual(["Fix the parser"]);
+  });
+
+  it("lists agent session tabs in Recent Files by when they were last active", () => {
+    const tab = (kind: string, key: string, title: string, lastActive: number, path?: string): OpenEditorTab => ({
+      input: { kind, key, path },
+      title,
+      icon: kind === "file" ? "file" : "toolwindow-agents",
+      lastActive,
+    });
+    const tabs = [
+      tab("file", "/p/a.rs", "a.rs", 4, "/p/a.rs"),
+      tab("agent-session", "agent:1", "Fix the parser", 3),
+      tab("file", "/p/b.rs", "b.rs", 2, "/p/b.rs"),
+      tab("agent-session", "agent:2", "Never opened", 0),
+      tab("diff", "diff:x", "c.rs (main ↔ x)", 5, "/p/c.rs"),
+    ];
+    const files = filterRecentFiles(["/p/a.rs", "/p/b.rs", "/p/old.rs"], "", { root: "/p" });
+    const kinds = new Set(["agent-session"]);
+    const items = withListedEditors(files, tabs, kinds, "");
+    expect(items.map((i) => i.name)).toEqual(["a.rs", "Fix the parser", "b.rs", "old.rs", "Never opened"]);
+    expect(items[1]).toMatchObject({ path: "agent:1", dir: "", editor: { icon: "toolwindow-agents" } });
+    const matching = filterRecentFiles(["/p/a.rs", "/p/b.rs", "/p/old.rs"], "parser", { root: "/p" });
+    expect(withListedEditors(matching, tabs, kinds, "parser").map((i) => i.name)).toEqual(["Fix the parser"]);
+    expect(withListedEditors(files, tabs, new Set(), "").map((i) => i.name)).toEqual(["a.rs", "b.rs", "old.rs"]);
   });
 
   it("moves the switcher selection past the end of the files into the tool windows", () => {

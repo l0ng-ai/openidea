@@ -44,6 +44,8 @@ export interface EditorKindContribution {
    * `data` must be plain JSON). The editor closes tabs whose target is gone itself.
    */
   restorable?: boolean;
+  /** Its open tabs are listed in Recent Files (⌘E) next to the files, e.g. agent sessions. */
+  listedInRecent?: boolean;
   /** Can remain visible in a window without a project (for example, an external Git log). */
   standalone?: boolean;
   /**

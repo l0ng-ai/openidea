@@ -4877,3 +4877,19 @@ async fn contextual_tools_hides_unused_groups_and_reexposes_them_when_assets_exi
     assert!(h.background().is_empty(), "contextualTools listing must not open unloaded background projects");
     assert!(!bg_names.iter().any(|n| n == "devcontainer_status"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn automation_tools_are_gated_by_session_context_in_tools_list() {
+    let h = Harness::new();
+    h.trust().await;
+    let registry = Registry::new(h.host.clone());
+
+    // External (non-automation) clients do not see `schedule_next_run` in tools/list,
+    // while `list_automations` / `save_automation` / `control_automation` remain available.
+    let external_tools = registry.tools_for_session(&h.root, None).unwrap();
+    assert!(!external_tools.iter().any(|t| t.name == "schedule_next_run"));
+    assert!(external_tools.iter().any(|t| t.name == "list_automations"));
+    assert!(external_tools.iter().any(|t| t.name == "save_automation"));
+    assert!(external_tools.iter().any(|t| t.name == "control_automation"));
+    assert!(!registry.tools_without_project().iter().any(|t| t.name == "schedule_next_run"));
+}

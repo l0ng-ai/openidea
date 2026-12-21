@@ -30,6 +30,7 @@ const backend = vi.hoisted(() => ({
   notify: vi.fn(),
   open: vi.fn(),
   close: vi.fn(),
+  saveAll: undefined as undefined | ((opts?: { skipUntitled?: boolean }) => Promise<void>),
 }));
 vi.mock("@tauri-apps/api/core", async (original) => ({
   ...(await original<typeof import("@tauri-apps/api/core")>()),
@@ -72,7 +73,7 @@ vi.mock("@/platform/ipc", async (original) => ({
 vi.mock("@/workbench/contributions", async (original) => ({
   ...(await original<typeof import("@/workbench/contributions")>()),
   editorService: () => ({ openInput: backend.open, closeInput: backend.close }),
-  maybeEditorService: () => ({ activePath: () => null }),
+  maybeEditorService: () => ({ activePath: () => null, saveAll: backend.saveAll }),
   toolWindowService: () => ({ show: vi.fn() }),
   notifications: () => ({ notify: backend.notify }),
 }));
@@ -165,6 +166,27 @@ const paths = [
   { name: "send now", key: "A", send: () => sendMessage("A", true), mock: backend.prompt },
   { name: "new task", key: HOME, send: () => startTask(), mock: backend.create },
 ];
+
+describe.each(paths)("$name with unsaved documents", (path) => {
+  afterEach(() => {
+    backend.saveAll = undefined;
+  });
+
+  // The agent reads the files on disk: a selection sent from an unsaved editor must be there first.
+  it("saves them before the agent gets the message", async () => {
+    const order: string[] = [];
+    backend.saveAll = vi.fn(async (opts) => {
+      order.push(`save ${JSON.stringify(opts)}`);
+    });
+    path.mock.mockImplementationOnce(async () => {
+      order.push("send");
+      return ok(path.key === HOME ? task("created") : null);
+    });
+    updateComposer(path.key, { ...emptyDraft(), text: "explain this" });
+    await path.send();
+    expect(order).toEqual(['save {"skipUntitled":true}', "send"]);
+  });
+});
 
 describe("new task agent", () => {
   it("starts with the agent the composer shows when the draft names a removed agent", async () => {

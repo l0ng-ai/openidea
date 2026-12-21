@@ -160,6 +160,8 @@ pub enum IdeEvent {
         root: crate::IpcPath,
         trusted: bool,
     },
+    /// Trust decisions changed: the files open without a project may have gained or lost it.
+    FileTrustChanged,
     /// What the project's Android SDK is, or what it lacks, may have changed (Settings › Android).
     AndroidSdkChanged {
         root: crate::IpcPath,
