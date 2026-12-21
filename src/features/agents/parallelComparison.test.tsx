@@ -584,7 +584,11 @@ describe("parallel model comparison", () => {
         </>,
       );
 
-      const cmpRow = (await screen.findByText("Add profile display name validation")).closest('[role="treeitem"]')!;
+      // The comparison task is listed in the current project's rows and the cross-project
+      // section; the row menu under test belongs to the task tree, which the section does not wrap.
+      const cmpRow = (await screen.findAllByText("Add profile display name validation"))
+        .map((el) => el.closest('[role="treeitem"]'))
+        .find(Boolean)!;
       fireEvent.mouseDown(cmpRow, { button: 2 });
       fireEvent.contextMenu(cmpRow);
 

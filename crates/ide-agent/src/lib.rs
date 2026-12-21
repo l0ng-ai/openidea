@@ -7280,6 +7280,12 @@ impl AgentManager {
         self.shared.sinks.write().clear();
     }
 
+    /// Removes one view's sink (a shared manager serves several windows; only `subscriber`
+    /// goes, the other windows keep their events).
+    pub fn detach_sink(&self, subscriber: &str) {
+        self.shared.sinks.write().remove(subscriber);
+    }
+
     /// Stops sending events to UI sinks while keeping internal host subscribers (`__`-prefixed,
     /// such as automation run watchers and peer bridges) attached when retaining an `AgentManager`
     /// headlessly across window close.

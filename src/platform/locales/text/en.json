@@ -9799,5 +9799,14 @@
   "Could not open the worktree window": "Could not open the worktree window",
   "Could not open the project": "Could not open the project",
   "Could not open the task": "Could not open the task",
-  "The task's project opened, but its conversation is not available yet. Try opening it again.": "The task's project opened, but its conversation is not available yet. Try opening it again."
+  "The task's project opened, but its conversation is not available yet. Try opening it again.": "The task's project opened, but its conversation is not available yet. Try opening it again.",
+  "Starting": "Starting",
+  "Needs input": "Needs input",
+  "Usage limit": "Usage limit",
+  "Archived": "Archived",
+  "Workers": "Workers",
+  "Interrupted": "Interrupted",
+  "Waiting for network": "Waiting for network",
+  "Agents panel lists tasks from": "Agents panel lists tasks from",
+  "Panel": "Panel"
 }

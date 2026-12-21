@@ -1238,6 +1238,20 @@ export const TOOLS_PAGES: PageSpec[] = [
         ],
       },
       {
+        title: "Panel",
+        options: [
+          {
+            kind: "select",
+            key: "agents.panel.scope",
+            label: "Agents panel lists tasks from",
+            options: [
+              { value: "current", label: "This project" },
+              { value: "all", label: "All projects" },
+            ],
+          },
+        ],
+      },
+      {
         title: "Font",
         options: [
           {

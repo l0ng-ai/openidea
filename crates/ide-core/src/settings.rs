@@ -238,6 +238,10 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = AgentNavigationSettings)]
     pub navigation: AgentNavigationSettings,
+    /// Which projects the Agents panel lists (`[agents.panel]`). User settings only.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentPanelSettings)]
+    pub panel: AgentPanelSettings,
 }
 
 /// What clicking another project's task does.
@@ -258,6 +262,26 @@ pub struct AgentNavigationSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = AgentNavigationClick)]
     pub click: AgentNavigationClick,
+}
+
+/// Which projects the Agents panel lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentPanelScope {
+    /// Only the current project's tasks.
+    Current,
+    /// Every open project's tasks.
+    #[default]
+    All,
+}
+
+/// Which projects the Agents panel lists (`[agents.panel]`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentPanelSettings {
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentPanelScope)]
+    pub scope: AgentPanelScope,
 }
 
 impl Default for AgentSettings {
@@ -306,6 +330,7 @@ impl Default for AgentSettings {
             swarm: AgentSwarmSettings::default(),
             observability: AgentObservabilitySettings::default(),
             navigation: AgentNavigationSettings::default(),
+            panel: AgentPanelSettings::default(),
         }
     }
 }

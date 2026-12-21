@@ -16541,5 +16541,8 @@
   "Could not open the worktree window": "无法打开工作树窗口",
   "Could not open the project": "无法打开项目",
   "Could not open the task": "无法打开任务",
-  "The task's project opened, but its conversation is not available yet. Try opening it again.": "任务的项目已打开，但对话尚不可用。请重试。"
+  "The task's project opened, but its conversation is not available yet. Try opening it again.": "任务的项目已打开，但对话尚不可用。请重试。",
+  "Workers": "工作进程",
+  "Agents panel lists tasks from": "智能体面板列出的任务来自",
+  "Panel": "面板"
 }

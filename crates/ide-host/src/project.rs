@@ -1631,6 +1631,7 @@ impl Host {
         crate::xcode_env::apply(&project);
         crate::android_env::apply(&project);
         self.insert_project(window, project.clone());
+        self.automations.project_opened_for_all(&project.root, &project.agents);
         let carried_untitled = Some(restore_untitled(&project, carried));
         // A module's sources use the encoding of its POM. Reading the build model can take a while in a
         // large reactor, so it doesn't hold up the window: files it restores before then are decoded again.

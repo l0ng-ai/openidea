@@ -144,6 +144,28 @@ pub fn agent_unsubscribe(host: &Host, window: &str, subscriber: String) -> IdeRe
     Ok(())
 }
 
+/// Streams the agent events of EVERY open project to `subscriber` (a window's cross-project
+/// view), a shared manager's tasks only once, and announces roots joining and leaving with
+/// `Subscribed`/`Unsubscribed`; returns the deduped task snapshot of all projects.
+#[command(trust = always)]
+pub fn agent_subscribe_all(
+    host: &Host,
+    subscriber: String,
+    on_event: Channel<AgentEvent>,
+) -> IdeResult<Vec<AgentTask>> {
+    let sink: ide_agent::AgentSink = std::sync::Arc::new(move |e| {
+        let _ = on_event.send(e);
+    });
+    Ok(host.automations.subscribe_all(host, &subscriber, sink))
+}
+
+/// Stops a window's cross-project agent events (its view closed, or the window did).
+#[command(trust = always)]
+pub fn agent_unsubscribe_all(host: &Host, subscriber: String) -> IdeResult<()> {
+    host.automations.unsubscribe_all(&subscriber);
+    Ok(())
+}
+
 /// Every task of every open project, newest first, for the global task switcher. Read-only:
 /// task summaries only, no sink, so it is trusted like `agent_subscribe`. Windows on the same
 /// agent-owned worktree share one manager, so tasks are deduplicated by id. `window` only
@@ -4683,9 +4705,11 @@ ide_command::domain!(
     agent_swarm_resume,
     agent_swarm_stop,
     agent_swarm_switch_model,
+    agent_subscribe_all,
     agent_unarchive,
     agent_session_id,
     agent_unqueue,
     agent_unsubscribe,
+    agent_unsubscribe_all,
     agent_workspace_observability,
 );
