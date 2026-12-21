@@ -481,6 +481,7 @@ export function DataView(props: DataViewProps) {
               return own.length ? [...own, { kind: "separator" }, ...view] : view;
             }}
             rowNumber={(r) => (props.firstRowNumber ?? 1) + at(r)}
+            loadedRow={at}
             copyFormat={props.copyFormat}
             onSelectionChange={setRange}
             onFilter={(col, anchor) => setFilterAt({ col, anchor })}
