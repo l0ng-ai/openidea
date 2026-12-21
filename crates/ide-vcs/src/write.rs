@@ -2094,7 +2094,10 @@ pub(crate) fn merge_attempt(r: &Repo, args: &[&str], options: &MergeOptions, sma
         return result;
     }
     let restored = crate::preserve::restore(r);
-    let value = result?;
+    let value = match result {
+        Ok(value) => value,
+        Err(error) => return crate::preserve::with_restored(Err(error), restored),
+    };
     if let Err(error) = restored {
         if !unmerged_paths(r)?.is_empty() {
             return Ok(MergeOutcome::Conflicts);
