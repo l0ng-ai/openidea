@@ -287,7 +287,7 @@ mod tests {
             return;
         };
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let builds = crate::gradle::write_test_builds(
             &base,
             // The build realizes tasks early and applies the WAR plugin in `afterEvaluate`.

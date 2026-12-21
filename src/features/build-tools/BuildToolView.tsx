@@ -3,6 +3,8 @@ import { writeClipboardText } from "@/platform/clipboard";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import clsx from "clsx";
 import type { BuildTool, GradleModel, MavenModel, RunConfig } from "@/platform/ipc";
+import { chooseGradleJvmAction, gradleJvmTooOld } from "@/platform/buildToolRecovery";
+import { useBuildSync } from "@/platform/buildSync";
 import { downloadJdkActions } from "@/platform/jdk";
 import { useProject } from "@/platform/project";
 import { editorService } from "@/workbench/contributions";
@@ -52,6 +54,7 @@ import {
 import { SyncOutput } from "./SyncOutput";
 import styles from "./BuildTools.module.css";
 import { tx } from "@/platform/i18n";
+import { executeAction } from "@/platform/actions";
 
 export function MavenView() {
   return <BuildToolView tool="maven" />;
@@ -272,6 +275,7 @@ function Banner({ tool }: { tool: BuildTool }) {
 }
 
 function BuildBanner({ info, tool }: { info: MavenModel | GradleModel; tool: BuildTool }) {
+  const hasSyncRun = useBuildSync((s) => s.run !== null);
   if (info.stale)
     return (
       <div className={styles.banner}>
@@ -286,15 +290,26 @@ function BuildBanner({ info, tool }: { info: MavenModel | GradleModel; tool: Bui
     );
   if (info.syncError) {
     const [jdkFix] = downloadJdkActions(info.syncError);
+    const fixes = [
+      ...(tool === "gradle" && gradleJvmTooOld(info.syncError) ? [chooseGradleJvmAction()] : []),
+      ...(jdkFix ? [jdkFix] : []),
+      // The whole failure, build by build, once this session synced.
+      ...(tool === "gradle" && hasSyncRun
+        ? [{ label: tx("Show in Build"), run: () => void executeAction("build.showSync") }]
+        : []),
+    ];
     return (
-      <div className={clsx(styles.banner, styles.bannerWarning)} title={info.syncError}>
+      <div
+        className={clsx(styles.banner, styles.bannerWarning, fixes.length > 0 && styles.bannerFixes)}
+        title={info.syncError}
+      >
         <Icon name="warning" size={16} />
         <span className={styles.bannerText}>{info.syncError.split("\n")[0]}</span>
-        {jdkFix && (
-          <Button size="small" variant="ghost" onClick={jdkFix.run}>
-            {jdkFix.label}
+        {fixes.map((fix) => (
+          <Button key={fix.label} size="small" variant="ghost" onClick={fix.run}>
+            {fix.label}
           </Button>
-        )}
+        ))}
       </div>
     );
   }

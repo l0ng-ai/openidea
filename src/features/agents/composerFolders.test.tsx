@@ -590,6 +590,16 @@ describe("Composer links", () => {
     fireEvent.click(chip);
     expect(openExternalUrl).toHaveBeenCalledWith("https://github.com/o/r/pull/12");
   });
+
+  it("renders plain triple-backtick blocks as formatted markdown and labeled blocks as cards", () => {
+    const { container } = render(
+      <ReferencedText text={"```\n**bold** item\n```\n```ts\nconst x = 1;\n```"} cwd="/p" />,
+    );
+    const md = container.querySelector(`.${chipStyles.markdownBlock}`);
+    expect(md).not.toBeNull();
+    expect(md?.querySelector("strong")).toHaveTextContent("bold");
+    expect(screen.getByRole("group", { name: "TypeScript" })).toBeInTheDocument();
+  });
 });
 
 describe("Composer current file", () => {
@@ -734,7 +744,9 @@ describe("Composer pasted code and terminal output", () => {
     expect(card.querySelector("pre")).toHaveTextContent("$ pnpm test");
     fireEvent.click(card);
     expect(screen.queryByRole("group")).toBeNull();
-    expect(box.querySelectorAll(`.${chipStyles.codeLine}`)).toHaveLength(5);
+    expect(box.querySelectorAll(`.${chipStyles.codeBlock}`)).toHaveLength(3);
+    expect(box.querySelectorAll(`.${chipStyles.codeBlockFirst}`)).toHaveLength(1);
+    expect(box.querySelectorAll(`.${chipStyles.codeBlockLast}`)).toHaveLength(1);
   });
 
   it("pastes a single line copied from a terminal as plain text", () => {

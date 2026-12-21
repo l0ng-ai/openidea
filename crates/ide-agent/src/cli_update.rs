@@ -251,9 +251,9 @@ impl Installation {
         if !program.is_absolute() || !self.folder.try_exists()? || !self.link.try_exists()? || !program.try_exists()? {
             return Ok(None);
         }
-        let folder = dunce::canonicalize(&self.folder)?;
+        let folder = ide_core::canonicalize(&self.folder)?;
         if fs::symlink_metadata(&self.folder)?.is_symlink()
-            || dunce::canonicalize(program)? != dunce::canonicalize(&self.link)?
+            || ide_core::canonicalize(program)? != ide_core::canonicalize(&self.link)?
         {
             return Ok(None);
         }
@@ -272,15 +272,15 @@ impl Installation {
         if !entry.try_exists()? {
             return Ok(None);
         }
-        let entry = dunce::canonicalize(entry)?;
+        let entry = ide_core::canonicalize(entry)?;
         if !entry.starts_with(&folder) {
             return Ok(None);
         }
         #[cfg(unix)]
-        let owns = fs::symlink_metadata(&self.link)?.is_symlink() && dunce::canonicalize(&self.link)? == entry;
+        let owns = fs::symlink_metadata(&self.link)?.is_symlink() && ide_core::canonicalize(&self.link)? == entry;
         #[cfg(windows)]
         let owns = {
-            let prefix = dunce::canonicalize(self.link.parent().unwrap())?;
+            let prefix = ide_core::canonicalize(self.link.parent().unwrap())?;
             let Ok(target) = entry.strip_prefix(prefix) else { return Ok(None) };
             let needle = format!("%dp0%\\{}\"", target.display()).to_lowercase();
             fs::read_to_string(&self.link)?.replace('/', "\\").to_lowercase().contains(&needle)

@@ -20,6 +20,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(crate) const SERVER: &str = "jdtls";
+pub(crate) const STATIC_METHODS: &str = "openidea.java.staticMethods";
+
+// Avoid an extra server round trip for ordinary expressions and qualified names.
+pub(crate) fn type_receiver(before: &str) -> bool {
+    let identifier = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    let Some(left) = before.trim_end_matches(identifier).strip_suffix('.') else { return false };
+    let prefix = left.trim_end_matches(identifier);
+    !prefix.trim_end().ends_with('.') && left[prefix.len()..].starts_with(char::is_uppercase)
+}
+
 const GENERATED_SOURCES: &str = "openidea.java.generatedSources";
 const METHOD_REFERENCE_DEFINITION: &str = "openidea.java.methodReferenceDefinition";
 
@@ -421,7 +431,7 @@ pub fn compile_errors(
 fn launch_path(path: &Path) -> PathBuf {
     // Resolve existing ancestors too: diagnostics may name a file that was just deleted.
     let resolved = path.ancestors().find_map(|ancestor| {
-        dunce::canonicalize(ancestor).ok().map(|root| root.join(path.strip_prefix(ancestor).unwrap()))
+        ide_core::canonicalize(ancestor).ok().map(|root| root.join(path.strip_prefix(ancestor).unwrap()))
     });
     let mut path = resolved.as_deref().unwrap_or(path).to_string_lossy().replace('\\', "/");
     if path.as_bytes().get(1) == Some(&b':') {
@@ -2327,7 +2337,7 @@ mod tests {
             ..Default::default()
         };
         let scope = LaunchScope::new(&alias, false, Some(&cp));
-        assert!(scope.includes(&dunce::canonicalize(&module).unwrap().join("src/main/java/Deleted.java")));
+        assert!(scope.includes(&ide_core::canonicalize(&module).unwrap().join("src/main/java/Deleted.java")));
         assert!(scope.includes(&dependency.join("src/main/java/Service.java")));
         assert!(!scope.includes(&dependency.join("src/test/java/ServiceTest.java")));
     }

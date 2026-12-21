@@ -68,6 +68,7 @@ struct WebSocketState {
     project: String,
     request: crate::host::WebSocketRequest,
     sent: Vec<Vec<u8>>,
+    sent_text: Vec<String>,
     incoming: VecDeque<Vec<u8>>,
     closed: bool,
 }
@@ -78,7 +79,10 @@ pub struct MockWebSocket {
     pub id: u64,
     pub project: String,
     pub request: crate::host::WebSocketRequest,
+    /// Binary frames, from `WebSocket::send`.
     pub sent: Vec<Vec<u8>>,
+    /// Text frames, from `WebSocket::send_text`.
+    pub sent_text: Vec<String>,
     pub closed: bool,
 }
 
@@ -167,6 +171,7 @@ struct State {
     watched_paths: Vec<String>,
     /// Pending [`crate::host::schedule`] timers: id → delay in milliseconds.
     timers: BTreeMap<String, u32>,
+    call_budget: Option<CallBudget>,
     tasks: Vec<MockTask>,
     vcs: Option<RepositoryStatus>,
     repositories: Vec<RepositoryInfo>,
@@ -295,6 +300,7 @@ struct State {
     locations: Vec<(String, u32, u32)>,
     settings: BTreeMap<String, String>,
     locale: Option<String>,
+    appearance: Appearance,
     http_environments: BTreeMap<String, String>,
 }
 
@@ -377,6 +383,7 @@ impl MockHost {
                 project: socket.project.clone(),
                 request: socket.request.clone(),
                 sent: socket.sent.clone(),
+                sent_text: socket.sent_text.clone(),
                 closed: socket.closed,
             })
             .collect()
@@ -770,6 +777,11 @@ impl MockHost {
 
     pub fn subscriptions(&self) -> BTreeSet<EventKind> {
         self.state.borrow().subscriptions.clone()
+    }
+
+    /// Sets a fixed snapshot for `host::call_budget`. The mock does not run a clock.
+    pub fn set_call_budget(&self, answer_ms: Option<u32>, interrupt_ms: u32) {
+        self.state.borrow_mut().call_budget = Some(CallBudget { answer_ms, interrupt_ms });
     }
 
     pub fn tasks(&self) -> Vec<MockTask> {
@@ -1223,6 +1235,11 @@ impl MockHost {
         self.state.borrow_mut().locale = Some(tag.into());
     }
 
+    /// The appearance [`crate::host::appearance`] reports ([`Appearance::Light`] by default).
+    pub fn set_appearance(&self, appearance: Appearance) {
+        self.state.borrow_mut().appearance = appearance;
+    }
+
     /// Registers the result of a stable action or plugin command.
     pub fn on_command(&self, id: &str, handler: impl Fn(Option<&str>) -> Result<Option<String>, Error> + 'static) {
         let mut state = self.state.borrow_mut();
@@ -1663,6 +1680,10 @@ pub mod current {
 
     pub fn locale() -> String {
         with(|s| s.locale.clone().unwrap_or_else(|| "en".into()))
+    }
+
+    pub fn appearance() -> Appearance {
+        with(|s| s.appearance)
     }
 
     pub fn http_environment(path: Option<&str>) -> Option<String> {
@@ -3248,6 +3269,7 @@ pub mod current {
                     project: project.root.clone(),
                     request,
                     sent: Vec::new(),
+                    sent_text: Vec::new(),
                     incoming: VecDeque::new(),
                     closed: false,
                 },
@@ -3267,6 +3289,18 @@ pub mod current {
                 .filter(|socket| !socket.closed)
                 .ok_or_else(|| Error::NotFound("WebSocket connection".into()))?;
             socket.sent.push(bytes.to_vec());
+            Ok(())
+        })
+    }
+
+    pub fn websocket_send_text(connection: &WebSocketRes, text: &str) -> Result<(), Error> {
+        with(|s| {
+            let socket = s
+                .websockets
+                .get_mut(connection)
+                .filter(|socket| !socket.closed)
+                .ok_or_else(|| Error::NotFound("WebSocket connection".into()))?;
+            socket.sent_text.push(text.into());
             Ok(())
         })
     }
@@ -4643,6 +4677,10 @@ pub mod current {
         })
     }
 
+    pub fn call_budget() -> CallBudget {
+        with(|s| s.call_budget.unwrap_or(CallBudget { answer_ms: None, interrupt_ms: 5000 }))
+    }
+
     pub fn begin_task(title: &str, _cancellable: bool) -> TaskRes {
         with(|s| {
             s.tasks.push(MockTask { title: title.into(), ..MockTask::default() });
@@ -4680,6 +4718,18 @@ mod tests {
     use crate::host::{self, WebSocket, WebSocketRequest};
 
     #[test]
+    fn call_budget_is_a_fixed_snapshot_without_capabilities() {
+        let mock = MockHost::install().with_capabilities(&[]);
+        assert_eq!(host::call_budget(), CallBudget { answer_ms: None, interrupt_ms: 5000 });
+        mock.set_call_budget(Some(0), 450);
+        for _ in 0..2 {
+            assert_eq!(host::call_budget(), CallBudget { answer_ms: Some(0), interrupt_ms: 450 });
+        }
+        mock.set_call_budget(None, 0);
+        assert_eq!(host::call_budget(), CallBudget { answer_ms: None, interrupt_ms: 0 });
+    }
+
+    #[test]
     fn install_grants_every_capability_the_mock_checks_by_name() {
         let source = include_str!("mock.rs");
         let mut checked: Vec<&str> = source
@@ -4713,12 +4763,14 @@ mod tests {
         )
         .unwrap();
         socket.send(b"outbound").unwrap();
+        socket.send_text("outbound text").unwrap();
         mock.push_websocket_message(socket.id(), b"inbound").unwrap();
         assert_eq!(socket.drain(8).unwrap().messages, [b"inbound"]);
 
         let recorded = &mock.websockets()[0];
         assert_eq!(recorded.request.headers[0].1, "Bearer member-secret");
         assert_eq!(recorded.sent, [b"outbound"]);
+        assert_eq!(recorded.sent_text, ["outbound text"]);
 
         mock.close_websocket(socket.id()).unwrap();
         assert!(socket.drain(8).unwrap().closed);
@@ -4850,6 +4902,9 @@ mod tests {
         assert_eq!(host::locale(), "en");
         mock.set_locale("zh-CN");
         assert_eq!(host::locale(), "zh-CN");
+        assert_eq!(host::appearance(), Appearance::Light);
+        mock.set_appearance(Appearance::Dark);
+        assert_eq!(host::appearance(), Appearance::Dark);
         {
             let task = host::begin_task("Work", true);
             task.report(1, Some(2), None);

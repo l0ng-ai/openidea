@@ -167,7 +167,7 @@ fn target(call: &Call) -> IdeResult<Target> {
             if !real.is_file() {
                 return Err(IdeError::not_found(format!("config {raw} does not exist")));
             }
-            let base = dunce::canonicalize(root)?;
+            let base = ide_core::canonicalize(root)?;
             let inside =
                 real.strip_prefix(&base).map_err(|_| IdeError::invalid("config must be inside the project"))?;
             Some(root.join(inside))
@@ -184,7 +184,7 @@ fn target(call: &Call) -> IdeResult<Target> {
 }
 
 /// Every configuration file of the project the CLI can be pointed at.
-fn config_files(root: &Path) -> Vec<PathBuf> {
+pub(super) fn config_files(root: &Path) -> Vec<PathBuf> {
     let dir = root.join(".devcontainer");
     let mut files = vec![dir.join("devcontainer.json"), root.join(".devcontainer.json")];
     if ensure_inside(root, &dir).is_ok() {

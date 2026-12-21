@@ -27,7 +27,7 @@ pub(crate) fn flutter_script(sdk: &Path) -> PathBuf {
 
 /// The SDK root of a `flutter` executable; on the search path it is often a link into the SDK.
 pub fn sdk_of(flutter: &Path) -> Option<PathBuf> {
-    let real = dunce::canonicalize(flutter).ok()?;
+    let real = ide_core::canonicalize(flutter).ok()?;
     let root = real.parent()?.parent()?;
     flutter_script(root).is_file().then(|| root.to_path_buf())
 }
@@ -78,7 +78,7 @@ pub(crate) fn detect() -> Vec<Sdk> {
     roots
         .into_iter()
         .filter(|(sdk, _)| flutter_script(sdk).is_file())
-        .filter(|(sdk, _)| seen.insert(dunce::canonicalize(sdk).unwrap_or_else(|_| sdk.clone())))
+        .filter(|(sdk, _)| seen.insert(ide_core::canonicalize(sdk).unwrap_or_else(|_| sdk.clone())))
         .map(|(sdk, source)| {
             let version = recorded_version(&sdk);
             Sdk {
@@ -116,6 +116,6 @@ mod tests {
         std::fs::write(flutter_script(dir.path()), "").unwrap();
         std::fs::write(dir.path().join("bin/cache/flutter.version.json"), r#"{"frameworkVersion":"3.35.0"}"#).unwrap();
         assert_eq!(recorded_version(dir.path()).as_deref(), Some("3.35.0"));
-        assert_eq!(sdk_of(&flutter_script(dir.path())), Some(dunce::canonicalize(dir.path()).unwrap()));
+        assert_eq!(sdk_of(&flutter_script(dir.path())), Some(ide_core::canonicalize(dir.path()).unwrap()));
     }
 }

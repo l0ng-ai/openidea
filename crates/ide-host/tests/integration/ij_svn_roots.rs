@@ -68,7 +68,7 @@ fn fixture() -> Option<Fixture> {
         return None;
     }
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     // The hosts below read svn's configuration and logins from here, never ~/.subversion.
     private_svn_config(&base);
     for name in ["repo", "another"] {

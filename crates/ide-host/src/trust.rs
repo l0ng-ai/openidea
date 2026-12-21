@@ -71,7 +71,7 @@ impl TrustStore {
                 let projects = ide_workspace::RecentProjects::load(config)
                     .paths()
                     .into_iter()
-                    .filter_map(|p| dunce::canonicalize(p).ok())
+                    .filter_map(|p| ide_core::canonicalize(p).ok())
                     .collect();
                 let migrated = TrustDecisions { projects, ..Default::default() };
                 persist(&file, &migrated).map(|()| migrated)
@@ -206,7 +206,7 @@ impl TrustStore {
 
     /// Trusts `path` for this process without recording a decision (see [`TRUSTED_ROOT_ENV`]).
     pub fn inherit(&self, path: &Path) -> IdeResult<()> {
-        let root = dunce::canonicalize(path)?;
+        let root = ide_core::canonicalize(path)?;
         let mut inherited = self.inherited.lock();
         if !inherited.contains(&root) {
             inherited.push(root);
@@ -215,7 +215,7 @@ impl TrustStore {
     }
 
     pub fn decide(&self, path: &Path, trusted: bool, folder: bool) -> IdeResult<()> {
-        let root = match dunce::canonicalize(path) {
+        let root = match ide_core::canonicalize(path) {
             Ok(root) => root,
             Err(_) if !trusted && path.is_absolute() => path.to_path_buf(),
             Err(error) => return Err(error.into()),
@@ -241,7 +241,7 @@ impl TrustStore {
     }
 
     pub fn add_location(&self, path: &Path) -> IdeResult<()> {
-        let root = dunce::canonicalize(path)?;
+        let root = ide_core::canonicalize(path)?;
         if !root.is_dir() {
             return Err(IdeError::invalid("trusted location must be an existing directory"));
         }
@@ -267,7 +267,7 @@ impl TrustStore {
 
 /// `path` without symlinks. The error for a missing folder names it.
 fn project_folder(path: &Path) -> IdeResult<PathBuf> {
-    dunce::canonicalize(path).map_err(|e| match e.kind() {
+    ide_core::canonicalize(path).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => {
             IdeError::not_found(format!("Project folder does not exist: {}", path.display()))
         }

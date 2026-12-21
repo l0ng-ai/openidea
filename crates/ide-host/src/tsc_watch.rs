@@ -267,7 +267,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         use std::time::{Duration, Instant};
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join("p");
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("p");
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::create_dir_all(root.join("node_modules/.bin")).unwrap();
         std::fs::write(root.join("tsconfig.json"), "{}").unwrap();

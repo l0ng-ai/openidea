@@ -23,7 +23,7 @@ fn host(base: &Path) -> Arc<Host> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn saves_words_to_configured_project_dictionaries() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir_all(&root).unwrap();
     let host = host(&tmp.path().join("app"));
     host.trust.decide(&root, true, false).unwrap();
@@ -73,7 +73,7 @@ async fn saves_words_to_configured_project_dictionaries() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hunspell_dictionary_keeps_its_word_count_line() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir_all(&root).unwrap();
     let host = host(&tmp.path().join("app"));
     host.trust.decide(&root, true, false).unwrap();

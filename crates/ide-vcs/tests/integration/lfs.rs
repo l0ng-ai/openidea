@@ -19,7 +19,7 @@ fn git(root: &Path, args: &[&str]) {
 #[test]
 fn lists_lfs_files_still_checked_out_as_pointers() {
     let temp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(temp.path()).unwrap();
+    let root = ide_core::canonicalize(temp.path()).unwrap();
     git(&root, &["init", "-qb", "main"]);
     git(&root, &["config", "user.name", "LFS fixture"]);
     git(&root, &["config", "user.email", "test@example.com"]);

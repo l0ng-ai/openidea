@@ -54,6 +54,7 @@ smoke! {
     java_gradle: "java", [("build", "gradle")], ["./gradlew", "-q", "compileJava"];
     kotlin: "kotlin", [], ["./gradlew", "-q", "compileKotlin"];
     kotlin_maven: "kotlin", [("build", "maven")], ["mvn", "-q", "compile"];
+    android: "android", [], ["./gradlew", "-q", "assembleDebug"];
     ktor: "ktor", [], ["./gradlew", "-q", "compileKotlin"];
     spring_boot: "spring-boot", [("type", "maven-project"), ("language", "java"), ("dependencies", "web")], ["./mvnw", "-q", "compile"];
     quarkus: "quarkus", [("dependencies", "io.quarkus:quarkus-rest")], ["./mvnw", "-q", "compile"];

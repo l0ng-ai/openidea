@@ -526,7 +526,7 @@ pub(crate) async fn project_trust_set(window: Window, path: PathBuf, trusted: bo
     let state = window.state::<AppState>();
     state.host.set_project_trust(&path, trusted, folder).await?;
     if !trusted {
-        state.plugins.restrict_project(&dunce::canonicalize(&path).unwrap_or(path));
+        state.plugins.restrict_project(&ide_core::canonicalize(&path).unwrap_or(path));
     }
     Ok(())
 }

@@ -4,7 +4,7 @@
  * (`$FilePath$`, `$ProjectFileDir$`…) and runs in the Run tool window.
  */
 import { activeEditor } from "@/editor/api";
-import { executeAction, registerActions, type Action } from "@/platform/actions";
+import { executeActionQuietly, registerActions, type Action } from "@/platform/actions";
 import { parseArgs } from "@/platform/commandLine";
 import type { RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -202,7 +202,7 @@ export async function runExternalTool(tool: ExternalToolValid) {
     if (cur && cur.startedAt === session.startedAt && cur.status !== "finished" && cur.status !== "failed") return;
     done = true;
     unsub();
-    if (cur?.startedAt === session.startedAt) void executeAction("project.refresh");
+    if (cur?.startedAt === session.startedAt) void executeActionQuietly("project.refresh");
   };
   const unsub = useRun.subscribe(check);
   check();

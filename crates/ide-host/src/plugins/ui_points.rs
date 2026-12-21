@@ -1608,10 +1608,10 @@ struct CaretEffectDecl {
     when: Option<String>,
 }
 
-/// `[[contributes.caretEffects]]` (API 1.25): a non-interactive page per text editor.
+/// `[[contributes.caretEffects]]` (API 1.26): a non-interactive page per text editor.
 pub(super) fn caret_effect(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     let d: CaretEffectDecl = decode(CARET_EFFECTS, decl)?;
-    pkg.manifest.needs_api(&format!("contributes.{CARET_EFFECTS}"), 25)?;
+    pkg.manifest.needs_api(&format!("contributes.{CARET_EFFECTS}"), 26)?;
     validate_item_id(&d.id, "caret effect id")?;
     let what = format!("caret effect {:?}", d.id);
     if pkg
@@ -3193,7 +3193,7 @@ web = "web/view.html"
     }
 
     #[test]
-    fn caret_effects_require_a_unique_web_page_and_api_1_25() {
+    fn caret_effects_require_a_unique_web_page_and_api_1_26() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/caret-effect");
         let source = std::fs::read_to_string(root.join("plugin.toml")).unwrap();
         let check = |source: &str| {
@@ -3211,7 +3211,7 @@ web = "web/view.html"
         assert!(check(&second).is_ok());
         for (bad, error) in [
             (second.replace("\"other\"", "\"probe\""), "duplicate caret effect id"),
-            (source.replace("^1.25", "^1.24"), "1.25"),
+            (source.replace("^1.26", "^1.25"), "new in plugin API 1.26"),
             (source.replace("web/index.html", "web/missing.html"), "no such file"),
             (source.replace(r#"id = "probe""#, r#"id = "Not valid""#), "id"),
             (format!("{source}\nwhen = \"a &&\""), "when"),

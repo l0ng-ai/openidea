@@ -103,13 +103,13 @@ fn worktree_common_dir(dir: &Path) -> Option<PathBuf> {
 /// sibling worktrees of different repositories stays fully discoverable (#11173).
 fn is_nested_worktree(root: &Path, dir: &Path) -> bool {
     let Some(common) = worktree_common_dir(dir) else { return true };
-    let canon_root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let canon_common = dunce::canonicalize(&common).unwrap_or(common);
+    let canon_root = crate::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let canon_common = crate::canonicalize(&common).unwrap_or(common);
     let Some(main_repo) = canon_common.parent() else { return true };
     if !main_repo.starts_with(&canon_root) {
         return false;
     }
-    let canon_dir = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let canon_dir = crate::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     if canon_dir.starts_with(main_repo) {
         return true;
     }
@@ -398,7 +398,7 @@ mod linked_worktree_tests {
     #[test]
     fn discovery_keeps_sibling_worktrees_of_repositories_outside_the_folder() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = crate::canonicalize(tmp.path()).unwrap();
         for main in ["proj-a", "proj-b"] {
             std::fs::create_dir_all(root.join(main).join(".git/worktrees")).unwrap();
         }
@@ -416,7 +416,7 @@ mod linked_worktree_tests {
     #[test]
     fn discovery_still_prunes_worktrees_of_a_repository_inside_the_folder() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = crate::canonicalize(tmp.path()).unwrap();
         let nested = root.join("nested");
         std::fs::create_dir_all(nested.join(".git/worktrees")).unwrap();
         std::fs::write(nested.join("pom.xml"), "<project/>").unwrap();

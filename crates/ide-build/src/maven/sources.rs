@@ -46,8 +46,8 @@ pub fn artifact(jar: &Path, repository: &Path) -> Option<Artifact> {
     let (jar, relative) = match jar.strip_prefix(repository) {
         Ok(rel) => (jar.to_path_buf(), rel.to_path_buf()),
         Err(_) => {
-            let canon_repo = dunce::canonicalize(repository).ok()?;
-            let canon_jar = dunce::canonicalize(jar).unwrap_or_else(|_| jar.to_path_buf());
+            let canon_repo = ide_core::canonicalize(repository).ok()?;
+            let canon_jar = ide_core::canonicalize(jar).unwrap_or_else(|_| jar.to_path_buf());
             let rel = canon_jar.strip_prefix(&canon_repo).ok()?.to_path_buf();
             (canon_jar, rel)
         }
@@ -311,7 +311,7 @@ mod tests {
         fs::create_dir_all(jar.parent().unwrap()).unwrap();
         fs::create_dir_all(&sibling).unwrap();
         fs::write(&jar, b"").unwrap();
-        let canon_jar = dunce::canonicalize(&jar).unwrap();
+        let canon_jar = ide_core::canonicalize(&jar).unwrap();
         let non_canon_repo = sibling.join("..").join("real-repo");
 
         let found = artifact(&canon_jar, &non_canon_repo).expect("should match via canonicalized repo fallback");

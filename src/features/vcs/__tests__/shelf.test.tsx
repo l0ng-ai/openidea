@@ -403,6 +403,16 @@ describe("shelf scope and diffs", () => {
     expect(mocks.execute).toHaveBeenCalledWith("vcs.shelf.delete", { id: "work", path: undefined });
   });
 
+  it("leaves Delete pressed on the toolbars to the toolbars", async () => {
+    act(() => useProject.setState({ settings: { vcs: { commit: { nonModal: false } } } as never }));
+    render(<ShelfPanel />);
+    const previewButton = await screen.findByRole("button", { name: "Previous Difference" });
+    fireEvent.keyDown(previewButton, { key: "Delete" });
+    fireEvent.keyDown(screen.getByRole("button", { name: "View Options" }), { key: "Delete" });
+    fireEvent.keyDown(screen.getByRole("button", { name: "View Options" }), { key: "Backspace", metaKey: true });
+    expect(mocks.execute).not.toHaveBeenCalledWith("vcs.shelf.delete", expect.anything());
+  });
+
   it("groups shelved files by directory and exposes preview and tree controls", async () => {
     const grouped: ShelvedChangeList = {
       ...entry,

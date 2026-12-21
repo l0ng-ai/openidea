@@ -7,9 +7,20 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { useEditorRegistry } from "@/editor/api";
 import { onIdeEvent } from "@/platform/ipc";
+import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { FloatingToolbar, IconButton, SplitGroup, SplitHandle, SplitPanel } from "@/ui";
-import { browserIcon, isWebResource, openInBrowser, useBrowsers, useWebPreview, webUrl } from "./browsers";
+import {
+  browserIcon,
+  consumePreviewOnMount,
+  isWebResource,
+  openInBrowser,
+  togglePreview,
+  useBrowsers,
+  usePendingWebPreview,
+  useWebPreview,
+  webUrl,
+} from "./browsers";
 import { useWebSettings } from "./settings";
 import styles from "./Web.module.css";
 import { tx } from "@/platform/i18n";
@@ -18,9 +29,15 @@ const RELOAD_DELAY = 250;
 
 export function WebEditor({ path, tabId, children }: { path: string; tabId: string; children: ReactNode }) {
   const preview = useWebPreview((s) => !!s[tabId]);
+  const pendingPreview = usePendingWebPreview((s) => !!s[ipcPath(path)]);
   const showBrowserPopup = useWebSettings((s) => s.showBrowserPopup);
   const browsers = useBrowsers((s) => s.list);
   const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!pendingPreview) return;
+    consumePreviewOnMount(path);
+    togglePreview(tabId, true);
+  }, [pendingPreview, path, tabId]);
   const editorPane = (
     <div ref={ref} className={styles.editor}>
       {children}

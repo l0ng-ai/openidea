@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { EditorSettings } from "@/platform/ipc";
+import { scrollbarMarks } from "@/editor/api";
 import { history } from "@codemirror/commands";
 import { javascript } from "@codemirror/lang-javascript";
 import { commentLine } from "./comments";
@@ -136,7 +137,9 @@ describe("selectionMatches", () => {
     v.dispatch({ selection: EditorSelection.single(2, 5) });
     expect(matches(v)).toEqual(["foo", "foo"]);
     vi.advanceTimersByTime(30);
-    v.dispatch({ selection: EditorSelection.create([EditorSelection.range(2, 5), EditorSelection.cursor(10)]) });
+    v.dispatch({
+      selection: EditorSelection.create([EditorSelection.range(2, 5), EditorSelection.cursor(10)]),
+    });
     const dispatch = vi.spyOn(v, "dispatch");
     vi.advanceTimersByTime(1000);
     expect(dispatch).not.toHaveBeenCalled();
@@ -148,7 +151,9 @@ describe("selectionMatches", () => {
     // it is recognised as a repeat, which an extra transaction between the two would break.
     const doc = "let a = 1;\nlet b = 2;\n\nlet d = 4;\n\nlet f = 6;\n";
     const run = (highlightSelection: boolean) => {
-      const settings = { codeEditing: { highlightSelection } } as unknown as EditorSettings;
+      const settings = {
+        codeEditing: { highlightSelection },
+      } as unknown as EditorSettings;
       const v = mount(doc, EditorSelection.create([EditorSelection.range(0, 5), EditorSelection.cursor(25)]), [
         history(),
         javascript(),
@@ -186,7 +191,76 @@ describe("selectionMatches", () => {
 
     const dup = "image: a\nimage: b";
     expect(matches(mount(dup, EditorSelection.single(0, 5), heavyExtension(dup.length)))).toEqual(["image"]);
-    const disabled = { codeEditing: { highlightSelection: false } } as unknown as EditorSettings;
+    const disabled = {
+      codeEditing: { highlightSelection: false },
+    } as unknown as EditorSettings;
     expect(matches(mount(dup, EditorSelection.single(0, 5), heavyExtension(dup.length, disabled)))).toEqual([]);
+  });
+
+  describe("overview lane marks", () => {
+    const marks = (v: EditorView) => v.state.facet(scrollbarMarks).map((m) => m.from);
+    const long = ["foo", ...Array.from({ length: 2000 }, () => "bar"), "foo", "foo"].join("\n");
+    const offscreen = [long.length - 7, long.length - 3];
+    function selected(doc = long, extensions?: Extension) {
+      vi.useFakeTimers();
+      const v = mount(doc, EditorSelection.single(0, 3), extensions);
+      vi.advanceTimersByTime(1000);
+      return v;
+    }
+
+    it("marks every other occurrence in the document once the selection settles", () => {
+      vi.useFakeTimers();
+      const v = mount(long, EditorSelection.single(0));
+      v.dispatch({ selection: EditorSelection.single(0, 3) });
+      expect(marks(v)).toEqual([]);
+      vi.advanceTimersByTime(1000);
+      expect(v.viewport.to).toBeLessThan(offscreen[0]!);
+      expect(marks(v)).toEqual(offscreen);
+      expect(v.state.facet(scrollbarMarks)[0]!.color).toBe("var(--identifier-under-caret-stripe)");
+    });
+
+    it("stops at the match limit", () => {
+      expect(marks(selected(long, selectionMatches({ maxMatches: 1 })))).toEqual(offscreen.slice(0, 1));
+    });
+
+    it.each([
+      ["cleared", EditorSelection.single(1)],
+      ["whitespace only", EditorSelection.single(3, 4)],
+      ["too short", EditorSelection.single(0, 1)],
+      ["too long", EditorSelection.single(0, 201)],
+      ["multi-cursor", EditorSelection.create([EditorSelection.range(0, 3), EditorSelection.cursor(5)])],
+    ])("clears the marks at once when the selection is %s", (_label, selection) => {
+      const v = selected(long.replace("\n", "  "));
+      v.dispatch({ selection: EditorSelection.single(0, 3) });
+      vi.advanceTimersByTime(1000);
+      expect(marks(v).length).toBeGreaterThan(0);
+      v.dispatch({ selection });
+      expect(marks(v)).toEqual([]);
+      vi.advanceTimersByTime(1000);
+      expect(marks(v)).toEqual([]);
+    });
+
+    it("clears the marks when highlighting is turned off", () => {
+      vi.useFakeTimers();
+      const setting = new Compartment();
+      const v = mount(long, EditorSelection.single(0, 3), setting.of(selectionMatches()));
+      vi.advanceTimersByTime(1000);
+      v.dispatch({ effects: setting.reconfigure([]) });
+      expect(marks(v)).toEqual([]);
+    });
+
+    it("moves the marks with an edit, then searches again", () => {
+      const v = selected();
+      const end = v.state.doc.length;
+      v.dispatch({
+        changes: [
+          { from: 4, insert: "x\n" },
+          { from: end, insert: "\nfoo" },
+        ],
+      });
+      expect(marks(v)).toEqual(offscreen.map((p) => p + 2));
+      vi.advanceTimersByTime(1000);
+      expect(marks(v)).toEqual([...offscreen.map((p) => p + 2), end + 3]);
+    });
   });
 });

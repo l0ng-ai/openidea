@@ -223,7 +223,7 @@ pub(crate) fn installs_in(command: &str, dirs: impl IntoIterator<Item = PathBuf>
 
 /// `--version` of `program`, from the cache while it is fresh.
 pub(crate) fn install_version(program: &Path) -> Option<Vec<u64>> {
-    let real = dunce::canonicalize(program).unwrap_or_else(|_| program.to_path_buf());
+    let real = ide_core::canonicalize(program).unwrap_or_else(|_| program.to_path_buf());
     cached_version_of(program, &real)
 }
 
@@ -232,7 +232,7 @@ fn path_installs(command: &str, dirs: impl IntoIterator<Item = PathBuf>) -> Vec<
     let mut seen = Vec::new();
     install_candidates(command, dirs)
         .filter_map(|p| {
-            let real = dunce::canonicalize(&p).unwrap_or_else(|_| p.clone());
+            let real = ide_core::canonicalize(&p).unwrap_or_else(|_| p.clone());
             if seen.contains(&real) {
                 return None;
             }

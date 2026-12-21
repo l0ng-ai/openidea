@@ -35,7 +35,7 @@ export function ipcDeps(ctx: ContextKeys): SeDeps {
     },
     // Listed once per popup: scratch files are few and change only through the IDE.
     outsideFiles: () => (outside ??= listScratchFiles(database)),
-    databaseObjects: async () => (await database())?.objects ?? [],
+    databaseObjects: async () => (await database())?.objects() ?? [],
     findSymbols: (q, filter, limit) => call(commands.findSymbols(q, filter, limit)),
     workspaceSymbols: (request, q) => call(commands.lspWorkspaceSymbols(request, q)),
     searchText: async (request, query, onFile) => {

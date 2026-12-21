@@ -985,8 +985,8 @@ impl LspManager {
                     };
                     // A removed directory can only match its declared or previously resolved path.
                     projects.iter().chain(members.iter()).any(|dir| dir == parent)
-                        || dunce::canonicalize(parent).is_ok_and(|parent| {
-                            projects.iter().any(|dir| dunce::canonicalize(dir).is_ok_and(|dir| dir == parent))
+                        || ide_core::canonicalize(parent).is_ok_and(|parent| {
+                            projects.iter().any(|dir| ide_core::canonicalize(dir).is_ok_and(|dir| dir == parent))
                         })
                 })
         };
@@ -1003,7 +1003,7 @@ impl LspManager {
             let mut current = self.java_workspace_members.write();
             let mut members: Vec<_> = projects
                 .iter()
-                .filter_map(|p| dunce::canonicalize(p).ok())
+                .filter_map(|p| ide_core::canonicalize(p).ok())
                 .filter(|p| p.join("pom.xml").is_file())
                 .collect();
             members.sort();
@@ -1073,11 +1073,11 @@ impl LspManager {
         if cfg.name != "java-analyzer" {
             return (root, None);
         }
-        let Ok(marked) = dunce::canonicalize(&root) else { return (root, None) };
+        let Ok(marked) = ide_core::canonicalize(&root) else { return (root, None) };
         {
             let members = self.java_workspace_members.read();
             if !members.is_empty()
-                && dunce::canonicalize(project).is_ok_and(|project| {
+                && ide_core::canonicalize(project).is_ok_and(|project| {
                     members.contains(&project)
                         && (marked == project || (marked.starts_with(&project) && marked.join("pom.xml").is_file()))
                 })
@@ -1979,7 +1979,7 @@ impl LspManager {
         if let Some(t) = self.docs.lock().values().find(|d| d.path == path).map(|d| d.text.clone()) {
             return Some(t);
         }
-        if let Ok(key) = dunce::canonicalize(path)
+        if let Ok(key) = ide_core::canonicalize(path)
             && let Some(text) = self.docs.lock().values().find(|d| d.canonical == key).map(|d| d.text.clone())
         {
             return Some(text);
@@ -2063,7 +2063,7 @@ impl LspManager {
         text: &str,
         servers: Vec<Arc<Server>>,
     ) {
-        let canonical = dunce::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        let canonical = ide_core::canonicalize(&path).unwrap_or_else(|_| path.clone());
         let canonical_path = canonical.clone();
         let compose_detected = language.as_str() == "yaml" && compose::is_content_detected_compose_file(&path, text);
         let mut state = DocState {
@@ -2667,7 +2667,30 @@ impl LspManager {
         for (t, result) in join_all(requests).await {
             match result {
                 Ok(v) => {
-                    let (incomplete, items) = convert::parse_completion_response(v);
+                    let (incomplete, mut items) = convert::parse_completion_response(v);
+                    if t.server.name == jdtls::SERVER
+                        && !cancel.is_cancelled()
+                        && !items.iter().any(|i| i.kind == Some(lsp::CompletionItemKind::METHOD))
+                        && jdtls::type_receiver(&snap.text.as_str()[..snap.text.byte_offset(pos)])
+                        && t.caps().commands().iter().any(|c| c == jdtls::STATIC_METHODS)
+                    {
+                        let params = json!({
+                            "command": jdtls::STATIC_METHODS,
+                            "arguments": [snap.uri, pos.line, pos.col]
+                        });
+                        if let Ok(extra) = self
+                            .call::<_, Value>(
+                                t,
+                                "workspace/executeCommand",
+                                params,
+                                Some(&cancel),
+                                Duration::from_secs(1),
+                            )
+                            .await
+                        {
+                            items.extend(convert::parse_completion_response(extra).1);
+                        }
+                    }
                     let conv = self.conv(t.enc());
                     let list = out.value.get_or_insert(CompletionList { is_incomplete: false, items: Vec::new() });
                     list.is_incomplete |= incomplete;
@@ -4881,7 +4904,7 @@ impl LspManager {
             .chain(modified)
             .chain(ignored_created)
             .chain(ignored_modified)
-            .filter_map(|p| dunce::canonicalize(p).ok().map(|c| (p, c)))
+            .filter_map(|p| ide_core::canonicalize(p).ok().map(|c| (p, c)))
             .collect();
         // The tree also reports an ignored removal when it cannot tell whether a directory vanished.
         let ignored_deletions: HashSet<_> = ignored_removed.iter().collect();
@@ -7198,7 +7221,7 @@ mod stale_generation_state_tests {
         let text = "Center(\n  child: Text('x'))\n";
         std::fs::write(&path, text).unwrap();
         let mgr = LspManager::with_launcher(
-            dunce::canonicalize(root.path()).unwrap(),
+            ide_core::canonicalize(root.path()).unwrap(),
             Arc::new(LanguageRegistry::load(None).unwrap()),
             Arc::new(|_: IdeEvent| {}),
             Arc::new(Missing),

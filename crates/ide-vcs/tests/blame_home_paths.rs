@@ -52,7 +52,7 @@ fn git_blamed(dir: &Path) -> (String, String) {
 #[test]
 fn paths_under_the_home_directory_are_read_from_it() {
     let tmp = tempfile::tempdir().unwrap();
-    let home = dunce::canonicalize(tmp.path()).unwrap();
+    let home = ide_core::canonicalize(tmp.path()).unwrap();
     // SAFETY: this test binary has a single test, so no other thread reads the environment.
     unsafe {
         std::env::set_var("HOME", &home);

@@ -35,6 +35,8 @@ struct ExtraRoot {
     name: String,
     /// Its own exclude globs (an attached project's); `None` shares the project's.
     excludes: Option<GlobSet>,
+    /// What `excludes` was built from.
+    globs: Option<Vec<String>>,
 }
 
 /// Whether an ignore-aware content walk of `root` leaves out `dir` or an ancestor.
@@ -60,13 +62,22 @@ pub fn walk_skips(root: &Path, dir: &Path) -> bool {
     !walker.flatten().any(|e| e.path() == dir)
 }
 
+/// An exclude glob's pattern and whether a leading `/` anchors it at the root.
+fn exclude_pattern(raw: &str) -> (bool, &str) {
+    let p = raw.trim().trim_end_matches('/');
+    (p.starts_with('/'), p.trim_start_matches("./").trim_start_matches('/'))
+}
+
+/// Whether `s` reads as `/`-separated path components, without `.`, `..` or empty ones.
+fn plain_rel(s: &str) -> bool {
+    s.split('/').all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+}
+
 /// Exclude globs as gitignore reads them: a leading `/` anchors at the root, a bare name matches at any depth.
 fn glob_set(exclude_globs: &[String]) -> GlobSet {
     let mut set = GlobSetBuilder::new();
     for raw in exclude_globs {
-        let p = raw.trim().trim_end_matches('/');
-        let anchored = p.starts_with('/');
-        let p = p.trim_start_matches("./").trim_start_matches('/');
+        let (anchored, p) = exclude_pattern(raw);
         if p.is_empty() {
             continue;
         }
@@ -101,8 +112,7 @@ pub(crate) fn rel_string(rel: &Path) -> String {
 /// `/`-separated components (`src/a.rs` on Unix, no `.`/`..` or empty segments).
 fn rel_str(rel: &Path) -> Cow<'_, str> {
     fn plain(s: &str) -> bool {
-        s.split('/').all(|seg| !seg.is_empty() && seg != "." && seg != "..")
-            && (std::path::MAIN_SEPARATOR == '/' || !s.contains(std::path::MAIN_SEPARATOR))
+        plain_rel(s) && (std::path::MAIN_SEPARATOR == '/' || !s.contains(std::path::MAIN_SEPARATOR))
     }
     match rel.as_os_str().to_str() {
         Some(s) if plain(s) => Cow::Borrowed(s),
@@ -140,7 +150,7 @@ impl PathFilter {
         let excludes = glob_set(exclude_globs);
         let mut extra: Vec<ExtraRoot> = Vec::new();
         for r in &extra_roots.folders {
-            let path = dunce::canonicalize(r).unwrap_or_else(|_| r.clone());
+            let path = ide_core::canonicalize(r).unwrap_or_else(|_| r.clone());
             // A folder inside the root is a root of its own only when the root's walk skips it.
             let inside = path.starts_with(root) && !walk_skips(root, &path);
             let nested = (extra_roots.include_root && (inside || root.starts_with(&path)))
@@ -153,8 +163,9 @@ impl PathFilter {
                 Ok(rel) if extra_roots.include_root => rel_string(rel),
                 _ => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
             };
-            let excludes = extra_roots.excludes.get(r).map(|globs| glob_set(globs));
-            extra.push(ExtraRoot { name, path, excludes });
+            let globs = extra_roots.excludes.get(r).cloned();
+            let excludes = globs.as_deref().map(glob_set);
+            extra.push(ExtraRoot { name, path, excludes, globs });
         }
         Self {
             root: root.to_owned(),
@@ -170,23 +181,40 @@ impl PathFilter {
         &self.config.0 == extra_roots && self.config.1 == excludes
     }
 
-    /// Whether changing to `(extra_roots, excludes)` only tightens exclusions without
-    /// changing content roots or removing any previously active exclude glob.
-    pub(crate) fn strictly_narrowed(&self, extra_roots: &crate::IndexRoots, excludes: &[String]) -> bool {
-        if self.config.0.include_root != extra_roots.include_root || self.config.0.folders != extra_roots.folders {
-            return false;
+    /// Each walked root, its display name and the exclude globs in force below it, as this
+    /// filter was built (`excludes_of`).
+    fn walked(&self) -> impl Iterator<Item = (&Path, &str, &[String])> {
+        std::iter::once((self.root.as_path(), "", self.config.1.as_slice())).filter(|_| self.include_root).chain(
+            self.extra
+                .iter()
+                .map(|e| (e.path.as_path(), e.name.as_str(), e.globs.as_deref().unwrap_or(&self.config.1))),
+        )
+    }
+
+    /// When `next` walks the same roots and only adds excludes or drops ones that name one
+    /// path (`/target`, as detected build output folders do): the paths those dropped excludes
+    /// kept out of the walk, below each root they applied to (the only places a file can come
+    /// back), and whether excludes were added. `None` when only a full walk can answer.
+    pub(crate) fn reopened(&self, next: &PathFilter) -> Option<(Vec<PathBuf>, bool)> {
+        let (old, new): (Vec<_>, Vec<_>) = (self.walked().collect(), next.walked().collect());
+        if old.len() != new.len() || old.iter().zip(&new).any(|(o, n)| (o.0, o.1) != (n.0, n.1)) {
+            return None;
         }
-        if !self.config.1.iter().all(|old| excludes.contains(old)) {
-            return false;
-        }
-        for folder in &self.config.0.folders {
-            let old_set = self.config.0.excludes.get(folder).map(Vec::as_slice).unwrap_or(&self.config.1);
-            let new_set = extra_roots.excludes.get(folder).map(Vec::as_slice).unwrap_or(excludes);
-            if !old_set.iter().all(|old| new_set.contains(old)) {
-                return false;
+        let mut paths = Vec::new();
+        let mut narrowed = false;
+        for ((base, _, old_set), (_, _, new_set)) in old.into_iter().zip(new) {
+            narrowed |= new_set.iter().any(|new| !old_set.contains(new));
+            for old in old_set.iter().filter(|old| !new_set.contains(old)) {
+                // Only a plain anchored path names exactly the folder the glob kept out; a lossy
+                // name (U+FFFD) can't be turned back into it.
+                let (anchored, rel) = exclude_pattern(old);
+                if !anchored || !plain_rel(rel) || rel.contains(['*', '?', '[', ']', '{', '}', '\\', '\u{fffd}']) {
+                    return None;
+                }
+                paths.push(base.join(rel));
             }
         }
-        true
+        Some((paths, narrowed))
     }
 
     /// Stable fingerprint of the persisted-scope configuration; a start-up
@@ -552,7 +580,7 @@ mod tests {
     #[test]
     fn walk_honours_gitignore_and_excludes() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         for f in [
             "src/a.rs",
             "src/deep/b.rs",
@@ -590,7 +618,7 @@ mod tests {
     #[test]
     fn ignored_files_and_directories_are_listed_by_name_only() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         for f in [
             ".env",
             "src/a.rs",
@@ -673,7 +701,7 @@ src/local/
     #[test]
     fn root_anchored_gitignore_is_honoured_and_does_not_match_nested_names() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         for f in ["src/a.rs", "build/gen.rs", "build/nested/out.rs", "packages/foo/build/x.rs", "tmp/scratch.rs"] {
             touch(&root, f);
         }
@@ -721,7 +749,7 @@ tmp/
     #[test]
     fn root_anchored_exclude_file_is_honoured() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         touch(&root, "src/a.rs");
         touch(&root, "build/gen.rs");
         std::fs::create_dir_all(root.join(".git/info")).unwrap();
@@ -744,7 +772,7 @@ tmp/
     #[test]
     fn a_nested_repository_is_not_hidden_by_the_outer_repositorys_gitignore() {
         let dir = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(dir.path()).unwrap();
+        let base = ide_core::canonicalize(dir.path()).unwrap();
         for f in ["projects/nested/src/a.rs", "projects/nested/out/x.rs"] {
             touch(&base, f);
         }
@@ -766,7 +794,7 @@ tmp/
     #[test]
     fn extra_content_roots_are_walked_and_prefixed() {
         let dir = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(dir.path()).unwrap();
+        let base = ide_core::canonicalize(dir.path()).unwrap();
         let (root, shared) = (base.join("app"), base.join("shared-lib"));
         for f in ["app/src/a.rs", "shared-lib/src/b.rs", "shared-lib/target/gen.rs", "shared-lib/out/x.rs"] {
             touch(&base, f);
@@ -793,7 +821,7 @@ tmp/
     #[test]
     fn each_root_applies_its_own_excluded_folders() {
         let dir = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(dir.path()).unwrap();
+        let base = ide_core::canonicalize(dir.path()).unwrap();
         let (root, attached, shared) = (base.join("app"), base.join("lib"), base.join("shared"));
         for f in ["app/target/a.rs", "app/gen/b.rs", "lib/target/c.rs", "lib/gen/d.rs", "shared/target/e.rs"] {
             touch(&base, f);
@@ -821,7 +849,7 @@ tmp/
     #[test]
     fn an_ignored_folder_inside_the_root_is_a_root_with_its_own_rules() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         let nested = root.join(".wt/feature");
         for f in ["src/a.rs", "lib/d.rs", ".wt/feature/src/b.rs", ".wt/feature/out/c.rs"] {
             touch(&root, f);
@@ -858,7 +886,7 @@ tmp/
     #[test]
     fn explicit_exclusions_prune_filename_walks_and_watcher_subtrees() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         // The caller supplies files.exclude and the project model's anchored
         // output/dependency/environment roots; ignored business folders stay in.
         let excluded = ["node_modules", "jvm/build", "rust/target", ".venv", "python/__pycache__", "private"];
@@ -891,7 +919,7 @@ tmp/
     #[test]
     fn folders_listed_together_give_what_each_gives_alone() {
         let dir = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(dir.path()).unwrap();
+        let base = ide_core::canonicalize(dir.path()).unwrap();
         let (root, outside) = (base.join("app"), base.join("shared"));
         let inside = root.join(".wt/feature");
         for f in [

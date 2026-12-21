@@ -8,6 +8,7 @@ use crate::{Host, Project};
 use ide_android_preview::cache::{CacheMeta, CacheStats, DEFAULT_MAX_CACHED_PNGS, PreviewCache};
 use ide_android_preview::compose::{
     ComposePreviewItem, ComposeRenderConfig, detect_compose_preview_in_file, parse_kotlin_package,
+    scan_compose_previews_in_source,
 };
 use ide_android_preview::engine::{
     ENGINE_VERSION, engine_dir, estimated_download_bytes, install_engine, installed_engine, required_jvm_arch,
@@ -15,6 +16,7 @@ use ide_android_preview::engine::{
 };
 use ide_android_preview::jdk::{MIN_PREVIEW_JAVA, resolve_jdk};
 use ide_android_preview::res::{ResolvedLayoutContext, resolve_layout_context};
+use ide_android_preview::scanner::scan_compose_previews;
 use ide_android_preview::worker::{
     COMPOSE_RENDER_TIMEOUT, PreviewDiagnostic, RenderConfig, WorkerLaunchSpec, XML_RENDER_TIMEOUT,
 };
@@ -231,13 +233,13 @@ fn find_gradle_target(project: &Project, ctx: &ResolvedLayoutContext) -> Option<
         .clone()
         .or_else(|| {
             let dir = module_dir?;
-            let norm_dir = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+            let norm_dir = ide_core::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
             chosen_gradle
                 .projects
                 .iter()
                 .find(|p| {
                     let p_dir = project.root.join(&p.dir);
-                    dunce::canonicalize(&p_dir).unwrap_or(p_dir) == norm_dir
+                    ide_core::canonicalize(&p_dir).unwrap_or(p_dir) == norm_dir
                 })
                 .map(|p| p.path.clone())
         })
@@ -522,7 +524,8 @@ pub async fn android_preview_clear_cache(host: &Host, window: &str) -> IdeResult
 }
 
 /// Discovers Jetpack Compose `@Preview` functions (including Multipreview expansions and `@file:JvmName`)
-/// in a Kotlin file by compiling on demand via Gradle and scanning compiled `.class` bytecode with ASM.
+/// in a Kotlin file in pure Rust without spawning a JVM worker: falls back to source scanning before
+/// the first compile and scans compiled `.class` bytecode directly once class outputs exist.
 #[command(trust = trusted)]
 pub async fn android_preview_list_previews(
     host: &Host,
@@ -538,13 +541,9 @@ pub async fn android_preview_list_previews(
 
     let result = blocking(move || {
         let platform = Platform::current();
-        let engine = installed_engine(&data_dir, platform).ok_or_else(|| {
+        let _engine = installed_engine(&data_dir, platform).ok_or_else(|| {
             IdeError::unavailable("Android preview engine is not installed. Download it to preview Compose.")
         })?;
-        let jdks = collect_preview_jdks(&data_dir);
-        let jdk = resolve_jdk(&jdks, platform, None)?;
-        let helper_jar = ide_sdk::java::android_preview_jar(&data_dir)
-            .ok_or_else(|| IdeError::internal("Failed to extract embedded Android preview helper jar."))?;
 
         let settings = project.settings.effective();
         let reported = ide_build::reported_gradle_projects(
@@ -566,37 +565,25 @@ pub async fn android_preview_list_previews(
 
         let has_ui_tooling = ctx.has_ui_tooling.unwrap_or(false);
         if ctx.class_dirs.is_empty() {
+            let source_previews = scan_compose_previews_in_source(&req.file_path);
             return Ok(AndroidPreviewListResult {
-                previews: Vec::new(),
+                previews: source_previews,
                 has_ui_tooling,
                 module_path: ctx.module_path,
                 variant: ctx.variant,
                 compiled,
             });
         }
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
 
         let expected_package = std::fs::read_to_string(&req.file_path).ok().and_then(|s| parse_kotlin_package(&s));
-        let cp_fp = PreviewCache::fingerprint_classpath(&ctx.class_dirs, &ctx.classpath);
-        let spec = WorkerLaunchSpec {
-            java: jdk.java,
-            helper_jar,
-            engine_dir: engine.root,
-            res_dirs: ctx.res_dirs,
-            aar_res_dirs: ctx.aar_res_dirs,
-            asset_dirs: ctx.asset_dirs,
-            classpath: ctx.classpath,
-            classpath_fingerprint: cp_fp,
-            application_id: ctx.application_id,
-        };
-
-        let previews = project.android_preview.list_compose_previews(
-            &spec,
-            &ctx.class_dirs,
-            Some(&req.file_path),
-            expected_package.as_deref(),
-            req.compile,
-            &cancel,
-        )?;
+        let mut previews =
+            scan_compose_previews(&ctx.class_dirs, &ctx.classpath, Some(&req.file_path), expected_package.as_deref())?;
+        if previews.is_empty() && !req.compile {
+            previews = scan_compose_previews_in_source(&req.file_path);
+        }
 
         Ok(AndroidPreviewListResult {
             previews,
@@ -958,7 +945,7 @@ mod tests {
     #[tokio::test]
     async fn untrusted_project_reports_status_but_rejects_render_and_install() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let root = base.join("android-app");
         let layout = root.join("app/src/main/res/layout/activity_main.xml");
         std::fs::create_dir_all(layout.parent().unwrap()).unwrap();

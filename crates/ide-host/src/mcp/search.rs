@@ -520,7 +520,7 @@ fn normalize_path_pattern(pattern: &str, root: &Path, attached: &[PathBuf]) -> I
     let suffix = pattern[prefix_len..].trim_start_matches('/');
     let Some(relative) = relative_to_root(root, &absolute) else {
         // A project attached outside the project goes by its absolute path, as its files do.
-        let absolute = dunce::canonicalize(&absolute).unwrap_or(absolute);
+        let absolute = ide_core::canonicalize(&absolute).unwrap_or(absolute);
         if !attached.iter().any(|r| absolute.starts_with(r)) {
             return Err(outside());
         }
@@ -540,9 +540,9 @@ fn relative_to_root(root: &Path, path: &Path) -> Option<String> {
     let rel = match path.strip_prefix(root) {
         Ok(rel) => rel.to_path_buf(),
         Err(_) => {
-            let canon_root = dunce::canonicalize(root).ok()?;
+            let canon_root = ide_core::canonicalize(root).ok()?;
             let existing = path.ancestors().find(|a| a.exists())?;
-            let real = dunce::canonicalize(existing).ok()?.join(path.strip_prefix(existing).ok()?);
+            let real = ide_core::canonicalize(existing).ok()?.join(path.strip_prefix(existing).ok()?);
             real.strip_prefix(&canon_root).ok()?.to_path_buf()
         }
     };
@@ -1103,7 +1103,7 @@ mod tests {
 
     fn root() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap().join("project");
+        let root = ide_core::canonicalize(dir.path()).unwrap().join("project");
         std::fs::create_dir_all(root.join("subdir1/nested")).unwrap();
         (dir, root)
     }
@@ -1221,7 +1221,7 @@ mod tests {
         assert_eq!(roots(&["subdir1/**", "**/*.rs"]), None);
         assert_eq!(roots(&["!**/*.md"]), None);
 
-        let attached = dunce::canonicalize(dir.path()).unwrap().join("attached");
+        let attached = ide_core::canonicalize(dir.path()).unwrap().join("attached");
         std::fs::create_dir_all(attached.join("src")).unwrap();
         let shown = attached.to_string_lossy().replace('\\', "/");
         let s = PathScope::new(&root, std::slice::from_ref(&attached), &[format!("{shown}/src/**")]).unwrap();

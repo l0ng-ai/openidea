@@ -599,7 +599,7 @@ pub enum PatchSource {
 
 fn patch_export_base(project: &Project, base: PathBuf) -> IdeResult<PathBuf> {
     let base = if base.is_absolute() { base } else { project.root.join(base) };
-    dunce::canonicalize(base)
+    ide_core::canonicalize(base)
         .ok()
         .filter(|base| base.is_dir())
         .ok_or_else(|| ide_core::IdeError::invalid("Choose an existing base directory"))
@@ -1187,7 +1187,7 @@ pub async fn vcs_log_users(host: &Host, window: &str, repo: Option<PathBuf>) -> 
 #[command(trust = always)]
 pub async fn vcs_open_external_log(host: &Host, window: &str, path: PathBuf) -> IdeResult<ide_core::IpcPath> {
     host.ensure_git_enabled(window)?;
-    let path = dunce::canonicalize(path)?;
+    let path = ide_core::canonicalize(path)?;
     let repo = Repo::discover(&path)?.ok_or_else(|| ide_core::IdeError::unavailable("folder is not a Git worktree"))?;
     let root = repo.root().to_path_buf();
     repo.set_execution_allowed(false);

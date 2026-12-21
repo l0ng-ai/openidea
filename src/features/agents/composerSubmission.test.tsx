@@ -63,6 +63,8 @@ vi.mock("@/platform/ipc", async (original) => ({
     agentProbe: async () => ({ status: "ok", data: null }),
     agentEntries: backend.entries,
     agentChanges: async () => ({ status: "ok", data: [] }),
+    agentStatusline: async () => ok({ text: null, refreshIntervalSeconds: null }),
+    cancelRequest: async () => {},
     vcsBranchInfo: async () => ({ status: "ok", data: { head: "main" } }),
     vcsBranches: async () => ({ status: "ok", data: [] }),
   },

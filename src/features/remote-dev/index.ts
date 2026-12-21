@@ -42,6 +42,65 @@ import { restorePorts, usePorts } from "./ports";
 import { installReconnect, reconnectNow } from "./reconnect";
 import { canMonitorRemoteHost, refreshRemoteResources, useRemoteResources } from "./resources";
 
+/** Polls active iroh P2P transport diagnostics into `useRemote.irohLink` while connected. */
+function trackIrohLinkStatus(): () => void {
+  let activeHost: string | null = null;
+  let generation = 0;
+  let earlyTimers: ReturnType<typeof setTimeout>[] = [];
+  let interval: ReturnType<typeof setInterval> | null = null;
+
+  const stop = () => {
+    generation++;
+    for (const t of earlyTimers) clearTimeout(t);
+    earlyTimers = [];
+    if (interval !== null) {
+      clearInterval(interval);
+      interval = null;
+    }
+    activeHost = null;
+  };
+
+  const sync = () => {
+    const { session, lost } = useRemote.getState();
+    const host = session?.target.kind === "iroh" && lost === null ? session.target.host : null;
+    if (host === activeHost) return;
+    stop();
+    if (!host) {
+      if (useRemote.getState().irohLink !== null) useRemote.setState({ irohLink: null });
+      return;
+    }
+    activeHost = host;
+    const run = generation;
+    const poll = () => {
+      void commands
+        .irohLinkStatus()
+        .then((info) => {
+          const cur = useRemote.getState();
+          if (
+            run !== generation ||
+            cur.lost !== null ||
+            cur.session?.target.kind !== "iroh" ||
+            cur.session.target.host !== host
+          )
+            return;
+          useRemote.setState({ irohLink: info });
+        })
+        .catch(() => {});
+    };
+    poll();
+    // Poll quickly right after connect to catch asynchronous UDP hole-punching upgrades (Relay -> Direct).
+    earlyTimers = [1_000, 3_000, 6_000].map((ms) => setTimeout(poll, ms));
+    interval = setInterval(poll, 15_000);
+  };
+
+  sync();
+  const unsubscribe = useRemote.subscribe(sync);
+  return () => {
+    unsubscribe();
+    stop();
+  };
+}
+
 /** Forwarded ports are available while this window is connected to an SSH host, a WSL distribution or a dev container. */
 function trackPortsWindow(): () => void {
   let off: (() => void) | null = null;
@@ -135,6 +194,7 @@ export function activate(): () => void {
       }),
     ),
     trackPortsWindow(),
+    trackIrohLinkStatus(),
     installReconnect(),
     installDirenvNotifications(),
     installDevContainerNotifications(),

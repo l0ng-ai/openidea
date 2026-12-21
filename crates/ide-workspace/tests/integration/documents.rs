@@ -2759,3 +2759,142 @@ fn edit_completes_while_another_document_save_is_blocked_on_io() {
     assert_eq!(docs.snapshot(a.id).unwrap().text, "alpha?\n");
     assert_eq!(version, a.version + 1);
 }
+
+#[test]
+fn undo_during_a_save_write_leaves_the_document_dirty() {
+    let f = fixture();
+    let docs = Arc::new(f.docs);
+    let path = f.root.join("a.txt");
+    fs::write(&path, "alpha\n").unwrap();
+    let doc = docs.open(&path).unwrap();
+    let edited = docs.edit(doc.id, doc.version, change(5, 5, "!")).unwrap();
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    docs.test_block_save_io(SaveIoBlock { entered: entered_tx, release: release_rx });
+    let docs_save = Arc::clone(&docs);
+    let save = std::thread::spawn(move || docs_save.save(doc.id));
+    entered_rx.recv_timeout(std::time::Duration::from_secs(2)).expect("save did not reach disk IO");
+
+    // The undo takes `operations` and waits for the document while the write runs.
+    let docs_undo = Arc::clone(&docs);
+    let undo = std::thread::spawn(move || docs_undo.edit(doc.id, edited, change(5, 6, "")));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    release_tx.send(()).unwrap();
+    save.join().unwrap().unwrap();
+    undo.join().unwrap().unwrap();
+
+    assert_eq!(fs::read_to_string(&path).unwrap(), "alpha!\n");
+    let log = f.rec.log.lock().clone();
+    let saved = log.iter().position(|line| line == "save \"alpha!\\n\"").expect("saved");
+    let undone =
+        log.iter().position(|line| line.ends_with("\"alpha\\n\"") && line.starts_with("change")).expect("undo");
+    assert!(saved < undone, "{log:?}");
+    let snap = docs.snapshot(doc.id).unwrap();
+    assert_eq!(snap.text, "alpha\n");
+    assert!(snap.dirty, "the buffer differs from the file it was just saved to");
+    docs.save(doc.id).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "alpha\n");
+}
+
+#[test]
+fn autosave_waiting_on_a_save_write_does_not_report_that_save_as_an_outside_change() {
+    let f = fixture();
+    let docs = Arc::new(f.docs);
+    let path = f.root.join("a.txt");
+    fs::write(&path, "alpha\n").unwrap();
+    let doc = docs.open(&path).unwrap();
+    docs.edit(doc.id, doc.version, change(5, 5, "!")).unwrap();
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    docs.test_block_save_io(SaveIoBlock { entered: entered_tx, release: release_rx });
+    let docs_save = Arc::clone(&docs);
+    let save = std::thread::spawn(move || docs_save.save(doc.id));
+    entered_rx.recv_timeout(std::time::Duration::from_secs(2)).expect("save did not reach disk IO");
+
+    // The autosave takes `operations` and waits for the document while the write runs.
+    let docs_autosave = Arc::clone(&docs);
+    let autosave = std::thread::spawn(move || docs_autosave.autosave(doc.id));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    release_tx.send(()).unwrap();
+    save.join().unwrap().unwrap();
+    assert!(autosave.join().unwrap().unwrap());
+
+    assert!(!f.events.lock().iter().any(|e| matches!(e, IdeEvent::DocDiskConflict { .. })));
+    assert!(!docs.snapshot(doc.id).unwrap().dirty);
+}
+
+#[test]
+fn a_disconnect_during_a_save_write_closes_the_document_after_saved() {
+    let f = fixture();
+    let docs = Arc::new(f.docs);
+    let path = f.root.join("a.txt");
+    fs::write(&path, "alpha\n").unwrap();
+    let doc = docs.open(&path).unwrap();
+    docs.edit(doc.id, doc.version, change(5, 5, "!")).unwrap();
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    docs.test_block_save_io(SaveIoBlock { entered: entered_tx, release: release_rx });
+    let docs_save = Arc::clone(&docs);
+    let save = std::thread::spawn(move || docs_save.save(doc.id));
+    entered_rx.recv_timeout(std::time::Duration::from_secs(2)).expect("save did not reach disk IO");
+
+    // The remote client disconnects: it takes `operations` and waits for the document.
+    let docs_release = Arc::clone(&docs);
+    let release = std::thread::spawn(move || docs_release.release_client_refs());
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    release_tx.send(()).unwrap();
+    save.join().unwrap().unwrap();
+    release.join().unwrap();
+
+    let log = f.rec.log.lock().clone();
+    let saved = log.iter().position(|line| line == "save \"alpha!\\n\"").expect("saved");
+    let closed = log.iter().position(|line| line == "close").expect("closed");
+    assert!(saved < closed, "{log:?}");
+}
+
+/// Holds `saved` until `release` delivers a message.
+struct BlockingSaved {
+    entered: Mutex<std::sync::mpsc::Sender<()>>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl DocumentObserver for BlockingSaved {
+    fn saved(&self, _: DocId, _: &Path, _: &str, _: &[u8]) {
+        let _ = self.entered.lock().send(());
+        let _ = self.release.lock().recv();
+    }
+}
+
+#[test]
+fn edit_completes_while_another_document_save_notifies_observers() {
+    let f = fixture();
+    let docs = Arc::new(f.docs);
+    let path_a = f.root.join("a.txt");
+    let path_b = f.root.join("b.txt");
+    fs::write(&path_a, "alpha\n").unwrap();
+    fs::write(&path_b, "bravo\n").unwrap();
+    let a = docs.open(&path_a).unwrap();
+    let b = docs.open(&path_b).unwrap();
+    docs.edit(b.id, b.version, change(5, 5, "!")).unwrap();
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    docs.add_observer(Arc::new(BlockingSaved { entered: Mutex::new(entered_tx), release: Mutex::new(release_rx) }));
+    let docs_save = Arc::clone(&docs);
+    let save = std::thread::spawn(move || docs_save.save(b.id));
+    entered_rx.recv_timeout(std::time::Duration::from_secs(2)).expect("save did not notify observers");
+
+    let docs_edit = Arc::clone(&docs);
+    let (edited_tx, edited_rx) = std::sync::mpsc::channel();
+    let edit = std::thread::spawn(move || {
+        let _ = edited_tx.send(docs_edit.edit(a.id, a.version, change(5, 5, "?")));
+    });
+    let edited = edited_rx.recv_timeout(std::time::Duration::from_secs(2));
+    let _ = release_tx.send(());
+    save.join().unwrap().unwrap();
+    edit.join().unwrap();
+    edited.expect("edit of another document waited for a save's observers").unwrap();
+}

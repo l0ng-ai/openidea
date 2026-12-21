@@ -195,6 +195,7 @@ function renderHtml(text: string): string {
   if (!(root instanceof HTMLElement)) return "";
   renderMath(root);
   root.querySelectorAll("li").forEach(wrapLooseText);
+  setTextDirections(root);
   // WebKit cuts controls inside <pre> out of a text selection, even when transparent.
   root.querySelectorAll("pre").forEach((pre) => {
     if (pre.parentElement?.hasAttribute("data-mermaid")) return;
@@ -204,6 +205,35 @@ function renderHtml(text: string): string {
     block.appendChild(pre);
   });
   return takeDetachedHtml(root);
+}
+
+const UNDIRECTED = "pre, code, .katex";
+const RTL_LETTER = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/u;
+
+/**
+ * Text blocks take the direction of their first letter outside code, so a Persian, Arabic or
+ * Hebrew paragraph, list, quote or table runs right to left. Set on each block rather than
+ * `dir="auto"`, which skips descendants that have their own `dir` (a quote's paragraphs, a
+ * list's items). Inline code follows its own text; code blocks and math stay left to right.
+ */
+function setTextDirections(root: HTMLElement) {
+  for (const el of root.querySelectorAll("p, li, ul, ol, h1, h2, h3, h4, h5, h6, blockquote, table"))
+    el.setAttribute("dir", textDirection(el));
+  for (const el of root.querySelectorAll(":not(pre) > code")) el.setAttribute("dir", "auto");
+  for (const el of root.querySelectorAll("pre, .katex")) el.setAttribute("dir", "ltr");
+}
+
+function textDirection(block: Element): "ltr" | "rtl" {
+  const walker = block.ownerDocument.createTreeWalker(block, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+    acceptNode: (node) =>
+      node instanceof Element && node.matches(UNDIRECTED) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+  });
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.nodeType !== Node.TEXT_NODE) continue;
+    const letter = /\p{L}/u.exec(node.textContent ?? "")?.[0];
+    if (letter) return RTL_LETTER.test(letter) ? "rtl" : "ltr";
+  }
+  return "ltr";
 }
 
 const BLOCK = new Set(["UL", "OL", "P", "PRE", "BLOCKQUOTE", "TABLE", "HR", "DIV", "H1", "H2", "H3", "H4", "H5", "H6"]);

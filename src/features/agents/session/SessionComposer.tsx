@@ -71,6 +71,7 @@ import { formatDuration } from "../conversation";
 import { useEffortFocus } from "../effortFocus";
 import { age, interruptionBannerText, isBusy, isInterrupted, isWaitingForNetwork, providerLogo } from "../model";
 import { asksInCard, type PermissionEntry } from "../permission";
+import { ClaudeStatusline } from "../statusline/ClaudeStatusline";
 import {
   agentIcon,
   cancelQueuedEdit,
@@ -959,6 +960,7 @@ export function SessionComposer({
         }
         root={task.cwd}
         projectRoot={task.projectRoot ?? project?.root ?? task.cwd}
+        capabilities={task.capabilities}
         commands={agentCommands}
         history={history}
         config={changingAgent ? config : task.config}
@@ -1166,6 +1168,7 @@ export function SessionComposer({
             )}
           </>
         }
+        footer={<ClaudeStatusline task={task} />}
       />
       <span className={styles.srOnly} role="status" aria-live="polite" aria-atomic="true">
         {effortAnnouncement ? tx("Effort: {level}").replace("{level}", effortAnnouncement) : ""}

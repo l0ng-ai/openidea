@@ -149,6 +149,21 @@ impl From<Vec<PathBuf>> for IndexRoots {
     }
 }
 
+/// The work that takes the index from `previous`'s scope to `next`'s.
+pub(crate) fn scope_jobs(previous: &filter::PathFilter, next: &filter::PathFilter) -> Vec<Job> {
+    let Some((paths, narrowed)) = previous.reopened(next) else { return vec![Job::Rescan] };
+    let mut jobs = Vec::new();
+    if narrowed {
+        jobs.push(Job::PruneExcluded);
+    }
+    // Only the folders that left the excludes can bring files back: walk those alone, as
+    // removed paths are (walked when there, dropped from the index when gone meanwhile).
+    if !paths.is_empty() {
+        jobs.push(Job::Removed(paths));
+    }
+    jobs
+}
+
 impl ProjectIndex {
     /// Opens (or creates) the persistent index at `cache_dir` and starts a
     /// background full scan that skips files whose content hash is unchanged.
@@ -162,7 +177,7 @@ impl ProjectIndex {
         syntax: Arc<Syntax>,
         sink: SharedSink,
     ) -> IdeResult<Arc<Self>> {
-        let root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_owned());
+        let root = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_owned());
         if !root.is_dir() {
             return Err(ide_core::IdeError::not_found(format!("{} is not a directory", root.display())));
         }
@@ -180,7 +195,7 @@ impl ProjectIndex {
         syntax: Arc<Syntax>,
         sink: SharedSink,
     ) -> IdeResult<Arc<Self>> {
-        let root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_owned());
+        let root = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_owned());
         let filter = filter::PathFilter::new(&root, &Vec::new().into(), &[]);
         let shared = Arc::new(Shared::new(filter, languages, syntax, sink, None));
         Self::start(shared, root, false)
@@ -200,8 +215,9 @@ impl ProjectIndex {
 
     /// Changes what is indexed besides the root (content roots) and the exclude
     /// globs, rescanning in the background (unchanged files are not re-read).
-    /// When exclusions only tighten without changing roots, already-indexed
-    /// paths are pruned in place instead of re-walking the whole project.
+    /// When the walked roots stay and exclusions only tighten, or drop excludes
+    /// naming one path, already-indexed paths are pruned and those paths walked
+    /// in place of re-walking the whole project.
     /// Returns whether anything changed.
     pub fn set_scope(&self, content_roots: impl Into<IndexRoots>, excludes: Vec<String>) -> bool {
         let content_roots = content_roots.into();
@@ -209,9 +225,13 @@ impl ProjectIndex {
         if current.same_config(&content_roots, &excludes) {
             return false;
         }
-        let prune_only = current.strictly_narrowed(&content_roots, &excludes);
-        self.shared.set_filter(filter::PathFilter::new(&self.root, &content_roots, &excludes));
-        self.shared.enqueue(if prune_only { Job::PruneExcluded } else { Job::Rescan });
+        let next = std::sync::Arc::new(filter::PathFilter::new(&self.root, &content_roots, &excludes));
+        // Compared with the filter this one actually replaces: another scope change may have
+        // landed since `current` was read, and the jobs must answer for this step.
+        let previous = self.shared.replace_filter(next.clone());
+        for job in scope_jobs(&previous, &next) {
+            self.shared.enqueue(job);
+        }
         true
     }
 
@@ -540,7 +560,7 @@ impl ProjectIndex {
     /// Symbols named exactly one of `names` whose file is inside `root`, at most `limit` per name.
     pub fn symbols_named_any(&self, names: &[String], root: &Path, limit: usize) -> Vec<SymbolMatch> {
         // The index uses filesystem spelling, while a saved session may use a path alias.
-        let canonical = dunce::canonicalize(root).ok();
+        let canonical = ide_core::canonicalize(root).ok();
         matching::symbols_named_any(&self.shared.data.read(), names, canonical.as_deref().unwrap_or(root), limit)
     }
 
@@ -606,7 +626,7 @@ impl ProjectIndex {
         let mut affected = Vec::new();
         for dir in dirs {
             let path = if dir.is_absolute() { dir.clone() } else { self.root.join(dir) };
-            let path = dunce::canonicalize(&path).unwrap_or(path);
+            let path = ide_core::canonicalize(&path).unwrap_or(path);
             for root in filter.roots() {
                 if path.starts_with(root) {
                     affected.push(path.clone());
@@ -697,7 +717,7 @@ impl ProjectIndex {
         if let Some(p) = self.normalize(path) {
             return Some(p);
         }
-        let p = dunce::canonicalize(path).ok().filter(|p| p.is_file())?;
+        let p = ide_core::canonicalize(path).ok().filter(|p| p.is_file())?;
         (!p.starts_with(&self.root)).then_some(p)
     }
 
@@ -710,10 +730,10 @@ impl ProjectIndex {
             path
         } else {
             // Watchers / the UI may report non-canonical spellings (`/tmp` vs `/private/tmp`).
-            match dunce::canonicalize(&path) {
+            match ide_core::canonicalize(&path) {
                 Ok(p) => p,
                 Err(_) => {
-                    let parent = dunce::canonicalize(path.parent()?).ok()?;
+                    let parent = ide_core::canonicalize(path.parent()?).ok()?;
                     parent.join(path.file_name()?)
                 }
             }

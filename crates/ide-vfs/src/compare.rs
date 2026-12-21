@@ -401,7 +401,7 @@ pub fn copy_merge(
 ) -> IdeResult<()> {
     fn resolve(path: &Path) -> IdeResult<PathBuf> {
         if path.exists() {
-            return Ok(dunce::canonicalize(path)?);
+            return Ok(ide_core::canonicalize(path)?);
         }
         let parent = path.parent().ok_or_else(|| IdeError::invalid("copy requires an absolute path"))?;
         Ok(resolve(parent)?.join(path.file_name().ok_or_else(|| IdeError::invalid("missing file name"))?))

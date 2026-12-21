@@ -43,7 +43,7 @@ fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
 #[test]
 fn direnv_runs_in_trusted_projects_and_reaches_their_children() {
     let tmp = tempfile::tempdir().unwrap();
-    let tmp = dunce::canonicalize(tmp.path()).unwrap();
+    let tmp = ide_core::canonicalize(tmp.path()).unwrap();
     let bin = tmp.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     // Logs each run to `runs` and prints `out.json`, or blocks like direnv on `.envrc` not allowed.
