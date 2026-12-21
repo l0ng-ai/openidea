@@ -6569,7 +6569,7 @@ impl Task {
     // concurrent commands and the user can all be changing the same checkout.
     async fn refresh_turn_previews(self: &Arc<Self>, epoch: u64) {
         let (cwd, Some(start), dir) = self.last_turn() else { return };
-        let (index, reported, anchor, previous) = {
+        let (index, reported, anchor, previous, writes) = {
             let s = self.state.lock();
             let entries = &s.history.conversation.main.entries;
             let Some(index) = running_turn(entries) else { return };
@@ -6593,9 +6593,9 @@ impl Task {
                 self.set_turn_previews(index, Vec::new(), None, epoch);
                 return;
             }
-            let AgentEntry::User { turn_diffs, .. } = &entries[index] else { return };
+            let AgentEntry::User { turn_diffs, sent_ms, .. } = &entries[index] else { return };
             let previous: Vec<_> = turn_diffs.iter().map(|diff| diff.path.0.clone()).collect();
-            (index, reported, anchor.cloned(), previous)
+            (index, reported, anchor.cloned(), previous, unreported_writes(&entries[index..], *sent_ms))
         };
         let read = read_changes(&self.shared, cwd.clone(), move |wc| {
             let live;
@@ -6608,7 +6608,7 @@ impl Task {
                 };
                 &live
             };
-            worktree::turn_previews(&cwd, wc, &start, &dir, changed, &reported, &previous)
+            worktree::turn_previews(&cwd, wc, &start, &dir, changed, &reported, &previous, writes.as_ref())
         })
         .await;
         if let Ok(diffs) = read {
@@ -11488,6 +11488,24 @@ fn turn_starts(entries: &[AgentEntry]) -> Vec<usize> {
 
 fn may_write_files(kind: &str) -> bool {
     matches!(kind, "execute" | "other" | "edit" | "delete" | "move")
+}
+
+/// When the turn's tool calls that may write files without reporting them, and its subagents,
+/// ran: a file the turn didn't write itself (the user's save, another task's edit) is told
+/// apart by its modification time (#11694). `None` when a time is missing (tasks saved before).
+fn unreported_writes(entries: &[AgentEntry], sent_ms: Option<f64>) -> Option<worktree::WriteWindows> {
+    let now = now_ms();
+    let mut windows = Vec::new();
+    for entry in entries {
+        match entry {
+            AgentEntry::Tool { kind, diffs, started_ms, ended_ms, .. } if may_write_files(kind) && diffs.is_empty() => {
+                windows.push(((*started_ms)?, ended_ms.unwrap_or(now)));
+            }
+            AgentEntry::Subagent { started_ms, ended_ms, .. } => windows.push((*started_ms, ended_ms.unwrap_or(now))),
+            _ => {}
+        }
+    }
+    Some(worktree::WriteWindows { turn_start: sent_ms?, windows })
 }
 
 /// The turn running now: the last message that started one, until the turn ends.
