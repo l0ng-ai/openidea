@@ -564,8 +564,9 @@ function postProjectTreeExpanded(paths: readonly string[]) {
   post({ kind: "projectTreeExpanded", value: [...paths] });
 }
 
-/** Surface id for the current focused editor when it shows `path` (API 1.26). */
-function editorSurface(path: string): { path: string; editor_id?: string } | undefined {
+/** Surface id for `path`, preferring the event's editor id over the active registry fallback. */
+function editorSurface(path: string, editorId?: string): { path: string; editor_id?: string } | undefined {
+  if (editorId) return { path, editor_id: editorId };
   const active = useEditorRegistry.getState().active;
   if (!active || active.ctx.path !== path) return undefined;
   return { path, editor_id: editorInstanceId(active) };
@@ -641,7 +642,7 @@ function trackWorkbenchEvents(): () => void {
     if (e.type === "docOpened" && wanted.has("file-opened")) post({ kind: "fileOpened", value: e.path });
     if (e.type === "docClosed" && wanted.has("file-closed")) post({ kind: "fileClosed", value: e.path });
     if (e.type === "inputModeChanged" && wanted.has("input-mode-changed")) {
-      const surface = editorSurface(e.path);
+      const surface = editorSurface(e.path, e.editorId);
       post({
         kind: "inputModeChanged",
         value: {

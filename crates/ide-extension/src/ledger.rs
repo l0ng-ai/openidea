@@ -40,7 +40,8 @@ pub struct BinaryGrant {
     pub hash: String,
 }
 
-/// Host-owned acknowledgement of a disclosure kind (API 1.26).
+/// Host-owned acknowledgement of a disclosure kind (API 1.26), scoped to the
+/// plugin subject's id and version plus the disclosure text version (O5/O12).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DisclosureAck {
@@ -49,6 +50,12 @@ pub struct DisclosureAck {
     /// Disclosure version acknowledged `acknowledged`.
     #[serde(default)]
     pub version: Option<String>,
+    /// Plugin id the acknowledgement was granted for.
+    #[serde(default)]
+    pub plugin_id: Option<String>,
+    /// Plugin version the acknowledgement was granted for.
+    #[serde(default)]
+    pub plugin_version: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,9 +125,16 @@ impl Grant {
         if self.confirmed { "pending" } else { "not_requested" }
     }
 
-    /// Whether `kind` at `version` was acknowledged for this grant subject.
+    /// Whether `kind` at disclosure `version` was acknowledged for this plugin
+    /// identity and version. Plugin updates or manifest id changes require a
+    /// fresh acknowledgement (O5/O12).
     pub fn disclosure_acknowledged(&self, kind: &str, version: &str) -> bool {
-        self.disclosures.get(kind).is_some_and(|ack| ack.acknowledged && ack.version.as_deref() == Some(version))
+        self.disclosures.get(kind).is_some_and(|ack| {
+            ack.acknowledged
+                && ack.version.as_deref() == Some(version)
+                && ack.plugin_id.as_deref() == Some(self.plugin_id.as_str())
+                && ack.plugin_version.as_deref() == Some(self.version.as_str())
+        })
     }
 }
 
@@ -268,8 +282,12 @@ impl Ledger {
         if !new.is_empty() && !grant.ask_on_use {
             return (Decision::NeedsConfirmation { new, first_time: false }, changed);
         }
-        // Same or fewer needs: accept an update silently (plan 4.6).
-        if grant.version != req.version || grant.package_hash != req.package_hash {
+        // Same or fewer needs: accept an update silently (plan 4.6). A new plugin
+        // id/version/package invalidates disclosure acknowledgements (they are
+        // re-requested before host features that need them).
+        if grant.plugin_id != req.plugin_id || grant.version != req.version || grant.package_hash != req.package_hash {
+            grant.disclosures.clear();
+            grant.plugin_id = req.plugin_id.to_owned();
             grant.version = req.version.to_owned();
             grant.package_hash = req.package_hash.to_owned();
             changed = true;
@@ -290,12 +308,18 @@ impl Ledger {
             grant.net_hosts.clear();
         }
         retain_setting_hosts(grant, req);
+        if grant.plugin_id != req.plugin_id || grant.version != req.version || grant.package_hash != req.package_hash {
+            grant.disclosures.clear();
+        }
         grant.plugin_id = req.plugin_id.to_owned();
         grant.version = req.version.to_owned();
         grant.package_hash = req.package_hash.to_owned();
         grant.confirmed = true;
         grant.ask_on_use = false;
         for cap in req.required.iter().chain(accepted_optional) {
+            if matches!(cap, Capability::ImeHostControl) {
+                continue;
+            }
             let s = cap.to_string();
             grant.granted.insert(s.clone());
             grant.declined.remove(&s);
@@ -303,7 +327,11 @@ impl Ledger {
         }
         for cap in &req.optional {
             let s = cap.to_string();
-            if accepted_optional.contains(cap) {
+            if matches!(cap, Capability::ImeHostControl) {
+                revoke_capability(grant, cap);
+                grant.declined.insert(s.clone());
+                grant.revoked.remove(&s);
+            } else if accepted_optional.contains(cap) {
                 grant.declined.remove(&s);
                 grant.revoked.remove(&s);
             } else if !req.required.contains(cap) {
@@ -317,6 +345,9 @@ impl Ledger {
 
     /// Grants or revokes one capability (Settings › Plugins › permissions).
     pub fn set(&mut self, subject: &Subject, cap: &Capability, granted: bool) -> bool {
+        if granted && matches!(cap, Capability::ImeHostControl) {
+            return false;
+        }
         let Some(grant) = self.grants.get_mut(subject) else { return false };
         let s = cap.to_string();
         if granted {
@@ -334,9 +365,15 @@ impl Ledger {
     pub fn set_disclosure_ack(&mut self, subject: &Subject, kind: &str, version: &str, acknowledged: bool) -> bool {
         let Some(grant) = self.grants.get_mut(subject) else { return false };
         if acknowledged {
-            grant
-                .disclosures
-                .insert(kind.to_owned(), DisclosureAck { acknowledged: true, version: Some(version.to_owned()) });
+            grant.disclosures.insert(
+                kind.to_owned(),
+                DisclosureAck {
+                    acknowledged: true,
+                    version: Some(version.to_owned()),
+                    plugin_id: Some(grant.plugin_id.clone()),
+                    plugin_version: Some(grant.version.clone()),
+                },
+            );
         } else {
             grant.disclosures.remove(kind);
         }
@@ -982,5 +1019,99 @@ mod tests {
         assert!(!g.disclosure_acknowledged("ime.host", crate::capability::DISCLOSURE_VERSION));
         assert!(l.set(&r.subject, &cap, true));
         assert_eq!(l.get(&r.subject).unwrap().consent(&cap), "granted");
+    }
+    #[test]
+    fn disclosure_acks_are_scoped_to_plugin_id_version_kind_and_disclosure_version() {
+        let version = crate::capability::DISCLOSURE_VERSION;
+        let mut l = Ledger::in_memory();
+        let r1 = req("1.0.0", "h1", &["ime.host"], &[]);
+        l.confirm(&r1, &[], BTreeMap::new());
+        assert!(l.set_disclosure_ack(&r1.subject, "ime.host", version, true));
+        assert!(l.set_disclosure_ack(&r1.subject, "app_level_guard", version, true));
+        assert!(l.set_disclosure_ack(&r1.subject, "ime.host_control", version, true));
+        {
+            let g = l.get(&r1.subject).unwrap();
+            assert!(g.disclosure_acknowledged("ime.host", version));
+            assert!(g.disclosure_acknowledged("app_level_guard", version));
+            assert!(g.disclosure_acknowledged("ime.host_control", version));
+            assert!(!g.disclosure_acknowledged("ime.host", "other-version"));
+        }
+        // Multi-kind: revoking one capability clears only its kind acknowledgement.
+        let cap: Capability = "ime.host".parse().unwrap();
+        assert!(l.set(&r1.subject, &cap, false));
+        {
+            let g = l.get(&r1.subject).unwrap();
+            assert!(!g.disclosure_acknowledged("ime.host", version));
+            assert!(g.disclosure_acknowledged("app_level_guard", version));
+            assert!(g.disclosure_acknowledged("ime.host_control", version));
+        }
+        assert!(l.set(&r1.subject, &cap, true));
+        assert!(l.set_disclosure_ack(&r1.subject, "ime.host", version, true));
+
+        // A silent plugin update (version/package) invalidates the acknowledgements.
+        let r2 = req("1.1.0", "h2", &["ime.host"], &[]);
+        assert!(matches!(l.decide(&r2), Decision::Allowed { .. }));
+        assert!(!l.get(&r2.subject).unwrap().disclosure_acknowledged("ime.host", version));
+        assert!(!l.get(&r2.subject).unwrap().disclosure_acknowledged("app_level_guard", version));
+        assert!(l.set_disclosure_ack(&r2.subject, "ime.host", version, true));
+        // Same identity/package re-confirmation keeps the ack.
+        l.confirm(&r2, &[], BTreeMap::new());
+        assert!(l.get(&r2.subject).unwrap().disclosure_acknowledged("ime.host", version));
+        // A package hash change with the same version also clears it.
+        let r2b = req("1.1.0", "h3", &["ime.host"], &[]);
+        assert!(matches!(l.decide(&r2b), Decision::Allowed { .. }));
+        assert!(!l.get(&r2b.subject).unwrap().disclosure_acknowledged("ime.host", version));
+        assert!(l.set_disclosure_ack(&r2b.subject, "ime.host", version, true));
+        // A confirmed version change clears it too.
+        let r3 = req("1.2.0", "h4", &["ime.host"], &[]);
+        l.confirm(&r3, &[], BTreeMap::new());
+        assert!(!l.get(&r3.subject).unwrap().disclosure_acknowledged("ime.host", version));
+        assert!(l.set_disclosure_ack(&r3.subject, "ime.host", version, true));
+        assert!(l.get(&r3.subject).unwrap().disclosure_acknowledged("ime.host", version));
+
+        // Same plugin id/version at another package path has a fresh subject and no ack.
+        let tmp = tempfile::tempdir().unwrap();
+        let path_a = tmp.path().join("a");
+        let path_b = tmp.path().join("b");
+        let req_at = |subject: Subject| Request {
+            subject,
+            plugin_id: "p",
+            version: "1.0.0",
+            package_hash: "",
+            required: vec!["ime.host".parse().unwrap()],
+            optional: vec![],
+        };
+        let pa = req_at(Subject::Path(path_a.clone()));
+        let pb = req_at(Subject::Path(path_b.clone()));
+        l.confirm(&pa, &[], BTreeMap::new());
+        assert!(l.set_disclosure_ack(&pa.subject, "ime.host", version, true));
+        assert!(l.get(&pa.subject).unwrap().disclosure_acknowledged("ime.host", version));
+        l.confirm(&pb, &[], BTreeMap::new());
+        assert!(!l.get(&pb.subject).unwrap().disclosure_acknowledged("ime.host", version));
+        // A manifest id change on the same subject also clears acknowledgements.
+        let mut req_id = req_at(pa.subject.clone());
+        req_id.plugin_id = "q";
+        l.confirm(&req_id, &[], BTreeMap::new());
+        assert!(!l.get(&pa.subject).unwrap().disclosure_acknowledged("ime.host", version));
+    }
+
+    #[test]
+    fn reserved_ime_host_control_cannot_be_granted() {
+        let mut l = Ledger::in_memory();
+        let r = Request {
+            subject: Subject::Installed("p".into()),
+            plugin_id: "p",
+            version: "1.0.0",
+            package_hash: "h",
+            required: vec!["ime.host".parse().unwrap()],
+            optional: vec!["ime.host_control".parse().unwrap()],
+        };
+        l.confirm(&r, &["ime.host_control".parse().unwrap()], BTreeMap::new());
+        let control: Capability = "ime.host_control".parse().unwrap();
+        let g = l.get(&r.subject).unwrap();
+        assert!(!g.has(&control));
+        assert_eq!(g.consent(&control), "declined");
+        assert!(!l.set(&r.subject, &control, true));
+        assert!(!l.get(&r.subject).unwrap().has(&control));
     }
 }

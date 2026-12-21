@@ -378,7 +378,7 @@ machine. Users can revoke optional capabilities in Settings › Plugins.
 | `events`                 | low    | file opened/saved, editor focused, repository changed events                                                                                                                                                                           |
 | `events.input`           | medium | `action-performed`, `input-mode-changed` and `input-method-changed` (API 1.25) events                                                                                                                                                  |
 | `ime.host`               | medium | API 1.26: read host capability grants, host-owned disclosure state, call context/trust and host-attested focus through the `ime` interface                                                                                             |
-| `ime.host_control`       | high   | API 1.26: reserved for host-mediated native IME observe/apply; not implemented in this API minor, so declaring or granting it enables no host function yet                                                                             |
+| `ime.host_control`       | high   | API 1.26: reserved for host-mediated native IME observe/apply (S2b); not declarable or grantable in this API minor                                                                                                                     |
 | `process:<program>`      | high   | `Project::run_process`, language servers, debug adapters, runs                                                                                                                                                                         |
 | `lsp:<server>`           | high   | API 1.9: `Project::language_server_request` / `language_server_notify` to that running language server (its name in the language definition); trusted projects only                                                                    |
 | `java.agent`             | high   | API 1.10: the `[[contributes.javaAgents]]` jar runs inside the Java applications you start; derived from that declaration, never listed                                                                                                |
@@ -455,8 +455,8 @@ are always available. Calling a gated function without its capability returns
 ### API 1.26
 
 API 1.26.0 adds the additive `ime` host interface (`wit/ime.wit`), optional
-manifest capabilities `ime.host` (Medium) and `ime.host_control` (High, reserved
-for a later host-native implementation), and host-owned focus/context metadata:
+manifest capability `ime.host` (Medium) and hosts `ime.host_control` (High) as
+reserved-but-not-declarable until a later host-native implementation, plus host-owned focus/context metadata:
 
 - `ime.capability-grants()` (requires `ime.host`) returns the plugin's declared
   capabilities with host truth: `capability`, `declared`, `required`, `optional`,

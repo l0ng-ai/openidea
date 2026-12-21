@@ -7,6 +7,7 @@ import { commands } from "@/platform/ipc";
 import * as ipc from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { createMemoryPluginsBackend, setPluginsBackend, tauriPluginsBackend } from "../backend";
+import { trackActiveFile } from "../bridge";
 import { providePluginEditorContext } from "../editorContext";
 import { refreshEventKinds, startRuntimeUi } from "../runtimeUi";
 import { notifyJavaClassesRedefined, notifyProjectViewExpanded } from "@/workbench/contributions";
@@ -88,6 +89,44 @@ it("posts Vim mode transitions immediately and in order without a later duplicat
   ]);
   await vi.advanceTimersByTimeAsync(1000);
   expect(received).toHaveLength(3);
+});
+
+it("reports a new active surface when switching splits on the same path", async () => {
+  const calls: Array<string | null> = [];
+  setPluginsBackend({
+    ...createMemoryPluginsBackend(),
+    setActiveFile: async (path) => {
+      calls.push(path);
+    },
+  });
+  const first = editor(1, "/work/a.ts");
+  first.editorId = "split-a";
+  activate(first);
+  const stopTracking = trackActiveFile();
+  await vi.waitFor(() => expect(calls).toEqual(["/work/a.ts"]));
+  const second = editor(1, "/work/a.ts");
+  second.editorId = "split-b";
+  activate(second);
+  await vi.waitFor(() => expect(calls).toEqual(["/work/a.ts", "/work/a.ts"]));
+  activate(first);
+  await vi.waitFor(() => expect(calls).toEqual(["/work/a.ts", "/work/a.ts", "/work/a.ts"]));
+  // Refocusing the same surface does not report another change.
+  activate(first);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(calls).toEqual(["/work/a.ts", "/work/a.ts", "/work/a.ts"]);
+  stopTracking();
+});
+
+it("uses the input-mode event's own editor surface instead of another active split", async () => {
+  const path = "/work/a.ts";
+  activate(editor(2, path));
+  _emitEditorEvent({ type: "inputModeChanged", path, mode: "normal", sub: null, editorId: "ed-split" });
+  expect(received).toEqual([
+    {
+      kind: "inputModeChanged",
+      value: { path, mode: "normal", sub: null, surface: { path, editor_id: "ed-split" } },
+    },
+  ]);
 });
 
 describe("project tree expansion events", () => {

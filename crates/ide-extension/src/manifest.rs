@@ -460,6 +460,11 @@ impl Manifest {
             if matches!(cap, Capability::ImeHost | Capability::ImeHostControl) {
                 self.needs_api(&format!("capability `{cap}`"), 26)?;
             }
+            if matches!(cap, Capability::ImeHostControl) {
+                return Err(
+                    "`ime.host_control` is reserved for host-mediated IME control and cannot be declared yet".into()
+                );
+            }
             if matches!(cap, Capability::NetSetting { .. }) {
                 self.needs_api(&format!("capability `{cap}`"), 18)?;
             }
@@ -1213,11 +1218,9 @@ mod net_ask_api_tests {
 
     #[test]
     fn ime_surface_and_focus_context_event_require_api_1_26() {
-        for declaration in [
-            "activation = ['on-event:focus-context-changed']",
-            "[capabilities]\noptional = ['ime.host']",
-            "[capabilities]\noptional = ['ime.host_control']",
-        ] {
+        for declaration in
+            ["activation = ['on-event:focus-context-changed']", "[capabilities]\noptional = ['ime.host']"]
+        {
             let manifest = |engine: &str| {
                 format!(
                     "id='test'\nname='Test'\nversion='1.0.0'\nwasm='plugin.wasm'\nengines.openidea='{engine}'\n{declaration}"
@@ -1226,6 +1229,16 @@ mod net_ask_api_tests {
             let error = Manifest::parse(&manifest("^1.25")).unwrap_err();
             assert!(error.contains("new in plugin API 1.26"), "{declaration}: {error}");
             Manifest::parse(&manifest("^1.26")).unwrap();
+        }
+        // Reserved for S2b: not declarable even with the API 1.26 engine.
+        for declaration in
+            ["[capabilities]\noptional = ['ime.host_control']", "[capabilities]\nrequired = ['ime.host_control']"]
+        {
+            let manifest = format!(
+                "id='test'\nname='Test'\nversion='1.0.0'\nwasm='plugin.wasm'\nengines.openidea='^1.26'\n{declaration}"
+            );
+            let error = Manifest::parse(&manifest).unwrap_err();
+            assert!(error.contains("ime.host_control") && error.contains("reserved"), "{declaration}: {error}");
         }
     }
 

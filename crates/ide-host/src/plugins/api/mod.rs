@@ -1799,11 +1799,12 @@ impl PluginApi {
         }
     }
 
-    /// The #10722/#10960 process-trust predicate for an invocation root (`None`
-    /// denies when any open project is untrusted).
+    /// The #10722/#10960 process-trust predicate for an invocation root: matches
+    /// `require_process_trust` exactly (`Some(root)` requires a workspace that
+    /// trusts `root`; `None` denies when any open project is untrusted).
     fn process_trusted(&self, root: Option<&Path>) -> bool {
         match root {
-            Some(root) => self.shared.workspace().is_none_or(|workspace| workspace.trusted(root)),
+            Some(root) => self.shared.workspace().is_some_and(|workspace| workspace.trusted(root)),
             None => self
                 .shared
                 .workspace()
@@ -4664,10 +4665,9 @@ impl HostApi for PluginApi {
             let consent = grant.map_or("not_requested", |g| g.consent(cap));
             let (disclosure_acknowledged, disclosure_version) =
                 if ide_extension::disclosure_required(&key) == Some(true) {
-                    match grant.and_then(|g| g.disclosures.get(&key)) {
-                        Some(ack) if ack.acknowledged => (true, ack.version.clone()),
-                        _ => (false, None),
-                    }
+                    let acknowledged =
+                        grant.is_some_and(|g| g.disclosure_acknowledged(&key, ide_extension::DISCLOSURE_VERSION));
+                    (acknowledged, acknowledged.then(|| ide_extension::DISCLOSURE_VERSION.to_owned()))
                 } else {
                     (false, None)
                 };

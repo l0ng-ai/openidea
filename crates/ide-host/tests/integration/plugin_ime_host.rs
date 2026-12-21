@@ -330,3 +330,96 @@ fn multi_window_streams_are_independent_and_old_payloads_still_parse() {
     }
     let _ = ActivationReason::default();
 }
+
+#[test]
+fn batched_event_states_keep_per_event_surface_and_never_mismatch_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (host, root) = host(tmp.path(), true, true);
+    let path_a = ide_core::ipc_path::to_ipc(&root.join("a.txt"));
+    let path_b = ide_core::ipc_path::to_ipc(&root.join("b.txt"));
+    let inv = || invocation("main", &root, Some(editor(&root, "a.txt", "ed-init")));
+    run(&host, inv(), "subscribe-focus").unwrap();
+    run(&host, inv(), "subscribe-mode").unwrap();
+    assert!(host.wait_events(Duration::from_secs(10)));
+    let _ = drain(&host, inv());
+
+    // Two metadata events in one batch keep their own host truth, not the batch-final state.
+    host.post_window_events(
+        "main",
+        vec![
+            WorkbenchEvent::InputModeChanged(InputMode {
+                path: path_a.clone(),
+                mode: "normal".into(),
+                sub: None,
+                surface: Some(SurfaceId {
+                    path: path_a.clone(),
+                    editor_id: Some("ed-a".into()),
+                    window_id: None,
+                    view_id: None,
+                }),
+                ..Default::default()
+            }),
+            WorkbenchEvent::InputModeChanged(InputMode {
+                path: path_a.clone(),
+                mode: "insert".into(),
+                sub: None,
+                surface: Some(SurfaceId {
+                    path: path_a.clone(),
+                    editor_id: Some("ed-b".into()),
+                    window_id: None,
+                    view_id: None,
+                }),
+                ..Default::default()
+            }),
+        ],
+        Some(ide_host::plugins::PluginEditor {
+            path: path_a.clone(),
+            language: "text".into(),
+            selections: vec![],
+            visible_lines: None,
+            editor_id: Some("ed-b".into()),
+        }),
+    );
+    assert!(host.wait_events(Duration::from_secs(10)));
+    let events = drain(&host, inv());
+    let modes: Vec<&serde_json::Value> =
+        events.iter().filter(|(k, _)| k == "input-mode-changed").map(|(_, v)| v).collect();
+    assert_eq!(modes.len(), 2, "{events:?}");
+    assert_eq!(modes[0]["mode"], "normal");
+    assert_eq!(modes[0]["surface"]["editor_id"], "ed-a");
+    assert_eq!(modes[0]["focus_epoch"], 2, "initial snapshot was focus epoch 1");
+    assert_eq!(modes[1]["mode"], "insert");
+    assert_eq!(modes[1]["surface"]["editor_id"], "ed-b");
+    assert_eq!(modes[1]["focus_epoch"], 3);
+    assert!(modes[1]["seq"].as_u64().unwrap() > modes[0]["seq"].as_u64().unwrap());
+    let context: serde_json::Value = serde_json::from_str(&run(&host, inv(), "context").unwrap().unwrap()).unwrap();
+    assert_eq!(context["surface"]["editor_id"], "ed-b");
+    assert_eq!(context["focus_epoch"], 3);
+
+    // An active editor snapshot on another path must never lend its editor_id to this event.
+    host.post_window_events(
+        "main",
+        vec![WorkbenchEvent::InputModeChanged(InputMode {
+            path: path_a.clone(),
+            mode: "normal".into(),
+            sub: None,
+            ..Default::default()
+        })],
+        Some(ide_host::plugins::PluginEditor {
+            path: path_b,
+            language: "text".into(),
+            selections: vec![],
+            visible_lines: None,
+            editor_id: Some("ed-other".into()),
+        }),
+    );
+    assert!(host.wait_events(Duration::from_secs(10)));
+    let events = drain(&host, inv());
+    let mode = &events.iter().find(|(k, _)| k == "input-mode-changed").expect("input mode event").1;
+    assert_eq!(mode["surface"]["path"], path_a);
+    assert_eq!(mode["surface"]["window_id"], "main");
+    assert!(
+        mode["surface"].get("editor_id").is_none_or(|v| v.is_null()),
+        "mismatched path must not inherit active editor_id: {mode}"
+    );
+}

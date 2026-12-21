@@ -2048,7 +2048,7 @@ mod ime_tests {
 
     fn ime_api(root: &Path) -> PluginApi {
         let manifest = ide_extension::Manifest::parse(
-            "id = \"test\"\nname = \"Test\"\nversion = \"1.0.0\"\nengines.openidea = \"^1.26\"\n[capabilities]\nrequired = [\"project.read\"]\noptional = [\"ime.host\", \"ime.host_control\"]\n",
+            "id = \"test\"\nname = \"Test\"\nversion = \"1.0.0\"\nengines.openidea = \"^1.26\"\n[capabilities]\nrequired = [\"project.read\"]\noptional = [\"ime.host\"]\n",
         )
         .unwrap();
         let mut api = api_with_version(root, Arc::default(), "1.26");
@@ -2061,7 +2061,7 @@ mod ime_tests {
                 version: "1.0.0",
                 package_hash: "h",
                 required: vec![Capability::ProjectRead],
-                optional: vec![Capability::ImeHost, Capability::ImeHostControl],
+                optional: vec![Capability::ImeHost],
             },
             &[Capability::ImeHost],
             BTreeMap::new(),
@@ -2103,9 +2103,7 @@ mod ime_tests {
         assert!(host.declared && host.optional && !host.required && host.granted);
         assert_eq!(host.consent, "granted");
         assert!(!host.disclosure_acknowledged);
-        let control = grants.iter().find(|g| g.capability == "ime.host_control").unwrap();
-        assert!(control.optional && !control.granted);
-        assert_eq!(control.consent, "declined");
+        assert!(grants.iter().all(|g| g.capability != "ime.host_control"), "reserved capability undeclared");
         let read = grants.iter().find(|g| g.capability == "project.read").unwrap();
         assert!(read.required && read.granted);
         let subject = api.ledger_subject();
@@ -2119,6 +2117,14 @@ mod ime_tests {
         let host = grants.iter().find(|g| g.capability == "ime.host").unwrap();
         assert!(host.disclosure_acknowledged);
         assert_eq!(host.disclosure_version.as_deref(), Some(version));
+        // A stale disclosure version is not acknowledged in either query.
+        assert!(api.shared.ledger.lock().set_disclosure_ack(&subject, "ime.host", "2025-01-01.1", true));
+        let state = api.ime_disclosure_state("ime.host").unwrap();
+        assert!(state.required && !state.acknowledged);
+        let host = api.ime_capability_grants().unwrap().into_iter().find(|g| g.capability == "ime.host").unwrap();
+        assert!(!host.disclosure_acknowledged);
+        assert_eq!(host.disclosure_version, None);
+        assert!(api.shared.ledger.lock().set_disclosure_ack(&subject, "ime.host", version, true));
         // Revocation clears the grant and its disclosure acknowledgement.
         let cap: Capability = "ime.host".parse().unwrap();
         assert!(api.shared.ledger.lock().set(&subject, &cap, false));
@@ -2146,8 +2152,15 @@ mod ime_tests {
             workspace_root: root.map(Path::to_path_buf),
             ..Default::default()
         };
-        // No workspace behaves like require_process_trust: allowed.
-        assert!(api.ime_call_context(&inv(Some(&root_a))).unwrap().project_trusted);
+        // No workspace matches require_process_trust: Some(root) is denied, None is allowed.
+        assert!(!api.ime_call_context(&inv(Some(&root_a))).unwrap().project_trusted);
+        assert!(api.ime_call_context(&inv(None)).unwrap().project_trusted);
+        let cmd =
+            ProcessCommand { program: "unused".into(), approval_root: Some(root_a.clone()), ..Default::default() };
+        assert!(matches!(
+            api.run_process(cmd, None, None, &CancellationToken::new(), Duration::from_secs(1)),
+            Err(HostError::Denied(_))
+        ));
         // All trusted: trusted root and None root allowed.
         *api.shared.workspace.write() =
             Some(Arc::new(TrustWorkspace(vec![(root_a.clone(), true), (root_b.clone(), true)])));

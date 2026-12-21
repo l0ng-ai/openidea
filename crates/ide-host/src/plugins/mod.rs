@@ -557,15 +557,44 @@ fn surface_from_editor(ctx: &ide_plugin::EditorContext, client: &str) -> Surface
     }
 }
 
-fn normalize_surface(mut surface: SurfaceId, client: &str, editor: Option<&ide_plugin::EditorContext>) -> SurfaceId {
-    surface.window_id = Some(client.to_owned());
-    if surface.editor_id.is_none()
-        && let Some(editor) = editor
-        && ide_core::ipc_path::to_ipc(&editor.path) == surface.path
-    {
-        surface.editor_id = editor.editor_id.clone();
+/// Sets host-owned metadata on one event from the current stream state; returns
+/// whether the event was already a `focus-context-changed` payload.
+fn stamp_metadata_event(event: &mut WorkbenchEvent, stream: &api::EventStreamState, client: &str) -> bool {
+    match event {
+        WorkbenchEvent::InputModeChanged(mode) => {
+            mode.seq = Some(stream.seq);
+            mode.focus_epoch = (stream.focus_epoch > 0).then_some(stream.focus_epoch);
+            mode.context_epoch = stream.context_epoch.clone();
+            mode.activation_reason = Some(ActivationReason::Activated);
+            mode.surface = stream.surface.clone().or_else(|| {
+                Some(SurfaceId {
+                    path: mode.path.clone(),
+                    editor_id: None,
+                    window_id: Some(client.to_owned()),
+                    view_id: None,
+                })
+            });
+            false
+        }
+        WorkbenchEvent::InputMethodChanged(changed) => {
+            changed.seq = Some(stream.seq);
+            changed.focus_epoch = (stream.focus_epoch > 0).then_some(stream.focus_epoch);
+            changed.context_epoch = stream.context_epoch.clone();
+            changed.activation_reason = Some(ActivationReason::Activated);
+            changed.surface = stream.surface.clone();
+            false
+        }
+        WorkbenchEvent::FocusContextChanged(context) => {
+            context.seq = stream.seq;
+            context.focus_epoch = stream.focus_epoch;
+            context.context_epoch = stream.context_epoch.clone();
+            context.activation_reason = ActivationReason::Activated;
+            context.focused = stream.focused;
+            context.surface = stream.surface.clone();
+            true
+        }
+        _ => false,
     }
-    surface
 }
 
 impl PluginHost {
@@ -2900,13 +2929,14 @@ impl PluginHost {
         }
     }
 
-    /// The focus/surface state of a posted batch for `client` (before per-plugin index assignment).
-    fn batch_focus_state(&self, client: &str, events: &[WorkbenchEvent]) -> (Option<SurfaceId>, bool) {
+    /// Per-event focus/surface states after each event in a posted batch for `client`.
+    fn batch_focus_states(&self, client: &str, events: &[WorkbenchEvent]) -> Vec<(Option<SurfaceId>, bool)> {
         let editor = self.shared.event_editors.read().get(client).cloned();
         let mut state = match &editor {
             Some(ctx) => (Some(surface_from_editor(ctx, client)), true),
             None => (None, false),
         };
+        let mut out = Vec::with_capacity(events.len());
         for event in events {
             match event {
                 WorkbenchEvent::EditorFocused(path) => {
@@ -2929,46 +2959,119 @@ impl PluginHost {
                     };
                 }
                 WorkbenchEvent::InputModeChanged(mode) => {
-                    let surface = mode
-                        .surface
-                        .clone()
-                        .map(|mut s| {
-                            s.path = mode.path.clone();
-                            normalize_surface(s, client, editor.as_ref())
-                        })
-                        .or_else(|| {
-                            editor.as_ref().map(|ctx| {
-                                let mut s = surface_from_editor(ctx, client);
-                                s.path = mode.path.clone();
-                                s
-                            })
-                        })
-                        .unwrap_or_else(|| SurfaceId {
-                            path: mode.path.clone(),
-                            editor_id: None,
-                            window_id: Some(client.to_owned()),
-                            view_id: None,
-                        });
+                    let editor_for_path =
+                        editor.as_ref().filter(|ctx| ide_core::ipc_path::to_ipc(&ctx.path) == mode.path);
+                    let mut surface = mode.surface.clone().unwrap_or_else(|| SurfaceId {
+                        path: mode.path.clone(),
+                        editor_id: None,
+                        window_id: Some(client.to_owned()),
+                        view_id: None,
+                    });
+                    // Surface identity must belong to the event's path; never inherit another
+                    // editor's id from the active snapshot or a mismatched surface payload.
+                    if surface.path != mode.path {
+                        surface.editor_id = None;
+                        surface.view_id = None;
+                    }
+                    surface.path = mode.path.clone();
+                    surface.window_id = Some(client.to_owned());
+                    if surface.editor_id.is_none() {
+                        surface.editor_id = editor_for_path.and_then(|ctx| ctx.editor_id.clone());
+                    }
                     state = (Some(surface), true);
                 }
                 WorkbenchEvent::InputMethodChanged(changed) => {
-                    let surface = changed
-                        .surface
-                        .clone()
-                        .map(|s| normalize_surface(s, client, editor.as_ref()))
-                        .or_else(|| state.0.clone())
-                        .or_else(|| editor.as_ref().map(|ctx| surface_from_editor(ctx, client)));
-                    let focused = surface.is_some();
-                    state = (surface, focused);
+                    if let Some(mut surface) = changed.surface.clone() {
+                        surface.window_id = Some(client.to_owned());
+                        if surface.editor_id.is_none() {
+                            surface.editor_id = editor
+                                .as_ref()
+                                .filter(|ctx| ide_core::ipc_path::to_ipc(&ctx.path) == surface.path)
+                                .and_then(|ctx| ctx.editor_id.clone());
+                        }
+                        state = (Some(surface), true);
+                    } else if let Some(ctx) = editor.as_ref() {
+                        state = (Some(surface_from_editor(ctx, client)), true);
+                    }
+                    // An OS input-method change with no surface/editor hint keeps the prior focus.
                 }
                 WorkbenchEvent::FocusContextChanged(context) => {
-                    let surface = context.surface.clone().map(|s| normalize_surface(s, client, editor.as_ref()));
+                    let surface = context.surface.clone().map(|mut s| {
+                        s.window_id = Some(client.to_owned());
+                        s
+                    });
                     state = (surface.clone(), context.focused && surface.is_some());
                 }
                 _ => {}
             }
+            out.push(state.clone());
         }
-        state
+        out
+    }
+
+    /// Stamps host metadata on wanted events in original batch order, assigning one
+    /// sequence to each delivered event and one focus epoch per host focus transition.
+    fn stamp_events_for_plugin(
+        &self,
+        plugin: &LoadedPlugin,
+        client: Option<&str>,
+        wanted: Vec<(usize, WorkbenchEvent)>,
+        subs: Option<&BTreeSet<EventKind>>,
+        focus_states: Option<&[(Option<SurfaceId>, bool)]>,
+    ) -> Vec<WorkbenchEvent> {
+        let Some(client) = client else {
+            return wanted.into_iter().map(|(_, event)| event).collect();
+        };
+        let key = (plugin.id().to_owned(), Some(client.to_owned()));
+        let mut streams = self.shared.event_streams.lock();
+        let stream = streams.entry(key).or_default();
+        if stream.activation_reason == ActivationReason::Unknown {
+            stream.activation_reason = ActivationReason::Activated;
+        }
+        let wants_focus = Self::wants(plugin, EventKind::FocusContextChanged, subs);
+        let mut wanted = wanted.into_iter().peekable();
+        let mut out = Vec::new();
+        if let Some(states) = focus_states {
+            for (idx, (surface, focused)) in states.iter().enumerate() {
+                let new_key = surface_key(surface.as_ref(), *focused);
+                let transitioned = stream.focus_key != new_key || stream.focused != *focused;
+                if transitioned {
+                    stream.focus_epoch = stream.focus_epoch.saturating_add(1);
+                    stream.focus_key = new_key;
+                    stream.focused = *focused;
+                    stream.surface = surface.clone();
+                    stream.context_epoch = stream.surface.as_ref().map(context_epoch_for);
+                }
+                let mut emitted_focus = false;
+                while let Some((event_idx, _)) = wanted.peek() {
+                    if *event_idx != idx {
+                        break;
+                    }
+                    let (_, mut event) = wanted.next().expect("peeked wanted event");
+                    stream.seq = stream.seq.saturating_add(1);
+                    emitted_focus |= stamp_metadata_event(&mut event, stream, client);
+                    out.push(event);
+                }
+                if transitioned && wants_focus && !emitted_focus {
+                    stream.seq = stream.seq.saturating_add(1);
+                    out.push(WorkbenchEvent::FocusContextChanged(FocusContextChanged {
+                        seq: stream.seq,
+                        focus_epoch: stream.focus_epoch,
+                        context_epoch: stream.context_epoch.clone(),
+                        activation_reason: ActivationReason::Activated,
+                        focused: stream.focused,
+                        surface: stream.surface.clone(),
+                    }));
+                }
+            }
+        }
+        // Defensive: any wanted event outside the batch state vector still gets host metadata.
+        for (_, mut event) in wanted {
+            stream.seq = stream.seq.saturating_add(1);
+            stamp_metadata_event(&mut event, stream, client);
+            out.push(event);
+        }
+        out
     }
 
     fn flush_pending_focus_snapshots(&self) {
@@ -3022,81 +3125,6 @@ impl PluginHost {
         self.event_wake().notify();
     }
 
-    fn stamp_events_for_plugin(
-        &self,
-        plugin: &LoadedPlugin,
-        client: Option<&str>,
-        mut wanted: Vec<WorkbenchEvent>,
-        subs: Option<&BTreeSet<EventKind>>,
-        focus_state: Option<(Option<SurfaceId>, bool)>,
-    ) -> Vec<WorkbenchEvent> {
-        let Some(client) = client else { return wanted };
-        let key = (plugin.id().to_owned(), Some(client.to_owned()));
-        let mut streams = self.shared.event_streams.lock();
-        let stream = streams.entry(key).or_default();
-        if stream.activation_reason == ActivationReason::Unknown {
-            stream.activation_reason = ActivationReason::Activated;
-        }
-        if let Some((surface, focused)) = focus_state {
-            let new_key = surface_key(surface.as_ref(), focused);
-            if stream.focus_key != new_key || stream.focused != focused {
-                stream.focus_epoch = stream.focus_epoch.saturating_add(1);
-                stream.focus_key = new_key;
-                stream.focused = focused;
-                stream.surface = surface;
-                stream.context_epoch = stream.surface.as_ref().map(context_epoch_for);
-                if Self::wants(plugin, EventKind::FocusContextChanged, subs)
-                    && !wanted.iter().any(|e| matches!(e, WorkbenchEvent::FocusContextChanged(_)))
-                {
-                    wanted.push(WorkbenchEvent::FocusContextChanged(FocusContextChanged {
-                        seq: 0,
-                        focus_epoch: 0,
-                        context_epoch: None,
-                        activation_reason: ActivationReason::Activated,
-                        focused: false,
-                        surface: None,
-                    }));
-                }
-            }
-        }
-        for event in &mut wanted {
-            stream.seq = stream.seq.saturating_add(1);
-            match event {
-                WorkbenchEvent::InputModeChanged(mode) => {
-                    mode.seq = Some(stream.seq);
-                    mode.focus_epoch = (stream.focus_epoch > 0).then_some(stream.focus_epoch);
-                    mode.context_epoch = stream.context_epoch.clone();
-                    mode.activation_reason = Some(ActivationReason::Activated);
-                    mode.surface = stream.surface.clone().or_else(|| {
-                        Some(SurfaceId {
-                            path: mode.path.clone(),
-                            editor_id: None,
-                            window_id: Some(client.to_owned()),
-                            view_id: None,
-                        })
-                    });
-                }
-                WorkbenchEvent::InputMethodChanged(changed) => {
-                    changed.seq = Some(stream.seq);
-                    changed.focus_epoch = (stream.focus_epoch > 0).then_some(stream.focus_epoch);
-                    changed.context_epoch = stream.context_epoch.clone();
-                    changed.activation_reason = Some(ActivationReason::Activated);
-                    changed.surface = stream.surface.clone();
-                }
-                WorkbenchEvent::FocusContextChanged(context) => {
-                    context.seq = stream.seq;
-                    context.focus_epoch = stream.focus_epoch;
-                    context.context_epoch = stream.context_epoch.clone();
-                    context.activation_reason = ActivationReason::Activated;
-                    context.focused = stream.focused;
-                    context.surface = stream.surface.clone();
-                }
-                _ => {}
-            }
-        }
-        wanted
-    }
-
     pub fn post_events(&self, client: Option<&str>, events: Vec<WorkbenchEvent>) {
         self.post_events_from(client, events, None);
     }
@@ -3114,26 +3142,28 @@ impl PluginHost {
         }
         let subs = self.shared.subscriptions.lock().clone();
         let plugins: Vec<_> = self.plugins.read().values().cloned().collect();
-        let focus_state = client.map(|client| self.batch_focus_state(client, &events));
+        let focus_states = client.map(|client| self.batch_focus_states(client, &events));
         let mut per_plugin = Vec::new();
         let client_project = client.and_then(|c| self.shared.project_of(c));
         for p in plugins {
             if client_project.is_some() && !self.enabled_for_project(&p, client_project.as_deref()) {
                 continue;
             }
-            let wanted: Vec<WorkbenchEvent> = events
-                .iter()
-                .filter(|event| !matches!(event, WorkbenchEvent::WebsocketReady(ready) if ready.plugin_id != p.id()))
-                .filter(|e| Self::wants(&p, e.kind(), subs.kinds.get(p.id())))
-                .filter(|e| {
-                    if let WorkbenchEvent::FilesChanged(f) = e {
-                        let root = f.project.as_deref().map(Path::new).or(client_project.as_deref());
-                        self.enabled_for_project(&p, root)
-                    } else {
-                        true
+            let mut wanted: Vec<(usize, WorkbenchEvent)> = Vec::new();
+            for (idx, event) in events.iter().enumerate() {
+                if matches!(event, WorkbenchEvent::WebsocketReady(ready) if ready.plugin_id != p.id()) {
+                    continue;
+                }
+                if !Self::wants(&p, event.kind(), subs.kinds.get(p.id())) {
+                    continue;
+                }
+                if let WorkbenchEvent::FilesChanged(f) = event {
+                    let root = f.project.as_deref().map(Path::new).or(client_project.as_deref());
+                    if !self.enabled_for_project(&p, root) {
+                        continue;
                     }
-                })
-                .filter_map(|e| match e {
+                }
+                let mapped = match event {
                     WorkbenchEvent::SettingsChanged(_) => {
                         let keys = self.shared.changed_settings(&p.pkg, client);
                         (!keys.is_empty()).then_some(WorkbenchEvent::SettingsChanged(keys))
@@ -3147,11 +3177,15 @@ impl PluginHost {
                             .collect();
                         (!own.is_empty()).then_some(WorkbenchEvent::ExtensionsChanged(own))
                     }
-                    _ => Some(e.clone()),
-                })
-                .collect();
+                    _ => Some(event.clone()),
+                };
+                if let Some(event) = mapped {
+                    wanted.push((idx, event));
+                }
+            }
+            let wanted =
+                self.stamp_events_for_plugin(&p, client, wanted, subs.kinds.get(p.id()), focus_states.as_deref());
             let wanted = Self::filter_path_events(&self.shared, &p, client, &wanted, &subs);
-            let wanted = self.stamp_events_for_plugin(&p, client, wanted, subs.kinds.get(p.id()), focus_state.clone());
             if !wanted.is_empty() {
                 per_plugin.push((p.id().to_owned(), wanted));
             }

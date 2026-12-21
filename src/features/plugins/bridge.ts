@@ -7,7 +7,7 @@
  * permission dialog, and opened files fire `on-language` / `on-file`.
  */
 import type { PluginEvent, PluginUpdate } from "@/bindings";
-import { useEditorRegistry } from "@/editor/api";
+import { editorInstanceId, useEditorRegistry, type TextEditorHandle } from "@/editor/api";
 import { refreshLanguageInfos } from "@/editor/core/cm/languages";
 import { clearBackoffs } from "@/editor/lsp/availability";
 import { endpointsChanged, notifications, runConfigurationsChanged } from "@/workbench/contributions";
@@ -47,18 +47,20 @@ export function syncProjection(): () => void {
   return syncPluginProjection(clearBackoffs);
 }
 
-/** Reports the focused editor's file to the backend (`editor-focused` events). */
-function trackActiveFile(): () => void {
-  let last: string | null | undefined;
-  const report = (path: string | null) => {
-    if (path === last) return;
-    last = path;
+/** Reports the focused editor's file and surface to the backend (`editor-focused` events). */
+export function trackActiveFile(): () => void {
+  let last: { path: string | null; editorId: string | null } | undefined;
+  const report = (active: TextEditorHandle | null) => {
+    const path = active?.ctx.path ?? null;
+    const editorId = active && path ? editorInstanceId(active) : null;
+    if (last?.path === path && last.editorId === editorId) return;
+    last = { path, editorId };
     void pluginsBackend()
       .setActiveFile(path)
       .catch(() => {});
   };
-  report(useEditorRegistry.getState().active?.ctx.path ?? null);
-  return useEditorRegistry.subscribe((s) => report(s.active?.ctx.path ?? null));
+  report(useEditorRegistry.getState().active);
+  return useEditorRegistry.subscribe((s) => report(s.active));
 }
 
 // --- events -----------------------------------------------------------------

@@ -7,7 +7,14 @@ import { isolateHistory } from "@codemirror/commands";
 import { EditorState, Prec, StateEffect, StateField, Transaction, type Extension } from "@codemirror/state";
 import { EditorView, ViewPlugin, runScopeHandlers } from "@codemirror/view";
 import { CodeMirror, Vim, getCM, vim } from "@replit/codemirror-vim";
-import { adjacentEditor, externalHistory, transientChange, reportInputMode, type EditorDocContext } from "@/editor/api";
+import {
+  adjacentEditor,
+  externalHistory,
+  transientChange,
+  reportInputMode,
+  editorIdForView,
+  type EditorDocContext,
+} from "@/editor/api";
 import { moveLookup } from "@/editor/lsp/completion";
 import { setContext } from "@/platform/context";
 import { strokeOf } from "@/platform/keymap";
@@ -387,7 +394,7 @@ const modeTracker = (ctx?: EditorDocContext) =>
     const publish = () => {
       useVimMode.setState(state);
       setContext("vim.mode", state.mode);
-      if (ctx) reportInputMode(ctx.path, state.mode, state.sub);
+      if (ctx) reportInputMode(ctx.path, state.mode, state.sub, editorIdForView(view));
     };
     // Not `view.hasFocus`: that also needs the window focused, and this editor stays the last focused one.
     const focused = () => view.root.activeElement === view.contentDOM;

@@ -190,6 +190,14 @@ export function editorInstanceId(handle: TextEditorHandle): string {
   return id;
 }
 
+/** The stable instance id of the editor handle owning `view`, if registered. */
+export function editorIdForView(view: EditorView): string | undefined {
+  for (const handle of useEditorRegistry.getState().editors) {
+    if (handle.view === view) return editorInstanceId(handle);
+  }
+  return undefined;
+}
+
 interface EditorRegistry {
   contributions: Map<string, EditorContribution>;
   /** Focused text editor, or the last focused one when focus is elsewhere. */
