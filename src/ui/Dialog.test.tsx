@@ -152,11 +152,11 @@ describe("Dialog chrome", () => {
     const down = (el: Element, x: number) => fireEvent.pointerDown(el, { button: 0, clientX: x, clientY: 10 });
     down(handle.querySelector("button")!, 10);
     down(dialog.querySelector("div:last-child")!, 10);
-    expect(dialog.style.translate).toBe("");
+    expect([dialog.style.left, dialog.style.top]).toEqual(["", ""]);
     down(handle, 10);
     fireEvent.pointerMove(window, { buttons: 1, clientX: 200, clientY: 40 });
     fireEvent.pointerUp(window);
-    expect(dialog.style.translate).toBe("190px 30px");
+    expect([dialog.style.left, dialog.style.top]).toEqual(["190px", "30px"]);
   });
 
   it("resizes a top popup by its corner, keeping its top edge, and reports the size", () => {
@@ -181,7 +181,7 @@ describe("Dialog chrome", () => {
     fireEvent.pointerMove(window, { buttons: 1, clientX: 500, clientY: 300 });
     fireEvent.pointerUp(window);
     expect([dialog.style.width, dialog.style.height]).toEqual(["500px", "300px"]);
-    expect(dialog.style.translate).toBe("250px 0px");
+    expect([dialog.style.left, dialog.style.top]).toEqual(["250px", ""]);
     expect(onResized).toHaveBeenCalledExactlyOnceWith({ w: 500, h: 300 });
   });
 
@@ -266,7 +266,7 @@ describe("Dialog chrome", () => {
     fireEvent.pointerMove(window, { buttons: 1, clientX: 120, clientY: 150 });
     fireEvent.pointerUp(window);
     expect([dialog.style.width, dialog.style.height]).toEqual(["480px", "300px"]);
-    expect(dialog.style.translate).toBe("-40px 0px");
+    expect([dialog.style.left, dialog.style.top]).toEqual(["-40px", ""]);
     expect(onResized).toHaveBeenCalledExactlyOnceWith({ w: 480, h: 300 });
   });
 
@@ -304,7 +304,7 @@ describe("Dialog chrome", () => {
     fireEvent.pointerMove(window, { buttons: 1, clientX: 350, clientY: 70 });
     fireEvent.pointerUp(window);
     expect([topDialog.style.width, topDialog.style.height]).toEqual(["400px", "350px"]);
-    expect(topDialog.style.translate).toBe("0px -50px");
+    expect([topDialog.style.left, topDialog.style.top]).toEqual(["", "-50px"]);
     expect(onResizedTop).toHaveBeenCalledExactlyOnceWith({ w: 400, h: 350 });
     unmount();
 
@@ -340,7 +340,7 @@ describe("Dialog chrome", () => {
     fireEvent.pointerMove(window, { buttons: 1, clientX: 350, clientY: 90 });
     fireEvent.pointerUp(window);
     expect([centerDialog.style.width, centerDialog.style.height]).toEqual(["400px", "360px"]);
-    expect(centerDialog.style.translate).toBe("0px -30px");
+    expect([centerDialog.style.left, centerDialog.style.top]).toEqual(["", "-30px"]);
     expect(onResizedCenter).toHaveBeenCalledExactlyOnceWith({ w: 400, h: 360 });
   });
 
@@ -355,7 +355,7 @@ describe("Dialog chrome", () => {
 
     fireEvent(window, new Event("resize"));
 
-    expect(dialog.style.translate).toBe("28px 0px");
+    expect([dialog.style.left, dialog.style.top]).toEqual(["28px", ""]);
   });
 
   it("marks data-resized when opened with initialSize", () => {
@@ -385,12 +385,12 @@ describe("Dialog chrome", () => {
     fireEvent.pointerDown(bar, { button: 0, clientX: 10, clientY: 10 });
     fireEvent.pointerMove(window, { buttons: 1, clientX: 60, clientY: 40 });
     fireEvent.pointerUp(window);
-    expect(dialog.style.translate).toBe("80px 30px");
+    expect([dialog.style.left, dialog.style.top]).toEqual(["80px", "30px"]);
     // The close button never starts a drag.
     fireEvent.pointerDown(within(bar).getByRole("button", { name: "Close" }), { button: 0, clientX: 10, clientY: 10 });
     fireEvent.pointerMove(window, { buttons: 1, clientX: 200, clientY: 40 });
     fireEvent.pointerUp(window);
-    expect(dialog.style.translate).toBe("80px 30px");
+    expect([dialog.style.left, dialog.style.top]).toEqual(["80px", "30px"]);
   });
 
   it("renders the help button and footer start on the left", () => {

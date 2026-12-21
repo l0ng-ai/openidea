@@ -526,7 +526,9 @@ pub async fn refactor_python_notebook_rename(
     let cancel = token.clone();
     let result = blocking(move || {
         let mut edit = edit;
-        if old_name.is_empty()
+        // Loose files have no project: the notebooks around them are not part of the rename.
+        if project.light
+            || old_name.is_empty()
             || !edit.files.iter().any(|f| matches!(f, FileEdit::Edit { path, .. } if is_python(path)))
         {
             return Ok(edit);

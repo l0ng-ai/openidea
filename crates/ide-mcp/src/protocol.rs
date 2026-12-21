@@ -179,7 +179,10 @@ impl ProjectSession<'_> {
             "ping" => Ok(json!({})),
             "tools/list" => {
                 let tools = match self.project() {
-                    Ok(project) => self.registry.tools(&project).map_err(|e| RpcError::new(NOT_OPEN, e))?,
+                    Ok(project) => self
+                        .registry
+                        .tools_for_session(&project, self.session_nonce)
+                        .map_err(|e| RpcError::new(NOT_OPEN, e))?,
                     Err(_) => match self.session_nonce.and_then(|n| self.registry.tools_for_session_nonce(n)) {
                         Some(tools) => tools,
                         None => self.registry.tools_without_project(),

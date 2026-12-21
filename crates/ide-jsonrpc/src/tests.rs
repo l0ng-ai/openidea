@@ -626,3 +626,20 @@ async fn incoming_messages_are_normalized_before_dispatch() {
     let v: Value = client.request("echo", "raw", None).await.unwrap();
     assert_eq!(v, json!("normalized"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn connect_framed_with_pid_exposes_live_pid_without_blocking_exited() {
+    let (a_io, b_io) = duplex(64 * 1024);
+    let (ar, aw) = tokio::io::split(a_io);
+    let (br, bw) = tokio::io::split(b_io);
+    let pid = Arc::new(AtomicU32::new(0));
+    let client = Peer::connect_framed_with_pid(ar, aw, Arc::new(NoopHandler), Framing::Lines, pid.clone());
+    let _server = Peer::connect_framed(br, bw, Arc::new(Recorder::default()), Framing::Lines);
+    assert_eq!(client.pid(), None);
+    pid.store(4242, Ordering::Release);
+    assert_eq!(client.pid(), Some(4242));
+    // Non-supervised peers resolve `exited()` immediately even while a shared PID is set.
+    tokio::time::timeout(Duration::from_millis(100), client.exited()).await.unwrap();
+    pid.store(0, Ordering::Release);
+    assert_eq!(client.pid(), None);
+}

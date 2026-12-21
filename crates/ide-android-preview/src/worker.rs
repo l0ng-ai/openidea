@@ -10,7 +10,7 @@
 //! - Recycles cleanly when idle after 50 renders or when RSS exceeds 1.5 GiB (1536 MiB).
 //! - Stops immediately on project close or trust downgrade via [`PreviewWorker::stop`].
 
-use crate::compose::{ComposePreviewItem, ComposeRenderConfig};
+use crate::compose::ComposeRenderConfig;
 use crate::jdk::PREVIEW_JVM_ARGS;
 use ide_core::error::ErrorKind;
 use ide_core::process::{kill_tree_of, own_group, prepare};
@@ -247,8 +247,6 @@ struct RawWorkerResponse {
     filtered_stub_count: u32,
     #[serde(default)]
     diagnostics: Vec<PreviewDiagnostic>,
-    #[serde(default)]
-    previews: Vec<ComposePreviewItem>,
     #[serde(default, rename = "rssMb")]
     rss_mb: u64,
 }
@@ -332,59 +330,6 @@ impl PreviewWorker {
         });
 
         self.finish_render(running, id, &req, &tmp_png, out_png, self.timeout, cancel)
-    }
-
-    /// Scans compiled `.class` files via ASM inside the resident JVM worker and returns all
-    /// `@Preview` / Multipreview entries for `source_file` (or the whole module when `None`).
-    pub fn list_compose_previews(
-        &self,
-        spec: &WorkerLaunchSpec,
-        class_dirs: &[PathBuf],
-        source_file: Option<&Path>,
-        expected_package: Option<&str>,
-        allow_restart_reset: bool,
-        cancel: &CancellationToken,
-    ) -> IdeResult<Vec<ComposePreviewItem>> {
-        let _guard = self.render_lock.lock();
-        if cancel.is_cancelled() {
-            return Err(IdeError::cancelled());
-        }
-
-        let spawn_key = SpawnKey {
-            java: spec.java.clone(),
-            helper_jar: spec.helper_jar.clone(),
-            engine_dir: spec.engine_dir.clone(),
-        };
-        let mut running = self.take_or_spawn(&spawn_key, allow_restart_reset)?;
-
-        let id = self.next_id();
-        let mut req = serde_json::json!({
-            "id": id,
-            "op": "list_compose_previews",
-            "classDirs": path_strings(class_dirs),
-            "classpath": path_strings(&spec.classpath),
-        });
-        if let Some(sf) = source_file {
-            req["sourceFile"] = serde_json::json!(sf.to_string_lossy());
-        }
-        if let Some(pkg) = expected_package {
-            req["expectedPackage"] = serde_json::json!(pkg);
-        }
-
-        match self.round_trip(&mut running, id, &req, self.timeout, cancel) {
-            Ok(RoundTrip::Ok(resp)) => {
-                self.state.lock().running = Some(running);
-                Ok(resp.previews)
-            }
-            Ok(RoundTrip::WorkerError(msg)) => {
-                self.state.lock().running = Some(running);
-                Err(IdeError::internal(msg))
-            }
-            Err(err) => {
-                self.abort_running(running, &err);
-                Err(err)
-            }
-        }
     }
 
     /// Renders a Jetpack Compose `@Preview` (`fqcn.method`) to `out_png` via `ComposeViewAdapter`.

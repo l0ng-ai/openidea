@@ -332,10 +332,13 @@ async function openProjectTab(path: string, files: readonly string[], failed = o
   }
 }
 
-/** LightEdit: opens the current file's folder as a project ("Open project in" applies) and the file there. */
-export async function openLightEditFileAsProject(): Promise<void> {
+/**
+ * LightEdit: opens the folder of `file` (default: the current one) as a project ("Open project in"
+ * applies) and the file there.
+ */
+export async function openLightEditFileAsProject(file?: unknown): Promise<void> {
   if (!useProject.getState().lightEdit) return;
-  const path = maybeEditorService()?.activePath();
+  const path = typeof file === "string" ? file : maybeEditorService()?.activePath();
   if (path) await openProjectWithPolicy(dirname(path), [path]);
 }
 
@@ -732,7 +735,7 @@ export function windowActions(): Action[] {
       icon: "folder-open",
       keywords: ["light edit", "project", "folder"],
       when: "lightEdit",
-      run: openLightEditFileAsProject,
+      run: ({ arg }) => openLightEditFileAsProject(arg),
     },
     {
       // The recent lists pass `{ path, window }` when a modifier key picks the window.

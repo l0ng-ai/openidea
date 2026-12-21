@@ -14,3 +14,17 @@
   font-variant-numeric: tabular-nums;
   line-height: 1;
 }
+
+.reviewTab {
+  position: relative;
+  isolation: isolate;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.reviewSlot {
+  position: absolute;
+  overflow: hidden;
+  background: var(--bg-editor);
+}

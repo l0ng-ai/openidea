@@ -93,7 +93,7 @@ struct NestedRepos {
 /// Layered gitignore matching: per-directory `.gitignore` / `.ignore` from the
 /// path's directory up to the repository root (or the file system root when
 /// not in a repository), then `.git/info/exclude` and the global excludes file.
-pub(crate) struct GitignoreStack {
+pub struct GitignoreStack {
     repo_root: Option<PathBuf>,
     /// `.git/info/exclude` and the global excludes file, rooted at the repo root.
     repo_level: RwLock<Vec<Gitignore>>,

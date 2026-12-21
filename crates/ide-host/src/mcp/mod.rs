@@ -297,6 +297,20 @@ impl Registry {
         Err("project is no longer open".into())
     }
 }
+/// Whether `caller` is in a scheduled turn of an [`AgentAutomation`] whose `allow_agent_schedule`
+/// flag is enabled (falls back to `task_automation_id` while `session/new` is still connecting).
+fn can_self_schedule(host: &Host, caller: &ide_agent::McpCallerSession) -> bool {
+    if !caller.is_automation_session || !caller.in_scheduled_turn {
+        return false;
+    }
+    caller
+        .active_automation_id
+        .as_deref()
+        .or(caller.task_automation_id.as_deref())
+        .and_then(|id| host.automations.get(id))
+        .is_some_and(|auto| auto.allow_agent_schedule)
+}
+
 impl ToolRegistry for Registry {
     fn projects(&self) -> Vec<PathBuf> {
         // Window projects only: a background project is reached through `resolve`, so a
@@ -325,13 +339,26 @@ impl ToolRegistry for Registry {
     fn has_attached_projects(&self, root: &Path) -> bool {
         !tool::trusted_attachments(&self.0.trust, root).is_empty()
     }
+    fn tools_for_session(&self, root: &Path, session_nonce: Option<&str>) -> Result<Vec<ide_mcp::Tool>, String> {
+        let mut tools = self.tools(root)?;
+        let caller = session_nonce.and_then(|n| self.0.automations.resolve_mcp_caller(&self.0, n));
+        if !caller.as_ref().is_some_and(|c| can_self_schedule(&self.0, c)) {
+            tools.retain(|t| t.name != "schedule_next_run");
+        }
+        if caller.as_ref().is_some_and(|c| c.in_scheduled_turn) {
+            tools.retain(|t| t.name != "save_automation" && t.name != "control_automation");
+        }
+        Ok(tools)
+    }
     fn tools_without_project(&self) -> Vec<ide_mcp::Tool> {
-        tools_for(&self.0, Path::new(""), true)
+        let mut tools = tools_for(&self.0, Path::new(""), true);
+        tools.retain(|t| t.name != "schedule_next_run");
+        tools
     }
     fn tools_for_session_nonce(&self, session_nonce: &str) -> Option<Vec<ide_mcp::Tool>> {
         let caller = self.0.automations.resolve_mcp_caller(&self.0, session_nonce)?;
         Some(if caller.is_automation_session {
-            automations::standalone_task_tools()
+            automations::standalone_task_tools(can_self_schedule(&self.0, &caller))
         } else {
             self.tools_without_project()
         })
