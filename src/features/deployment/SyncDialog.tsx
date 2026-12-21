@@ -21,7 +21,7 @@ import {
   type DialogProps,
 } from "@/ui";
 import { TitleBar } from "@/workbench/TitleBar";
-import { usePlatform } from "@/platform/platformInfo";
+import { drawsOwnTitleBar, usePlatform } from "@/platform/platformInfo";
 import { closeSync, openSync, runSync, type SyncRunMode } from "./actions";
 import { createDeploymentComparison, type DeploymentComparison } from "./comparison";
 import { defaultSyncAction, formatSize, formatTime, syncChoices, syncSteps, type SyncChoice } from "./model";
@@ -56,7 +56,7 @@ interface ContentScan {
 }
 
 function ComparisonFrame({ standalone, ...props }: DialogProps & { standalone: boolean }) {
-  const ownTitleBar = usePlatform((s) => s.overlayTitleBar || s.framelessTitleBar);
+  const ownTitleBar = usePlatform(drawsOwnTitleBar);
   if (!standalone) return <Dialog {...props} />;
   return (
     <section className={styles.nativeWindow} aria-label={typeof props.title === "string" ? props.title : undefined}>

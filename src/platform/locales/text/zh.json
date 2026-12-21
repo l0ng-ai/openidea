@@ -15093,5 +15093,7 @@
   "Install package {pkg}": "安装软件包 {pkg}",
   "Installing package {pkg}": "正在安装软件包 {pkg}",
   "Package {pkg} installed": "已安装软件包 {pkg}",
-  "Cannot install package {pkg}": "无法安装软件包 {pkg}"
+  "Cannot install package {pkg}": "无法安装软件包 {pkg}",
+  "Use native window title bar": "使用原生窗口标题栏",
+  "Window frames come from your desktop environment. The main menu stays in the toolbar. Takes effect after restarting OpenIDEA.": "窗口边框由桌面环境提供，主菜单仍在工具栏中。重启 OpenIDEA 后生效。"
 }

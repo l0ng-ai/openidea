@@ -21,6 +21,9 @@ pub struct AppInfo {
     pub data_dir: ide_core::IpcPath,
     /// Linux on a Wayland display: GTK draws the frameless windows' shadow and resize edges.
     pub wayland: bool,
+    /// The window has the desktop's own frame (Linux "native title bar" setting): the page
+    /// draws no caption buttons or resize edges.
+    pub native_frame: bool,
     /// Linux: the WebKitGTK release the app runs against (`major.minor.micro`).
     pub webkit_version: Option<String>,
     /// Caption buttons of the frameless title bar: the desktop's layout on Linux.
@@ -45,7 +48,7 @@ pub use ide_host::ops::project::ProjectInfo;
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
-pub fn app_info(state: State<'_, AppState>) -> AppInfo {
+pub fn app_info(app: tauri::AppHandle, state: State<'_, AppState>) -> AppInfo {
     state.note_ipc();
     AppInfo {
         version: env!("CARGO_PKG_VERSION").into(),
@@ -53,6 +56,7 @@ pub fn app_info(state: State<'_, AppState>) -> AppInfo {
         windows_build_number: ide_core::platform::windows_build_number(),
         config_dir: state.config_dir.clone().into(),
         data_dir: state.data_dir.clone().into(),
+        native_frame: crate::windows::use_native_title_bar(&app),
         #[cfg(target_os = "linux")]
         wayland: crate::linux_window_state::is_wayland(),
         #[cfg(not(target_os = "linux"))]

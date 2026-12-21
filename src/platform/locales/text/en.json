@@ -8285,5 +8285,7 @@
   "Install package {pkg}": "Install package {pkg}",
   "Installing package {pkg}": "Installing package {pkg}",
   "Package {pkg} installed": "Package {pkg} installed",
-  "Cannot install package {pkg}": "Cannot install package {pkg}"
+  "Cannot install package {pkg}": "Cannot install package {pkg}",
+  "Use native window title bar": "Use native window title bar",
+  "Window frames come from your desktop environment. The main menu stays in the toolbar. Takes effect after restarting OpenIDEA.": "Window frames come from your desktop environment. The main menu stays in the toolbar. Takes effect after restarting OpenIDEA."
 }

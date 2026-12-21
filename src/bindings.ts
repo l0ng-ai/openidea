@@ -6933,6 +6933,11 @@ export type AppInfo = {
 	dataDir: IpcPath,
 	/**  Linux on a Wayland display: GTK draws the frameless windows' shadow and resize edges. */
 	wayland: boolean,
+	/**
+	 *  The window has the desktop's own frame (Linux "native title bar" setting): the page
+	 *  draws no caption buttons or resize edges.
+	 */
+	nativeFrame: boolean,
 	/**  Linux: the WebKitGTK release the app runs against (`major.minor.micro`). */
 	webkitVersion: string | null,
 	/**  Caption buttons of the frameless title bar: the desktop's layout on Linux. */
@@ -7054,6 +7059,11 @@ export type AppearanceSettings_Deserialize = {
 	menuIcons?: boolean,
 	/**  `hamburger` | `merged` | `toolbar` (a separate row): main menu presentation in the frameless title bar. */
 	mainMenuStyle?: string,
+	/**
+	 *  Linux only: use the desktop's own window title bar instead of the frameless one the page
+	 *  draws. Applied when a window is created, so it takes effect after a restart.
+	 */
+	nativeTitleBar?: boolean,
 	/**  A lone Alt press focuses or opens the main menu (IDEA `ide.windows.main.menu.focus.on.alt`). */
 	mainMenuAlt?: boolean,
 	menuMnemonics?: boolean,
@@ -7155,6 +7165,11 @@ export type AppearanceSettings_Serialize = {
 	menuIcons: boolean,
 	/**  `hamburger` | `merged` | `toolbar` (a separate row): main menu presentation in the frameless title bar. */
 	mainMenuStyle: string,
+	/**
+	 *  Linux only: use the desktop's own window title bar instead of the frameless one the page
+	 *  draws. Applied when a window is created, so it takes effect after a restart.
+	 */
+	nativeTitleBar: boolean,
 	/**  A lone Alt press focuses or opens the main menu (IDEA `ide.windows.main.menu.focus.on.alt`). */
 	mainMenuAlt: boolean,
 	menuMnemonics: boolean,
