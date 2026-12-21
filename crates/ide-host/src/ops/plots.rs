@@ -1,16 +1,17 @@
-//! The Plots tool window: matplotlib figures that Python runs and debug sessions save (see
+//! The Plots tool window: figures saved by Python and R (see
 //! [`ide_run::plots`]) reach the window as [`IdeEvent::PlotAdded`].
 use crate::Host;
 use crate::project::Project;
 use ide_command::command;
 use ide_core::{IdeEvent, IdeResult, SharedSink};
 use ide_run::plots::Plots;
+use notify::event::{AccessKind, AccessMode, EventKind};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
-use std::io;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// The backend and plots folder for a Python run of `project`, installed and watched on first use
+/// The backend and plots folder for a Python or R run of `project`, installed and watched on first use
 /// (off the async runtime: the first use empties the folder); `None` when Settings › Python turns
 /// the tool window off.
 pub(crate) async fn prepare(host: &Host, project: &Arc<Project>) -> Option<Plots> {
@@ -52,8 +53,13 @@ fn watch(project: &Project, dir: &Path) -> io::Result<()> {
 /// (created, renamed, modified); the window lists each path once.
 fn watch_dir(dir: &Path, sink: SharedSink) -> io::Result<RecommendedWatcher> {
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        for path in res.map(|e| e.paths).unwrap_or_default() {
-            if is_plot(&path) && path.is_file() {
+        let Ok(event) = res else { return };
+        // On Linux reading the PNG trailer can itself generate access events.
+        if event.kind.is_access() && event.kind != EventKind::Access(AccessKind::Close(AccessMode::Write)) {
+            return;
+        }
+        for path in event.paths {
+            if is_plot(&path) && ready(&path) {
                 sink.emit(IdeEvent::PlotAdded { path: path.to_string_lossy().into_owned() });
             }
         }
@@ -63,7 +69,46 @@ fn watch_dir(dir: &Path, sink: SharedSink) -> io::Result<RecommendedWatcher> {
     Ok(watcher)
 }
 
-/// A finished figure: the backend writes `.<name>.png` first, then renames it.
+/// A native watcher can miss the last write or be unavailable in a sandbox. Reconcile only
+/// this run's pages on exit, in device/page order. The tool window deduplicates by path.
+pub(super) fn on_r_exit(dir: PathBuf, prefix: String, plots: SharedSink, run: SharedSink) -> SharedSink {
+    Arc::new(move |event| {
+        if matches!(event, IdeEvent::RunExited { .. }) {
+            for path in completed_pages(&dir, &prefix) {
+                plots.emit(IdeEvent::PlotAdded { path: path.to_string_lossy().into_owned() });
+            }
+        }
+        run.emit(event);
+    })
+}
+
+fn completed_pages(dir: &Path, prefix: &str) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut pages: Vec<_> = entries
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(prefix))
+        .map(|entry| entry.path())
+        .filter(|path| is_plot(path) && ready(path))
+        .collect();
+    pages.sort();
+    pages
+}
+
+// Matplotlib renames a completed file into place. R's png() writes each page directly;
+// wait for its final IEND chunk instead of guessing when the file has stopped growing.
+fn ready(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    if !path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("r-")) {
+        return true;
+    }
+    const IEND: &[u8; 12] = b"\0\0\0\0IEND\xae\x42\x60\x82";
+    let Ok(mut file) = std::fs::File::open(path) else { return false };
+    let mut end = [0; IEND.len()];
+    file.seek(SeekFrom::End(-(IEND.len() as i64))).is_ok() && file.read_exact(&mut end).is_ok() && &end == IEND
+}
+
 fn is_plot(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "png")
         && path.file_name().is_some_and(|n| !n.to_string_lossy().starts_with('.'))
@@ -101,6 +146,23 @@ mod tests {
         assert!(is_plot(Path::new("/c/plots/1-2-0.png")));
         assert!(!is_plot(Path::new("/c/plots/.1-2-0.png")));
         assert!(!is_plot(Path::new("/c/plots/notes.txt")));
+    }
+
+    #[test]
+    fn an_r_page_is_ready_only_after_its_last_chunk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("r-test-001.png");
+        let mut data = io::Cursor::new(Vec::new());
+        image::RgbaImage::new(2, 2).write_to(&mut data, image::ImageFormat::Png).unwrap();
+        let png = data.into_inner();
+        std::fs::write(&path, &png[..png.len() - 1]).unwrap();
+        assert!(!ready(&path));
+        std::fs::write(tmp.path().join("r-other-001.png"), &png).unwrap();
+        assert!(completed_pages(tmp.path(), "r-test-").is_empty());
+        let next = tmp.path().join("r-test-002.png");
+        std::fs::write(&next, &png).unwrap();
+        std::fs::write(&path, png).unwrap();
+        assert_eq!(completed_pages(tmp.path(), "r-test-"), [path, next]);
     }
 
     #[cfg(unix)]

@@ -676,6 +676,8 @@ fn typescript_workspace_version() {
     std::fs::create_dir_all(&lib).unwrap();
     std::fs::write(lib.join("tsserver.js"), "").unwrap();
     let mut s = Settings::default();
+    assert_eq!(tsdk(tmp.path(), &s), Some(lib.clone()));
+    s.languages.typescript.version = "bundled".into();
     assert_eq!(tsdk(tmp.path(), &s), None);
     s.languages.typescript.version = "workspace".into();
     assert_eq!(tsdk(tmp.path(), &s), Some(lib.clone()));
@@ -3089,11 +3091,12 @@ fn vue_setup(tmp: &Path, tools_ts: &str, project_ts: &str) -> (std::path::PathBu
 #[test]
 fn vue_language_server_gets_a_typescript_with_the_language_service_api() {
     // Issue #25: `typescript@latest` (7.x) in the tools dir has no `ts.server`.
-    let s = Settings::default();
+    let mut bundled = Settings::default();
+    bundled.languages.typescript.version = "bundled".into();
     let cases = [
         // (tools TypeScript, project TypeScript, expected --tsdk = project lib, launch error)
         ("typescript.js", "typescript.js", false, false), // own TypeScript 5/6 works
-        ("tsc.js", "typescript.js", true, false),         // own TS 7: the project's
+        ("tsc.js", "typescript.js", true, false),         // own TS 7: falls back to project's
         ("tsc.js", "tsc.js", false, true),                // nothing usable: clear error
     ];
     for (tools_ts, project_ts, uses_project, error) in cases {
@@ -3101,22 +3104,39 @@ fn vue_language_server_gets_a_typescript_with_the_language_service_api() {
         let (tools, project) = vue_setup(tmp.path(), tools_ts, project_ts);
         let mut cfg = server("vue-language-server");
         cfg.command = tools.join(".bin/vue-language-server").to_string_lossy().into_owned();
-        configure_server(&mut cfg, &project, &project, &s);
+        configure_server(&mut cfg, &project, &project, &bundled);
         let tsdk = cfg.args.iter().find_map(|a| a.strip_prefix("--tsdk=")).map(std::path::PathBuf::from);
         let project_lib = project.join("node_modules/typescript/lib");
         assert_eq!(tsdk, uses_project.then_some(project_lib), "{tools_ts} / {project_ts}");
         assert_eq!(cfg.launch_error.is_some(), error, "{tools_ts} / {project_ts}");
     }
 
-    // A selected version wins over the server's own.
+    // Default (`auto`) in a trusted project prefers the project's TypeScript; untrusted keeps own.
     let tmp = tempfile::tempdir().unwrap();
     let (tools, project) = vue_setup(tmp.path(), "typescript.js", "typescript.js");
+    let lib = project.join("node_modules/typescript/lib");
+    let mut cfg = server("vue-language-server");
+    cfg.command = tools.join(".bin/vue-language-server").to_string_lossy().into_owned();
+    configure_server(&mut cfg, &project, &project, &Settings::default());
+    assert_eq!(cfg.args, [format!("--tsdk={}", lib.to_string_lossy())]);
+
+    let mut untrusted = server("vue-language-server");
+    untrusted.command = tools.join(".bin/vue-language-server").to_string_lossy().into_owned();
+    crate::apply::configure_server_with_trust(
+        &mut untrusted,
+        &project,
+        &project,
+        &Settings::default(),
+        crate::apply::WorkspaceTrust::Untrusted,
+    );
+    assert!(untrusted.args.is_empty());
+
+    // Explicit `workspace` wins over the server's own too.
     let mut s = Settings::default();
     s.languages.typescript.version = "workspace".into();
     let mut cfg = server("vue-language-server");
     cfg.command = tools.join(".bin/vue-language-server").to_string_lossy().into_owned();
     configure_server(&mut cfg, &project, &project, &s);
-    let lib = project.join("node_modules/typescript/lib");
     assert_eq!(cfg.args, [format!("--tsdk={}", lib.to_string_lossy())]);
 }
 
@@ -3152,7 +3172,30 @@ fn angular_language_server_probes_its_own_package_then_the_project() {
         cfg
     };
     let probes = format!("{},{}", tools.join("@angular/language-server").to_string_lossy(), project.to_string_lossy());
+    let project_lib = project.join("node_modules/typescript/lib").to_string_lossy().into_owned();
+    // Default (`auto`) in a trusted project passes `--tsdk` for the project's TypeScript.
     let cfg = configured(&ngserver.to_string_lossy(), &Settings::default());
+    assert_eq!(
+        cfg.args,
+        [
+            "--stdio",
+            "--ngProbeLocations",
+            &probes,
+            "--tsProbeLocations",
+            &probes,
+            "--tsdk",
+            &project_lib,
+            "--angularCoreVersion",
+            "17.3.0",
+            "--disableLetSyntax"
+        ]
+    );
+    assert_eq!(cfg.launch_error, None);
+
+    // Explicit `bundled` omits `--tsdk` and lets ngserver probe its own package first.
+    let mut bundled = Settings::default();
+    bundled.languages.typescript.version = "bundled".into();
+    let cfg = configured(&ngserver.to_string_lossy(), &bundled);
     assert_eq!(
         cfg.args,
         [
@@ -3168,12 +3211,38 @@ fn angular_language_server_probes_its_own_package_then_the_project() {
     );
     assert_eq!(cfg.launch_error, None);
 
-    // The project's TypeScript when selected.
+    // Untrusted projects omit both `--tsdk` and the project directory from probe locations.
+    let mut untrusted = server("angular-language-server");
+    untrusted.command = ngserver.to_string_lossy().into_owned();
+    untrusted.args = vec!["--stdio".into()];
+    crate::apply::configure_server_with_trust(
+        &mut untrusted,
+        &project,
+        &project,
+        &Settings::default(),
+        crate::apply::WorkspaceTrust::Untrusted,
+    );
+    let own_only = tools.join("@angular/language-server").to_string_lossy().into_owned();
+    assert_eq!(
+        untrusted.args,
+        [
+            "--stdio",
+            "--ngProbeLocations",
+            &own_only,
+            "--tsProbeLocations",
+            &own_only,
+            "--angularCoreVersion",
+            "17.3.0",
+            "--disableLetSyntax"
+        ]
+    );
+
+    // The project's TypeScript when selected explicitly too.
     let mut s = Settings::default();
     s.languages.typescript.version = "workspace".into();
     let args = configured(&ngserver.to_string_lossy(), &s).args;
     let tsdk = args.iter().position(|a| a == "--tsdk").map(|i| args[i + 1].clone());
-    assert_eq!(tsdk, Some(project.join("node_modules/typescript/lib").to_string_lossy().into_owned()));
+    assert_eq!(tsdk, Some(project_lib));
 
     // Found on the selected Node.js's PATH like the launcher finds it, and
     // launched from there.
@@ -4663,4 +4732,26 @@ fn the_styled_plugin_stays_one_ides_copy_when_the_tsconfig_declares_it() {
     assert_eq!(plugins.len(), 1);
     assert_eq!(plugins[0]["location"], tools.to_string_lossy().as_ref());
     assert!(init.pointer("/typescript/tsserver/pluginPaths").is_none());
+}
+
+#[test]
+fn vtsls_uses_the_selected_typescript_instead_of_its_bundled_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = tmp.path().join("node_modules/typescript/lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(lib.join("tsserver.js"), "").unwrap();
+    let options = |version: &str| {
+        let mut s = Settings::default();
+        s.languages.typescript.version = version.into();
+        let mut cfg = server("vtsls");
+        configure_server(&mut cfg, tmp.path(), tmp.path(), &s);
+        serde_json::to_value(cfg.initialization_options).unwrap()
+    };
+    // vtsls only reads `typescript.tsdk` when `vtsls.autoUseWorkspaceTsdk` is on.
+    for version in ["workspace", lib.to_string_lossy().as_ref()] {
+        let opts = options(version);
+        assert_eq!(opts["typescript"]["tsdk"], lib.to_string_lossy().as_ref(), "{version}");
+        assert_eq!(opts["vtsls"]["autoUseWorkspaceTsdk"], true, "{version}");
+    }
+    assert!(options("bundled").pointer("/vtsls/autoUseWorkspaceTsdk").is_none());
 }

@@ -116,7 +116,7 @@ impl Fixture {
     }
 
     async fn format(&self, doc: DocId) -> IdeResult<Vec<TextEdit>> {
-        let options = FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None };
+        let options = FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None, lsp_only: false };
         ops::lsp::lsp_format(&self.host, "main", doc, None, options).await
     }
 

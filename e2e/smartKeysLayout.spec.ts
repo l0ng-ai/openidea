@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, test } from "./fixtures";
+import { expect, openFromTree, test } from "./fixtures";
 
 async function openSmartKeys(page: Page) {
   await page.keyboard.press("Meta+,");
@@ -66,4 +66,48 @@ test("Smart Keys keeps backspace and paste preferences independent across Apply 
     "To nearest indent position",
   );
   await expect(final.getByRole("button", { name: "Reformat on paste", exact: true })).toHaveText("Indent Block");
+});
+
+test("retyping '}' re-indents its multi-line block and respects Smart Keys option", async ({ workbench: page }) => {
+  const editor = await openFromTree(page, "build.gradle.kts");
+
+  const setEditorDoc = async (text: string) =>
+    page.evaluate(async (doc) => {
+      const path = "/src/editor/core/controller.ts";
+      const ctrl = await import(/* @vite-ignore */ path);
+      const active = ctrl.useEditorStatus.getState().status!.path;
+      const view = ctrl.editorController().manager.get(active)!.primarySlot()!.view!;
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: doc }, selection: { anchor: 0 } });
+      view.dispatch({ selection: { anchor: doc.length } });
+      view.focus();
+    }, text);
+
+  const readEditorDoc = async () =>
+    page.evaluate(async () => {
+      const path = "/src/editor/core/controller.ts";
+      const ctrl = await import(/* @vite-ignore */ path);
+      const active = ctrl.useEditorStatus.getState().status!.path;
+      return ctrl.editorController().manager.get(active)!.primarySlot()!.view!.state.doc.toString();
+    });
+
+  await setEditorDoc("if (ok) {\ndoIt()\n");
+  await page.keyboard.type("}");
+  await expect.poll(readEditorDoc).toBe("if (ok) {\n    doIt()\n}");
+
+  // Single undo step reverts both the typed '}' and the block re-indentation.
+  await page.keyboard.press("Meta+z");
+  await expect.poll(readEditorDoc).toBe("if (ok) {\ndoIt()\n");
+
+  // Disable Smart Keys › Reformat block on typing '}' and verify typing '}' leaves the body untouched.
+  const dialog = await openSmartKeys(page);
+  const toggle = dialog.getByRole("checkbox", { name: "Reformat block on typing '}'", exact: true });
+  await expect(toggle).toBeChecked();
+  await toggle.click();
+  await dialog.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(dialog).toBeHidden();
+
+  await setEditorDoc("if (ok) {\ndoIt()\n");
+  await page.keyboard.type("}");
+  await expect.poll(readEditorDoc).toBe("if (ok) {\ndoIt()\n}");
+  await expect(editor.locator(".cm-content")).toBeVisible();
 });

@@ -11,13 +11,23 @@ import {
   type EditorDocContext,
 } from "@/editor/api";
 import { docOf } from "@/editor/lsp/lsp";
-import { locationItems, navigateTo } from "@/editor/lsp/navigation";
+import { locationItems, navigateTo, startGesture } from "@/editor/lsp/navigation";
 import { caretAnchor, openPopup, type ListPopupItem } from "@/editor/lsp/popupStore";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
-import { call, commands, onIdeEvent, type Location, type ProjectInfo } from "@/platform/ipc";
+import {
+  call,
+  commands,
+  nextRequestId,
+  onIdeEvent,
+  type Location,
+  type ProjectInfo,
+  type RequestId,
+  type SearchQuery,
+} from "@/platform/ipc";
 import { isSameOrInside } from "@/platform/paths";
 import { projectFolder, relativePath, useProject } from "@/platform/project";
+import { cancelRequest, streamSearch } from "@/platform/textSearch";
 import { gutterIconMarkup, type MenuItem } from "@/ui";
 import { notifications, type MenuGroupContext } from "@/workbench/contributions";
 import {
@@ -29,6 +39,7 @@ import {
   type MappedMethod,
 } from "./feign";
 import { restCalls, type RestCall } from "./restCalls";
+import { allClasses, parseSource } from "./source";
 import { clearRouteIndex, controllerIndex, feignClientIndex, isRouteSource, routeSourceTouched } from "./routeIndex";
 import { isServiceConfiguration, loadServiceName, sourceModule } from "./serviceIdentity";
 import styles from "../HttpClient.module.css";
@@ -88,13 +99,21 @@ function location(path: string, doc: Text, method: MappedMethod): FeignLocation 
   };
 }
 
-function lookupScope(source: string) {
+/** One lookup: stale once the project, its routes or `superseded` say so; `incomplete` once a source could not be read. */
+function lookupScope(source: string, superseded: () => boolean = () => false) {
   const project = useProject.getState().project;
   if (!project?.trusted || !inside(project, source)) return null;
   const key = projectKey(project),
     started = epoch;
-  return { project, stale: () => started !== epoch || key !== projectKey(useProject.getState().project) };
+  return {
+    project,
+    incomplete: false,
+    /** Sources read in this lookup, so one checked again for another call is read once. */
+    texts: new Map<string, Promise<string | null>>(),
+    stale: () => superseded() || started !== epoch || key !== projectKey(useProject.getState().project),
+  };
 }
+type Scope = NonNullable<ReturnType<typeof lookupScope>>;
 
 function controllerService(project: ProjectInfo, path: string): Promise<string | null> {
   const module = sourceModule(path);
@@ -104,22 +123,34 @@ function controllerService(project: ProjectInfo, path: string): Promise<string |
 
 /** The disk index narrows the search. Open and recently edited files may contain new
  * mappings, and the current source supplies the identifier range we actually open. */
-async function* currentMappings<T extends MappedMethod>(
-  scope: NonNullable<ReturnType<typeof lookupScope>>,
+async function* currentMappings<T>(
+  scope: Scope,
   indexedPaths: string[],
   parse: (text: string) => T[],
   matches: (method: T) => boolean,
+  limit = TARGET_LIMIT,
 ) {
-  const paths = new Set([...new Set(indexedPaths)].slice(0, TARGET_LIMIT));
-  const overlays = new Set([...changedSources, ...[...useEditorRegistry.getState().editors].map((e) => e.ctx.path)]);
-  for (const path of [...overlays].filter((p) => isRouteSource(p) && inside(scope.project, p)).slice(0, TARGET_LIMIT))
-    paths.add(path);
+  const unique = [...new Set(indexedPaths)];
+  const overlays = [
+    ...new Set([...changedSources, ...[...useEditorRegistry.getState().editors].map((e) => e.ctx.path)]),
+  ];
+  const open = overlays.filter((p) => isRouteSource(p) && inside(scope.project, p));
+  if (unique.length > limit) scope.incomplete = true;
+  const named = new Set(unique.slice(0, limit));
+  const paths = new Set(named);
+  for (const path of open.slice(0, TARGET_LIMIT)) paths.add(path);
   for (const path of [...paths].sort()) {
     if (scope.stale()) return;
+    let pending = scope.texts.get(path);
+    if (!pending) scope.texts.set(path, (pending = read(path).catch(() => null)));
     // oxlint-disable-next-line no-await-in-loop -- yields one parsed file at a time; staleness is checked before and after the read
-    const text = await read(path).catch(() => null);
+    const text = await pending;
     if (scope.stale()) return;
-    if (text === null || text.length > MAX_NAVIGATION_SOURCE) continue;
+    if (text === null || text.length > MAX_NAVIGATION_SOURCE) {
+      // Open files are only rechecked: one unrelated to this lookup leaves it complete.
+      if (named.has(path)) scope.incomplete = true;
+      continue;
+    }
     const methods = parse(text).filter(matches);
     if (methods.length) yield { path, doc: Text.of(text.split("\n")), methods };
   }
@@ -130,7 +161,10 @@ export async function feignTargets(
   client: HttpShape & { service: string | null },
 ): Promise<FeignLocation[]> {
   const scope = lookupScope(source);
-  if (!scope) return [];
+  return scope ? targetsIn(scope, client) : [];
+}
+
+async function targetsIn(scope: Scope, client: HttpShape & { service: string | null }): Promise<FeignLocation[]> {
   const indexed = await controllerIndex(scope.project.root);
   if (scope.stale()) return [];
   const matches = (method: HttpShape) => callsEndpoint(client, method);
@@ -139,21 +173,33 @@ export async function feignTargets(
     .map((entry) => entry.path)
     .sort();
   const result: FeignLocation[] = [];
+  // One past the limit tells a cut list from a full one.
   for await (const { path, doc, methods } of currentMappings(scope, paths, controllerMethods, matches)) {
     const service = client.service && (await controllerService(scope.project, path));
     if (service && service !== client.service) continue;
     for (const method of methods) {
       result.push(location(path, doc, method));
-      if (result.length === TARGET_LIMIT) break;
+      if (result.length > TARGET_LIMIT) break;
     }
-    if (result.length === TARGET_LIMIT) break;
+    if (result.length > TARGET_LIMIT) break;
   }
-  return scope.stale() ? [] : result;
+  return scope.stale() ? [] : capped(scope, result);
 }
 
-export async function feignClients(source: string, controller: MappedMethod): Promise<FeignLocation[]> {
+/** `complete` is false when a source or the project search could not be read to the end. */
+export interface ClientLookup {
+  targets: FeignLocation[];
+  complete: boolean;
+}
+
+export async function feignClients(source: string, controller: MappedMethod): Promise<ClientLookup> {
   const scope = lookupScope(source);
-  if (!scope) return [];
+  if (!scope) return { targets: [], complete: true };
+  const targets = await clientsIn(scope, source, controller);
+  return { targets, complete: !scope.incomplete };
+}
+
+async function clientsIn(scope: Scope, source: string, controller: MappedMethod): Promise<FeignLocation[]> {
   const [indexed, service] = await Promise.all([
     feignClientIndex(scope.project.root),
     controllerService(scope.project, source),
@@ -178,18 +224,138 @@ export async function feignClients(source: string, controller: MappedMethod): Pr
   for await (const { path, doc, methods } of currentMappings(scope, paths, feignMethods, matches)) {
     for (const method of methods) {
       if (service && method.service) confirmed.push(location(path, doc, method));
-      else if (possible.length < TARGET_LIMIT) possible.push({ ...location(path, doc, method), possible: true });
-      if (confirmed.length === TARGET_LIMIT) break;
+      else if (possible.length <= TARGET_LIMIT) possible.push({ ...location(path, doc, method), possible: true });
+      if (confirmed.length > TARGET_LIMIT) break;
     }
-    if (confirmed.length === TARGET_LIMIT) break;
+    if (confirmed.length > TARGET_LIMIT) break;
   }
-  return scope.stale() ? [] : [...confirmed, ...possible].slice(0, TARGET_LIMIT);
+  if (confirmed.length <= TARGET_LIMIT && !scope.stale()) {
+    const files = await callerFiles(scope, controller);
+    // Go to Declaration falls back to every service for a host no module is named after.
+    const reached = new Map<string, Promise<boolean>>();
+    const reaches = (rest: RestCall) => {
+      const key = JSON.stringify([rest.service, rest.methods, rest.paths]);
+      let found = reached.get(key);
+      if (!found) {
+        found = restTargetsIn(scope, rest).then((ts) =>
+          ts.some((t) => t.path === source && t.name === controller.name),
+        );
+        reached.set(key, found);
+      }
+      return found;
+    };
+    for await (const { path, doc, methods } of currentMappings(
+      scope,
+      files.filter((p) => inside(scope.project, p)),
+      restCalls,
+      (rest) => callsEndpoint(rest, controller),
+      // Search hits are only candidates: all are checked, the result count is what is limited.
+      Infinity,
+    )) {
+      const callers = methodSpans(doc.toString());
+      for (const rest of methods) {
+        if (service && rest.service === service) confirmed.push(callLocation(path, doc, rest, callers));
+        else if (
+          possible.length <= TARGET_LIMIT &&
+          // oxlint-disable-next-line no-await-in-loop -- one lookup per host and endpoint set, checked against the scope below
+          (!service || !rest.service || (await reaches(rest)))
+        )
+          possible.push({ ...callLocation(path, doc, rest, callers), possible: true });
+        if (confirmed.length > TARGET_LIMIT || scope.stale()) break;
+      }
+      if (confirmed.length > TARGET_LIMIT) break;
+    }
+  }
+  return scope.stale() ? [] : capped(scope, [...confirmed, ...possible]);
+}
+
+/** The first `TARGET_LIMIT` results; a longer list marks the lookup incomplete. */
+function capped(scope: Scope, results: FeignLocation[]): FeignLocation[] {
+  if (results.length > TARGET_LIMIT) scope.incomplete = true;
+  return results.slice(0, TARGET_LIMIT);
+}
+
+/** The Find Clients search running now; a later lookup cancels it. */
+let activeSearch: RequestId | null = null;
+let latestLookup = 0;
+
+async function searchFiles(scope: Scope, query: SearchQuery): Promise<string[]> {
+  const request = nextRequestId();
+  activeSearch = request;
+  const files: string[] = [];
+  const summary = await streamSearch(request, query, (file) => files.push(file.path)).catch(() => null);
+  if (activeSearch === request) activeSearch = null;
+  if (!summary || summary.limitHit || summary.cancelled) scope.incomplete = true;
+  return files;
+}
+
+/**
+ * Sources that may call `controller`: those naming a client type, as `restCalls` requires, then
+ * among them the ones with a string literal shaped like one of its paths.
+ */
+async function callerFiles(scope: Scope, controller: MappedMethod): Promise<string[]> {
+  const query = {
+    isRegex: true,
+    caseSensitive: true,
+    wholeWord: false,
+    include: ["*.java", "*.kt", "*.kts"],
+    exclude: [],
+    maxMatches: 100_000,
+    skipLargeFiles: true,
+  };
+  const clients = await searchFiles(scope, {
+    ...query,
+    pattern: "RestTemplate|WebClient|RestClient",
+    scope: { kind: "project" },
+  });
+  if (!clients.length || scope.stale()) return [];
+  const segment = (s: string) =>
+    /^\{[\w.-]+\}$/.test(s) ? '[^/"?#]+' : `(?:${s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}|\\{[\\w.-]+\\})`;
+  const shapes = controller.paths.map((p) => {
+    const segments = p.split("/").filter(Boolean);
+    return segments.length ? `/+${segments.map(segment).join("/+")}` : "";
+  });
+  return searchFiles(scope, {
+    ...query,
+    pattern: `"(?:https?://[^/"?#]*)?(?:${shapes.join("|")})/*(?:[?#][^"]*)?"`,
+    scope: { kind: "files", paths: clients },
+  });
+}
+
+/** The methods of a source, top-level Kotlin functions included, named as the chooser shows them. */
+function methodSpans(text: string): { name: string; start: number; end: number }[] {
+  const file = parseSource(text);
+  return [
+    ...file.methods.map((m) => ({ name: m.name, start: m.start, end: m.end })),
+    ...allClasses(file).flatMap((c) =>
+      c.methods.map((m) => ({ name: `${c.name}.${m.name}`, start: m.start, end: m.end })),
+    ),
+  ];
+}
+
+/** A call's URL literal, named after the innermost method that makes it. */
+function callLocation(path: string, doc: Text, rest: RestCall, callers: ReturnType<typeof methodSpans>): FeignLocation {
+  const caller = callers.filter((m) => m.start <= rest.from && rest.to <= m.end).sort((a, b) => b.start - a.start)[0];
+  const line = doc.lineAt(rest.from);
+  return {
+    path,
+    name: caller?.name ?? doc.sliceString(rest.from, rest.to),
+    range: {
+      start: { line: line.number - 1, col: rest.from - line.from },
+      end: { line: line.number - 1, col: rest.to - line.from },
+    },
+  };
 }
 
 /** A bare host is a service id only behind @LoadBalanced; when no module has that name, it is a DNS name. */
 export async function restTargets(source: string, call: RestCall): Promise<FeignLocation[]> {
-  const targets = await feignTargets(source, call);
-  return targets.length || !call.service ? targets : feignTargets(source, { ...call, service: null });
+  const scope = lookupScope(source);
+  return scope ? restTargetsIn(scope, call) : [];
+}
+
+async function restTargetsIn(scope: Scope, call: RestCall): Promise<FeignLocation[]> {
+  const targets = await targetsIn(scope, call);
+  return targets.length || !call.service ? targets : targetsIn(scope, { ...call, service: null });
 }
 
 export function registerFeignNavigation(): () => void {
@@ -262,14 +428,23 @@ function clientItem(target: FeignLocation): ListPopupItem {
 
 export async function navigateFeign(direction: "endpoint" | "clients", arg?: unknown): Promise<void> {
   const requested = arg as { path?: unknown; offset?: unknown } | undefined;
-  const editor = typeof requested?.path === "string" ? editorsFor(requested.path)[0] : activeEditor();
+  const active = activeEditor();
+  const editor =
+    typeof requested?.path === "string"
+      ? (editorsFor(requested.path).find((e) => e === active) ?? editorsFor(requested.path)[0])
+      : active;
   if (!editor || editor.ctx.virtual || !["java", "kotlin"].includes(editor.ctx.language)) return;
-  const scope = lookupScope(editor.ctx.path);
-  if (!scope) return;
   const view = editor.view,
     before = view.state.doc;
   const offset = typeof requested?.offset === "number" ? requested.offset : view.state.selection.main.head;
   const atCaret = (m: MappedMethod) => m.from <= offset && offset <= m.to;
+  // A later Feign lookup from any editor, or a go-to gesture in this one, drops this one's answer.
+  const own = ++latestLookup;
+  if (activeSearch !== null) cancelRequest(activeSearch);
+  activeSearch = null;
+  const superseded = startGesture(view);
+  const scope = lookupScope(editor.ctx.path, () => own !== latestLookup || superseded());
+  if (!scope) return;
   const stale = () =>
     view.state.doc !== before || scope.stale() || !editorsFor(editor.ctx.path).some((e) => e.view === view);
   try {
@@ -284,27 +459,35 @@ export async function navigateFeign(direction: "endpoint" | "clients", arg?: unk
         });
         return;
       }
-      targets = await feignClients(editor.ctx.path, controller);
+      targets = await clientsIn(scope, editor.ctx.path, controller);
     } else {
       const client = feignMethods(before.toString()).find(atCaret);
       if (!client) return;
-      targets = await feignTargets(editor.ctx.path, client);
+      targets = await targetsIn(scope, client);
     }
+    const complete = !scope.incomplete;
     if (stale()) return;
-    if (!targets.length) {
+    if (!complete)
       notifications().notify({
-        level: "info",
-        title: direction === "clients" ? tx("No matching Feign clients found") : tx("No matching Feign endpoint found"),
+        level: "warning",
+        title: tx("The results may be incomplete"),
         key: "feign-navigation",
       });
-    } else if (targets.length === 1 && !targets[0]!.possible) await navigateTo(targets[0]!);
+    if (!targets.length) {
+      if (!complete) return;
+      notifications().notify({
+        level: "info",
+        title: direction === "clients" ? tx("No matching clients found") : tx("No matching Feign endpoint found"),
+        key: "feign-navigation",
+      });
+    } else if (targets.length === 1 && !targets[0]!.possible && complete) await navigateTo(targets[0]!);
     else {
       const items = direction === "clients" ? targets.map(clientItem) : await locationItems(targets);
       if (stale()) return;
       openPopup({
         kind: "list",
         targetKind: "feignEndpoint",
-        title: direction === "clients" ? tx("Feign Clients") : tx("Choose Feign Endpoint"),
+        title: direction === "clients" ? tx("Clients") : tx("Choose Feign Endpoint"),
         anchor: caretAnchor(view, Math.min(offset, before.length)),
         items: items.map((item) => ({ ...item, run: () => (stale() ? undefined : item.run()) })),
       });
@@ -313,7 +496,7 @@ export async function navigateFeign(direction: "endpoint" | "clients", arg?: unk
     if (!stale())
       notifications().notify({
         level: "error",
-        title: direction === "clients" ? tx("Cannot find Feign clients") : tx("Cannot navigate to Feign endpoint"),
+        title: direction === "clients" ? tx("Cannot find clients") : tx("Cannot navigate to Feign endpoint"),
         body: String(error),
         key: "feign-navigation",
       });

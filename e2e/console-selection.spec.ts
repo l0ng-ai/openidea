@@ -84,6 +84,30 @@ test("preserves all lines in a drag selection across virtual windows", async ({ 
   expect(text).toContain("output 284");
 });
 
+test("Shift+click after scrolling selects every line from the caret (#11705)", async ({ page }) => {
+  const log = await consoleOutput(page);
+  await log.evaluate((el) => {
+    el.scrollTop = 200 * 20;
+  });
+  const start = log.locator('[data-index="205"]');
+  await expect(start).toBeVisible();
+  const box = (await start.boundingBox())!;
+  await page.mouse.click(box.x + 20, box.y + 10);
+  await log.evaluate((el) => {
+    el.scrollTop = 280 * 20;
+  });
+  const end = log.locator('[data-index="285"]');
+  await expect(end).toBeVisible();
+  const endBox = (await end.boundingBox())!;
+  await page.keyboard.down("Shift");
+  await page.mouse.click(endBox.x + 60, endBox.y + 10);
+  await page.keyboard.up("Shift");
+  const text = await page.evaluate(() => window.getSelection()?.toString());
+  expect(text).toContain("output 206\noutput 207");
+  expect(text).toContain("output 250\noutput 251");
+  expect(text).toContain("output 284");
+});
+
 test("Select All takes the whole buffer, not just the mounted rows", async ({ page }) => {
   const log = await consoleOutput(page);
   await page.evaluate(() => {

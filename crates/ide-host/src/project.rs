@@ -77,6 +77,8 @@ pub struct Project {
     pub history: Arc<LocalHistory>,
     /// Android resource files parsed by earlier queries; empty without Android modules.
     pub(crate) android_resources: Mutex<ide_build::android_resources::ResourceIndex>,
+    /// Entries of the External Libraries archives, for Files with non-project items.
+    pub(crate) library_files: crate::ops::library_files::Cache,
     /// Undo stack of file move / rename refactorings.
     pub moves: FileMoves,
     /// Per refactoring in [`Self::moves`], where it put Git index entries: its undo moves only these back.
@@ -282,6 +284,7 @@ enum ServerScope {
         detected_roots: Arc<RwLock<Vec<SourceFolder>>>,
         external_roots: Arc<RwLock<Vec<SourceFolder>>>,
         member_excludes: MemberExcludes,
+        trusted: Arc<AtomicBool>,
     },
     /// Files without a project (LightEdit).
     LooseFiles,
@@ -342,9 +345,9 @@ impl Host {
         scope: ServerScope,
     ) {
         let loose = matches!(scope, ServerScope::LooseFiles);
-        let (detected_roots, external_roots, member_excludes) = match scope {
-            ServerScope::Project { detected_roots, external_roots, member_excludes } => {
-                (detected_roots, external_roots, member_excludes)
+        let (detected_roots, external_roots, member_excludes, window_trusted) = match scope {
+            ServerScope::Project { detected_roots, external_roots, member_excludes, trusted } => {
+                (detected_roots, external_roots, member_excludes, Some(trusted))
             }
             ServerScope::LooseFiles => Default::default(),
         };
@@ -359,6 +362,7 @@ impl Host {
             let config_dir = self.config_dir.clone();
             let caches = self.local_data_dir.join("cache");
             let sink = sink.clone();
+            let trust_store = self.trust.clone();
             let formatter_problem = std::sync::Mutex::new(None);
             lsp.set_config_hook(Box::new(move |cfg, server_root| {
                 // A loose file's folder isn't a project: its workspace and settings files don't count.
@@ -372,18 +376,32 @@ impl Host {
                             .max_by_key(|p| p.components().count())
                     })
                 };
-                let mut effective = member
-                    .as_ref()
-                    .map(|p| SettingsStore::load(&config_dir, Some(p)).effective())
-                    .unwrap_or_else(|| settings.effective());
                 let window_root: &Path = if loose { server_root } else { &root };
+                let (ext_trusted_root, is_trusted, mut effective) = match &window_trusted {
+                    Some(trusted) => resolve_lsp_server_context(
+                        window_root,
+                        server_root,
+                        member.as_deref(),
+                        trusted.load(Ordering::Acquire),
+                        &trust_store,
+                        &config_dir,
+                        &settings,
+                    ),
+                    // Loose files get servers only once the user trusts the file.
+                    None => (None, true, settings.effective()),
+                };
+                let workspace_trust = match (&ext_trusted_root, is_trusted) {
+                    (_, false) => ide_sdk::apply::WorkspaceTrust::Untrusted,
+                    (Some(ext), true) => ide_sdk::apply::WorkspaceTrust::TrustedExternal(ext.as_path()),
+                    (None, true) => ide_sdk::apply::WorkspaceTrust::Trusted,
+                };
                 let root = member.as_deref().unwrap_or(window_root);
                 let build_cache = caches.join(project_key(window_root)).join("build");
                 if matches!(cfg.name.as_str(), "vue-language-server" | "vtsls" | "typescript-language-server") {
                     configure_vue_release(&mut effective, root, &data_dir);
                 }
                 ide_sdk::apply::server_launch_overrides(cfg, &effective);
-                ide_sdk::apply::configure_server(cfg, root, server_root, &effective);
+                ide_sdk::apply::configure_server_with_trust(cfg, root, server_root, &effective, workspace_trust);
                 configure_clangd_database(cfg, root, &effective);
                 ide_sdk::json_schemas::configure(cfg, root, &effective.json_schemas);
                 crate::ts_code_style::configure(cfg, server_root, &effective);
@@ -396,7 +414,9 @@ impl Host {
                 let styled = ide_tools::managed_npm_plugin(&data_dir, "typescript-styled-plugin");
                 ide_sdk::apply::configure_styled(cfg, server_root, styled.as_deref());
                 // After the global plugins: they keep the IDE's copies.
-                ide_sdk::apply::configure_tsconfig_plugins(cfg, server_root, &data_dir);
+                if is_trusted {
+                    ide_sdk::apply::configure_tsconfig_plugins(cfg, server_root, &data_dir);
+                }
                 let container_python = effective.languages.python.run_target().is_some();
                 crate::ops::sdk::container_python::configure_server(cfg, &data_dir, root, &effective);
                 // Attached dependency projects are source, so basedpyright/Pyright should
@@ -803,6 +823,7 @@ impl Host {
                 detected_roots: detected_roots.clone(),
                 external_roots: external_roots.clone(),
                 member_excludes: member_excludes.clone(),
+                trusted: trusted.clone(),
             },
         );
         let syntax = Arc::new(SyntaxCache::new(self.syntax()));
@@ -1337,6 +1358,7 @@ impl Host {
             documents,
             history,
             android_resources: Mutex::default(),
+            library_files: Mutex::default(),
             moves: FileMoves::new(),
             index_moves: Default::default(),
             index,
@@ -1869,6 +1891,7 @@ impl Host {
             documents,
             history,
             android_resources: Mutex::default(),
+            library_files: Mutex::default(),
             moves: FileMoves::new(),
             index_moves: Default::default(),
             index,
@@ -5760,6 +5783,44 @@ mod java_analyzer_library_tests {
     }
 }
 
+/// Resolves the TypeScript workspace trust boundary, trust decision, and settings layer for an
+/// LSP server launched at `server_root` inside a window opened on `window_root`.
+///
+/// - For an attached workspace member (`member = Some(p)`), trust and settings belong to `p`;
+///   an untrusted member never merges `p/.openidea/settings.toml` or loads `p/node_modules`.
+/// - For an external content root of a trusted non-workspace window (`member = None`,
+///   `!server_root.starts_with(window_root)`), `window_settings` belong to the trusted
+///   `window_root` and stay active, while TypeScript auto-discovery is allowed only if
+///   `server_root` sits inside a trusted root (`trusted_enclosing_root`) and is bounded to that
+///   external root so it never bleeds into `window_root/node_modules`.
+fn resolve_lsp_server_context(
+    window_root: &Path,
+    server_root: &Path,
+    member: Option<&Path>,
+    window_trusted: bool,
+    trust_store: &crate::trust::TrustStore,
+    config_dir: &Path,
+    window_settings: &SettingsStore,
+) -> (Option<PathBuf>, bool, ide_core::settings::Settings) {
+    if !window_trusted {
+        return (None, false, SettingsStore::load(config_dir, None).effective());
+    }
+    if let Some(p) = member {
+        return if trust_store.trusted(p).unwrap_or(false) {
+            (None, true, SettingsStore::load(config_dir, Some(p)).effective())
+        } else {
+            (None, false, SettingsStore::load(config_dir, None).effective())
+        };
+    }
+    let effective = window_settings.effective();
+    if server_root.starts_with(window_root) {
+        return (None, true, effective);
+    }
+    let ext_root = trust_store.trusted_enclosing_root(server_root).ok().flatten();
+    let is_trusted = ext_root.is_some();
+    (ext_root, is_trusted, effective)
+}
+
 #[cfg(test)]
 mod internal_exclude_tests {
     use super::{host_internal_dirs, internal_exclude_globs};
@@ -5795,5 +5856,124 @@ mod internal_exclude_tests {
         let subproject = home.join("repo");
         std::fs::create_dir_all(&subproject).unwrap();
         assert!(internal_exclude_globs(&subproject, &internal_dirs).is_empty());
+    }
+
+    #[test]
+    fn lsp_server_context_isolates_untrusted_members_and_external_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_dir = tmp.path().join("cfg");
+        let data_dir = tmp.path().join("data");
+        let ws = tmp.path().join("ws");
+        let trusted_member = tmp.path().join("trusted-member");
+        let untrusted_member = tmp.path().join("untrusted-member");
+        let ext_untrusted = tmp.path().join("ext-untrusted");
+        let ext_trusted = tmp.path().join("ext-trusted");
+        let ext_trusted_pkg = ext_trusted.join("packages/web");
+        let ext_trusted_local = ext_trusted.join("packages/local");
+        let ext_trusted_empty = tmp.path().join("ext-trusted-empty");
+        let ext_trusted_empty_pkg = ext_trusted_empty.join("packages/app");
+        for dir in [&ws, &trusted_member, &untrusted_member, &ext_untrusted, &ext_trusted, &ext_trusted_local] {
+            let lib = dir.join("node_modules/typescript/lib");
+            std::fs::create_dir_all(&lib).unwrap();
+            std::fs::write(lib.join("tsserver.js"), "").unwrap();
+            std::fs::write(lib.join("typescript.js"), "").unwrap();
+        }
+        std::fs::create_dir_all(&ext_trusted_pkg).unwrap();
+        std::fs::create_dir_all(&ext_trusted_empty_pkg).unwrap();
+
+        // Trusted window has project-scoped settings (must stay active for external content roots).
+        std::fs::create_dir_all(ws.join(".openidea")).unwrap();
+        std::fs::write(ws.join(".openidea/settings.toml"), "[languages.rust]\ncheckCommand = \"clippy\"\n").unwrap();
+
+        // Untrusted member tries to force `vtsls` to load its repo TypeScript via `.openidea/settings.toml`.
+        std::fs::create_dir_all(untrusted_member.join(".openidea")).unwrap();
+        std::fs::write(
+            untrusted_member.join(".openidea/settings.toml"),
+            "[languageServers.vtsls.initializationOptions.typescript]\ntsdk = \"node_modules/typescript/lib\"\n",
+        )
+        .unwrap();
+
+        let trust = crate::trust::TrustStore::load(&cfg_dir, &data_dir);
+        trust.decide(&ws, true, false).unwrap();
+        trust.decide(&trusted_member, true, false).unwrap();
+        trust.decide(&untrusted_member, false, false).unwrap();
+        trust.decide(&ext_untrusted, false, false).unwrap();
+        trust.decide(&ext_trusted, true, false).unwrap();
+        trust.decide(&ext_trusted_empty, true, false).unwrap();
+        let ws_settings = ide_workspace::SettingsStore::load(&cfg_dir, Some(&ws));
+
+        let configure_vtsls = |server_root: &Path, member: Option<&Path>| {
+            let root = member.unwrap_or(&ws);
+            let (ext_root, is_trusted, effective) =
+                super::resolve_lsp_server_context(&ws, server_root, member, true, &trust, &cfg_dir, &ws_settings);
+            let workspace_trust = match (&ext_root, is_trusted) {
+                (_, false) => ide_sdk::apply::WorkspaceTrust::Untrusted,
+                (Some(ext), true) => ide_sdk::apply::WorkspaceTrust::TrustedExternal(ext.as_path()),
+                (None, true) => ide_sdk::apply::WorkspaceTrust::Trusted,
+            };
+            let mut server: ide_language::LanguageServerConfig =
+                toml::from_str("name = \"vtsls\"\ncommand = \"vtsls\"").unwrap();
+            ide_sdk::apply::server_launch_overrides(&mut server, &effective);
+            ide_sdk::apply::configure_server_with_trust(&mut server, root, server_root, &effective, workspace_trust);
+            ide_sdk::apply::server_protocol_overrides(&mut server, &effective);
+            (
+                is_trusted,
+                effective.languages.rust.check_command,
+                server
+                    .initialization_options
+                    .and_then(|v| serde_json::to_value(v).ok())
+                    .and_then(|v| v.pointer("/typescript/tsdk").and_then(|p| p.as_str()).map(str::to_owned)),
+            )
+        };
+
+        let (ok, _, tsdk) = configure_vtsls(&trusted_member, Some(&trusted_member));
+        assert!(ok);
+        assert_eq!(
+            tsdk.as_deref(),
+            Some(trusted_member.join("node_modules/typescript/lib").to_string_lossy().as_ref())
+        );
+
+        let (ok, _, tsdk) = configure_vtsls(&untrusted_member, Some(&untrusted_member));
+        assert!(!ok);
+        assert_eq!(tsdk, None, "untrusted member settings.toml must not force workspace tsdk");
+
+        // Untrusted external root preserves window_root's project settings while blocking its node_modules.
+        let (ok, rust_check, tsdk) = configure_vtsls(&ext_untrusted, None);
+        assert!(!ok);
+        assert_eq!(rust_check, "clippy", "window project settings stay active for external content roots");
+        assert_eq!(tsdk, None, "untrusted external root outside window_root must not auto-load workspace tsdk");
+
+        // Trusted external sub-package finds hoisted TypeScript at ext_trusted or its own local install.
+        let (ok, rust_check, tsdk) = configure_vtsls(&ext_trusted_pkg, None);
+        assert!(ok);
+        assert_eq!(rust_check, "clippy");
+        assert_eq!(
+            tsdk.as_deref(),
+            Some(
+                dunce::canonicalize(&ext_trusted)
+                    .unwrap()
+                    .join("node_modules/typescript/lib")
+                    .to_string_lossy()
+                    .as_ref()
+            )
+        );
+
+        let (ok, _, tsdk) = configure_vtsls(&ext_trusted_local, None);
+        assert!(ok);
+        assert_eq!(
+            tsdk.as_deref(),
+            Some(
+                dunce::canonicalize(&ext_trusted_local)
+                    .unwrap()
+                    .join("node_modules/typescript/lib")
+                    .to_string_lossy()
+                    .as_ref()
+            )
+        );
+
+        // Trusted external root without TypeScript does NOT bleed into window_root's node_modules.
+        let (ok, _, tsdk) = configure_vtsls(&ext_trusted_empty_pkg, None);
+        assert!(ok);
+        assert_eq!(tsdk, None, "external root without TypeScript must not inherit unrelated window_root node_modules");
     }
 }

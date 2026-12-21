@@ -87,6 +87,8 @@ export interface SourceFile {
   classes: ClassDecl[];
   /** Top-level properties (Kotlin). */
   fields: Field[];
+  /** Top-level functions (Kotlin). */
+  methods: Method[];
 }
 
 const ID_START = /[A-Za-z_$]/;
@@ -710,7 +712,7 @@ export function parseSource(text: string): SourceFile {
     classes: [],
   };
   r.body(i, toks.length, root);
-  return { packageName, imports, classes: root.classes, fields: root.fields };
+  return { packageName, imports, classes: root.classes, fields: root.fields, methods: root.methods };
 }
 
 /** Every class of the file, nested ones included. */

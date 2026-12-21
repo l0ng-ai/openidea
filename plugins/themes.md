@@ -386,7 +386,7 @@ a token.
 
 <!-- BEGIN GENERATED TOKEN REFERENCE: pnpm gen:theme-docs -->
 
-302 themeable tokens: 148 in the UI theme file, 154 in the editor colour scheme file.
+304 themeable tokens: 150 in the UI theme file, 154 in the editor colour scheme file.
 
 ### Surfaces (UI theme)
 
@@ -400,6 +400,7 @@ a token.
 | `--bg-selected` | `#2a4371` | `#d0dffe` |
 | `--bg-selected-strong` | `#2e4d89` | `#bdd3ff` |
 | `--bg-current-line` | `#1f2024` | `#f5f8fe` |
+| `--bg-grid-row-hover` | `#464a4d` | `#edf5fc` |
 | `--bg-injected-fragment` | `#332c29` | `#edfced` |
 | `--bg-debug-line` | `#2a5091` | `#d4e2ff` |
 | `--bg-backdrop` | `#26282c` | `#e9eaee` |
@@ -461,6 +462,7 @@ a token.
 |---|---|---|
 | `--vcs-modified` | `#70aeff` | `#0033b3` |
 | `--vcs-added` | `#73bd79` | `#067d17` |
+| `--vcs-log-ref-remote` | `#b78cf2` | `#8250c4` |
 | `--vcs-deleted` | `#6f737a` | `#6c707e` |
 | `--vcs-untracked` | `#e88f89` | `#b23247` |
 | `--vcs-ignored` | `#d69a6b` | `#8c4f00` |

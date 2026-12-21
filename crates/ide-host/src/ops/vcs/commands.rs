@@ -1559,6 +1559,7 @@ pub async fn vcs_rollback_submodules(
     .await
 }
 
+/// Commit hooks may run for a long time. Cancel with `cancel_request(request)`.
 #[command(trust = trusted)]
 pub async fn vcs_commit(
     host: &Host,
@@ -1566,16 +1567,24 @@ pub async fn vcs_commit(
     repo: Option<PathBuf>,
     message: String,
     options: CommitOptions,
+    request: RequestId,
 ) -> IdeResult<String> {
     host.require_trust(window)?;
-    // Commit hooks may run for a long time.
     let project = host.project(window)?;
-    blocking(move || {
+    let cancel = host.begin_project_request(window, request);
+    let result = blocking(move || {
         project.with_backend_recorded(repo.as_deref(), None, |r| {
-            r.commit(&message, &options, &|path| project.vcs_encoding(path, None))
+            let encoding = |path: &Path| project.vcs_encoding(path, None);
+            match r.as_git() {
+                Some(git) => git.commit_with_cancel(&message, &options, &encoding, &cancel),
+                None if cancel.is_cancelled() => Err(ide_core::IdeError::cancelled()),
+                None => r.commit(&message, &options, &encoding),
+            }
         })
     })
-    .await
+    .await;
+    host.end_request(request);
+    result
 }
 
 /// Keeps the prepared amend commit after a conflicting history replay.

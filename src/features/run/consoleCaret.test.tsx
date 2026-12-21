@@ -270,6 +270,21 @@ describe("the Run console's caret", () => {
     expect(caret()).toEqual({ anchor: { row: 0, offset: 6 }, focus: { row: 0, offset: 0 } });
   });
 
+  it("keeps a click in the output there, and types after a click on the input row", () => {
+    const input: ConsoleInput = { pending: "", onChange: vi.fn(), onSubmit: vi.fn(), onEof: vi.fn() };
+    const { log, click } = setup("first\nsecond\nprompt> ", { input });
+    const sink = screen.getByLabelText("Console input");
+    click(0, 2);
+    fireEvent.pointerDown(log);
+    fireEvent.pointerUp(log);
+    expect(document.activeElement).not.toBe(sink);
+    expect(window.getSelection()!.focusOffset).toBe(2);
+    click(2, 3);
+    fireEvent.pointerDown(log);
+    fireEvent.pointerUp(log);
+    expect(document.activeElement).toBe(sink);
+  });
+
   it("draws one caret: typed input takes it back to the end", () => {
     const input: ConsoleInput = { pending: "", onChange: vi.fn(), onSubmit: vi.fn(), onEof: vi.fn() };
     const { log, click, press } = setup("prompt> ", { input });
@@ -279,7 +294,8 @@ describe("the Run console's caret", () => {
     expect(drawn.hidden).toBe(false);
     press("x");
     expect(input.onChange).toHaveBeenCalledWith("x");
-    expect(window.getSelection()!.rangeCount).toBe(0);
+    // Typing moves focus to the input's textarea, which takes the next keys (and input methods).
+    expect(document.activeElement).toBe(screen.getByLabelText("Console input"));
     expect(drawn.hidden).toBe(true);
   });
 });

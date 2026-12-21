@@ -1183,7 +1183,15 @@ pub async fn java_junit_runner(
         let surefire = model
             .maven
             .as_ref()
-            .and_then(|maven| ide_build::surefire::surefire_config(&scope.root, &scope.cache, maven, &module))
+            .and_then(|maven| {
+                ide_build::surefire::surefire_config(
+                    &scope.root,
+                    &scope.cache,
+                    maven,
+                    &module,
+                    ide_sdk::apply::maven_local_repository(&scope.root, &scope.settings).as_deref(),
+                )
+            })
             .unwrap_or_default();
         let runner = ide_sdk::java::junit_runner_jar(&data_dir)
             .ok_or_else(|| IdeError::internal("Cannot install the JUnit runner"))?;

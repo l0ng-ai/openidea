@@ -41,7 +41,6 @@ import {
   interruptionBannerText,
   isInterrupted,
   isWaitingForNetwork,
-  providerIcon,
   sessionKey,
   taskDisplayTitle,
   taskAttentionTone,
@@ -1122,7 +1121,7 @@ function AgentsDesktopView() {
                           className={styles.row}
                           {...tooltipAttrs(sessionTooltip(s, tx), undefined, true)}
                         >
-                          <Icon name={providerIcon(s.provider)} size={16} label={providerName(s.provider)} />
+                          <Icon name={agentIcon(s.provider, providers)} size={16} label={providerName(s.provider)} />
                           <span className={styles.title}>{s.title}</span>
                           {s.inUse && (
                             <span className={styles.inUse} title={tx("Open in another app")}>

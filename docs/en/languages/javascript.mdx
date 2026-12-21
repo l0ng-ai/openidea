@@ -36,7 +36,8 @@ The language server checks open files only. To keep the type errors of the whole
 
 **Settings › Languages & Frameworks › TypeScript** picks the TypeScript that `vtsls` and `typescript-language-server` load:
 
-- **Bundled** (default): the language server's own TypeScript.
+- **Auto** (default): uses the project's `node_modules/typescript` in trusted projects when a compatible install is present, and falls back to **Bundled** otherwise (untrusted projects always stay on **Bundled**).
+- **Bundled**: the language server's own TypeScript.
 - The project's `node_modules/typescript`, when it is installed.
 - Any TypeScript `lib` directory, chosen with the folder button.
 

@@ -13,6 +13,7 @@ Lines and columns start at 1; --line and --column apply to the next path.
 With a third file, diff compares left and right against it as their common base.
 
 Options:
+  --new-window   Open the files in a window of their own, not in an open project's
   --line <n>     Put the caret on line <n> of the next file
   --column <n>   Put the caret in column <n> of that line
   -h, --help     Show this help
@@ -24,6 +25,7 @@ pub enum Command {
     Help,
     Version,
     Open(Vec<Target>),
+    OpenInNewWindow(Vec<Target>),
     Diff(Vec<Target>),
 }
 
@@ -46,6 +48,7 @@ fn parse_with(args: &[String], cwd: &Path, exists: &dyn Fn(&Path) -> bool) -> Re
 fn parse_paths(args: &[String], cwd: &Path, exists: &dyn Fn(&Path) -> bool) -> Result<Command, String> {
     let mut targets = Vec::new();
     let mut options = true;
+    let mut new_window = false;
     let (mut line, mut column) = (None, None);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -57,6 +60,7 @@ fn parse_paths(args: &[String], cwd: &Path, exists: &dyn Fn(&Path) -> bool) -> R
             "--" if options => options = false,
             "-h" | "--help" if options => return Ok(Command::Help),
             "-v" | "--version" if options => return Ok(Command::Version),
+            "--new-window" if options => new_window = true,
             "--line" | "--column" if options => {
                 let value = inline.or_else(|| args.next().cloned()).ok_or(format!("{flag} needs a number"))?;
                 let n = position(&value).ok_or(format!("{flag}: not a number from 1: {value}"))?;
@@ -76,7 +80,7 @@ fn parse_paths(args: &[String], cwd: &Path, exists: &dyn Fn(&Path) -> bool) -> R
     if line.is_some() || column.is_some() {
         return Err("--line and --column need a file after them".into());
     }
-    Ok(Command::Open(targets))
+    Ok(if new_window { Command::OpenInNewWindow(targets) } else { Command::Open(targets) })
 }
 
 /// `arg` as a path, else as `path:line[:column]` when `path` exists.
@@ -188,6 +192,21 @@ mod tests {
                 Target { path: network, line: None, column: None },
             ]))
         );
+    }
+
+    #[test]
+    fn new_window_applies_to_every_path() {
+        let files = ["/work/a.md", "/work/--new-window"];
+        assert_eq!(
+            parse_in(&["--new-window", "a.md:3"], &files),
+            Ok(Command::OpenInNewWindow(vec![at("/work/a.md", Some(3), None)]))
+        );
+        assert_eq!(parse_in(&["--new-window"], &files), Ok(Command::OpenInNewWindow(vec![])));
+        assert_eq!(
+            parse_in(&["--", "--new-window"], &files),
+            Ok(Command::Open(vec![at("/work/--new-window", None, None)]))
+        );
+        assert!(parse_in(&["diff", "--new-window", "a.md", "a.md"], &files).is_err());
     }
 
     #[test]

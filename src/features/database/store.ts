@@ -3,7 +3,7 @@
  * cache of the tree, query consoles (file → data source) and their results.
  */
 import { readDesktopText } from "@/platform/desktopFiles";
-import { executeAction } from "@/platform/actions";
+import { executeActionQuietly } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
 import { hasMachineRoute } from "@/platform/tauriCore";
@@ -132,6 +132,16 @@ export function inEditorResults(settings: unknown = useProject.getState().settin
 
 export async function setInEditorResults(on: boolean): Promise<void> {
   const settings = await call(commands.settingsSet("global", "database.inEditorResults", JSON.stringify(on)));
+  useProject.setState({ settings });
+}
+
+/** Database › Alternate row colors: data grids shade every second row. */
+export function alternateRowColors(settings: unknown = useProject.getState().settings): boolean {
+  return (settings as { database?: { alternateRowColors?: unknown } } | null)?.database?.alternateRowColors === true;
+}
+
+export async function setAlternateRowColors(on: boolean): Promise<void> {
+  const settings = await call(commands.settingsSet("global", "database.alternateRowColors", JSON.stringify(on)));
   useProject.setState({ settings });
 }
 
@@ -2152,7 +2162,7 @@ export async function runScriptFileOn(
       ? await readDesktopText(filePath)
       : await call(commands.fsReadText(filePath));
     ensureNotCancelled();
-    const parsed = await call(commands.dbStatements(id, text, 0, text.length));
+    const parsed = await call(commands.dbStatements(id, text, 0, text.length, null));
     ensureNotCancelled();
     prepared = true;
     totalStatements = parsed.length;
@@ -2358,7 +2368,7 @@ export function readableDdl(text: string, driver: DbDriver | undefined): string 
 /** Writes a generated DDL file; its file lives outside the project, so an open editor is reloaded here. */
 async function writeDdl(path: string, text: string): Promise<void> {
   await call(commands.dbExportFile(path, text));
-  await executeAction("file.reloadFromDisk", [path]);
+  await executeActionQuietly("file.reloadFromDisk", [path]);
 }
 
 /** Go to DDL: the definition of a table / view, in a SQL file next to the data source's console. */
@@ -2673,7 +2683,7 @@ async function consoleStatements(
   to: number,
   confirmUnsafe?: ConfirmUnsafe,
 ): Promise<SqlStatement[]> {
-  const statements: SqlStatement[] = await call(commands.dbStatements(id, text, from, to));
+  const statements: SqlStatement[] = await call(commands.dbStatements(id, text, from, to, null));
   if (!statements.length) return [];
   const driver = sourceById(id)?.driver ?? "sqlite";
   const bound = await withParams(statements, driver);

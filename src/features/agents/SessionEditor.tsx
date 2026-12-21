@@ -170,7 +170,12 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   const { fitWindowWidth } = useAgentSettings();
   const sessionRoot = useRef<HTMLDivElement>(null);
   useSessionBreakpoints(sessionRoot, shown && !!task);
-  const { fontZoom, zoomStyle, indicator } = useAgentFontZoomSurface(sessionRoot, sessionKey(id), docked, !!task);
+  const { fontZoom, zoomStyle, customChat, indicator } = useAgentFontZoomSurface(
+    sessionRoot,
+    sessionKey(id),
+    docked,
+    !!task,
+  );
   const canFocusInput = shown && !!task && task.status !== "archived" && !view && !(phone && member);
   const session = useMemo<FocusedSession>(
     () => ({
@@ -212,6 +217,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
       ref={sessionRoot}
       className={clsx(styles.session, docked && styles.docked, fitWindowWidth && styles.fitWidth)}
       style={zoomStyle}
+      data-agent-custom-chat={customChat ? "" : undefined}
       onFocusCapture={() => shown && setFocusedSession(session)}
       onBlurCapture={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null) && focusedSession() === session) {

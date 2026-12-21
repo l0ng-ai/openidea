@@ -54,13 +54,19 @@ pub mod framing {
             let nuls = line.iter().take_while(|&&b| b == 0).count();
             line.drain(..nuls);
             if line.last() != Some(&b'\n') {
+                if !saw_any && header(&line).is_none() {
+                    on_noise(trim_line(&line));
+                    if n as u64 >= MAX_HEADER_LINE {
+                        return match discard_until_newline(reader, line.len()).await? {
+                            true => continue,
+                            false => Ok(None),
+                        };
+                    }
+                    // Output without a final newline, then EOF (`pause` waiting for a key).
+                    return Ok(None);
+                }
                 if n as u64 >= MAX_HEADER_LINE {
                     return Err(Error::new(ErrorKind::InvalidData, "header line too long"));
-                }
-                if !saw_any && header(&line).is_none() {
-                    // Output without a final newline, then EOF (`pause` waiting for a key).
-                    on_noise(trim_line(&line));
-                    return Ok(None);
                 }
                 return Err(Error::new(ErrorKind::UnexpectedEof, "EOF inside message header"));
             }
@@ -101,6 +107,30 @@ pub mod framing {
         let mut body = vec![0u8; len];
         reader.read_exact(&mut body).await?;
         Ok(Some(body))
+    }
+
+    /// Consumes the rest of a long noise line after a `prefix_len`-byte prefix was already reported.
+    async fn discard_until_newline<R: AsyncBufRead + Unpin>(
+        reader: &mut R,
+        prefix_len: usize,
+    ) -> std::io::Result<bool> {
+        let mut chunk = Vec::with_capacity(4096);
+        let mut total = prefix_len;
+        loop {
+            chunk.clear();
+            let budget = MAX_MESSAGE_LEN.saturating_sub(total).min(4096);
+            if budget == 0 {
+                return Err(Error::new(ErrorKind::InvalidData, "noise line too long"));
+            }
+            let n = reader.take(budget as u64).read_until(b'\n', &mut chunk).await?;
+            if n == 0 {
+                return Ok(false);
+            }
+            total += n;
+            if chunk.last() == Some(&b'\n') {
+                return Ok(true);
+            }
+        }
     }
 
     /// `name: value` with a header-like name (a token, no spaces), else `None`.
@@ -408,6 +438,14 @@ impl Framing {
 
 /// How long a process that exited is given for its last output to be read.
 const OUTPUT_DRAIN: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// A notification whose JSON-RPC body is already serialized.
+///
+/// Built by [`Peer::prepare_notify`] so a caller can serialise outside a lock
+/// and enqueue later with [`Peer::send_prepared`].
+pub struct PreparedNotify {
+    body: Vec<u8>,
+}
 
 /// A connected JSON-RPC peer. Cloning shares the connection.
 #[derive(Clone)]
@@ -827,12 +865,29 @@ impl Peer {
     }
 
     pub fn notify<P: Serialize>(&self, method: &str, params: P) -> Result<(), RpcError> {
+        self.send_prepared(Self::prepare_notify(method, params)?)
+    }
+
+    /// Serializes a notification. Call this outside locks that must stay short;
+    /// then [`Self::send_prepared`] enqueues the bytes without serialising again.
+    pub fn prepare_notify<P: Serialize>(method: &str, params: P) -> Result<PreparedNotify, RpcError> {
         let params = serde_json::to_value(params).map_err(|e| RpcError::Protocol(e.to_string()))?;
         let mut msg = json!({ "jsonrpc": "2.0", "method": method });
         if !params.is_null() {
             msg["params"] = params;
         }
-        self.inner.send_value(&msg)
+        let body = serde_json::to_vec(&msg).map_err(|e| RpcError::Protocol(e.to_string()))?;
+        Ok(PreparedNotify { body })
+    }
+
+    /// Enqueues a notification prepared by [`Self::prepare_notify`]. Does not wait
+    /// for queue space: a full bounded queue fails the same way as [`Self::notify`].
+    pub fn send_prepared(&self, prepared: PreparedNotify) -> Result<(), RpcError> {
+        if self.inner.transport_closed.load(Ordering::Acquire) {
+            return Err(RpcError::Closed);
+        }
+        self.inner.trace_message("-->", &prepared.body);
+        self.inner.enqueue(Outgoing::Message(prepared.body))
     }
 
     /// Waits until previously queued messages have been written.

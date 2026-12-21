@@ -115,3 +115,29 @@ it("stays open with the changes when the project window cannot take them", async
     await backend.close(doc.doc);
   }
 });
+
+it("keeps a file changed on disk since it was edited in the diff, with autosave on", async () => {
+  const project = projectWindow();
+  const stop = activateDiffWindow("project-2");
+  const doc = await attachDocument("/p/a.ts");
+  const view = new EditorView({ doc: doc.text(), extensions: [doc.extension] });
+  const before = backend.files.get("/p/a.ts");
+  view.dispatch({ changes: { from: 0, insert: "mine " } });
+  view.destroy();
+  doc.release();
+  // The backend's autosave refuses a file changed on disk after the buffer was edited.
+  backend.autosave = vi.fn(async () => false);
+  try {
+    await vi.waitFor(() => expect(mocks.closeRequested).not.toBeNull());
+    const event = { preventDefault: vi.fn() };
+    await mocks.closeRequested!(event);
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(backend.files.get("/p/a.ts")).toBe(before);
+    expect(backend.docs.get(doc.doc)?.text).toBe(`mine ${before}`);
+    expect(project.get("/p/a.ts")?.getMeta().dirty).toBe(true);
+  } finally {
+    delete backend.autosave;
+    stop();
+    await Promise.all([...project.byId.values()].map((model) => backend.close(model.doc)));
+  }
+});

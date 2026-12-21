@@ -400,7 +400,7 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
     buildTags: DEFAULT_GO_BUILD_TAGS,
     modules: { env: {}, autoVendor: true },
   },
-  typescript: { version: "bundled" },
+  typescript: { version: "auto" },
   prettier: DEFAULT_FORMATTER,
   oxfmt: DEFAULT_FORMATTER,
   biome: DEFAULT_BIOME_FORMATTER,

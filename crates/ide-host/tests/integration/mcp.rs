@@ -1016,7 +1016,8 @@ async fn reformat_runs_laravel_pint_with_the_configured_file() {
     let error = h.error("reformat_file", json!({"files":["src/Order.php"]})).await;
     assert!(error.contains("Laravel Pint is selected to reformat PHP files"), "{error}");
     let doc = p.documents.open(&h.root.join("src/Order.php")).unwrap();
-    let on_save = ide_lsp::types::FormatOptions { tab_size: 4, insert_spaces: true, on_save: true, tool: None };
+    let on_save =
+        ide_lsp::types::FormatOptions { tab_size: 4, insert_spaces: true, on_save: true, tool: None, lsp_only: false };
     let edits = ide_host::ops::lsp::lsp_format(&h.host, "main", doc.id, None, on_save).await.unwrap();
     assert!(edits.is_empty(), "{edits:?}");
 }
@@ -3360,7 +3361,7 @@ async fn agent_plugins_ipc_installs_for_a_harness_and_projects_native_children()
         skills.iter().any(|s| s.skill.name == "cloud-diag" && s.skill.plugin_id.as_deref() == Some(plug_id.as_str()))
     );
 
-    let mcps = ide_host::ops::agent::agent_mcp_list(&h.host, "main").unwrap();
+    let mcps = ide_host::ops::agent::agent_mcp_list(&h.host, "main").await.unwrap();
     let cloud_mcp = mcps.iter().find(|m| m.name == "cloud-mcp").expect("projected MCP server");
     assert_eq!(cloud_mcp.plugin_id.as_deref(), Some(plug_id.as_str()));
     assert!(cloud_mcp.args.iter().any(|a| a == "--region=us-west-2"));
@@ -3387,7 +3388,9 @@ async fn agent_plugins_ipc_installs_for_a_harness_and_projects_native_children()
             .iter()
             .any(|s| s.skill.name == "cloud-diag")
     );
-    assert!(!ide_host::ops::agent::agent_mcp_list(&h.host, "main").unwrap().iter().any(|m| m.name == "cloud-mcp"));
+    assert!(
+        !ide_host::ops::agent::agent_mcp_list(&h.host, "main").await.unwrap().iter().any(|m| m.name == "cloud-mcp")
+    );
     assert!(
         !ide_host::ops::agent::agent_memory_list(&h.host, "main")
             .await
@@ -4727,4 +4730,22 @@ async fn open_file_in_editor_description_guides_the_agent() {
     }
     assert_eq!(tool.input_schema["required"], json!(["filePath"]));
     assert!(!tool.read_only);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn workspace_roots_hint_is_softened_for_single_root_and_reports_attachments() {
+    let h = Harness::new();
+    h.trust().await;
+    let registry = Registry::new(h.host.clone());
+
+    let tools = registry.tools(&h.root).unwrap();
+    let ws = tools.iter().find(|t| t.name == "get_workspace_roots").unwrap();
+    assert!(!ws.description.contains("Call this before the first project-related operation"), "{}", ws.description);
+
+    assert!(!registry.has_attached_projects(&h.root));
+    let attached = dunce::canonicalize(h.tmp.path()).unwrap().join("attached_ws");
+    std::fs::create_dir_all(&attached).unwrap();
+    h.host.trust.decide(&attached, true, false).unwrap();
+    ide_host::ops::project::attach_workspace(&h.host, "main", &attached).unwrap();
+    assert!(registry.has_attached_projects(&h.root));
 }

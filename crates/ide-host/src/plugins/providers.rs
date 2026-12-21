@@ -61,6 +61,7 @@ pub enum ProviderKind {
     Injections,
     SyntaxDecorations,
     Rename,
+    RenderedDoc,
 }
 
 /// One plugin's rename answer: text edits per file.
@@ -279,6 +280,12 @@ impl ExtensionPoint for ProvidersPoint {
         }
         if d.kinds.contains(&ProviderKind::Rename) {
             pkg.manifest.needs_api("contributes.providers: rename", 21)?;
+        }
+        if d.kinds.contains(&ProviderKind::RenderedDoc) {
+            pkg.manifest.needs_api("contributes.providers: rendered-doc", 25)?;
+            if !pkg.manifest.capabilities.all().any(|cap| *cap == Capability::EditorRead) {
+                return Err("contributes.providers: rendered-doc needs the `editor.read` capability".into());
+            }
         }
         for l in &d.languages {
             if l != "*"
@@ -1002,6 +1009,38 @@ impl PluginHost {
                 actor.call_cancellable(cancel, CANCEL_GRACE, move |rt| rt.provide_inline_completion(&d, at, timeout));
             if let Some(Some(s)) = self.finish_provider_call(&p, &actor, started, result) {
                 return Some((p.id().to_owned(), s));
+            }
+        }
+        None
+    }
+
+    /// Alternate HTML for one rendered doc comment: the first enabled plugin declaring
+    /// `rendered-doc` for its language with the `editor.read` grant that answers.
+    pub fn provide_rendered_doc(
+        &self,
+        path: &std::path::Path,
+        doc: &ide_plugin::RenderedDoc,
+        invocation: ide_plugin::Invocation,
+        cancel: &CancellationToken,
+    ) -> Option<String> {
+        let timeout = Duration::from_millis(500);
+        for p in self.provider_plugins(ProviderKind::RenderedDoc, &doc.language) {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            if !self.enabled_for_path(&p, path) || !p.meta.lock().granted.contains(&Capability::EditorRead) {
+                continue;
+            }
+            let Ok((actor, activated)) = self.ensure_active(&p, None) else { continue };
+            if activated {
+                self.changed();
+            }
+            let (doc, invocation) = (doc.clone(), invocation.clone());
+            let started = Instant::now();
+            let result = actor
+                .call_cancellable(cancel, CANCEL_GRACE, move |rt| rt.provide_rendered_doc(&doc, invocation, timeout));
+            if let Some(Some(html)) = self.finish_provider_call(&p, &actor, started, result) {
+                return Some(html);
             }
         }
         None

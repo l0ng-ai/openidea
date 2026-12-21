@@ -89,6 +89,9 @@ html[data-os="windows"] {
   --bg-selected: #2a4371;
   --bg-selected-strong: #2e4d89;
   --bg-current-line: #1f2024;
+  /* The current rows of a striped data grid: IDEA's Table.hoverBackground (Darcula scheme 464A4D, Default
+     scheme EDF5FC). */
+  --bg-grid-row-hover: #464a4d;
   --bg-injected-fragment: #332c29;
   --bg-debug-line: #2a5091;
   --bg-breakpoint-line: #3b2425;
@@ -134,6 +137,7 @@ html[data-os="windows"] {
   /* vcs (FILESTATUS_* / gutter *_LINES_COLOR) */
   --vcs-modified: #70aeff;
   --vcs-added: #73bd79;
+  --vcs-log-ref-remote: #b78cf2;
   --vcs-deleted: #6f737a;
   --vcs-untracked: #e88f89;
   --vcs-ignored: #d69a6b;
@@ -653,6 +657,7 @@ html[data-os="windows"] {
   --bg-selected: #d0dffe;
   --bg-selected-strong: #bdd3ff;
   --bg-current-line: #f5f8fe;
+  --bg-grid-row-hover: #edf5fc;
   --bg-injected-fragment: #edfced;
   --bg-debug-line: #d4e2ff;
   --bg-breakpoint-line: #faeae6;
@@ -697,6 +702,7 @@ html[data-os="windows"] {
   /* vcs */
   --vcs-modified: #0033b3;
   --vcs-added: #067d17;
+  --vcs-log-ref-remote: #8250c4;
   --vcs-deleted: #6c707e;
   --vcs-untracked: #b23247;
   --vcs-ignored: #8c4f00;
@@ -995,6 +1001,9 @@ html[data-os="windows"] {
   --bg-selected: #1f3a73;
   --bg-selected-strong: #2a4b8f;
   --bg-current-line: #131418;
+  /* Chosen for contrast, darker than Darcula's 464A4D: muted text (a NULL) keeps 7:1 on it, as on the other
+     surfaces of this theme, and it still differs from the plain row and from the current line. */
+  --bg-grid-row-hover: #26282c;
   --bg-injected-fragment: #2b2420;
   --bg-debug-line: #002673;
   --bg-breakpoint-line: #3a1c1f;
@@ -1033,6 +1042,7 @@ html[data-os="windows"] {
 
   --vcs-modified: #92c3ff;
   --vcs-added: #8ed694;
+  --vcs-log-ref-remote: #cdaaff;
   --vcs-deleted: #a5a8ae;
   --vcs-untracked: #ffaaa5;
   --vcs-ignored: #e5b48c;
@@ -1353,6 +1363,7 @@ html[data-os="windows"] {
   --bg-matched-tag: var(--palette-selection);
   --bg-identifier-under-caret: var(--palette-selection);
   --bg-current-line: var(--palette-line);
+  --bg-grid-row-hover: var(--palette-hover);
   --bg-injected-fragment: color-mix(in srgb, var(--palette-orange) 8%, var(--palette-bg));
   --border: var(--palette-border);
   --border-gutter: var(--palette-border);
@@ -1431,6 +1442,7 @@ html[data-os="windows"] {
   --vcs-ignored: var(--palette-yellow);
   --success: var(--palette-green);
   --vcs-added: var(--palette-green);
+  --vcs-log-ref-remote: var(--palette-violet);
   --gutter-added: var(--palette-green);
   --db-connected: var(--palette-green);
   --bg-toggle-on: var(--palette-green);
@@ -1751,9 +1763,9 @@ html[data-os="windows"] {
   --titlebar-tool-button: 40px;
   --h-toolbar-widget: 40px;
   --stripe-icon-button: 40px;
-  --h-header: 48px;
-  --h-tabbar: 48px;
-  --h-tab: 40px;
+  --h-header: 38px;
+  --h-tabbar: 38px;
+  --h-tab: 30px;
   --h-row: 36px;
   --h-list-row: 36px;
   --h-statusbar: 36px;

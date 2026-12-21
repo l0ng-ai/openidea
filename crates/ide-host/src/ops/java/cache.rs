@@ -378,7 +378,12 @@ impl Session {
         let previous = fs::read(&record).ok().and_then(|bytes| serde_json::from_slice::<Outputs>(&bytes).ok());
         let non_java = compile::launch_has_non_java_sources(root, model, module, test);
         let needs_cleanup = needs_cleanup(root, &self.cache, model, module, test);
-        let cleanup = needs_cleanup && !non_java;
+        let removed_input = previous
+            .as_ref()
+            .and_then(|outputs| outputs.fingerprint.as_ref())
+            .zip(before.as_ref())
+            .is_some_and(|(previous, current)| previous.has_removed_input(current));
+        let cleanup = (needs_cleanup && !non_java) || removed_input;
         // Timestamp-incremental builders (Maven, the Kotlin plugin) skip sources whose
         // mtime did not advance. An external edit that preserves both length and mtime
         // invalidates the fingerprint but would still compile to nothing below, and the
@@ -711,6 +716,7 @@ mod delegation_tests {
             "for %%a in (%*) do if \"%%a\"==\"clean\" if exist target rmdir /s /q target\r\n",
             "if not exist target\\classes mkdir target\\classes\r\n",
             "copy /y src\\main\\java\\Main.java target\\classes\\Main.class >nul\r\n",
+            "if exist src\\main\\resources\\app.properties copy /y src\\main\\resources\\app.properties target\\classes\\app.properties >nul\r\n",
             "if exist src\\main\\kotlin\\Extra.kt copy /y src\\main\\kotlin\\Extra.kt target\\classes\\Extra.class >nul\r\n",
             "if exist edit-during-build echo changed>>src\\main\\java\\Main.java\r\n",
             "if exist block-record (\r\n",
@@ -729,6 +735,7 @@ mod delegation_tests {
                 "if [ -f fail-build ]; then exit 1; fi\n",
                 "for arg in \"$@\"; do if [ \"$arg\" = clean ]; then rm -rf target; fi; done\n",
                 "mkdir -p target/classes\ncp src/main/java/Main.java target/classes/Main.class\n",
+                "if [ -f src/main/resources/app.properties ]; then cp src/main/resources/app.properties target/classes/app.properties; fi\n",
                 "if [ -f src/main/kotlin/Extra.kt ]; then cp src/main/kotlin/Extra.kt target/classes/Extra.class; fi\n",
                 "if [ -f edit-during-build ]; then echo changed >> src/main/java/Main.java; fi\n",
                 "if [ -f block-record ]; then\n",
@@ -909,6 +916,26 @@ mod delegation_tests {
         assert!(!needs_cleanup(root, &cache, &model, root, false));
         assert!(!needs_cleanup(root, &cache, &model, root, true));
         assert!(!root.join("target/test-classes/OldTest.class").exists());
+    }
+
+    #[test]
+    fn deleted_maven_resource_forces_clean_before_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("src/main/resources")).unwrap();
+        fs::write(root.join("src/main/resources/app.properties"), "value=true").unwrap();
+        let model = fixture(root, false);
+        let cancel = CancellationToken::new();
+        let mut session = Session::new(root.join("cache"));
+
+        let first = session.build(root, &model, root, BuildOptions::default(), None, &cancel).unwrap();
+        assert_eq!(fs::read_to_string(first.snapshot.join("0/app.properties")).unwrap(), "value=true");
+
+        fs::remove_file(root.join("src/main/resources/app.properties")).unwrap();
+        let second = session.build(root, &model, root, BuildOptions::default(), None, &cancel).unwrap();
+        assert_ne!(second.snapshot, first.snapshot);
+        assert!(!second.snapshot.join("0/app.properties").exists());
+        assert!(calls(root).last().is_some_and(|call| call.contains("clean")));
     }
 }
 

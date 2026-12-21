@@ -22,6 +22,8 @@ export const UI_KEYS: Record<string, string[]> = {
   "--bg-floating-toolbar": ["Toolbar.Floating.background"],
   "--bg-backdrop": ["Popup.background"],
   "--bg-hover": ["List.hoverBackground", "Tree.hoverBackground"],
+  // IDEA's data grid reads the editor scheme's Table.hoverBackground (ICLS_COLORS), which falls back to this key.
+  "--bg-grid-row-hover": ["Table.hoverBackground"],
   "--bg-selected": ["List.selectionBackground", "Tree.selectionBackground"],
   "--bg-selected-strong": ["List.selectionBackground"],
   "--bg-tree-selected": ["Tree.selectionBackground", "List.selectionBackground"],
@@ -106,6 +108,8 @@ export const UI_KEYS: Record<string, string[]> = {
 export const ICLS_COLORS: Record<string, string[]> = {
   CARET_COLOR: ["--caret"],
   CARET_ROW_COLOR: ["--bg-current-line"],
+  // The data grid's Table.hoverBackground. A scheme's value wins over the theme's `ui` key of the same name.
+  "Table.hoverBackground": ["--bg-grid-row-hover"],
   SELECTION_BACKGROUND: ["--bg-editor-selection"],
   SELECTION_FOREGROUND: ["--fg-editor-selection"],
   LINE_NUMBERS_COLOR: ["--fg-line-number"],

@@ -21,7 +21,7 @@ import {
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import type { FileEntry } from "@/bindings";
-import { isLibraryPath, markLibraryFile, revealRange, useEditorRegistry } from "@/editor/api";
+import { isLibraryPath, libraryNavigationOrigin, markLibraryFile, revealRange, useEditorRegistry } from "@/editor/api";
 import { useDocMeta } from "@/editor/core/model/document";
 import { closeFilePreview, openPopup } from "@/editor/lsp/popupStore";
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
@@ -1060,13 +1060,13 @@ export function ProjectView() {
     ) {
       let cancelled = false;
       void reloadLoadedDirs([parent]).then(() => {
-        if (!cancelled) revealPath(activePath, false);
+        if (!cancelled) revealPath(activePath, false, { from: libraryNavigationOrigin(activePath) });
       });
       return () => {
         cancelled = true;
       };
     }
-    revealPath(activePath, false);
+    revealPath(activePath, false, { from: libraryNavigationOrigin(activePath) });
   }, [activePath, options.autoscrollFromSource]);
 
   const isExpandable = useCallback(
@@ -1143,13 +1143,17 @@ export function ProjectView() {
     setExpanded(next);
   }, []);
 
+  // Avoid opening the same file twice when mouseDown changes selection and click follows.
+  const openedOnSelection = useRef<string | null>(null);
+
   const onSelectionChange = useCallback((next: Set<string>, lead: ProjectNode | null, reason?: "contextMenu") => {
     setSelection(next, lead?.key ?? null);
     const { options: o } = useProjectTree.getState();
+    const preview = previewTabEnabled();
     if (
       reason === "contextMenu" ||
       revealing.current ||
-      !o.autoscrollToSource ||
+      (!o.singleClickOpen && !preview) ||
       !lead ||
       lead.dir ||
       isArchiveNode(lead) ||
@@ -1158,12 +1162,15 @@ export function ProjectView() {
       next.size !== 1
     )
       return;
-    const opts = { preview: previewTabEnabled(), focus: false, external: false };
+    if (opensExternally(lead.path)) return;
+    openedOnSelection.current = lead.key;
+    const opts = { preview, focus: false, external: false };
     void openClassRow(lead, opts);
   }, []);
 
   const onActivate = useCallback((node: ProjectNode) => {
-    if (!node.dir && !node.placeholder && !node.group) void openClassRow(node, { focus: true });
+    if (node.target) revealPath(node.target, true);
+    else if (!node.dir && !node.placeholder && !node.group) void openClassRow(node, { focus: true });
   }, []);
 
   const onContextMenu = useCallback((node: ProjectNode | null, sel: Set<string>, e: ReactMouseEvent) => {
@@ -1233,8 +1240,13 @@ export function ProjectView() {
       return;
     }
     if (opensExternally(node.path)) return;
-    if (!o.singleClickOpen && !previewTabEnabled()) return;
-    const opts = { preview: o.singleClickOpen ? undefined : true, focus: false };
+    if (openedOnSelection.current === node.key) {
+      openedOnSelection.current = null;
+      return;
+    }
+    const preview = previewTabEnabled();
+    if (!o.singleClickOpen && !preview) return;
+    const opts = { preview, focus: false };
     void openClassRow(node, opts);
   }, []);
 
@@ -1246,7 +1258,10 @@ export function ProjectView() {
   }, []);
 
   const onRowPointerDown = useCallback((node: ProjectNode, e: ReactPointerEvent) => {
-    if (e.button === 0) dragged.current = false;
+    if (e.button === 0) {
+      dragged.current = false;
+      openedOnSelection.current = null;
+    }
     if (
       e.button !== 0 ||
       (e.pointerType === "touch" && e.currentTarget.closest("[data-mobile-shell]")) ||
@@ -1661,7 +1676,6 @@ export function ProjectView() {
         selected={selected}
         onSelectionChange={onSelectionChange}
         onActivate={onActivate}
-        showPhoneMenu={(n) => n.key === lead && !n.placeholder && !n.member && (!n.group || !!n.virtualFolder)}
         onContextMenu={onContextMenu}
       />
       {drag &&

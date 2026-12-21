@@ -64,8 +64,10 @@ for (const type of ["json", "text"]) {
     await page.keyboard.press("Meta+Alt+L");
     await expect(editor.locator(".cm-line")).toHaveCount(4);
     await page.keyboard.press("Meta+f");
-    await expect(panel.locator(".cm-search")).toBeVisible();
-    await panel.locator(".cm-search button[name=close]").click();
+    const findBar = panel.getByRole("search", { name: "Find in file" });
+    await expect(findBar).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(findBar).toHaveCount(0);
     await panel.getByRole("button", { name: "Open in Window", exact: true }).click();
     await expect(dialog.locator(".cm-content")).toContainText("Grace");
     await expect(dialog.getByRole("button", { name: "Apply", exact: true })).toBeEnabled();
@@ -182,4 +184,44 @@ test("a read-only grid opens a JSON cell in a view-only window and returns focus
   await expect(page.getByRole("grid", { name: "Results" })).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(dialog).toBeVisible();
+});
+
+test("a text value in the Value panel opens Find with the keyboard (#11589)", async ({ workbench: page }) => {
+  const note = "first line with needle\nsecond line";
+  await page.evaluate(async (note) => {
+    const reactPath = "/node_modules/.vite/deps/react.js";
+    const domPath = "/node_modules/.vite/deps/react-dom_client.js";
+    const viewPath = "/src/features/database/DataView.tsx";
+    const react = await import(reactPath);
+    const dom = await import(domPath);
+    const { createElement } = react.default ?? react;
+    const { createRoot } = dom.default ?? dom;
+    const { DataView } = await import(viewPath);
+    const host = document.createElement("div");
+    host.style.cssText = "position:fixed;inset:100px;z-index:100;display:flex;background:var(--bg-main)";
+    document.body.append(host);
+    createRoot(host).render(
+      createElement(DataView, {
+        columns: [{ name: "note", type: "nvarchar" }],
+        rowCount: 1,
+        value: () => note,
+        editable: true,
+        panel: "value",
+        onPanelChange: () => {},
+        onEdit: () => {},
+      }),
+    );
+  }, note);
+  await page.getByRole("gridcell").first().click();
+  const panel = page.getByRole("complementary", { name: "Value panel" });
+  const editor = panel.getByRole("textbox", { name: "Value of note" });
+  await expect(editor).toContainText("needle");
+  await expect(panel.getByRole("button", { name: "Reformat", exact: true })).toHaveCount(0);
+  await editor.click();
+  await page.keyboard.press("Meta+f");
+  await expect(panel.getByRole("search", { name: "Find in file" })).toBeVisible();
+  await expect(panel.getByRole("textbox", { name: "Find", exact: true })).toBeFocused();
+  await page.keyboard.type("needle");
+  await expect(panel.locator(".cm-openidea-findMatch")).toHaveCount(1);
+  await expect(panel.getByRole("button", { name: "Apply", exact: true })).toBeDisabled();
 });

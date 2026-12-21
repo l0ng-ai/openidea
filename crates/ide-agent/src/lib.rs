@@ -243,6 +243,10 @@ const MAX_EMBED: u64 = 256 * 1024;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the session import waits for an ACP agent to start and list its sessions.
 const SESSION_LIST_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a scheduled turn waits for the agent to apply a setting. A Send Later or `/loop`
+/// message stays claimed until its settings are in place, and Send Now refuses while it is.
+const SCHEDULED_CONFIG_TIMEOUT: Duration =
+    if cfg!(test) { Duration::from_millis(500) } else { Duration::from_secs(30) };
 /// Pages of `session/list` read from one agent.
 const SESSION_LIST_PAGES: usize = 10;
 /// How long deleting a task waits for its agent to exit before removing the worktree.
@@ -1153,6 +1157,7 @@ impl History {
     fn read(path: &Path) -> Self {
         match read_body(path) {
             Ok(mut history) => {
+                overlay_subagent_sidecar(&mut history, path);
                 history.conversation.settle(now_ms());
                 history
             }
@@ -1170,8 +1175,16 @@ const MAX_LOADED_IDLE_HISTORIES: usize = 8;
 
 static NEXT_HISTORY_ACCESS: AtomicU64 = AtomicU64::new(1);
 
+/// How many times a save cloned the whole task, in test builds.
+#[cfg(test)]
+static TASK_FILE_COPIES: std::sync::LazyLock<Mutex<HashMap<String, u32>>> = std::sync::LazyLock::new(Mutex::default);
+
 /// What the task file holds of `s`.
 fn task_file(s: &TaskState) -> TaskFile {
+    #[cfg(test)]
+    {
+        *TASK_FILE_COPIES.lock().entry(s.task.id.clone()).or_default() += 1;
+    }
     TaskFile {
         task: s.task.clone(),
         session_id: s.session_id.clone(),
@@ -1579,6 +1592,8 @@ struct Task {
     /// Set once an ACP v2 agent sends `replay_complete` during a resumed session replay.
     replay_complete: AtomicBool,
     replay_notify: tokio::sync::Notify,
+    /// During replay the new peer hasn't been published to `live` yet.
+    loading_session: Mutex<Option<String>>,
     /// The task has a session but none of its history (an imported session): the next load's
     /// replay becomes the task's history instead of being dropped.
     adopting_replay: AtomicBool,
@@ -1634,6 +1649,8 @@ struct Task {
     /// Saves asked for (see `persist`); the file holds those up to `file.saved`.
     saves_asked: AtomicU64,
     save_scheduled: AtomicBool,
+    /// A coalesced save must rewrite the whole task file, not only the subagent sidecar.
+    save_full: AtomicBool,
     /// Held while the file is written, so saves land in order and none follows a delete.
     file: Mutex<SavedFile>,
 }
@@ -2137,6 +2154,14 @@ impl AgentManager {
         self.shared.replace_providers(self.shared.paths.provider_specs());
         self.shared.clear_limits(&input.id);
         Ok(())
+    }
+
+    /// Sets or clears a custom agent's icon file (`dark`: the one for dark themes).
+    pub fn set_custom_agent_icon(&self, id: &str, dark: bool, icon: Option<&str>) -> IdeResult<()> {
+        let Some(dir) = self.shared.paths.custom_agents_dir.as_deref() else {
+            return Err(IdeError::unavailable("there is no custom agents directory"));
+        };
+        provider::set_custom_icon(dir, id, dark, icon)
     }
 
     /// Removes a custom agent's file (registry installs go through `registry_remove`).
@@ -5367,6 +5392,10 @@ impl AgentManager {
             if Self::store_contains(&store, &record) {
                 let _ = std::fs::remove_file(record);
             }
+            let subagents = store.join(format!("{id}.subagents"));
+            if Self::store_contains(&store, &subagents) {
+                let _ = std::fs::remove_file(subagents);
+            }
             let turn = store.join(format!("{id}.turn"));
             if Self::store_contains(&store, &turn) {
                 let _ = std::fs::remove_dir_all(turn);
@@ -6305,6 +6334,7 @@ impl Task {
             replaying: AtomicBool::new(false),
             replay_complete: AtomicBool::new(false),
             replay_notify: tokio::sync::Notify::new(),
+            loading_session: Mutex::new(None),
             adopting_replay: AtomicBool::new(adopt),
             recorded_load_started: AtomicBool::new(false),
             start_fresh: AtomicBool::new(false),
@@ -6332,6 +6362,7 @@ impl Task {
             stderr: Mutex::new(VecDeque::new()),
             saves_asked: AtomicU64::new(0),
             save_scheduled: AtomicBool::new(false),
+            save_full: AtomicBool::new(false),
             file: Mutex::new(SavedFile::default()),
         })
     }
@@ -6538,7 +6569,7 @@ impl Task {
     // concurrent commands and the user can all be changing the same checkout.
     async fn refresh_turn_previews(self: &Arc<Self>, epoch: u64) {
         let (cwd, Some(start), dir) = self.last_turn() else { return };
-        let (index, reported, anchor, previous) = {
+        let (index, reported, anchor, previous, writes) = {
             let s = self.state.lock();
             let entries = &s.history.conversation.main.entries;
             let Some(index) = running_turn(entries) else { return };
@@ -6562,9 +6593,9 @@ impl Task {
                 self.set_turn_previews(index, Vec::new(), None, epoch);
                 return;
             }
-            let AgentEntry::User { turn_diffs, .. } = &entries[index] else { return };
+            let AgentEntry::User { turn_diffs, sent_ms, .. } = &entries[index] else { return };
             let previous: Vec<_> = turn_diffs.iter().map(|diff| diff.path.0.clone()).collect();
-            (index, reported, anchor.cloned(), previous)
+            (index, reported, anchor.cloned(), previous, unreported_writes(&entries[index..], *sent_ms))
         };
         let read = read_changes(&self.shared, cwd.clone(), move |wc| {
             let live;
@@ -6577,7 +6608,7 @@ impl Task {
                 };
                 &live
             };
-            worktree::turn_previews(&cwd, wc, &start, &dir, changed, &reported, &previous)
+            worktree::turn_previews(&cwd, wc, &start, &dir, changed, &reported, &previous, writes.as_ref())
         })
         .await;
         if let Ok(diffs) = read {
@@ -7012,6 +7043,21 @@ impl Task {
             return;
         }
         self.saves_asked.fetch_add(1, Ordering::AcqRel);
+        self.save_full.store(true, Ordering::Release);
+        self.schedule_save(epoch);
+    }
+
+    /// Like [`Self::persist_soon_for_epoch`], but a save that only has subagent progress
+    /// writes the sidecar instead of cloning and rewriting the whole task file.
+    fn persist_subagents_soon_for_epoch(self: &Arc<Self>, epoch: u64) {
+        if self.shared.shut_down_since(epoch) {
+            return;
+        }
+        self.saves_asked.fetch_add(1, Ordering::AcqRel);
+        self.schedule_save(epoch);
+    }
+
+    fn schedule_save(self: &Arc<Self>, epoch: u64) {
         if !self.save_scheduled.swap(true, Ordering::AcqRel) {
             let task = self.clone();
             self.shared.runtime.spawn(async move {
@@ -7020,7 +7066,15 @@ impl Task {
                     return;
                 }
                 task.save_scheduled.store(false, Ordering::Release);
-                let _ = tokio::task::spawn_blocking(move || task.save_for_epoch(epoch)).await;
+                let full = task.save_full.swap(false, Ordering::AcqRel);
+                let _ = tokio::task::spawn_blocking(move || {
+                    if full {
+                        task.save_for_epoch(epoch);
+                    } else {
+                        task.save_subagents_for_epoch(epoch);
+                    }
+                })
+                .await;
             });
         }
     }
@@ -7039,6 +7093,18 @@ impl Task {
             return;
         }
         self.save_locked(&mut file);
+    }
+
+    fn save_subagents_for_epoch(&self, epoch: u64) {
+        let mut file = self.file.lock();
+        if self.shared.shut_down_since(epoch) {
+            return;
+        }
+        if self.save_full.load(Ordering::Acquire) {
+            self.save_locked(&mut file);
+            return;
+        }
+        self.save_subagents_locked(&mut file);
     }
 
     fn save_locked(&self, file: &mut SavedFile) {
@@ -7063,9 +7129,40 @@ impl Task {
         match bytes.map_err(|e| e.to_string()).and_then(|b| write_file(&path, &b)) {
             Ok(()) => {
                 file.saved = asked;
-                self.state.lock().history.set_file(path);
+                self.state.lock().history.set_file(path.clone());
+                remove_subagent_sidecar(&path);
             }
             Err(e) => tracing::warn!("saving agent task {}: {e}", self.id),
+        }
+    }
+
+    /// Writes only the subagent conversations and cards, so a long transcript is neither
+    /// cloned under the state lock nor rewritten while subagents tick.
+    fn save_subagents_locked(&self, file: &mut SavedFile) {
+        if file.deleted || self.state.lock().ephemeral {
+            return;
+        }
+        let copy = {
+            let s = self.state.lock();
+            if s.history.unreadable {
+                tracing::warn!("not saving agent task {}: its conversation couldn't be read", self.id);
+                return;
+            }
+            SubagentSidecar {
+                subagents: s.history.conversation.saved_subagents(),
+                cards: s
+                    .history
+                    .conversation
+                    .saved_subagent_cards()
+                    .into_iter()
+                    .map(|(owner, entry)| SavedSubagentCard { owner, entry })
+                    .collect(),
+            }
+        };
+        let path = subagent_sidecar_path(&self.shared.paths.store_dir.join(format!("{}.json", self.id)));
+        match serde_json::to_vec(&copy).map_err(|e| e.to_string()).and_then(|b| write_sidecar(&path, &b)) {
+            Ok(()) => {}
+            Err(e) => tracing::warn!("saving subagents of agent task {}: {e}", self.id),
         }
     }
 
@@ -7106,7 +7203,8 @@ impl Task {
             return false;
         }
         file.saved = asked;
-        s.history.set_file(path);
+        s.history.set_file(path.clone());
+        remove_subagent_sidecar(&path);
         s.history.unload()
     }
 
@@ -7365,7 +7463,9 @@ impl Task {
                 }
                 let (method, mut params) = config::set_request(&target_opt, &choice.value);
                 params["sessionId"] = json!(live.session);
-                match live.peer.request::<_, Value>(method, params, None).await {
+                let reply =
+                    tokio::time::timeout(SCHEDULED_CONFIG_TIMEOUT, live.peer.request::<_, Value>(method, params, None));
+                match reply.await.unwrap_or(Err(ide_jsonrpc::RpcError::Timeout)) {
                     Ok(reply) => {
                         let mut s = self.state.lock();
                         if let Some(options) = reply.get("configOptions") {
@@ -7428,7 +7528,8 @@ impl Task {
                 }
                 let (method, mut params) = config::set_request(&target_opt, &val);
                 params["sessionId"] = json!(live.session);
-                let reply: Value = live.peer.request(method, params, None).await.map_err(|e| {
+                let reply = tokio::time::timeout(SCHEDULED_CONFIG_TIMEOUT, live.peer.request(method, params, None));
+                let reply: Value = reply.await.unwrap_or(Err(ide_jsonrpc::RpcError::Timeout)).map_err(|e| {
                     IdeError::internal(format!(
                         "Agent rejected required approval setting ({opt_id}={val}): {}",
                         self.describe(e)
@@ -9340,6 +9441,7 @@ impl Task {
                 // The replay goes before what this turn already showed (the user's message).
                 let shown = self.adopts_replay().then(|| self.take_entries());
                 self.replay_complete.store(false, Ordering::Release);
+                *self.loading_session.lock() = Some(id.clone());
                 self.replaying.store(true, Ordering::Release);
                 let mut params = opening_params.clone();
                 params["sessionId"] = json!(&id);
@@ -9362,6 +9464,7 @@ impl Task {
                     let _ = tokio::time::timeout(REPLAY_GRACE, self.wait_replay_complete()).await;
                 }
                 self.replaying.store(false, Ordering::Release);
+                *self.loading_session.lock() = None;
                 if let Some(shown) = shown {
                     if loaded.is_ok() {
                         self.adopting_replay.store(false, Ordering::Release);
@@ -9922,6 +10025,14 @@ impl Task {
         );
     }
 
+    fn is_foreign_session(&self, session: &str) -> bool {
+        if let Some(loading) = self.loading_session.lock().as_deref() {
+            return session != loading;
+        }
+        // Before new/fork replies, neither a saved id nor a disconnected peer identifies the parent.
+        self.live.lock().as_ref().is_some_and(|live| !live.peer.is_closed() && live.session != session)
+    }
+
     fn on_update_for_epoch(
         self: &Arc<Self>,
         session: Option<&str>,
@@ -9933,6 +10044,26 @@ impl Task {
             return;
         }
         let kind = update.get("sessionUpdate").and_then(Value::as_str).unwrap_or_default();
+        let (provider, is_child) = {
+            let s = self.state.lock();
+            (s.task.provider.clone(), s.history.conversation.owner(session).is_some())
+        };
+        let base = self.shared.base_id(&provider);
+        if base == "cursor" {
+            if !is_child && session.is_some_and(|id| self.is_foreign_session(id)) {
+                return;
+            }
+            if is_child && matches!(kind, "replay_complete" | "notice") {
+                return;
+            }
+            // AIR terminal events can only update a child already announced by its parent.
+            if kind == "subagent_update" && !timeline::is_announcement(update) {
+                let child = update.get("sessionId").and_then(Value::as_str);
+                if self.state.lock().history.conversation.owner(child).is_none() {
+                    return;
+                }
+            }
+        }
         if kind == "replay_complete" {
             self.replay_complete.store(true, Ordering::Release);
             self.replay_notify.notify_waiters();
@@ -9960,7 +10091,7 @@ impl Task {
             return;
         }
         // A subagent's title, settings and usage are its own, not the task's.
-        if self.state.lock().history.conversation.owner(session).is_some() {
+        if is_child {
             if !SESSION_STATE.contains(&kind) && (!self.replaying.load(Ordering::Acquire) || self.adopts_replay()) {
                 self.apply(session, kind, update, epoch);
             }
@@ -9974,7 +10105,6 @@ impl Task {
         }
         if kind == LIMITS_UPDATE {
             if !self.replaying.load(Ordering::Acquire) {
-                let provider = self.state.lock().task.provider.clone();
                 if update["signedOut"] == true {
                     if self.shared.clear_limits_if_current(&provider, Some(limits_generation)) {
                         self.shared.paths.catalogs.clear_peer_limits(&self.shared, &provider);
@@ -10046,8 +10176,6 @@ impl Task {
             return;
         }
         // Session state (also while `session/load` replays history).
-        let provider = self.state.lock().task.provider.clone();
-        let base = self.shared.base_id(&provider);
         let driver = self.live.lock().as_ref().map(|live| live.driver);
         let task_changed = {
             let mut s = self.state.lock();
@@ -10212,7 +10340,9 @@ impl Task {
             self.cancel_requests_of(&Some(child.to_owned()));
         }
         // A subagent can start or finish after the turn that started it: nothing else saves it then.
-        if matches!(kind, "subagent_update" | "user_question") {
+        if kind == "subagent_update" {
+            self.persist_subagents_soon_for_epoch(epoch);
+        } else if kind == "user_question" {
             self.persist_soon_for_epoch(epoch);
         }
     }
@@ -11360,6 +11490,24 @@ fn may_write_files(kind: &str) -> bool {
     matches!(kind, "execute" | "other" | "edit" | "delete" | "move")
 }
 
+/// When the turn's tool calls that may write files without reporting them, and its subagents,
+/// ran: a file the turn didn't write itself (the user's save, another task's edit) is told
+/// apart by its modification time (#11694). `None` when a time is missing (tasks saved before).
+fn unreported_writes(entries: &[AgentEntry], sent_ms: Option<f64>) -> Option<worktree::WriteWindows> {
+    let now = now_ms();
+    let mut windows = Vec::new();
+    for entry in entries {
+        match entry {
+            AgentEntry::Tool { kind, diffs, started_ms, ended_ms, .. } if may_write_files(kind) && diffs.is_empty() => {
+                windows.push(((*started_ms)?, ended_ms.unwrap_or(now)));
+            }
+            AgentEntry::Subagent { started_ms, ended_ms, .. } => windows.push((*started_ms, ended_ms.unwrap_or(now))),
+            _ => {}
+        }
+    }
+    Some(worktree::WriteWindows { turn_start: sent_ms?, windows })
+}
+
 /// The turn running now: the last message that started one, until the turn ends.
 fn running_turn(entries: &[AgentEntry]) -> Option<usize> {
     let last = *turn_starts(entries).last()?;
@@ -12024,6 +12172,51 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Subagent progress saved beside the task file, without rewriting the transcript.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SubagentSidecar {
+    subagents: Vec<SavedSubagent>,
+    cards: Vec<SavedSubagentCard>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedSubagentCard {
+    owner: Option<String>,
+    entry: AgentEntry,
+}
+
+fn subagent_sidecar_path(task_file: &Path) -> PathBuf {
+    task_file.with_extension("subagents")
+}
+
+fn overlay_subagent_sidecar(history: &mut History, task_file: &Path) {
+    let path = subagent_sidecar_path(task_file);
+    let Ok(bytes) = std::fs::read(&path) else { return };
+    match serde_json::from_slice::<SubagentSidecar>(&bytes) {
+        Ok(save) => {
+            history.conversation.restore_subagents(
+                save.subagents,
+                save.cards.into_iter().map(|card| (card.owner, card.entry)).collect(),
+            );
+        }
+        Err(e) => tracing::warn!("reading subagents of agent task {}: {e}", path.display()),
+    }
+}
+
+fn write_sidecar(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let tmp = path.with_extension("subagents.tmp");
+    std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| e.to_string())
+}
+
+fn remove_subagent_sidecar(task_file: &Path) {
+    let _ = std::fs::remove_file(subagent_sidecar_path(task_file));
+}
+
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> IdeResult<T> + Send + 'static) -> IdeResult<T> {
     tokio::task::spawn_blocking(f).await.map_err(|e| IdeError::internal(e.to_string()))?
 }
@@ -12397,6 +12590,9 @@ fn entry_event(
         _ => None,
     };
     let Some(text) = text else {
+        if matches!(entry, AgentEntry::Subagent { .. }) {
+            streamed.tools.remove(&(subagent.clone(), i));
+        }
         if streamed.messages.get(&subagent).is_some_and(|sent| sent.index == i) {
             streamed.messages.remove(&subagent);
         }

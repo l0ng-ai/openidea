@@ -114,6 +114,7 @@ use types::*;
 
 const DART_SERVER: &str = "dart";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
+const ON_TYPE_FORMAT_TIMEOUT: Duration = Duration::from_secs(3);
 const COMPLETION_TIMEOUT: Duration = Duration::from_secs(5);
 const LONG_TIMEOUT: Duration = Duration::from_secs(30);
 /// An explicit Find Usages in Java (#7376): searching a large workspace's sources takes jdtls
@@ -2524,6 +2525,31 @@ impl LspManager {
         self.targets_for(servers, Some((&snap.language, snap.path.as_path())), pred).await
     }
 
+    fn matching_target(
+        server: &Arc<Server>,
+        run: Running,
+        doc: Option<(&LanguageId, &Path)>,
+        pred: impl Fn(&ServerCaps) -> bool,
+    ) -> Option<Target> {
+        let doc_caps =
+            doc.and_then(|(language, path)| run.caps.read().for_document(language.as_str(), path)).map(Arc::new);
+        let ok = match &doc_caps {
+            Some(caps) => pred(caps),
+            None => pred(&run.caps.read()),
+        };
+        ok.then(|| Target { server: server.clone(), run, doc_caps })
+    }
+
+    fn doc_ready_now_targets(
+        &self,
+        snap: &DocSnap,
+        servers: &[Arc<Server>],
+        pred: impl Fn(&ServerCaps) -> bool,
+    ) -> Vec<Target> {
+        let doc = Some((&snap.language, snap.path.as_path()));
+        servers.iter().filter_map(|s| Self::matching_target(s, s.running()?, doc, &pred)).collect()
+    }
+
     async fn targets_for(
         &self,
         servers: &[Arc<Server>],
@@ -2531,21 +2557,7 @@ impl LspManager {
         pred: impl Fn(&ServerCaps) -> bool,
     ) -> Vec<Target> {
         let ready = join_all(servers.iter().map(|s| s.wait_ready(START_WAIT))).await;
-        servers
-            .iter()
-            .zip(ready)
-            .filter_map(|(s, run)| {
-                let run = run?;
-                let doc_caps = doc
-                    .and_then(|(language, path)| run.caps.read().for_document(language.as_str(), path))
-                    .map(Arc::new);
-                let ok = match &doc_caps {
-                    Some(caps) => pred(caps),
-                    None => pred(&run.caps.read()),
-                };
-                ok.then(|| Target { server: s.clone(), run, doc_caps })
-            })
-            .collect()
+        servers.iter().zip(ready).filter_map(|(s, run)| Self::matching_target(s, run?, doc, &pred)).collect()
     }
 
     async fn doc_targets(
@@ -5194,7 +5206,17 @@ impl LspManager {
             None => ("textDocument/formatting", "documentFormattingProvider", "formatting"),
             Some(_) => ("textDocument/rangeFormatting", "documentRangeFormattingProvider", "range formatting"),
         };
-        let (snap, targets) = self.doc_targets(doc, feature, |c| c.has(cap)).await?;
+        let (snap, targets) = if options.lsp_only {
+            self.restore_revision(doc);
+            let snap = self.snapshot(doc)?;
+            let targets = self.doc_ready_now_targets(&snap, &snap.servers, |c| c.has(cap));
+            if targets.is_empty() {
+                return Err(unsupported(&snap.servers, feature));
+            }
+            (snap, targets)
+        } else {
+            self.doc_targets(doc, feature, |c| c.has(cap)).await?
+        };
         let t = &targets[0];
         let mut params = json!({
             "textDocument": snap.ident(),
@@ -5203,7 +5225,8 @@ impl LspManager {
         if let Some(r) = range {
             params["range"] = json!(snap.range(t, r));
         }
-        let edits: Option<Vec<lsp::TextEdit>> = self.call(t, method, params, None, DEFAULT_TIMEOUT).await?;
+        let timeout = if options.lsp_only { ON_TYPE_FORMAT_TIMEOUT } else { DEFAULT_TIMEOUT };
+        let edits: Option<Vec<lsp::TextEdit>> = self.call(t, method, params, None, timeout).await?;
         Ok(self.conv(t.enc()).text_edits(&snap.path, edits.unwrap_or_default()))
     }
 

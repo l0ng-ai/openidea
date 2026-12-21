@@ -454,7 +454,9 @@ Markdown 标签页（`language` 为 `markdown`，或 `file_name` 以 `.md` 结�
 
 ### 在差异视图中评审
 
-API 1.24 新增 `host::open_review_diff(&file_diff, key, path, &review)`。传入版本标识和
+API 1.24 新增 `host::open_review_diff(&file_diff, key, path, &review)`，API 1.25 新增
+`host::open_review_diff_at(&file_diff, key, path, &review, line, side)`，打开时直接滚动到
+`side` 一侧从 0 开始的第 `line` 行（超出该侧行数时显示末行）。传入版本标识和
 `DiffReview` 快照，其中包含讨论 ID、左右侧、从 0 开始且包含首尾的行范围及操作权限。
 打开差异视图的插件通过 `event.diff_review_action()` 接收行评论、回复和解决状态变更，
 事件带有原版本标识、文件路径和请求 ID。调用
@@ -465,7 +467,8 @@ API 1.24 新增 `host::open_review_diff(&file_diff, key, path, &review)`。传�
 此时「定位当前文件」会回到原来的评审树和对比项。通过其他入口打开的评审页独立显示。
 
 评审会话属于打开它的项目窗口。分屏共享草稿，最后一个评审标签关闭前，宿主会保留插件实例。
-关闭后可从插件重新打开评审。评审页暂不支持移至独立的差异窗口。
+评审标签仍打开时，以相同的版本标识、路径和差异内容再次打开，会聚焦该标签并显示新的快照，未发送的草稿保留；
+新的版本标识（新的修订）或不同的差异内容会打开各自的标签。关闭后可从插件重新打开评审。评审页暂不支持移至独立的差异窗口。
 
 ## 装饰
 
