@@ -120,7 +120,11 @@ function plugin(partial: Partial<PluginInfo> & Pick<PluginInfo, "id">): PluginIn
 function editor(doc: string, anchor: number, head = anchor, readOnly = false) {
   const state = EditorState.create({ doc, selection: EditorSelection.single(anchor, head) });
   view = new EditorView({ state, parent: document.body });
-  _setActiveEditor({ view, ctx: { doc: 1, path: "/p/a.txt", language: "plaintext", uiMode: null, readOnly } });
+  _setActiveEditor({
+    view,
+    editorId: "test-editor",
+    ctx: { doc: 1, path: "/p/a.txt", language: "plaintext", uiMode: null, readOnly },
+  });
   return view;
 }
 
@@ -683,6 +687,7 @@ describe("bridge events", () => {
           language: "plaintext",
           selections: [{ start: { line: 1, col: 0 }, end: { line: 1, col: 4 } }],
           visibleLines: [0, 1],
+          editorId: "test-editor",
         },
         [],
       ],
