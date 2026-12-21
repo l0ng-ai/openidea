@@ -4,11 +4,12 @@
  * conversation entries and live Git/GitHub metadata.
  */
 import type { AgentEntry, AgentTask, PullRequestSummary } from "@/bindings";
-import { basename } from "@/platform/project";
+import { parseArgs } from "@/platform/commandLine";
 import { isAbsolutePath } from "@/platform/paths";
+import { basename } from "@/platform/project";
 import { expandHomePath, fileHref, pathLink } from "./conversation";
 import { fencedBlocks, messageTokens, parseMention, resolveTyped } from "./composerModel";
-import { isSameOrUnderDir, normalizeRepoDir, ownerRepoRoot } from "./originRemote";
+import { ownerRepoRoot } from "./originRemote";
 
 export type PullRequestAssetState = "open" | "merged" | "closed" | "draft";
 export type IssueAssetState = "open" | "closed";
@@ -716,380 +717,17 @@ function normalizeState(
   return null;
 }
 
-interface GithubRepoTarget {
-  host: string;
-  repo: string;
+function parseRepoFlag(cmd: string): string | null {
+  const m =
+    /(?:^|\s)(?:-R|--repo)(?:=|\s+)["']?(?:https?:\/\/github\.com\/)?([\w.-]+\/[\w.-]+?)["']?(?:\.git)?(?=\s|$|[|;&)])/.exec(
+      cmd,
+    );
+  return m?.[1] ?? null;
 }
 
-function parseRepoSpec(raw: string | null | undefined): GithubRepoTarget | null {
-  const trimmed = raw?.trim().replace(/^["']|["']$/g, "");
-  if (!trimmed || /[$`]/.test(trimmed)) return null;
-  if (/^https?:\/\//i.test(trimmed)) {
-    const parsed = parseRemoteCoordinates(trimmed);
-    return parsed?.kind === "github" ? { host: parsed.host, repo: parsed.repo } : null;
-  }
-  const clean = trimmed.replace(/\.git$/i, "").replace(/^\/+|\/+$/g, "");
-  const parts = clean.split("/");
-  if (parts.length === 2 && parts.every((p) => /^[\w.-]+$/.test(p))) {
-    return { host: "github.com", repo: `${parts[0]}/${parts[1]}` };
-  }
-  if (parts.length === 3 && parts[0]!.includes(".") && parts.every((p) => /^[\w.-]+$/.test(p))) {
-    const host = parts[0]!.toLowerCase();
-    if (host === "github.com" || host.startsWith("github.") || host.includes(".github.")) {
-      return { host, repo: `${parts[1]}/${parts[2]}` };
-    }
-  }
-  return null;
-}
-
-interface ShellWord {
-  value: string;
-  /** True when the word contained unquoted or double-quoted shell expansion (`$...` or `` `...` ``). */
-  dynamic: boolean;
-}
-
-type ShellStep = { kind: "cmd"; words: ShellWord[] } | { kind: "pushSubshell" } | { kind: "popSubshell" };
-
-function isWindowsNativeToken(s: string, at: number): boolean {
-  return /^[A-Za-z]:\\/.test(s.slice(at)) || (s[at] === "\\" && s[at + 1] === "\\");
-}
-
-/**
- * Advances `start` (pointing at `$` of `$(...)`) to the closing `)` of a balanced command
- * substitution, respecting nested parentheses, escapes, and quotes.
- */
-function scanCommandSubstitution(command: string, start: number): number {
-  const n = command.length;
-  let i = start + 2;
-  let depth = 1;
-  while (i < n && depth > 0) {
-    const c = command[i]!;
-    if (c === "\\" && i + 1 < n) {
-      i += 2;
-      continue;
-    }
-    if (c === "'" || c === '"') {
-      const q = c;
-      i++;
-      while (i < n) {
-        const qc = command[i]!;
-        if (q === '"' && qc === "\\" && i + 1 < n) {
-          i += 2;
-          continue;
-        }
-        i++;
-        if (qc === q) break;
-      }
-      continue;
-    }
-    if (c === "(") depth++;
-    else if (c === ")") depth--;
-    i++;
-  }
-  return i;
-}
-
-/**
- * Splits a shell command string into simple command word lists while respecting single/double
- * quotes, backslash escapes, line continuations, comments, `$(...)`/backtick substitutions,
- * and subshell `( ... )` boundaries.
- */
-function parseShellSteps(command: string): ShellStep[] {
-  const steps: ShellStep[] = [];
-  let words: ShellWord[] = [];
-  let buf = "";
-  let hasToken = false;
-  let dynamic = false;
-  let quote: null | "'" | '"' = null;
-  let backtick = false;
-  let inWindowsPath = false;
-
-  const flushWord = () => {
-    if (!hasToken) return;
-    words.push({ value: buf, dynamic });
-    buf = "";
-    hasToken = false;
-    dynamic = false;
-    inWindowsPath = false;
-  };
-  const flushCmd = () => {
-    flushWord();
-    if (words.length) {
-      steps.push({ kind: "cmd", words });
-      words = [];
-    }
-  };
-
-  const n = command.length;
-  for (let i = 0; i < n; i++) {
-    const ch = command[i]!;
-    const next = command[i + 1];
-
-    if (quote === "'") {
-      if (ch === "'") quote = null;
-      else buf += ch;
-      continue;
-    }
-
-    if (quote === '"') {
-      if (ch === "\\" && next !== undefined) {
-        if (next === "\n") {
-          i++;
-        } else if (next === "\r" && command[i + 2] === "\n") {
-          i += 2;
-        } else if (next === '"' || next === "\\" || next === "$" || next === "`") {
-          buf += next;
-          i++;
-        } else {
-          buf += ch + next;
-          i++;
-        }
-        continue;
-      }
-      if (ch === '"') {
-        quote = null;
-        continue;
-      }
-      if (ch === "$" && next === "(") {
-        const end = scanCommandSubstitution(command, i);
-        dynamic = true;
-        buf += command.slice(i, end);
-        i = end - 1;
-        continue;
-      }
-      if (ch === "$" || ch === "`") dynamic = true;
-      buf += ch;
-      continue;
-    }
-
-    if (backtick) {
-      buf += ch;
-      if (ch === "\\" && next !== undefined) {
-        buf += next;
-        i++;
-      } else if (ch === "`") {
-        backtick = false;
-      }
-      continue;
-    }
-
-    // Outside quotes and substitutions.
-    if (ch === "\\" && next !== undefined) {
-      if (next === "\n") {
-        i++;
-        continue;
-      }
-      if (next === "\r" && command[i + 2] === "\n") {
-        i += 2;
-        continue;
-      }
-      if (!hasToken && isWindowsNativeToken(command, i)) inWindowsPath = true;
-      if (inWindowsPath) {
-        buf += ch;
-        hasToken = true;
-        continue;
-      }
-      buf += next;
-      hasToken = true;
-      i++;
-      continue;
-    }
-
-    if (ch === "#") {
-      if (!hasToken) {
-        while (i < n && command[i] !== "\n") i++;
-        if (i < n && command[i] === "\n") flushCmd();
-        continue;
-      }
-    }
-
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      hasToken = true;
-      continue;
-    }
-
-    if (ch === "`") {
-      backtick = true;
-      dynamic = true;
-      hasToken = true;
-      buf += ch;
-      continue;
-    }
-
-    if (ch === "$" && next === "(") {
-      const end = scanCommandSubstitution(command, i);
-      dynamic = true;
-      hasToken = true;
-      buf += command.slice(i, end);
-      i = end - 1;
-      continue;
-    }
-
-    if (ch === "$") {
-      dynamic = true;
-      hasToken = true;
-      buf += ch;
-      continue;
-    }
-
-    if (ch === "\n" || ch === "\r" || ch === ";") {
-      flushCmd();
-      continue;
-    }
-
-    if (ch === "&" || ch === "|") {
-      if (next === ch) {
-        flushCmd();
-        i++;
-        continue;
-      }
-      // Keep `>&` / `2>&1` / `&>` redirections attached to the current command.
-      const prev = i > 0 ? command[i - 1] : "";
-      if (ch === "&" && (prev === ">" || next === ">")) {
-        buf += ch;
-        hasToken = true;
-        continue;
-      }
-      flushCmd();
-      continue;
-    }
-
-    if (ch === "(" && !hasToken && words.every((w) => SHELL_LEAD_KEYWORDS.has(w.value))) {
-      flushCmd();
-      steps.push({ kind: "pushSubshell" });
-      continue;
-    }
-
-    if (ch === ")") {
-      flushCmd();
-      steps.push({ kind: "popSubshell" });
-      continue;
-    }
-
-    if (ch === " " || ch === "\t") {
-      flushWord();
-      continue;
-    }
-
-    if (!hasToken && isWindowsNativeToken(command, i)) inWindowsPath = true;
-    buf += ch;
-    hasToken = true;
-  }
-
-  flushCmd();
-  return steps;
-}
-
-const SHELL_LEAD_KEYWORDS = new Set([
-  "if",
-  "then",
-  "elif",
-  "else",
-  "do",
-  "while",
-  "until",
-  "!",
-  "time",
-  "exec",
-  "nohup",
-  "command",
-  "{",
-  "}",
-]);
-
-const GH_SUBCOMMANDS = new Set([
-  "view",
-  "checks",
-  "diff",
-  "edit",
-  "merge",
-  "ready",
-  "reopen",
-  "close",
-  "review",
-  "comment",
-  "checkout",
-  "create",
-  "status",
-]);
-
-const GH_VALUE_FLAGS = new Set([
-  "-q",
-  "--jq",
-  "--template",
-  "--json",
-  "-b",
-  "--body",
-  "-F",
-  "--body-file",
-  "--hostname",
-  "-B",
-  "--base",
-  "-H",
-  "--head",
-  "-a",
-  "--assignee",
-  "--add-assignee",
-  "--remove-assignee",
-  "-l",
-  "--label",
-  "--add-label",
-  "--remove-label",
-  "-m",
-  "--milestone",
-  "-p",
-  "--project",
-  "--add-project",
-  "--remove-project",
-  "-r",
-  "--reviewer",
-  "--add-reviewer",
-  "--remove-reviewer",
-  "--recover",
-  "-i",
-  "--interval",
-  "--color",
-  "--subject",
-  "--match-head-commit",
-  "--author-email",
-  "--branch",
-  "-c",
-  "--comment",
-  "--reason",
-]);
-
-function resolveShellDir(baseDir: string | null, rawTarget: string, home?: string | null): string | null {
-  const trimmed = rawTarget.trim();
-  if (!trimmed) return null;
-  if (/^~(?:[\\/]|$)/.test(trimmed)) {
-    const expanded = expandHomePath(trimmed, home);
-    return expanded ? normalizeRepoDir(resolveTyped("", expanded.replace(/\\/g, "/"))) : null;
-  }
-  const normalized = trimmed.replace(/\\/g, "/");
-  if (isAbsolutePath(normalized)) {
-    return normalizeRepoDir(resolveTyped("", normalized));
-  }
-  if (!baseDir) return null;
-  return normalizeRepoDir(resolveTyped(baseDir, normalized));
-}
-
-function isRedirectWord(word: string): "standalone" | "attached" | null {
-  if (/^(?:\d+)?(?:>>?|<<?|<>|&>>?)$/.test(word)) return "standalone";
-  if (/^(?:\d+)?(?:>&\d+|>&-|&>>?|>>?|<<?).+/.test(word)) return "attached";
-  return null;
-}
-
-function isGhExecutable(word: string): boolean {
-  const lower = word.toLowerCase();
-  return (
-    lower === "gh" ||
-    lower === "gh.exe" ||
-    lower.endsWith("/gh") ||
-    lower.endsWith("/gh.exe") ||
-    lower.endsWith("\\gh") ||
-    lower.endsWith("\\gh.exe")
-  );
+function parseTitleFlag(cmd: string): string | null {
+  const m = /(?:^|\s)(?:-t|--title)(?:=|\s+)(?:"([^"]+)"|'([^']+)')/.exec(cmd);
+  return (m?.[1] ?? m?.[2])?.trim() || null;
 }
 
 interface GhCliMatch {
@@ -1097,330 +735,89 @@ interface GhCliMatch {
   subcommand: string;
   number?: number;
   url?: string;
-  repoTarget: GithubRepoTarget | null;
-  /** True when `-R`/`--repo` or `GH_REPO` was explicitly supplied (even if dynamic/unparseable). */
-  hasExplicitRepo: boolean;
+  repoFlag: string | null;
   titleFlag: string | null;
-  /** Effective working directory when this `gh` invocation ran (`null` when unresolvable). */
-  dir: string | null;
-  /** True when the shell command executed `cd`/`pushd`/`popd`/`env -C` before this invocation. */
-  changedDir: boolean;
+  /** Resolved directory from a leading `cd <path> &&` / `;` before this `gh` call, when unambiguous. */
+  cdDir: string | null;
+  /** True when a `cd` ran before this `gh` call, so `defaultGithubRepo` must not be guessed. */
+  hasCd: boolean;
 }
 
-/**
- * Finds `gh pr ...` and `gh issue ...` invocations inside a shell command string while
- * tracking working directory changes (`cd`/`pushd`/`popd`/subshells/`env -C`) and `GH_REPO`.
- */
-function parseGhCliCommands(command: string, initialCwd: string, home?: string | null): GhCliMatch[] {
-  if (!/\bgh\b/i.test(command)) return [];
+/** Extracts a leading `cd <path>` before `&&`, `;`, or a newline using `parseArgs`. */
+function leadingCdDir(
+  command: string,
+  cwd: string,
+  home?: string | null,
+): { dir: string | null; afterIndex: number } | null {
+  const lead = /^\s*(?:\(\s*)?/.exec(command)![0].length;
+  const trimmed = command.slice(lead);
+  if (!/^cd(?:\s|$)/.test(trimmed)) return null;
+  const sep = /&&|;|\r?\n/.exec(trimmed);
+  if (!sep) return null;
+  const args = parseArgs(trimmed.slice(0, sep.index));
+  if (args[0] !== "cd") return null;
+  let i = 1;
+  while (i < args.length && (args[i] === "-L" || args[i] === "-P")) i++;
+  if (args[i] === "--") i++;
+  const target = args[i];
+  const afterIndex = lead + sep.index + sep[0].length;
+  if (!target || target === "-" || /[$`]/.test(target)) return { dir: null, afterIndex };
+  if (/^~(?:[\\/]|$)/.test(target)) {
+    const expanded = expandHomePath(target, home);
+    return { dir: expanded ? resolveTyped("", expanded.replace(/\\/g, "/")) : null, afterIndex };
+  }
+  const normalized = target.replace(/\\/g, "/");
+  const dir = isAbsolutePath(normalized) ? resolveTyped("", normalized) : resolveTyped(cwd, normalized);
+  return { dir, afterIndex };
+}
+
+/** Finds `gh pr ...` and `gh issue ...` invocations inside a shell command string. */
+function parseGhCliCommands(command: string, cwd = "", home?: string | null): GhCliMatch[] {
   const out: GhCliMatch[] = [];
-  const startDir = normalizeRepoDir(initialCwd) || null;
-  const homeDir = home ? normalizeRepoDir(home) || null : null;
-
-  interface ShellState {
-    cwd: string | null;
-    prevCwd: string | null;
-    changedDir: boolean;
-    dirStack: Array<string | null>;
-    ghRepo: GithubRepoTarget | null;
-    hasGhRepo: boolean;
-  }
-
-  let state: ShellState = {
-    cwd: startDir,
-    prevCwd: null,
-    changedDir: false,
-    dirStack: [],
-    ghRepo: null,
-    hasGhRepo: false,
-  };
-  const subshells: ShellState[] = [];
-
-  for (const step of parseShellSteps(command)) {
-    if (step.kind === "pushSubshell") {
-      subshells.push({ ...state, dirStack: state.dirStack.slice() });
+  const leadCd = leadingCdDir(command, cwd, home);
+  const re =
+    /\bgh\s+(pr|issue)\s+(view|checks|diff|edit|merge|ready|reopen|close|review|comment|checkout|create|status)\b([^\n|;&]*)/g;
+  for (const m of command.matchAll(re)) {
+    const kind = m[1] as "pr" | "issue";
+    const subcommand = m[2]!;
+    const args = m[3] ?? "";
+    const repoFlag = parseRepoFlag(args);
+    const titleFlag = parseTitleFlag(args);
+    const matchIndex = m.index ?? 0;
+    const midCd = /(?:^|&&|;|\r?\n)\s*cd(?:\s|$)/.test(command.slice(leadCd ? leadCd.afterIndex : 0, matchIndex));
+    const hasCd = !!leadCd || midCd;
+    const cdDir = leadCd && !midCd ? leadCd.dir : null;
+    const urlMatch = /https?:\/\/[^\s"'`)]+/.exec(args);
+    if (urlMatch) {
+      out.push({ kind, subcommand, url: cleanMatchedUrl(urlMatch[0]), repoFlag, titleFlag, cdDir, hasCd });
       continue;
     }
-    if (step.kind === "popSubshell") {
-      const saved = subshells.pop();
-      if (saved) state = saved;
-      continue;
-    }
-
-    const words = step.words;
-    let idx = 0;
-    while (idx < words.length && SHELL_LEAD_KEYWORDS.has(words[idx]!.value)) idx++;
-    if (idx >= words.length) continue;
-
-    // Leading `VAR=val` assignments apply to the command (or persist when standalone).
-    let cmdGhRepo = state.ghRepo;
-    let cmdHasGhRepo = state.hasGhRepo;
-    let cmdDir = state.cwd;
-    let cmdChangedDir = state.changedDir;
-    while (idx < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[idx]!.value)) {
-      const w = words[idx]!;
-      if (w.value.startsWith("GH_REPO=")) {
-        const val = w.value.slice("GH_REPO=".length);
-        cmdHasGhRepo = val.length > 0 || w.dynamic;
-        cmdGhRepo = w.dynamic ? null : parseRepoSpec(val);
-      }
-      idx++;
-    }
-    if (idx >= words.length) continue;
-
-    const head = words[idx]!.value;
-
-    // `export GH_REPO=...` / `unset GH_REPO`
-    if (head === "export") {
-      for (let j = idx + 1; j < words.length; j++) {
-        const w = words[j]!;
-        if (w.value.startsWith("GH_REPO=")) {
-          const val = w.value.slice("GH_REPO=".length);
-          state.hasGhRepo = val.length > 0 || w.dynamic;
-          state.ghRepo = w.dynamic ? null : parseRepoSpec(val);
-        }
-      }
-      continue;
-    }
-    if (head === "unset") {
-      for (let j = idx + 1; j < words.length; j++) {
-        if (words[j]!.value === "GH_REPO") {
-          state.ghRepo = null;
-          state.hasGhRepo = false;
-        }
-      }
-      continue;
-    }
-
-    // `cd` / `pushd` / `popd`
-    if (head === "cd" || head === "pushd") {
-      let argIdx = idx + 1;
-      while (argIdx < words.length) {
-        const v = words[argIdx]!.value;
-        const redir = isRedirectWord(v);
-        if (redir === "standalone") {
-          argIdx += 2;
-          continue;
-        }
-        if (redir === "attached") {
-          argIdx++;
-          continue;
-        }
-        if (v === "--") {
-          argIdx++;
-          break;
-        }
-        if (v === "-L" || v === "-P" || v === "-e" || v === "-@" || (head === "pushd" && v === "-n")) {
-          argIdx++;
-          continue;
-        }
-        break;
-      }
-      const targetWord = words[argIdx];
-      let nextDir: string | null;
-      if (!targetWord) {
-        nextDir =
-          head === "cd" ? homeDir : state.dirStack.length ? (state.dirStack[state.dirStack.length - 1] ?? null) : null;
-      } else if (targetWord.dynamic) {
-        nextDir = null;
-      } else if (head === "cd" && targetWord.value === "-") {
-        nextDir = state.prevCwd;
-      } else {
-        nextDir = resolveShellDir(state.cwd, targetWord.value, home);
-      }
-      if (head === "pushd") state.dirStack.push(state.cwd);
-      state.prevCwd = state.cwd;
-      state.cwd = nextDir;
-      state.changedDir = true;
-      continue;
-    }
-    if (head === "popd") {
-      const popped = state.dirStack.pop();
-      state.prevCwd = state.cwd;
-      state.cwd = popped ?? null;
-      state.changedDir = true;
-      continue;
-    }
-
-    // Unwrap `env [options] [NAME=VAL...] <cmd>`
-    if (head === "env") {
-      idx++;
-      while (idx < words.length) {
-        const w = words[idx]!;
-        if (w.value === "--") {
-          idx++;
-          break;
-        }
-        if (w.value === "-i" || w.value === "-" || w.value === "--ignore-environment") {
-          cmdGhRepo = null;
-          cmdHasGhRepo = false;
-          idx++;
-          continue;
-        }
-        if (w.value === "-u" || w.value === "--unset") {
-          const name = words[idx + 1]?.value;
-          if (name === "GH_REPO") {
-            cmdGhRepo = null;
-            cmdHasGhRepo = false;
-          }
-          idx += 2;
-          continue;
-        }
-        if (w.value.startsWith("--unset=")) {
-          if (w.value.slice("--unset=".length) === "GH_REPO") {
-            cmdGhRepo = null;
-            cmdHasGhRepo = false;
-          }
-          idx++;
-          continue;
-        }
-        if (w.value === "-C" || w.value === "--chdir") {
-          const dirWord = words[idx + 1];
-          cmdDir = !dirWord || dirWord.dynamic ? null : resolveShellDir(cmdDir, dirWord.value, home);
-          cmdChangedDir = true;
-          idx += 2;
-          continue;
-        }
-        if (w.value.startsWith("--chdir=")) {
-          cmdDir = w.dynamic ? null : resolveShellDir(cmdDir, w.value.slice("--chdir=".length), home);
-          cmdChangedDir = true;
-          idx++;
-          continue;
-        }
-        if (w.value === "-S" || w.value === "--split-string") {
-          idx += 2;
-          continue;
-        }
-        if (w.value.startsWith("-")) {
-          idx++;
-          continue;
-        }
-        if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w.value)) {
-          if (w.value.startsWith("GH_REPO=")) {
-            const val = w.value.slice("GH_REPO=".length);
-            cmdHasGhRepo = val.length > 0 || w.dynamic;
-            cmdGhRepo = w.dynamic ? null : parseRepoSpec(val);
-          }
-          idx++;
-          continue;
-        }
-        break;
-      }
-      if (idx >= words.length) continue;
-    }
-
-    if (!isGhExecutable(words[idx]!.value)) continue;
-
-    const kindWord = words[idx + 1]?.value;
-    const subWord = words[idx + 2]?.value;
-    if ((kindWord !== "pr" && kindWord !== "issue") || !subWord || !GH_SUBCOMMANDS.has(subWord)) continue;
-
-    let repoFlag: GithubRepoTarget | null = null;
-    let hasRepoFlag = false;
-    let titleFlag: string | null = null;
-    let url: string | undefined;
-    let number: number | undefined;
-    const acceptsTitleFlag = subWord === "create" || subWord === "edit";
-
-    for (let j = idx + 3; j < words.length; j++) {
-      const tok = words[j]!.value;
-      const redir = isRedirectWord(tok);
-      if (redir === "standalone") {
-        j++;
+    if (subcommand !== "create" && subcommand !== "status") {
+      // Strip flags that take an argument so we don't mistake `-R owner/repo` or `--jq ...` for a number.
+      const stripped = args
+        .replace(/(?:-R|--repo|--jq|-q|--template|-t|--json|--body|-b)(?:=|\s+)(?:"[^"]*"|'[^']*'|\S+)/g, " ")
+        .trim();
+      const numMatch = /(?:^|\s)#?(\d+)\b/.exec(` ${stripped}`);
+      if (numMatch) {
+        out.push({ kind, subcommand, number: Number(numMatch[1]!), repoFlag, titleFlag, cdDir, hasCd });
         continue;
-      }
-      if (redir === "attached") continue;
-
-      if (tok === "-R" || tok === "--repo") {
-        hasRepoFlag = true;
-        const next = words[j + 1];
-        repoFlag = next && !next.dynamic ? parseRepoSpec(next.value) : null;
-        j++;
-        continue;
-      }
-      if (tok.startsWith("--repo=")) {
-        hasRepoFlag = true;
-        repoFlag = words[j]!.dynamic ? null : parseRepoSpec(tok.slice("--repo=".length));
-        continue;
-      }
-      if (tok.startsWith("-R=") || (tok.startsWith("-R") && tok.length > 2)) {
-        hasRepoFlag = true;
-        const raw = tok.startsWith("-R=") ? tok.slice(3) : tok.slice(2);
-        repoFlag = words[j]!.dynamic ? null : parseRepoSpec(raw);
-        continue;
-      }
-      if (tok === "--title" || (acceptsTitleFlag && tok === "-t")) {
-        const val = words[j + 1]?.value.trim();
-        if (val) titleFlag = val;
-        j++;
-        continue;
-      }
-      if (tok.startsWith("--title=") || (acceptsTitleFlag && tok.startsWith("-t="))) {
-        const val = tok.slice(tok.indexOf("=") + 1).trim();
-        if (val) titleFlag = val;
-        continue;
-      }
-      if (tok === "-t") {
-        // `-t` means `--template` on view/checks/status and `--subject` on merge.
-        j++;
-        continue;
-      }
-      if (tok === "--") continue;
-      if (tok.startsWith("-")) {
-        if (!tok.includes("=") && GH_VALUE_FLAGS.has(tok)) j++;
-        continue;
-      }
-
-      if (!url && /^https?:\/\//i.test(tok)) {
-        url = cleanMatchedUrl(tok);
-        continue;
-      }
-      if (subWord !== "create" && subWord !== "status" && number === undefined) {
-        const numMatch = /^#?(\d+)$/.exec(tok);
-        if (numMatch) {
-          number = Number(numMatch[1]!);
-        }
       }
     }
-
-    const hasExplicitRepo = hasRepoFlag || cmdHasGhRepo;
-    const repoTarget = hasRepoFlag ? repoFlag : cmdGhRepo;
-    if (url || number !== undefined || subWord === "create") {
-      out.push({
-        kind: kindWord,
-        subcommand: subWord,
-        number,
-        url,
-        repoTarget,
-        hasExplicitRepo,
-        titleFlag,
-        dir: cmdDir,
-        changedDir: cmdChangedDir,
-      });
+    if (subcommand === "create") {
+      out.push({ kind, subcommand, repoFlag, titleFlag, cdDir, hasCd });
     }
   }
-
   return out;
 }
 
-/**
- * Distinct working directories where bare `gh pr <n>` / `gh issue <n>` commands (without
- * an explicit URL, `-R`/`--repo`, or `GH_REPO`) ran in `entries`.
- */
-export function collectGhCommandDirs(
-  entries: readonly AgentEntry[] | null,
-  cwd: string,
-  home?: string | null,
-): string[] {
+/** Distinct `cd <path>` directories used by bare `gh pr <n>` / `gh issue <n>` commands in `entries`. */
+export function collectGhCdDirs(entries: readonly AgentEntry[] | null, cwd: string, home?: string | null): string[] {
   if (!entries?.length) return [];
   const dirs = new Set<string>();
   for (const entry of entries) {
-    if (entry.type !== "tool" || entry.kind !== "execute") continue;
-    if (!/\bgh\b/i.test(entry.title)) continue;
+    if (entry.type !== "tool" || entry.kind !== "execute" || !/\bgh\b/.test(entry.title)) continue;
     for (const cli of parseGhCliCommands(entry.title, cwd, home)) {
-      if (!cli.url && !cli.hasExplicitRepo && cli.number !== undefined && cli.dir) {
-        dirs.add(cli.dir);
-      }
+      if (!cli.url && !cli.repoFlag && cli.number !== undefined && cli.cdDir) dirs.add(cli.cdDir);
     }
   }
   return [...dirs];
@@ -1557,11 +954,7 @@ export interface ExtractAssetsOptions {
   entries: readonly AgentEntry[] | null;
   home?: string | null;
   remoteUrl?: string | null;
-  /**
-   * Known Git repository roots mapped to their `origin` remote URL (or `null` when the
-   * root has no `origin` remote). Bare `gh pr <n>` / `gh issue <n>` commands resolve
-   * against the innermost root containing their effective working directory.
-   */
+  /** Repository roots mapped to their `origin` remote URL for resolving `cd <path> && gh …`. */
   repoRemotes?: ReadonlyMap<string, string | null>;
   branchPullRequests?: readonly PullRequestSummary[];
   remoteMeta?: ReadonlyMap<string, RemoteItemMeta>;
@@ -1579,29 +972,14 @@ export function extractSessionAssets({
   dismissed,
 }: ExtractAssetsOptions): SessionAssetsData {
   const remote = parseRemoteCoordinates(remoteUrl);
-  const defaultGithubTarget: GithubRepoTarget | null =
-    remote?.kind === "github" ? { host: remote.host, repo: remote.repo } : null;
+  const defaultGithubRepo = remote?.kind === "github" && remote.host === "github.com" ? remote.repo : null;
   const repoRemoteRoots = repoRemotes ? [...repoRemotes.keys()] : null;
-  const resolveCliRepo = (cli: GhCliMatch): GithubRepoTarget | null => {
-    if (cli.hasExplicitRepo) return cli.repoTarget;
-    if (!cli.dir) return null;
-    if (repoRemotes && repoRemoteRoots) {
-      const owner = ownerRepoRoot(cli.dir, repoRemoteRoots);
-      if (owner !== null) {
-        const parsed = parseRemoteCoordinates(repoRemotes.get(owner));
-        return parsed?.kind === "github" ? { host: parsed.host, repo: parsed.repo } : null;
-      }
-      // Worktree tasks whose checkout lives outside the project's scanned roots still inherit
-      // `defaultGithubTarget` (from `task.projectRoot`) while running inside `task.cwd`.
-      if (defaultGithubTarget && (!cli.changedDir || isSameOrUnderDir(task.cwd, cli.dir))) {
-        return defaultGithubTarget;
-      }
-      return null;
-    }
-    if (defaultGithubTarget && (!cli.changedDir || isSameOrUnderDir(task.cwd, cli.dir))) {
-      return defaultGithubTarget;
-    }
-    return null;
+  const resolveCdRepo = (cdDir: string | null): string | null => {
+    if (!cdDir || !repoRemotes || !repoRemoteRoots) return null;
+    const owner = ownerRepoRoot(cdDir, repoRemoteRoots);
+    if (!owner) return null;
+    const parsed = parseRemoteCoordinates(repoRemotes.get(owner));
+    return parsed?.kind === "github" && parsed.host === "github.com" ? parsed.repo : null;
   };
   const bases = [task.cwd, task.projectRoot ?? ""].filter(Boolean);
 
@@ -1936,12 +1314,12 @@ export function extractSessionAssets({
             });
             continue;
           }
-          const target = resolveCliRepo(cli);
-          if (cli.number !== undefined && target) {
+          const targetRepo = cli.repoFlag ?? (cli.hasCd ? resolveCdRepo(cli.cdDir) : defaultGithubRepo);
+          if (cli.number !== undefined && targetRepo) {
             const url =
               cli.kind === "pr"
-                ? `https://${target.host}/${target.repo}/pull/${cli.number}`
-                : `https://${target.host}/${target.repo}/issues/${cli.number}`;
+                ? `https://github.com/${targetRepo}/pull/${cli.number}`
+                : `https://github.com/${targetRepo}/issues/${cli.number}`;
             ingestUrl(url, cli.titleFlag, { allowWebsites: false, allowLoopback: false });
           }
         }
@@ -1988,8 +1366,7 @@ export function extractSessionAssets({
         .map(([k, v]) => `${k}=${v ?? ""}`)
         .join("\0")
     : "";
-  const defaultKey = defaultGithubTarget ? `${defaultGithubTarget.host}/${defaultGithubTarget.repo}` : "";
-  const scope = `${task.cwd}\0${task.projectRoot ?? ""}\0${home ?? ""}\0${defaultKey}\0${repoRemotes ? "1" : "0"}\0${repoRemotesKey}`;
+  const scope = `${task.cwd}\0${task.projectRoot ?? ""}\0${home ?? ""}\0${defaultGithubRepo ?? ""}\0${repoRemotesKey}`;
   for (const entry of entries ?? []) {
     let known = findings.get(entry);
     if (known?.scope !== scope) {
