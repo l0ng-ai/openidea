@@ -42,6 +42,13 @@ export const commands = {
 } | null) => typedError<AgentAcceptOutcome, IdeError>(__TAURI_INVOKE("agent_accept_changes", { task, paths, versions, text })),
 	/**  The account a connected agent is signed in to, when it reports one. */
 	agentAccount: (task: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("agent_account", { task })),
+	/**
+	 *  Every task of every open project, newest first, for the global task switcher. Read-only:
+	 *  task summaries only, no sink, so it is trusted like `agent_subscribe`. Windows on the same
+	 *  agent-owned worktree share one manager, so tasks are deduplicated by id. `window` only
+	 *  scopes the caller's identity; every open project is listed.
+	 */
+	agentAllTasks: () => typedError<AgentTask_Serialize[], IdeError>(__TAURI_INVOKE("agent_all_tasks")),
 	/**  Answers a non-blocking question, without cancelling the current turn. */
 	agentAnswerQuestion: (task: string, question: string, answer: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_answer_question", { task, question, answer })),
 	agentArchive: (task: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_archive", { task })),
@@ -4461,7 +4468,7 @@ export const commands = {
 	 *  or focused window joins this window's tab group directly without flashing as
 	 *  a separate window.
 	 */
-	windowOpenProject: (path: string, newWindow: boolean, files: string[], inTab: boolean) => typedError<OpenOutcome, IdeError>(__TAURI_INVOKE("window_open_project", { path, newWindow, files, inTab })),
+	windowOpenProject: (path: string, newWindow: boolean, files: string[], inTab: boolean, task: string | null) => typedError<OpenOutcome, IdeError>(__TAURI_INVOKE("window_open_project", { path, newWindow, files, inTab, task })),
 	/**  Projects open in project windows, in window order (title bar project widget). */
 	windowOpenProjects: () => typedError<OpenProject[], IdeError>(__TAURI_INVOKE("window_open_projects")),
 	/**
@@ -4541,6 +4548,8 @@ export const commands = {
 	editor: EditorLaunch_Serialize | null,
 	/**  Get from VCS windows: the repository URL to fill in. */
 	cloneUrl: string | null,
+	/**  The agent task whose conversation the window should show (`agents.openTaskInWorktreeWindow`). */
+	task: string | null,
 	/**  Run/Debug Configurations windows: initial selection, pending dirty flag, or import request. */
 	runConfigs: RunConfigsLaunch_Serialize | null,
 } | null>("window_take_launch"),
@@ -5968,6 +5977,26 @@ export type AgentModelPricing = {
 	tiers?: { [key in string]: AgentTokenPricing },
 };
 
+/**  What clicking another project's task does. */
+export type AgentNavigationClick = 
+/**  Focus (or open) the window bound to the task's project. */
+"window" | 
+/**  Switch this window's project to the task's. */
+"project";
+
+/**  Clicking a task of another project (`[agents.navigation]`). */
+export type AgentNavigationSettings = AgentNavigationSettings_Serialize | AgentNavigationSettings_Deserialize;
+
+/**  Clicking a task of another project (`[agents.navigation]`). */
+export type AgentNavigationSettings_Deserialize = {
+	click?: AgentNavigationClick,
+};
+
+/**  Clicking a task of another project (`[agents.navigation]`). */
+export type AgentNavigationSettings_Serialize = {
+	click: AgentNavigationClick,
+};
+
 /**
  *  Settings › Agents › Observability: local ledger indexing, dead-weight reporting thresholds,
  *  and opt-in OpenTelemetry (OTLP/HTTP JSON) trace export.
@@ -6915,6 +6944,11 @@ export type AgentSettings_Deserialize = {
 	swarm?: AgentSwarmSettings_Deserialize,
 	/**  Agent execution observability, dead-weight thresholds, and opt-in OTLP export (`[agents.observability]`). */
 	observability?: AgentObservabilitySettings_Deserialize,
+	/**
+	 *  Clicking a task of another project (`[agents.navigation]`): focus its window, or
+	 *  switch this window's project to it. User settings only.
+	 */
+	navigation?: AgentNavigationSettings_Deserialize,
 };
 
 /**  Settings › Agents: what the conversation shows and how messages are sent. */
@@ -7034,6 +7068,11 @@ export type AgentSettings_Serialize = {
 	swarm: AgentSwarmSettings_Serialize,
 	/**  Agent execution observability, dead-weight thresholds, and opt-in OTLP export (`[agents.observability]`). */
 	observability: AgentObservabilitySettings_Serialize,
+	/**
+	 *  Clicking a task of another project (`[agents.navigation]`): focus its window, or
+	 *  switch this window's project to it. User settings only.
+	 */
+	navigation: AgentNavigationSettings_Serialize,
 };
 
 /**  One discovered skill: a folder with a `SKILL.md`. */
@@ -17538,6 +17577,8 @@ export type Launch_Deserialize = {
 	editor?: EditorLaunch_Deserialize | null,
 	/**  Get from VCS windows: the repository URL to fill in. */
 	cloneUrl?: string | null,
+	/**  The agent task whose conversation the window should show (`agents.openTaskInWorktreeWindow`). */
+	task?: string | null,
 	/**  Run/Debug Configurations windows: initial selection, pending dirty flag, or import request. */
 	runConfigs?: RunConfigsLaunch_Deserialize | null,
 };
@@ -17573,6 +17614,8 @@ export type Launch_Serialize = {
 	editor: EditorLaunch_Serialize | null,
 	/**  Get from VCS windows: the repository URL to fill in. */
 	cloneUrl: string | null,
+	/**  The agent task whose conversation the window should show (`agents.openTaskInWorktreeWindow`). */
+	task: string | null,
 	/**  Run/Debug Configurations windows: initial selection, pending dirty flag, or import request. */
 	runConfigs: RunConfigsLaunch_Serialize | null,
 };
