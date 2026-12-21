@@ -25,7 +25,7 @@ fn initializes_missing_submodules_and_syncs_their_urls() {
         std::env::set_var("GIT_CONFIG_VALUE_0", "always");
     }
     let temp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(temp.path()).unwrap();
+    let root = ide_core::canonicalize(temp.path()).unwrap();
     let (library, workspace, clone) = (root.join("library"), root.join("workspace"), root.join("clone"));
     init(&library);
     fs::write(library.join("library.txt"), "library\n").unwrap();

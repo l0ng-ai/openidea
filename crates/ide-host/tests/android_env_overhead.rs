@@ -61,7 +61,7 @@ async fn language_server(program: &Path, root: &Path) -> Vec<String> {
 #[test]
 fn projects_without_android_keep_their_environment() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let home = base.join("home");
     // The default SDK folders exist: a project taken for Android would get one.
     for sdk in ["Library/Android/sdk", "Android/Sdk"] {

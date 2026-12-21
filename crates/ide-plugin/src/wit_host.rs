@@ -2217,7 +2217,7 @@ impl events::Host for StoreData {
         if paths.len() > MAX_WATCHED_PATHS {
             return Ok(Err(wit::Error::Invalid(format!("at most {MAX_WATCHED_PATHS} watched paths"))));
         }
-        let real_project = dunce::canonicalize(&project).unwrap_or_else(|_| project.clone());
+        let real_project = ide_core::canonicalize(&project).unwrap_or_else(|_| project.clone());
         let mut resolved = Vec::with_capacity(paths.len());
         for path in &paths {
             let real = match self.granted_file(path) {

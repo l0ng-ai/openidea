@@ -25,7 +25,7 @@ async fn startup_moves_legacy_ssh_credentials_without_opening_a_project_or_conne
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn split_storage_keeps_user_history_and_uses_local_tools_and_caches() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let data = base.join("roaming");
     let local = base.join("local");
     let root = base.join("project");

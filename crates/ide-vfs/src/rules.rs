@@ -544,7 +544,7 @@ mod tests {
         // invalidates; whatever it read before the rewrite must not outlive the invalidation.
         // A long file keeps the reader busy building its matcher, widening the window.
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir(root.join(".git")).unwrap();
         let filler: String = (0..20_000).map(|n| format!("generated-{n}/\n")).collect();
         let stack = Arc::new(GitignoreStack::new(&root));
@@ -593,7 +593,7 @@ mod tests {
     #[test]
     fn one_invalidation_forgets_several_trees_and_keeps_the_others() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir(root.join(".git")).unwrap();
         let stack = GitignoreStack::new(&root);
         for dir in ["a/x", "a/y", "a.b", "ab", "b/z", "c"] {
@@ -618,7 +618,7 @@ mod tests {
     #[test]
     fn batched_invalidation_matches_per_path_invalidation_including_nested_repos() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir(root.join(".git")).unwrap();
         std::fs::write(root.join(".gitignore"), "*.tmp\n").unwrap();
         for dir in ["a/x", "a/y", "a.b", "ab", "nested/deep", "keep/sub"] {
@@ -703,7 +703,7 @@ mod tests {
         // keys stop at the new `.git` and never include the filesystem root. Reloading
         // from that root must still drop those stale "no rules" entries.
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::write(root.join("shared.ignore-me"), "x").unwrap();
         std::fs::write(root.join("private.ignore-me"), "x").unwrap();
         let stack = GitignoreStack::new(&root);

@@ -29,7 +29,7 @@ fn write(file: &Path, text: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_external_edit_of_the_project_settings_file_applies_without_a_reopen() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     for file in ["src/main.txt", "gen/gen.txt"] {
         write(&root.join(file), "needle\n");

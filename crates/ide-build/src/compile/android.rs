@@ -397,7 +397,7 @@ impl AndroidSources {
     /// without any.
     pub fn new<'a>(dir: &Path, reported: impl IntoIterator<Item = &'a ReportedProject>) -> Option<Self> {
         // The sync reports canonical folders.
-        let canonical = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let canonical = ide_core::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
         let modules: Vec<Module> = reported
             .into_iter()
             .filter_map(|p| {
@@ -420,7 +420,7 @@ impl AndroidSources {
     /// of the build `dir` belongs to. `dir` may also be above the builds, or `any` of them may be
     /// meant (an Android App configuration names its module, not its folder).
     pub fn of_run(root: &Path, dir: &Path, builds: &[crate::ReportedBuild], any: bool) -> Option<Self> {
-        let canonical = |p: PathBuf| dunce::canonicalize(&p).unwrap_or(p);
+        let canonical = |p: PathBuf| ide_core::canonicalize(&p).unwrap_or(p);
         let run_dir = canonical(dir.to_path_buf());
         let depth = |folder: &Path| run_dir.starts_with(folder).then(|| folder.components().count());
         let owner = builds

@@ -119,7 +119,9 @@ fn whole_range(text: &str) -> Range {
 /// Whether two paths name the same file (language servers report canonical paths; on a
 /// case-insensitive file system `a.txt` and `A.txt` are one file).
 fn same_file(a: &Path, b: &Path) -> bool {
-    a == b || matches!((dunce::canonicalize(a), dunce::canonicalize(b)), (Ok(x), Ok(y)) if x == y) || same_inode(a, b)
+    a == b
+        || matches!((ide_core::canonicalize(a), ide_core::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
+        || same_inode(a, b)
 }
 
 #[cfg(unix)]

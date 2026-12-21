@@ -124,7 +124,8 @@ impl JavaBuildService {
 
         let had_state = previous.is_some();
         let previous = previous.unwrap_or_default();
-        let force_canonical: HashSet<PathBuf> = set.force.iter().filter_map(|p| dunce::canonicalize(p).ok()).collect();
+        let force_canonical: HashSet<PathBuf> =
+            set.force.iter().filter_map(|p| ide_core::canonicalize(p).ok()).collect();
         let mut changed: BTreeSet<PathBuf> = source_stamps
             .iter()
             .filter(|(path, stamp)| {
@@ -132,7 +133,7 @@ impl JavaBuildService {
                     || previous.dirty.contains(*path)
                     || set.force.contains(*path)
                     || (!force_canonical.is_empty()
-                        && dunce::canonicalize(path).ok().is_some_and(|c| force_canonical.contains(&c)))
+                        && ide_core::canonicalize(path).ok().is_some_and(|c| force_canonical.contains(&c)))
             })
             .map(|(path, _)| path.clone())
             .collect();
@@ -369,12 +370,12 @@ impl JavaBuildService {
             // javac names sources as they were passed; other spellings are matched canonically,
             // and classes of sources outside the set (processors' output) are unowned.
             let canonical: HashMap<PathBuf, &PathBuf> =
-                batch.iter().filter_map(|s| Some((dunce::canonicalize(s).ok()?, s))).collect();
+                batch.iter().filter_map(|s| Some((ide_core::canonicalize(s).ok()?, s))).collect();
             let own_real = |source: &Path| -> Option<PathBuf> {
                 if source_stamps.contains_key(source) {
                     return Some(source.to_path_buf());
                 }
-                canonical.get(&dunce::canonicalize(source).ok()?).map(|s| (*s).clone())
+                canonical.get(&ide_core::canonicalize(source).ok()?).map(|s| (*s).clone())
             };
             // Generated sources javac names an originating source for (JDK 18+) are tracked as
             // their own source, so a change to their API reaches the sources that use them; the
@@ -397,7 +398,7 @@ impl JavaBuildService {
             // javac may name a generated source it compiles in another spelling than the one the
             // processor created it under (on Windows, a short 8.3 or differently cased path).
             let generated_canonical: HashMap<PathBuf, &PathBuf> =
-                state.generated_origins.keys().filter_map(|g| Some((dunce::canonicalize(g).ok()?, g))).collect();
+                state.generated_origins.keys().filter_map(|g| Some((ide_core::canonicalize(g).ok()?, g))).collect();
             let own = |source: PathBuf| -> Option<PathBuf> {
                 if let Some(real) = own_real(&source) {
                     return Some(real);
@@ -406,7 +407,7 @@ impl JavaBuildService {
                 if state.generated_origins.contains_key(&source) {
                     return Some(source);
                 }
-                generated_canonical.get(&dunce::canonicalize(&source).ok()?).map(|g| (*g).clone())
+                generated_canonical.get(&ide_core::canonicalize(&source).ok()?).map(|g| (*g).clone())
             };
             let mut fresh = BTreeMap::new();
             for (path, source) in written {
@@ -739,7 +740,7 @@ fn walk_files(root: &Path, cancel: &CancellationToken, found: &mut dyn FnMut(Pat
         Ok(Some(entries.into_iter()))
     }
 
-    let Ok(canonical) = dunce::canonicalize(root) else { return Ok(()) };
+    let Ok(canonical) = ide_core::canonicalize(root) else { return Ok(()) };
     let via_link = std::fs::symlink_metadata(root).is_ok_and(|m| m.file_type().is_symlink());
     let Some(entries) = read_sorted_entries(root, cancel)? else { return Ok(()) };
 
@@ -754,7 +755,7 @@ fn walk_files(root: &Path, cancel: &CancellationToken, found: &mut dyn FnMut(Pat
             continue;
         };
         let (is_dir, real) = if linked {
-            let (Ok(meta), Ok(target)) = (std::fs::metadata(&path), dunce::canonicalize(&path)) else { continue };
+            let (Ok(meta), Ok(target)) = (std::fs::metadata(&path), ide_core::canonicalize(&path)) else { continue };
             (meta.is_dir(), target)
         } else {
             (is_dir, frame.canonical.join(&name))

@@ -11,7 +11,7 @@ pub fn resolve_real(joined: &Path) -> PathBuf {
     let mut tail = Vec::new();
     let mut candidate = joined.to_path_buf();
     let mut real = loop {
-        match dunce::canonicalize(&candidate) {
+        match crate::canonicalize(&candidate) {
             Ok(real) => break real,
             Err(_) => {
                 let Some(last) = candidate.components().next_back() else {

@@ -1185,7 +1185,7 @@ pub fn cli_launch(args: &[String], cwd: &Path) -> IdeResult<Option<Launch>> {
     }
     let request = cli::parse(args, cwd).map_err(IdeError::invalid)?;
     let canonical = |path: &Path| {
-        dunce::canonicalize(path).map_err(|e| IdeError::invalid(format!("Cannot open {}: {e}", path.display())))
+        ide_core::canonicalize(path).map_err(|e| IdeError::invalid(format!("Cannot open {}: {e}", path.display())))
     };
     let launch = if let Some(file) = request.file {
         let file = canonical(&file)?;
@@ -1786,7 +1786,7 @@ pub fn open_recent_project(app: &AppHandle, path: &Path, join_tabs: bool) -> Ide
     match open_project_window(app, path, false, Vec::new(), None) {
         Ok(OpenOutcome::Focused { .. } | OpenOutcome::Opened { .. }) => Ok(()),
         Ok(OpenOutcome::Current) => {
-            let root = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            let root = ide_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
             create_window_with(app, Some(root), Vec::new(), placement).map(|_| ())
         }
         // The folder is gone: a Welcome window that tries to open it reports that.
@@ -1811,7 +1811,7 @@ pub fn open_project_window(
     if let Some(remote) = wsl_launch(path) {
         return open_remote_window(app, &remote.target, &remote.path, new_window, tab_anchor);
     }
-    let root = dunce::canonicalize(path).map_err(|e| IdeError::not_found(format!("{}: {e}", path.display())))?;
+    let root = ide_core::canonicalize(path).map_err(|e| IdeError::not_found(format!("{}: {e}", path.display())))?;
     tracing::info!("open_project_window {} new_window={new_window} tab_anchor={tab_anchor:?}", root.display());
     if let Some(w) = find_project_window(app, &root) {
         let anchor = tab_anchor.map(str::to_owned).or_else(|| {
@@ -1858,7 +1858,7 @@ pub fn open_file_in_new_window(app: &AppHandle, project: Option<PathBuf>, file: 
 /// Loose local `files` asked for by window `caller` (File | Open File, a drop on the Welcome
 /// screen), routed by [`plan_open`]; returns the files `caller` opens itself.
 pub fn open_files_window(app: &AppHandle, caller: &str, files: Vec<PathBuf>) -> Vec<ide_core::IpcPath> {
-    let files = files.into_iter().map(|f| dunce::canonicalize(&f).unwrap_or(f)).collect();
+    let files = files.into_iter().map(|f| ide_core::canonicalize(&f).unwrap_or(f)).collect();
     let (steps, here) = plan_open_files(caller, files, &window_holds_with_dormant(app, Some(caller)));
     run_open(app, steps);
     here.into_iter().map(Into::into).collect()
@@ -2116,7 +2116,7 @@ pub fn plan_open_files(
 fn resolve(paths: Vec<PathBuf>) -> Vec<(PathBuf, bool)> {
     paths
         .into_iter()
-        .filter_map(|path| match dunce::canonicalize(&path) {
+        .filter_map(|path| match ide_core::canonicalize(&path) {
             Ok(p) => {
                 let is_dir = p.is_dir();
                 Some((p, is_dir))
@@ -2231,7 +2231,7 @@ fn window_holds_with_dormant(app: &AppHandle, preferred: Option<&str>) -> Vec<(S
     if let Some(state) = app.try_state::<WindowsState>() {
         for (label, dormant) in state.dormant_entries() {
             if dormant.remote_host.is_none() {
-                let root = dunce::canonicalize(&dormant.path).unwrap_or(dormant.path);
+                let root = ide_core::canonicalize(&dormant.path).unwrap_or(dormant.path);
                 out.push((label, Holds::Project(root)));
             }
         }
@@ -2289,7 +2289,7 @@ pub(crate) fn run_open_at(
             }
             OpenStep::Launch(label, mut launch) => {
                 if let Some(root) = launch.project.as_deref() {
-                    let canonical = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+                    let canonical = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
                     let files: Vec<PathBuf> = launch.files.iter().map(|p| PathBuf::from(p.as_os_str())).collect();
                     let wake_files: &[PathBuf] = if positions.is_empty() { &files } else { &[] };
                     if let Some(live_label) =
@@ -2313,7 +2313,7 @@ pub(crate) fn run_open_at(
             }
             OpenStep::New(project, files) => {
                 if let Some(root) = project.as_deref() {
-                    let canonical = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+                    let canonical = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
                     let wake_files: &[PathBuf] = if positions.is_empty() { &files } else { &[] };
                     if let Some(label) = crate::window_groups::wake_dormant_by_path(app, &canonical, wake_files, None)?
                     {
@@ -2452,7 +2452,7 @@ fn target_positions(targets: &[ide_cli::Target]) -> Vec<FilePosition> {
             if t.path.is_dir() {
                 return None;
             }
-            let path = dunce::canonicalize(&t.path).unwrap_or_else(|_| t.path.clone());
+            let path = ide_core::canonicalize(&t.path).unwrap_or_else(|_| t.path.clone());
             Some(FilePosition {
                 path: path.into(),
                 line: line.saturating_sub(1),
@@ -4283,7 +4283,7 @@ mod tests {
     #[test]
     fn installed_command_positions_follow_canonical_file_paths() {
         let temp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(temp.path()).unwrap();
+        let root = ide_core::canonicalize(temp.path()).unwrap();
         let first = root.join("first.cs");
         let second = root.join("second.cs");
         std::fs::write(&first, "").unwrap();
@@ -4407,7 +4407,7 @@ mod tests {
     #[test]
     fn external_open_has_an_explicit_project_and_validates_paths() {
         let temp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(temp.path()).unwrap();
+        let root = ide_core::canonicalize(temp.path()).unwrap();
         let project = root.join("Game with spaces");
         std::fs::create_dir_all(project.join("Assets")).unwrap();
         let file = project.join("Assets/角色.cs");

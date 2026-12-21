@@ -38,7 +38,7 @@ fn write_lib(dir: &Path) -> std::path::PathBuf {
 #[ignore = "needs jdtls on PATH and a JDK 21+"]
 async fn excluded_checkout_does_not_shadow_the_projects_own_build() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     // The opened folder has no build of its own; its builds sit side by side.
     let root = base.join("workspace");
     let own = write_lib(&root.join("lib"));

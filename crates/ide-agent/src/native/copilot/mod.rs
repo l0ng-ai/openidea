@@ -145,7 +145,7 @@ pub(crate) fn catalog_cache_key(spec: &ProviderSpec) -> String {
     };
     field(&mut hash, b"openidea.copilot.catalog.v2");
     let exe = spec.executable();
-    let canonical = dunce::canonicalize(exe).unwrap_or_else(|_| PathBuf::from(exe));
+    let canonical = ide_core::canonicalize(exe).unwrap_or_else(|_| PathBuf::from(exe));
     field(&mut hash, canonical.as_os_str().as_encoded_bytes());
     hash_file_meta(&mut hash, &canonical);
     field(&mut hash, &(spec.args.len() as u64).to_le_bytes());
@@ -353,7 +353,7 @@ async fn discover_once(
     .await
     .map_err(|e| DiscoverError { message: e.to_string(), acp_fallback: AcpFallback::None })?
     .map_err(|e| DiscoverError { message: e, acp_fallback: AcpFallback::None })?;
-    let cwd = dunce::canonicalize(&cwd).unwrap_or(cwd);
+    let cwd = ide_core::canonicalize(&cwd).unwrap_or(cwd);
     let args = headless_args(&launch.args);
     let peer = Peer::spawn_framed(
         &launch.command,
@@ -443,7 +443,7 @@ async fn probe_auth_once(spec: ProviderSpec, cwd: PathBuf, strip_ambient: bool) 
     .await
     .ok()?
     .ok()?;
-    let cwd = dunce::canonicalize(&cwd).unwrap_or(cwd);
+    let cwd = ide_core::canonicalize(&cwd).unwrap_or(cwd);
     let args = headless_args(&launch.args);
     let peer = Peer::spawn_framed(
         &launch.command,

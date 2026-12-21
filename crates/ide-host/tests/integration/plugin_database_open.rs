@@ -24,7 +24,7 @@ fn fixture() -> PathBuf {
 #[tokio::test(flavor = "multi_thread")]
 async fn open_console_and_table_data_enforce_grants_and_emit_events() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir(&root).unwrap();
     let sqlite = root.join("db.sqlite");
     std::fs::File::create(&sqlite).unwrap();

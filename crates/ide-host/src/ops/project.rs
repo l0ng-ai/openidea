@@ -385,7 +385,7 @@ fn create_workspace(
     replace: bool,
 ) -> IdeResult<WorkspaceCreated> {
     // `save` reports a relative location; looking it up here would use the working directory.
-    let root = if path.is_absolute() && path.exists() { Some(dunce::canonicalize(path)?) } else { None };
+    let root = if path.is_absolute() && path.exists() { Some(ide_core::canonicalize(path)?) } else { None };
     // A window opening the folder meanwhile is seen below, or opens what is written here.
     let opening = root.as_ref().map(|root| host.opening(&format!("root:{}", root.display())));
     let _opening = opening.as_ref().map(|lock| lock.lock());
@@ -401,7 +401,7 @@ fn create_workspace(
         require_attachment_trust(host, project)?;
     }
     ide_workspace::workspace::Workspace::save(path, name, projects, existing.is_none())?;
-    let root = dunce::canonicalize(path)?;
+    let root = ide_core::canonicalize(path)?;
     // An agent or a phone can have it loaded without a window, or an agent's call be loading it.
     host.mcp_background.wait_for_open();
     for project in host.projects().iter().filter(|p| p.root == root) {
@@ -482,7 +482,7 @@ pub fn rename(host: &Host, window: &str, name: &str) -> IdeResult<Arc<Project>> 
 /// Attaches a trusted folder without replacing the current project.
 pub fn attach_workspace(host: &Host, window: &str, path: &Path) -> IdeResult<ide_core::IpcPath> {
     let project = host.project(window)?;
-    let path = dunce::canonicalize(path)?;
+    let path = ide_core::canonicalize(path)?;
     if project.light {
         return Err(ide_core::IdeError::invalid("Open a project before attaching a folder"));
     }

@@ -1134,7 +1134,7 @@ fn lock_sbt_build(
     cancel: &CancellationToken,
     progress: &dyn Fn(SyncProgress),
 ) -> IdeResult<std::fs::File> {
-    let canonical = dunce::canonicalize(build_root).unwrap_or_else(|_| build_root.to_path_buf());
+    let canonical = ide_core::canonicalize(build_root).unwrap_or_else(|_| build_root.to_path_buf());
     let key = canonical
         .to_string_lossy()
         .bytes()
@@ -1769,7 +1769,7 @@ printf '@openidea-model\t%s\n' '{app}'
     #[test]
     fn gradle_reported_projects_replace_static_ones() {
         let tmp = tempfile::tempdir().unwrap();
-        let ws = dunce::canonicalize(tmp.path()).unwrap();
+        let ws = ide_core::canonicalize(tmp.path()).unwrap();
         let root = ws.join("app");
         let billing = ws.join("billing");
         std::fs::create_dir_all(root.join("shared")).unwrap();
@@ -2332,7 +2332,7 @@ printf '@openidea-model\t%s\n' '{app}'
         };
         let temp = tempfile::tempdir().unwrap();
         // Unix permits a quote in the path; on Windows, the temp path exercises backslash escaping.
-        let root = dunce::canonicalize(temp.path()).unwrap();
+        let root = ide_core::canonicalize(temp.path()).unwrap();
         #[cfg(not(windows))]
         let root = root.join("a\"build");
         let files = [
@@ -2392,7 +2392,7 @@ printf '@openidea-model\t%s\n' '{app}'
             return;
         };
         let temp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(temp.path()).unwrap();
+        let root = ide_core::canonicalize(temp.path()).unwrap();
         let files = [
             ("project/build.properties", "sbt.version=1.10.7\n"),
             (
@@ -2456,7 +2456,7 @@ printf '@openidea-model\t%s\n' '{app}'
             return;
         };
         let temp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(temp.path()).unwrap();
+        let root = ide_core::canonicalize(temp.path()).unwrap();
         let files = [
             ("project/build.properties", "sbt.version=1.10.7\n"),
             (
@@ -2504,7 +2504,7 @@ printf '@openidea-model\t%s\n' '{app}'
             return;
         };
         let temp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(temp.path()).unwrap();
+        let root = ide_core::canonicalize(temp.path()).unwrap();
         let files = [
             (
                 "gradle.properties",
@@ -2702,7 +2702,7 @@ printf '@openidea-model\t%s\n' '{app}'
     fn sbt_load_exposes_the_reported_test_tasks() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::write(root.join("build.sbt"), "lazy val core = project\n").unwrap();
         let report = serde_json::json!({
             "id": "core",

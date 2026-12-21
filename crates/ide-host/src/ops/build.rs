@@ -2693,7 +2693,7 @@ mod reimport_tests {
     #[test]
     fn an_offline_reload_leaves_java_analyzer_alone() {
         let temp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(temp.path()).unwrap();
+        let root = ide_core::canonicalize(temp.path()).unwrap();
         std::fs::write(root.join("pom.xml"), "<project><artifactId>app</artifactId></project>").unwrap();
         let scope = workspace::Scope { root: root.clone(), cache: root.join("cache"), settings: Settings::default() };
         let model = load(&scope.root, &scope.cache, &scope.settings);
@@ -2712,7 +2712,7 @@ mod published_model_tests {
     fn a_reload_without_its_reply_publishes_what_the_whole_model_would() {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("workspace");
         let pom = |dir: &Path, body: &str| {
             std::fs::create_dir_all(dir).unwrap();
@@ -2820,7 +2820,7 @@ mod junit_report_module_tests {
     #[test]
     fn maven_reports_use_the_declared_reactor_not_every_nested_pom() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("workspace");
         let scope = workspace::Scope { root: root.clone(), cache: base.join("cache"), settings: Settings::default() };
         let write = |dir: &Path, contents: &str| {
@@ -2855,7 +2855,7 @@ mod junit_report_module_tests {
     #[test]
     fn maven_reports_cover_the_modules_of_profiles_maven_turns_on_by_itself() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("workspace");
         let jdk = base.join("jdk-21");
         std::fs::create_dir_all(jdk.join("bin")).unwrap();
@@ -2910,7 +2910,7 @@ mod junit_report_module_tests {
     #[test]
     fn gradle_reports_use_the_owning_build_not_independent_linked_builds() {
         let temp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(temp.path()).unwrap();
+        let root = ide_core::canonicalize(temp.path()).unwrap();
         let independent = root.join("independent");
         let child = root.join("child");
         let nested = child.join("nested");
@@ -3077,7 +3077,7 @@ mod build_tool_settings_tests {
     #[test]
     fn linking_retains_the_implicit_build_and_unlinking_all_stays_empty() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         for name in ["a", "b", "excluded"] {
             std::fs::create_dir(root.join(name)).unwrap();
             std::fs::write(root.join(name).join("settings.gradle"), format!("rootProject.name = '{name}'")).unwrap();
@@ -3104,7 +3104,7 @@ mod build_tool_settings_tests {
     #[test]
     fn settings_resolve_each_linked_builds_own_wrapper() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let mut settings = Settings::default();
         settings.languages.java.gradle.linked_projects = Some(vec!["a".into(), "b".into()]);
         let executable = if cfg!(windows) { "gradlew.bat" } else { "gradlew" };
@@ -3123,7 +3123,7 @@ mod build_tool_settings_tests {
     #[test]
     fn model_for_maven_sync_goals_and_compile_uses_runner_jre() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::write(root.join("pom.xml"),
             r#"<project><modelVersion>4.0.0</modelVersion><groupId>test</groupId><artifactId>app</artifactId><version>1</version></project>"#
         ).unwrap();
@@ -3177,7 +3177,7 @@ mod build_tool_settings_tests {
     #[test]
     fn maven_discovery_respects_exclusions_but_keeps_links_and_modules() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         for dir in ["scratch/tool", "services/copy", "services/app", "services/app/child"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
             let modules = if dir == "services/app" { "<modules><module>child</module></modules>" } else { "" };
@@ -3215,7 +3215,7 @@ mod build_tool_settings_tests {
     #[test]
     fn changing_project_jdk_updates_the_next_maven_build() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::write(
             root.join("pom.xml"),
             r#"<project><modelVersion>4.0.0</modelVersion><groupId>test</groupId><artifactId>app</artifactId><version>1</version></project>"#,
@@ -3251,7 +3251,7 @@ mod build_tool_settings_tests {
     fn a_maven_sync_is_current_for_the_jdk_of_its_root() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let mvn = base.join("maven/bin/mvn");
         std::fs::create_dir_all(mvn.parent().unwrap()).unwrap();
         std::fs::write(&mvn, "#!/bin/sh\n").unwrap();
@@ -3326,7 +3326,7 @@ mod build_tool_settings_tests {
     #[test]
     fn recompile_uses_the_encoding_the_editor_reads_for_each_file() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let mut settings = Settings::default();
         settings.editor.encodings.project = "gbk".into();
         let documents = ide_workspace::Documents::new(
@@ -3353,7 +3353,7 @@ mod build_tool_settings_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn single_file_plan_falls_back_to_project_structure_and_resolves_workspace_scope() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let plain = base.join("plain");
         let java_file = plain.join("src/Main.java");
         std::fs::create_dir_all(java_file.parent().unwrap()).unwrap();
@@ -3426,7 +3426,7 @@ mod maven_completion_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn completes_dependency_coordinates_from_the_local_repository_then_central() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let (root, repo) = (base.join("project"), base.join("repository"));
         std::fs::create_dir_all(&root).unwrap();
         // Settings › Maven's local repository points at the fixture, so the
@@ -3505,7 +3505,7 @@ mod maven_completion_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn completes_catalog_coordinates_from_google_maven_local_repo_and_cache() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let (root, repo) = (base.join("project"), base.join("repository"));
         std::fs::create_dir_all(root.join("gradle")).unwrap();
         std::fs::create_dir_all(base.join("config")).unwrap();

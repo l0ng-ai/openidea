@@ -1295,7 +1295,7 @@ impl Shared {
             }
             // A watcher path may have a symlink ancestor even when its spelling
             // is inside the root. Resolve it on the worker before reading it.
-            let Ok(path) = dunce::canonicalize(&path) else { continue };
+            let Ok(path) = ide_core::canonicalize(&path) else { continue };
             if !filter.contains(&path) || !seen.insert(path.clone()) {
                 continue;
             }
@@ -1774,7 +1774,7 @@ mod metric_tests {
     #[test]
     fn removed_subtree_costs_one_key_scan_per_batch() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         let shared = shared(&root);
         let mut batch = std::collections::BTreeSet::new();
         for i in 0..40 {
@@ -1801,7 +1801,7 @@ mod metric_tests {
     #[test]
     fn batch_removal_handles_files_dirs_recreated_and_unknown_paths() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         let shared = shared(&root);
         for rel in ["gone/a.txt", "gone/deep/b.txt", "kept/c.txt", "redo/d.txt", "redo/e.txt", "lone.txt", "stay.txt"] {
             let p = root.join(rel);
@@ -1837,7 +1837,7 @@ mod metric_tests {
     #[test]
     fn streaming_scan_counts_full_batch_and_tail() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         let shared = shared(&root);
         let count = SCAN_BATCH + 3;
         for i in 0..count {
@@ -1855,7 +1855,7 @@ mod metric_tests {
     #[test]
     fn removed_entry_is_not_counted_as_hash_reuse() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         let shared = shared(&root);
         let path = root.join("main.rs");
         std::fs::write(&path, "fn main() {}").unwrap();
@@ -1875,7 +1875,7 @@ mod metric_tests {
     #[test]
     fn scan_distinguishes_cold_metadata_and_hash_reuse() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         let path = root.join("main.rs");
         std::fs::write(&path, "fn main() {}\n").unwrap();
         let shared = shared(&root);
@@ -1908,7 +1908,7 @@ mod metric_tests {
         let root = dir.path().join("project");
         std::fs::create_dir_all(root.join("b")).unwrap();
         std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         let mut index = shared(&root);
         index.store = Some(Store::open(&dir.path().join("cache"), &root, "metrics-test").unwrap());
         index.scan(None, &[], None, SystemTime::now()).unwrap();
@@ -1935,7 +1935,7 @@ mod metric_tests {
         let root = dir.path().join("project");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         let mut index = shared(&root);
         index.store = Some(Store::open(&dir.path().join("cache"), &root, "metrics-test").unwrap());
         index.scan(None, &[], None, SystemTime::now()).unwrap();
@@ -1956,7 +1956,7 @@ mod metric_tests {
         let root = dir.path().join("project");
         std::fs::create_dir_all(root.join(std::ffi::OsStr::from_bytes(b"bad\xff"))).unwrap();
         std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         let mut index = shared(&root);
         index.store = Some(Store::open(&dir.path().join("cache"), &root, "metrics-test").unwrap());
         index.scan(None, &[], None, SystemTime::now()).unwrap();
@@ -1971,7 +1971,7 @@ mod metric_tests {
         let root = dir.path().join("project");
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         let cache = dir.path().join("cache");
         let open = || {
             let mut index = shared(&root);
@@ -2007,7 +2007,7 @@ mod metric_tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("project");
         std::fs::create_dir(&root).unwrap();
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
         let cache = dir.path().join("cache");
         let mut index = shared(&root);
@@ -2039,7 +2039,7 @@ mod metric_tests {
     #[test]
     fn extraction_outcomes_are_exclusive_and_forced_parsing_is_counted() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         let shared = shared(&root);
         let mut found = Vec::new();
         for (name, contents, ignored, size) in [
@@ -2080,7 +2080,7 @@ mod metric_tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("project");
         std::fs::create_dir_all(root.join("src/deep")).unwrap();
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
         std::fs::write(root.join("src/lib.rs"), "pub fn a() {}\n").unwrap();
         std::fs::write(root.join("src/deep/b.rs"), "pub fn b() {}\n").unwrap();
@@ -2106,7 +2106,7 @@ mod metric_tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("project");
         std::fs::create_dir(&root).unwrap();
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
         let cache = dir.path().join("cache");
         {
@@ -2129,7 +2129,7 @@ mod metric_tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("project");
         std::fs::create_dir(&root).unwrap();
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
         let cache = dir.path().join("cache");
         {
@@ -2178,7 +2178,7 @@ mod metric_tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("project");
         std::fs::create_dir(&root).unwrap();
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
         let cache = dir.path().join("cache");
         {
@@ -2239,7 +2239,7 @@ mod metric_tests {
         let root = dir.path().join("project");
         std::fs::create_dir_all(root.join("out")).unwrap();
         std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         let mut index = shared(&root);
         index.store = Some(Store::open(&dir.path().join("cache"), &root, "metrics-test").unwrap());
         index.scan(None, &[], None, SystemTime::now()).unwrap();
@@ -2264,7 +2264,7 @@ mod metric_tests {
         let root = dir.path().join("project");
         std::fs::create_dir_all(root.join("out")).unwrap();
         std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         let mut index = shared(&root);
         index.store = Some(Store::open(&dir.path().join("cache"), &root, "metrics-test").unwrap());
         index.scan(None, &[], None, SystemTime::now()).unwrap();
@@ -2303,7 +2303,7 @@ mod metric_tests {
     #[test]
     fn cancellation_during_final_notifications_suppresses_completion() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         std::fs::write(root.join("source.rs"), "fn source() {}").unwrap();
         let index: Arc<Shared> = Arc::new_cyclic(|weak: &std::sync::Weak<Shared>| {
             let mut index = shared(&root);
@@ -2326,7 +2326,7 @@ mod metric_tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("project");
         std::fs::create_dir(&root).unwrap();
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
         let cache = dir.path().join("cache");
         let mut index = shared(&root);
@@ -2392,7 +2392,7 @@ mod metric_tests {
             let folder = std::fs::File::open(root.join(format!("out/g{}/d{d}", d % 10))).unwrap();
             folder.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 + d)).unwrap();
         }
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         let mut shared = shared(&root);
         let excludes = ["**/node_modules".to_owned()];
         shared.set_filter(PathFilter::new(&root, &crate::IndexRoots::from(Vec::new()), &excludes));
@@ -2462,7 +2462,7 @@ mod metric_tests {
             std::fs::write(root.join(".gitignore"), "out/\n").unwrap();
             let target = dir.path().join("rules");
             std::os::unix::fs::symlink(&target, root.join("out/g9/d1099/.ignore")).unwrap();
-            let root = dunce::canonicalize(root).unwrap();
+            let root = ide_core::canonicalize(root).unwrap();
             let mut shared = shared(&root);
             shared.store = Some(Store::open(&dir.path().join("cache"), &root, "dangling").unwrap());
             shared.scan(None, &[], None, SystemTime::now() + std::time::Duration::from_secs(2)).unwrap();
@@ -2563,7 +2563,7 @@ mod metric_tests {
                 }
             }
             std::fs::write(root.join(".gitignore"), "gen/\n").unwrap();
-            let root = dunce::canonicalize(root).unwrap();
+            let root = ide_core::canonicalize(root).unwrap();
             let mut shared = shared(&root);
             // The default files.exclude, plus the flat case's logs.
             let excludes = ["**/.git", "**/node_modules", "**/target", "**/*.log"].map(String::from);

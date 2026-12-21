@@ -65,8 +65,8 @@ pub(crate) fn detect(root: &Path, out: &mut Vec<RunConfig>) {
             }
         }
     }
-    let root = dunce::canonicalize(root).unwrap_or_else(|_| root.into());
-    let projects: BTreeSet<_> = projects.into_iter().filter_map(|p| dunce::canonicalize(p).ok()).collect();
+    let root = ide_core::canonicalize(root).unwrap_or_else(|_| root.into());
+    let projects: BTreeSet<_> = projects.into_iter().filter_map(|p| ide_core::canonicalize(p).ok()).collect();
     for path in projects {
         let Some(project) = parse_project_file(&path, &root) else { continue };
         let rel = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy().replace('\\', "/");

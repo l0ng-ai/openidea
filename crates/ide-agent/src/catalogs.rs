@@ -117,7 +117,7 @@ struct LaunchContext {
 impl LaunchContext {
     fn new(spec: provider::ProviderSpec, root: &std::path::Path) -> Self {
         let resolved = spec.clone().resolve_for_launch(root);
-        let executable = dunce::canonicalize(&resolved.command).unwrap_or_else(|_| PathBuf::from(&resolved.command));
+        let executable = ide_core::canonicalize(&resolved.command).unwrap_or_else(|_| PathBuf::from(&resolved.command));
         let metadata = std::fs::metadata(&executable).ok();
         Self {
             spec,
@@ -320,7 +320,7 @@ impl AgentCatalogs {
         cwd: &std::path::Path,
         fingerprint: &str,
     ) -> Option<DiscoverySession<'a>> {
-        if cwd != dunce::canonicalize(&shared.paths.project_root).ok()?.as_path() {
+        if cwd != ide_core::canonicalize(&shared.paths.project_root).ok()?.as_path() {
             return None;
         }
         let key = Self::key(shared, &spec.id);

@@ -6687,7 +6687,7 @@ async fn archived_tasks_can_be_restored_and_continue_their_session() {
 #[tokio::test(flavor = "multi_thread")]
 async fn task_project_root_controls_local_and_worktree_repositories() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     let member = root.join("project-b");
     std::fs::create_dir(&member).unwrap();
     let git = |args: &[&str]| {
@@ -7499,7 +7499,7 @@ async fn deleting_a_skipped_task_leaves_files_outside_the_store() {
 
 async fn delete_running_agent(no_load: bool) {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     let git = |args: &[&str]| {
         let out = std::process::Command::new("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
@@ -8013,7 +8013,7 @@ fn error_messages_keep_the_agents_details() {
 #[tokio::test(flavor = "multi_thread")]
 async fn rolling_back_restores_the_start_of_the_task_and_keeps_the_users_own_edits() {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = dunce::canonicalize(tmp.path()).unwrap();
+    let dir = ide_core::canonicalize(tmp.path()).unwrap();
     let git = |args: &[&str]| {
         let ok = std::process::Command::new("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
@@ -8099,7 +8099,7 @@ const EOLS: [Eol; 2] = [Eol::Lf, Eol::Crlf];
 impl Checkout {
     fn new(eol: Eol) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let dir = dunce::canonicalize(tmp.path()).unwrap();
+        let dir = ide_core::canonicalize(tmp.path()).unwrap();
         let checkout = Self { _tmp: tmp, dir, eol };
         checkout.git(&["init", "-q", "-b", "main"]);
         let autocrlf = match eol {
@@ -8310,7 +8310,7 @@ async fn a_file_written_outside_the_turns_commands_is_not_its_edit() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_task_lists_what_it_changed_in_a_nested_repository() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let root = base.join("project");
     for repo in [root.clone(), root.join("libs/validation")] {
         std::fs::create_dir_all(&repo).unwrap();
@@ -8361,7 +8361,7 @@ async fn a_task_lists_what_it_changed_in_a_nested_repository() {
 async fn the_last_turn_of_a_task_spans_nested_repositories() {
     use ide_vcs::ChangeKind::{Added, Modified};
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let root = base.join("project");
     let nested = root.join("libs/validation");
     let git = |repo: &Path, args: &[&str]| {
@@ -8739,7 +8739,7 @@ async fn checkpoint_copy_budget_keeps_tracked_edits_then_smallest_untracked_file
 #[tokio::test(flavor = "multi_thread")]
 async fn turn_checkpoint_runs_concurrently_with_session_startup_but_completes_before_prompt() {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = dunce::canonicalize(tmp.path()).unwrap();
+    let dir = ide_core::canonicalize(tmp.path()).unwrap();
     let agent = Arc::new(FakeAgent::default());
     let mgr = manager(&dir, agent.clone());
     let _shutdown = ShutDown(&mgr);
@@ -8870,7 +8870,7 @@ async fn ephemeral_tasks_skip_file_checkpoints() {
 #[tokio::test(flavor = "multi_thread")]
 async fn local_create_batch_shares_one_initial_workspace_scan_across_attempts() {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = dunce::canonicalize(tmp.path()).unwrap();
+    let dir = ide_core::canonicalize(tmp.path()).unwrap();
     let mgr = manager(&dir, Arc::new(FakeAgent::default()));
     let _shutdown = ShutDown(&mgr);
 
@@ -8911,7 +8911,7 @@ async fn local_create_batch_shares_one_initial_workspace_scan_across_attempts() 
 #[tokio::test(flavor = "multi_thread")]
 async fn cancelling_during_initial_checkpoint_preserves_baseline_capture_for_next_turn() {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = dunce::canonicalize(tmp.path()).unwrap();
+    let dir = ide_core::canonicalize(tmp.path()).unwrap();
     let agent = Arc::new(FakeAgent::default());
     let mgr = manager(&dir, agent.clone());
     let _shutdown = ShutDown(&mgr);
@@ -8965,7 +8965,7 @@ async fn cancelling_during_initial_checkpoint_preserves_baseline_capture_for_nex
 #[tokio::test(flavor = "multi_thread")]
 async fn transient_working_copy_lookup_failure_still_records_turn_zero_checkpoint() {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = dunce::canonicalize(tmp.path()).unwrap();
+    let dir = ide_core::canonicalize(tmp.path()).unwrap();
     let mgr = manager(&dir, Arc::new(FakeAgent::default()));
     let _shutdown = ShutDown(&mgr);
 
@@ -10684,7 +10684,7 @@ async fn workspace_roots_go_to_agents_that_take_them() {
         meta: None,
     };
     let takes = init(json!({ "sessionCapabilities": { "additionalDirectories": {} } }));
-    let web = dunce::canonicalize(&web).unwrap().to_string_lossy().into_owned();
+    let web = ide_core::canonicalize(&web).unwrap().to_string_lossy().into_owned();
     assert_eq!(mgr.shared.additional_directories(&takes, &api, None), vec![web.clone()]);
     // A task in a worktree of `api` isn't offered the project's own checkout.
     assert_eq!(mgr.shared.additional_directories(&takes, &worktree, Some(&api)), vec![web]);
@@ -11643,7 +11643,7 @@ async fn create_batch_isolates_worktrees_copies_worktreeinclude_and_triggers_aut
     let judge_task = mgr.task_snapshot(&judge_id).unwrap();
     assert_eq!(judge_task.title, "Judge: again");
     assert_eq!(judge_task.isolation, Isolation::Worktree);
-    assert_ne!(judge_task.cwd.0, dunce::canonicalize(&repo.dir).unwrap());
+    assert_ne!(judge_task.cwd.0, ide_core::canonicalize(&repo.dir).unwrap());
     assert_eq!(judge_task.mcp_overrides.get(mcp::BUILTIN_MCP_NAME), Some(&false));
     let judge_entries = mgr.entries(&judge_id, None).unwrap();
     assert!(
@@ -11687,7 +11687,7 @@ async fn create_batch_runs_local_attempts_in_the_checkout_and_survives_deleting_
     assert_eq!(local.tasks.len(), 2);
     for task in &local.tasks {
         assert_eq!(task.isolation, Isolation::Local);
-        assert_eq!(dunce::canonicalize(&task.cwd.0).unwrap(), dunce::canonicalize(&repo.dir).unwrap());
+        assert_eq!(ide_core::canonicalize(&task.cwd.0).unwrap(), ide_core::canonicalize(&repo.dir).unwrap());
         assert!(task.branch.is_none());
     }
     for task in &local.tasks {
