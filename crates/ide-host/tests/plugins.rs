@@ -7948,8 +7948,8 @@ fn api14_stage3_configurations_test_results_and_content_actions_use_real_exports
 #[tokio::test(flavor = "multi_thread")]
 async fn a_standalone_diff_keeps_the_plugin_alive_until_its_last_session_closes() {
     let f = execution_fixture();
-    let open = || {
-        f.run("execution", "review", None).unwrap();
+    let open = |key| {
+        f.run("execution", "review", Some(key)).unwrap();
         f.take_events()
             .into_iter()
             .find_map(|(_, event)| match event {
@@ -7958,8 +7958,8 @@ async fn a_standalone_diff_keeps_the_plugin_alive_until_its_last_session_closes(
             })
             .unwrap()
     };
-    let first = open();
-    let second = open();
+    let first = open("revision-1");
+    let second = open("revision-2");
     f.host.close_diff_review("main", &first);
     tokio::time::sleep(Duration::from_millis(120)).await;
     f.host.tick();
@@ -7967,6 +7967,58 @@ async fn a_standalone_diff_keeps_the_plugin_alive_until_its_last_session_closes(
     f.host.close_diff_review("main", &second);
     f.host.tick();
     assert_eq!(f.host.instances(), 0);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn opening_the_same_review_diff_again_reuses_its_session() {
+    use ide_plugin::{DiffReviewAction, ReviewSide};
+
+    let f = execution_fixture();
+    f.take_events();
+    let open = |arg| {
+        f.run("execution", "review", Some(arg)).unwrap();
+        f.take_events()
+            .into_iter()
+            .find_map(|(_, event)| match event {
+                PluginEvent::OpenReviewDiff { session, review, .. } => Some((session, review.threads.len())),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let (first, threads) = open("revision-1");
+    assert_eq!(threads, 0);
+    // The same key, path and diff: the same session, so the desktop reuses its tab.
+    assert_eq!(open("revision-1").0, first);
+    // A new revision, or a different diff under the same key, gets its own session.
+    let (other, _) = open("revision-2");
+    assert_ne!(other, first);
+    let (changed, _) = open("revision-1:first\nchanged");
+    assert!(changed != first && changed != other);
+
+    let host = &f.host;
+    let send = |session: String, action| async move {
+        let response = host.diff_review_action("main", &session, action);
+        tokio::pin!(response);
+        loop {
+            tokio::select! {
+                result = &mut response => break result.unwrap(),
+                _ = tokio::time::sleep(Duration::from_millis(10)) => {
+                    host.flush_events_at(Instant::now() + Duration::from_secs(3));
+                }
+            }
+        }
+    };
+    let comment = DiffReviewAction::Comment { side: ReviewSide::Left, start: 0, end: 0, body: "Why?".into() };
+    send(first.clone(), comment).await;
+    // Reopening carries the plugin's new threads, and the session accepts actions on them.
+    assert_eq!(open("revision-1"), (first.clone(), 1));
+    let resolved = send(first.clone(), DiffReviewAction::SetResolved { thread: "0".into(), resolved: true }).await;
+    assert!(resolved.threads[0].resolved);
+
+    // Once its tab is closed, the next open starts a new session.
+    f.host.close_diff_review("main", &first);
+    assert_ne!(open("revision-1").0, first);
 }
 
 #[cfg(unix)]

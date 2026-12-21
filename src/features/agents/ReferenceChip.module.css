@@ -110,7 +110,7 @@
 .quote {
   margin: 2px 0 6px;
   padding: 0 10px;
-  border-left: 3px solid var(--border-strong);
+  border-inline-start: 3px solid var(--border-strong);
   color: var(--fg-secondary);
 }
 
@@ -182,9 +182,9 @@
 
 /* A quote in the composer: its lines as one block, the `>` hidden. */
 .quoteLine {
-  margin-left: 0;
-  padding-left: 10px !important;
-  border-left: 3px solid var(--border-strong);
+  margin-inline-start: 0;
+  padding-inline-start: 10px !important;
+  border-inline-start: 3px solid var(--border-strong);
   color: var(--fg-secondary);
 }
 .quoteFirst {

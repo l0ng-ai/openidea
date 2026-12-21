@@ -528,8 +528,11 @@ When activating a file in a change review tree, call this once in place of
 in its originating tree. A review opened outside that activation stands alone.
 
 A review belongs to its project window. Splits share drafts and keep the plugin
-instance active until the last tab closes. To revisit a closed review, open it
-again from the plugin. Moving a review to a separate diff window is unavailable.
+instance active until the last tab closes. Opening the same key, path and diff
+again while its tab is open focuses that tab and shows the new snapshot; unsent
+drafts stay. A new key (a new revision) or a different diff opens its own tab.
+To revisit a closed review, open it again from the plugin. Moving a review to a
+separate diff window is unavailable.
 
 ## Decorations
 
