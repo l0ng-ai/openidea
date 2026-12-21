@@ -22,6 +22,13 @@
 .matched {
   background: color-mix(in srgb, var(--warning) 8%, transparent);
 }
+.focusedRow {
+  background: color-mix(in srgb, var(--bg-selected) 35%, transparent);
+  box-shadow: 0 0 0 1px var(--focus-ring);
+  border-radius: var(--radius-medium);
+  padding: var(--space-1);
+  margin: calc(var(--space-1) * -1);
+}
 .checkHint {
   /* Starts with the checkbox text: the 16px box and its label gap (`ui/Checkbox`). */
   padding: 0 0 4px calc(16px + var(--space-2));
