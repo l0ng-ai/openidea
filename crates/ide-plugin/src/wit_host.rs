@@ -1030,6 +1030,18 @@ impl ui::Host for StoreData {
         Ok(self.host.locale())
     }
 
+    fn appearance(&mut self) -> wasmtime::Result<ui::ColorScheme> {
+        // Like other calls without an error result, a plugin declaring an older
+        // API gets the neutral value: the default theme's.
+        if self.host.require_api("ui.appearance", 26).is_err() {
+            return Ok(ui::ColorScheme::Light);
+        }
+        Ok(match self.host.appearance() {
+            crate::Appearance::Light => ui::ColorScheme::Light,
+            crate::Appearance::Dark => ui::ColorScheme::Dark,
+        })
+    }
+
     fn http_environment(&mut self, path: Option<String>) -> wasmtime::Result<Option<String>> {
         Ok(self.host.http_environment(self.client(), path.as_deref()))
     }

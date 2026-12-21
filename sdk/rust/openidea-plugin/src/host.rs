@@ -307,6 +307,13 @@ mod imp {
         wit::ui::locale()
     }
 
+    pub fn appearance() -> Appearance {
+        match wit::ui::appearance() {
+            wit::ui::ColorScheme::Light => Appearance::Light,
+            wit::ui::ColorScheme::Dark => Appearance::Dark,
+        }
+    }
+
     pub fn http_environment(path: Option<&str>) -> Option<String> {
         wit::ui::http_environment(path)
     }
@@ -2856,6 +2863,14 @@ pub fn set_view_badge(view: &str, badge: Option<&str>) -> Result<(), Error> {
 /// a change of language.
 pub fn locale() -> String {
     imp::locale()
+}
+
+/// Whether the IDE window is light or dark (API 1.26): the appearance of the
+/// active theme, the same one HTML views get as `data-theme`. It follows a
+/// theme change and the OS light/dark setting; High Contrast is
+/// [`Appearance::Dark`]. Read it when the colours are chosen.
+pub fn appearance() -> Appearance {
+    imp::appearance()
 }
 
 /// Returns the active HTTP Client environment selected in the calling window
