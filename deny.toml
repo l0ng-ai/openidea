@@ -19,6 +19,19 @@ allow = [
 
 [bans]
 multiple-versions = "warn"
+# PRIVACY.md: no telemetry, analytics or crash reporting. A dependency that reports
+# usage or errors to a third party needs a maintainer decision and a PRIVACY.md update.
+deny = [
+    { name = "sentry", reason = "crash reporting (PRIVACY.md: no telemetry)" },
+    { name = "sentry-core", reason = "crash reporting (PRIVACY.md: no telemetry)" },
+    { name = "sentry-tracing", reason = "crash reporting (PRIVACY.md: no telemetry)" },
+    { name = "posthog-rs", reason = "product analytics (PRIVACY.md: no telemetry)" },
+    { name = "segment", reason = "product analytics (PRIVACY.md: no telemetry)" },
+    { name = "aptabase", reason = "product analytics (PRIVACY.md: no telemetry)" },
+    { name = "tauri-plugin-aptabase", reason = "product analytics (PRIVACY.md: no telemetry)" },
+    { name = "tauri-plugin-sentry", reason = "crash reporting (PRIVACY.md: no telemetry)" },
+    { name = "tauri-plugin-posthog", reason = "product analytics (PRIVACY.md: no telemetry)" },
+]
 
 [sources]
 unknown-registry = "deny"
