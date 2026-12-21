@@ -2213,6 +2213,7 @@
   "Enabled models: {count}": "Enabled models: {count}",
   "Enable…": "Enable…",
   "Encoding:": "Encoding:",
+  "End Process {label} (PID {pid})": "End Process {label} (PID {pid})",
   "Endpoint": "Endpoint",
   "Endpoint details": "Endpoint details",
   "Endpoints": "Endpoints",
