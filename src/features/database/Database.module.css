@@ -121,11 +121,28 @@
   text-overflow: ellipsis;
   user-select: none;
 }
+/* Pending changes fill their cells, as IDEA's MutationsColorLayer does under its selection layer. The cell
+   selectors have the specificity of one class (:where() adds none), like .cellSelected and .cellMatch,
+   and come before them, so a selection or a search match paints over the fill; the row stripe is the
+   row's own background, under its cells. A deleted row's fill also wins over a changed cell in it, whose
+   edit is not submitted. The row number of an added or deleted row takes its row's fill, as IDEA's row
+   header does; a row with only changed cells keeps the gutter colour, because IDEA's row-level change type
+   is not in its open source. Text on a fill keeps the grid's text colour; NULL and the row number take it
+   too (the rule after .null). */
+/* IDEA TDIFF_MODIFIED (DIFF_MODIFIED) */
+.cellModified {
+  background-color: var(--diff-modified);
+}
+/* IDEA TDIFF_INSERTED (DIFF_INSERTED) */
+:where(.rowInserted) .cell {
+  background-color: var(--diff-inserted);
+}
+/* IDEA TDIFF_DELETED (DIFF_DELETED) */
+:where(.rowDeleted) .cell {
+  background-color: var(--diff-deleted);
+}
 .cellSelected {
   background: var(--bg-editor-selection);
-}
-.cellModified {
-  color: var(--gutter-modified);
 }
 /* Alternate row colors. IDEA's GRID_STRIPE_COLOR: the Light scheme sets it to the caret row colour and
    every other scheme falls back to that colour. A striped grid draws no horizontal lines, as in IDEA. */
@@ -149,16 +166,32 @@
 .gridStriped .rowCurrent .rowNumber {
   background-color: var(--bg-grid-row-hover);
 }
+/* The row number of an added or deleted row keeps its fill on the current row too: IDEA's mutation layer
+   paints under its selection layer, which only softens a colour that is already there. */
+.gridRow.rowInserted .rowNumber {
+  background-color: var(--diff-inserted);
+}
+.gridRow.rowDeleted .rowNumber {
+  background-color: var(--diff-deleted);
+}
+/* IDEA draws no line-through. It is kept so a deleted row can be told from an added one without colour. */
 .rowDeleted .cell {
   text-decoration: line-through;
-  color: var(--fg-muted);
-}
-.rowInserted .cell {
-  color: var(--gutter-added);
 }
 .null {
   color: var(--fg-muted);
   font-style: italic;
+}
+/* On a pending-change fill the muted grey of NULL falls to about 2.4:1 (Islands Dark, changed cell), and
+   High Contrast's falls under the 7:1 it keeps for muted text; the gutter grey of a row number falls to
+   about 1.3:1. Both take the cells' text colour there, and NULL keeps its italic, which still sets it apart
+   from data. IDEA draws NULL in its comment grey on these fills (about 1.9:1 on a changed cell). */
+.cellModified .null,
+.rowInserted .null,
+.rowDeleted .null,
+.rowInserted .rowNumber,
+.rowDeleted .rowNumber {
+  color: inherit;
 }
 /* A value the page carries only the start of: tagged before its text, which a column clips on the right. */
 .cellCutMark {
