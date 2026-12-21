@@ -17,7 +17,8 @@ import {
 } from "@/ui";
 import { useRowHeight } from "@/ui/density";
 import { hasPrimaryModifier } from "@/platform/keymap";
-import { basename, relativePath, useProject } from "@/platform/project";
+import { basename, relativePath, samePath, useProject } from "@/platform/project";
+import { isSameOrInside } from "@/platform/paths";
 import { useTx } from "@/platform/i18n";
 import { age } from "./model";
 import {
@@ -69,10 +70,8 @@ export function ImportSessionsOverlay() {
 
 /** `cwd` shown relative to the project; another project's own folder name when it ran elsewhere. */
 function folderOf(cwd: string | null, root: string | undefined, scope: SessionScope): string {
-  if (!cwd) return "";
-  if (cwd === root) return "";
-  const inside = !!root && cwd.startsWith(root + "/");
-  if (inside) return relativePath(root, cwd);
+  if (!cwd || (root && samePath(cwd, root))) return "";
+  if (root && isSameOrInside(cwd, root)) return relativePath(root, cwd);
   // All-projects rows name the project they belong to, not the whole path.
   return scope === "all" ? basename(cwd) : cwd;
 }
