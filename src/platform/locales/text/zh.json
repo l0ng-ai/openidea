@@ -7300,6 +7300,7 @@
   "No marketplaces configured": "尚未配置插件市场",
   "No marketplaces registered yet. Add a GitHub owner/repo or local marketplace folder above.": "尚未注册任何插件市场。可在上方添加 GitHub owner/repo 或本地市场目录。",
   "No matches": "没有匹配项",
+  "No users": "没有用户",
   "No matching clients found": "未找到匹配的客户端",
   "No matching Feign endpoint found": "未找到匹配的 Feign 端点",
   "No matching MCP servers.": "没有匹配的 MCP 服务器。",

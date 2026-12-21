@@ -3,6 +3,7 @@ import { Fragment, useId, useState, type KeyboardEvent, type ReactNode } from "r
 import clsx from "clsx";
 import { create } from "zustand";
 import {
+  Button,
   Checkbox,
   Dialog,
   HighlightedText,
@@ -16,7 +17,7 @@ import {
 } from "@/ui";
 import type { SelectOption } from "@/ui/Select";
 import { isImeKey } from "@/platform/ime";
-import { useTx } from "@/platform/i18n";
+import { tx, useTx } from "@/platform/i18n";
 import { confirm } from "@/workbench/messages";
 import styles from "./common.module.css";
 
@@ -320,12 +321,13 @@ export function splitList(text: string): string[] {
     .filter(Boolean);
 }
 
-/** Multi-select chooser (Log Branch / User filters › Select…); null when cancelled. */
-export function chooseMany(opts: ChooseManyOptions): Promise<string[] | null> {
+/** Log filter › Branch / User › Select…: a multi-select list as a popup under the filter. */
+export function chooseMany(opts: ChooseManyOptions, anchor: HTMLElement): Promise<string[] | null> {
   return new Promise((resolve) => {
     const close = openDialog(() => (
-      <ChooseManyDialog
+      <ChooseManyPopup
         {...opts}
+        anchor={anchor}
         onDone={(r) => {
           close();
           resolve(r);
@@ -335,8 +337,9 @@ export function chooseMany(opts: ChooseManyOptions): Promise<string[] | null> {
   });
 }
 
-function ChooseManyDialog(props: ChooseManyOptions & { onDone: (r: string[] | null) => void }) {
-  const { title, options, initial, customLabel, okLabel = "OK", onDone } = props;
+/** Log filter › Branch / User › Select…: a popup under the filter, like the Date menu. */
+function ChooseManyPopup(props: ChooseManyOptions & { anchor: HTMLElement; onDone: (r: string[] | null) => void }) {
+  const { title, options, initial, customLabel, okLabel = "OK", anchor, onDone } = props;
   const [query, setQuery] = useState("");
   const [checked, setChecked] = useState(() => new Set(initial.filter((v) => options.includes(v))));
   const [custom, setCustom] = useState(() => initial.filter((v) => !options.includes(v)).join(", "));
@@ -344,21 +347,22 @@ function ChooseManyDialog(props: ChooseManyOptions & { onDone: (r: string[] | nu
   const shown = q ? options.filter((o) => o.toLowerCase().includes(q)) : options;
   const submit = () => onDone([...options.filter((o) => checked.has(o)), ...(customLabel ? splitList(custom) : [])]);
   return (
-    <Dialog
-      open
-      title={title}
-      onClose={() => onDone(null)}
-      width={420}
-      buttons={[
-        { label: okLabel, role: "default", onClick: submit },
-        { label: "Cancel", role: "cancel" },
-      ]}
-    >
+    <Popup open anchor={anchor} placement="bottom-start" onClose={() => onDone(null)} className={styles.choicePopup}>
       <form
-        className={styles.form}
+        className={styles.choiceForm}
         onSubmit={(e) => {
           e.preventDefault();
           submit();
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            onDone(null);
+          } else if (e.key === "Enter" && !isImeKey(e.nativeEvent) && e.target instanceof HTMLInputElement) {
+            e.preventDefault();
+            submit();
+          }
         }}
       >
         <Input
@@ -367,24 +371,27 @@ function ChooseManyDialog(props: ChooseManyOptions & { onDone: (r: string[] | nu
           placeholder="Filter"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-        />
-        <div className={styles.choiceList} role="group" aria-label={title}>
-          {shown.map((o) => (
-            <div key={o} className={styles.fileRow}>
-              <Checkbox
-                checked={checked.has(o)}
-                label={o}
-                onChange={(v) =>
-                  setChecked((s) => {
-                    const n = new Set(s);
-                    if (v) n.add(o);
-                    else n.delete(o);
-                    return n;
-                  })
-                }
-              />
-            </div>
-          ))}
+        />{" "}
+        <div className={styles.choiceList}>
+          <div className={styles.choiceRows} role="group" aria-label={title}>
+            {shown.map((o) => (
+              <div key={o} className={styles.fileRow}>
+                <Checkbox
+                  checked={checked.has(o)}
+                  label={o}
+                  onChange={(v) =>
+                    setChecked((s) => {
+                      const n = new Set(s);
+                      if (v) n.add(o);
+                      else n.delete(o);
+                      return n;
+                    })
+                  }
+                />
+              </div>
+            ))}
+            {!shown.length && <div className={styles.choiceEmpty}>{q ? tx("No matches") : tx("No users")}</div>}
+          </div>
         </div>
         {customLabel && (
           <>
@@ -394,8 +401,14 @@ function ChooseManyDialog(props: ChooseManyOptions & { onDone: (r: string[] | nu
             <Input aria-label={customLabel} value={custom} onChange={(e) => setCustom(e.target.value)} />
           </>
         )}
+        <div className={styles.choiceFooter}>
+          <Button variant="primary" onClick={submit}>
+            {okLabel}
+          </Button>
+          <Button onClick={() => onDone(null)}>Cancel</Button>
+        </div>
       </form>
-    </Dialog>
+    </Popup>
   );
 }
 

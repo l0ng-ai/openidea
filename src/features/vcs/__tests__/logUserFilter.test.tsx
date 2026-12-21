@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const authors = Array.from({ length: 40 }, (_, i) => `Author ${String(i).padStart(2, "0")} <a${i}@example.com>`);
@@ -21,6 +21,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 
 import { ContextMenuHost } from "@/ui";
 import { FilterBar } from "../log/FilterBar";
+import { VcsDialogHost } from "../dialogs";
 import { expandLogAuthors, fetchLogUsers, groupLogUsers } from "../log/logUsers";
 import { emptyFilters, useGitLog } from "../logStore";
 import { useVcs } from "../store";
@@ -72,6 +73,26 @@ describe("Git Log User filter menu (#7254)", () => {
     openUserMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: "Author 05 <a5@example.com>" }));
     expect(useGitLog.getState().filters.authors).toEqual(["Author 05 <a5@example.com>"]);
+  });
+
+  it("opens Select… as a popup under the filter instead of a dialog", async () => {
+    render(
+      <>
+        <FilterBar />
+        <ContextMenuHost />
+        <VcsDialogHost />
+      </>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^User/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Select…" }));
+    const group = await screen.findByRole("group", { name: "Filter by User" });
+    expect(group.closest("[data-popup]")).not.toBeNull();
+    const row = within(group).getByText("Author 05 <a5@example.com>").closest("div")!;
+    expect(row.parentElement?.className).toMatch(/choiceRows/);
+    expect(row.parentElement?.parentElement?.className).toMatch(/choiceList/);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Author 05 <a5@example.com>" }));
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    await waitFor(() => expect(useGitLog.getState().filters.authors).toEqual(["Author 05 <a5@example.com>"]));
   });
 });
 

@@ -193,21 +193,24 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
 
   const branchNames = () => branches.filter((b) => !b.name.endsWith("/HEAD")).map((b) => b.name);
 
-  const selectBranches = async () => {
+  const selectBranches = async (anchor: HTMLElement) => {
     setBranchAnchor(null);
-    const r = await chooseMany({
-      title: "Filter by Branch",
-      options: [
-        ...new Set([
-          "HEAD",
-          ...branchNames(),
-          ...recentFilterValues("branches").flat(),
-          ...recentFilterValues("range").filter((s): s is string => !!s),
-        ]),
-      ],
-      initial: filters.branches,
-      customLabel: "Branches, patterns, exclusions or ranges (comma-separated):",
-    });
+    const r = await chooseMany(
+      {
+        title: "Filter by Branch",
+        options: [
+          ...new Set([
+            "HEAD",
+            ...branchNames(),
+            ...recentFilterValues("branches").flat(),
+            ...recentFilterValues("range").filter((s): s is string => !!s),
+          ]),
+        ],
+        initial: filters.branches,
+        customLabel: "Branches, patterns, exclusions or ranges (comma-separated):",
+      },
+      anchor,
+    );
     if (r) setLogBranches(r);
   };
 
@@ -238,12 +241,15 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
       {
         label: "Select…",
         run: async () => {
-          const r = await chooseMany({
-            title: "Filter by User",
-            options: [ME, ...authorsOf(await fetching)],
-            initial: filters.authors,
-            customLabel: "Other names or emails (comma-separated):",
-          });
+          const r = await chooseMany(
+            {
+              title: "Filter by User",
+              options: [ME, ...authorsOf(await fetching)],
+              initial: filters.authors,
+              customLabel: "Other names or emails (comma-separated):",
+            },
+            anchor,
+          );
           if (r) setLogFilters({ authors: r });
         },
       },
@@ -499,7 +505,7 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
             setLogBranches([branch]);
             setBranchAnchor(null);
           }}
-          onSelectMany={() => void selectBranches()}
+          onSelectMany={() => void selectBranches(branchAnchor)}
         />
       )}
       <div className={styles.filterActions}>
