@@ -67,6 +67,45 @@ pub fn validate_label(value: &str, max: usize) -> Result<(), HostError> {
     Ok(())
 }
 
+const MAX_DIFF_LABEL: usize = 128;
+const MAX_DIFF_TITLE: usize = 256;
+
+fn clip_label(value: &mut Option<String>, max: usize) {
+    let Some(value) = value else { return };
+    if value.encode_utf16().count() <= max {
+        return;
+    }
+    let mut units = 0;
+    let mut end = 0;
+    for (index, character) in value.char_indices() {
+        let width = character.len_utf16();
+        if units + width > max {
+            break;
+        }
+        units += width;
+        end = index + character.len_utf8();
+    }
+    value.truncate(end);
+}
+
+impl ContentDiff {
+    /// Keep display labels within the host limits instead of rejecting the diff.
+    pub(crate) fn clip_labels(&mut self) {
+        clip_label(&mut self.left_label, MAX_DIFF_LABEL);
+        clip_label(&mut self.right_label, MAX_DIFF_LABEL);
+        clip_label(&mut self.title, MAX_DIFF_TITLE);
+    }
+}
+
+impl FileDiff {
+    /// Keep display labels within the host limits instead of rejecting the diff.
+    pub(crate) fn clip_labels(&mut self) {
+        clip_label(&mut self.left_label, MAX_DIFF_LABEL);
+        clip_label(&mut self.right_label, MAX_DIFF_LABEL);
+        clip_label(&mut self.title, MAX_DIFF_TITLE);
+    }
+}
+
 /// Largest side of a plugin diff, in UTF-16 code units (earlier hosts allowed 1 MiB).
 const MAX_DIFF_SIDE: usize = 8 << 20;
 
@@ -106,10 +145,10 @@ fn validate_diff_parts(
         }
     }
     for value in labels.into_iter().flatten() {
-        validate_label(value, 128)?;
+        validate_label(value, MAX_DIFF_LABEL)?;
     }
     if let Some(title) = title {
-        validate_label(title, 256)?;
+        validate_label(title, MAX_DIFF_TITLE)?;
     }
     Ok(())
 }
@@ -430,5 +469,44 @@ mod diff_tests {
         assert!(
             matches!(validate_file_diff(&side(Some("a\0"), None), None), Err(HostError::Invalid(m)) if m.contains("NUL"))
         );
+    }
+
+    #[test]
+    fn long_diff_labels_are_clipped_to_the_host_limits() {
+        let long_label = format!("svn+ssh://example.test/repo/trunk/{} @ r244306", "p".repeat(120));
+        let mut diff = FileDiff {
+            left: Some("before".into()),
+            right: Some("after".into()),
+            left_label: Some(long_label.clone()),
+            right_label: Some("r244307".into()),
+            title: Some("t".repeat(MAX_DIFF_TITLE + 1)),
+        };
+        let error = validate_file_diff(&diff, None).unwrap_err();
+        assert!(
+            matches!(&error, HostError::Invalid(message) if message == "expected 1-128 characters without controls"),
+            "{error:?}"
+        );
+
+        diff.clip_labels();
+        assert!(validate_file_diff(&diff, None).is_ok());
+        let left = diff.left_label.as_deref().unwrap();
+        assert_eq!(left.encode_utf16().count(), MAX_DIFF_LABEL);
+        assert!(long_label.starts_with(left));
+        assert_eq!(diff.right_label.as_deref(), Some("r244307"));
+        assert_eq!(diff.title.as_deref().unwrap().encode_utf16().count(), MAX_DIFF_TITLE);
+    }
+
+    #[test]
+    fn clipping_a_label_keeps_whole_characters() {
+        let mut diff = ContentDiff {
+            left: "before".into(),
+            right: "after".into(),
+            left_label: Some(format!("{}😀", "a".repeat(127))),
+            ..Default::default()
+        };
+        diff.clip_labels();
+        let label = diff.left_label.unwrap();
+        assert_eq!(label, "a".repeat(127));
+        assert_eq!(label.encode_utf16().count(), 127);
     }
 }

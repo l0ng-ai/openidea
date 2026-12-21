@@ -3875,13 +3875,19 @@ impl From<bindings::openidea::plugin::views::ContentTab> for crate::ContentTab {
 
 impl From<bindings::openidea::plugin::views::ContentDiff> for crate::ContentDiff {
     fn from(v: bindings::openidea::plugin::views::ContentDiff) -> Self {
-        Self { left: v.left, right: v.right, left_label: v.left_label, right_label: v.right_label, title: v.title }
+        let mut diff =
+            Self { left: v.left, right: v.right, left_label: v.left_label, right_label: v.right_label, title: v.title };
+        diff.clip_labels();
+        diff
     }
 }
 
 impl From<bindings::openidea::plugin::views::FileDiff> for crate::FileDiff {
     fn from(v: bindings::openidea::plugin::views::FileDiff) -> Self {
-        Self { left: v.left, right: v.right, left_label: v.left_label, right_label: v.right_label, title: v.title }
+        let mut diff =
+            Self { left: v.left, right: v.right, left_label: v.left_label, right_label: v.right_label, title: v.title };
+        diff.clip_labels();
+        diff
     }
 }
 
