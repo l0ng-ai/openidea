@@ -12009,6 +12009,12 @@ export type EventKind = "document-changed" | "websocket-ready" | "file-closed" |
 "input-method-changed" | "run-started" | "run-output" | "run-exited" | "terminal-exited" | "content-tab-action" | "diff-review-action" | "extensions-changed" | "file-opened" | "file-saved" | "files-changed" | "editor-focused" | "caret-moved" | "action-performed" | "vcs-changed" | 
 /**  Problems of the window's files changed (a language server or a report). */
 "problems-changed" | 
+/**
+ *  Problems of specific files changed (API 1.26): JSON `{paths, full}`.
+ *  `paths` are bounded, deduplicated workspace paths; `full` asks for a full
+ *  `problems` refresh when the change cannot be described by paths.
+ */
+"problems-changed-paths" | 
 /**  A project was closed (or its window closed): the project root path. */
 "project-closed" | 
 /**  Paths outside the project watched with `events.watch-paths` changed (API 1.18). */
@@ -18724,6 +18730,21 @@ export type ProblemSeverity = "info" | "warning" | "error" |
 "fatal";
 
 /**
+ *  Paths whose problems changed, delivered to `problems-changed-paths`
+ *  subscribers (API 1.26).
+ */
+export type ProblemsChangedPathsEvent = {
+	/**  Deduplicated workspace paths whose problems changed. */
+	paths?: string[],
+	/**
+	 *  The host could not name the changed files (for example a local
+	 *  diagnostics update or a burst above the path bound): re-read all
+	 *  problems with `problems(None)`.
+	 */
+	full?: boolean,
+};
+
+/**
  *  One process inside a multi-process [`ProcessMemory`] row: either the root
  *  process's own footprint (`is_self = true`) or a descendant process.
  */
@@ -24301,6 +24322,11 @@ export type WorkbenchEvent = { kind: "documentChanged"; value: DocumentChanged }
 { kind: "inputMethodChanged"; value: InputMethodChangedEvent } | { kind: "fileOpened"; value: string } | { kind: "fileSaved"; value: string } | { kind: "filesChanged"; value: FilesChanged } | { kind: "editorFocused"; value: string | null } | { kind: "caretMoved"; value: CaretMoved } | { kind: "actionPerformed"; value: ActionPerformed } | { kind: "vcsChanged"; value: string } | 
 /**  Problems of the window's files changed; plugins re-read `problems`. */
 { kind: "problemsChanged" } | 
+/**
+ *  Problems of specific files changed (API 1.26); plugins re-read those
+ *  paths with `problems(Some(path))` or everything on `full`.
+ */
+{ kind: "problemsChangedPaths"; value: ProblemsChangedPathsEvent } | 
 /**  A project closed (API 1.18); payload is the canonical absolute root path. */
 { kind: "projectClosed"; value: string } | 
 /**

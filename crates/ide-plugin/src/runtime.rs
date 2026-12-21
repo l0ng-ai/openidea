@@ -1481,6 +1481,10 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
         WorkbenchEvent::ProblemsChanged => {
             wit_events::Event::Other(wit_types::Extension { kind: "problems-changed".into(), data: "{}".into() })
         }
+        WorkbenchEvent::ProblemsChangedPaths(value) => wit_events::Event::Other(wit_types::Extension {
+            kind: "problems-changed-paths".into(),
+            data: serde_json::to_string(&value).expect("problems paths serialize"),
+        }),
         WorkbenchEvent::ProjectClosed(p) => wit_events::Event::Other(wit_types::Extension {
             kind: "project-closed".into(),
             data: serde_json::to_string(&p).expect("path serializes"),
