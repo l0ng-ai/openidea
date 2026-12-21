@@ -376,6 +376,8 @@ export const commands = {
 	agentSkillsSetMode: (name: string, scope: McpScope, mode: AgentSkillMode) => typedError<AgentSkillState_Serialize[], IdeError>(__TAURI_INVOKE("agent_skills_set_mode", { name, scope, mode })),
 	/**  Stages client-uploaded attachment bytes into a read-only folder on the project host. */
 	agentStageAttachment: (task: string | null, name: string, dataBase64: string) => typedError<AgentStagedAttachment, IdeError>(__TAURI_INVOKE("agent_stage_attachment", { task, name, dataBase64 })),
+	/**  Reads and runs Claude Code's status line on the project host. */
+	agentStatusline: (taskId: string, requestId: RequestId) => typedError<AgentStatusline, IdeError>(__TAURI_INVOKE("agent_statusline", { taskId, requestId })),
 	/**  Stops one of the task's background tasks. */
 	agentStopBackground: (task: string, background: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_stop_background", { task, background })),
 	/**
@@ -5833,6 +5835,8 @@ export type AgentSettings_Deserialize = {
 	showUsageLimits?: boolean,
 	/**  What the session has cost so far, as the agent reports it. */
 	showCost?: boolean,
+	/**  Run the statusLine command from Claude Code settings and show its output. */
+	showClaudeStatusLine?: boolean,
 	/**  Streaming text is revealed at a steady pace rather than chunk by chunk. */
 	smoothText?: boolean,
 	/**  Conversations and the composer expand to the full width of the pane instead of staying in a centred column. */
@@ -5945,6 +5949,8 @@ export type AgentSettings_Serialize = {
 	showUsageLimits: boolean,
 	/**  What the session has cost so far, as the agent reports it. */
 	showCost: boolean,
+	/**  Run the statusLine command from Claude Code settings and show its output. */
+	showClaudeStatusLine: boolean,
 	/**  Streaming text is revealed at a steady pace rather than chunk by chunk. */
 	smoothText: boolean,
 	/**  Conversations and the composer expand to the full width of the pane instead of staying in a centred column. */
@@ -6222,6 +6228,11 @@ export type AgentStatus =
 "ready" | "failed" | 
 /**  The account's usage limit was reached; the conversation can go on once it resets. */
 "limited" | "archived";
+
+export type AgentStatusline = {
+	text: string | null,
+	refreshIntervalSeconds: number | null,
+};
 
 /**  What a subagent is doing, as its parent reports it. */
 export type AgentSubagentStatus = "running" | 
