@@ -495,7 +495,8 @@ export const commands = {
 	androidPreviewInstallEngine: (reinstall: boolean, request: RequestId, onEvent: Channel<InstallEvent>) => typedError<AndroidPreviewStatus, IdeError>(__TAURI_INVOKE("android_preview_install_engine", { reinstall, request, onEvent })),
 	/**
 	 *  Discovers Jetpack Compose `@Preview` functions (including Multipreview expansions and `@file:JvmName`)
-	 *  in a Kotlin file by compiling on demand via Gradle and scanning compiled `.class` bytecode with ASM.
+	 *  in a Kotlin file in pure Rust without spawning a JVM worker: falls back to source scanning before
+	 *  the first compile and scans compiled `.class` bytecode directly once class outputs exist.
 	 */
 	androidPreviewListPreviews: (request: RequestId, req: AndroidPreviewListRequest) => typedError<AndroidPreviewListResult, IdeError>(__TAURI_INVOKE("android_preview_list_previews", { request, req })),
 	/**
@@ -7750,6 +7751,11 @@ export type Breakpoint = {
 	hitCondition: string | null,
 	/**  Logpoint message; when set the breakpoint logs instead of suspending. */
 	logMessage: string | null,
+	/**
+	 *  Suspend only the thread that hit it (IDEA's "Suspend: Thread"), sent as the
+	 *  `suspendPolicy: "thread"` extension java-analyzer honours; others suspend every thread.
+	 */
+	suspendThread?: boolean,
 	enabled: boolean,
 };
 
