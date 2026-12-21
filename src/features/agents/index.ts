@@ -124,6 +124,7 @@ import {
 import { useTaskListOptions } from "./taskListOptions";
 import { sortTasksBy } from "./storeOrganize";
 import { installReadAloud } from "./readAloud";
+import { useTaskSwitcher } from "./taskSwitcher/switcherStore";
 import { replyActions } from "./replyActions";
 import { copyImageAction } from "./imageActions";
 import { watchTaskbarFlash } from "./taskbarFlash";
@@ -296,6 +297,13 @@ export function activate(): () => void {
       component: lazyWhen(
         () => useAgents((s) => s.importOpen),
         () => import("./ImportSessionsDialog").then((m) => m.ImportSessionsOverlay),
+      ),
+    }),
+    registerOverlay({
+      id: "agents.taskSwitcher",
+      component: lazyWhen(
+        () => useTaskSwitcher((s) => s.open),
+        () => import("./taskSwitcher/TaskSwitcher").then((m) => m.TaskSwitcherOverlay),
       ),
     }),
     registerOverlay({
