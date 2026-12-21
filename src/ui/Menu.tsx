@@ -18,8 +18,11 @@ import { create } from "zustand";
 import { useFormFactor } from "@/platform/formFactor";
 import { getAction, isActionEnabled, isActionVisible, executeActionFrom, actionToggled } from "@/platform/actions";
 import { getContext, useContextKeys, type ContextKeys } from "@/platform/context";
-import { hasPrimaryModifier, shortcutLabel } from "@/platform/keymap";
+import { hasPrimaryModifier, isModifiedCharacter, registerKeyClaim, shortcutLabel } from "@/platform/keymap";
 import { Icon, type IconName } from "./icons";
+import { HighlightedText } from "./HighlightedText";
+import { wordMatch } from "./match";
+import { SpeedSearchQuery } from "./SpeedSearchQuery";
 import { focusedPopupDocument, PopupDocument } from "./popupDocument";
 import { PickerPopup } from "./PickerPopup";
 import { tooltipAttrs } from "./Tooltip";
@@ -31,7 +34,16 @@ import { isSubmenuAim, type MenuPointer } from "./menuAim";
 
 export type MenuItem =
   | { kind: "separator" }
-  | { kind: "header"; label: string; asTitle?: boolean; verbatim?: boolean }
+  | {
+      kind: "header";
+      label: string;
+      asTitle?: boolean;
+      verbatim?: boolean;
+      /**
+       * Stays while a speed search filters the rows, like a title (a context menu's title).
+       */
+      persistent?: boolean;
+    }
   | {
       kind: "action";
       action: string;
@@ -94,6 +106,10 @@ interface Resolved {
   kind: "item" | "separator" | "header" | "title";
   key: string;
   label: string;
+  /**
+   * A header kept while a speed search filters the rows.
+   */
+  persistent?: boolean;
   preserveLabelEnd?: boolean;
   icon?: string;
   shortcut?: string;
@@ -124,6 +140,7 @@ export function resolveMenuItems(items: MenuItem[]): Resolved[] {
         kind: item.asTitle ? "title" : "header",
         key: `h${i}`,
         label: item.verbatim ? item.label : tx(item.label),
+        persistent: item.persistent,
       });
       return;
     }
@@ -180,6 +197,97 @@ function focusMenuItem(item: HTMLButtonElement | null | undefined) {
   }
 }
 
+/**
+ * Rows left by a speed search query: titles, persistent headers and items whose label matches
+ * by substring or word starts (as in IDEA), with their matched label indices by key.
+ */
+function filterMenuRows(resolved: Resolved[], query: string): { rows: Resolved[]; matches: Map<string, number[]> } {
+  const matches = new Map<string, number[]>();
+  if (!query) {
+    return { rows: resolved, matches };
+  }
+  const rows = resolved.filter((row) => {
+    if (row.kind === "title" || row.persistent) {
+      return true;
+    }
+    if (row.kind !== "item") {
+      return false;
+    }
+    const hit = wordMatch(row.label, query);
+    if (hit) {
+      matches.set(row.key, hit);
+    }
+    return hit !== null;
+  });
+  return { rows, matches };
+}
+
+interface MenuLabelTextProps {
+  /**
+   * The row's label.
+   */
+  label: string;
+  /**
+   * Code points kept in the truncatable start of a label whose end stays visible; 0 when not split.
+   */
+  split: number;
+  /**
+   * UTF-16 indices of the label the speed search matched.
+   */
+  matches?: number[];
+}
+
+/**
+ * A row's label text with the characters a speed search matched highlighted. A label split to
+ * keep its end visible highlights each part with the indices that fall in it.
+ */
+function MenuLabelText({ label, split, matches }: MenuLabelTextProps) {
+  if (!split) {
+    return matches ? <HighlightedText text={label} indices={matches} tone="accent" /> : label;
+  }
+  const characters = Array.from(label);
+  const start = characters.slice(0, split).join("");
+  const end = characters.slice(split).join("");
+  return (
+    <>
+      <HighlightedText
+        className={styles.labelStart}
+        text={start}
+        indices={matches?.filter((index) => index < start.length)}
+        tone="accent"
+      />
+      <HighlightedText
+        className={styles.labelEnd}
+        text={end}
+        indices={matches?.filter((index) => index >= start.length).map((index) => index - start.length)}
+        tone="accent"
+      />
+    </>
+  );
+}
+
+interface MenuSpeedSearchProps {
+  /**
+   * Nothing matches the query.
+   */
+  noMatch: boolean;
+  /**
+   * The typed query.
+   */
+  query: string;
+}
+
+/**
+ * The speed search query, shown above the rows while it filters them.
+ */
+function MenuSpeedSearch({ noMatch, query }: MenuSpeedSearchProps) {
+  return (
+    <div className={styles.speedSearch}>
+      <SpeedSearchQuery caret noMatch={noMatch} query={query} iconSize={14} queryClassName={styles.speedQuery} />
+    </div>
+  );
+}
+
 interface MenuListProps {
   items: MenuItem[];
   /** Reserve space for item icons even when an item has none. */
@@ -196,6 +304,11 @@ interface MenuListProps {
    * enabled rows 1–9 and activate one on that digit. Submenus never inherit it.
    */
   numbers?: boolean;
+  /**
+   * Typing filters the rows, as in IDEA's list popups; submenus inherit it. Off, a letter
+   * moves to the next row starting with it.
+   */
+  speedSearch?: boolean;
 }
 
 export function MenuList({
@@ -205,6 +318,7 @@ export function MenuList({
   onCloseLevel,
   autoFocusFirst = true,
   numbers = false,
+  speedSearch = true,
   ...aria
 }: MenuListProps) {
   // Action enablement follows the context keys: opening the menu moves focus
@@ -216,17 +330,27 @@ export function MenuList({
   const title = resolved.find((item) => item.kind === "title")?.label;
   // Shortcuts sit flush right; only when a submenu row also has one do the others leave room for its chevron.
   const shortcutBesideArrow = resolved.some((item) => item.submenu && item.shortcut);
-  // IDEA numeric mnemonics: the first nine selectable rows, in display order.
+  const [query, setQuery] = useState("");
+  // Every index below (active row, open submenu, row refs, mnemonics) addresses the visible rows.
+  const { rows: visible, matches } = filterMenuRows(resolved, query);
+  const noMatch = query !== "" && !visible.some((row) => row.kind === "item");
+  // The query shows below the menu's title, if it starts with one.
+  const leadingHeading = visible[0]?.kind === "title" || !!visible[0]?.persistent;
+  // IDEA numeric mnemonics: the first nine selectable rows, in display order. While a query is
+  // typed, digits extend it, as in IDEA's list popups.
   const numbersOf: Array<number | undefined> = [];
-  if (numbers) {
+  if (numbers && !query) {
     let n = 0;
-    resolved.forEach((r, i) => {
-      if (n < 9 && selectable(r)) numbersOf[i] = ++n;
+    visible.forEach((row, index) => {
+      if (n < 9 && selectable(row)) {
+        numbersOf[index] = ++n;
+      }
     });
   }
   const [active, setActive] = useState(() => (autoFocusFirst && !phone ? resolved.findIndex(selectable) : -1));
   const [openSub, setOpenSubIndex] = useState<number | null>(null);
   const [subAnchor, setSubAnchor] = useState<HTMLElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const hoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const submenuRef = useRef<HTMLDivElement | null>(null);
@@ -238,33 +362,86 @@ export function MenuList({
   const pointerHover = useRef(false);
   // Row the pointer last entered: pointerenter and mouseenter both report it.
   const hovered = useRef(-1);
+  // Key of the row active when typing began: clearing the query returns to it.
+  const activeBeforeSearch = useRef<string | null>(null);
+  // Width when typing began: the menu keeps it while filtering, so rows don't jump as matches go.
+  const [widthBeforeSearch, setWidthBeforeSearch] = useState<number | null>(null);
   const setOpenSub = (i: number | null) => {
     setSubAnchor(i === null ? null : (itemRefs.current[i] ?? null));
     setOpenSubIndex(i);
   };
 
+  const searching = query !== "";
+  const activeKey = visible[active]?.key;
+  // Follows the active row's key too: filtering can move it to another index or element.
   useLayoutEffect(() => {
     if (pointerHover.current) {
       pointerHover.current = false;
       return;
     }
-    if (active >= 0 && openSub === null) focusMenuItem(itemRefs.current[active]);
-  }, [active, openSub]);
+    if (active >= 0 && openSub === null) {
+      focusMenuItem(itemRefs.current[active]);
+    } else if (active < 0 && searching) {
+      // Nothing matches: the menu itself keeps focus, so typing, Backspace and Escape still reach it.
+      menuRef.current?.focus({ preventScroll: true });
+    }
+  }, [active, activeKey, openSub, searching]);
   useEffect(() => () => clearTimeout(hoverTimer.current), []);
+
+  // Keys the global keymap leaves to the menu: ⌥ / AltGr characters (AltGr+L is Ctrl+Alt+L,
+  // Reformat Code) and, while a query is typed, Backspace (the view behind deletes on it).
+  const claimsKey = useEffectEvent(
+    (event: KeyboardEvent) =>
+      event.target instanceof Node &&
+      !!menuRef.current?.contains(event.target) &&
+      (isModifiedCharacter(event) || (searching && event.key === "Backspace")),
+  );
+  useEffect(() => {
+    if (!speedSearch) {
+      return;
+    }
+    return registerKeyClaim((event) => claimsKey(event));
+  }, [speedSearch]);
+
+  /**
+   * Filters the rows by `next`: the first selectable match becomes active, any open submenu
+   * closes. Clearing the query returns to the row that was active before typing began.
+   */
+  const changeQuery = (next: string) => {
+    cancelHover();
+    hovered.current = -1;
+    setOpenSub(null);
+    const nextRows = filterMenuRows(resolved, next).rows;
+    const current = visible[active];
+    if (!query && next) {
+      activeBeforeSearch.current = current?.key ?? null;
+      setWidthBeforeSearch(menuRef.current?.getBoundingClientRect().width ?? null);
+    }
+    if (!next) {
+      setWidthBeforeSearch(null);
+    }
+    const restored = next ? -1 : nextRows.findIndex((row) => row.key === activeBeforeSearch.current && selectable(row));
+    const index = restored >= 0 ? restored : nextRows.findIndex(selectable);
+    if (index >= 0 && nextRows[index] !== current) {
+      nextRows[index]!.onActive?.();
+    }
+    setQuery(next);
+    setActive(index);
+  };
 
   const focusItem = (i: number) => {
     if (i === active && openSub === null) focusMenuItem(itemRefs.current[i]);
     setActive(i);
-    resolved[i]?.onActive?.();
+    visible[i]?.onActive?.();
   };
 
   const move = (delta: number, from = active) => {
-    const n = resolved.length;
+    const n = visible.length;
     if (!n) return;
     let i = from;
     for (let step = 0; step < n; step++) {
       i = (i + delta + n) % n;
-      if (selectable(resolved[i])) {
+      if (selectable(visible[i])) {
         focusItem(i);
         return;
       }
@@ -273,7 +450,7 @@ export function MenuList({
 
   const activate = (i: number, modifiers?: Pick<KeyboardEvent, "metaKey" | "ctrlKey">, openChild = false) => {
     cancelHover();
-    const item = resolved[i];
+    const item = visible[i];
     if (!selectable(item)) return;
     if (item!.submenu && (openChild || !item!.performOnSelect)) {
       setActive(i);
@@ -298,7 +475,7 @@ export function MenuList({
       focusItem(i);
     }
     // A row marked ⋯ opens its submenu from the dots or the keyboard, not by hovering.
-    const next = resolved[i]?.submenu && resolved[i]?.submenuIcon !== "more" ? i : null;
+    const next = visible[i]?.submenu && visible[i]?.submenuIcon !== "more" ? i : null;
     if (immediate) setOpenSub(next);
     else hoverTimer.current = setTimeout(() => setOpenSub(next), next === null ? 200 : 120);
   };
@@ -352,7 +529,7 @@ export function MenuList({
   }, [submenuOpen, document]);
 
   const hover = (i: number, point: MenuPointer) => {
-    const item = resolved[i];
+    const item = visible[i];
     if (phone || !selectable(item) || hovered.current === i) return;
     hovered.current = i;
     recordPointer(point);
@@ -368,7 +545,47 @@ export function MenuList({
   const onKeyDown = (e: ReactKeyboardEvent) => {
     cancelHover();
     pointer.current = previousPointer.current = null;
+    // Keys pressed in a submenu reach this level through the portal: they are that level's.
+    if (!(e.target instanceof Node) || !e.currentTarget.contains(e.target)) {
+      return;
+    }
+    const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
+    const digit = plain && /^[1-9]$/.test(e.key);
+    const mnemonic = digit ? numbersOf.indexOf(Number(e.key)) : -1;
+    if (mnemonic >= 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      activate(mnemonic);
+      return;
+    }
+    // ⌥ (macOS) and AltGr type letters too, e.g. `ą` on a Polish layout.
+    const printable = e.key.length === 1 && (plain || isModifiedCharacter(e.nativeEvent));
+    if (speedSearch && printable && !(e.key === " " && !query)) {
+      changeQuery(query + e.key);
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     switch (e.key) {
+      case "Escape":
+        if (!query) {
+          return;
+        }
+        changeQuery("");
+        break;
+      case "Backspace":
+        if (!query) {
+          return;
+        }
+        // ⌘⌫ erases the query, ⌥⌫ / Ctrl+⌫ its last word, as in a text field.
+        changeQuery(
+          e.metaKey
+            ? ""
+            : e.altKey || e.ctrlKey
+              ? query.replace(/[\p{L}\p{N}_]*[^\p{L}\p{N}_]*$/u, "")
+              : query.slice(0, -1),
+        );
+        break;
       case "ArrowDown":
         move(1);
         break;
@@ -382,7 +599,7 @@ export function MenuList({
         move(-1, 0);
         break;
       case "ArrowRight":
-        if (resolved[active]?.submenu) setOpenSub(active);
+        if (visible[active]?.submenu) setOpenSub(active);
         else return;
         break;
       case "ArrowLeft":
@@ -394,21 +611,16 @@ export function MenuList({
         activate(active, e);
         break;
       default:
-        if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
-          if (numbers && /^[1-9]$/.test(e.key)) {
-            const index = numbersOf.indexOf(Number(e.key));
-            if (index >= 0) {
-              e.preventDefault();
-              e.stopPropagation();
-              activate(index);
-            }
+        if (e.key.length === 1 && plain) {
+          // A digit that numbers no row is left alone.
+          if (numbers && digit) {
             return;
           }
           const ch = e.key.toLowerCase();
-          const n = resolved.length;
+          const n = visible.length;
           for (let s = 1; s <= n; s++) {
             const i = (active + s + n) % n;
-            const r = resolved[i]!;
+            const r = visible[i]!;
             if (selectable(r) && r.label.toLowerCase().startsWith(ch)) {
               focusItem(i);
               break;
@@ -424,9 +636,12 @@ export function MenuList({
 
   return (
     <div
+      ref={menuRef}
       role="menu"
       aria-label={title ?? aria["aria-label"]}
       className={styles.menu}
+      style={searching && widthBeforeSearch ? { minWidth: widthBeforeSearch } : undefined}
+      tabIndex={searching ? -1 : undefined}
       onKeyDown={onKeyDown}
       // A right-click in an open menu does nothing; without this it reaches whatever is under the
       // menu in the component tree, e.g. the title bar's toolbar menu behind File › Open Recent.
@@ -435,18 +650,23 @@ export function MenuList({
         if (e.currentTarget.contains(e.target as Node)) pointerMove({ x: e.clientX, y: e.clientY });
       }}
     >
-      {resolved.map((r, i) => {
+      {searching && !leadingHeading && <MenuSpeedSearch noMatch={noMatch} query={query} />}
+      {visible.map((r, i) => {
         if (r.kind === "separator") return <div key={r.key} role="separator" className={styles.separator} />;
         if (r.kind === "header" || r.kind === "title")
           return (
-            <div key={r.key} role="presentation" className={r.kind === "title" ? styles.title : styles.header}>
-              {r.label}
-            </div>
+            <Fragment key={r.key}>
+              <div role="presentation" className={r.kind === "title" ? styles.title : styles.header}>
+                {r.label}
+              </div>
+              {searching && leadingHeading && i === 0 && <MenuSpeedSearch noMatch={noMatch} query={query} />}
+            </Fragment>
           );
         const hasSub = !!r.submenu;
         const more = hasSub && r.submenuIcon === "more";
         const characters = r.preserveLabelEnd ? Array.from(r.label) : [];
         const split = characters.length > 24 ? characters.length - 12 : 0;
+        const labelMatches = matches.get(r.key);
         return (
           <Fragment key={r.key}>
             <button
@@ -491,14 +711,7 @@ export function MenuList({
                 </span>
               )}
               <span className={clsx(styles.label, split > 0 && styles.splitLabel)} title={r.hint ? undefined : r.label}>
-                {split ? (
-                  <>
-                    <span className={styles.labelStart}>{characters.slice(0, split).join("")}</span>
-                    <span className={styles.labelEnd}>{characters.slice(split).join("")}</span>
-                  </>
-                ) : (
-                  r.label
-                )}
+                <MenuLabelText label={r.label} split={split} matches={labelMatches} />
               </span>
               {r.shortcut && (
                 <span className={styles.shortcut} title={r.shortcut}>
@@ -534,6 +747,7 @@ export function MenuList({
                   <MenuList
                     items={r.submenu!}
                     aria-label={phone ? r.label : undefined}
+                    speedSearch={speedSearch}
                     onDone={onDone}
                     onCloseLevel={() => {
                       setOpenSub(null);
@@ -677,7 +891,7 @@ export function showContextMenu(
     menu: {
       ...position,
       document: doc,
-      items: title ? [{ kind: "header", label: title }, ...items] : items,
+      items: title ? [{ kind: "header", label: title, persistent: true }, ...items] : items,
       title,
       numbers: !!options?.numbers,
       id: ++menuSeq,
