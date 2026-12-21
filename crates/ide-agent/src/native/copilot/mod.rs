@@ -952,7 +952,7 @@ impl CopilotShim {
                 "promptCapabilities": { "image": true, "audio": false, "embeddedContext": true },
                 "mcpCapabilities": { "http": true, "sse": true, "stdio": true },
                 "sessionCapabilities": { "fork": {}, "close": {}, "list": {} },
-                "_meta": { "openidea": { "steer": true, "backgroundTasks": true, "contextUsage": true } },
+                "_meta": { "openidea": { "steer": true, "backgroundTasks": true, "contextUsage": true, "documents": true } },
             },
             "agentInfo": {
                 "name": "copilot",
@@ -2270,7 +2270,23 @@ fn build_prompt_payload(session_id: &str, blocks: &[Value]) -> (String, Vec<Valu
                 }
             }
             Some("resource") => {
-                if let Some(uri) = block.pointer("/resource/uri").and_then(Value::as_str)
+                if let (Some(blob), Some(mime)) = (
+                    block.pointer("/resource/blob").and_then(Value::as_str).filter(|b| !b.is_empty()),
+                    block.pointer("/resource/mimeType").and_then(Value::as_str).filter(|m| !m.is_empty()),
+                ) {
+                    let display_name = block
+                        .pointer("/resource/uri")
+                        .and_then(Value::as_str)
+                        .and_then(file_path_from_uri)
+                        .and_then(|p| Path::new(&p).file_name().and_then(|n| n.to_str()).map(str::to_owned))
+                        .unwrap_or_else(|| "attachment".to_owned());
+                    attachments.push(json!({
+                        "type": "blob",
+                        "data": blob,
+                        "mimeType": mime,
+                        "displayName": display_name,
+                    }));
+                } else if let Some(uri) = block.pointer("/resource/uri").and_then(Value::as_str)
                     && let Some(path) = file_path_from_uri(uri)
                 {
                     let kind = if Path::new(&path).is_dir() { "directory" } else { "file" };

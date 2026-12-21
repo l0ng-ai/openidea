@@ -245,6 +245,11 @@ const STEER_NOW_METHOD: &str = "_openidea/steer_now";
 /// requests `embeddedContext`. Larger files (CSVs, Markdown, logs, large sources) are sent as
 /// `resource_link` references with `mimeType` and `size` so coding agents inspect them on demand.
 const MAX_EMBED: u64 = 32 * 1024;
+/// Maximum audio file size inlined as an ACP `audio` block when `promptCapabilities.audio` is advertised.
+const MAX_AUDIO_INLINE_BYTES: u64 = 10 * 1024 * 1024;
+/// Maximum PDF size inlined as an ACP `resource` blob when native document support is advertised;
+/// larger PDFs stay `resource_link` so agent tools can paginate them on disk.
+const MAX_DOCUMENT_INLINE_BYTES: u64 = 10 * 1024 * 1024;
 /// How long a probe waits for the agent to answer `initialize`.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the session import waits for an ACP agent to start and list its sessions.
@@ -9167,8 +9172,12 @@ impl Task {
     async fn content(&self, live: &Live, prompt: &AgentPrompt) -> Vec<Value> {
         let prepared = if !prompt.files.is_empty() {
             let files: Vec<PathBuf> = prompt.files.iter().map(|f| f.0.clone()).collect();
-            let embedded = live.embedded;
-            tokio::task::spawn_blocking(move || files.iter().map(|f| prepare_file(f, embedded)).collect())
+            let options = PrepareOptions {
+                embedded: live.embedded,
+                audio: live.capabilities.audio,
+                documents: live.capabilities.documents,
+            };
+            tokio::task::spawn_blocking(move || files.iter().map(|f| prepare_file(f, options)).collect())
                 .await
                 .unwrap_or_default()
         } else {
@@ -11362,10 +11371,26 @@ fn asked_questions(params: &Value) -> (Vec<AgentQuestion>, bool) {
     (Vec::new(), false)
 }
 
-/// On-disk metadata and optional embedded text gathered for a referenced file.
+/// Capability flags that govern inline file encoding for a connected agent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PrepareOptions {
+    embedded: bool,
+    audio: bool,
+    documents: bool,
+}
+
+/// Inline representation prepared for a referenced file when the agent supports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PreparedInline {
+    Text(String),
+    Audio { mime_type: &'static str, data: String },
+    Blob { mime_type: &'static str, data: String },
+}
+
+/// On-disk metadata and optional inline payload gathered for a referenced file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct PreparedFile {
-    text: Option<String>,
+    inline: Option<PreparedInline>,
     mime_type: Option<&'static str>,
     size: Option<u64>,
 }
@@ -11415,13 +11440,19 @@ fn blocks(prompt: &AgentPrompt, prepared: &[PreparedFile], editor: Option<String
             Some(p) => p.mime_type,
             None => mime_type_for_path(&f.0),
         };
-        out.push(match file.and_then(|p| p.text.as_deref()) {
-            Some(text) => {
+        out.push(match file.and_then(|p| p.inline.as_ref()) {
+            Some(PreparedInline::Text(text)) => {
                 let mut resource = json!({ "uri": uri, "text": text });
                 if let Some(mime) = mime_type {
                     resource["mimeType"] = json!(mime);
                 }
                 json!({ "type": "resource", "resource": resource })
+            }
+            Some(PreparedInline::Audio { mime_type, data }) => {
+                json!({ "type": "audio", "mimeType": mime_type, "data": data })
+            }
+            Some(PreparedInline::Blob { mime_type, data }) => {
+                json!({ "type": "resource", "resource": { "uri": uri, "mimeType": mime_type, "blob": data } })
             }
             None => {
                 let mut link = json!({ "type": "resource_link", "uri": uri, "name": file_name(&f.0) });
@@ -11577,22 +11608,35 @@ fn is_non_text_mime(mime: &str) -> bool {
         || mime.starts_with("video/")
 }
 
-/// Metadata (MIME type, size) and, when `allow_embed` and small UTF-8 text, inline text for a file.
-fn prepare_file(path: &Path, allow_embed: bool) -> PreparedFile {
+/// Metadata (MIME type, size) and capability-gated inline representation for a referenced file.
+fn prepare_file(path: &Path, options: PrepareOptions) -> PreparedFile {
     let mime_type = mime_type_for_path(path);
     let Ok(meta) = std::fs::metadata(path) else {
-        return PreparedFile { text: None, mime_type, size: None };
+        return PreparedFile { inline: None, mime_type, size: None };
     };
     if !meta.is_file() {
-        return PreparedFile { text: None, mime_type: None, size: None };
+        return PreparedFile { inline: None, mime_type: None, size: None };
     }
     let size = Some(meta.len());
-    let text = if allow_embed && meta.len() <= MAX_EMBED && !mime_type.is_some_and(is_non_text_mime) {
-        std::fs::read(path).ok().and_then(|bytes| String::from_utf8(bytes).ok())
+    let inline = if options.audio
+        && let Some(mime) = mime_type.filter(|m| m.starts_with("audio/"))
+        && meta.len() <= MAX_AUDIO_INLINE_BYTES
+    {
+        std::fs::read(path).ok().filter(|b| !b.is_empty()).map(|bytes| PreparedInline::Audio {
+            mime_type: mime,
+            data: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes),
+        })
+    } else if options.documents && mime_type == Some("application/pdf") && meta.len() <= MAX_DOCUMENT_INLINE_BYTES {
+        std::fs::read(path).ok().filter(|b| !b.is_empty()).map(|bytes| PreparedInline::Blob {
+            mime_type: "application/pdf",
+            data: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes),
+        })
+    } else if options.embedded && meta.len() <= MAX_EMBED && !mime_type.is_some_and(is_non_text_mime) {
+        std::fs::read(path).ok().and_then(|bytes| String::from_utf8(bytes).ok()).map(PreparedInline::Text)
     } else {
         None
     };
-    PreparedFile { text, mime_type, size }
+    PreparedFile { inline, mime_type, size }
 }
 
 /// A task file from before a field existed, with that field's empty value.
@@ -11880,6 +11924,8 @@ fn capabilities_of(init: &acp::Negotiated) -> (AgentCapabilities, bool) {
         background_tasks: meta("/openidea/backgroundTasks"),
         context_usage: meta("/openidea/contextUsage"),
         usage_limits: false,
+        audio: init.prompt("audio"),
+        documents: init.prompt("documents") || meta("/openidea/documents"),
     };
     (capabilities, init.prompt("embeddedContext"))
 }

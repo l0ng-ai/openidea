@@ -51,6 +51,14 @@ pub struct AgentCapabilities {
     #[serde(default, skip_serializing_if = "is_false")]
     #[specta(optional)]
     pub usage_limits: bool,
+    /// Audio in messages (`promptCapabilities.audio`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[specta(optional)]
+    pub audio: bool,
+    /// Native document attachments (e.g. PDF document blocks or document blobs).
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[specta(optional)]
+    pub documents: bool,
 }
 
 /// Why `AgentManager` is shutting down its live tasks.

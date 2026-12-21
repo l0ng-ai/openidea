@@ -188,6 +188,7 @@ impl Negotiated {
             "promptCapabilities": {
                 "image": has(prompt, "image"),
                 "audio": has(prompt, "audio"),
+                "documents": has(prompt, "documents"),
                 "embeddedContext": has(prompt, "embeddedContext"),
             },
             "mcpCapabilities": { "http": has(mcp, "http"), "sse": false, "stdio": has(mcp, "stdio") },
