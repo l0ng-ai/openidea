@@ -103,7 +103,7 @@ fn php_namespace_is_escaped_in_json() {
 
 #[test]
 fn android_empty_activity_tree() {
-    let read = |dir: &Path, path: &str| std::fs::read_to_string(dir.join(path)).unwrap();
+    let read = |dir: &Path, path: &str| std::fs::read_to_string(dir.join(path)).unwrap().replace("\r\n", "\n");
     let (_tmp, dir) = create_template("android", "My Application", &[("jdk", "/opt/jdk-17")]);
     let src = "app/src/main/java/com/example/myapplication";
     let files = tree(&dir);
