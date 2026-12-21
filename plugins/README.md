@@ -456,6 +456,19 @@ are always available. Calling a gated function without its capability returns
 API 1.26.0 is in development on `main`. Use `engines.openidea = "^1.26"` and the
 matching SDK. Plugins for 1.25 and earlier keep working.
 
+Use `host::begin_detached_task("build", "Build")?` (`tasks.begin-detached`)
+in a window command to show progress across calls. Store the `Task` in the
+plugin, call `report` from a timer or event handler, and drop the handle when
+the job finishes. The task stays in its original window. It prevents idle
+reclaim, including cleanup of the plugin's child processes, without extending
+the time or CPU budget of any call.
+
+Cancel sets `is_cancelled()` and sends the plugin an `Event::Other` with kind
+`task-cancelled` and the id as a JSON string. Stop the job and drop the handle.
+Cancellation releases the idle pin immediately. Closing the window or stopping
+the plugin ends the task. No capability is needed. Up to four detached tasks
+may be open per plugin, with distinct ids of 1–128 bytes.
+
 [`host::pick_search`](#searching-beyond-a-fixed-list-api-126) keeps one native
 picker open while the plugin looks up additional pages of candidates.
 
@@ -1275,6 +1288,7 @@ then run `openidea-plugin check`.
 | `host::subscribe(kind)`                                                                                        | `events.subscribe`                           | For the session, across idle reclaim (an event activates the plugin). Or declare `on-event:<kind>`.                                                                                                                                                                                                                                                                                                                                         |
 | `host::call_budget()` → `CallBudget`                                                                           | `call-budget.remaining`                      | API 1.26. Whole milliseconds left for the answer and for execution. Reading the clock never extends a deadline. No capability required.                                                                                                                                                                                                                                                                                                     |
 | `host::begin_task(title, cancellable)` → `Task`                                                                | `tasks.begin`                                | Shown with the background tasks; `report`, `is_cancelled`; the call may run 60 s instead of 5 s while it is open; dropping it ends it.                                                                                                                                                                                                                                                                                                      |
+| `host::begin_detached_task(id, title)` → `Result<Task, Error>`                                                 | `tasks.begin-detached`                       | API 1.26. Cancellable progress across calls in the original window.                                                                                                                                                                                                                                                                                                                                                                         |
 | `host::storage::{get, set, delete, keys}`                                                                      | `storage`                                    | Survives restarts; the instance's memory does not. Deleted on uninstall.                                                                                                                                                                                                                                                                                                                                                                    |
 | `host::set_status_item(id, item)`, `remove_status_item`                                                        | `ui`                                         | `text`, `tooltip`, `command` (one of yours, run on click); at most 8; kept while the plugin is idle.                                                                                                                                                                                                                                                                                                                                        |
 | `host::set_window_status_item(id, item)`, `remove_window_status_item(id)`                                      | `ui.{set,remove}-window-status-item`         | API 1.4: window-only override; removed on window close or plugin stop; removing falls back to the global item. Click runs its command in that window.                                                                                                                                                                                                                                                                                       |
