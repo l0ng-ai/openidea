@@ -1401,6 +1401,14 @@ pub struct GitActionContext {
     pub branch: Option<GitActionBranch>,
 }
 
+/// A Git commit selected when a `git.log.context` command was invoked (API 1.26).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitActionCommit {
+    pub repository: String,
+    pub hash: String,
+    pub subject: String,
+}
+
 /// A native comparison of two full commit object IDs in a Git repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RevisionComparison {

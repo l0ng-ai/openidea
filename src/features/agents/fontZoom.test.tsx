@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { AgentEntry, AgentTask } from "@/bindings";
@@ -573,7 +573,25 @@ describe("Agent chat font size zoom", () => {
     expect(within(indicator).getByRole("status")).toHaveTextContent("Font size: 17 px");
     expect(within(indicator).getByRole("button", { name: "Open Agent Settings" })).toBeTruthy();
 
-    fireEvent.click(within(indicator).getByRole("button", { name: "Reset Font Size" }));
+    // Clicking the gear button jumps straight to the Font section on Agents › General (`agents.chat#font`).
+    const settingsOpened: unknown[] = [];
+    const { registerActions } = await import("@/platform/actions");
+    const unregisterSettings = registerActions([
+      { id: "file.settings", title: "Settings", run: ({ arg }) => void settingsOpened.push(arg) },
+    ]);
+    try {
+      fireEvent.click(within(indicator).getByRole("button", { name: "Open Agent Settings" }));
+      await waitFor(() => expect(settingsOpened).toEqual(["agents.chat#font"]));
+      expect(within(session).queryByRole("group", { name: "Agent font size" })).toBeNull();
+    } finally {
+      unregisterSettings();
+    }
+
+    fireEvent.wheel(stream, { ctrlKey: true, deltaY: -100 });
+    const zoomedIndicator = within(session).getByRole("group", { name: "Agent font size" });
+    expect(within(zoomedIndicator).getByRole("status")).toHaveTextContent("Font size: 18 px");
+
+    fireEvent.click(within(zoomedIndicator).getByRole("button", { name: "Reset Font Size" }));
     expect(useAgentFontZoom.getState().bySurface["docked:agent:t1"]).toBeUndefined();
     expect(session.style.getPropertyValue("--agent-font-zoom")).toBe("0px");
     expect(within(session).queryByRole("group", { name: "Agent font size" })).toBeNull();

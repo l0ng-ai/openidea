@@ -43,6 +43,8 @@
   grid-template-columns: repeat(auto-fit, minmax(min(245px, 100%), 1fr));
 }
 
+
+
 @container settings-content (max-width: 440px) {
   section .textRow[class] {
     grid-template-columns: minmax(0, 1fr);

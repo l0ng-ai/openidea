@@ -2279,7 +2279,7 @@ export const commands = {
 } | null, paths: string[] | null, settingsScope: "global" | "project" | null, commandChain: string[] | null, request: number | null) => typedError<string | null, IdeError>(__TAURI_INVOKE("plugin_run_command", { pluginId, commandId, arg, editor, paths, settingsScope, commandChain, request })),
 	/**  Completions for a field of a plugin's own run configuration (API 1.18). */
 	pluginRunConfigurationComplete: (configId: string, field: string, text: string, caret: number) => typedError<RunConfigCompletion[], IdeError>(__TAURI_INVOKE("plugin_run_configuration_complete", { configId, field, text, caret })),
-	/**  Runs a declared Git menu command with the menu's repository and branch snapshot. */
+	/**  Runs a declared Git menu command with the menu's repository, branch, or commit snapshot. */
 	pluginRunGitCommand: (pluginId: string, commandId: string, context: GitActionContext, editor: {
 	path: string,
 	language: string,
@@ -12918,9 +12918,16 @@ export type GitActionBranch = {
 	remote: boolean,
 };
 
+export type GitActionCommit = {
+	repository: string,
+	hash: string,
+	subject: string,
+};
+
 export type GitActionContext = {
 	repositories: string[],
 	branch: GitActionBranch | null,
+	commits?: GitActionCommit[],
 };
 
 export type GitAnnotateMovement = "none" | "withinFile" | "acrossFiles";

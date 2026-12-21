@@ -17,6 +17,15 @@ impl Plugin for Fixture {
             host::open_revision_comparison(&comparison)?;
             return Ok(None);
         }
+        if id == "commits" {
+            let repos = ctx.git_action_context().map(|c| c.repositories.join(",")).unwrap_or_default();
+            let commits: Vec<_> = ctx
+                .git_action_commits()
+                .into_iter()
+                .map(|c| format!("{}@{}={}", c.repository, c.hash, c.subject))
+                .collect();
+            return Ok(Some(format!("{repos}|{}", commits.join(";"))));
+        }
         if id != "branch" {
             return Err(Error::NotFound(id.into()));
         }

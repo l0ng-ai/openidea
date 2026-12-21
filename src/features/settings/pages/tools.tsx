@@ -5,6 +5,7 @@
  */
 
 import { FontPicker } from "../components/FontPicker";
+import { useSettingFocus } from "../components/settingFocus";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { quotePath } from "@/platform/commandLine";
@@ -304,6 +305,7 @@ function TerminalOptions() {
 }
 
 function TerminalFont() {
+  const sectionRef = useRef<HTMLDivElement>(null);
   const [useEditor, setUseEditor] = useSetting<boolean>("terminal.useEditorFont");
   const [family, setFamily] = useSetting<string>("terminal.fontFamily");
   const [size, setSize] = useSetting<number>("terminal.fontSize");
@@ -319,8 +321,18 @@ function TerminalFont() {
   const monoMatched = useLabelMatch("Show only monospaced fonts");
   const [monoSetting, setMonoOnly] = useSetting<boolean>("editor.onlyMonospacedFonts");
   const monoOnly = monoSetting !== false;
+
+  useSettingFocus(
+    "font",
+    sectionRef,
+    (root) =>
+      useEditor
+        ? root.querySelector<HTMLElement>('input[type="checkbox"]:not(:disabled)')
+        : root.querySelector<HTMLElement>("[data-terminal-font-size] input:not(:disabled)"),
+  );
+
   return (
-    <>
+    <div ref={sectionRef}>
       <div className={clsx(styles.inlineRow, matched && styles.matched)}>
         <Checkbox checked={useEditor} onChange={setUseEditor} label={<SearchLabel text="Use editor font" />} />
         <span className={styles.note}>
@@ -362,17 +374,19 @@ function TerminalFont() {
         </Row>
       </div>
       <div className={terminalStyles.metrics}>
-        <Row label="Size" disabled={useEditor}>
-          <NumberInput
-            value={useEditor ? editorSize : size}
-            onChange={setSize}
-            {...L.terminalFontSize}
-            step={1}
-            unit="px"
-            disabled={useEditor}
-            aria-label="Terminal font size"
-          />
-        </Row>
+        <div data-terminal-font-size="">
+          <Row label="Size" disabled={useEditor}>
+            <NumberInput
+              value={useEditor ? editorSize : size}
+              onChange={setSize}
+              {...L.terminalFontSize}
+              step={1}
+              unit="px"
+              disabled={useEditor}
+              aria-label="Terminal font size"
+            />
+          </Row>
+        </div>
         <Row label="Line height">
           <NumberInput
             value={lineHeight}
@@ -392,7 +406,7 @@ function TerminalFont() {
           />
         </Row>
       </div>
-    </>
+    </div>
   );
 }
 
@@ -400,6 +414,7 @@ function TerminalFont() {
 // Agents › Chat
 
 function ChatTextFont() {
+  const rootRef = useRef<HTMLDivElement>(null);
   const [useUi, setUseUi] = useSetting<boolean>("agents.chatUseUiFont");
   const [family, setFamily] = useSetting<string>("agents.chatFontFamily");
   const [fallback, setFallback] = useSetting<string>("agents.chatFontFallback");
@@ -417,8 +432,19 @@ function ChatTextFont() {
         size: DEFAULT_SETTINGS.appearance.uiFontSize,
       };
   const matched = useLabelMatch("Use interface font");
+
+  useSettingFocus(
+    "font",
+    rootRef,
+    (root) =>
+      useUi
+        ? root.querySelector<HTMLElement>('input[type="checkbox"]')
+        : root.querySelector<HTMLElement>('input[aria-label="Chat font size"]'),
+    (root) => root.closest("section") ?? root,
+  );
+
   return (
-    <>
+    <div ref={rootRef}>
       <div className={clsx(styles.inlineRow, matched && styles.matched)}>
         <Checkbox checked={useUi} onChange={setUseUi} label={<SearchLabel text="Use interface font" />} />
         <span className={styles.note}>
@@ -461,7 +487,7 @@ function ChatTextFont() {
           />
         </Row>
       </div>
-    </>
+    </div>
   );
 }
 

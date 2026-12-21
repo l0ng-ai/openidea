@@ -1757,6 +1757,33 @@ impl invocation::HostInvocation for StoreData {
         }))
     }
 
+    fn git_action_commits(
+        &mut self,
+        _this: Resource<InvocationRes>,
+    ) -> wasmtime::Result<Vec<invocation::GitActionCommit>> {
+        if self.require(Capability::VcsRead).is_err()
+            || self.host.require_api("invocation.git-action-commits", 26).is_err()
+        {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .invocation
+            .git_action
+            .as_ref()
+            .map(|context| {
+                context
+                    .commits
+                    .iter()
+                    .map(|commit| invocation::GitActionCommit {
+                        repository: commit.repository.clone(),
+                        hash: commit.hash.clone(),
+                        subject: commit.subject.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
     fn drop(&mut self, rep: Resource<InvocationRes>) -> wasmtime::Result<()> {
         // Owned by the host for the duration of the call.
         let _ = rep;
