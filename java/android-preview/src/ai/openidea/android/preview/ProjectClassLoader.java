@@ -5,17 +5,23 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.zip.ZipFile;
 import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.Label;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.commons.ClassRemapper;
 import org.objectweb.asm.commons.Remapper;
 
@@ -43,6 +49,7 @@ public final class ProjectClassLoader extends URLClassLoader {
         "com.android.resources.",
         "dalvik.",
         "libcore.",
+        "ai.openidea.android.preview.",
     };
 
     private final List<Path> acceptedEntries;
@@ -61,8 +68,23 @@ public final class ProjectClassLoader extends URLClassLoader {
         this.rClassRegistry = rClassRegistry;
     }
 
-    public static ProjectClassLoader create(
-            List<Path> rawClasspath, RClassRegistry rClassRegistry, ClassLoader parent) throws IOException {
+    /**
+     * Pre-filtered classpath URLs and stub diagnostics so creating per-render or per-session
+     * {@link ProjectClassLoader} instances never re-opens hundreds of classpath jars via ZipFile.
+     */
+    public static final class FilteredClasspath {
+        private final URL[] urls;
+        private final List<Path> acceptedEntries;
+        private final List<Path> filteredStubEntries;
+
+        private FilteredClasspath(URL[] urls, List<Path> acceptedEntries, List<Path> filteredStubEntries) {
+            this.urls = urls;
+            this.acceptedEntries = Collections.unmodifiableList(acceptedEntries);
+            this.filteredStubEntries = Collections.unmodifiableList(filteredStubEntries);
+        }
+    }
+
+    public static FilteredClasspath filterClasspath(List<Path> rawClasspath) throws IOException {
         List<Path> accepted = new ArrayList<>();
         List<Path> filtered = new ArrayList<>();
         List<URL> urls = new ArrayList<>();
@@ -86,7 +108,18 @@ public final class ProjectClassLoader extends URLClassLoader {
                 urls.add(normalized.toUri().toURL());
             }
         }
-        return new ProjectClassLoader(urls.toArray(new URL[0]), parent, accepted, filtered, rClassRegistry);
+        return new FilteredClasspath(urls.toArray(new URL[0]), accepted, filtered);
+    }
+
+    public static ProjectClassLoader create(
+            FilteredClasspath filtered, RClassRegistry rClassRegistry, ClassLoader parent) {
+        return new ProjectClassLoader(
+                filtered.urls.clone(), parent, filtered.acceptedEntries, filtered.filteredStubEntries, rClassRegistry);
+    }
+
+    public static ProjectClassLoader create(
+            List<Path> rawClasspath, RClassRegistry rClassRegistry, ClassLoader parent) throws IOException {
+        return create(filterClasspath(rawClasspath), rClassRegistry, parent);
     }
 
     /**
@@ -207,8 +240,33 @@ public final class ProjectClassLoader extends URLClassLoader {
         }
     }
 
+    private static final String GAP_WORKER_CLASS = "androidx.recyclerview.widget.GapWorker";
+    private static final String FONTS_CONTRACT_COMPAT_CLASS = "androidx.core.provider.FontsContractCompat";
+    private static final String JB_PREVIEW_PARAM_PROVIDER_INTERNAL =
+            "org/jetbrains/compose/ui/tooling/preview/PreviewParameterProvider";
+    private static final String ANDROIDX_PREVIEW_PARAM_PROVIDER_INTERNAL =
+            "androidx/compose/ui/tooling/preview/PreviewParameterProvider";
+    private static final byte[] JB_PREVIEW_PARAM_PROVIDER_BYTES =
+            JB_PREVIEW_PARAM_PROVIDER_INTERNAL.getBytes(StandardCharsets.UTF_8);
+
     @Override
     protected Class<?> findClass(String name) throws ClassNotFoundException {
+        if (GAP_WORKER_CLASS.equals(name)) {
+            Class<?> patched = definePatchedGapWorker(name);
+            if (patched != null) {
+                return patched;
+            }
+        } else if (FONTS_CONTRACT_COMPAT_CLASS.equals(name)) {
+            Class<?> patched = definePatchedFontsContractCompat(name);
+            if (patched != null) {
+                return patched;
+            }
+        } else if (shouldTransformProjectClass(name)) {
+            Class<?> transformed = defineTransformedProjectClass(name);
+            if (transformed != null) {
+                return transformed;
+            }
+        }
         try {
             return super.findClass(name);
         } catch (ClassNotFoundException e) {
@@ -220,6 +278,202 @@ public final class ProjectClassLoader extends URLClassLoader {
             }
             throw e;
         }
+    }
+
+    private static boolean shouldTransformProjectClass(String name) {
+        return !name.startsWith("kotlin.")
+                && !name.startsWith("kotlinx.")
+                && !name.startsWith("androidx.")
+                && !name.startsWith("com.google.")
+                && !name.startsWith("org.jetbrains.")
+                && !name.startsWith("io.ktor.")
+                && !name.startsWith("coil3.")
+                && !name.startsWith("ai.openidea.");
+    }
+
+    /**
+     * Single-pass ASM transform for project classes:
+     * 1. Injects cooperative timeout checks ({@link RenderWatchdog#check()}) at method entries
+     *    and loop back-edges so infinite loops abort cleanly without killing the JVM worker.
+     * 2. Remaps JetBrains Compose Multiplatform {@code PreviewParameterProvider} references to
+     *    AndroidX {@code PreviewParameterProvider} when present.
+     */
+    private Class<?> defineTransformedProjectClass(String name) {
+        String resource = name.replace('.', '/') + ".class";
+        URL url = findResource(resource);
+        if (url == null) {
+            return null;
+        }
+        try (InputStream in = url.openStream()) {
+            byte[] raw = in.readAllBytes();
+            boolean needsKmpRemap = containsBytes(raw, JB_PREVIEW_PARAM_PROVIDER_BYTES);
+            ClassReader reader = new ClassReader(raw);
+            ClassWriter writer = new ClassWriter(reader, 0);
+            ClassVisitor visitor = new ClassVisitor(Opcodes.ASM9, writer) {
+                @Override
+                public MethodVisitor visitMethod(
+                        int access, String mName, String descriptor, String signature, String[] exceptions) {
+                    MethodVisitor mv = super.visitMethod(access, mName, descriptor, signature, exceptions);
+                    if (mv == null
+                            || "<clinit>".equals(mName)
+                            || "<init>".equals(mName)
+                            || (access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) != 0) {
+                        return mv;
+                    }
+                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                        private final Set<Label> visitedLabels = new HashSet<>();
+
+                        @Override
+                        public void visitCode() {
+                            super.visitCode();
+                            super.visitMethodInsn(
+                                    Opcodes.INVOKESTATIC,
+                                    "ai/openidea/android/preview/RenderWatchdog",
+                                    "check",
+                                    "()V",
+                                    false);
+                        }
+
+                        @Override
+                        public void visitLabel(Label label) {
+                            visitedLabels.add(label);
+                            super.visitLabel(label);
+                        }
+
+                        @Override
+                        public void visitJumpInsn(int opcode, Label label) {
+                            if (visitedLabels.contains(label)) {
+                                super.visitMethodInsn(
+                                        Opcodes.INVOKESTATIC,
+                                        "ai/openidea/android/preview/RenderWatchdog",
+                                        "check",
+                                        "()V",
+                                        false);
+                            }
+                            super.visitJumpInsn(opcode, label);
+                        }
+                    };
+                }
+            };
+            if (needsKmpRemap) {
+                Remapper remapper = new Remapper() {
+                    @Override
+                    public String map(String internalName) {
+                        if (JB_PREVIEW_PARAM_PROVIDER_INTERNAL.equals(internalName)) {
+                            return ANDROIDX_PREVIEW_PARAM_PROVIDER_INTERNAL;
+                        }
+                        return internalName;
+                    }
+                };
+                visitor = new ClassRemapper(visitor, remapper);
+            }
+            reader.accept(visitor, 0);
+            byte[] bytes = writer.toByteArray();
+            return defineClass(name, bytes, 0, bytes.length);
+        } catch (Throwable t) {
+            System.err.println("[preview] Failed to transform project class " + name + ": " + t);
+            return null;
+        }
+    }
+
+    /**
+     * No-ops RecyclerView's {@code GapWorker.run()} and {@code postFromTraversal(...)} so
+     * preview sessions never leak background prefetch threads inside layoutlib.
+     */
+    private Class<?> definePatchedGapWorker(String name) {
+        String resource = name.replace('.', '/') + ".class";
+        URL url = findResource(resource);
+        if (url == null) {
+            return null;
+        }
+        try (InputStream in = url.openStream()) {
+            ClassReader reader = new ClassReader(in);
+            ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+            ClassVisitor cv = new ClassVisitor(Opcodes.ASM9, writer) {
+                @Override
+                public MethodVisitor visitMethod(
+                        int access, String methodName, String descriptor, String signature, String[] exceptions) {
+                    MethodVisitor mv = super.visitMethod(access, methodName, descriptor, signature, exceptions);
+                    boolean isRun = "run".equals(methodName) && "()V".equals(descriptor);
+                    boolean isPost = "postFromTraversal".equals(methodName) && descriptor.endsWith(")V");
+                    if (!isRun && !isPost) {
+                        return mv;
+                    }
+                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                        @Override
+                        public void visitCode() {
+                            super.visitCode();
+                            mv.visitInsn(Opcodes.RETURN);
+                        }
+                    };
+                }
+            };
+            reader.accept(cv, 0);
+            byte[] bytes = writer.toByteArray();
+            return defineClass(name, bytes, 0, bytes.length);
+        } catch (Throwable t) {
+            System.err.println("[preview] Failed to patch GapWorker: " + t);
+            return null;
+        }
+    }
+
+    /**
+     * No-ops {@code FontsContractCompat.requestFont(...)} void overloads so downloadable font
+     * IPC calls degrade gracefully instead of crashing inside layoutlib.
+     */
+    private Class<?> definePatchedFontsContractCompat(String name) {
+        String resource = name.replace('.', '/') + ".class";
+        URL url = findResource(resource);
+        if (url == null) {
+            return null;
+        }
+        try (InputStream in = url.openStream()) {
+            ClassReader reader = new ClassReader(in);
+            ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+            ClassVisitor cv = new ClassVisitor(Opcodes.ASM9, writer) {
+                @Override
+                public MethodVisitor visitMethod(
+                        int access, String methodName, String descriptor, String signature, String[] exceptions) {
+                    MethodVisitor mv = super.visitMethod(access, methodName, descriptor, signature, exceptions);
+                    if (!"requestFont".equals(methodName) || !descriptor.endsWith(")V")) {
+                        return mv;
+                    }
+                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                        @Override
+                        public void visitCode() {
+                            super.visitCode();
+                            mv.visitInsn(Opcodes.RETURN);
+                        }
+                    };
+                }
+            };
+            reader.accept(cv, 0);
+            byte[] bytes = writer.toByteArray();
+            return defineClass(name, bytes, 0, bytes.length);
+        } catch (Throwable t) {
+            System.err.println("[preview] Failed to patch FontsContractCompat: " + t);
+            return null;
+        }
+    }
+
+    private static boolean containsBytes(byte[] haystack, byte[] needle) {
+        if (needle.length == 0 || haystack.length < needle.length) {
+            return false;
+        }
+        byte first = needle[0];
+        int limit = haystack.length - needle.length;
+        outer: for (int i = 0; i <= limit; i++) {
+            if (haystack[i] != first) {
+                continue;
+            }
+            for (int j = 1; j < needle.length; j++) {
+                if (haystack[i + j] != needle[j]) {
+                    continue outer;
+                }
+            }
+            return true;
+        }
+        return false;
     }
 
     @Override
