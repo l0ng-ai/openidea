@@ -157,5 +157,16 @@ for (const theme of ["light", "dark"] as const) {
     await remove.getByRole("button", { name: "Cancel" }).click();
     await url.fill("https://other.example.org");
     await expect(testConnection).toBeDisabled();
+    // Adding a LAN HTTP provider accepts private-network HTTP URLs and rejects public HTTP URLs.
+    await settings.getByRole("button", { name: "Add Provider", exact: true }).click();
+    await dialog.getByRole("button", { name: "Preset" }).click();
+    await page.getByRole("option", { name: "vLLM" }).click();
+    await dialog.getByRole("button", { name: "Add", exact: true }).click();
+    await url.fill("http://external.example:8000/v1");
+    await expect(settings.getByRole("alert")).toContainText("Use HTTPS or local/LAN HTTP");
+    await expect(testConnection).toBeDisabled();
+    await url.fill("http://192.168.1.100:8000/v1");
+    await expect(settings.getByRole("alert")).toHaveCount(0);
+    await expect(testConnection).toBeEnabled();
   });
 }

@@ -2886,8 +2886,9 @@ impl HostApi for PluginApi {
         key: String,
         path: &str,
         review: &ide_plugin::DiffReview,
+        standalone: bool,
     ) -> Result<String, HostError> {
-        self.shared.register_diff_review(self.id(), client, diff, key, path, review)
+        self.shared.register_diff_review(self.id(), client, diff, key, path, review, standalone)
     }
 
     fn show_diff_review(

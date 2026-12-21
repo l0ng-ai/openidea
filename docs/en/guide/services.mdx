@@ -93,6 +93,8 @@ The image tag is derived from the folder name (`My App` becomes `my-app:latest`)
 
 **Run › Edit Configurations…** has a **Docker** group with three types. Each has a **Server** field that picks the Docker connection. Output goes to the Run tool window.
 
+To list them in **Services**, choose **Add Service › Run Configuration Type › Docker**; running one does not add its type. The state shown there, and the running count on the **Services** button, are those of the `docker` command: a configuration that runs in the background shows **Finished** once its containers have started, and the containers' own state is under their Docker connection.
+
 <AccordionGroup>
   <Accordion title="Dockerfile">
     Builds an image and, with **Run built image** checked, runs a container from it. The container runs in the background by default (**Run in the background (-d)** is checked): building and starting are two separate steps, the Run window keeps the build output, and once the command line returns the container lives in the Docker daemon while the **Services** tool window opens on it with its **Log**. Closing the window or the IDE leaves it running. Uncheck the option to run attached, where **Stop** runs `docker stop`; background containers are stopped from the **Services** tool window.

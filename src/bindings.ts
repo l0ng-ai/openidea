@@ -559,7 +559,7 @@ export const commands = {
 	appUpdateWindowReady: (ready: boolean, systemLocale: string) => typedError<null, IdeError>(__TAURI_INVOKE("app_update_window_ready", { ready, systemLocale })),
 	/**  Applies a (previewed) workspace edit, e.g. after rename confirmation. */
 	applyWorkspaceEdit: (edit: WorkspaceEdit) => typedError<null, IdeError>(__TAURI_INVOKE("apply_workspace_edit", { edit })),
-	/**  ASP.NET Core route sources (controllers, Minimal APIs, Razor Pages) for the request-path index. */
+	/**  Every ASP.NET Core route source of the project, for the request-path index. */
 	aspnetRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("aspnet_route_sources")),
 	/**  `type_name` (at `member`, when given) decompiled to a read-only C# file, or IL with `il`. */
 	assemblyDecompile: (request: RequestId, path: string, typeName: string, member: string | null, il: boolean) => typedError<DecompiledType, IdeError>(__TAURI_INVOKE("assembly_decompile", { request, path, typeName, member, il })),
@@ -707,8 +707,10 @@ export const commands = {
 	 *  or which tool is missing.
 	 */
 	coveragePrepare: (config: RunConfig_Deserialize) => typedError<CoveragePrepared_Serialize, IdeError>(__TAURI_INVOKE("coverage_prepare", { config })),
-	/**  Cucumber feature files and step definition files, for step navigation. */
+	/**  Every Cucumber source of the project (its folder and the content roots outside it). */
 	cucumberSources: () => typedError<StepSource[], IdeError>(__TAURI_INVOKE("cucumber_sources")),
+	/**  The Cucumber sources among `paths`, without walking the project. */
+	cucumberSourcesFor: (paths: string[]) => typedError<StepSource[], IdeError>(__TAURI_INVOKE("cucumber_sources_for", { paths })),
 	dbApplyEdits: (id: string, schema: string, table: string, edits: DbRowEdit[]) => typedError<number | null, IdeError>(__TAURI_INVOKE("db_apply_edits", { id, schema, table, edits })),
 	dbApproveDucklakeSource: (source: DataSource_Deserialize) => typedError<null, IdeError>(__TAURI_INVOKE("db_approve_ducklake_source", { source })),
 	/**  Records the exact helper and destination reviewed in the local data-source dialog. */
@@ -1136,6 +1138,12 @@ export const commands = {
 	findDirs: (query: string, limit: number) => typedError<FileMatch[], IdeError>(__TAURI_INVOKE("find_dirs", { query, limit })),
 	findFiles: (query: string, limit: number) => typedError<FileMatch[], IdeError>(__TAURI_INVOKE("find_files", { query, limit })),
 	findFilesNamed: (name: string) => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("find_files_named", { name })),
+	/**
+	 *  Entries of the library archives among `roots` (`<archive>!`, or a folder inside one such as the
+	 *  JDK's `src.zip!/java.base`) matching a Files query, scored like project files: up to `limit` other
+	 *  files, then up to `limit` `.class` entries.
+	 */
+	findLibraryFiles: (roots: IpcPath[], query: string, limit: number) => typedError<FileMatch[], IdeError>(__TAURI_INVOKE("find_library_files", { roots, query, limit })),
 	findSymbols: (query: string, filter: SymbolFilter, limit: number) => typedError<SymbolMatch[], IdeError>(__TAURI_INVOKE("find_symbols", { query, filter, limit })),
 	/**  Index symbols named exactly one of `names` inside `within` (an agent task's folder). */
 	findSymbolsNamed: (names: string[], within: IpcPath) => typedError<SymbolMatch[], IdeError>(__TAURI_INVOKE("find_symbols_named", { names, within })),
@@ -1200,6 +1208,11 @@ export const commands = {
 	fsFindPackageDir: (roots: string[], name: string, within: string | null) => typedError<string | null, IdeError>(__TAURI_INVOKE("fs_find_package_dir", { roots, name, within })),
 	/**  Whether this host, where the window's file commands run, has a Trash for [`fs_delete`]. */
 	fsHasTrash: () => __TAURI_INVOKE<boolean>("fs_has_trash"),
+	/**
+	 *  Width and height an image file is shown at, from the file's head only; null when the head
+	 *  doesn't tell (SVG, formats not decoded here, damaged files).
+	 */
+	fsImageSize: (path: string) => typedError<[number, number] | null, IdeError>(__TAURI_INVOKE("fs_image_size", { path })),
 	/**
 	 *  Opens a project file with its default application (Office, PDF readers). The checks run here,
 	 *  in the backend, instead of widening the webview's opener permissions: the window must be a
@@ -1677,7 +1690,10 @@ export const commands = {
 	 */
 	lspResolveLibrarySource: (path: string) => typedError<LibrarySourceDocument, IdeError>(__TAURI_INVOKE("lsp_resolve_library_source", { path })),
 	lspRestart: (server: ServerId) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_restart", { server })),
-	/**  Restarts the language servers named `name` in every open project (after a tool update). */
+	/**
+	 *  Restarts the language servers named `name` in every open project, so a tool installed or
+	 *  updated from one window is what all of them run (not only that window's project).
+	 */
 	lspRestartNamed: (name: string) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_restart_named", { name })),
 	/**  Puts the working copy back on `path`'s servers when a revision pane goes away, so the pane's session never outlives it (a file nobody else has open closes with the pane and needs no restore). */
 	lspRestoreRevision: (path: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("lsp_restore_revision", { path })),
@@ -2016,7 +2032,7 @@ export const commands = {
 	p4Workspaces: () => typedError<P4WorkspaceInfo[], IdeError>(__TAURI_INVOKE("p4_workspaces")),
 	/**  Files and folders that continue `prefix`, a path being typed in `from`. */
 	pathCompletions: (from: IpcPath, prefix: string) => typedError<PathCompletion[], IdeError>(__TAURI_INVOKE("path_completions", { from, prefix })),
-	/**  Laravel and Symfony route sources for the request-path index of Search Everywhere. */
+	/**  Every Laravel / Symfony route source of the project, for the request-path index. */
 	phpRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("php_route_sources")),
 	/**  Deletes figures the Plots tool window dropped; only figures in this project's plots folder. */
 	plotsDelete: (paths: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("plots_delete", { paths })),
@@ -2416,7 +2432,7 @@ export const commands = {
 	/**  Lines every install from this manifest starts with (its indexes, constraints, hash mode). */
 	options: string[],
 } | null, IdeError>(__TAURI_INVOKE("python_requirements", { doc, request })),
-	/**  Flask and FastAPI sources for the request-path index of Search Everywhere. */
+	/**  Every Flask / FastAPI source of the project, for the request-path index. */
 	pythonRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("python_route_sources")),
 	/**  Recently opened files, most recent first (⌘E). */
 	recentFiles: () => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("recent_files")),
@@ -3022,7 +3038,10 @@ export const commands = {
 	spellSaveToDictionary: (dictionary: string, word: string) => typedError<string, IdeError>(__TAURI_INVOKE("spell_save_to_dictionary", { dictionary, word })),
 	/**  Replacements for a misspelt `word`, best first (Typo › Change to…). */
 	spellSuggest: (word: string) => typedError<string[], IdeError>(__TAURI_INVOKE("spell_suggest", { word })),
-	/**  Spring Web mapping sources for the request-path index of Search Everywhere. */
+	/**
+	 *  Every Spring / JAX-RS mapping source of the project, for the request-path index. Walks the
+	 *  whole tree, so it runs on the blocking pool.
+	 */
 	springRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("spring_route_sources")),
 	/**  Answers an `IdeEvent::Askpass` prompt (`None`: cancelled); every window drops it. */
 	sshAskpassAnswer: (id: number, answer: string | null, remember: boolean) => __TAURI_INVOKE<void>("ssh_askpass_answer", { id, answer, remember }),
@@ -3203,6 +3222,8 @@ export const commands = {
 	 *  already registered to another app. Empty everywhere but Windows.
 	 */
 	systemProbeHotkeys: (combos: string[]) => typedError<string[], IdeError>(__TAURI_INVOKE("system_probe_hotkeys", { combos })),
+	/**  The agent CLIs (`claude`, `codex`, …) reading input in this window's terminals right now. */
+	termAgents: () => typedError<TerminalAgent[], IdeError>(__TAURI_INVOKE("term_agents")),
 	/**
 	 *  Reattaches to an existing terminal session `id`, returning its buffered output
 	 *  and streaming subsequent chunks to `on_output`.
@@ -3237,6 +3258,12 @@ export const commands = {
 	termSpawn: (options: TerminalOptions, onOutput: Channel<string>) => typedError<TerminalInfo, IdeError>(__TAURI_INVOKE("term_spawn", { options, onOutput })),
 	termStoreImage: (id: TerminalId, data: IpcBytes, mime: string) => typedError<string, IdeError>(__TAURI_INVOKE("term_store_image", { id, data, mime })),
 	termWrite: (id: TerminalId, data: string) => typedError<null, IdeError>(__TAURI_INVOKE("term_write", { id, data })),
+	/**
+	 *  Highlighting of a text that is not an open document (a diff side, another revision), as
+	 *  an editor of `path` colours it: the language detected for `path` and the text's first
+	 *  line, then its grammar, a plugin's syntax provider or the built-in parser.
+	 */
+	textHighlights: (path: string, text: string) => typedError<SyntaxHighlights, IdeError>(__TAURI_INVOKE("text_highlights", { path, text })),
 	/**
 	 *  Settings › Toolchains: which executable each tool of `toolchain` resolves to, and its version.
 	 *  Only `--version` runs; the settings are IDE-wide, so no project needs to be trusted.
@@ -9330,9 +9357,18 @@ export type DataSource_Serialize = {
 export type DatabaseOutputDestination = "databaseOutput" | "services";
 
 /**  Database settings: Data Editor and Viewer, Query Execution and SQL Resolution Scopes. */
-export type DatabaseSettings = {
+export type DatabaseSettings = DatabaseSettings_Serialize | DatabaseSettings_Deserialize;
+
+/**  Database settings: Data Editor and Viewer, Query Execution and SQL Resolution Scopes. */
+export type DatabaseSettings_Deserialize = {
 	/**  Data grids shade every second row (IDEA's Data Editor and Viewer › Alternate row colors). */
 	alternateRowColors?: boolean,
+	/**  Data grids shade numeric cells by value (IDEA's Table Color Mapping). */
+	tableColorMapping?: TableColorMapping,
+	/**  The range a value is placed in for Table Color Mapping. */
+	tableColorMappingScope?: TableColorMappingScope,
+	/**  Table Color Mapping also shades the cells of boolean columns (IDEA's Color Boolean Columns). */
+	colorBooleanColumns?: boolean,
 	/**
 	 *  A console's result sets show under the statements that produced them, in the editor,
 	 *  instead of in the output window's result tabs.
@@ -9348,6 +9384,33 @@ export type DatabaseSettings = {
 	globalSqlDialect?: SqlFileDialect | null,
 	projectSqlDialect?: SqlFileDialect | null,
 	sqlDialectRules?: SqlDialectRule[],
+};
+
+/**  Database settings: Data Editor and Viewer, Query Execution and SQL Resolution Scopes. */
+export type DatabaseSettings_Serialize = {
+	/**  Data grids shade every second row (IDEA's Data Editor and Viewer › Alternate row colors). */
+	alternateRowColors: boolean,
+	/**  Data grids shade numeric cells by value (IDEA's Table Color Mapping). */
+	tableColorMapping: TableColorMapping,
+	/**  The range a value is placed in for Table Color Mapping. */
+	tableColorMappingScope: TableColorMappingScope,
+	/**  Table Color Mapping also shades the cells of boolean columns (IDEA's Color Boolean Columns). */
+	colorBooleanColumns: boolean,
+	/**
+	 *  A console's result sets show under the statements that produced them, in the editor,
+	 *  instead of in the output window's result tabs.
+	 */
+	inEditorResults: boolean,
+	/**  The tool window that receives SQL query output and plans. */
+	outputDestination: DatabaseOutputDestination,
+	/**
+	 *  Languages & Frameworks › SQL Resolution Scopes: the data source SQL in a file or folder
+	 *  resolves against (completion, inspections, navigation), most specific path first.
+	 */
+	resolutionScopes: SqlResolutionScope[],
+	globalSqlDialect: SqlFileDialect | null,
+	projectSqlDialect: SqlFileDialect | null,
+	sqlDialectRules: SqlDialectRule[],
 };
 
 /**  System Settings › Date Formats (Git log, Local History, blame). */
@@ -12447,6 +12510,8 @@ export type GeneralSettings = {
 	closeTabsWithWindow?: boolean,
 	/**  Where Open… puts a project while one is open: `ask` | `new` | `same` | `attach`. */
 	openProjectIn?: string,
+	/**  macOS: Next / Previous Window skip windows on other desktops (Spaces). */
+	cycleWindowsOnCurrentDesktop?: boolean,
 	/**  What closing a remote development window does with its backend: `ask` | `keep` | `stop`. */
 	closeRemoteWindow?: string,
 	/**  Initial folder of the Open / Clone dialogs; empty = the OS default. */
@@ -20628,7 +20693,7 @@ export type Settings_Deserialize = {
 	/**  Appearance & Behavior › File Colors. */
 	fileColors?: FileColorSettings,
 	/**  Database › Query Execution, Languages & Frameworks › SQL Resolution Scopes. */
-	database?: DatabaseSettings,
+	database?: DatabaseSettings_Deserialize,
 	/**  Settings › Settings Sync (global only, never synced itself). */
 	settingsSync?: SettingsSyncSettings,
 	/**  Tools › Mobile Pairing: the relay servers phones pair through. */
@@ -20715,7 +20780,7 @@ export type Settings_Serialize = {
 	/**  Appearance & Behavior › File Colors. */
 	fileColors: FileColorSettings,
 	/**  Database › Query Execution, Languages & Frameworks › SQL Resolution Scopes. */
-	database: DatabaseSettings,
+	database: DatabaseSettings_Serialize,
 	/**  Settings › Settings Sync (global only, never synced itself). */
 	settingsSync: SettingsSyncSettings,
 	/**  Tools › Mobile Pairing: the relay servers phones pair through. */
@@ -22044,6 +22109,23 @@ export type TabBadge = "none" | "neutral" | "accent" | "warning" | "danger" | "s
 /**  Where to open a plugin web tab relative to the active editor group (API 1.23). */
 export type TabPlacement = "active" | "splitLeft" | "splitRight" | "splitBottom" | "besideLeft" | "besideRight" | "besideBottom";
 
+/**
+ *  Table Coloring Options › Table Color Mapping: how data grids shade numeric cells by value. The
+ *  modes of IDEA's table heatmap, which is off until one is picked.
+ */
+export type TableColorMapping = "off" | 
+/**  One colour, strongest at the lowest value and faint at the highest. */
+"sequential" | 
+/**  Two colours, each strongest at its end of the range and gone at the middle. */
+"diverging";
+
+/**  Table Coloring Options › Options: the range a value is placed in. */
+export type TableColorMappingScope = 
+/**  The value's own column (IDEA's Each Column Independently). */
+"column" | 
+/**  All numeric columns of the table (IDEA's Whole Table, its default). */
+"table";
+
 /**  A sortable table's order: the column and the direction. */
 export type TableSort = {
 	column: number,
@@ -22060,6 +22142,14 @@ export type TaskRemote = {
 	/**  The machine's name, as the user knows it. */
 	label: string,
 	/**  The agent's folder there. */
+	cwd: string,
+};
+
+export type TerminalAgent = {
+	id: TerminalId,
+	/**  The CLI's command name (`claude`). */
+	agent: string,
+	/**  The directory it works in, else the one its shell reported. */
 	cwd: string,
 };
 

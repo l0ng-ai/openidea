@@ -108,6 +108,10 @@ pub trait ToolRegistry: Send + Sync + 'static {
     /// The tools callable for `project` (one of [`Self::projects`] or a root
     /// [`Self::resolve`] gave). `Err` says why there are none (an unsupported project).
     fn tools(&self, project: &Path) -> Result<Vec<Tool>, String>;
+    /// Whether `project` has other trusted projects attached to its workspace.
+    fn has_attached_projects(&self, _project: &Path) -> bool {
+        false
+    }
     /// The tools listed on a connection whose project doesn't resolve (a folder no project
     /// serves, or no folder and not exactly one window): those a trusted project gets. Each
     /// call still resolves its project and refuses by that project's trust.

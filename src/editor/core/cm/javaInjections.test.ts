@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import type { LanguageSupport } from "@codemirror/language";
+import { EditorState } from "@codemirror/state";
 import { highlightTree, tags as t, type Tag } from "@lezer/highlight";
 import { findLanguageDescription, loadSupport } from "./languages";
 import { openideaHighlightStyle } from "./highlight";
@@ -179,4 +180,17 @@ class C {
       [" items", t.string],
     ]);
   });
+});
+
+it("keeps $ inside a Java identifier word", () => {
+  const doc = "class A { int my$var = $tmp + a.b; }";
+  const state = EditorState.create({ doc, extensions: [java] });
+  const word = (text: string, at = 1) => {
+    const range = state.wordAt(doc.indexOf(text) + at)!;
+    return state.sliceDoc(range.from, range.to);
+  };
+  expect(word("my$var")).toBe("my$var");
+  expect(word("$var", 2)).toBe("my$var");
+  expect(word("$tmp")).toBe("$tmp");
+  expect(word("a.b")).toBe("a");
 });

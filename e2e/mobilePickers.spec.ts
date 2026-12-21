@@ -64,28 +64,25 @@ test("project picker can be searched and cleared with the soft keyboard", async 
   await expect(page.getByRole("option", { name: "Open…" })).toBeVisible();
 });
 
-test("project actions follow the current row and open a menu without expanding it", async ({ page }) => {
+test("a long press on a project row opens its menu in a sheet without expanding the row", async ({ page }) => {
   await page.goto("/");
   const tree = page.getByRole("tree", { name: "Project" });
   const row = tree.getByRole("treeitem", { name: "src", exact: true });
-  const actionsForRow = tree.getByRole("button", { name: /^Actions for / });
   await expect(row).toBeVisible();
-  await expect(actionsForRow).toHaveCount(0);
+  await expect(tree.getByRole("button", { name: /^Actions for / })).toHaveCount(0);
   await row.tap();
-  await expect(actionsForRow).toHaveCount(1);
-  await expect(actionsForRow).toHaveAccessibleName("Actions for src");
-  await tree.press("ArrowDown");
-  await expect(actionsForRow).toHaveAccessibleName("Actions for main");
-  await tree.press("ArrowUp");
   await tree.press("ArrowLeft");
   await expect(row).toHaveAttribute("aria-expanded", "false");
-  await row.getByRole("button", { name: "Actions for src" }).tap();
+  await row.click({ button: "right" });
   const menu = page.getByRole("menu", { name: "Context menu" });
+  await expect(menu.getByRole("menuitem").first()).not.toBeFocused();
   await menu.getByRole("menuitem", { name: "New", exact: true }).tap();
   const actions = page.locator('[data-phone-sheet="bottom"]');
   await expect(actions.getByRole("menuitem", { name: "File", exact: true })).toBeInViewport();
   await actions.getByRole("button", { name: "Back" }).tap();
   await expect(menu).toBeVisible();
+  await page.getByRole("button", { name: "Close", exact: true }).tap();
+  await expect(menu).toHaveCount(0);
   await expect(row).toHaveAttribute("aria-expanded", "false");
 });
 

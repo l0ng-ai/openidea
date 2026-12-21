@@ -110,6 +110,7 @@ import {
 import {
   composerImageExtensions,
   composerImages,
+  lineDirectionExtensions,
   referenceExtensions,
   setCommands,
   setComposerImages,
@@ -485,6 +486,7 @@ export function Composer(props: ComposerProps) {
             }),
           ),
           referenceExtensions(),
+          lineDirectionExtensions(),
           composerImageExtensions(),
           keymap.of([
             { key: "Enter", run: insertNewline, shift: insertNewline },

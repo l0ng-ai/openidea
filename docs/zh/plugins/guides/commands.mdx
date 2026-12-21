@@ -42,6 +42,10 @@ when = "editorFocus"                  # 可选：启用条件
 - `workspaceContains:pom.xml`：打开的项目包含这个精确路径（相对项目根目录，不支持通配符）。
   在工作区中，任一项目包含即为真；文件变化时会重新计算。不认识这个键的 IDE 视其为假。
 - `plugin.<plugin-id>.<key>`：插件自己用 `host::set_context` 设置的键（见下）。
+- `resourceExtname == .java`、`resourceFilename == pom.xml`、`resourcePath`、`resourceDir`、
+  `resourceIsDir`、`resourceSelectionCount`：菜单所针对的文件或文件夹。绑定到资源的菜单
+  （项目视图、编辑器、编辑器标签页、**打开方式**）会计算它们；其他地方这些键不存在，
+  写了它们的 `when` 不成立。
 
 ## 执行命令
 
@@ -92,6 +96,7 @@ register_plugin!(WordTools);
   `plugin.<plugin-id>.<command-id>`，或通知按钮、代码透镜、行号槽动作传参时才有值。
 - `ctx.selected_paths()` 列出项目视图或编辑器标签页菜单所针对的文件和文件夹（此时参数是其中第一个），
   其他情况下为空。
+- 编辑器右键菜单作用于当前编辑器：`selected_paths()` 仍为空，该文件是 `ctx.editor()`（`path()` 取其路径）。
 - 从 `problems.context` 和 `searchResults.context` 菜单执行时，`selected_paths()` 是该问题或匹配项所在文件，
   `arg` 是 JSON `{"path": "…", "line": 0, "column": 0}`（行从 0 开始，列为 UTF-16 单位）。
 

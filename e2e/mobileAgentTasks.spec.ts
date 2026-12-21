@@ -422,11 +422,11 @@ test("filter by provider, branch or attention; stop only the selected task and i
   await expect(page.getByRole("listitem")).toHaveCount(2);
   await page.getByRole("button", { name: "Show only tasks that need input" }).tap();
   const row = page.getByRole("listitem").filter({ hasText: "Audit cart totals" });
-  await row.getByRole("button", { name: "Task Actions" }).tap();
+  await row.getByRole("button", { name: /Audit cart totals/ }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Pin", exact: true }).tap();
   await expect(page.getByRole("button", { name: /Pinned 1/ })).toBeVisible();
   await expect(page.getByRole("listitem").first()).toContainText("Fix retry handling");
-  await row.getByRole("button", { name: "Task Actions" }).tap();
+  await row.getByRole("button", { name: /Audit cart totals/ }).click({ button: "right" });
   const stop = page.getByRole("menuitem", { name: "Stop This Turn" });
   await expect(stop).toBeVisible();
   await waitForPhoneSheetLayout(page);
@@ -523,7 +523,7 @@ test("phone review keeps counts and file navigation visible at narrow widths", a
 test("non-archived tasks can be deleted from the mobile action sheet and from an open session", async ({ page }) => {
   await openAgents(page);
   const guideRow = page.getByRole("listitem").filter({ hasText: "Refresh API guide" });
-  await guideRow.getByRole("button", { name: "Task Actions" }).tap();
+  await guideRow.getByRole("button", { name: /Refresh API guide/ }).click({ button: "right" });
   const deleteItem = page.getByRole("menuitem", { name: "Delete…", exact: true });
   await expect(deleteItem).toBeVisible();
   await waitForPhoneSheetLayout(page);

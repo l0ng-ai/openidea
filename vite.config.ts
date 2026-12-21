@@ -145,6 +145,8 @@ export default defineConfig(() => ({
   },
   test: {
     pool: "threads",
+    // Loaded CI runners occasionally push an unchanged test past the 5 s default (issue #11780).
+    testTimeout: 15_000,
     environment: "jsdom",
     globals: false,
     setupFiles: ["./src/test/setup.ts"],

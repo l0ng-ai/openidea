@@ -4,7 +4,10 @@ use ide_command::command;
 use ide_core::{IdeResult, IpcBytes, TerminalId};
 use ide_terminal::{TerminalAttach, TerminalInfo, TerminalOptions, TerminalSessionInfo};
 
+mod agents;
 mod images;
+
+pub use agents::TerminalAgent;
 
 const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 
@@ -274,6 +277,13 @@ pub async fn term_is_busy(host: &Host, id: TerminalId) -> IdeResult<bool> {
     host.terminals.is_busy(id)
 }
 
+/// The agent CLIs (`claude`, `codex`, …) reading input in this window's terminals right now.
+#[command(trust = always)]
+pub async fn term_agents(host: &Host, window: &str) -> IdeResult<Vec<TerminalAgent>> {
+    let processes = host.blocking(agents::processes).await?;
+    Ok(agents::running(&host.terminals, &host.terminal_key(window), &processes))
+}
+
 /// Shell used when Settings › Terminal › Shell path is empty.
 #[command(trust = always)]
 pub fn term_default_shell() -> String {
@@ -322,6 +332,7 @@ mod tests {
 
 ide_command::domain!(
     term:
+    term_agents,
     term_attach,
     term_available_shells,
     term_default_shell,

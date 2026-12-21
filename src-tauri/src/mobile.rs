@@ -402,8 +402,23 @@ async fn close_on_desktop(app: &AppHandle, location: &str) -> IdeResult<()> {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    let mut changed = false;
     if let Some(held) = held {
         state.host.close_retained_project(&held).await?;
+        changed = true;
+    }
+    let phone_views: Vec<String> = state
+        .host
+        .windows()
+        .into_iter()
+        .filter(|w| scope_of(w).is_some() && window_location(&state, w).as_deref() == Some(location))
+        .collect();
+    for view in phone_views {
+        leave_remote(&state, &view);
+        state.host.close_project_detached(&view);
+        changed = true;
+    }
+    if changed {
         state.mobile.projects_changed();
     }
     Ok(())
