@@ -18645,10 +18645,13 @@ export type ProfileSpec =
 { kind: "cpuProfiles"; dir: IpcPath; root: IpcPath } | 
 /**
  *  A snapshot file the user opened: a V8 `.cpuprofile` (`node --cpu-prof`, Chrome
- *  DevTools, CI) or a `pstats` file (cProfile, profile, yappi), told apart by content.
- *  Relative source files of a `pstats` file resolve against `root`, then its directory.
+ *  DevTools, CI), a `pstats` file (cProfile, profile, yappi) or a Java Flight Recorder
+ *  `.jfr` recording, told apart by content. Relative source files of a `pstats` file
+ *  resolve against `root`, then its directory; a recording's classes map to sources below
+ *  `root`. `mode` picks a recording's samples: CPU or allocations; none: CPU, else
+ *  allocations when it has no CPU samples. Other snapshots have one kind and ignore it.
  */
-{ kind: "snapshotFile"; path: IpcPath; root: IpcPath | null } | 
+{ kind: "snapshotFile"; path: IpcPath; root: IpcPath | null; mode?: ProfileMode | null } | 
 /**
  *  What `python_profile.py` wrote in `dir` for a profiled Python run: `profile.pstats`.
  *  Relative source files resolve against `root`. `thread`: a yappi run's thread to show
