@@ -481,3 +481,167 @@ describe("SessionAssets binary file artifacts", () => {
     );
   });
 });
+
+describe("multi-repo PR resolution", () => {
+  const execTool = (id: string, title: string): AgentEntry => ({
+    type: "tool",
+    id,
+    title,
+    kind: "execute",
+    status: "completed",
+    locations: [],
+    output: null,
+    diffs: [],
+  });
+
+  it("resolves leading cd <path> against matching repoRemotes and drops unresolvable bare numbers", () => {
+    const repoRemotes = new Map<string, string | null>([
+      ["/work/repos/Alpha", "git@github.com:other/alpha.git"],
+      ["/work/repos/checkout-api", "git@github-personal:acme/checkout-api.git"],
+      ["/work/repos/my repo", "https://github.com/acme/my-repo.git"],
+    ]);
+    const entries: AgentEntry[] = [
+      execTool(
+        "t-chained-cd",
+        'cd /work/repos/checkout-api && gh pr view 410 --json title,files,body && echo "---" && gh pr view 411 --json title,files,body',
+      ),
+      execTool("t-quoted-cd", 'cd "my repo"; gh pr view 412'),
+      execTool("t-mid-cd", "cd /work/repos/checkout-api && gh pr view 413 && cd ../Alpha && gh pr view 999"),
+      execTool("t-unknown-cd", "cd /tmp/other && gh pr view 998"),
+      execTool("t-dynamic-cd", 'cd "$TARGET" && gh pr view 997'),
+      execTool("t-bare-non-git", "gh pr view 996"),
+      execTool("t-explicit-flag", "gh pr checks 414 --repo acme/checkout-api"),
+    ];
+
+    const result = extractSessionAssets({
+      task: { cwd: "/work/repos", projectRoot: "/work/repos" },
+      entries,
+      remoteUrl: null,
+      repoRemotes,
+    });
+
+    expect(result.pullRequests.map((p) => [p.repo, p.number])).toEqual([
+      ["acme/checkout-api", 414],
+      ["acme/checkout-api", 413],
+      ["acme/my-repo", 412],
+      ["acme/checkout-api", 411],
+      ["acme/checkout-api", 410],
+    ]);
+  });
+
+  it("does not fall back to the alphabetically first sibling repo in a multi-repo parent folder", async () => {
+    vi.clearAllMocks();
+    resetSessionAssetsCacheForTests();
+    clearDismissedAssets("task-parent");
+    useAgents.setState({ composers: new Map([["task-parent", emptyDraft()]]) });
+    vi.spyOn(ipc, "isTauri").mockReturnValue(true);
+    vi.spyOn(ipc, "call").mockImplementation(async (promise) => promise);
+    vi.spyOn(openUrlMod, "openExternalUrl").mockResolvedValue();
+
+    vi.spyOn(ipc.commands, "vcsRoots").mockResolvedValue([
+      { root: "/work/repos/Alpha", kind: "git", head: "feat/unrelated" },
+      { root: "/work/repos/checkout-api", kind: "git", head: "main" },
+    ] as never);
+    const vcsRemotes = vi.spyOn(ipc.commands, "vcsRemotes").mockImplementation(((repo: string | null) => {
+      if (repo === "/work/repos/checkout-api") {
+        return Promise.resolve([{ name: "origin", url: "git@github-personal:acme/checkout-api.git" }]);
+      }
+      return Promise.resolve([{ name: "origin", url: "git@github.com:other/alpha.git" }]);
+    }) as never);
+    const ghPrList = vi.spyOn(ipc.commands, "ghPrList").mockResolvedValue([] as never);
+    const ghApi = vi.spyOn(ipc.commands, "ghApi").mockImplementation(((
+      _repo: string | null,
+      req: { endpoint: string },
+    ) => {
+      if (req.endpoint === "repos/acme/checkout-api/pulls/410") {
+        return Promise.resolve(JSON.stringify({ title: "fix(api): guard timeout", state: "closed", merged: true }));
+      }
+      if (req.endpoint === "repos/acme/checkout-api/pulls/411") {
+        return Promise.resolve(JSON.stringify({ title: "feat(api): stream metrics", state: "open", draft: false }));
+      }
+      return Promise.resolve("{}");
+    }) as never);
+
+    const entries: AgentEntry[] = [
+      execTool(
+        "t-cd-gh",
+        'cd /work/repos/checkout-api && gh pr view 410 --json title,files,body && echo "---" && gh pr view 411 --json title,files,body',
+      ),
+      execTool("t-bare", "gh pr view 999"),
+    ];
+
+    render(
+      <SessionAssets
+        task={makeTask({ id: "task-parent", cwd: "/work/repos", projectRoot: "/work/repos" })}
+        entries={entries}
+        head="feat/unrelated"
+      />,
+    );
+
+    const prPill = await screen.findByRole("button", { name: "2 Pull Requests" });
+    fireEvent.click(prPill);
+    const dialog = await screen.findByRole("dialog", { name: "Pull Requests" });
+
+    await waitFor(() => {
+      expect(within(dialog).getByText("feat(api): stream metrics")).toBeInTheDocument();
+      expect(within(dialog).getByText("fix(api): guard timeout")).toBeInTheDocument();
+    });
+    expect(within(dialog).queryByText("other/alpha")).toBeNull();
+    expect(within(dialog).queryByText("#999")).toBeNull();
+
+    expect(vcsRemotes).toHaveBeenCalledWith("/work/repos/checkout-api");
+    expect(vcsRemotes).not.toHaveBeenCalledWith(null);
+    expect(vcsRemotes).not.toHaveBeenCalledWith("/work/repos/Alpha");
+    expect(ghPrList).not.toHaveBeenCalled();
+    expect(ghApi).toHaveBeenCalledWith(
+      "/work/repos/checkout-api",
+      expect.objectContaining({ endpoint: "repos/acme/checkout-api/pulls/411" }),
+    );
+
+    fireEvent.click(within(dialog).getByText("feat(api): stream metrics"));
+    expect(openUrlMod.openExternalUrl).toHaveBeenCalledWith("https://github.com/acme/checkout-api/pull/411");
+    vi.restoreAllMocks();
+  });
+
+  it("keeps linking bare numbers as today in a single-repo window and scopes nested local sessions", async () => {
+    vi.clearAllMocks();
+    resetSessionAssetsCacheForTests();
+    clearDismissedAssets("task-single");
+    useAgents.setState({ composers: new Map([["task-single", emptyDraft()]]) });
+    vi.spyOn(ipc, "isTauri").mockReturnValue(true);
+    vi.spyOn(ipc, "call").mockImplementation(async (promise) => promise);
+
+    vi.spyOn(ipc.commands, "vcsRoots").mockResolvedValue([
+      { root: "/work/repos/checkout-api", kind: "git", head: "feat/checkout" },
+    ] as never);
+    const vcsRemotes = vi
+      .spyOn(ipc.commands, "vcsRemotes")
+      .mockResolvedValue([{ name: "origin", url: "git@github.com:acme/checkout-api.git" }] as never);
+    const ghPrList = vi.spyOn(ipc.commands, "ghPrList").mockResolvedValue([] as never);
+    vi.spyOn(ipc.commands, "ghApi").mockResolvedValue(
+      JSON.stringify({ title: "fix(api): single repo PR", state: "open", draft: false }) as never,
+    );
+
+    render(
+      <SessionAssets
+        task={makeTask({ id: "task-single", cwd: "/work/repos/checkout-api", projectRoot: "/work/repos/checkout-api" })}
+        entries={[execTool("t-single", "gh pr checks 512")]}
+        head="feat/checkout"
+      />,
+    );
+
+    const prPill = await screen.findByRole("button", { name: "1 Pull Request" });
+    fireEvent.click(prPill);
+    const dialog = await screen.findByRole("dialog", { name: "Pull Requests" });
+    await waitFor(() => {
+      expect(within(dialog).getByText("fix(api): single repo PR")).toBeInTheDocument();
+    });
+
+    expect(vcsRemotes).toHaveBeenCalledWith("/work/repos/checkout-api");
+    expect(ghPrList).toHaveBeenCalledWith(
+      "/work/repos/checkout-api",
+      expect.objectContaining({ search: "head:feat/checkout" }),
+    );
+    vi.restoreAllMocks();
+  });
+});

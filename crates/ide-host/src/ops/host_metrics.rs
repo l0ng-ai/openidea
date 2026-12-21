@@ -71,6 +71,47 @@ fn project_name(root: &Path) -> String {
     root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string())
 }
 
+fn agent_detail(title: &str, project_root: Option<&Path>) -> Option<String> {
+    let trimmed = title.trim();
+    let title = (!trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("new task")).then_some(trimmed);
+    let project = project_root.map(project_name);
+    match (title, project) {
+        (Some(t), Some(p)) => Some(format!("{t} · {p}")),
+        (Some(t), None) => Some(t.to_owned()),
+        (None, Some(p)) => Some(p),
+        (None, None) => Some("Chat".to_owned()),
+    }
+}
+
+/// Collects running agent task processes across open projects, headless automation
+/// managers, and chat-only sessions as [`MemoryCategory::Agent`] roots.
+pub fn collect_agent_roots(host: &Host) -> Vec<MemoryRoot> {
+    let mut seen = HashSet::new();
+    let mut roots = Vec::new();
+    let mut push = |fallback_root: Option<&Path>, proc: ide_agent::AgentProcess| {
+        if !seen.insert(proc.pid) {
+            return;
+        }
+        let root = proc.project_root.as_deref().or(fallback_root);
+        roots.push(MemoryRoot {
+            pid: proc.pid,
+            category: MemoryCategory::Agent,
+            label: proc.provider_name,
+            detail: agent_detail(&proc.title, root),
+            with_children: true,
+        });
+    };
+    for p in host.projects() {
+        for proc in p.agents.running_processes() {
+            push(Some(p.root.as_path()), proc);
+        }
+    }
+    for (root, proc) in host.automations.running_agent_processes() {
+        push(root.as_deref(), proc);
+    }
+    roots
+}
+
 fn process_root(pid: u32, label: String, kind: &str) -> MemoryRoot {
     MemoryRoot { pid, category: MemoryCategory::Process, label, detail: Some(kind.into()), with_children: true }
 }
@@ -133,6 +174,7 @@ fn collect_roots(host: &Host) -> Vec<MemoryRoot> {
             }
         }
     }
+    roots.extend(collect_agent_roots(host));
     for r in host.processes.list().into_iter().filter(|r| r.running) {
         if let Some(pid) = r.pid {
             roots.push(process_root(pid, r.name, "Run"));
@@ -177,8 +219,14 @@ pub async fn host_metrics(host: &Arc<Host>, window: &str, include_processes: boo
         let (processes, external_processes) = if let Some(table) = table {
             sampler.cpu.retain(&table);
             let me = std::process::id();
-            let processes =
-                memory::attribute(&table, me, &roots, memory::footprint_bytes, |pid| sampler.cpu.percent(pid));
+            let processes = memory::attribute_with_labels(
+                &table,
+                me,
+                &roots,
+                memory::footprint_bytes,
+                |pid| sampler.cpu.percent(pid),
+                memory::process_label,
+            );
             let claimed: HashSet<u32> = table.tree(me).into_iter().collect();
             let mut external: Vec<HostProcess> = table
                 .entries()
@@ -260,5 +308,15 @@ mod tests {
         // Refuses to terminate the backend itself or PID 1.
         assert!(!host_end_process(&host, std::process::id()).await.unwrap());
         assert!(!host_end_process(&host, 1).await.unwrap());
+    }
+
+    #[test]
+    fn formats_agent_detail_with_task_title_and_project() {
+        let project = Path::new("/work/checkout-api");
+        assert_eq!(agent_detail("Fix backend CPU", Some(project)).as_deref(), Some("Fix backend CPU · checkout-api"));
+        assert_eq!(agent_detail("New Task", Some(project)).as_deref(), Some("checkout-api"));
+        assert_eq!(agent_detail("   ", Some(project)).as_deref(), Some("checkout-api"));
+        assert_eq!(agent_detail("Explain lifetimes", None).as_deref(), Some("Explain lifetimes"));
+        assert_eq!(agent_detail("", None).as_deref(), Some("Chat"));
     }
 }

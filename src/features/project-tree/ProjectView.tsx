@@ -44,6 +44,7 @@ import {
   useDocumentLabels,
   useFileDecoration,
   useFileDecorations,
+  useFileIconThumbnail,
   type DecorationSegment,
 } from "@/workbench/contributions";
 import { useFileColors } from "@/workbench/fileColors";
@@ -549,7 +550,8 @@ const Row = memo(function Row({
   );
   const typeBadge = !deco.icon && projectType ? projectTypeFolderBadge(projectType) : undefined;
   const fileRow = !node.dir && !node.placeholder && !node.icon;
-  const codeBadge = !deco.icon && fileRow ? presentationBadge(node.path, file, roots, root) : null;
+  const iconThumb = useFileIconThumbnail(!deco.icon && fileRow ? node.path : "", node.entry?.mtimeMs ?? undefined);
+  const codeBadge = !deco.icon && !iconThumb && fileRow ? presentationBadge(node.path, file, roots, root) : null;
   const icon =
     deco.icon ??
     (projectType && !typeBadge
@@ -592,7 +594,18 @@ const Row = memo(function Row({
       onPointerDown={(e) => onPointerDown(node, e)}
     >
       <span className={styles.iconStack}>
-        <Icon name={icon} size={16} className={clsx(styles.icon, dimIcon && styles.faded)} />
+        {iconThumb ? (
+          <img
+            src={iconThumb}
+            alt=""
+            width={16}
+            height={16}
+            className={clsx(styles.icon, dimIcon && styles.faded)}
+            style={{ objectFit: "contain" }}
+          />
+        ) : (
+          <Icon name={icon} size={16} className={clsx(styles.icon, dimIcon && styles.faded)} />
+        )}
         {typeBadge && projectType && (
           <Icon
             name={typeBadge}

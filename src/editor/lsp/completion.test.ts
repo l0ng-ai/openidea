@@ -1157,6 +1157,42 @@ describe("insert parentheses", () => {
     expect(callParens(item(), line("import { cr"), 9, 11)).toBeNull();
     expect(callParens(item(), line("use crate::cr"), 11, 13)).toBeNull();
   });
+
+  // TypeScript lists an imported function as a variable; its resolved detail shows the signature.
+  it.each([
+    ["variable", "(alias) function getFolderIdFromPath(path: string, options?: {\n}): string | null", "inside"],
+    ["variable", "(alias) function now(): Date", "after"],
+    // vtsls appends the import line.
+    ["variable", "(alias) function nowStamp(): number\nimport nowStamp", "after"],
+    ["variable", "(alias) const arrowHelper: (x: number) => number\nimport arrowHelper", "inside"],
+    ["variable", "(alias) function f<T>(x: T): T", "inside"],
+    ["constant", "const arrow: (x: number) => number", "inside"],
+    ["constant", "(alias) const log: (...args: any[]) => void", "inside"],
+    ["variable", "let run: <T extends () => void>(f: T) => void", "inside"],
+    ["property", "(property) onDone?: () => void", "after"],
+    ["field", "(property) K.handler: (e: Event) => void", "inside"],
+  ] as const)("adds them to a %s whose detail is a function: %s", (kind, detail, expected) => {
+    expect(callParens(item({ kind, detail }), line("cr"), 0, 2)).toBe(expected);
+  });
+
+  it.each([
+    ["variable", null],
+    ["variable", "(alias) class Order"],
+    ["constant", "const limit: number"],
+    ["variable", "let done: (() => void) | undefined"],
+    ["variable", "(alias) namespace Utils"],
+    ["variable", 'Add import from "@scope/lib"'],
+    ["class", "(alias) function create(): Order"],
+  ] as const)("leaves a %s with detail %s alone", (kind, detail) => {
+    expect(callParens(item({ kind, detail }), line("cr"), 0, 2)).toBeNull();
+  });
+
+  it("puts the caret after the parentheses of a TypeScript function that takes no arguments", () => {
+    expect(callParens(item({ kind: "function", detail: "function noArgs(): number" }), line("cr"), 0, 2)).toBe("after");
+    expect(callParens(item({ detail: "(method) K.stop(): void" }), line("cr"), 0, 2)).toBe("after");
+    expect(callParens(item({ detail: "(method) K.run(a: number): void" }), line("cr"), 0, 2)).toBe("inside");
+    expect(callParens(item({ detail: "(method) K.f(): void (+1 overload)" }), line("cr"), 0, 2)).toBe("inside");
+  });
 });
 
 describe("file paths in strings", () => {

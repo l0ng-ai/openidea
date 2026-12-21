@@ -11138,6 +11138,65 @@ async fn unexpected_exit_on_disk_tags_interrupted_lazily_without_rewriting_untou
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn running_processes_reports_live_agent_pids_and_clears_on_shutdown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agents_dir = tmp.path().join("agents");
+    provider::set_builtin_command(
+        &agents_dir,
+        None,
+        "copilot",
+        Some(&tmp.path().join("missing-copilot").to_string_lossy()),
+    )
+    .unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let next_pid = Arc::new(AtomicU32::new(7100));
+    let connector: Connector = {
+        let agent = agent.clone();
+        let next_pid = next_pid.clone();
+        Arc::new(move |_spec, _cwd, client, _stderr| {
+            let (a, b) = duplex(1 << 20);
+            let (ar, aw) = tokio::io::split(a);
+            let (br, bw) = tokio::io::split(b);
+            agent.servers.lock().push(Peer::connect_framed(br, bw, agent.clone(), Framing::Lines));
+            let pid = Arc::new(AtomicU32::new(next_pid.fetch_add(1, Ordering::Relaxed)));
+            Ok(Peer::connect_framed_with_pid(ar, aw, client, Framing::Lines, pid))
+        })
+    };
+    let mgr = AgentManager::with_connector(
+        AgentPaths {
+            project_root: tmp.path().to_path_buf(),
+            store_dir: tmp.path().join("store"),
+            worktrees_dir: tmp.path().join("worktrees"),
+            models_file: tmp.path().join("models.json"),
+            cli_dir: tmp.path().join("agent-cli"),
+            custom_agents_dir: Some(agents_dir),
+            home_dir: Some(tmp.path().to_path_buf()),
+            env_secrets: None,
+            catalogs: Arc::default(),
+        },
+        tokio::runtime::Handle::current(),
+        connector,
+    );
+    let task = mgr
+        .create(NewAgentTask { prompt: text("again"), provider: "copilot".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    mgr.rename(&task.id, "Profile checkout worker").unwrap();
+
+    let procs = mgr.running_processes();
+    assert_eq!(procs.len(), 1);
+    assert_eq!(procs[0].pid, 7100);
+    assert_eq!(procs[0].task_id, task.id);
+    assert_eq!(procs[0].provider_id, "copilot");
+    assert_eq!(procs[0].provider_name, "GitHub Copilot");
+    assert_eq!(procs[0].title, "Profile checkout worker");
+
+    shut_down(&mgr, &agent).await;
+    assert!(mgr.running_processes().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn manual_resume_appends_recovery_turn_drains_queue_and_dismiss_clears_state() {
     let tmp = tempfile::tempdir().unwrap();
     let agent = Arc::new(FakeAgent::default());

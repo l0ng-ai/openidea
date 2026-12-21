@@ -1,6 +1,6 @@
 //! Pure-Rust JVM `.class` bytecode scanner for Jetpack Compose `@Preview` discovery.
 //!
-//! Mirrors `PreviewClassScanner.java` without spawning a JVM worker:
+//! Discovers `@Preview` / Multipreview entries in-process without spawning a JVM worker:
 //! - Parses JVM class files directly (constant pool, `SourceFile`, `LineNumberTable`,
 //!   `RuntimeVisibleAnnotations`, `RuntimeInvisibleAnnotations`, and parameter annotations)
 //! - Expands repeatable `@Preview` (`@Preview$Container`) and built-in/custom Multipreview
@@ -218,6 +218,7 @@ pub fn scan_compose_previews(
 
     let mut lookup = ClassBytecodeLookup::new(lookup_entries);
     let mut meta_cache: HashMap<String, Vec<PreviewSpec>> = HashMap::new();
+    let mut seen_classes: HashSet<String> = HashSet::new();
     let mut results = Vec::new();
 
     for class_dir in &existing_class_dirs {
@@ -241,6 +242,9 @@ pub fn scan_compose_previews(
             let Some(internal_name) = scanned.internal_name.as_deref() else {
                 continue;
             };
+            if !seen_classes.insert(internal_name.to_owned()) {
+                continue;
+            }
             if (scanned.access & ACC_ANNOTATION) != 0 {
                 continue;
             }
@@ -1177,5 +1181,62 @@ mod tests {
         assert!(p.night);
         assert_eq!(p.width_dp, Some(360));
         assert_eq!(p.line_number, 42);
+    }
+
+    #[test]
+    fn earlier_overlay_class_dir_shadows_duplicate_class_in_later_dir() {
+        fn build_greeting_class(preview_name: &str, width_dp: i32) -> Vec<u8> {
+            let mut b = ClassBuilder::new();
+            let this_cls = b.add_class("com/example/GreetingKt");
+            let super_cls = b.add_class("java/lang/Object");
+            let method_name = b.add_utf8("GreetingPreview");
+            let method_desc = b.add_utf8("()V");
+            let rva_name = b.add_utf8("RuntimeVisibleAnnotations");
+            let sf_name = b.add_utf8("SourceFile");
+            let sf_val = b.add_utf8("Greeting.kt");
+            let composable_desc = b.add_utf8(COMPOSABLE_DESCRIPTOR);
+            let preview_desc = b.add_utf8("Landroidx/compose/ui/tooling/preview/Preview;");
+            let k_name = b.add_utf8("name");
+            let v_name = b.add_utf8(preview_name);
+            let k_width = b.add_utf8("widthDp");
+            let v_width = b.add_int(width_dp);
+
+            let mut anns_payload = Vec::new();
+            anns_payload.extend_from_slice(&2u16.to_be_bytes());
+            anns_payload.extend_from_slice(&composable_desc.to_be_bytes());
+            anns_payload.extend_from_slice(&0u16.to_be_bytes());
+            anns_payload.extend_from_slice(&preview_desc.to_be_bytes());
+            anns_payload.extend_from_slice(&2u16.to_be_bytes());
+            anns_payload.extend_from_slice(&k_name.to_be_bytes());
+            anns_payload.push(b's');
+            anns_payload.extend_from_slice(&v_name.to_be_bytes());
+            anns_payload.extend_from_slice(&k_width.to_be_bytes());
+            anns_payload.push(b'I');
+            anns_payload.extend_from_slice(&v_width.to_be_bytes());
+
+            let mut method = Vec::new();
+            method.extend_from_slice(&0x0009u16.to_be_bytes());
+            method.extend_from_slice(&method_name.to_be_bytes());
+            method.extend_from_slice(&method_desc.to_be_bytes());
+            method.extend_from_slice(&1u16.to_be_bytes());
+            method.extend_from_slice(&attr(rva_name, &anns_payload));
+
+            let sf_attr = attr(sf_name, &sf_val.to_be_bytes());
+            b.finish(0x0021, this_cls, super_cls, &[method], &[sf_attr])
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let overlay = tmp.path().join("overlay");
+        let base = tmp.path().join("base");
+        fs::create_dir_all(overlay.join("com/example")).unwrap();
+        fs::create_dir_all(base.join("com/example")).unwrap();
+        fs::write(overlay.join("com/example/GreetingKt.class"), build_greeting_class("Fresh Overlay", 412)).unwrap();
+        fs::write(base.join("com/example/GreetingKt.class"), build_greeting_class("Stale Base", 320)).unwrap();
+
+        let previews =
+            scan_compose_previews(&[overlay, base], &[], Some(Path::new("Greeting.kt")), Some("com.example")).unwrap();
+        assert_eq!(previews.len(), 1);
+        assert_eq!(previews[0].name, "Fresh Overlay");
+        assert_eq!(previews[0].width_dp, Some(412));
     }
 }
