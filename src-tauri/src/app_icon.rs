@@ -68,6 +68,10 @@ impl Icon {
 /// Brings this user's shortcuts and menu entries in line with `icon`, saved as an `.ico` beside `file`.
 #[cfg(windows)]
 fn update_shortcuts(file: &Path, icon: Option<&Icon>) {
+    // Nothing was ever changed: skip reading every shortcut at each start.
+    if icon.is_none() && !file.with_extension("ico").exists() {
+        return;
+    }
     let pngs = icon.map(|icon| {
         SIZES.into_iter().zip(&icon.pngs).filter(|(s, _)| *s <= 256).map(|(s, p)| (s, p.clone())).collect()
     });

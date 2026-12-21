@@ -91,13 +91,7 @@ mod native {
                 std::fs::write(ico_file, ico(&images))?;
                 ico_file.to_path_buf()
             }
-            None => {
-                match std::fs::remove_file(ico_file) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-                    _ => {}
-                }
-                exe.clone()
-            }
+            None => exe.clone(),
         };
         let mut changed = false;
         {
@@ -114,6 +108,13 @@ mod native {
         if changed {
             // Explorer and the taskbar keep icons cached until told.
             unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+        }
+        // Only now: a shortcut still naming the `.ico` finds it, and the next start retries.
+        if pngs.is_none()
+            && let Err(e) = std::fs::remove_file(ico_file)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(e);
         }
         Ok(())
     }
