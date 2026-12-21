@@ -792,6 +792,7 @@ pub(crate) async fn check_update(app: &AppHandle, source: UpdateSource) -> IdeRe
             current_version: u.current_version.clone(),
             notes: u.body.clone(),
             date: u.date.map(|d| d.to_string()),
+            package_managed: crate::updates::package_managed(),
         }),
     })
 }

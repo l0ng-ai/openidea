@@ -954,6 +954,7 @@ mod tests {
             current_version: "0.1.0".into(),
             notes: None,
             date: None,
+            package_managed: false,
         };
         for event in [
             IdeEvent::McpRequest { id: 1, request: confirm.clone() },

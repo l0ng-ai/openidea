@@ -23746,6 +23746,11 @@ export type UpdateInfo = {
 	currentVersion: string,
 	notes: string | null,
 	date: string | null,
+	/**
+	 *  The system's package manager owns this installation (an rpm-based build on a system
+	 *  without `rpm`, e.g. the AUR package): the update is announced, not installed in-app.
+	 */
+	packageManaged?: boolean,
 };
 
 /**  Progress of [`app_install_update`], streamed to the UI's background task. */

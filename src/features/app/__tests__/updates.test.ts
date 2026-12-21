@@ -143,6 +143,21 @@ describe("Install and Restart", () => {
     expect(recordInstalledUpdate).toHaveBeenCalledWith("0.1.22", longNotes);
   });
 
+  it("leaves an update of a package-managed installation to the package manager", async () => {
+    await notifyUpdate({
+      version: "0.1.22",
+      currentVersion: "0.1.21",
+      notes: "A short summary.",
+      date: null,
+      packageManaged: true,
+    });
+    expect(notes.at(-1)).toMatchObject({
+      title: "OpenIDEA 0.1.22 is available",
+      body: expect.stringContaining("package manager"),
+    });
+    expect(notes.at(-1)!.actions).toBeUndefined();
+  });
+
   it("remembers the notes of the update it installed, for the page after the restart", async () => {
     await notifyUpdate({ version: "0.1.22", currentVersion: "0.1.21", notes: "## Fixed\n- a crash", date: null });
     notes[0]!.actions![0]!.run();

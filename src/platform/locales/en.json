@@ -99,6 +99,7 @@
   "app.update.installingMessage": "Installing…",
   "app.update.installUncancellable": "The update is being installed; this step can't be cancelled",
   "app.update.none": "OpenIDEA {version} is up to date",
+  "app.update.packageManaged": "This installation is managed by the system's package manager. Update OpenIDEA with it (for example, pacman or an AUR helper on Arch Linux).",
   "app.update.progress": "{done} MB of {total} MB",
   "app.update.progressUnknown": "{done} MB",
   "app.update.restart": "Restart",

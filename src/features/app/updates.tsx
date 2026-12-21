@@ -268,15 +268,22 @@ export async function notifyUpdate(update: UpdateInfo, userInitiated = false): P
     );
     if (!claimed) return;
   }
+  // The system's package manager owns this installation (e.g. the AUR package): it does the update.
+  const managed = update.packageManaged === true;
   notifications().notify({
     level: "info",
     title: t("app.update.available", { version: update.version }),
-    body: updateSummary(update.notes ?? null),
+    body: managed ? t("app.update.packageManaged") : updateSummary(update.notes ?? null),
     sticky: true,
     key: UPDATE_KEY,
-    actions: [
-      { label: t("app.update.install"), run: () => void installUpdate(update.version, updateSource(), update.notes) },
-    ],
+    actions: managed
+      ? undefined
+      : [
+          {
+            label: t("app.update.install"),
+            run: () => void installUpdate(update.version, updateSource(), update.notes),
+          },
+        ],
     userInitiated,
   });
 }
