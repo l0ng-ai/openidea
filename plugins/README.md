@@ -149,7 +149,7 @@ work), but 0.1 code no longer runs: rebuild it against the 1.0 SDK.
 | `progressBar`       | `id`, `web`, `width` (40–400 px), `height` (4–32 px), `when?`, `surfaces?` — skins the status-bar task progress indicator (API 1.23; [Progress bar skins](#progress-bar-skins))                                                                                                                                                                                                                                             | no            |
 | `runAnything`       | `prefix`, `title?` — Run Anything lines starting with `prefix`, answered by the `run-anything-provider` export (API 1.18; _Run Anything entries_)                                                                                                                                                                                                                                                                           | no            |
 | `dialogs`           | `id`, `title`, `web`, `width` (320–1600), `height` (200–1200) — a modal, resizable dialog opened by `views::reveal(id)` (API 1.18; _Dialogs_)                                                                                                                                                                                                                                                                               | no            |
-| `webTabs`           | `id`, `title`, `icon?`, `iconDark?`, `web`, `frames?`, `keepAlive?`, `restorable?` — keyed web editor tabs opened via `views.open-web-tab` (API 1.23; _Web tabs_)                                                                                                                                                                                                                                                           | to open them  |
+| `webTabs`           | `id`, `title`, `icon?`, `iconDark?`, `web`, `frames?`, `keepAlive?`, `restorable?`, `review?` — keyed web editor tabs opened via `views.open-web-tab` (API 1.23; _Web tabs_)                                                                                                                                                                                                                                                | to open them  |
 | `runConfigTypes`    | `id`, `label`, `web`, `layout?` (`embedded` / `full`), `height?`, `icon?`, `iconDark?`, `group?`, `command?`, `args?`, `prepareCommand?`, `matchConfigPrefix?`, `defaults?` — a custom Run/Debug Configurations form (`openidea.runConfig`; API 1.20; _Custom run configuration forms_)                                                                                                                                     | no            |
 | `cloneSources`      | `id`, `label`, `icon?` (icon name or package SVG), `web` — an entry of the Clone Repository dialog whose page posts the chosen URL (API 1.21; _Clone sources_)                                                                                                                                                                                                                                                              | no            |
 | `fileIcons`         | `id`, `patterns` (file names), `icon` (SVG), `iconDark?` — whatever icon theme is in use                                                                                                                                                                                                                                                                                                                                    | no            |
@@ -480,6 +480,9 @@ let wait_ms = answer.min(budget.interrupt_ms).saturating_sub(2);
 
 Use `MockHost::set_call_budget(answer_ms, interrupt_ms)` to test this decision
 without sleeping.
+
+A [web tab can embed a native change review](#native-review-in-a-web-tab)
+with `review = true`. Existing tabs and tool windows keep their current behavior.
 
 ### API 1.25
 
@@ -3688,6 +3691,35 @@ and overflow menu label. To customize a tab's leading icon per instance:
 Package SVG and `icon-data` icons are not saved with the editor session: after
 a restart, a restored tab shows the declaration's icon until the plugin opens
 or updates it again.
+
+#### Native review in a web tab
+
+With API 1.26, set `review = true` on a `[[contributes.webTabs]]` declaration
+and implement the same Wasm review provider as a native review tool window.
+Reserve an empty element with a nonzero size in the page:
+
+```js
+const slot = document.querySelector("main");
+await openidea.tab.review(slot, 1, "notes:added");
+```
+
+OpenIDEA calls the provider's `open` with `tab:<tabId>:<revision>:<key>`.
+Split at the first three colons only. The tab key can contain colons.
+The host supplies the tab identity and window and draws the native tree and
+read-only Diff over the visible part of the element. File snapshots stay
+outside the sandboxed page. The promise acknowledges placement, not completion
+of a preview.
+
+- Use one slot per tab. Change the unsigned 32-bit revision when the comparison
+  changes. This releases the previous mount and discards late replies.
+- An explicit comparison key sends a `Locate` event to expand the path and
+  preview that file, even at the same revision. Without a key, a new review
+  previews its first visible file. Reusing the revision keeps the selection.
+- Hide the element to keep the review mounted. Call `openidea.tab.review(null)`
+  to release it. Closing the tab or unloading its page also releases it.
+
+See the [change-review fixture](../crates/ide-plugin/tests/fixtures/change-review)
+for the manifest, page and provider.
 
 #### Custom run configuration forms
 

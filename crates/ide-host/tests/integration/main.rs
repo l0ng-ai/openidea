@@ -35,6 +35,8 @@ mod java_analyzer_encoding;
 mod java_build;
 mod jdtls_excluded_checkout;
 mod light_edit;
+#[cfg(unix)] // Its fake tools are executable scripts.
+mod light_edit_trust;
 mod maven_external;
 mod maven_reload_all;
 mod mcp;

@@ -66,6 +66,27 @@ abstract class OpenideaPreviewModelTask extends DefaultTask {
     @Optional
     abstract ConfigurableFileCollection getExplodedAarDirs()
 
+    @Internal
+    abstract ConfigurableFileCollection getKotlinCompilerClasspathFiles()
+
+    @Internal
+    abstract ConfigurableFileCollection getKotlinPluginClasspathFiles()
+
+    @Internal
+    abstract ConfigurableFileCollection getKotlinCompileLibrariesFiles()
+
+    @Input
+    @Optional
+    abstract ListProperty<String> getKotlinFreeCompilerArgs()
+
+    @Input
+    @Optional
+    abstract Property<String> getKotlinJvmTarget()
+
+    @Input
+    @Optional
+    abstract Property<String> getKotlinModuleName()
+
     static String canon(File f) {
         if (f == null) return null
         try { f.canonicalPath } catch (Throwable ignored) { f.absolutePath }
@@ -201,16 +222,41 @@ abstract class OpenideaPreviewModelTask extends DefaultTask {
         addCpCollection(runtimeClasspathFiles)
         addCpCollection(compileClasspathFiles)
 
+        def collectFiles = { ConfigurableFileCollection fc ->
+            def out = new LinkedHashSet<String>()
+            try {
+                fc.files.each { File f ->
+                    if (f != null && f.exists()) {
+                        def lower = f.name.toLowerCase(Locale.ROOT)
+                        if (f.isDirectory() || lower.endsWith('.jar')) {
+                            out.add(canon(f))
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+            out as List<String>
+        }
+        def fastCompilerCp = collectFiles(kotlinCompilerClasspathFiles)
+        def fastCompileSpec = fastCompilerCp.isEmpty() ? null : [
+            compilerClasspath: fastCompilerCp,
+            pluginClasspath  : collectFiles(kotlinPluginClasspathFiles),
+            compileLibraries : collectFiles(kotlinCompileLibrariesFiles),
+            freeCompilerArgs : kotlinFreeCompilerArgs.getOrElse([]),
+            jvmTarget        : kotlinJvmTarget.getOrNull(),
+            moduleName       : kotlinModuleName.getOrNull(),
+        ]
+
         def payload = [
-            projectPath     : projectPath.get(),
-            variant         : variant,
-            classDirs       : existingClassDirs as List<String>,
-            rClassJars      : existingRJars as List<String>,
-            classpath       : fullClasspath as List<String>,
-            aarResDirs      : aarRes as List<String>,
-            mergedAssetsDirs: mergedAssets as List<String>,
-            hasUiTooling    : hasUiTooling,
-            compileTasks    : compileTaskNames.getOrElse([]),
+            projectPath      : projectPath.get(),
+            variant          : variant,
+            classDirs        : existingClassDirs as List<String>,
+            rClassJars       : existingRJars as List<String>,
+            classpath        : fullClasspath as List<String>,
+            aarResDirs       : aarRes as List<String>,
+            mergedAssetsDirs : mergedAssets as List<String>,
+            hasUiTooling     : hasUiTooling,
+            compileTasks     : compileTaskNames.getOrElse([]),
+            kotlinFastCompile: fastCompileSpec,
         ]
         println '@openidea-preview-model\t' + JsonOutput.toJson(payload)
     }
@@ -478,6 +524,38 @@ gradle.beforeProject { Project p ->
                     t.compileTaskNames.add(kmpMergeAssetsTask)
                 }
             }
+
+            // Wire public KotlinCompile task properties for single-file Fast Preview compilation.
+            try {
+                def ktCompileTask = p.tasks.findByName(kotlinTask) ?: p.tasks.findByName(kmpKotlinTask)
+                if (ktCompileTask != null) {
+                    def compilerCfg = p.configurations.findByName('kotlinCompilerClasspath')
+                            ?: p.configurations.findByName('kotlinBuildToolsApiClasspath')
+                    if (compilerCfg != null && compilerCfg.canBeResolved) {
+                        t.kotlinCompilerClasspathFiles.from(compilerCfg)
+                    } else if (ktCompileTask.hasProperty('defaultCompilerClasspath')) {
+                        t.kotlinCompilerClasspathFiles.from(ktCompileTask.defaultCompilerClasspath)
+                    }
+                    if (ktCompileTask.hasProperty('pluginClasspath')) {
+                        t.kotlinPluginClasspathFiles.from(ktCompileTask.pluginClasspath)
+                    }
+                    if (ktCompileTask.hasProperty('libraries')) {
+                        t.kotlinCompileLibrariesFiles.from(ktCompileTask.libraries)
+                    }
+                    if (ktCompileTask.hasProperty('compilerOptions')) {
+                        def opts = ktCompileTask.compilerOptions
+                        if (opts != null && opts.hasProperty('freeCompilerArgs')) {
+                            t.kotlinFreeCompilerArgs.addAll(opts.freeCompilerArgs)
+                        }
+                        if (opts != null && opts.hasProperty('jvmTarget')) {
+                            t.kotlinJvmTarget.set(opts.jvmTarget.map { it?.target })
+                        }
+                        if (opts != null && opts.hasProperty('moduleName')) {
+                            t.kotlinModuleName.set(opts.moduleName)
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
         }
     }
 }
