@@ -19,6 +19,20 @@ export const docCommentMarkup = Tag.define(t.docComment);
 /** Rust's macro invocations and `self`: RustRover gives each its own colour (Functions › Macro, Self parameter). */
 export const rustMacro = Tag.define(t.macroName);
 export const rustSelf = Tag.define(t.keyword);
+/** Scala's declaration roles (class, trait, object, enum, val/var, pattern variable, implicit parameter, Scaladoc tag). */
+export const scalaClass = Tag.define(t.typeName);
+export const scalaTrait = Tag.define(t.typeName);
+export const scalaObject = Tag.define(t.typeName);
+export const scalaEnum = Tag.define(t.typeName);
+export const scalaEnumEntry = Tag.define(t.variableName);
+export const scalaTypeAlias = Tag.define(t.typeName);
+export const scalaTypeParameter = Tag.define(t.typeName);
+export const scalaVal = Tag.define(t.propertyName);
+export const scalaVar = Tag.define(t.propertyName);
+export const scalaLocalVariable = Tag.define(t.variableName);
+export const scalaPatternVariable = Tag.define(t.variableName);
+export const scalaImplicitParameter = Tag.define(parameter);
+export const scalaDocCommentTag = Tag.define(t.docComment);
 
 function token(
   tag: Tag | Tag[],
@@ -85,6 +99,24 @@ export const openideaHighlightStyle = HighlightStyle.define([
   token([t.meta, t.annotation, t.macroName], "decorator"),
   token(rustMacro, "rust-macro", { color: "decorator" }),
   token(rustSelf, "rust-self", { color: "keyword" }),
+  token(scalaClass, "scala-class", { color: "type" }),
+  token(scalaTrait, "scala-trait", { color: "type" }),
+  token(scalaObject, "scala-object", { color: "type" }),
+  token(scalaEnum, "scala-enum", { color: "type" }),
+  token(scalaEnumEntry, "scala-enum-entry", { color: "constant", italic: "var(--syn-constant-italic, italic)" }),
+  token(scalaTypeAlias, "scala-type-alias", { color: "type" }),
+  token(scalaTypeParameter, "scala-type-parameter", { color: "java-type-parameter" }),
+  token(scalaVal, "scala-val", { color: "property" }),
+  token(scalaVar, "scala-var", { color: "property" }),
+  token(scalaLocalVariable, "scala-local-variable", { color: "variable" }),
+  token(scalaPatternVariable, "scala-pattern-variable", { color: "variable" }),
+  token(scalaImplicitParameter, "scala-implicit-parameter", { color: "param" }),
+  token(scalaDocCommentTag, "scala-doc-comment-tag", {
+    color: "doc-comment-tag",
+    italic: "normal",
+    bold: "var(--fw-code, 400)",
+    effect: "var(--syn-doc-comment-tag-effect, none)",
+  }),
   // `<!doctype>` is a sub-tag of `meta`; PyCharm leaves the XML prologue as plain text.
   { tag: t.documentMeta, color: "var(--fg-editor)" },
   token([t.constant(t.variableName), t.atom, t.special(t.variableName)], "constant", { italic: "italic" }),
