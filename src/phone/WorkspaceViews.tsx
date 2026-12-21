@@ -2,6 +2,7 @@ import {
   useEffect,
   useId,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type KeyboardEvent,
@@ -27,9 +28,11 @@ import {
   listNavigate,
   type MenuItem,
 } from "@/ui";
+import { openLayer } from "@/ui/popupState";
 import { ProjectBadge, RemoteKindTag } from "@/workbench/ProjectBadge";
 import mobile from "@/workbench/mobile/MobileShell.module.css";
 import { hostLabels, isPairedDesktop, type PhoneHost, type Workspace } from "@/platform/phoneWorkspace";
+import { canonicalizeWorkspaces, type WorkspaceGroup } from "./catalog";
 import { PageBar, PhoneBrand } from "./connections";
 import gate from "./PhoneGate.module.css";
 import styles from "./WorkspaceViews.module.css";
@@ -275,11 +278,16 @@ interface RowProps {
   selected?: boolean;
   detail?: string;
   disabled?: boolean;
+  alternates?: readonly Workspace[];
+  onOpenAlternate?: (alt: Workspace) => void;
   onOpen: () => void;
   onClose?: () => void;
   onRemove?: () => void;
   onAllow?: () => void;
+  swipeClose?: { revealed: boolean; onReveal: (key?: string) => void; onClose: () => void };
 }
+
+const NO_ALTERNATES: readonly Workspace[] = [];
 
 export function ProjectRow({
   workspace: w,
@@ -288,13 +296,19 @@ export function ProjectRow({
   selected = false,
   detail,
   disabled,
+  alternates = NO_ALTERNATES,
+  onOpenAlternate,
   onOpen,
   onClose,
   onRemove,
   onAllow,
+  swipeClose,
 }: RowProps) {
   const t = useTx();
   const id = useId();
+  const slider = useRef<HTMLDivElement>(null);
+  const revealed = !!swipeClose?.revealed;
+  const onReveal = swipeClose?.onReveal;
   const kind = transportOf(w);
   const viaTransport = badgeVia(w);
   const status = w.missing ? t("Unavailable") : detail;
@@ -303,12 +317,43 @@ export function ProjectRow({
   const pathLine = w.via ? location : multiHost ? `${location}:${w.displayPath}` : w.displayPath;
   const action = t`Open ${w.name} on ${location}`;
 
+  useEffect(() => {
+    const row = slider.current;
+    if (!revealed || !row || !onReveal) return;
+    const dismiss = () => onReveal();
+    const outside = (event: Event) => {
+      if (event.target instanceof Node && !row.contains(event.target)) dismiss();
+    };
+    const layer = openLayer(() => row, dismiss, dismiss);
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("focusin", outside, true);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("focusin", outside, true);
+      layer.release();
+      row.scrollLeft = 0;
+    };
+  }, [revealed, onReveal]);
+
   const items: MenuItem[] = [];
-  if (onAllow && directCandidate(w)) items.push({ label: t`Connect without ${w.via}`, icon: "p2p", run: onAllow });
+  if (onOpenAlternate) {
+    for (const alt of alternates) {
+      if (!alt.via) {
+        items.push({
+          label: t`Open directly on ${alt.hostName}`,
+          icon: alt.transport === "iroh" ? "p2p" : "remote",
+          run: () => onOpenAlternate(alt),
+        });
+      }
+    }
+  }
+  if (onAllow && directCandidate(w) && !alternates.some((a) => !a.via)) {
+    items.push({ label: t`Connect without ${w.via}`, icon: "p2p", run: onAllow });
+  }
   if (onClose) items.push({ label: "Close Project", icon: "close", run: onClose });
   if (onRemove) items.push({ label: "Remove from Recent Projects", icon: "close", danger: true, run: onRemove });
 
-  return (
+  const row = (
     <div className={clsx(styles.row, selected && styles.selected)}>
       <button
         id={id}
@@ -319,7 +364,7 @@ export function ProjectRow({
         aria-label={[action, w.displayPath, transportName(kind), branch, status].filter(Boolean).join(" · ")}
         title={`${location}:${w.displayPath}`}
         disabled={disabled || w.missing}
-        onClick={onOpen}
+        onClick={() => (revealed && onReveal ? onReveal() : onOpen())}
       >
         <ProjectBadge name={w.name} path={badgeLocation(w)} viaTransport={viaTransport} className={styles.avatar} />
         <span className={styles.text}>
@@ -367,25 +412,73 @@ export function ProjectRow({
       )}
     </div>
   );
+
+  if (!swipeClose) return row;
+
+  return (
+    <div
+      ref={slider}
+      className={styles.swipeGroup}
+      data-revealed={revealed || undefined}
+      onScroll={(e) => {
+        const open = e.currentTarget.scrollLeft > 0;
+        if (open !== revealed) swipeClose.onReveal(open ? w.key : undefined);
+      }}
+    >
+      {row}
+      <button
+        type="button"
+        className={styles.swipeClose}
+        aria-label={t`Close ${w.name}`}
+        aria-haspopup="dialog"
+        aria-hidden={!revealed}
+        disabled={!revealed}
+        onClick={() => {
+          swipeClose.onReveal();
+          swipeClose.onClose();
+        }}
+      >
+        <T>Close</T>
+      </button>
+    </div>
+  );
 }
 
 export interface ProjectsViewProps {
   hosts: readonly PhoneHost[];
   workspaces: readonly Workspace[];
+  workspaceGroups?: readonly WorkspaceGroup[];
   current?: Workspace | null;
   previous?: Workspace | null;
   onOpen: (w: Workspace) => void;
   onClose?: (w: Workspace) => void;
-  onRemove: (w: Workspace) => void;
+  onRemove: (w: Workspace, alternates?: readonly Workspace[]) => void;
   onAllow: (w: Workspace) => void;
   onFolder: (host: PhoneHost) => void;
   onConnections: () => void;
   onDismiss?: () => void;
 }
 
-function sortProjects(list: readonly Workspace[], currentKey?: string, previousKey?: string): Workspace[] {
+function sameWorkspaceRoute(a: Workspace, b: Workspace) {
+  return a.hostId === b.hostId && a.path === b.path;
+}
+
+function matchesWorkspace(group: WorkspaceGroup, target?: Workspace | null) {
+  if (!target) return false;
+  return (
+    group.primary.key === target.key ||
+    sameWorkspaceRoute(group.primary, target) ||
+    group.alternates.some((alt) => sameWorkspaceRoute(alt, target))
+  );
+}
+
+function sortGroups(
+  list: readonly WorkspaceGroup[],
+  current?: Workspace | null,
+  previous?: Workspace | null,
+): WorkspaceGroup[] {
   return [...list].sort((a, b) => {
-    const rank = (w: Workspace) => (w.key === currentKey ? 2 : w.key === previousKey ? 1 : 0);
+    const rank = (g: WorkspaceGroup) => (matchesWorkspace(g, current) ? 2 : matchesWorkspace(g, previous) ? 1 : 0);
     return rank(b) - rank(a);
   });
 }
@@ -393,6 +486,7 @@ function sortProjects(list: readonly Workspace[], currentKey?: string, previousK
 function ProjectsBody({
   hosts,
   workspaces,
+  workspaceGroups,
   current,
   previous,
   onOpen,
@@ -405,47 +499,66 @@ function ProjectsBody({
 }: ProjectsViewProps) {
   const t = useTx();
   const [query, setQuery] = useState("");
+  const [hostFilter, setHostFilter] = useState<string>();
+  const [revealed, setRevealed] = useState<string>();
   const [choosingHost, setChoosingHost] = useState(false);
   const online = useOnline();
 
   const labels = useMemo(() => hostLabels(hosts), [hosts]);
-  const allProjects = useMemo(() => {
-    const byKey = new Map<string, Workspace>();
-    if (current) byKey.set(current.key, workspaces.find((w) => w.key === current.key) ?? current);
-    if (previous) byKey.set(previous.key, workspaces.find((w) => w.key === previous.key) ?? previous);
-    for (const w of workspaces) if (!byKey.has(w.key)) byKey.set(w.key, w);
-    return [...byKey.values()];
-  }, [workspaces, current, previous]);
+  const allGroups = useMemo(() => {
+    const base = workspaceGroups ?? canonicalizeWorkspaces(workspaces, hosts, current);
+    const list: WorkspaceGroup[] = [...base];
+    if (current && !list.some((g) => matchesWorkspace(g, current))) {
+      list.unshift({ primary: { ...current, open: true }, alternates: [], openTarget: current });
+    }
+    if (previous && !list.some((g) => matchesWorkspace(g, previous))) {
+      list.push({ primary: previous, alternates: [], openTarget: previous.open ? previous : undefined });
+    }
+    return list;
+  }, [workspaceGroups, workspaces, hosts, current, previous]);
 
+  const activeFilter = hostFilter && hosts.some((h) => h.id === hostFilter) ? hostFilter : undefined;
   const hostById = useMemo(() => new Map(hosts.map((h) => [h.id, h])), [hosts]);
-  const names = useMemo(() => projectLabels(allProjects, labels), [allProjects, labels]);
+  const names = useMemo(
+    () =>
+      projectLabels(
+        allGroups.map((g) => g.primary),
+        labels,
+      ),
+    [allGroups, labels],
+  );
 
   const trimmed = query.trim();
   const visible = useMemo(
-    () => (trimmed ? allProjects.filter((w) => names.matches(w, trimmed)) : allProjects),
-    [allProjects, names, trimmed],
+    () =>
+      allGroups.filter(
+        (g) => (!activeFilter || g.primary.hostId === activeFilter) && (!trimmed || names.matches(g.primary, trimmed)),
+      ),
+    [allGroups, activeFilter, names, trimmed],
   );
 
   const openList = useMemo(
     () =>
-      sortProjects(
-        visible.filter((w) => w.key === current?.key || w.open),
-        current?.key,
-        previous?.key,
+      sortGroups(
+        visible.filter((g) => matchesWorkspace(g, current) || g.primary.open),
+        current,
+        previous,
       ),
-    [visible, current?.key, previous?.key],
+    [visible, current, previous],
   );
+  const openSet = useMemo(() => new Set(openList), [openList]);
   const recentList = useMemo(
     () =>
-      sortProjects(
-        visible.filter((w) => w.key !== current?.key && !w.open),
-        current?.key,
-        previous?.key,
+      sortGroups(
+        visible.filter((g) => !openSet.has(g)),
+        current,
+        previous,
       ),
-    [visible, current?.key, previous?.key],
+    [visible, openSet, current, previous],
   );
 
-  const showSearch = allProjects.length > 4 || query.length > 0;
+  const showSearch = allGroups.length > 4 || query.length > 0;
+  const showHostChips = hosts.length > 1 && allGroups.length > 0;
   const connectedCount = online ? hosts.filter((h) => h.connected).length : 0;
   const connectionsMeta = !online
     ? t("Offline")
@@ -474,7 +587,43 @@ function ProjectsBody({
         </div>
       )}
 
-      <div className={styles.list}>
+      {showHostChips && (
+        <div className={styles.hostChips} role="group" aria-label={t("Filter hosts")}>
+          <button
+            type="button"
+            className={clsx(styles.chip, !activeFilter && styles.chipActive)}
+            aria-pressed={!activeFilter}
+            onClick={() => {
+              setHostFilter(undefined);
+              setRevealed(undefined);
+            }}
+          >
+            <T>All</T>
+          </button>
+          {hosts.map((h) => {
+            const label = labels.get(h.id) ?? h.name;
+            const active = activeFilter === h.id;
+            const tone = hostTone(h, online);
+            return (
+              <button
+                key={h.id}
+                type="button"
+                className={clsx(styles.chip, active && styles.chipActive)}
+                aria-pressed={active}
+                onClick={() => {
+                  setHostFilter(active ? undefined : h.id);
+                  setRevealed(undefined);
+                }}
+              >
+                <span className={styles.dot} data-tone={tone} aria-hidden="true" />
+                <span className={styles.ellipsis}>{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      <div className={styles.list} onScroll={() => setRevealed(undefined)}>
         {!trimmed && (
           <div className={styles.actionsSection}>
             <button
@@ -507,11 +656,14 @@ function ProjectsBody({
           list.length > 0 ? (
             <section key={String(open)} className={styles.groupSection}>
               <h2 className={styles.section}>{title}</h2>
-              {list.map((w) => {
-                const isCurrent = w.key === current?.key;
+              {list.map((g) => {
+                const w = g.primary;
+                const isCurrent = matchesWorkspace(g, current);
                 const host = hostById.get(w.hostId);
+                const openTarget = g.openTarget ?? (isCurrent ? (current ?? w) : undefined);
+                const openHost = openTarget ? hostById.get(openTarget.hostId) : undefined;
                 const allowDirect = online && !!host && isPairedDesktop(host);
-                const canClose = open && !!onClose && (isCurrent || (online && !!host?.connected));
+                const canClose = open && !!onClose && !!openTarget && (isCurrent || (online && !!openHost?.connected));
                 return (
                   <ProjectRow
                     key={w.key}
@@ -520,10 +672,21 @@ function ProjectsBody({
                     {...names.row(w)}
                     selected={isCurrent}
                     detail={!online ? t("Offline") : undefined}
+                    alternates={g.alternates}
+                    onOpenAlternate={onOpen}
                     onOpen={isCurrent && onDismiss ? onDismiss : () => onOpen(w)}
-                    onClose={canClose ? () => onClose(w) : undefined}
-                    onRemove={isCurrent ? undefined : () => onRemove(w)}
+                    onClose={canClose ? () => onClose(openTarget) : undefined}
+                    onRemove={isCurrent ? undefined : () => onRemove(w, g.alternates)}
                     onAllow={allowDirect ? () => onAllow(w) : undefined}
+                    swipeClose={
+                      canClose
+                        ? {
+                            revealed: revealed === w.key,
+                            onReveal: setRevealed,
+                            onClose: () => onClose(openTarget),
+                          }
+                        : undefined
+                    }
                   />
                 );
               })}
@@ -533,7 +696,7 @@ function ProjectsBody({
 
         {visible.length === 0 && (
           <div className={styles.emptyWrap}>
-            {trimmed ? (
+            {trimmed || activeFilter ? (
               <EmptyState title="No matching projects" />
             ) : (
               <EmptyState title="No recent projects">

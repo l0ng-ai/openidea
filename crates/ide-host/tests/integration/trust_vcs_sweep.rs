@@ -141,7 +141,7 @@ type Call<'a> = (&'static str, &'static str, Pin<Box<dyn Future<Output = bool> +
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restricted_vcs_commands_run_no_program_of_the_repository() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let markers = base.join("markers");
     clear(&markers);
     let project = arm(&base.join("project"), &markers);

@@ -121,6 +121,17 @@
   text-overflow: ellipsis;
   user-select: none;
 }
+/* Table Color Mapping (IDEA's TableHeatmapColorLayer): a cell's wash, in the colour of the low or of the
+   high end of the scale. IDEA's sequential gradient fades its low colour from the lowest value; its
+   diverging one runs from the low colour through the background to the high colour. Each token is the
+   theme's strongest wash, and the cell takes the share of it set in --heat, from 0 to 1. The grid gives
+   no wash to a selected, matched or edited cell. */
+.cellHeatLow {
+  background-color: color-mix(in srgb, var(--db-heatmap-low) calc(var(--heat) * 100%), transparent);
+}
+.cellHeatHigh {
+  background-color: color-mix(in srgb, var(--db-heatmap-high) calc(var(--heat) * 100%), transparent);
+}
 /* Pending changes fill their cells, as IDEA's MutationsColorLayer does under its selection layer. The cell
    selectors have the specificity of one class (:where() adds none), like .cellSelected and .cellMatch,
    and come before them, so a selection or a search match paints over the fill; the row stripe is the

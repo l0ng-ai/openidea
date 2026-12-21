@@ -20,7 +20,7 @@ fn host(dir: &Path) -> Arc<Host> {
 }
 
 fn project(tmp: &tempfile::TempDir) -> PathBuf {
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir_all(root.join(".openidea")).unwrap();
     root
 }

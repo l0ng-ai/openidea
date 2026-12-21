@@ -327,7 +327,7 @@ fn find_enclosing_res_dir(layout_file: &Path) -> Option<&Path> {
 }
 
 fn normalize_path(path: &Path) -> PathBuf {
-    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    ide_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn push_unique_dir(list: &mut Vec<PathBuf>, dir: PathBuf) {
@@ -476,7 +476,7 @@ mod tests {
     #[test]
     fn merges_selected_variant_source_sets_in_priority_order() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let app = root.join("app");
 
         let main_res = app.join("src/main/res");
@@ -584,7 +584,7 @@ mod tests {
     #[test]
     fn falls_back_to_filesystem_before_gradle_sync() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let main_res = root.join("app/src/main/res");
         let release_res = root.join("app/src/release/res");
         std::fs::create_dir_all(main_res.join("layout")).unwrap();
@@ -609,7 +609,7 @@ mod tests {
     #[test]
     fn resolves_kotlin_source_and_merges_gradle_preview_model() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let app = root.join("app");
         let main_res = app.join("src/main/res");
         let main_assets = app.join("src/main/assets");

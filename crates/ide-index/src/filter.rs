@@ -140,7 +140,7 @@ impl PathFilter {
         let excludes = glob_set(exclude_globs);
         let mut extra: Vec<ExtraRoot> = Vec::new();
         for r in &extra_roots.folders {
-            let path = dunce::canonicalize(r).unwrap_or_else(|_| r.clone());
+            let path = ide_core::canonicalize(r).unwrap_or_else(|_| r.clone());
             // A folder inside the root is a root of its own only when the root's walk skips it.
             let inside = path.starts_with(root) && !walk_skips(root, &path);
             let nested = (extra_roots.include_root && (inside || root.starts_with(&path)))
@@ -552,7 +552,7 @@ mod tests {
     #[test]
     fn walk_honours_gitignore_and_excludes() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         for f in [
             "src/a.rs",
             "src/deep/b.rs",
@@ -590,7 +590,7 @@ mod tests {
     #[test]
     fn ignored_files_and_directories_are_listed_by_name_only() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         for f in [
             ".env",
             "src/a.rs",
@@ -673,7 +673,7 @@ src/local/
     #[test]
     fn root_anchored_gitignore_is_honoured_and_does_not_match_nested_names() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         for f in ["src/a.rs", "build/gen.rs", "build/nested/out.rs", "packages/foo/build/x.rs", "tmp/scratch.rs"] {
             touch(&root, f);
         }
@@ -721,7 +721,7 @@ tmp/
     #[test]
     fn root_anchored_exclude_file_is_honoured() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         touch(&root, "src/a.rs");
         touch(&root, "build/gen.rs");
         std::fs::create_dir_all(root.join(".git/info")).unwrap();
@@ -744,7 +744,7 @@ tmp/
     #[test]
     fn a_nested_repository_is_not_hidden_by_the_outer_repositorys_gitignore() {
         let dir = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(dir.path()).unwrap();
+        let base = ide_core::canonicalize(dir.path()).unwrap();
         for f in ["projects/nested/src/a.rs", "projects/nested/out/x.rs"] {
             touch(&base, f);
         }
@@ -766,7 +766,7 @@ tmp/
     #[test]
     fn extra_content_roots_are_walked_and_prefixed() {
         let dir = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(dir.path()).unwrap();
+        let base = ide_core::canonicalize(dir.path()).unwrap();
         let (root, shared) = (base.join("app"), base.join("shared-lib"));
         for f in ["app/src/a.rs", "shared-lib/src/b.rs", "shared-lib/target/gen.rs", "shared-lib/out/x.rs"] {
             touch(&base, f);
@@ -793,7 +793,7 @@ tmp/
     #[test]
     fn each_root_applies_its_own_excluded_folders() {
         let dir = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(dir.path()).unwrap();
+        let base = ide_core::canonicalize(dir.path()).unwrap();
         let (root, attached, shared) = (base.join("app"), base.join("lib"), base.join("shared"));
         for f in ["app/target/a.rs", "app/gen/b.rs", "lib/target/c.rs", "lib/gen/d.rs", "shared/target/e.rs"] {
             touch(&base, f);
@@ -821,7 +821,7 @@ tmp/
     #[test]
     fn an_ignored_folder_inside_the_root_is_a_root_with_its_own_rules() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         let nested = root.join(".wt/feature");
         for f in ["src/a.rs", "lib/d.rs", ".wt/feature/src/b.rs", ".wt/feature/out/c.rs"] {
             touch(&root, f);
@@ -858,7 +858,7 @@ tmp/
     #[test]
     fn explicit_exclusions_prune_filename_walks_and_watcher_subtrees() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         // The caller supplies files.exclude and the project model's anchored
         // output/dependency/environment roots; ignored business folders stay in.
         let excluded = ["node_modules", "jvm/build", "rust/target", ".venv", "python/__pycache__", "private"];
@@ -891,7 +891,7 @@ tmp/
     #[test]
     fn folders_listed_together_give_what_each_gives_alone() {
         let dir = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(dir.path()).unwrap();
+        let base = ide_core::canonicalize(dir.path()).unwrap();
         let (root, outside) = (base.join("app"), base.join("shared"));
         let inside = root.join(".wt/feature");
         for f in [

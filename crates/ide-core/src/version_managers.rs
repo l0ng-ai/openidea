@@ -118,7 +118,7 @@ pub fn manager_of(path: &Path) -> Option<&'static str> {
 pub fn manager_in(managers: &[Manager], path: &Path) -> Option<&'static str> {
     managers.iter().find_map(|m| {
         let installs = m.dir.join("installs");
-        let real = dunce::canonicalize(&installs).ok();
+        let real = crate::canonicalize(&installs).ok();
         (path.starts_with(&installs) || real.is_some_and(|r| path.starts_with(r))).then_some(m.name)
     })
 }

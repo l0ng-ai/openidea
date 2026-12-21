@@ -452,11 +452,11 @@ fn python_mention_edits(
             (!scopes.is_empty()).then(|| (path.clone(), scopes))
         })
         .collect();
-    let Ok(real_root) = dunce::canonicalize(root) else { return Vec::new() };
+    let Ok(real_root) = ide_core::canonicalize(root) else { return Vec::new() };
     let found: Mutex<Vec<Mentions>> = Mutex::new(Vec::new());
     let search = |path: &Path, within: &[Range]| {
         // A symlink may lead out of the project.
-        if !dunce::canonicalize(path).is_ok_and(|p| p.starts_with(&real_root)) {
+        if !ide_core::canonicalize(path).is_ok_and(|p| p.starts_with(&real_root)) {
             return;
         }
         // Cheap look first: most files never mention the name.

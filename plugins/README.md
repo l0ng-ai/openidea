@@ -1815,9 +1815,12 @@ API 1.16 adds `set_markdown_decorations`: the same items, limits and set ids, wi
 code highlighting and safe links) while the pointer rests on the range or its
 `after` label. `hover` remains the plain-text fallback. API 1.17 adds
 `set_styled_decorations`: those items plus `colors` (`foreground` / `background`,
-each `#rrggbb` or `#rrggbbaa`). Palette styles follow the theme; use colors only
-when the user chose them (or the plugin's own data defines them), since they do not
-adapt to light and dark themes. The line-end `after` label takes the foreground only. A plugin that pushes
+each `#rrggbb` or `#rrggbbaa`). Palette styles follow the theme, and the `warning`,
+`error` and `typo` marks also follow the color scheme's Error / Warning / Typo Bold and
+Italic attributes like diagnostics; their line-end `after` labels keep the surrounding
+text's weight and slant. Use colors only when the user chose them (or the plugin's own
+data defines them), since they do not adapt to light and dark themes. The line-end
+`after` label takes the foreground only. A plugin that pushes
 labels when a file is opened or focused should subscribe to
 `file-opened`/`editor-focused` and call `clear_decorations` when its data no
 longer applies; the host already bounds what a set can carry.

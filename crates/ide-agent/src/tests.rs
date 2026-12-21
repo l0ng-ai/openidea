@@ -4219,13 +4219,23 @@ fn prompts_become_acp_content_blocks() {
         blocks(&p, &[], None),
         [
             json!({"type": "text", "text": "look"}),
-            json!({"type": "resource_link", "uri": "file:///p/my%20file.rs", "name": "my file.rs"}),
+            json!({"type": "resource_link", "uri": "file:///p/my%20file.rs", "name": "my file.rs", "mimeType": "text/x-rust"}),
             json!({"type": "image", "mimeType": "image/png", "data": "AAA"}),
         ]
     );
     assert_eq!(
-        blocks(&p, &[Some("fn a() {}".into())], None)[1],
-        json!({"type": "resource", "resource": {"uri": "file:///p/my%20file.rs", "text": "fn a() {}"}})
+        blocks(
+            &p,
+            &[PreparedFile {
+                inline: Some(PreparedInline::Text("fn a() {}".into())),
+                mime_type: Some("text/x-rust"),
+                size: Some(9),
+                staged_path: None,
+                readonly_snapshot: false,
+            }],
+            None
+        )[1],
+        json!({"type": "resource", "resource": {"uri": "file:///p/my%20file.rs", "text": "fn a() {}", "mimeType": "text/x-rust"}})
     );
     // A slash command goes through as typed: the agent runs it.
     let skill = clean(text(" /triage dry-run\n")).unwrap();
@@ -4243,6 +4253,208 @@ fn prompts_become_acp_content_blocks() {
         AgentPrompt { text: "```txt\nlog line\n```\nWhy does this fail?".into(), ..AgentPrompt::default() };
     assert_eq!(title_of(&fenced_first), "Why does this fail?");
     assert!(clean(text(" ")).is_none());
+}
+
+#[test]
+fn prepare_file_populates_mime_and_size_and_caps_eager_text_embedding() {
+    let dir = tempfile::tempdir().unwrap();
+    let small_md = dir.path().join("notes.md");
+    std::fs::write(&small_md, "# hello\n").unwrap();
+    let large_csv = dir.path().join("metrics.csv");
+    std::fs::write(&large_csv, "a,b\n".repeat(10_000)).unwrap();
+    let small_pdf = dir.path().join("spec.pdf");
+    std::fs::write(&small_pdf, b"%PDF-1.4\n%%EOF\n").unwrap();
+    let video = dir.path().join("demo.mp4");
+    std::fs::write(&video, b"\x00\x00\x00\x18ftypmp42").unwrap();
+    let folder = dir.path().join("v1.0");
+    std::fs::create_dir(&folder).unwrap();
+
+    let prompt = AgentPrompt {
+        text: "inspect".into(),
+        files: vec![
+            IpcPath(small_md.clone()),
+            IpcPath(large_csv.clone()),
+            IpcPath(small_pdf.clone()),
+            IpcPath(video.clone()),
+            IpcPath(folder.clone()),
+        ],
+        ..Default::default()
+    };
+    let prepared: Vec<_> = prompt
+        .files
+        .iter()
+        .map(|f| prepare_file(&f.0, PrepareOptions { embedded: true, audio: false, documents: false }))
+        .collect();
+    let out = blocks(&prompt, &prepared, None);
+
+    // Small UTF-8 text embeds when allowed.
+    assert_eq!(out[1]["type"], "resource");
+    assert_eq!(out[1]["resource"]["mimeType"], "text/markdown");
+    assert_eq!(out[1]["resource"]["text"], "# hello\n");
+
+    // Large CSV (> 32 KiB) stays a resource_link with mimeType + size.
+    assert_eq!(out[2]["type"], "resource_link");
+    assert_eq!(out[2]["mimeType"], "text/csv");
+    assert_eq!(out[2]["size"], 40_000);
+
+    // Even a small ASCII PDF is never embedded as raw text when documents capability is off.
+    assert_eq!(out[3]["type"], "resource_link");
+    assert_eq!(out[3]["mimeType"], "application/pdf");
+    assert_eq!(out[3]["size"], 15);
+
+    // Video carries mimeType and size.
+    assert_eq!(out[4]["type"], "resource_link");
+    assert_eq!(out[4]["mimeType"], "video/mp4");
+    assert_eq!(out[4]["size"], 12);
+
+    // Directories omit mimeType and size even when their name contains a dot.
+    assert_eq!(out[5]["type"], "resource_link");
+    assert!(out[5].get("mimeType").is_none());
+    assert!(out[5].get("size").is_none());
+
+    // When allow_embed is false, small UTF-8 files stay resource_link with mimeType and size.
+    let no_embed = prepare_file(&small_md, PrepareOptions::default());
+    assert_eq!(no_embed.inline, None);
+    assert_eq!(no_embed.mime_type, Some("text/markdown"));
+    assert_eq!(no_embed.size, Some(8));
+}
+
+#[test]
+fn prepare_file_emits_audio_and_pdf_blocks_when_agent_supports_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let pdf = dir.path().join("spec.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n%%EOF\n").unwrap();
+    let wav = dir.path().join("clip.wav");
+    std::fs::write(&wav, b"RIFFdata").unwrap();
+
+    let prompt = AgentPrompt {
+        text: "review".into(),
+        files: vec![IpcPath(pdf.clone()), IpcPath(wav.clone())],
+        ..Default::default()
+    };
+
+    // With audio + documents enabled, emit ACP `resource` blob for PDF and ACP `audio` block for audio.
+    let full_opts = PrepareOptions { embedded: true, audio: true, documents: true };
+    let prepared: Vec<_> = prompt.files.iter().map(|f| prepare_file(&f.0, full_opts)).collect();
+    let out = blocks(&prompt, &prepared, None);
+    assert_eq!(
+        out[1],
+        json!({
+            "type": "resource",
+            "resource": {
+                "uri": file_uri(&pdf),
+                "mimeType": "application/pdf",
+                "blob": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"%PDF-1.4\n%%EOF\n"),
+            }
+        })
+    );
+    assert_eq!(
+        out[2],
+        json!({
+            "type": "audio",
+            "mimeType": "audio/wav",
+            "data": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"RIFFdata"),
+        })
+    );
+
+    // Without audio or documents capabilities, both cleanly fall back to resource_link with metadata.
+    let fallback: Vec<_> = prompt.files.iter().map(|f| prepare_file(&f.0, PrepareOptions::default())).collect();
+    let out_fallback = blocks(&prompt, &fallback, None);
+    assert_eq!(out_fallback[1]["type"], "resource_link");
+    assert_eq!(out_fallback[1]["mimeType"], "application/pdf");
+    assert_eq!(out_fallback[2]["type"], "resource_link");
+    assert_eq!(out_fallback[2]["mimeType"], "audio/wav");
+
+    // Capabilities wire audio and documents from Negotiated initialize response.
+    let init = acp::Negotiated::from_initialize(&json!({
+        "protocolVersion": 1,
+        "agentCapabilities": {
+            "promptCapabilities": { "image": true, "audio": true, "embeddedContext": true },
+            "_meta": { "openidea": { "documents": true } }
+        }
+    }));
+    let (caps, embedded) = capabilities_of(&init);
+    assert!(embedded);
+    assert!(caps.images && caps.audio && caps.documents);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn external_files_stage_readonly_and_cleanup_on_task_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let downloads = dir.path().join("downloads");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(&downloads).unwrap();
+    let workspace_file = repo.join("notes.md");
+    let external_file = downloads.join("report.csv");
+    std::fs::write(&workspace_file, "# in repo\n").unwrap();
+    std::fs::write(&external_file, "a,b\n".repeat(10_000)).unwrap();
+
+    let stage_dir = attachments::task_dir(dir.path(), "t-stage");
+    let draft_stage = attachments::draft_dir(dir.path());
+    let workspace_roots = vec![repo.clone()];
+    let stage_roots = vec![stage_dir.clone(), draft_stage];
+
+    let prompt = AgentPrompt {
+        text: "compare".into(),
+        files: vec![IpcPath(workspace_file.clone()), IpcPath(external_file.clone())],
+        ..Default::default()
+    };
+    let prepared: Vec<_> = prompt
+        .files
+        .iter()
+        .map(|f| {
+            prepare_prompt_file(
+                &f.0,
+                PrepareOptions { embedded: true, audio: false, documents: false },
+                &workspace_roots,
+                &stage_roots,
+                &stage_dir,
+            )
+        })
+        .collect();
+
+    // Workspace file stays uncopied; external file is staged into task_dir as a read-only copy.
+    assert!(prepared[0].staged_path.is_none());
+    assert!(!prepared[0].readonly_snapshot);
+    let staged_path = prepared[1].staged_path.as_ref().expect("external file staged");
+    assert!(staged_path.starts_with(&stage_dir));
+    assert!(prepared[1].readonly_snapshot);
+    assert!(std::fs::metadata(staged_path).unwrap().permissions().readonly());
+
+    let out = blocks(&prompt, &prepared, None);
+    assert_eq!(out[2]["type"], "resource_link");
+    assert_eq!(out[2]["uri"], file_uri(staged_path));
+    assert_eq!(out[2]["name"], "report.csv");
+    assert_eq!(out[3]["_meta"]["openidea"]["stagedAttachments"], true);
+    assert!(out[3]["text"].as_str().unwrap().contains("Read-only attached file snapshot (do not edit):"));
+
+    // Client-to-host upload staging and cleanup on delete via AgentManager.
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(dir.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let payload = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"col1,col2\n1,2\n");
+    let uploaded = mgr.stage_attachment(Some(&task.id), "upload.csv".into(), payload.clone()).await.unwrap();
+    assert_eq!(uploaded.name, "upload.csv");
+    assert_eq!(uploaded.size, 14);
+    assert_eq!(uploaded.mime_type.as_deref(), Some("text/csv"));
+    assert!(uploaded.path.0.exists());
+    assert!(mgr.stage_attachment(Some("../bad"), "x.txt".into(), payload).await.is_err());
+
+    let task_attach_dir = attachments::task_dir(&dir.path().join("store"), &task.id);
+    assert!(task_attach_dir.exists());
+    mgr.delete(&task.id, false, false).await.unwrap();
+    assert!(!task_attach_dir.exists());
+    shut_down(&mgr, &agent).await;
 }
 
 fn editor_at(path: &Path, visible: bool, dirty: bool) -> EditorContext {
@@ -5099,6 +5311,12 @@ const NATIVE_TARGET: &str = "22222222-2222-4222-8222-222222222222";
 
 /// Plants a recorded claude transcript for `session_id` under the project's escaped folder.
 fn plant_claude_session(mgr: &AgentManager, root: &Path, session_id: &str) {
+    plant_claude_session_in(mgr, root, root, session_id);
+}
+
+/// Plants a Claude Code transcript that ran in `cwd`, below the test home `root`; `cwd` may lie
+/// outside the project, which is what an all-projects listing is for.
+fn plant_claude_session_in(mgr: &AgentManager, root: &Path, cwd: &Path, session_id: &str) {
     let config = root.join("claude-config");
     mgr.set_builtin_env(
         "claude",
@@ -5107,7 +5325,7 @@ fn plant_claude_session(mgr: &AgentManager, root: &Path, session_id: &str) {
     .unwrap();
     mgr.reload_providers();
     let escaped: String =
-        root.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        cwd.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     let transcript = config.join("projects").join(escaped).join(format!("{session_id}.jsonl"));
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
     std::fs::write(
@@ -5119,7 +5337,7 @@ fn plant_claude_session(mgr: &AgentManager, root: &Path, session_id: &str) {
                 "uuid": "u1",
                 "parentUuid": null,
                 "message": {"role": "user", "content": "fix the login bug"},
-                "cwd": root.to_string_lossy(),
+                "cwd": cwd.to_string_lossy(),
             })
         ),
     )
@@ -5301,13 +5519,37 @@ fn plant_jcode_session(root: &Path, session_id: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn lists_another_projects_sessions_only_in_the_all_scope_and_imports_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let outside = elsewhere.path().join("elsewhere");
+    std::fs::create_dir_all(&outside).unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    plant_claude_session_in(&mgr, tmp.path(), &outside, NATIVE_SOURCE);
+
+    assert!(
+        mgr.external_sessions(SessionScope::Project).iter().all(|s| s.session_id != NATIVE_SOURCE),
+        "a session of another folder is not part of this project"
+    );
+    let all = mgr.external_sessions(SessionScope::All);
+    let found = all.iter().find(|s| s.session_id == NATIVE_SOURCE).unwrap_or_else(|| panic!("{all:?}"));
+    assert_eq!(found.cwd.as_deref(), Some(outside.to_string_lossy().as_ref()));
+
+    // Importing from the all-projects list keeps the folder it ran in.
+    let task = mgr.import_session("claude", NATIVE_SOURCE).unwrap();
+    assert_eq!(task.cwd.0, outside);
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn imports_jcode_sessions_and_loads_their_history() {
     let tmp = tempfile::tempdir().unwrap();
     let agent = Arc::new(FakeAgent::default());
     let mgr = manager(tmp.path(), agent.clone());
     plant_jcode_session(tmp.path(), NATIVE_SOURCE);
 
-    let sessions = mgr.external_sessions();
+    let sessions = mgr.external_sessions(SessionScope::Project);
     assert!(
         sessions.iter().any(|session| session.provider == "jcode" && session.session_id == NATIVE_SOURCE),
         "{sessions:?}"
@@ -5341,7 +5583,7 @@ async fn imports_copilot_sessions_and_loads_their_history() {
     let mgr = manager(tmp.path(), agent.clone());
     plant_copilot_session(tmp.path(), NATIVE_SOURCE);
 
-    let sessions = mgr.external_sessions();
+    let sessions = mgr.external_sessions(SessionScope::Project);
     assert!(sessions.iter().any(|session| session.provider == "copilot" && session.session_id == NATIVE_SOURCE));
     let task = mgr.import_session("copilot", NATIVE_SOURCE).unwrap();
     assert_eq!(task.provider, "copilot");
@@ -6687,7 +6929,7 @@ async fn archived_tasks_can_be_restored_and_continue_their_session() {
 #[tokio::test(flavor = "multi_thread")]
 async fn task_project_root_controls_local_and_worktree_repositories() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     let member = root.join("project-b");
     std::fs::create_dir(&member).unwrap();
     let git = |args: &[&str]| {
@@ -7499,7 +7741,7 @@ async fn deleting_a_skipped_task_leaves_files_outside_the_store() {
 
 async fn delete_running_agent(no_load: bool) {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     let git = |args: &[&str]| {
         let out = std::process::Command::new("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
@@ -8013,7 +8255,7 @@ fn error_messages_keep_the_agents_details() {
 #[tokio::test(flavor = "multi_thread")]
 async fn rolling_back_restores_the_start_of_the_task_and_keeps_the_users_own_edits() {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = dunce::canonicalize(tmp.path()).unwrap();
+    let dir = ide_core::canonicalize(tmp.path()).unwrap();
     let git = |args: &[&str]| {
         let ok = std::process::Command::new("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
@@ -8099,7 +8341,7 @@ const EOLS: [Eol; 2] = [Eol::Lf, Eol::Crlf];
 impl Checkout {
     fn new(eol: Eol) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let dir = dunce::canonicalize(tmp.path()).unwrap();
+        let dir = ide_core::canonicalize(tmp.path()).unwrap();
         let checkout = Self { _tmp: tmp, dir, eol };
         checkout.git(&["init", "-q", "-b", "main"]);
         let autocrlf = match eol {
@@ -8308,9 +8550,81 @@ async fn a_file_written_outside_the_turns_commands_is_not_its_edit() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn watcher_gated_turn_previews_skip_clean_and_refresh_on_fs_event() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("a.txt", "base\n");
+    repo.commit("init");
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    mgr.set_fs_watcher_attached(true);
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("run commands"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let id = &task.id;
+    wait_for(&mgr, id, AgentStatus::NeedsInput).await;
+    let handle = mgr.task(id).unwrap();
+    // Wait for Turn 0's checkpoint cursor to finish initializing.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while handle.preview_cursor.lock().is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let previews = || {
+        let entries = mgr.entries(id, None).unwrap();
+        let AgentEntry::User { turn_diffs, .. } = &entries[0] else { panic!() };
+        turn_diffs.clone()
+    };
+
+    // Simulate a command completing before FSEvents arrives: no watched change yet -> skipped.
+    repo.write("a.txt", "base\nwritten\n");
+    handle.on_update(
+        None,
+        &json!({"sessionUpdate":"tool_call", "toolCallId":"cmd1", "kind":"execute",
+        "title":"Run script", "status":"completed"}),
+    );
+    handle.refresh_turn_previews(handle.shared.shutdown_epoch()).await;
+    assert!(previews().is_empty(), "without a watched FS event, live preview scan is skipped");
+
+    // Once the watcher delivers the path, live preview wakes up and scans only that path.
+    mgr.notify_fs_changes(&[repo.dir.join("a.txt")], false);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while previews().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let live = previews();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].path.0, task.cwd.0.join("a.txt"));
+    assert_eq!((live[0].added, live[0].removed), (1, 0));
+
+    // Reverting the file and notifying the watcher clears the live preview.
+    repo.write("a.txt", "base\n");
+    mgr.notify_fs_changes(&[repo.dir.join("a.txt")], false);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !previews().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    mgr.cancel(id, None).unwrap();
+    wait_for(&mgr, id, AgentStatus::Ready).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_task_lists_what_it_changed_in_a_nested_repository() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let root = base.join("project");
     for repo in [root.clone(), root.join("libs/validation")] {
         std::fs::create_dir_all(&repo).unwrap();
@@ -8361,7 +8675,7 @@ async fn a_task_lists_what_it_changed_in_a_nested_repository() {
 async fn the_last_turn_of_a_task_spans_nested_repositories() {
     use ide_vcs::ChangeKind::{Added, Modified};
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let root = base.join("project");
     let nested = root.join("libs/validation");
     let git = |repo: &Path, args: &[&str]| {
@@ -8739,7 +9053,7 @@ async fn checkpoint_copy_budget_keeps_tracked_edits_then_smallest_untracked_file
 #[tokio::test(flavor = "multi_thread")]
 async fn turn_checkpoint_runs_concurrently_with_session_startup_but_completes_before_prompt() {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = dunce::canonicalize(tmp.path()).unwrap();
+    let dir = ide_core::canonicalize(tmp.path()).unwrap();
     let agent = Arc::new(FakeAgent::default());
     let mgr = manager(&dir, agent.clone());
     let _shutdown = ShutDown(&mgr);
@@ -8870,7 +9184,7 @@ async fn ephemeral_tasks_skip_file_checkpoints() {
 #[tokio::test(flavor = "multi_thread")]
 async fn local_create_batch_shares_one_initial_workspace_scan_across_attempts() {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = dunce::canonicalize(tmp.path()).unwrap();
+    let dir = ide_core::canonicalize(tmp.path()).unwrap();
     let mgr = manager(&dir, Arc::new(FakeAgent::default()));
     let _shutdown = ShutDown(&mgr);
 
@@ -8911,7 +9225,7 @@ async fn local_create_batch_shares_one_initial_workspace_scan_across_attempts() 
 #[tokio::test(flavor = "multi_thread")]
 async fn cancelling_during_initial_checkpoint_preserves_baseline_capture_for_next_turn() {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = dunce::canonicalize(tmp.path()).unwrap();
+    let dir = ide_core::canonicalize(tmp.path()).unwrap();
     let agent = Arc::new(FakeAgent::default());
     let mgr = manager(&dir, agent.clone());
     let _shutdown = ShutDown(&mgr);
@@ -8965,7 +9279,7 @@ async fn cancelling_during_initial_checkpoint_preserves_baseline_capture_for_nex
 #[tokio::test(flavor = "multi_thread")]
 async fn transient_working_copy_lookup_failure_still_records_turn_zero_checkpoint() {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = dunce::canonicalize(tmp.path()).unwrap();
+    let dir = ide_core::canonicalize(tmp.path()).unwrap();
     let mgr = manager(&dir, Arc::new(FakeAgent::default()));
     let _shutdown = ShutDown(&mgr);
 
@@ -10684,7 +10998,7 @@ async fn workspace_roots_go_to_agents_that_take_them() {
         meta: None,
     };
     let takes = init(json!({ "sessionCapabilities": { "additionalDirectories": {} } }));
-    let web = dunce::canonicalize(&web).unwrap().to_string_lossy().into_owned();
+    let web = ide_core::canonicalize(&web).unwrap().to_string_lossy().into_owned();
     assert_eq!(mgr.shared.additional_directories(&takes, &api, None), vec![web.clone()]);
     // A task in a worktree of `api` isn't offered the project's own checkout.
     assert_eq!(mgr.shared.additional_directories(&takes, &worktree, Some(&api)), vec![web]);
@@ -11643,7 +11957,7 @@ async fn create_batch_isolates_worktrees_copies_worktreeinclude_and_triggers_aut
     let judge_task = mgr.task_snapshot(&judge_id).unwrap();
     assert_eq!(judge_task.title, "Judge: again");
     assert_eq!(judge_task.isolation, Isolation::Worktree);
-    assert_ne!(judge_task.cwd.0, dunce::canonicalize(&repo.dir).unwrap());
+    assert_ne!(judge_task.cwd.0, ide_core::canonicalize(&repo.dir).unwrap());
     assert_eq!(judge_task.mcp_overrides.get(mcp::BUILTIN_MCP_NAME), Some(&false));
     let judge_entries = mgr.entries(&judge_id, None).unwrap();
     assert!(
@@ -11687,7 +12001,7 @@ async fn create_batch_runs_local_attempts_in_the_checkout_and_survives_deleting_
     assert_eq!(local.tasks.len(), 2);
     for task in &local.tasks {
         assert_eq!(task.isolation, Isolation::Local);
-        assert_eq!(dunce::canonicalize(&task.cwd.0).unwrap(), dunce::canonicalize(&repo.dir).unwrap());
+        assert_eq!(ide_core::canonicalize(&task.cwd.0).unwrap(), ide_core::canonicalize(&repo.dir).unwrap());
         assert!(task.branch.is_none());
     }
     for task in &local.tasks {
@@ -12735,9 +13049,10 @@ async fn sessions_an_acp_agent_lists_are_imported_and_loaded() {
     let mgr = manager(tmp.path(), agent.clone());
     mgr.providers();
     // Not installed: the agent is asked once this project has probed it.
-    assert!(mgr.listed_sessions().await.iter().all(|s| s.provider != "gemini"));
+    assert!(mgr.listed_sessions(SessionScope::Project).await.iter().all(|s| s.provider != "gemini"));
     mgr.probe("gemini", false).await.unwrap();
-    let listed: Vec<_> = mgr.listed_sessions().await.into_iter().filter(|s| s.provider == "gemini").collect();
+    let listed: Vec<_> =
+        mgr.listed_sessions(SessionScope::Project).await.into_iter().filter(|s| s.provider == "gemini").collect();
     let shown: Vec<_> = listed.iter().map(|s| (s.session_id.as_str(), s.title.as_str(), s.forkable)).collect();
     assert_eq!(shown, [("p1", "Fix the lexer", false), ("p2", "p2", false)]);
     assert_eq!(listed[0].updated_ms, 1_796_809_318_977.0);
@@ -12750,7 +13065,10 @@ async fn sessions_an_acp_agent_lists_are_imported_and_loaded() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(agent.calls.lock().iter().any(|c| c == "session/load"), "importing loads the session");
-    assert!(mgr.listed_sessions().await.iter().all(|s| s.session_id != "p1"), "an imported session is not listed");
+    assert!(
+        mgr.listed_sessions(SessionScope::Project).await.iter().all(|s| s.session_id != "p1"),
+        "an imported session is not listed"
+    );
     assert!(mgr.import_session("gemini", "p3").is_err());
 }
 
@@ -13341,7 +13659,7 @@ async fn v2_session_resume_sends_replay_from_and_initial_config_options() {
 
     // External import via ACP session/list adopts replay on v2 with replayFrom and wakes on replay_complete.
     mgr.probe("gemini", false).await.unwrap();
-    let listed = mgr.listed_sessions().await;
+    let listed = mgr.listed_sessions(SessionScope::Project).await;
     assert!(listed.iter().any(|s| s.provider == "gemini" && s.session_id == "ext-1"), "{listed:?}");
     let imported = mgr.import_session("gemini", "ext-1").unwrap();
     let handle = mgr.task(&imported.id).unwrap();

@@ -4,10 +4,13 @@ use crate::repo::{gx, to_string};
 use crate::{ChangeKind, FileStatus, Repo};
 use gix::status::index_worktree::Item as WtItem;
 use gix::status::plumbing::index_as_worktree::{Change as WtChange, EntryStatus};
-use ide_core::IdeResult;
+use ide_core::error::ErrorKind;
 use ide_core::ignored::IgnoredNames;
+use ide_core::{CancellationToken, IdeError, IdeResult};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, Weak};
 use std::time::{Duration, SystemTime};
 
 #[derive(Default)]
@@ -17,23 +20,446 @@ struct Entry {
     renamed_from: Option<String>,
 }
 
+const CANCEL_POLL: Duration = Duration::from_millis(10);
+
+/// Process-wide worker-slot budget for full-tree `gix` status scans.
+///
+/// On local macOS volumes, parallel `lstat` calls beyond six workers saturate the VFS lock
+/// and worsen both CPU and wall time; on other platforms oversubscribing beyond the CPU count
+/// causes the same contention when multi-repo snapshots and `vcs_status` overlap.
+struct StatusBudget {
+    total: usize,
+    state: Mutex<BudgetState>,
+    available: Condvar,
+}
+
+struct BudgetState {
+    free: usize,
+    waiters: usize,
+}
+
+struct StatusLease<'a> {
+    budget: &'a StatusBudget,
+    slots: usize,
+    stat_workers: usize,
+}
+
+impl Drop for StatusLease<'_> {
+    fn drop(&mut self) {
+        let mut state = self.budget.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.free += self.slots;
+        self.budget.available.notify_all();
+    }
+}
+
+impl StatusBudget {
+    fn new() -> Self {
+        let cores = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
+        #[cfg(target_os = "macos")]
+        let total = cores.clamp(1, 6);
+        #[cfg(not(target_os = "macos"))]
+        let total = cores.clamp(1, 12);
+        Self::with_total(total)
+    }
+
+    fn with_total(total: usize) -> Self {
+        let total = total.max(1);
+        Self { total, state: Mutex::new(BudgetState { free: total, waiters: 0 }), available: Condvar::new() }
+    }
+
+    /// Leases worker slots for a full-tree `gix` status scan.
+    ///
+    /// Each full scan runs one `dirwalk` thread alongside its `index_as_worktree` stat workers,
+    /// so at least `min(total, 2)` slots are held per concurrent scan when `total >= 2`. A solo
+    /// caller receives the full budget (preserving single-repo interactive speed); overlapping
+    /// scans split slots fairly so total active VFS threads stay bounded by `total`.
+    fn acquire(&self, desired_stat_workers: usize, cancel: Option<&CancellationToken>) -> IdeResult<StatusLease<'_>> {
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err(IdeError::cancelled());
+        }
+        let min_slots = self.total.min(2);
+        // Reserve 1 slot for `dirwalk` plus `desired_stat_workers` when sharing, capped at `total`.
+        let desired_slots = desired_stat_workers.saturating_add(1).clamp(min_slots, self.total);
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.waiters += 1;
+        while state.free < min_slots {
+            if cancel.is_some_and(CancellationToken::is_cancelled) {
+                state.waiters -= 1;
+                return Err(IdeError::cancelled());
+            }
+            state = if cancel.is_some() {
+                self.available.wait_timeout(state, CANCEL_POLL).unwrap_or_else(|p| p.into_inner()).0
+            } else {
+                self.available.wait(state).unwrap_or_else(|p| p.into_inner())
+            };
+        }
+        state.waiters -= 1;
+        let share = (state.free / (state.waiters + 1)).max(min_slots);
+        let slots = desired_slots.min(share).clamp(min_slots, state.free);
+        state.free -= slots;
+        // A solo caller holding the entire budget keeps the full `total` stat worker limit
+        // (matching the single-repo 6-worker cap on macOS); shared callers account for their
+        // `dirwalk` thread (`slots - 1`, at least 1).
+        let stat_workers = if slots == self.total {
+            desired_stat_workers.clamp(1, self.total)
+        } else {
+            slots.saturating_sub(1).max(1)
+        };
+        Ok(StatusLease { budget: self, slots, stat_workers })
+    }
+}
+
+static STATUS_BUDGET: LazyLock<StatusBudget> = LazyLock::new(StatusBudget::new);
+
+enum CancelAction {
+    Flag(Weak<AtomicBool>),
+    ReleaseRun { active: Weak<AtomicBool>, run: Weak<ActiveRun> },
+}
+
+/// Bridges `CancellationToken`s to `gix::status` interrupt flags and shared flight waiters.
+/// One lazy background thread sleeps indefinitely when no cancellable scans are active.
+struct CancelBridge {
+    entries: Mutex<Vec<(CancellationToken, CancelAction)>>,
+    wake: Condvar,
+}
+
+impl CancelBridge {
+    fn get() -> &'static Arc<Self> {
+        static BRIDGE: LazyLock<Arc<CancelBridge>> = LazyLock::new(|| {
+            let bridge = Arc::new(CancelBridge { entries: Mutex::new(Vec::new()), wake: Condvar::new() });
+            let worker = bridge.clone();
+            let _ = std::thread::Builder::new().name("openidea-vcs-cancel".into()).spawn(move || {
+                loop {
+                    let mut list = worker.entries.lock().unwrap_or_else(|p| p.into_inner());
+                    while list.is_empty() {
+                        list = worker.wake.wait(list).unwrap_or_else(|p| p.into_inner());
+                    }
+                    list.retain(|(token, action)| match action {
+                        CancelAction::Flag(weak) => match weak.upgrade() {
+                            Some(flag) => {
+                                if token.is_cancelled() {
+                                    flag.store(true, Ordering::Release);
+                                    false
+                                } else {
+                                    true
+                                }
+                            }
+                            None => false,
+                        },
+                        CancelAction::ReleaseRun { active, run } => match (active.upgrade(), run.upgrade()) {
+                            (Some(_), Some(run)) => {
+                                if token.is_cancelled() {
+                                    run.release_waiter();
+                                    false
+                                } else {
+                                    true
+                                }
+                            }
+                            _ => false,
+                        },
+                    });
+                    if list.is_empty() {
+                        continue;
+                    }
+                    let _ = worker.wake.wait_timeout(list, CANCEL_POLL).unwrap_or_else(|p| p.into_inner());
+                }
+            });
+            bridge
+        });
+        &BRIDGE
+    }
+
+    fn register_flag(token: &CancellationToken) -> Arc<AtomicBool> {
+        let flag = Arc::new(AtomicBool::new(token.is_cancelled()));
+        if !token.is_cancelled() {
+            let bridge = Self::get();
+            let mut list = bridge.entries.lock().unwrap_or_else(|p| p.into_inner());
+            list.push((token.clone(), CancelAction::Flag(Arc::downgrade(&flag))));
+            bridge.wake.notify_one();
+        }
+        flag
+    }
+
+    fn register_leader(token: &CancellationToken, run: &Arc<ActiveRun>) -> Arc<AtomicBool> {
+        let active = Arc::new(AtomicBool::new(true));
+        if token.is_cancelled() {
+            run.release_waiter();
+        } else {
+            let bridge = Self::get();
+            let mut list = bridge.entries.lock().unwrap_or_else(|p| p.into_inner());
+            list.push((
+                token.clone(),
+                CancelAction::ReleaseRun { active: Arc::downgrade(&active), run: Arc::downgrade(run) },
+            ));
+            bridge.wake.notify_one();
+        }
+        active
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct StatusFlightKey {
+    git_dir: PathBuf,
+    ignored: IgnoredNames,
+    cli_status: bool,
+    execution_allowed: bool,
+}
+
+struct ActiveRun {
+    live_waiters: AtomicUsize,
+    cancellable: bool,
+    cancel: CancellationToken,
+    result: Mutex<Option<IdeResult<Vec<FileStatus>>>>,
+}
+
+impl ActiveRun {
+    fn new(waiters: usize, cancellable: bool) -> Arc<Self> {
+        Arc::new(Self {
+            live_waiters: AtomicUsize::new(waiters),
+            cancellable,
+            cancel: CancellationToken::new(),
+            result: Mutex::new(None),
+        })
+    }
+
+    fn release_waiter(&self) {
+        if self.live_waiters.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.cancel.cancel();
+        }
+    }
+}
+
+struct QueuedBatch {
+    waiters: usize,
+    all_cancellable: bool,
+    promoted: Option<Arc<ActiveRun>>,
+}
+
+struct RepoFlightState {
+    active: Option<Arc<ActiveRun>>,
+    queued: Option<Arc<Mutex<QueuedBatch>>>,
+}
+
+struct RepoFlight {
+    state: Mutex<RepoFlightState>,
+    changed: Condvar,
+}
+
+impl RepoFlight {
+    fn new() -> Self {
+        Self { state: Mutex::new(RepoFlightState { active: None, queued: None }), changed: Condvar::new() }
+    }
+}
+
+struct LeaderGuard<'a> {
+    flight: &'a RepoFlight,
+    run: &'a Arc<ActiveRun>,
+    finished: bool,
+}
+
+impl Drop for LeaderGuard<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            let mut res = self.run.result.lock().unwrap_or_else(|p| p.into_inner());
+            if res.is_none() {
+                *res = Some(Err(IdeError::internal("git status aborted unexpectedly")));
+            }
+        }
+        let mut state = self.flight.state.lock().unwrap_or_else(|p| p.into_inner());
+        if state.active.as_ref().is_some_and(|a| Arc::ptr_eq(a, self.run)) {
+            state.active = None;
+        }
+        self.flight.changed.notify_all();
+    }
+}
+
+/// Linearizable per-repository coalescing for full `status()` scans.
+///
+/// A caller arriving while a scan is already in flight never joins the older scan (which may
+/// have started before recent edits). Instead, overlapping arrivals coalesce into a single
+/// queued follow-up scan that begins strictly after all of them entered `status()`, keeping
+/// every result linearizable while collapsing bursts from concurrent agent tasks and VCS views.
+#[derive(Default)]
+struct StatusFlights {
+    repos: Mutex<HashMap<StatusFlightKey, Weak<RepoFlight>>>,
+}
+
+impl StatusFlights {
+    fn slot(&self, key: StatusFlightKey) -> Arc<RepoFlight> {
+        let mut map = self.repos.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(flight) = map.get(&key).and_then(Weak::upgrade) {
+            return flight;
+        }
+        if map.len() >= 64 {
+            map.retain(|_, v| v.strong_count() > 0);
+        }
+        let flight = Arc::new(RepoFlight::new());
+        map.insert(key, Arc::downgrade(&flight));
+        flight
+    }
+
+    fn run(
+        &self,
+        key: StatusFlightKey,
+        cancel: Option<&CancellationToken>,
+        f: impl FnOnce(Option<&CancellationToken>) -> IdeResult<Vec<FileStatus>>,
+    ) -> IdeResult<Vec<FileStatus>> {
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err(IdeError::cancelled());
+        }
+        let flight = self.slot(key);
+        let run = {
+            let mut state = flight.state.lock().unwrap_or_else(|p| p.into_inner());
+            if state.active.is_none() {
+                let run = ActiveRun::new(1, cancel.is_some());
+                state.active = Some(run.clone());
+                drop(state);
+                return Self::execute_leader(&flight, &run, cancel, f);
+            }
+            // Join (or create) the single queued batch that will start after `active` finishes.
+            let batch = state
+                .queued
+                .get_or_insert_with(|| {
+                    Arc::new(Mutex::new(QueuedBatch { waiters: 0, all_cancellable: true, promoted: None }))
+                })
+                .clone();
+            {
+                let mut b = batch.lock().unwrap_or_else(|p| p.into_inner());
+                b.waiters += 1;
+                b.all_cancellable &= cancel.is_some();
+            }
+
+            loop {
+                if let Some(promoted) = batch.lock().unwrap_or_else(|p| p.into_inner()).promoted.clone() {
+                    break promoted;
+                }
+                if cancel.is_some_and(CancellationToken::is_cancelled) {
+                    let mut b = batch.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(promoted) = b.promoted.clone() {
+                        drop(b);
+                        promoted.release_waiter();
+                        return Err(IdeError::cancelled());
+                    }
+                    b.waiters -= 1;
+                    if b.waiters == 0 && state.queued.as_ref().is_some_and(|q| Arc::ptr_eq(q, &batch)) {
+                        state.queued = None;
+                    }
+                    return Err(IdeError::cancelled());
+                }
+                if state.active.is_none() {
+                    let mut b = batch.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(promoted) = b.promoted.clone() {
+                        break promoted;
+                    }
+                    let run = ActiveRun::new(b.waiters, b.all_cancellable);
+                    b.promoted = Some(run.clone());
+                    drop(b);
+                    if state.queued.as_ref().is_some_and(|q| Arc::ptr_eq(q, &batch)) {
+                        state.queued = None;
+                    }
+                    state.active = Some(run.clone());
+                    flight.changed.notify_all();
+                    drop(state);
+                    return Self::execute_leader(&flight, &run, cancel, f);
+                }
+                state = if cancel.is_some() {
+                    flight.changed.wait_timeout(state, CANCEL_POLL).unwrap_or_else(|p| p.into_inner()).0
+                } else {
+                    flight.changed.wait(state).unwrap_or_else(|p| p.into_inner())
+                };
+            }
+        };
+
+        // Wait for our promoted batch's leader to finish.
+        let mut state = flight.state.lock().unwrap_or_else(|p| p.into_inner());
+        loop {
+            if let Some(result) = run.result.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+                if cancel.is_some_and(CancellationToken::is_cancelled) {
+                    return Err(IdeError::cancelled());
+                }
+                return result;
+            }
+            if cancel.is_some_and(CancellationToken::is_cancelled) {
+                run.release_waiter();
+                return Err(IdeError::cancelled());
+            }
+            state = if cancel.is_some() {
+                flight.changed.wait_timeout(state, CANCEL_POLL).unwrap_or_else(|p| p.into_inner()).0
+            } else {
+                flight.changed.wait(state).unwrap_or_else(|p| p.into_inner())
+            };
+        }
+    }
+
+    fn execute_leader(
+        flight: &RepoFlight,
+        run: &Arc<ActiveRun>,
+        caller_cancel: Option<&CancellationToken>,
+        f: impl FnOnce(Option<&CancellationToken>) -> IdeResult<Vec<FileStatus>>,
+    ) -> IdeResult<Vec<FileStatus>> {
+        let _leader_alive =
+            if run.cancellable { caller_cancel.map(|token| CancelBridge::register_leader(token, run)) } else { None };
+        let mut guard = LeaderGuard { flight, run, finished: false };
+        let result = f(run.cancellable.then_some(&run.cancel));
+        *run.result.lock().unwrap_or_else(|p| p.into_inner()) = Some(result.clone());
+        guard.finished = true;
+        drop(guard);
+        if caller_cancel.is_some_and(CancellationToken::is_cancelled) { Err(IdeError::cancelled()) } else { result }
+    }
+}
+
+static STATUS_FLIGHTS: LazyLock<StatusFlights> = LazyLock::new(StatusFlights::default);
+
 pub(crate) fn status(r: &Repo) -> IdeResult<Vec<FileStatus>> {
+    status_cancellable(r, None)
+}
+
+pub(crate) fn status_cancellable(r: &Repo, cancel: Option<&CancellationToken>) -> IdeResult<Vec<FileStatus>> {
     r.check_valid()?;
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
+        return Err(IdeError::cancelled());
+    }
     let ignored = r.ignored.read().unwrap_or_else(|p| p.into_inner()).clone();
+    let cli_mode = r.cli_status.load(Ordering::Acquire);
+    let key = StatusFlightKey {
+        git_dir: r.git_dir.clone(),
+        ignored: ignored.clone(),
+        cli_status: cli_mode,
+        execution_allowed: crate::execution_allowed(),
+    };
+    STATUS_FLIGHTS.run(key, cancel, |flight_cancel| status_uncached(r, &ignored, cli_mode, flight_cancel))
+}
+
+fn status_uncached(
+    r: &Repo,
+    ignored: &IgnoredNames,
+    cli_mode: bool,
+    cancel: Option<&CancellationToken>,
+) -> IdeResult<Vec<FileStatus>> {
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
+        return Err(IdeError::cancelled());
+    }
     // gitoxide stops at the first IO error (a directory it may not read), where git warns
     // and lists the rest: git answers then.
-    let (map, conflicts) = if r.cli_status.load(std::sync::atomic::Ordering::Acquire) {
-        cli_status(r, &ignored)?
+    let (map, conflicts) = if cli_mode {
+        cli_status_cancellable(r, ignored, cancel)?
     } else {
-        gix_status(r, &ignored).or_else(|e| {
-            if r.is_stale() {
-                return Err(e);
+        gix_status_cancellable(r, ignored, cancel).or_else(|e| {
+            if r.is_stale() || e.kind == ErrorKind::Cancelled || cancel.is_some_and(CancellationToken::is_cancelled) {
+                return Err(if cancel.is_some_and(CancellationToken::is_cancelled) {
+                    IdeError::cancelled()
+                } else {
+                    e
+                });
             }
             tracing::debug!("status via gitoxide failed, asking git: {}", e.message);
-            cli_status(r, &ignored)
+            cli_status_cancellable(r, ignored, cancel)
         })?
     };
-    Ok(drop_line_ending_only(r, collect(r, &ignored, map, conflicts)))
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
+        return Err(IdeError::cancelled());
+    }
+    Ok(drop_line_ending_only(r, collect(r, ignored, map, conflicts), cancel))
 }
 
 /// Drops working-tree entries whose only difference from the index is the line endings: their
@@ -45,8 +471,8 @@ pub(crate) fn status(r: &Repo) -> IdeResult<Vec<FileStatus>> {
 /// index's blob; only those are put to one `git diff --numstat`, which applies the repository's
 /// attributes and filters to decide. Without a candidate (the usual case, even with many edits)
 /// no process runs. Restricted Mode skips the check, as the comparison runs the clean filters.
-fn drop_line_ending_only(r: &Repo, rows: Vec<FileStatus>) -> Vec<FileStatus> {
-    if !crate::execution_allowed() {
+fn drop_line_ending_only(r: &Repo, rows: Vec<FileStatus>, cancel: Option<&CancellationToken>) -> Vec<FileStatus> {
+    if !crate::execution_allowed() || cancel.is_some_and(CancellationToken::is_cancelled) {
         return rows;
     }
     let candidates = line_ending_candidates(r, &rows);
@@ -69,7 +495,11 @@ fn drop_line_ending_only(r: &Repo, rows: Vec<FileStatus>) -> Vec<FileStatus> {
         "--",
     ];
     args.extend(candidates.iter().map(String::as_str));
-    let out = match crate::cli::run_raw_env(r.root(), &args, None, &read_only()) {
+    let out = match cancel {
+        Some(cancel) => crate::cli::run_raw_env_cancellable(r.root(), &args, None, &read_only(), cancel),
+        None => crate::cli::run_raw_env(r.root(), &args, None, &read_only()),
+    };
+    let out = match out {
         Ok(out) if out.code == Some(0) => out,
         _ => return rows,
     };
@@ -294,27 +724,45 @@ pub(crate) fn ignored_files(r: &Repo) -> IdeResult<Vec<FileStatus>> {
 /// with repository clean/process filters disabled. Git also answers when the in-process
 /// read fails, as for the full read.
 pub(crate) fn status_paths(r: &Repo, paths: &[String]) -> IdeResult<Vec<FileStatus>> {
+    status_paths_cancellable(r, paths, None)
+}
+
+pub(crate) fn status_paths_cancellable(
+    r: &Repo,
+    paths: &[String],
+    cancel: Option<&CancellationToken>,
+) -> IdeResult<Vec<FileStatus>> {
     r.check_valid()?;
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
+        return Err(IdeError::cancelled());
+    }
     // Pathspecs always take `/`, and a path that *is* the repository root names everything: both
     // matter, because `Repo::status_paths` hands over paths as the platform spells them.
     let patterns: Vec<String> =
         paths.iter().map(|path| path.replace('\\', "/")).filter(|path| !path.is_empty()).collect();
     if patterns.is_empty() {
-        return status(r);
+        return status_cancellable(r, cancel);
     }
     let ignored = r.ignored.read().unwrap_or_else(|p| p.into_inner()).clone();
-    let (map, conflicts) = if !crate::execution_allowed() || r.cli_status.load(std::sync::atomic::Ordering::Acquire) {
-        cli_status_paths(r, &ignored, &patterns)?
+    let (map, conflicts) = if !crate::execution_allowed() || r.cli_status.load(Ordering::Acquire) {
+        cli_status_paths(r, &ignored, &patterns, cancel)?
     } else {
-        gix_entries(r, &ignored, &patterns).or_else(|e| {
-            if r.is_stale() {
-                return Err(e);
+        gix_entries(r, &ignored, &patterns, cancel).or_else(|e| {
+            if r.is_stale() || e.kind == ErrorKind::Cancelled || cancel.is_some_and(CancellationToken::is_cancelled) {
+                return Err(if cancel.is_some_and(CancellationToken::is_cancelled) {
+                    IdeError::cancelled()
+                } else {
+                    e
+                });
             }
             tracing::debug!("scoped status via gitoxide failed, asking git: {}", e.message);
-            cli_status_paths(r, &ignored, &patterns)
+            cli_status_paths(r, &ignored, &patterns, cancel)
         })?
     };
-    Ok(drop_line_ending_only(r, collect(r, &ignored, map, conflicts)))
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
+        return Err(IdeError::cancelled());
+    }
+    Ok(drop_line_ending_only(r, collect(r, &ignored, map, conflicts), cancel))
 }
 
 fn collect(
@@ -439,12 +887,25 @@ fn local_volume(root: &Path) -> bool {
     }
 }
 
+#[cfg(test)]
 fn gix_status(r: &Repo, ignored: &IgnoredNames) -> IdeResult<Entries> {
-    gix_entries(r, ignored, &[])
+    gix_status_cancellable(r, ignored, None)
+}
+
+fn gix_status_cancellable(r: &Repo, ignored: &IgnoredNames, cancel: Option<&CancellationToken>) -> IdeResult<Entries> {
+    gix_entries(r, ignored, &[], cancel)
 }
 
 /// Index↔working tree and tree↔index changes, limited to `patterns` (all paths when empty).
-fn gix_entries(r: &Repo, ignored: &IgnoredNames, patterns: &[String]) -> IdeResult<Entries> {
+fn gix_entries(
+    r: &Repo,
+    ignored: &IgnoredNames,
+    patterns: &[String],
+    cancel: Option<&CancellationToken>,
+) -> IdeResult<Entries> {
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
+        return Err(IdeError::cancelled());
+    }
     let mut repo = r.gix()?;
     if on_network(r) {
         use gix::config::tree::{Core, Key};
@@ -466,41 +927,62 @@ fn gix_entries(r: &Repo, ignored: &IgnoredNames, patterns: &[String]) -> IdeResu
     // one stat refresh, which is safe.
     let index_path = repo.index_path();
     let writeback_stamp = patterns.is_empty().then(|| crate::index_writes::stamp(&index_path));
-    let platform = repo
+    let mut platform = repo
         .status(gix::progress::Discard)
         .map_err(gx)?
         .untracked_files(gix::status::UntrackedFiles::Files)
         .index_worktree_rewrites(None)
         .index_worktree_submodules(gix::status::Submodule::AsConfigured { check_dirty: true })
         .tree_index_track_renames(staged_renames());
-    // On local macOS volumes, parallel stat calls beyond six workers cost both
-    // CPU and wall time. Leave remote mounts and pathspec reads alone.
-    #[cfg(target_os = "macos")]
-    let platform = if patterns.is_empty()
-        && let Ok(available) = std::thread::available_parallelism()
-        && available.get() > 6
-    {
-        let available = available.get();
-        // One snapshot sizes the cap and feeds the status read.
+
+    // Keep the interrupt flag alive for the whole `iter` lifetime so `CancelBridge` can stop
+    // in-flight `gix_status::dirwalk` and `gitoxide.in_parallel` threads promptly.
+    let _interrupt_flag = cancel.map(CancelBridge::register_flag);
+    if let Some(flag) = &_interrupt_flag {
+        platform = platform.should_interrupt_owned(flag.clone());
+    }
+
+    // Bound total full-tree `gix` stat workers across the entire process so overlapping
+    // multi-repo snapshots and `vcs_status` scans do not saturate the OS VFS lock.
+    // Scoped pathspec reads stay fast and never queue behind a full-tree scan.
+    let _budget_lease = if patterns.is_empty() {
         let index = repo.index_or_empty().map_err(gx)?;
-        // With at most min(available, 11) entries gitoxide starts fewer than six workers; a cap could only add some.
-        let cap = index.entries().len() > available.min(11) && local_volume(r.root());
-        platform.index(gix::worktree::IndexPersistedOrInMemory::Persisted(index)).index_worktree_options_mut(|opts| {
-            if cap {
-                opts.thread_limit = Some(6);
-            }
-        })
+        let entries = index.entries().len();
+        let available = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
+        // `gix-status` chunks work at 500 entries per worker; small repos only need 1 slot.
+        let desired = entries.div_ceil(500).max(1);
+        let lease = STATUS_BUDGET.acquire(desired, cancel)?;
+        #[cfg(target_os = "macos")]
+        let apply_limit = (lease.stat_workers == 1 || entries > available.min(11)) && local_volume(r.root());
+        #[cfg(not(target_os = "macos"))]
+        let apply_limit = lease.stat_workers == 1 || entries > available.min(11);
+        platform = platform
+            .index(gix::worktree::IndexPersistedOrInMemory::Persisted(index))
+            .index_worktree_options_mut(|opts| {
+                if apply_limit {
+                    opts.thread_limit = Some(lease.stat_workers);
+                }
+            });
+        Some(lease)
     } else {
-        platform
+        None
     };
+
     // Literal pathspecs, as the Git command line runs these with `--literal-pathspecs`: a `*`
     // or `[` in a file name names that file, not a pattern. A path naming a folder still
     // covers what is below it (gitoxide matches the prefix at a `/`).
     let pathspec: Vec<gix::bstr::BString> =
         patterns.iter().map(|pattern| format!(":(literal){pattern}").into()).collect();
-    let mut iter = platform.into_iter(pathspec).map_err(gx)?;
+    let mut iter = platform
+        .into_iter(pathspec)
+        .map_err(|e| if cancel.is_some_and(CancellationToken::is_cancelled) { IdeError::cancelled() } else { gx(e) })?;
     for item in iter.by_ref() {
-        let item = item.map_err(gx)?;
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err(IdeError::cancelled());
+        }
+        let item = item.map_err(|e| {
+            if cancel.is_some_and(CancellationToken::is_cancelled) { IdeError::cancelled() } else { gx(e) }
+        })?;
         match item {
             gix::status::Item::IndexWorktree(wt) => match wt {
                 WtItem::Modification { rela_path, status, .. } => {
@@ -568,6 +1050,9 @@ fn gix_entries(r: &Repo, ignored: &IgnoredNames, patterns: &[String]) -> IdeResu
             }
         }
     }
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
+        return Err(IdeError::cancelled());
+    }
     // A scoped scan cannot detect same-size edits outside its pathspec whose mtimes match the
     // index's clock tick. Rewriting the index now would make those entries look clean.
     // Gitoxide's index writer omits resolve-undo data. Keep those saved conflicts.
@@ -632,24 +1117,33 @@ fn network_args(r: &Repo) -> Vec<String> {
 /// Runs `git status`; when rename detection needs a blob that cannot be fetched (Restricted Mode
 /// sets `GIT_NO_LAZY_FETCH`, or the promisor remote is unreachable), retries once without it.
 /// The message is stable because `cli::command` pins `LC_ALL=C`.
-fn run_status(r: &Repo, mut args: Vec<&str>) -> IdeResult<crate::cli::Output> {
-    let out = crate::cli::run_raw_env(r.root(), &args, None, &read_only())?;
+fn run_status(r: &Repo, mut args: Vec<&str>, cancel: Option<&CancellationToken>) -> IdeResult<crate::cli::Output> {
+    let fallback = CancellationToken::new();
+    let token = cancel.unwrap_or(&fallback);
+    let out = crate::cli::run_raw_env_cancellable(r.root(), &args, None, &read_only(), token)?;
     if out.code == Some(0) {
         return Ok(out);
     }
     if String::from_utf8_lossy(&out.stderr).contains("promisor remote") {
         let at = args.iter().position(|a| *a == "status").map_or(args.len(), |i| i + 1);
         args.insert(at, "--no-renames");
-        return crate::cli::run_env(r.root(), &args, None, &read_only());
+        return crate::cli::run_env_cancellable(r.root(), &args, None, &read_only(), token);
     }
     Err(crate::cli::failure(&args, &out.stderr, &out.stdout, out.code))
+}
+
+#[cfg(test)]
+fn cli_status(r: &Repo, ignored: &IgnoredNames) -> IdeResult<Entries> {
+    cli_status_cancellable(r, ignored, None)
 }
 
 /// `git status --porcelain=v2`: what git lists, unreadable directories skipped.
 /// In Restricted Mode git compares content without the repository's clean/process
 /// filters and doesn't ask submodules for their own status (which runs their config).
-fn cli_status(r: &Repo, ignored: &IgnoredNames) -> IdeResult<Entries> {
-    let overrides = crate::cli::filter_overrides(r.root(), &ide_core::CancellationToken::new())?;
+fn cli_status_cancellable(r: &Repo, ignored: &IgnoredNames, cancel: Option<&CancellationToken>) -> IdeResult<Entries> {
+    let fallback = CancellationToken::new();
+    let token = cancel.unwrap_or(&fallback);
+    let overrides = crate::cli::filter_overrides(r.root(), token)?;
     let mut args: Vec<&str> = overrides.iter().map(String::as_str).collect();
     let network = network_args(r);
     args.extend(network.iter().map(String::as_str));
@@ -657,14 +1151,21 @@ fn cli_status(r: &Repo, ignored: &IgnoredNames) -> IdeResult<Entries> {
     if !crate::execution_allowed() {
         args.push("--ignore-submodules=dirty");
     }
-    let out = run_status(r, args)?;
+    let out = run_status(r, args, cancel)?;
     Ok(parse_porcelain_v2(&String::from_utf8_lossy(&out.stdout), ignored))
 }
 
 /// `git status` for `paths` only, parsed and filtered like the full one. `--literal-pathspecs`
 /// keeps a `*` or `[` in a file name from being read as a pattern.
-fn cli_status_paths(r: &Repo, ignored: &IgnoredNames, paths: &[String]) -> IdeResult<Entries> {
-    let overrides = crate::cli::filter_overrides(r.root(), &ide_core::CancellationToken::new())?;
+fn cli_status_paths(
+    r: &Repo,
+    ignored: &IgnoredNames,
+    paths: &[String],
+    cancel: Option<&CancellationToken>,
+) -> IdeResult<Entries> {
+    let fallback = CancellationToken::new();
+    let token = cancel.unwrap_or(&fallback);
+    let overrides = crate::cli::filter_overrides(r.root(), token)?;
     let mut args: Vec<&str> = overrides.iter().map(String::as_str).collect();
     let network = network_args(r);
     args.extend(network.iter().map(String::as_str));
@@ -674,7 +1175,7 @@ fn cli_status_paths(r: &Repo, ignored: &IgnoredNames, paths: &[String]) -> IdeRe
     }
     args.push("--");
     args.extend(paths.iter().map(String::as_str));
-    let out = run_status(r, args)?;
+    let out = run_status(r, args, cancel)?;
     Ok(parse_porcelain_v2(&String::from_utf8_lossy(&out.stdout), ignored))
 }
 
@@ -1249,5 +1750,191 @@ mod tests {
         std::fs::remove_file(dir.join("other.js")).unwrap();
         let listed: Vec<String> = repo.status().unwrap().into_iter().map(|f| f.rel_path).collect();
         assert_eq!(listed, ["crlf.js"], "the index blob change is a real difference");
+    }
+
+    #[test]
+    fn status_budget_caps_concurrent_slots_and_cancels_waiters() {
+        let budget = StatusBudget::with_total(6);
+        let solo = budget.acquire(6, None).unwrap();
+        assert_eq!(solo.slots, 6);
+        assert_eq!(solo.stat_workers, 6);
+
+        // While all 6 slots are held, a cancellable waiter aborts promptly without blocking.
+        let cancel = CancellationToken::new();
+        let cancel_clone = cancel.clone();
+        std::thread::scope(|scope| {
+            let waiter = scope.spawn(|| budget.acquire(2, Some(&cancel_clone)));
+            std::thread::sleep(Duration::from_millis(25));
+            cancel.cancel();
+            let err = waiter.join().unwrap().err().expect("waiter must cancel");
+            assert_eq!(err.kind, ErrorKind::Cancelled);
+        });
+        drop(solo);
+
+        // Multiple concurrent acquisitions never exceed the total budget of 6 slots.
+        let in_use = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    let lease = budget.acquire(4, None).unwrap();
+                    let now = in_use.fetch_add(lease.slots, Ordering::SeqCst) + lease.slots;
+                    peak.fetch_max(now, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(10));
+                    in_use.fetch_sub(lease.slots, Ordering::SeqCst);
+                });
+            }
+        });
+        assert!(peak.load(Ordering::SeqCst) <= 6, "peak slots exceeded budget: {}", peak.load(Ordering::SeqCst));
+        assert_eq!(budget.state.lock().unwrap().free, 6, "all slots returned on drop");
+    }
+
+    #[test]
+    fn status_flights_coalesce_overlapping_callers_without_stale_reads() {
+        let flights = StatusFlights::default();
+        let key = StatusFlightKey {
+            git_dir: PathBuf::from("/synthetic/repo/.git"),
+            ignored: IgnoredNames::default(),
+            cli_status: false,
+            execution_allowed: true,
+        };
+        let runs = Arc::new(AtomicUsize::new(0));
+        let version = Arc::new(AtomicUsize::new(1));
+        let first_entered = Arc::new(std::sync::Barrier::new(2));
+        let release_first = Arc::new(std::sync::Barrier::new(2));
+
+        let row = |v: usize| FileStatus {
+            path: PathBuf::from(format!("/synthetic/repo/v{v}.txt")).into(),
+            rel_path: format!("v{v}.txt"),
+            staged: None,
+            unstaged: Some(ChangeKind::Modified),
+            renamed_from: None,
+            dir: false,
+        };
+
+        std::thread::scope(|scope| {
+            let first = scope.spawn({
+                let (flights, key, runs, version, entered, release) = (
+                    &flights,
+                    key.clone(),
+                    runs.clone(),
+                    version.clone(),
+                    first_entered.clone(),
+                    release_first.clone(),
+                );
+                move || {
+                    flights.run(key, None, |_| {
+                        runs.fetch_add(1, Ordering::SeqCst);
+                        let v = version.load(Ordering::SeqCst);
+                        entered.wait();
+                        release.wait();
+                        Ok(vec![row(v)])
+                    })
+                }
+            });
+
+            // Wait until Flight 1 is actively running, then mutate state before Callers 2..5 arrive.
+            first_entered.wait();
+            version.store(2, Ordering::SeqCst);
+
+            let queued: Vec<_> = (0..4)
+                .map(|_| {
+                    let (flights, key, runs, version) = (&flights, key.clone(), runs.clone(), version.clone());
+                    scope.spawn(move || {
+                        flights.run(key, None, |_| {
+                            runs.fetch_add(1, Ordering::SeqCst);
+                            let v = version.load(Ordering::SeqCst);
+                            Ok(vec![row(v)])
+                        })
+                    })
+                })
+                .collect();
+
+            // Give the 4 arrivals a moment to queue on the same follow-up batch, then release Flight 1.
+            std::thread::sleep(Duration::from_millis(25));
+            release_first.wait();
+
+            assert_eq!(first.join().unwrap().unwrap()[0].rel_path, "v1.txt");
+            for handle in queued {
+                let res = handle.join().unwrap().unwrap();
+                assert_eq!(res[0].rel_path, "v2.txt", "queued callers must observe post-edit state");
+            }
+        });
+        assert_eq!(runs.load(Ordering::SeqCst), 2, "4 overlapping arrivals must coalesce into 1 follow-up run");
+    }
+
+    #[test]
+    fn status_flights_cancel_queued_and_solo_active_waiters() {
+        let flights = StatusFlights::default();
+        let key = StatusFlightKey {
+            git_dir: PathBuf::from("/synthetic/cancel/.git"),
+            ignored: IgnoredNames::default(),
+            cli_status: false,
+            execution_allowed: true,
+        };
+        let entered = Arc::new(std::sync::Barrier::new(2));
+        let leader_cancel = CancellationToken::new();
+
+        std::thread::scope(|scope| {
+            let leader = scope.spawn({
+                let (flights, key, entered, token) = (&flights, key.clone(), entered.clone(), leader_cancel.clone());
+                move || {
+                    flights.run(key, Some(&token), |flight_cancel| {
+                        let flight_cancel = flight_cancel.expect("cancellable leader receives flight token");
+                        entered.wait();
+                        while !flight_cancel.is_cancelled() {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(IdeError::cancelled())
+                    })
+                }
+            });
+
+            entered.wait();
+
+            // A queued waiter cancels immediately while the leader is still busy.
+            let waiter_cancel = CancellationToken::new();
+            let queued = scope.spawn({
+                let (flights, key, token) = (&flights, key.clone(), waiter_cancel.clone());
+                move || flights.run(key, Some(&token), |_| Ok(Vec::new()))
+            });
+            std::thread::sleep(Duration::from_millis(20));
+            waiter_cancel.cancel();
+            let err = queued.join().unwrap().expect_err("queued waiter must cancel");
+            assert_eq!(err.kind, ErrorKind::Cancelled);
+
+            // Now cancelling the solo leader propagates into `flight_cancel` and stops it promptly.
+            leader_cancel.cancel();
+            let err = leader.join().unwrap().expect_err("leader must cancel");
+            assert_eq!(err.kind, ErrorKind::Cancelled);
+        });
+    }
+
+    #[test]
+    fn status_cancellable_honours_token_and_matches_status() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        committed_repo(dir);
+        std::fs::write(dir.join("a.txt"), "edited\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "untracked\n").unwrap();
+
+        let repo = trusted_repo(dir);
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+
+        let err = repo.status_cancellable(&cancelled).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Cancelled);
+        let err = repo.status_paths_cancellable(&[dir.join("a.txt")], &cancelled).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Cancelled);
+
+        let live = CancellationToken::new();
+        let key = |rows: Vec<FileStatus>| {
+            rows.into_iter().map(|f| (f.rel_path, f.staged, f.unstaged, f.renamed_from, f.dir)).collect::<Vec<_>>()
+        };
+        assert_eq!(key(repo.status_cancellable(&live).unwrap()), key(repo.status().unwrap()));
+        assert_eq!(
+            key(repo.status_paths_cancellable(&[dir.join("a.txt")], &live).unwrap()),
+            key(repo.status_paths(&[dir.join("a.txt")]).unwrap())
+        );
     }
 }

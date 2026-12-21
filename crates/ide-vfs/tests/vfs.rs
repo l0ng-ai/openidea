@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 fn root() -> (tempfile::TempDir, PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
-    let path = dunce::canonicalize(tmp.path()).unwrap();
+    let path = ide_core::canonicalize(tmp.path()).unwrap();
     (tmp, path)
 }
 
@@ -486,7 +486,7 @@ fn worktree_and_nested_repository_local_excludes_are_reflected_in_listings() {
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     }
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("repo");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("repo");
     std::fs::create_dir(&root).unwrap();
     git(&root, &["init", "-q"]);
     std::fs::write(root.join("initial"), "x").unwrap();

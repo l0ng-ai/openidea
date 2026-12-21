@@ -99,7 +99,7 @@ mod tests {
     #[test]
     fn uses_the_project_typescript_when_trusted_else_vtsls_then_its_own() {
         let tmp = tempfile::tempdir().unwrap();
-        let t = dunce::canonicalize(tmp.path()).unwrap();
+        let t = ide_core::canonicalize(tmp.path()).unwrap();
         let (mdx, vtsls, project) = (t.join("mdx"), t.join("vtsls"), t.join("project"));
         let own = install(&mdx, "@mdx-js/language-server", SERVER, &mdx);
         let vtsls_lib =

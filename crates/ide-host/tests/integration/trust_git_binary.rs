@@ -36,7 +36,7 @@ fn runs(marker: &Path) -> usize {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_project_git_executable_stays_with_its_project_while_another_window_runs_git() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let host = host(&base);
     let (a, c) = (base.join("a"), base.join("c"));
     let (a_marker, c_marker, gate) = (base.join("a.marker"), base.join("c.marker"), base.join("gate"));
@@ -81,7 +81,7 @@ async fn a_project_git_executable_stays_with_its_project_while_another_window_ru
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_task_worktree_runs_the_project_git() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let host = host(&base);
     let root = base.join("a");
     let marker = base.join("a.marker");
@@ -125,7 +125,7 @@ async fn an_agent_task_worktree_runs_the_project_git() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restricted_status_does_not_select_the_project_git_for_other_windows() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let host = host(&base);
     let root = base.join("malicious");
     std::fs::create_dir_all(root.join(".openidea")).unwrap();

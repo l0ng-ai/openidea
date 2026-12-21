@@ -1571,7 +1571,7 @@ mod tests {
     fn templates_spelt_differently_from_the_project_use_framework_modes() {
         let reg = reg();
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join("Develop/shop");
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("Develop/shop");
         std::fs::create_dir_all(root.join("node_modules/@angular/core")).unwrap();
         let template = root.join("apps/myapp/src/app/example.component.html");
         std::fs::create_dir_all(template.parent().unwrap()).unwrap();

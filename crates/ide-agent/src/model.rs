@@ -51,6 +51,14 @@ pub struct AgentCapabilities {
     #[serde(default, skip_serializing_if = "is_false")]
     #[specta(optional)]
     pub usage_limits: bool,
+    /// Audio in messages (`promptCapabilities.audio`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[specta(optional)]
+    pub audio: bool,
+    /// Native document attachments (e.g. PDF document blocks or document blobs).
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[specta(optional)]
+    pub documents: bool,
 }
 
 /// Why `AgentManager` is shutting down its live tasks.
@@ -544,6 +552,16 @@ impl AgentImage {
 pub struct AgentSegment {
     pub provider: String,
     pub end_entry: u32,
+}
+
+/// A file staged as a read-only copy in the task's host attachment directory.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentStagedAttachment {
+    pub path: IpcPath,
+    pub name: String,
+    pub size: u64,
+    pub mime_type: Option<String>,
 }
 
 /// A message to the agent: text, plus files to look at and images.

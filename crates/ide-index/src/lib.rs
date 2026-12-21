@@ -162,7 +162,7 @@ impl ProjectIndex {
         syntax: Arc<Syntax>,
         sink: SharedSink,
     ) -> IdeResult<Arc<Self>> {
-        let root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_owned());
+        let root = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_owned());
         if !root.is_dir() {
             return Err(ide_core::IdeError::not_found(format!("{} is not a directory", root.display())));
         }
@@ -180,7 +180,7 @@ impl ProjectIndex {
         syntax: Arc<Syntax>,
         sink: SharedSink,
     ) -> IdeResult<Arc<Self>> {
-        let root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_owned());
+        let root = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_owned());
         let filter = filter::PathFilter::new(&root, &Vec::new().into(), &[]);
         let shared = Arc::new(Shared::new(filter, languages, syntax, sink, None));
         Self::start(shared, root, false)
@@ -540,7 +540,7 @@ impl ProjectIndex {
     /// Symbols named exactly one of `names` whose file is inside `root`, at most `limit` per name.
     pub fn symbols_named_any(&self, names: &[String], root: &Path, limit: usize) -> Vec<SymbolMatch> {
         // The index uses filesystem spelling, while a saved session may use a path alias.
-        let canonical = dunce::canonicalize(root).ok();
+        let canonical = ide_core::canonicalize(root).ok();
         matching::symbols_named_any(&self.shared.data.read(), names, canonical.as_deref().unwrap_or(root), limit)
     }
 
@@ -606,7 +606,7 @@ impl ProjectIndex {
         let mut affected = Vec::new();
         for dir in dirs {
             let path = if dir.is_absolute() { dir.clone() } else { self.root.join(dir) };
-            let path = dunce::canonicalize(&path).unwrap_or(path);
+            let path = ide_core::canonicalize(&path).unwrap_or(path);
             for root in filter.roots() {
                 if path.starts_with(root) {
                     affected.push(path.clone());
@@ -697,7 +697,7 @@ impl ProjectIndex {
         if let Some(p) = self.normalize(path) {
             return Some(p);
         }
-        let p = dunce::canonicalize(path).ok().filter(|p| p.is_file())?;
+        let p = ide_core::canonicalize(path).ok().filter(|p| p.is_file())?;
         (!p.starts_with(&self.root)).then_some(p)
     }
 
@@ -710,10 +710,10 @@ impl ProjectIndex {
             path
         } else {
             // Watchers / the UI may report non-canonical spellings (`/tmp` vs `/private/tmp`).
-            match dunce::canonicalize(&path) {
+            match ide_core::canonicalize(&path) {
                 Ok(p) => p,
                 Err(_) => {
-                    let parent = dunce::canonicalize(path.parent()?).ok()?;
+                    let parent = ide_core::canonicalize(path.parent()?).ok()?;
                     parent.join(path.file_name()?)
                 }
             }

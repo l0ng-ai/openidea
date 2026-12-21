@@ -313,7 +313,7 @@ fn clean_snapshot(doc: &Document, source_bytes: u64) -> Option<Document> {
 
 fn keys_for(path: &Path) -> Vec<PathBuf> {
     let mut keys = vec![path.to_path_buf()];
-    if let Ok(canonical) = dunce::canonicalize(path)
+    if let Ok(canonical) = ide_core::canonicalize(path)
         && canonical != path
     {
         keys.push(canonical);
@@ -324,7 +324,7 @@ fn keys_for(path: &Path) -> Vec<PathBuf> {
 fn canonicalize_document_path(path: &Path) -> std::io::Result<PathBuf> {
     #[cfg(test)]
     tests::before_canonicalize(path);
-    dunce::canonicalize(path)
+    ide_core::canonicalize(path)
 }
 
 fn absolute(path: &Path) -> PathBuf {

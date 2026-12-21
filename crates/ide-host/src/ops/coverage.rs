@@ -83,7 +83,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn php_coverage_only_runs_on_the_local_machine() {
         let temp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(temp.path()).unwrap().join("project");
+        let root = ide_core::canonicalize(temp.path()).unwrap().join("project");
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("phpunit.xml"), "<phpunit/>").unwrap();
         let host = Host::new(crate::HostConfig::for_test(temp.path()));

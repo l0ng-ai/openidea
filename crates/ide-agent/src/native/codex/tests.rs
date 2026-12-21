@@ -402,6 +402,12 @@ fn prompts_become_user_input() {
             json!({"type": "image", "url": "data:image/jpeg;base64,AAA"}),
         ]
     );
+
+    // Blob resources fall back to their file path rather than being dropped.
+    let blob_input = user_input(&json!([
+        {"type": "resource", "resource": {"uri": "file:///p/my%20spec.pdf", "mimeType": "application/pdf", "blob": "JVBERi0="}},
+    ]));
+    assert_eq!(blob_input, vec![json!({"type": "text", "text": "/p/my spec.pdf"})]);
 }
 
 #[test]

@@ -40,7 +40,7 @@ fn module(root: &Path, path: &str) -> ReportedProject {
 /// Writes `files` in a project with the modules `:app` and `:core`, as Gradle names its folder.
 fn project(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     let base = [("build.gradle.kts", ""), ("app/build.gradle.kts", ""), ("core/build.gradle.kts", "")];
     for (path, text) in base.iter().chain(files) {
         let file = root.join(path);

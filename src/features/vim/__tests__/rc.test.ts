@@ -236,6 +236,12 @@ describe(":action ids", () => {
       "project.copySourceRootPath",
       "view.showBytecode",
       "bookmarks.bookmarkOpenTabs",
+      "db.tableColorMappingOff",
+      "db.tableColorMappingSequential",
+      "db.tableColorMappingDiverging",
+      "db.tableColorMappingEachColumn",
+      "db.tableColorMappingWholeTable",
+      "db.toggleColorBooleanColumns",
     ]);
     const missing = Object.entries(IDEA_ACTIONS).filter(([, id]) => !known.has(id));
     expect(missing).toEqual([]);

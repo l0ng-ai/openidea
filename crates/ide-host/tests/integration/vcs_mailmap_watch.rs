@@ -95,7 +95,7 @@ async fn assert_follows_the_edit(host: &Host, root: &Path, seen: &Mutex<Vec<Path
     let users = || vcs::vcs_log_users(host, "main", Some(root.to_path_buf()));
     assert_eq!(users().await.unwrap().len(), 2);
     until_told(seen, edit).await;
-    let root = dunce::canonicalize(root).unwrap();
+    let root = ide_core::canonicalize(root).unwrap();
     assert!(seen.lock().unwrap().iter().all(|seen| *seen == root), "{:?}", seen.lock().unwrap());
     assert!(!seen.lock().unwrap().is_empty(), "the Log was not told about the edit");
     // What the Log reloads on that event.
@@ -109,7 +109,7 @@ const MAPPING: &str = "Canonical Name <canonical@example.com> Variant Name <vari
 #[tokio::test(flavor = "multi_thread")]
 async fn a_mailmap_edit_reaches_the_log() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let (host, root, seen) = project(&base, |_| {}).await;
     let mailmap = root.join(".mailmap");
     assert_follows_the_edit(&host, &root, &seen, || std::fs::write(&mailmap, MAPPING).unwrap()).await;
@@ -119,7 +119,7 @@ async fn a_mailmap_edit_reaches_the_log() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_mailmap_file_named_after_opening_reaches_the_log() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let mailmap = base.join("authors.map");
     std::fs::write(&mailmap, "# none yet\n").unwrap();
     let (host, root, seen) = project(&base, |_| {}).await;
@@ -134,7 +134,7 @@ async fn a_mailmap_file_named_after_opening_reaches_the_log() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_edit_of_the_file_mailmap_file_names_reaches_the_log() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let mailmap = base.join("authors.map");
     std::fs::write(&mailmap, "# none yet\n").unwrap();
     let (host, root, seen) =
@@ -145,7 +145,7 @@ async fn an_edit_of_the_file_mailmap_file_names_reaches_the_log() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_relative_mailmap_inside_git_info_reaches_the_log() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let (host, root, seen) = project(&base, |root| {
         std::fs::create_dir_all(root.join(".git/info")).unwrap();
         std::fs::write(root.join(".git/info/mailmap"), "# none yet\n").unwrap();
@@ -160,7 +160,7 @@ async fn a_relative_mailmap_inside_git_info_reaches_the_log() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_edit_of_a_configured_mailmap_symlink_target_reaches_the_log() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let target = base.join("authors.map");
     std::fs::write(&target, "# none yet\n").unwrap();
     let (host, root, seen) = project(&base, |root| {
@@ -187,7 +187,7 @@ async fn retargeting_a_mailmap_link_above_the_project_watches_the_new_target() {
 #[cfg(unix)]
 async fn check_retarget(folder: Option<&str>) {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     // Separate folders so even a directory watch on the first target cannot see the second.
     let (old, new) = (base.join("a/authors.map"), base.join("b/authors.map"));
     std::fs::create_dir(base.join("a")).unwrap();
@@ -221,7 +221,7 @@ async fn check_retarget(folder: Option<&str>) {
 #[tokio::test(flavor = "multi_thread")]
 async fn naming_another_mailmap_file_reaches_the_log() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let (old, new) = (base.join("old.map"), base.join("new.map"));
     std::fs::write(&old, "# none\n").unwrap();
     std::fs::write(&new, MAPPING).unwrap();
@@ -236,7 +236,7 @@ async fn naming_another_mailmap_file_reaches_the_log() {
 #[tokio::test(flavor = "multi_thread")]
 async fn naming_another_mailmap_file_reaches_a_log_opened_in_a_subfolder() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let (old, new) = (base.join("old.map"), base.join("new.map"));
     std::fs::write(&old, "# none\n").unwrap();
     std::fs::write(&new, MAPPING).unwrap();
@@ -252,7 +252,7 @@ async fn naming_another_mailmap_file_reaches_a_log_opened_in_a_subfolder() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_mailmap_file_of_a_project_trusted_after_opening_reaches_the_log() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let mailmap = base.join("authors.map");
     std::fs::write(&mailmap, "# none yet\n").unwrap();
     let (host, root, seen) =
@@ -267,7 +267,7 @@ async fn a_mailmap_file_of_a_project_trusted_after_opening_reaches_the_log() {
 #[tokio::test(flavor = "multi_thread")]
 async fn trusting_a_project_applies_its_mailmap_file_to_the_log() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let mailmap = base.join("authors.map");
     std::fs::write(&mailmap, MAPPING).unwrap();
     let (host, root, seen) =

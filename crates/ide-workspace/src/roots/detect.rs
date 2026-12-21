@@ -95,7 +95,7 @@ fn linked_worktrees_from_common(
     nested_repo: Option<&Path>,
     out: &mut Vec<SourceFolder>,
 ) {
-    let canon_common = dunce::canonicalize(common_dir).unwrap_or_else(|_| common_dir.to_path_buf());
+    let canon_common = ide_core::canonicalize(common_dir).unwrap_or_else(|_| common_dir.to_path_buf());
     let Ok(entries) = std::fs::read_dir(canon_common.join("worktrees")) else { return };
     for entry in entries.flatten() {
         let wt_meta = entry.path();
@@ -110,7 +110,7 @@ fn linked_worktrees_from_common(
         let target = Path::new(raw);
         let wt_gitfile = if target.is_absolute() { target.to_path_buf() } else { wt_meta.join(target) };
         let Some(wt_dir) = wt_gitfile.parent() else { continue };
-        let Ok(canon_wt) = dunce::canonicalize(wt_dir) else { continue };
+        let Ok(canon_wt) = ide_core::canonicalize(wt_dir) else { continue };
         if !canon_wt.is_dir() || canon_wt == canon_root || !canon_wt.starts_with(canon_root) {
             continue;
         }
@@ -138,12 +138,12 @@ fn is_nested_linked_worktree(canon_root: &Path, dir: &Path, rel: &str) -> bool {
         return false;
     }
     let Some(common) = common_git_dir(dir) else { return false };
-    let canon_common = dunce::canonicalize(&common).unwrap_or(common);
+    let canon_common = ide_core::canonicalize(&common).unwrap_or(common);
     let Some(main_repo) = canon_common.parent() else { return false };
     if !main_repo.starts_with(canon_root) {
         return false;
     }
-    let canon_dir = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let canon_dir = ide_core::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     canon_dir.starts_with(main_repo) || rel.contains('/')
 }
 
@@ -208,7 +208,7 @@ pub fn affects_roots(rel: &Path) -> bool {
 /// Detects roots below `root`; paths in the result are unique and sorted.
 pub fn detect(root: &Path) -> Vec<SourceFolder> {
     let mut out: Vec<SourceFolder> = Vec::new();
-    let canon_root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let canon_root = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     // Linked worktrees of the repository holding `root` that are placed below `root`
     // are copies of the same repository and excluded from indexing and search.
     if let Some(enclosing) = canon_root.ancestors().find(|a| a.join(".git").exists())
@@ -236,7 +236,7 @@ pub fn detect(root: &Path) -> Vec<SourceFolder> {
             }
             let dot_git = dir.join(".git");
             if dot_git.is_dir() {
-                let canon_repo = dunce::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+                let canon_repo = ide_core::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
                 linked_worktrees_from_common(&canon_root, &dot_git, Some(&canon_repo), &mut out);
             }
         }
@@ -921,7 +921,7 @@ mod tests {
     #[test]
     fn linked_worktrees_of_the_project_repo_below_root_are_excluded_without_affecting_other_repos() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let workspace = base.join("workspace");
         let app = workspace.join("app");
         init_cargo_repo(&app);
