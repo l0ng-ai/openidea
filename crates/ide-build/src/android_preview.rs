@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 pub const PREVIEW_MODEL_LINE: &str = "@openidea-preview-model\t";
 
 const PREVIEW_MODEL_INIT_SCRIPT: &str = include_str!("preview-model.gradle");
-const PREVIEW_MODEL_CACHE_VERSION: u32 = 3;
+const PREVIEW_MODEL_CACHE_VERSION: u32 = 4;
 
 /// Public Kotlin compiler inputs exported from the module's `KotlinCompile` task
 /// for single-file Fast Preview compilation via `K2JVMCompiler`.
@@ -35,6 +35,8 @@ pub struct KotlinFastCompileSpec {
     pub compile_libraries: Vec<PathBuf>,
     #[serde(default)]
     pub free_compiler_args: Vec<String>,
+    #[serde(default)]
+    pub plugin_options: Vec<String>,
     #[serde(default)]
     pub jvm_target: Option<String>,
     #[serde(default)]
@@ -206,20 +208,27 @@ pub fn find_cached_ui_tooling_jars(cache_dir: &Path, build_rel_dir: &str) -> Vec
         let Ok(cached) = serde_json::from_slice::<CachedPreviewModel>(&bytes) else {
             continue;
         };
-        if cached.version != PREVIEW_MODEL_CACHE_VERSION || !cached.model.has_ui_tooling {
+        if cached.version == 0 || cached.version > PREVIEW_MODEL_CACHE_VERSION || !cached.model.has_ui_tooling {
             continue;
         }
         for cp in &cached.model.classpath {
-            if !cp.is_file() {
+            if !cp.is_file() || jars.contains(cp) {
                 continue;
             }
-            let name = cp.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
-            if name.ends_with(".jar")
-                && name.contains("ui-tooling")
-                && !name.contains("sources")
-                && !name.contains("javadoc")
-                && !jars.contains(cp)
+            let norm = cp.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+            if !norm.ends_with(".jar")
+                || norm.contains("sources")
+                || norm.contains("javadoc")
+                || norm.contains("ui-tooling-preview")
+                || norm.contains("ui-tooling-data")
             {
+                continue;
+            }
+            if norm.contains("ui-tooling") {
+                jars.push(cp.clone());
+                continue;
+            }
+            if norm.ends_with("/classes.jar") && jar_contains_compose_view_adapter(cp) {
                 jars.push(cp.clone());
             }
         }
@@ -228,6 +237,16 @@ pub fn find_cached_ui_tooling_jars(cache_dir: &Path, build_rel_dir: &str) -> Vec
         }
     }
     jars
+}
+
+fn jar_contains_compose_view_adapter(jar_path: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(jar_path) else {
+        return false;
+    };
+    let Ok(mut archive) = zip::ZipArchive::new(file) else {
+        return false;
+    };
+    archive.by_name("androidx/compose/ui/tooling/ComposeViewAdapter.class").is_ok()
 }
 
 fn save_cached_preview_model(
@@ -479,6 +498,15 @@ fn build_fast_compile_argfile(
             lines.push(quote_argfile_token(&format!("-Xplugin={}", plugin.to_string_lossy())));
         }
     }
+    for opt in &spec.plugin_options {
+        let trimmed = opt.trim();
+        if !trimmed.is_empty() {
+            lines.push("-P".into());
+            lines.push(quote_argfile_token(trimmed));
+        }
+    }
+    let mut has_lambdas_flag = false;
+    let mut has_string_concat_flag = false;
     let mut skip_next = false;
     for arg in &spec.free_compiler_args {
         if skip_next {
@@ -496,7 +524,21 @@ fn build_fast_compile_argfile(
         if trimmed.starts_with("-Xfriend-paths=") {
             continue;
         }
+        if trimmed.starts_with("-Xlambdas=") {
+            has_lambdas_flag = true;
+        }
+        if trimmed.starts_with("-Xstring-concat=") {
+            has_string_concat_flag = true;
+        }
         lines.push(quote_argfile_token(trimmed));
+    }
+    // Avoid invokedynamic LambdaMetafactory / StringConcatFactory BootstrapMethodError when a
+    // single-file overlay is layered over Gradle-compiled module classes.
+    if !has_lambdas_flag {
+        lines.push("-Xlambdas=class".into());
+    }
+    if !has_string_concat_flag {
+        lines.push("-Xstring-concat=inline".into());
     }
     lines.push(quote_argfile_token(&file_path.to_string_lossy()));
     lines.join("\n")

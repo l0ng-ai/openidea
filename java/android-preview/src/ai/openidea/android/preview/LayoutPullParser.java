@@ -18,9 +18,13 @@ import org.xmlpull.v1.XmlPullParserException;
  * (required by ComposeViewAdapter to read tools:composableName and related attributes).
  */
 public final class LayoutPullParser implements ILayoutPullParser {
+    private static final String ANDROID_NS = "http://schemas.android.com/apk/res/android";
+    private static final String TOOLS_NS = "http://schemas.android.com/tools";
+
     private final KXmlParser delegate = new KXmlParser();
     private final ResourceNamespace layoutNamespace;
     private final String cookiePrefix;
+    private boolean hasToolsNamespace;
 
     private LayoutPullParser(ResourceNamespace layoutNamespace, String cookiePrefix) throws XmlPullParserException {
         this.layoutNamespace = layoutNamespace != null ? layoutNamespace : ResourceNamespace.RES_AUTO;
@@ -211,6 +215,12 @@ public final class LayoutPullParser implements ILayoutPullParser {
 
     @Override
     public String getAttributeValue(String namespace, String name) {
+        if (hasToolsNamespace && ANDROID_NS.equals(namespace)) {
+            String toolsValue = delegate.getAttributeValue(TOOLS_NS, name);
+            if (toolsValue != null) {
+                return toolsValue;
+            }
+        }
         return delegate.getAttributeValue(namespace, name);
     }
 
@@ -221,12 +231,23 @@ public final class LayoutPullParser implements ILayoutPullParser {
 
     @Override
     public int next() throws XmlPullParserException, IOException {
-        return delegate.next();
+        int tagType = delegate.next();
+        updateToolsNamespace(tagType);
+        return tagType;
     }
 
     @Override
     public int nextToken() throws XmlPullParserException, IOException {
-        return delegate.nextToken();
+        int tagType = delegate.nextToken();
+        updateToolsNamespace(tagType);
+        return tagType;
+    }
+
+    private void updateToolsNamespace(int tagType) {
+        if ((!hasToolsNamespace && tagType == XmlPullParser.START_TAG)
+                || (hasToolsNamespace && tagType == XmlPullParser.END_TAG)) {
+            hasToolsNamespace = delegate.getNamespace("tools") != null;
+        }
     }
 
     @Override
