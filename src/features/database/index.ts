@@ -298,6 +298,8 @@ export function activate(): () => void {
     }),
     registerTextEditorWrapper({
       id: "database.csv",
+      title: "CSV editor view",
+      fallback: true,
       matches: isCsvPath,
       component: lazyComponent(() => import("./CsvEditor").then((m) => m.CsvEditor)),
       useSourceHidden: useCsvSourceHidden,

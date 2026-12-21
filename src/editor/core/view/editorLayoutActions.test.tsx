@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
-import { registerTextEditorWrapper } from "@/workbench/contributions";
+import {
+  clearTextEditorWrapperOverrides,
+  registerTextEditorWrapper,
+  setTextEditorWrapperOverride,
+} from "@/workbench/contributions";
 import { useDistractionFree } from "@/workbench/distractionFree";
 import { MarkdownEditor } from "@/features/viewers/markdown/MarkdownEditor";
 import { MarkdownLayoutActions } from "@/features/viewers/markdown/MarkdownLayoutActions";
@@ -70,6 +74,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   disposers.reverse().forEach((dispose) => dispose());
+  clearTextEditorWrapperOverrides();
   useTabs.setState(originalTabs, true);
   useProject.setState(originalProject, true);
   useDistractionFree.setState({ active: false });
@@ -157,5 +162,54 @@ describe("Markdown layout controls", () => {
     expect(screen.queryByRole("navigation", { name: /^Code breadcrumbs/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Editor Only" }));
     expect(screen.getByRole("navigation", { name: "Code breadcrumbs top" })).toBeInTheDocument();
+  });
+
+  it("renders a default plugin wrapper without double-wrapping a fallback wrapper, and switches cleanly on override", () => {
+    useProject.setState({ settings: null });
+    const htmlTab = md("t-html", "/p/index.html");
+    useTabs.setState({
+      layout: { kind: "pane", paneId: "p1" },
+      panes: { p1: { id: "p1", tabs: [htmlTab], active: htmlTab.id, mru: [htmlTab.id] } },
+      activePane: "p1",
+      closed: [],
+    });
+    const offFallback = registerTextEditorWrapper({
+      id: "web.html",
+      title: "Built-in Preview",
+      fallback: true,
+      matches: (path) => path.endsWith(".html"),
+      component: ({ children }) => <div data-testid="builtin-html-wrapper">{children}</div>,
+    });
+    const offPlugin = registerTextEditorWrapper({
+      id: "plugin.acme.inspector",
+      title: "HTML Inspector",
+      matches: (path) => path.endsWith(".html"),
+      component: ({ children }) => <div data-testid="plugin-html-wrapper">{children}</div>,
+      tabActions: () => <div data-testid="plugin-tab-actions" />,
+    });
+    try {
+      render(<EditorAreaView />);
+      // Plugin split wrapper mounts once; built-in fallback wrapper is neither mounted nor double-wrapped.
+      expect(screen.getByTestId("plugin-html-wrapper")).toBeInTheDocument();
+      expect(screen.queryByTestId("builtin-html-wrapper")).toBeNull();
+      expect(screen.getByTestId("plugin-tab-actions")).toBeInTheDocument();
+      expect(screen.getAllByRole("textbox", { name: "Source" })).toHaveLength(1);
+
+      // Switching back to the built-in wrapper unmounts the plugin wrapper and its tab actions cleanly.
+      act(() => setTextEditorWrapperOverride("/p/index.html", "web.html"));
+      expect(screen.getByTestId("builtin-html-wrapper")).toBeInTheDocument();
+      expect(screen.queryByTestId("plugin-html-wrapper")).toBeNull();
+      expect(screen.queryByTestId("plugin-tab-actions")).toBeNull();
+      expect(screen.getAllByRole("textbox", { name: "Source" })).toHaveLength(1);
+
+      // Switching back to the plugin wrapper restores it and its tab actions cleanly.
+      act(() => setTextEditorWrapperOverride("/p/index.html", "plugin.acme.inspector"));
+      expect(screen.getByTestId("plugin-html-wrapper")).toBeInTheDocument();
+      expect(screen.queryByTestId("builtin-html-wrapper")).toBeNull();
+      expect(screen.getByTestId("plugin-tab-actions")).toBeInTheDocument();
+    } finally {
+      offPlugin();
+      offFallback();
+    }
   });
 });
