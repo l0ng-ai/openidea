@@ -764,6 +764,11 @@ mod imp {
         wit::events::cancel_schedule(id)
     }
 
+    pub fn call_budget() -> CallBudget {
+        let budget = wit::call_budget::remaining();
+        CallBudget { answer_ms: budget.answer_ms, interrupt_ms: budget.interrupt_ms }
+    }
+
     pub fn begin_task(title: &str, cancellable: bool) -> TaskRes {
         wit::tasks::begin(title, cancellable)
     }
@@ -2683,6 +2688,12 @@ impl TextEditor {
         }
         Err(last)
     }
+}
+
+/// Reads the time left in this call without extending it (API 1.26).
+/// Leave a margin for returning the answer after a blocking operation.
+pub fn call_budget() -> CallBudget {
+    imp::call_budget()
 }
 
 /// Long-running work shown in the status bar; dropping it ends it. While a

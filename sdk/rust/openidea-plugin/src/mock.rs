@@ -171,6 +171,7 @@ struct State {
     watched_paths: Vec<String>,
     /// Pending [`crate::host::schedule`] timers: id → delay in milliseconds.
     timers: BTreeMap<String, u32>,
+    call_budget: Option<CallBudget>,
     tasks: Vec<MockTask>,
     vcs: Option<RepositoryStatus>,
     repositories: Vec<RepositoryInfo>,
@@ -775,6 +776,11 @@ impl MockHost {
 
     pub fn subscriptions(&self) -> BTreeSet<EventKind> {
         self.state.borrow().subscriptions.clone()
+    }
+
+    /// Sets a fixed snapshot for `host::call_budget`. The mock does not run a clock.
+    pub fn set_call_budget(&self, answer_ms: Option<u32>, interrupt_ms: u32) {
+        self.state.borrow_mut().call_budget = Some(CallBudget { answer_ms, interrupt_ms });
     }
 
     pub fn tasks(&self) -> Vec<MockTask> {
@@ -4661,6 +4667,10 @@ pub mod current {
         })
     }
 
+    pub fn call_budget() -> CallBudget {
+        with(|s| s.call_budget.unwrap_or(CallBudget { answer_ms: None, interrupt_ms: 5000 }))
+    }
+
     pub fn begin_task(title: &str, _cancellable: bool) -> TaskRes {
         with(|s| {
             s.tasks.push(MockTask { title: title.into(), ..MockTask::default() });
@@ -4696,6 +4706,18 @@ fn glob_match(glob: &str, path: &str) -> bool {
 mod tests {
     use super::*;
     use crate::host::{self, WebSocket, WebSocketRequest};
+
+    #[test]
+    fn call_budget_is_a_fixed_snapshot_without_capabilities() {
+        let mock = MockHost::install().with_capabilities(&[]);
+        assert_eq!(host::call_budget(), CallBudget { answer_ms: None, interrupt_ms: 5000 });
+        mock.set_call_budget(Some(0), 450);
+        for _ in 0..2 {
+            assert_eq!(host::call_budget(), CallBudget { answer_ms: Some(0), interrupt_ms: 450 });
+        }
+        mock.set_call_budget(None, 0);
+        assert_eq!(host::call_budget(), CallBudget { answer_ms: None, interrupt_ms: 0 });
+    }
 
     #[test]
     fn install_grants_every_capability_the_mock_checks_by_name() {
