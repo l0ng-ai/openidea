@@ -12,8 +12,8 @@ export interface ToolbarProps {
   step: (dir: 1 | -1) => void;
   /** Runs a command on this merge editor, whether or not it has focus. */
   run: (command: MergeCommand) => void;
-  /** Conflict already cleared outside this merge editor. */
-  stale?: boolean;
+  /** Conflict cleared or replaced outside this merge editor. */
+  stale?: "resolved" | "changed";
 }
 
 /** Runs the button's command on its own editor; the action only supplies title and shortcut. */
@@ -22,15 +22,16 @@ const direct = (run: () => void) => (e: React.MouseEvent) => {
   run();
 };
 
-function statusText({ pending, conflicts }: MergeSummary, stale: boolean) {
-  if (stale) return tx("No merge conflicts");
+function statusText({ pending, conflicts }: MergeSummary, stale?: "resolved" | "changed") {
+  if (stale === "resolved") return tx("No merge conflicts");
+  if (stale === "changed") return tx("Conflicts changed");
   if (!pending) return tx("All changes processed");
   const left = pending === 1 ? tx`${pending} change left` : tx`${pending} changes left`;
   if (!conflicts) return left;
   return `${left}, ${conflicts === 1 ? tx`${conflicts} conflict` : tx`${conflicts} conflicts`}`;
 }
 
-export function MergeToolbar({ summary, step, run, stale = false }: ToolbarProps) {
+export function MergeToolbar({ summary, step, run, stale }: ToolbarProps) {
   return (
     <div className={styles.toolbar} role="toolbar" aria-label={tx("Merge")}>
       <IconButton
@@ -100,14 +101,17 @@ export function MergeToolbar({ summary, step, run, stale = false }: ToolbarProps
         onClick={direct(() => run("compare"))}
         data-merge-menu="compare"
       />
-      <span className={clsx(styles.status, (!summary.pending || stale) && styles.statusDone)} role="status">
+      <span
+        className={clsx(styles.status, (!summary.pending || stale === "resolved") && styles.statusDone)}
+        role="status"
+      >
         {statusText(summary, stale)}
       </span>
       <IconButton
         icon="refresh"
         title="Reload from Disk"
         size="small"
-        disabled={stale}
+        disabled={stale === "resolved"}
         action="merge.reload"
         onClick={direct(() => run("reload"))}
       />

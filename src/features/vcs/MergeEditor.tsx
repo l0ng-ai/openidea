@@ -15,7 +15,7 @@ import {
 } from "@codemirror/state";
 import { EditorView, ViewPlugin, keymap, type ViewUpdate } from "@codemirror/view";
 import { history, historyKeymap, undoDepth } from "@codemirror/commands";
-import type { Diagnostic, MergeSides } from "@/bindings";
+import type { Diagnostic, MergeSides, MergeVersions } from "@/bindings";
 import { embeddedEditorExtensions, scrollbarMarks, type ScrollbarMark } from "@/editor/api";
 import { setFindOpen } from "@/editor/core/cm/find";
 import { FindPanel, searchAgain, seedFind, type FindTarget } from "@/editor/core/view/FindBar";
@@ -89,7 +89,7 @@ import {
   type MergeSummary,
 } from "./mergeModel";
 import { MergeFooter, MergeToolbar } from "./MergeToolbar";
-import { isConflictResolvedInVcs, trackMountedMergeEditor } from "./mergeSync";
+import { conflictStateInVcs, trackMountedMergeEditor } from "./mergeSync";
 import { baseName } from "./model";
 import { errorMessage, runOp, writeFileText } from "./ops";
 import { refreshNow, repoOf, useVcs, vcsKindOf, type VcsState } from "./store";
@@ -149,6 +149,42 @@ const NO_LANGUAGE: Extension = [];
 
 type MergePane = MergeSide | "result";
 type FindWatcher = (u: { docChanged: boolean; selectionSet: boolean }) => void;
+type ExternalResolution = "closed" | "dirty" | "changed" | null;
+type LoadedMergeState = {
+  ours: string;
+  theirs: string;
+  base: string | null;
+  sides: MergeSides;
+};
+
+function isBinaryConflict(v: MergeVersions): boolean {
+  return !!v.binary || [v.base, v.ours, v.theirs].some((text) => text?.includes("\0"));
+}
+
+function hasNoConflictStages(v: MergeVersions, binaryContent: boolean): boolean {
+  return !binaryContent && v.base === null && v.ours === null && v.theirs === null;
+}
+
+function sameMergeSides(a: MergeSides, b: MergeSides): boolean {
+  return (
+    a.operation === b.operation &&
+    a.reversed === b.reversed &&
+    a.branch === b.branch &&
+    a.commit === b.commit &&
+    a.otherBranch === b.otherBranch
+  );
+}
+
+function sameConflictVersions(loaded: LoadedMergeState | null, v: MergeVersions, binaryContent: boolean): boolean {
+  return (
+    !binaryContent &&
+    loaded !== null &&
+    loaded.base === v.base &&
+    loaded.ours === (v.ours ?? "") &&
+    loaded.theirs === (v.theirs ?? "") &&
+    sameMergeSides(loaded.sides, v.sides)
+  );
+}
 
 const FIND_ACTIONS = ["find.inFile", "find.replaceInFile", "find.next", "find.previous"];
 const RESULT_DIAGNOSTICS_DELAY = 400;
@@ -264,12 +300,8 @@ function isStrokeOf(e: React.KeyboardEvent, actionId: string): boolean {
 
 export function MergeEditor({ input }: { input: EditorInput }) {
   const { path } = input.data as MergeData;
-  const [state, setState] = useState<{
-    ours: string;
-    theirs: string;
-    base: string | null;
-    sides: MergeSides;
-  } | null>(null);
+  const [state, setState] = useState<LoadedMergeState | null>(null);
+  const stateRef = useRef<LoadedMergeState | null>(null);
   const [binary, setBinary] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lang, setLang] = useState<Extension | null>(null);
@@ -277,7 +309,16 @@ export function MergeEditor({ input }: { input: EditorInput }) {
   const [autoApply, setAutoApply] = useState(readAutoApply);
   const [resolveImports, setResolveImports] = useState(readResolveImports);
   const [resolved, setResolved] = useState(false);
-  const [externalResolution, setExternalResolution] = useState<"closed" | "dirty" | null>(null);
+  const [externalResolution, setExternalResolution] = useState<ExternalResolution>(null);
+  const externalResolutionRef = useRef<ExternalResolution>(null);
+  const setLoadedState = useCallback((next: LoadedMergeState | null) => {
+    stateRef.current = next;
+    setState(next);
+  }, []);
+  const setExternalState = useCallback((next: ExternalResolution) => {
+    externalResolutionRef.current = next;
+    setExternalResolution(next);
+  }, []);
   const stale = externalResolution !== null;
   const accepting = useRef(false);
   const resolving = useRef(false);
@@ -376,28 +417,28 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       try {
         const v = await call(commands.vcsConflictVersions(path));
         if (seq !== loadSeq.current || cancelled?.()) return;
-        const binaryContent = !!v.binary || [v.base, v.ours, v.theirs].some((text) => text?.includes("\0"));
-        if (!binaryContent && v.base === null && v.ours === null && v.theirs === null) {
+        const binaryContent = isBinaryConflict(v);
+        if (hasNoConflictStages(v, binaryContent)) {
           setError(null);
           const view = resultView.current;
           if (view && undoDepth(view.state) > 0) {
-            setExternalResolution("dirty");
+            setExternalState("dirty");
           } else {
             setBinary(false);
-            setState(null);
-            setExternalResolution("closed");
+            setLoadedState(null);
+            setExternalState("closed");
             void editorService().closeInput?.(input.key);
           }
           return;
         }
-        setExternalResolution(null);
+        setExternalState(null);
         setBinary(binaryContent);
         setError(null);
         if (binaryContent) {
-          setState(null);
+          setLoadedState(null);
           return;
         }
-        setState({
+        setLoadedState({
           ours: v.ours ?? "",
           theirs: v.theirs ?? "",
           base: v.base,
@@ -409,7 +450,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
         setError(errorMessage(e));
       }
     },
-    [input.key, path],
+    [input.key, path, setExternalState, setLoadedState],
   );
 
   useEffect(() => trackMountedMergeEditor(input.key), [input.key]);
@@ -424,18 +465,66 @@ export function MergeEditor({ input }: { input: EditorInput }) {
 
   useEffect(() => {
     let alive = true;
+    const recheck = async () => {
+      const seq = ++loadSeq.current;
+      try {
+        const v = await call(commands.vcsConflictVersions(path));
+        if (!alive || seq !== loadSeq.current) return;
+        const binaryContent = isBinaryConflict(v);
+        if (hasNoConflictStages(v, binaryContent)) {
+          const view = resultView.current;
+          if (view && undoDepth(view.state) > 0) {
+            setExternalState("dirty");
+          } else {
+            setBinary(false);
+            setLoadedState(null);
+            setExternalState("closed");
+            void editorService().closeInput?.(input.key);
+          }
+          return;
+        }
+        if (sameConflictVersions(stateRef.current, v, binaryContent)) {
+          setExternalState(null);
+          return;
+        }
+        const view = resultView.current;
+        if (view && undoDepth(view.state) > 0) {
+          setExternalState("changed");
+        } else {
+          setExternalState(null);
+          setError(null);
+          setBinary(binaryContent);
+          setLoadedState(
+            binaryContent
+              ? null
+              : {
+                  ours: v.ours ?? "",
+                  theirs: v.theirs ?? "",
+                  base: v.base,
+                  sides: v.sides,
+                },
+          );
+        }
+      } catch {
+        if (!alive || seq !== loadSeq.current) return;
+        setExternalState("changed");
+      }
+    };
     const sync = (vcs: VcsState) => {
       if (!alive) return;
-      if (!isConflictResolvedInVcs(vcs, path)) {
-        setExternalResolution(null);
+      const conflict = conflictStateInVcs(vcs, path);
+      if (conflict === "unknown") return;
+      if (conflict === "conflicted") {
+        if (externalResolutionRef.current === "dirty") void recheck();
         return;
       }
       if (resolvedRef.current || resolving.current || accepting.current) return;
+      loadSeq.current++;
       const view = resultView.current;
       if (view && undoDepth(view.state) > 0) {
-        setExternalResolution("dirty");
+        setExternalState("dirty");
       } else {
-        setExternalResolution("closed");
+        setExternalState("closed");
         void editorService().closeInput?.(input.key);
       }
     };
@@ -449,14 +538,14 @@ export function MergeEditor({ input }: { input: EditorInput }) {
         sync(next);
       }
     });
-    if (isConflictResolvedInVcs(useVcs.getState(), path)) {
+    if (conflictStateInVcs(useVcs.getState(), path) === "resolved") {
       void Promise.resolve().then(() => sync(useVcs.getState()));
     }
     return () => {
       alive = false;
       off();
     };
-  }, [input.key, path]);
+  }, [input.key, path, setExternalState, setLoadedState]);
   // From a side's first line (hashbang-only scripts): the file on disk may start with a conflict marker.
   const firstLine = state ? firstLineOf(state.ours || state.theirs) : undefined;
   useEffect(() => {
@@ -788,7 +877,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
 
   const enabled = (id: MergeCommand) => {
     if (id === "cancel") return !resolved;
-    if (id === "reload") return !resolved && !stale;
+    if (id === "reload") return !resolved && externalResolution !== "dirty" && externalResolution !== "closed";
     if (resolved) return false;
     if (stale && (id === "apply" || id === "acceptYours" || id === "acceptTheirs")) return false;
     if (binary) return id === "acceptYours" || id === "acceptTheirs";
@@ -1086,13 +1175,27 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       onKeyDownCapture={navigation.interrupt}
       onKeyDown={onKeyDown}
     >
-      <MergeToolbar summary={summary} step={goto} run={(c) => void runAction(c)} stale={stale} />
-      {externalResolution === "dirty" && (
+      <MergeToolbar
+        summary={summary}
+        step={goto}
+        run={(c) => void runAction(c)}
+        stale={externalResolution === "changed" ? "changed" : stale ? "resolved" : undefined}
+      />
+      {(externalResolution === "dirty" || externalResolution === "changed") && (
         <div className={styles.stale} role="status">
           <span className={styles.processedText}>
-            <T>This file no longer has merge conflicts.</T>
+            {externalResolution === "changed" ? (
+              <T>Merge conflicts changed on disk.</T>
+            ) : (
+              <T>This file no longer has merge conflicts.</T>
+            )}
           </span>
           <div className={styles.staleActions}>
+            {externalResolution === "changed" && (
+              <button type="button" className={styles.processedLink} onClick={() => void runAction("reload")}>
+                <T>Discard and Reload</T>
+              </button>
+            )}
             <button
               type="button"
               className={styles.processedLink}

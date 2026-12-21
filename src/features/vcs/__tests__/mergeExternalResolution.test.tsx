@@ -5,7 +5,12 @@ import { commands } from "@/platform/ipc";
 import { provideEditorService, type EditorService, type OpenEditorTab } from "@/workbench/contributions";
 import { MergeEditor, mergeInput } from "../MergeEditor";
 import { registerMergeActions } from "../mergeActions";
-import { installMergeTabSync, isConflictResolvedInVcs, trackMountedMergeEditor } from "../mergeSync";
+import {
+  conflictStateInVcs,
+  installMergeTabSync,
+  isConflictResolvedInVcs,
+  trackMountedMergeEditor,
+} from "../mergeSync";
 import { applyStatus, useVcs } from "../store";
 
 const FILE_PATH = "/repo/requests.go";
@@ -179,12 +184,20 @@ describe("MergeEditor external conflict resolution", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open File" }));
     expect(openFile).toHaveBeenCalledWith(FILE_PATH, { focus: true });
 
-    // If the conflict reopens (e.g. Revert Resolved), the stale warning clears.
+    // Temporary repository unavailability does not clear the stale warning.
     act(() => {
-      useVcs.setState({ operations: { "/repo": "merge" } });
+      useVcs.setState({ roots: [], unavailableRoots: ["/repo"] });
+    });
+    expect(screen.getByText("This file no longer has merge conflicts.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Apply" })).toBeDisabled();
+
+    // If the same conflict reopens (e.g. Revert Resolved), re-reading confirms it and clears the warning.
+    act(() => {
+      useVcs.setState({ roots: ["/repo"], unavailableRoots: [], operations: { "/repo": "merge" } });
       applyStatus([conflicted(FILE_PATH)], { head: "fix/permission-system", operation: "merge" } as never, "/repo");
     });
     await waitFor(() => expect(screen.queryByText("This file no longer has merge conflicts.")).toBeNull());
+    expect(commands.vcsConflictVersions).toHaveBeenCalledTimes(2);
     expect(screen.getByRole("button", { name: "Apply" })).toBeEnabled();
 
     // Resolve externally again and use "Discard and Close".
@@ -195,6 +208,111 @@ describe("MergeEditor external conflict resolution", () => {
     await screen.findByText("This file no longer has merge conflicts.");
     fireEvent.click(screen.getByRole("button", { name: "Discard and Close" }));
     expect(closeInput).toHaveBeenCalledWith(mergeInput(FILE_PATH).key);
+  });
+
+  it("prompts reload when a dirty merge tab becomes conflicted with different versions", async () => {
+    const newVersions: MergeVersions = {
+      ...versions,
+      ours: "line1\nnew-ours\nline3\n",
+      theirs: "line1\nnew-theirs\nline3\n",
+      sides: { ...versions.sides, commit: "cafebabe" },
+    };
+    const spy = vi.spyOn(commands, "vcsConflictVersions");
+    spy.mockResolvedValueOnce({ status: "ok", data: versions });
+
+    setConflictedRepo();
+    render(<MergeEditor input={mergeInput(FILE_PATH)} />);
+    await screen.findByText("1 change left, 1 conflict");
+
+    const accept = document.querySelector(".cm-merge-accept") as HTMLElement | null;
+    expect(accept).not.toBeNull();
+    fireEvent.click(accept!, { metaKey: true });
+    await screen.findByText("All changes processed");
+
+    // External tool resolves and commits the first merge.
+    act(() => {
+      useVcs.setState({ operations: {} });
+      applyStatus([], { head: "fix/permission-system", operation: null } as never, "/repo");
+    });
+    await screen.findByText("This file no longer has merge conflicts.");
+
+    // A later merge conflicts on the same file with different versions.
+    spy.mockResolvedValue({ status: "ok", data: newVersions });
+    act(() => {
+      useVcs.setState({ operations: { "/repo": "merge" } });
+      applyStatus([conflicted(FILE_PATH)], { head: "fix/permission-system", operation: "merge" } as never, "/repo");
+    });
+
+    await screen.findByText("Merge conflicts changed on disk.");
+    expect(screen.getByText("Conflicts changed")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Apply" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Accept Yours" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Accept Theirs" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Reload from Disk" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Discard and Reload" })).toBeEnabled();
+    expect(document.body.textContent).not.toContain("new-ours");
+
+    // If that conflict resolves again before reloading, revert to the resolved warning.
+    act(() => {
+      useVcs.setState({ operations: {} });
+      applyStatus([], { head: "fix/permission-system", operation: null } as never, "/repo");
+    });
+    await screen.findByText("This file no longer has merge conflicts.");
+    expect(screen.getByRole("button", { name: "Reload from Disk" })).toBeDisabled();
+
+    // Re-conflict with the new versions again, then reload explicitly.
+    act(() => {
+      useVcs.setState({ operations: { "/repo": "merge" } });
+      applyStatus([conflicted(FILE_PATH)], { head: "fix/permission-system", operation: "merge" } as never, "/repo");
+    });
+    await screen.findByText("Merge conflicts changed on disk.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Discard and Reload" }));
+    await waitFor(() => expect(screen.queryByText("Merge conflicts changed on disk.")).toBeNull());
+    await screen.findByText("1 change left, 1 conflict");
+    expect(document.body.textContent).toContain("new-ours");
+    expect(document.body.textContent).toContain("new-theirs");
+    expect(screen.getByRole("button", { name: "Apply" })).toBeEnabled();
+  });
+
+  it("keeps merge actions disabled if version recheck fails and reloads into a binary conflict when requested", async () => {
+    const spy = vi.spyOn(commands, "vcsConflictVersions");
+    spy.mockResolvedValueOnce({ status: "ok", data: versions });
+
+    setConflictedRepo();
+    render(<MergeEditor input={mergeInput(FILE_PATH)} />);
+    await screen.findByText("1 change left, 1 conflict");
+
+    const accept = document.querySelector(".cm-merge-accept") as HTMLElement | null;
+    fireEvent.click(accept!, { metaKey: true });
+    await screen.findByText("All changes processed");
+
+    act(() => {
+      useVcs.setState({ operations: {} });
+      applyStatus([], { head: "fix/permission-system", operation: null } as never, "/repo");
+    });
+    await screen.findByText("This file no longer has merge conflicts.");
+
+    // Recheck fails when the file re-conflicts: stay guarded and let the user reload.
+    spy.mockResolvedValueOnce({
+      status: "error",
+      error: { code: "vcs_failed", message: "index locked" },
+    } as never);
+    act(() => {
+      useVcs.setState({ operations: { "/repo": "merge" } });
+      applyStatus([conflicted(FILE_PATH)], { head: "fix/permission-system", operation: "merge" } as never, "/repo");
+    });
+
+    await screen.findByText("Merge conflicts changed on disk.");
+    expect(screen.getByRole("button", { name: "Apply" })).toBeDisabled();
+
+    // Reloading switches cleanly to a binary conflict if the file became binary.
+    spy.mockResolvedValueOnce({
+      status: "ok",
+      data: { ...versions, binary: true, base: null, ours: null, theirs: null },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Discard and Reload" }));
+    await screen.findByText("Binary file. Choose which version to keep.");
   });
 
   it("closes cleanly instead of showing three empty panes when vcsConflictVersions has no conflict stages", async () => {
@@ -281,19 +399,30 @@ describe("MergeEditor external conflict resolution", () => {
     }
   });
 
-  it("isConflictResolvedInVcs handles trailing slashes and unloaded state", () => {
+  it("conflictStateInVcs and isConflictResolvedInVcs handle trailing slashes and unloaded state", () => {
     expect(
-      isConflictResolvedInVcs(
+      conflictStateInVcs(
         { available: false, statusLoaded: true, roots: ["/repo"], byPath: new Map() },
         "/repo/requests.go",
       ),
-    ).toBe(false);
+    ).toBe("unknown");
     expect(
-      isConflictResolvedInVcs(
+      conflictStateInVcs(
         { available: true, statusLoaded: false, roots: ["/repo"], byPath: new Map() },
         "/repo/requests.go",
       ),
-    ).toBe(false);
+    ).toBe("unknown");
+    expect(
+      conflictStateInVcs(
+        {
+          available: true,
+          statusLoaded: true,
+          roots: ["/repo"],
+          byPath: new Map([[FILE_PATH, conflicted(FILE_PATH)]]),
+        },
+        "/repo/requests.go/",
+      ),
+    ).toBe("conflicted");
     expect(
       isConflictResolvedInVcs(
         { available: true, statusLoaded: true, roots: ["/repo"], byPath: new Map() },

@@ -20,20 +20,30 @@ export function trackMountedMergeEditor(key: string): () => void {
   };
 }
 
+export type VcsConflictState = "conflicted" | "resolved" | "unknown";
+
 /**
- * Whether VCS status is loaded for `path`'s active repository and no longer reports
- * `path` as conflicted. Returns false before status loads or when the repository is
- * unavailable so transient states never falsely close a merge tab.
+ * Returns whether VCS status is loaded for `path`'s active repository and reports
+ * `path` as conflicted, resolved, or unknown (before status loads or when the
+ * repository is unavailable, so transient states never falsely change a merge tab).
  */
+export function conflictStateInVcs(
+  state: Pick<VcsState, "available" | "statusLoaded" | "roots" | "byPath">,
+  path: string,
+): VcsConflictState {
+  if (!state.available || !state.statusLoaded) return "unknown";
+  const norm = stripSlash(path);
+  if (!repoOf(norm, state.roots)) return "unknown";
+  const file = state.byPath.get(norm);
+  return file && effectiveKind(file) === "conflicted" ? "conflicted" : "resolved";
+}
+
+/** Whether VCS status is loaded for `path`'s active repository and no longer reports a conflict. */
 export function isConflictResolvedInVcs(
   state: Pick<VcsState, "available" | "statusLoaded" | "roots" | "byPath">,
   path: string,
 ): boolean {
-  if (!state.available || !state.statusLoaded) return false;
-  const norm = stripSlash(path);
-  if (!repoOf(norm, state.roots)) return false;
-  const file = state.byPath.get(norm);
-  return !file || effectiveKind(file) !== "conflicted";
+  return conflictStateInVcs(state, path) === "resolved";
 }
 
 /** Closes background (unmounted) merge tabs once VCS reports their conflict is gone. */
