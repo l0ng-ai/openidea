@@ -199,6 +199,92 @@ impl Repos {
         Self::discover_nested(project_root, skip, true)
     }
 
+    /// Repositories relevant to `cwd` (the innermost repository enclosing `cwd`, if any, plus
+    /// repositories nested below `cwd`), pruning nested repositories ignored by their enclosing
+    /// repository's rules while preserving initialized submodules — matching
+    /// [`Self::discover_unignored`] without re-walking the filesystem.
+    pub fn unignored_under(&self, cwd: &Path) -> Self {
+        let enclosing =
+            self.repos.iter().filter(|r| cwd.starts_with(r.root())).max_by_key(|r| r.root().as_os_str().len()).cloned();
+        let mut candidates: Vec<Arc<Repo>> = enclosing.into_iter().collect();
+        for repo in &self.repos {
+            if repo.root() != cwd
+                && repo.root().starts_with(cwd)
+                && !candidates.iter().any(|existing| existing.root() == repo.root())
+            {
+                candidates.push(repo.clone());
+            }
+        }
+        candidates.sort_by(|a, b| a.root().cmp(b.root()));
+
+        // Fast path: when no candidate is nested inside another candidate (single-repo projects
+        // and flat umbrella workspaces), there are no enclosing ignore rules to evaluate.
+        let has_nested_pair = candidates.iter().enumerate().any(|(i, child)| {
+            candidates[..i]
+                .iter()
+                .any(|parent| child.root() != parent.root() && child.root().starts_with(parent.root()))
+        });
+        if !has_nested_pair {
+            return Self::from_arcs(candidates, cwd);
+        }
+
+        let mut kept: Vec<Arc<Repo>> = Vec::with_capacity(candidates.len());
+        let mut rules_cache: Vec<RepoRules> = Vec::with_capacity(candidates.len());
+        let mut submodules_cache: Vec<Option<Vec<PathBuf>>> = Vec::with_capacity(candidates.len());
+        for candidate in candidates {
+            let parent_idx = kept
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| candidate.root() != p.root() && candidate.root().starts_with(p.root()))
+                .max_by_key(|(_, p)| p.root().as_os_str().len())
+                .map(|(i, _)| i);
+            let excluded = if let Some(idx) = parent_idx {
+                let parent = &kept[idx];
+                if matches!(rules_cache[idx], RepoRules::Pending) {
+                    rules_cache[idx] = RepoRules::Loaded(IgnoreRules::read(parent).map(Box::new));
+                }
+                let ignored_by_parent = if let RepoRules::Loaded(Some(rules)) = &mut rules_cache[idx] {
+                    let mut ignored = false;
+                    if let Ok(rel) = candidate.root().strip_prefix(parent.root()) {
+                        let mut ancestor = parent.root().to_path_buf();
+                        for comp in rel.components() {
+                            ancestor.push(comp);
+                            if rules.ignores(parent, &ancestor) {
+                                ignored = true;
+                                break;
+                            }
+                        }
+                    }
+                    ignored
+                } else {
+                    false
+                };
+                if ignored_by_parent {
+                    let subs = submodules_cache[idx]
+                        .get_or_insert_with(|| parent.initialized_submodules().unwrap_or_default());
+                    !subs.iter().any(|sub| sub == candidate.root())
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if !excluded {
+                kept.push(candidate);
+                rules_cache.push(RepoRules::Pending);
+                submodules_cache.push(None);
+            }
+        }
+        Self::from_arcs(kept, cwd)
+    }
+
+    fn from_arcs(mut repos: Vec<Arc<Repo>>, project_root: &Path) -> Self {
+        repos.sort_by(|a, b| a.root().cmp(b.root()));
+        let roots: Vec<&Path> = repos.iter().map(|r| r.root()).collect();
+        let primary = innermost(&roots, project_root, false).or((!repos.is_empty()).then_some(0));
+        Self { repos, primary }
+    }
+
     fn discover_nested(project_root: &Path, skip: &dyn Fn(&Path) -> bool, respect_ignores: bool) -> IdeResult<Self> {
         let initial_rules = || if respect_ignores { RepoRules::Pending } else { RepoRules::Disabled };
         let mut repos: Vec<_> = Repo::discover(project_root)?.into_iter().map(|repo| (repo, initial_rules())).collect();
@@ -1147,5 +1233,37 @@ mod tests {
         assert!(wt_repo.is_stale());
         assert!(wt_repo.status().is_err());
         assert!(wt_repo.ignored_files().is_err());
+    }
+
+    #[test]
+    fn unignored_under_matches_discover_unignored_for_nested_and_flat_workspaces() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = ide_core::canonicalize(tmp.path()).unwrap();
+        let root = workspace.join("project");
+        let middle = root.join("middle");
+        let kept = middle.join("kept");
+        let ignored = middle.join("local-cache/private");
+        let excluded = middle.join("local-exclude");
+        let sibling = workspace.join("sibling");
+        for repo in [&root, &middle, &kept, &ignored, &excluded, &sibling] {
+            git_init(repo);
+        }
+        std::fs::write(root.join(".gitignore"), "/middle/kept/\n").unwrap();
+        std::fs::write(middle.join(".gitignore"), "/local-cache/\n").unwrap();
+        std::fs::write(middle.join(".git/info/exclude"), "/local-exclude/\n").unwrap();
+
+        let all_from_workspace = Repos::discover(&workspace, &|_| false).unwrap();
+        assert_eq!(
+            all_from_workspace.unignored_under(&workspace).roots(),
+            Repos::discover_unignored(&workspace, &|_| false).unwrap().roots()
+        );
+        assert_eq!(
+            all_from_workspace.unignored_under(&root).roots(),
+            Repos::discover_unignored(&root, &|_| false).unwrap().roots()
+        );
+
+        // Directory Mappings exclusions stay excluded without re-discovering them.
+        let mapped = all_from_workspace.mapped(std::slice::from_ref(&sibling), &[], &workspace);
+        assert!(!mapped.unignored_under(&workspace).roots().contains(&sibling));
     }
 }
