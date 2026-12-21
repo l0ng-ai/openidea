@@ -1197,9 +1197,12 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
               }}
               onFocus={() => {
                 setHistoryMenu(false);
-                // Selects all on focus, as the textarea did; not when it returns from the field's own Vim panel.
+                // Selects all on focus, as the textarea did; not when it returns from the field's own Vim panel,
+                // nor in Vim's Normal mode, where a selection would switch to Visual and `i` wouldn't type.
                 const view = field.current?.view();
                 if (!view || inPanel.current) return void (inPanel.current = false);
+                const vimMode = view.dom.closest("[data-vim-mode]")?.getAttribute("data-vim-mode");
+                if (vimMode && vimMode !== "insert") return;
                 view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
               }}
               ariaLabel={tx("Expression")}

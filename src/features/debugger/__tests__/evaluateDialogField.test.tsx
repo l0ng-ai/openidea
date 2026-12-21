@@ -353,10 +353,12 @@ describe("Evaluate dialog field", () => {
     useVimSettings.setState({ enabled: true, handlers: {} }, true);
     const dispose = activateVim();
     try {
-      const field = open("count");
+      // Vim is set up before the dialog opens, as in the app.
       await vi.waitFor(() => expect(useEditorRegistry.getState().contributions.has("vim")).toBe(true), {
         timeout: 5000,
       });
+      const field = open("count");
+      expect(field.closest("[data-vim-mode]")?.getAttribute("data-vim-mode")).toBe("normal");
       fireEvent.keyDown(field, { key: "i" });
       expect(field.closest("[data-vim-mode]")?.getAttribute("data-vim-mode")).toBe("insert");
     } finally {
