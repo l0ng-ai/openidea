@@ -48,7 +48,8 @@ const { lspDoc } = await import("./lsp");
 const { useProject } = await import("@/platform/project");
 const { emitLocalIdeEvent } = await import("@/platform/ipc");
 const { useProjectRoots } = await import("@/platform/projectRoots");
-const { _resetLanguages, loadLanguageInfos } = await import("@/editor/core/cm/languages");
+const { _resetLanguages, findLanguageDescription, loadLanguageInfos, loadSupport } =
+  await import("@/editor/core/cm/languages");
 
 const ctx = { doc: 7, path: "/p/a.rs", language: "rust", uiMode: "Rust", readOnly: false };
 const views: EditorView[] = [];
@@ -111,6 +112,72 @@ describe("usages label", () => {
     await setLocale("zh");
     expect([0, 1, 3].map(usagesLabel)).toEqual(["无用法", "1 个用法", "3 个用法"]);
     await setLocale("en");
+  });
+});
+
+describe("Go program entry point", () => {
+  async function goEditor(source: string, path = "/p/app.go") {
+    const support = await loadSupport(findLanguageDescription("Go", path)!);
+    const lines = source.split("\n");
+    const line = lines.length - 1;
+    const main = item("main", "function", line);
+    main.selection_range = {
+      start: { line, col: lines[line]!.indexOf("main") },
+      end: { line, col: lines[line]!.indexOf("main") + 4 },
+    };
+    ipc.docOutline.mockResolvedValue(ok([main]));
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: source,
+        extensions: [support!, lspDoc.of({ ...ctx, path, language: "go", uiMode: "Go" }), usagesLensExtension()],
+      }),
+      parent: document.body,
+    });
+    views.push(view);
+    await settle();
+    return view;
+  }
+
+  it("replaces the zero count in package main and keeps the author, date and usage search", async () => {
+    const { setLocale } = await import("@/platform/i18n");
+    const { authorLabel } = await import("./authorLens");
+    const timeMs = Date.UTC(2026, 11, 21);
+    const blame = { commit: "c1", author: "Test", timeMs, summary: "init" };
+    ipc.vcsBlame.mockResolvedValue(ok([blame, blame]));
+    ipc.lspReferences.mockResolvedValue(refs(0));
+    useProject.setState({
+      settings: { editor: { inlay: { codeVisionUsages: true, codeVisionAuthor: true } } } as never,
+    });
+    await setLocale("zh");
+    try {
+      const view = await goEditor("package main\nfunc main() {}");
+      const lenses = view.state.facet(codeLenses);
+      const entry = lenses.find((l) => l.kind === "usages")!;
+      expect(entry.title).toBe("程序入口");
+      expect(lenses.find((l) => l.kind === "author")?.title).toBe(
+        authorLabel({ author: "Test", authors: ["Test"], others: 0, timeMs }),
+      );
+      entry.run!(view, new MouseEvent("click"));
+      expect(executeAction).toHaveBeenCalledWith("find.showUsages");
+    } finally {
+      await setLocale("en");
+    }
+  });
+
+  it.each([
+    ["package /* name */ main\nfunc main( /* empty */ ) {}", "/p/cli.go", "Program entry point"],
+    ["/* package main */\npackage lib\nfunc main() {}", "/p/lib.go", "no usages"],
+    ["package main\nfunc (s Server) main() {}", "/p/cli.go", "no usages"],
+    ["package main\nfunc main(n int) {}", "/p/cli.go", "no usages"],
+    ["package main\nfunc main() int { return 1 }", "/p/cli.go", "no usages"],
+    ["package main\nfunc main() {}", "/p/cli_test.go", "no usages"],
+  ])("uses the package and signature in %s (%s)", async (source, path, title) => {
+    ipc.lspReferences.mockResolvedValue(refs(0));
+    expect(titles(await goEditor(source, path))).toEqual([title]);
+  });
+
+  it("keeps real references to main visible", async () => {
+    expect(titles(await goEditor("package main\nfunc main() {}"))).toEqual(["2 usages"]);
   });
 });
 
