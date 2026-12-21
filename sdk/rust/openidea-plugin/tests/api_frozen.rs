@@ -145,6 +145,24 @@ fn the_surface_covers_the_whole_api() {
     }
 }
 
+// Capture the new imports while the release snapshot still covers the previous API.
+#[test]
+fn search_picker_api_snapshot() {
+    let current = surface(&root().join("wit"));
+    for (key, expected) in [
+        ("ui/type pick-query", "record { text: string, cursor: option<string> }"),
+        ("ui/type pick-page", "record { items: list<ui.pick-item>, next: option<string> }"),
+        ("ui/type pick-step", "variant { search(ui.pick-query), finished(option<list<string>>) }"),
+        (
+            "ui/func pick-search",
+            "(title: string, initial: list<ui.pick-item>, multiple: bool) -> result<ui.pick-step, ui.error>",
+        ),
+        ("ui/func pick-reply", "(page: result<ui.pick-page, string>) -> result<ui.pick-step, ui.error>"),
+    ] {
+        assert_eq!(current[key], expected, "{key}");
+    }
+}
+
 #[test]
 fn the_released_api_is_unchanged() {
     let current = surface(&root().join("wit"));

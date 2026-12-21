@@ -3,6 +3,7 @@ import clsx from "clsx";
 import { splitArgsText } from "@/platform/commandLine";
 import { useTx } from "@/platform/i18n";
 import { isImeKey } from "@/platform/ime";
+import { formatBinding } from "@/platform/keymap";
 import { Button, IconButton, Input, Popup } from "@/ui";
 import styles from "./Run.module.css";
 
@@ -68,7 +69,7 @@ export function ExpandableTextarea({
         icon={commandLine ? "list" : "expand-all"}
         size="small"
         iconSize={14}
-        title="Expand (⇧⏎)"
+        title={tx`Expand (${formatBinding("Shift+Enter")})`}
         aria-haspopup="dialog"
         aria-expanded={expanded}
         onClick={() => setExpanded(!expanded)}

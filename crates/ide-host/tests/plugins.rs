@@ -3399,9 +3399,9 @@ fn ai_completion_cancels_superseded_requests() {
     let took = started.elapsed();
     let (old, old_done) = slow.join().unwrap();
     let old_took = old_done.saturating_duration_since(cancelled);
-    assert!(old.is_none(), "the superseded request yields nothing");
+    assert!(old.is_empty(), "the superseded request yields nothing");
     assert!(old_took < Duration::from_secs(1), "cancelled, not waited out: {old_took:?}");
-    assert_eq!(second.map(|(_, s)| s.insert_text).as_deref(), Some("a + b"));
+    assert_eq!(second.into_iter().map(|(_, s)| s.insert_text).collect::<Vec<_>>(), ["a + b"]);
     eprintln!("inline completion after cancelling the previous request: {took:?}");
     let info = host.host.info_of("test.ai-completion").unwrap();
     assert_eq!((info.stats.crashes, info.stats.activations), (0, 1), "cooperative: same instance");
@@ -3411,7 +3411,7 @@ fn ai_completion_cancels_superseded_requests() {
     let mut times = Vec::new();
     for _ in 0..10 {
         let started = Instant::now();
-        assert!(host.host.provide_inline_completion(&doc, at, &ide_core::CancellationToken::new()).is_some());
+        assert!(!host.host.provide_inline_completion(&doc, at, &ide_core::CancellationToken::new()).is_empty());
         times.push(started.elapsed());
     }
     times.sort();
@@ -3435,7 +3435,7 @@ fn ai_completion_explains_a_refused_network_permission() {
         text: "let x = ".into(),
     };
     for _ in 0..2 {
-        assert!(f.host.provide_inline_completion(&doc, ide_core::Pos::new(0, 8), &Default::default()).is_none());
+        assert!(f.host.provide_inline_completion(&doc, ide_core::Pos::new(0, 8), &Default::default()).is_empty());
     }
     assert!(seen.lock().is_empty(), "denied before connecting");
     let notices: Vec<String> = f
@@ -4310,6 +4310,76 @@ fn pick_at_fixture_anchors_the_prompt_and_returns_the_chosen_key() {
         }
     );
     assert_eq!(result.unwrap().as_deref(), Some("C:/work/a.txt:b"));
+}
+
+#[test]
+fn search_picker_uses_one_component_call_and_only_its_own_window() {
+    let f = fixture(Limits::default());
+    f.install(&sample("pick-at"));
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    for dismiss in [false, true] {
+        std::thread::scope(|scope| {
+            let running = scope.spawn(|| f.run("test.pick-at", "pick-search", None));
+            let (id, prompt) = prompt_in_window(&f, "main");
+            assert!(matches!(prompt, Prompt::SearchPick { items, multiple: true, .. } if items[0].key == "a"));
+            let send = |window: &str, action| rt.block_on(f.host.picker_action(window, &id, action));
+            let finish = || PickerAction::Finish { keys: None };
+            assert!(send("other", finish()).is_err());
+            assert!(send("main", PickerAction::Finish { keys: Some(vec!["unknown".into()]) }).is_err());
+            assert!(!f.host.answer_prompt(&id, None));
+            let search = |request, text: &str, cursor| PickerAction::Search { request, text: text.into(), cursor };
+            if !dismiss {
+                send("main", PickerAction::Cancel { request: 1 }).unwrap();
+                assert!(send("main", search(1, "stale", None)).is_err());
+                let failure = send("main", search(2, "fail", None)).unwrap_err();
+                assert!(failure.message.contains("Try again"));
+                let retry = send("main", search(3, "fail", None)).unwrap().unwrap();
+                assert_eq!(retry.items[0].label, "fail");
+                let page = send("main", search(4, "beta", None)).unwrap().unwrap();
+                assert_eq!(page.items[0].key, "beta");
+                assert_eq!(page.next.as_deref(), Some("beta-2"));
+                let page = send("main", search(5, "beta", page.next)).unwrap().unwrap();
+                assert_eq!(page.items[0].key, "beta-2");
+                assert!(page.next.is_none());
+            }
+            let keys = (!dismiss).then(|| vec!["a".into(), "beta-2".into()]);
+            send("main", PickerAction::Finish { keys }).unwrap();
+            assert_eq!(running.join().unwrap().unwrap().as_deref(), Some(if dismiss { "none" } else { "a,beta-2" }));
+            assert!(send("main", finish()).is_err());
+        });
+    }
+}
+
+#[test]
+fn search_picker_releases_the_actor_when_its_window_closes() {
+    let f = fixture(Limits::default());
+    f.install(&sample("pick-at"));
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| f.run("test.pick-at", "pick-search", None));
+        let _ = prompt_in_window(&f, "main");
+        f.host.forget_client("main");
+        f.host.reopen_client("main");
+        assert!(running.join().unwrap().is_err());
+    });
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| f.run("test.pick-at", "pick-at", None));
+        let (id, _) = prompt_in_window(&f, "main");
+        assert!(f.host.answer_prompt(&id, Some(vec!["a".into()])));
+        assert!(running.join().unwrap().unwrap().unwrap().ends_with(":a"));
+    });
+}
+
+#[test]
+fn search_picker_requires_api_1_26() {
+    let f = fixture(Limits::default());
+    let copy = f._tmp.path().join("old-picker");
+    copy_dir(&sample("pick-at"), &copy);
+    let manifest = copy.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap().replace("^1.26", "^1.22");
+    std::fs::write(manifest, text).unwrap();
+    f.install(&copy);
+    let error = f.run("test.pick-at", "pick-search", None).unwrap_err();
+    assert!(error.contains("ui.pick-search") && error.contains("1.26"), "{error}");
 }
 
 #[test]

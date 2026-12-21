@@ -759,6 +759,10 @@ export const lspTheme = EditorView.theme({
   // RustRover's trait methods (`into`, `to_string`): italic in the function colour.
   ".cm-sem-rust-trait-method": { fontStyle: "italic" },
   ".cm-sem-static": { fontStyle: "var(--syn-static-italic, italic)" },
+  '&:where([data-language="Java"]) .cm-sem-function:where(.cm-sem-static:not(.cm-sem-declaration))': {
+    ...inheritedStyle("java-static-method-call", "function-call"),
+    fontStyle: "var(--syn-java-static-method-call-italic, var(--syn-static-italic, italic))",
+  },
   ".cm-sem-php-class-constant": {
     ...inheritedStyle("php-class-constant", "constant"),
     fontStyle: "var(--syn-php-class-constant-italic, var(--syn-constant-italic, italic))",

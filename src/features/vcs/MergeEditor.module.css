@@ -51,6 +51,25 @@
   font-size: var(--fs-ui);
   color: var(--fg-strong);
 }
+/* Conflict cleared externally while the user has unsaved edits in Result. */
+.stale {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-4);
+  padding: var(--space-1-5) var(--space-3);
+  background: var(--bg-feedback-warning);
+  border-bottom: 1px solid var(--border-feedback-warning);
+  font-size: var(--fs-ui);
+  color: var(--fg-strong);
+}
+.staleActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+}
 .processedText {
   min-width: 0;
 }

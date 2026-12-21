@@ -69,6 +69,7 @@ import { registerGitBranchAction } from "@/workbench/gitActions";
 import { pluginsBackend } from "./backend";
 import { matchesPattern } from "./fileMatch";
 import { pluginIconName } from "./pluginIcon";
+import { resourceWhenContext } from "./resourceContext";
 import { projectMarkerIcon, type MarkerIconDecl } from "./markerIcons";
 import { usePlugins } from "./store";
 import { pluginActionId } from "./points";
@@ -214,28 +215,6 @@ function flattenSingleGroups(items: MenuItem[]): MenuItem[] {
   return items.map((item) =>
     item.kind !== "action" && "submenu" in item && item.submenu?.length === 1 ? item.submenu[0]! : item,
   );
-}
-
-function resourceWhenContext(
-  paths: readonly string[],
-  dirs?: readonly boolean[],
-): Record<string, string | boolean | number> | undefined {
-  const path = paths[0];
-  if (!path) return undefined;
-  const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
-  const resourceFilename = slash >= 0 ? path.slice(slash + 1) : path;
-  const resourceDir = slash > 0 ? path.slice(0, slash) : slash === 0 ? path.slice(0, 1) : "";
-  const resourceIsDir = Boolean(dirs?.[0]);
-  const dot = resourceIsDir ? -1 : resourceFilename.lastIndexOf(".");
-  const resourceExtname = dot > 0 ? resourceFilename.slice(dot) : "";
-  return {
-    resourcePath: path,
-    resourceFilename,
-    resourceExtname,
-    resourceDir,
-    resourceIsDir,
-    resourceSelectionCount: paths.length,
-  };
 }
 
 /** Plugin items of a context menu: their command's action with the menu's file as argument. */

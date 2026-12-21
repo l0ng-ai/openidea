@@ -24,6 +24,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+mod picker;
 mod secrets;
 #[cfg(test)]
 mod tests;
@@ -246,6 +247,12 @@ pub trait PluginWorkspace: Send + Sync {
     fn git_enabled(&self, _root: &Path) -> bool {
         true
     }
+    /// Marks conflicted `path` of the project at `root` resolved with its content on disk, as
+    /// the built-in merge editor's Apply does (`git add`, `svn resolve --accept working`).
+    /// Returns the path it marked, under the project root as the window knows the file.
+    fn vcs_mark_resolved(&self, _client: Option<&str>, _root: &Path, _path: &Path) -> Result<PathBuf, HostError> {
+        Err(HostError::NotFound("no open project repositories".into()))
+    }
     /// Root of the project open in `window`.
     fn project_of(&self, window: &str) -> Option<PathBuf>;
     /// Windows showing the open project at `root`, the most recently focused first.
@@ -466,6 +473,7 @@ pub(super) struct PromptEntry {
 }
 
 pub(super) enum Waiter {
+    Picker(picker::Handle),
     Prompt(std::sync::mpsc::SyncSender<Option<Vec<String>>>),
     Commit(std::sync::mpsc::SyncSender<CommitAnswer>),
     Command(std::sync::mpsc::SyncSender<super::CommandAnswer>),
@@ -1776,6 +1784,29 @@ pub(super) struct PluginApi {
 }
 
 impl PluginApi {
+    fn register_prompt(&self, client: &str, prompt: Prompt, answer: Waiter) -> Result<u64, HostError> {
+        let id = self.shared.next_prompt.fetch_add(1, Ordering::Relaxed);
+        {
+            let closed = self.shared.closed_clients.lock();
+            if closed.contains(client) {
+                return Err(HostError::Cancelled);
+            }
+            let blocked = self.shared.prompts_blocked.lock();
+            if blocked.contains(self.id()) {
+                return Err(HostError::Cancelled);
+            }
+            self.shared
+                .prompts
+                .lock()
+                .insert(id, PromptEntry { plugin: self.id().to_owned(), client: client.to_owned(), answer });
+        }
+        let prompt_id = id.to_string();
+        self.shared
+            .sink
+            .emit(Some(client), PluginEvent::PromptRequested { plugin_id: self.id().to_owned(), prompt_id, prompt });
+        Ok(id)
+    }
+
     fn id(&self) -> &str {
         self.pkg.id()
     }
@@ -3406,6 +3437,18 @@ impl HostApi for PluginApi {
         Ok(())
     }
 
+    fn open_picker(
+        &self,
+        client: Option<&str>,
+        title: String,
+        items: Vec<ide_plugin::PickItem>,
+        multiple: bool,
+        cancel: CancellationToken,
+    ) -> Result<Box<dyn ide_plugin::PickerSession>, HostError> {
+        let client = from_window(client, "open a search picker")?;
+        picker::open(self, client, title, items, multiple, cancel)
+    }
+
     fn ask(
         &self,
         client: Option<&str>,
@@ -3413,27 +3456,9 @@ impl HostApi for PluginApi {
         cancel: &CancellationToken,
     ) -> Result<Option<Vec<String>>, HostError> {
         let client = from_window(client, "ask the user")?;
-        let id = self.shared.next_prompt.fetch_add(1, Ordering::Relaxed);
         let (answer, answers) = std::sync::mpsc::sync_channel(1);
-        {
-            let closed = self.shared.closed_clients.lock();
-            if closed.contains(client) {
-                return Err(HostError::Cancelled);
-            }
-            let blocked = self.shared.prompts_blocked.lock();
-            if blocked.contains(self.id()) {
-                return Err(HostError::Cancelled);
-            }
-            self.shared.prompts.lock().insert(
-                id,
-                PromptEntry { plugin: self.id().to_owned(), client: client.to_owned(), answer: Waiter::Prompt(answer) },
-            );
-        }
+        let id = self.register_prompt(client, prompt, Waiter::Prompt(answer))?;
         let prompt_id = id.to_string();
-        self.shared.sink.emit(
-            Some(client),
-            PluginEvent::PromptRequested { plugin_id: self.id().to_owned(), prompt_id: prompt_id.clone(), prompt },
-        );
         loop {
             match answers.recv_timeout(Duration::from_millis(100)) {
                 Ok(answer) => return Ok(answer),
@@ -3844,6 +3869,19 @@ impl HostApi for PluginApi {
             Err(_) if cancel.is_cancelled() => Err(HostError::Cancelled),
             Err(e) => Err(failed(e.message)),
         }
+    }
+
+    fn vcs_mark_resolved(&self, client: Option<&str>, root: &Path, path: &Path) -> Result<(), HostError> {
+        let workspace = self.shared.workspace().ok_or(HostError::Cancelled)?;
+        if !workspace.trusted(root) {
+            return Err(HostError::Failed("the project is in Restricted Mode: git does not run there".into()));
+        }
+        // Name the file the operation marked, under the project root, so the window refreshes
+        // exactly what was staged.
+        let marked = workspace.vcs_mark_resolved(client, root, path)?;
+        let event = PluginEvent::ConflictResolved { plugin_id: self.id().to_owned(), path: marked.into() };
+        self.shared.sink.emit(client, event);
+        Ok(())
     }
 
     fn symbols(

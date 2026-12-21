@@ -274,6 +274,27 @@ mod imp {
         wit::ui::pick_many(title, &pick_items(items)).map_err(error)
     }
 
+    pub fn pick_search(
+        title: &str,
+        initial: &[PickItem],
+        multiple: bool,
+        mut search: impl FnMut(&str, Option<&str>) -> Result<PickPage, Error>,
+    ) -> Result<Option<Vec<String>>, Error> {
+        use wit::ui::PickStep;
+        let mut step = wit::ui::pick_search(title, &pick_items(initial), multiple).map_err(error)?;
+        loop {
+            match step {
+                PickStep::Finished(keys) => return Ok(keys),
+                PickStep::Search(query) => {
+                    let page = search(&query.text, query.cursor.as_deref())
+                        .map(|page| wit::ui::PickPage { items: pick_items(&page.items), next: page.next })
+                        .map_err(|err| err.to_string());
+                    step = wit::ui::pick_reply(page.as_ref().map_err(String::as_str)).map_err(error)?;
+                }
+            }
+        }
+    }
+
     pub fn input(prompt: &str, value: Option<&str>) -> Result<Option<String>, Error> {
         wit::ui::input(prompt, value).map_err(error)
     }
@@ -687,6 +708,10 @@ mod imp {
 
     pub fn vcs_fetch(p: &ProjectRes) -> Result<(), Error> {
         wit::vcs::fetch(p).map_err(error)
+    }
+
+    pub fn vcs_mark_resolved(p: &ProjectRes, path: &str) -> Result<(), Error> {
+        wit::vcs::mark_resolved(p, path).map_err(error)
     }
 
     pub fn vcs_remotes(p: &ProjectRes) -> Result<Vec<(String, String)>, Error> {
@@ -2232,6 +2257,17 @@ impl Project {
         imp::vcs_fetch(&self.inner)
     }
 
+    /// Marks the conflicted file at `path` (absolute or project-relative) resolved with its
+    /// content on disk, as the built-in merge editor's Apply does: Git stages it, Subversion
+    /// runs `svn resolve --accept working`. The Conflicts dialog and the Commit window then
+    /// refresh, and the dialog comes back while the repository has other conflicts. A file
+    /// outside the project or not in conflict is `Error::Invalid`. Call it after writing the
+    /// merge result, typically from the editor a `[[contributes.mergeEditor]]` command opened
+    /// (API 1.26). Needs `vcs.write` and a trusted project.
+    pub fn vcs_mark_resolved(&self, path: &str) -> Result<(), Error> {
+        imp::vcs_mark_resolved(&self.inner, path)
+    }
+
     /// Project files whose root-relative path matches `glob` (`**/*Mapper.xml`),
     /// at most `limit`, as absolute paths; ignored files are skipped. Needs `project.read`.
     pub fn find_files(&self, glob: &str, limit: u32) -> Result<Vec<String>, Error> {
@@ -2827,6 +2863,20 @@ pub fn pick_at(title: &str, path: &str, line: u32, items: &[PickItem]) -> Result
 /// Like [`pick`], with any number of items chosen.
 pub fn pick_many(title: &str, items: &[PickItem]) -> Result<Option<Vec<String>>, Error> {
     imp::pick_many(title, items)
+}
+
+/// Opens a searchable picker in a window command or event. The host filters
+/// loaded items immediately, then asks for a page after typing pauses. Reuse
+/// the same key for each item across queries. Errors are displayed for retry.
+/// The callback runs in this invocation with its existing grants and budget.
+/// Returns all chosen keys (one for single selection), or None on dismissal.
+pub fn pick_search(
+    title: &str,
+    initial: &[PickItem],
+    multiple: bool,
+    search: impl FnMut(&str, Option<&str>) -> Result<PickPage, Error>,
+) -> Result<Option<Vec<String>>, Error> {
+    imp::pick_search(title, initial, multiple, search)
 }
 
 /// Asks for a line of text, pre-filled with `value`; `None` when dismissed.

@@ -203,6 +203,26 @@ interface ui {
     pick-file: func(title: string, dialog: file-dialog) -> result<option<string>, error>;
     /// Like `pick`, with any number of items chosen.
     pick-many: func(title: string, items: list<pick-item>) -> result<option<list<string>>, error>;
+    /// A search is scoped to one interactive call. The guest answers on the
+    /// same instance, without a second invocation while the picker is open.
+    record pick-query {
+        text: string,
+        cursor: option<string>,
+    }
+    record pick-page {
+        items: list<pick-item>,
+        next: option<string>,
+    }
+    variant pick-step {
+        search(pick-query),
+        finished(option<list<string>>),
+    }
+    /// Opens a filtered picker and waits for a lookup or the final answer.
+    /// Only one search picker may be open per call. No new permissions.
+    pick-search: func(title: string, initial: list<pick-item>, multiple: bool) -> result<pick-step, error>;
+    /// Reply to the last lookup with a page or a retryable message, then
+    /// wait again. Superseded replies are ignored. Dismissal finishes with none.
+    pick-reply: func(page: result<pick-page, string>) -> result<pick-step, error>;
     /// Asks for a line of text, pre-filled with `value`; `none` when dismissed.
     /// Same rules as `pick`.
     input: func(prompt: string, value: option<string>) -> result<option<string>, error>;

@@ -2387,6 +2387,12 @@ pub(crate) fn saved_copy(dir: &Path, rel: &str) -> Option<Entry> {
     read_copy(&dir.join(saved_name(rel)))
 }
 
+/// Whether a regular-file copy of `rel` exists in `dir` (without reading its bytes).
+pub(crate) fn has_saved_copy(dir: &Path, rel: &str) -> bool {
+    let copy = dir.join(saved_name(rel));
+    !has_link_copy(&copy) && copy.is_file()
+}
+
 /// The checkout as one of the task's turns started: what that turn's changes are compared with
 /// and rolled back to. Recorded like the task's own start: `HEAD`, the files already changed,
 /// and copies of those.
@@ -3098,6 +3104,145 @@ pub(crate) fn decode(path: &Path, bytes: &[u8]) -> String {
     encoding.decode(bytes).0.into_owned()
 }
 
+/// Lexically normalizes `.` and `..` components without hitting the filesystem.
+pub(crate) fn normalize_lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else if !out.has_root() {
+                    out.push(c);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// The root that `before` / `touched` / `saved_name` keys are relative to for `cwd`.
+pub(crate) fn baseline_root(cwd: &Path) -> PathBuf {
+    TurnRepos::of(cwd).ok().flatten().map(|at| at.base).unwrap_or_else(|| cwd.to_path_buf())
+}
+
+/// Resolves the starting commit for `abs` inside `at` when the file was clean at task start.
+fn starting_rev<'a>(
+    at: &'a TurnRepos,
+    abs: &Path,
+    base_commit: Option<&'a str>,
+    first_turn_head: Option<&'a str>,
+    first_turn_heads: Option<&'a BTreeMap<String, String>>,
+) -> Option<(&'a Repo, &'a str)> {
+    let repo = at.owner(abs)?;
+    let rev = if at.nested {
+        first_turn_heads.and_then(|heads| heads.get(&root_key(repo.root()))).map(String::as_str)
+    } else {
+        base_commit.or(first_turn_head)
+    }?;
+    Some((repo, rev))
+}
+
+/// Reads `path` from `repo` at `rev` only when it is a regular file blob (not a symlink or submodule).
+fn regular_file_at(repo: &Repo, path: &Path, rev: &str) -> IdeResult<Option<String>> {
+    let mode = repo.file_mode_at(path, Some(rev))?;
+    if !matches!(mode.as_deref(), Some("100644" | "100755")) {
+        return Ok(None);
+    }
+    let encoding = match ide_vfs::load_text(path) {
+        Ok(loaded) => encoding_rs::Encoding::for_label(loaded.encoding.as_bytes()).unwrap_or(encoding_rs::UTF_8),
+        Err(_) => ide_vfs::detect_encoding(&repo.file_bytes_at(path, Some(rev))?.unwrap_or_default(), None),
+    };
+    repo.file_at(path, Some(rev), encoding)
+}
+
+/// Checks, for each `rel_path` (relative to `baseline_root`), whether its pre-task content is
+/// still available from `<task>.before/` or the task's starting commit.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn before_availability(
+    cwd: &Path,
+    git_enabled: bool,
+    rel_paths: &[String],
+    before: &BTreeMap<String, Stamp>,
+    baseline_unknown: bool,
+    saved: Option<&Path>,
+    base_commit: Option<&str>,
+    first_turn_head: Option<&str>,
+    first_turn_heads: Option<&BTreeMap<String, String>>,
+) -> BTreeMap<String, bool> {
+    let at = if git_enabled { TurnRepos::of(cwd).ok().flatten() } else { None };
+    let base_root = at.as_ref().map_or_else(|| cwd.to_path_buf(), |a| a.base.clone());
+    let mut out = BTreeMap::new();
+    for rel in rel_paths {
+        let available = match before.get(rel) {
+            Some(None) => false,
+            Some(Some(_)) => saved.is_some_and(|dir| has_saved_copy(dir, rel)),
+            None if baseline_unknown => false,
+            None => {
+                if let Some(at) = at.as_ref() {
+                    let in_base = base_root.join(rel);
+                    starting_rev(at, &in_base, base_commit, first_turn_head, first_turn_heads)
+                        .and_then(|(repo, rev)| repo.file_mode_at(&in_base, Some(rev)).ok().flatten())
+                        .is_some_and(|mode| matches!(mode.as_str(), "100644" | "100755"))
+                } else {
+                    saved.is_some_and(|dir| has_saved_copy(dir, rel))
+                }
+            }
+        };
+        out.insert(rel.clone(), available);
+    }
+    out
+}
+
+/// Content of `path` as it was when the task started (from `<task>.before/` when dirty at task
+/// start, else from the task's starting commit `base_commit`), independent of later commits.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn before_text(
+    cwd: &Path,
+    git_enabled: bool,
+    path: &Path,
+    before: &BTreeMap<String, Stamp>,
+    baseline_unknown: bool,
+    saved: Option<&Path>,
+    base_commit: Option<&str>,
+    first_turn_head: Option<&str>,
+    first_turn_heads: Option<&BTreeMap<String, String>>,
+) -> IdeResult<Option<String>> {
+    let at = if git_enabled { TurnRepos::of(cwd)? } else { None };
+    let base_root = at.as_ref().map_or_else(|| cwd.to_path_buf(), |a| a.base.clone());
+    let abs = normalize_lexical(path);
+    let rel = rel_in(&base_root, &abs)?;
+    let in_base = base_root.join(&rel);
+    match before.get(&rel) {
+        Some(None) => Ok(None),
+        Some(Some(_)) => Ok(saved
+            .and_then(|dir| saved_copy(dir, &rel))
+            .filter(|entry| !entry.is_link())
+            .map(|entry| decode(&in_base, &entry.bytes))),
+        None if baseline_unknown => Ok(None),
+        None => {
+            if let Some(at) = at.as_ref() {
+                let Some((repo, rev)) = starting_rev(at, &in_base, base_commit, first_turn_head, first_turn_heads)
+                else {
+                    return Ok(None);
+                };
+                match regular_file_at(repo, &in_base, rev) {
+                    Ok(text) => Ok(text),
+                    Err(_) => Ok(None),
+                }
+            } else {
+                Ok(saved
+                    .and_then(|dir| saved_copy(dir, &rel))
+                    .filter(|entry| !entry.is_link())
+                    .map(|entry| decode(&in_base, &entry.bytes)))
+            }
+        }
+    }
+}
+
 /// `path` relative to the repository at `root`, with `/` separators.
 pub(crate) fn rel_in(root: &Path, path: &Path) -> IdeResult<String> {
     let rel = path
@@ -3105,9 +3250,10 @@ pub(crate) fn rel_in(root: &Path, path: &Path) -> IdeResult<String> {
         .map(Path::to_path_buf)
         .ok()
         .or_else(|| {
-            // Another spelling of the same place (a link, `/var` and `/private/var`); the file may be gone.
+            // Another spelling of the same place (a link, `/var` and `/private/var`); the file and
+            // its parent directory may both have been deleted.
             let root = ide_core::canonicalize(root).ok()?;
-            let parent = ide_core::canonicalize(path.parent()?).ok()?;
+            let parent = canonical_or_parent(path.parent()?);
             Some(parent.strip_prefix(&root).ok()?.join(path.file_name()?))
         })
         .ok_or_else(|| IdeError::invalid(format!("{} is outside the repository", path.display())))?;

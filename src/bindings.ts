@@ -50,6 +50,8 @@ export const commands = {
 "group" | 
 /**  What the last turn changed, against the checkout as that turn started. */
 "lastTurn" | null) => typedError<string | null, IdeError>(__TAURI_INVOKE("agent_base_text", { task, path, view })),
+	/**  Content of `path` as it was when `task` started, independent of later commits. */
+	agentBeforeText: (task: string, path: IpcPath) => typedError<string | null, IdeError>(__TAURI_INVOKE("agent_before_text", { task, path })),
 	/**  Stops the task's current turn, or with `subagent` only that subagent's work. */
 	agentCancel: (task: string, subagent: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_cancel", { task, subagent })),
 	/**  The task's changed files as `view` compares them (without: since it started). */
@@ -244,6 +246,8 @@ export const commands = {
 	 *  recovery policy and safety guardrails.
 	 */
 	agentReconcileInterrupted: () => typedError<AgentRecoveryReport, IdeError>(__TAURI_INVOKE("agent_reconcile_interrupted")),
+	/**  Files recorded as edited by `task` from its own history, independent of Git status or checkpoint expiry. */
+	agentRecordedChanges: (task: string) => typedError<AgentRecordedChange[], IdeError>(__TAURI_INVOKE("agent_recorded_changes", { task })),
 	/**
 	 *  Refreshes the model catalog; force bypasses freshness, not the cooldown.
 	 *  Reads provider config and resolves the agent executable on PATH, so it runs on the
@@ -1724,7 +1728,27 @@ export const commands = {
 	data: number[],
 	tokenTypes: string[],
 	tokenModifiers: string[],
+	/**
+	 *  The server can't send the whole file's tokens (gopls refuses files over 100 KB): `data`
+	 *  is empty, and the editor asks `lsp_semantic_tokens_range` for the lines it shows.
+	 */
+	byRange?: boolean,
 } | null, IdeError>(__TAURI_INVOKE("lsp_semantic_tokens", { doc })),
+	/**
+	 *  The semantic tokens of `range`, for a document whose `lsp_semantic_tokens` answer came back
+	 *  `by_range` (a file too large for the server's whole-file answer); cancellable while scrolling.
+	 */
+	lspSemanticTokensRange: (request: RequestId, doc: DocId, range: Range) => typedError<{
+	/**  Flattened `[line, col, len, typeIdx, modifierBits]` quintuples (absolute). */
+	data: number[],
+	tokenTypes: string[],
+	tokenModifiers: string[],
+	/**
+	 *  The server can't send the whole file's tokens (gopls refuses files over 100 KB): `data`
+	 *  is empty, and the editor asks `lsp_semantic_tokens_range` for the lines it shows.
+	 */
+	byRange?: boolean,
+} | null, IdeError>(__TAURI_INVOKE("lsp_semantic_tokens_range", { request, doc, range })),
 	lspServers: () => typedError<ServerInfo[], IdeError>(__TAURI_INVOKE("lsp_servers")),
 	lspSignatureHelp: (doc: DocId, pos: Pos) => typedError<{
 	signatures: Signature[],
@@ -2185,6 +2209,11 @@ export const commands = {
 	pluginNetSettingHost: (id: string, setting: string, value: string) => typedError<string, IdeError>(__TAURI_INVOKE("plugin_net_setting_host", { id, setting, value })),
 	/**  Parses one batch of an owned test configuration's output. */
 	pluginParseTestResults: (config: string, chunk: string) => typedError<PluginTestEvent[] | null, IdeError>(__TAURI_INVOKE("plugin_parse_test_results", { config, chunk })),
+	/**  Search within an open picker, cancel a superseded query, or finish the session. */
+	pluginPickerAction: (promptId: string, action: PickerAction) => typedError<{
+	items: PickItem[],
+	next: string | null,
+} | null, IdeError>(__TAURI_INVOKE("plugin_picker_action", { promptId, action })),
 	/**  Workbench events from this window (only the kinds of `plugin_event_kinds`). */
 	pluginPostEvents: (events: WorkbenchEvent[], editor: {
 	path: string,
@@ -5777,6 +5806,16 @@ export type AgentQueued_Serialize = {
 	prompt: AgentPrompt_Serialize,
 };
 
+/**  A file recorded as edited by a task from its own history, independent of Git status or checkpoint expiry. */
+export type AgentRecordedChange = {
+	path: IpcPath,
+	relPath: string,
+	added: number,
+	removed: number,
+	/**  True when the file's pre-task content is still available to view or diff. */
+	hasBefore: boolean,
+};
+
 /**  Summary returned when reconciling interrupted tasks for a connected project window. */
 export type AgentRecoveryReport = {
 	/**  Unique identifier of this `AgentManager` process incarnation. */
@@ -7759,6 +7798,11 @@ export type Breakpoint = {
 	hitCondition: string | null,
 	/**  Logpoint message; when set the breakpoint logs instead of suspending. */
 	logMessage: string | null,
+	/**
+	 *  Suspend only the thread that hit it (IDEA's "Suspend: Thread"), sent as the
+	 *  `suspendPolicy: "thread"` extension java-analyzer honours; others suspend every thread.
+	 */
+	suspendThread?: boolean,
 	enabled: boolean,
 };
 
@@ -17642,6 +17686,14 @@ export type PickItem = {
 	description: string | null,
 };
 
+/**  Only the window owning a search picker may drive its session. */
+export type PickerAction = { kind: "search"; request: number; text: string; cursor: string | null } | { kind: "cancel"; request: number } | { kind: "finish"; keys: string[] | null };
+
+export type PickerPage = {
+	items: PickItem[],
+	next: string | null,
+};
+
 /**  Per-command argv prefix and optional replacement working-directory arguments. */
 export type PluginCommandOverride = {
 	name: string,
@@ -17734,6 +17786,11 @@ at?: DiffPosition | null }) & { actions?: never; arg?: never; args?: never; asTe
 ({ type: "editorOpen"; path: IpcPath; selection: Range | null; asText: boolean }) & { actions?: never; arg?: never; args?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; pluginId?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  Change selection or scrolling only in this window's already open editor. */
 ({ type: "editorRanges"; path: IpcPath; ranges: Range[]; reveal: boolean }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; pluginId?: never; program?: never; prompt?: never; promptId?: never; reply?: never; request?: never; requestId?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
+/**
+ *  A plugin's merge editor marked `path` resolved (`vcs.mark-resolved`, API 1.26): refresh
+ *  and go back to the Conflicts dialog, as after the built-in merge editor's Apply.
+ */
+({ type: "conflictResolved"; pluginId: string; path: IpcPath }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  A bounded output channel snapshot, or withdrawal when the plugin stops. */
 ({ type: "outputChanged"; pluginId: string; channel: string; text: string | null }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  Reveal a read-only Output tab in the receiving window. */
@@ -17892,6 +17949,11 @@ at?: DiffPosition | null }) & { actions?: never; arg?: never; args?: never; asTe
 ({ type: "editorOpen"; path: IpcPath; selection: Range | null; asText: boolean }) & { actions?: never; arg?: never; args?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; pluginId?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  Change selection or scrolling only in this window's already open editor. */
 ({ type: "editorRanges"; path: IpcPath; ranges: Range[]; reveal: boolean }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; pluginId?: never; program?: never; prompt?: never; promptId?: never; reply?: never; request?: never; requestId?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
+/**
+ *  A plugin's merge editor marked `path` resolved (`vcs.mark-resolved`, API 1.26): refresh
+ *  and go back to the Conflicts dialog, as after the built-in merge editor's Apply.
+ */
+({ type: "conflictResolved"; pluginId: string; path: IpcPath }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  A bounded output channel snapshot, or withdrawal when the plugin stops. */
 ({ type: "outputChanged"; pluginId: string; channel: string; text: string | null }) & { actions?: never; arg?: never; args?: never; asText?: never; at?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; environment?: never; fileName?: never; focus?: never; iconSvg?: never; id?: never; item?: never; key?: never; languages?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; patch?: never; path?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; review?: never; root?: never; rules?: never; schema?: never; selection?: never; session?: never; sets?: never; sourceId?: never; sql?: never; tab?: never; tabId?: never; table?: never; taskId?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  Reveal a read-only Output tab in the receiving window. */
@@ -18621,10 +18683,13 @@ export type ProfileSpec =
 { kind: "cpuProfiles"; dir: IpcPath; root: IpcPath } | 
 /**
  *  A snapshot file the user opened: a V8 `.cpuprofile` (`node --cpu-prof`, Chrome
- *  DevTools, CI) or a `pstats` file (cProfile, profile, yappi), told apart by content.
- *  Relative source files of a `pstats` file resolve against `root`, then its directory.
+ *  DevTools, CI), a `pstats` file (cProfile, profile, yappi) or a Java Flight Recorder
+ *  `.jfr` recording, told apart by content. Relative source files of a `pstats` file
+ *  resolve against `root`, then its directory; a recording's classes map to sources below
+ *  `root`. `mode` picks a recording's samples: CPU or allocations; none: CPU, else
+ *  allocations when it has no CPU samples. Other snapshots have one kind and ignore it.
  */
-{ kind: "snapshotFile"; path: IpcPath; root: IpcPath | null } | 
+{ kind: "snapshotFile"; path: IpcPath; root: IpcPath | null; mode?: ProfileMode | null } | 
 /**
  *  What `python_profile.py` wrote in `dir` for a profiled Python run: `profile.pstats`.
  *  Relative source files resolve against `root`. `thread`: a yappi run's thread to show
@@ -18851,7 +18916,7 @@ export type PromoteAgentMemoryInput = {
  *  What a plugin asks the user (`ui.pick`, `ui.pick-many`, `ui.input`,
  *  `ui.input-multiline`, `ui.confirm`, `ui.message`).
  */
-export type Prompt = { kind: "quickPick"; title: string; items: PickItem[]; multiple: boolean; anchor: PickAnchor | null } | { kind: "input"; prompt: string; value: string | null; multiline: boolean } | { kind: "confirm"; title: string; message: string } | { kind: "message"; level: NotificationLevel; title: string; message: string } | { kind: "pickDirectory"; title: string; initial: string | null } | { kind: "pickFile"; title: string; save: boolean; name: string | null; filters: PluginFileFilter[] } | 
+export type Prompt = { kind: "quickPick"; title: string; items: PickItem[]; multiple: boolean; anchor: PickAnchor | null } | { kind: "searchPick"; title: string; items: PickItem[]; multiple: boolean } | { kind: "input"; prompt: string; value: string | null; multiline: boolean } | { kind: "confirm"; title: string; message: string } | { kind: "message"; level: NotificationLevel; title: string; message: string } | { kind: "pickDirectory"; title: string; initial: string | null } | { kind: "pickFile"; title: string; save: boolean; name: string | null; filters: PluginFileFilter[] } | 
 /**
  *  The host's own question under `net:ask` (never plugin-initiated): the
  *  plugin reached an HTTPS host its manifest does not list.
@@ -20577,6 +20642,11 @@ export type SemanticTokens = {
 	data: number[],
 	tokenTypes: string[],
 	tokenModifiers: string[],
+	/**
+	 *  The server can't send the whole file's tokens (gopls refuses files over 100 KB): `data`
+	 *  is empty, and the editor asks `lsp_semantic_tokens_range` for the lines it shows.
+	 */
+	byRange?: boolean,
 };
 
 /**  The key that sends a message; the other one starts a new line. */
@@ -23679,6 +23749,11 @@ export type VcsSettings = {
 	createChangelistsAutomatically?: boolean,
 	/**  Diffs the user opens show in an editor tab; off, in a separate window. */
 	diffAsEditorTab?: boolean,
+	/**
+	 *  The plugin whose `[[contributes.mergeEditor]]` resolves conflicts; empty for the
+	 *  built-in merge editor, which also opens while that plugin is not enabled.
+	 */
+	mergeEditor?: string,
 	/**  Stop file history (Show History) after `history_limit` commits. */
 	limitHistory?: boolean,
 	historyLimit?: number,

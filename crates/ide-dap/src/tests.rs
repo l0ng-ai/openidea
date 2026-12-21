@@ -944,7 +944,7 @@ fn config() -> LaunchConfig {
 }
 
 fn bp(line: u32) -> Breakpoint {
-    Breakpoint { line, condition: None, hit_condition: None, log_message: None, enabled: true }
+    Breakpoint { line, condition: None, hit_condition: None, log_message: None, suspend_thread: false, enabled: true }
 }
 
 #[tokio::test(start_paused = true)]
@@ -1066,7 +1066,9 @@ async fn full_protocol_flow() {
     let path = PathBuf::from("/p/a.py");
     let disabled = Breakpoint { enabled: false, ..bp(2) };
     let cond = Breakpoint { condition: Some("x > 1".into()), ..bp(7) };
-    let states = h.manager.set_breakpoints(&h.owner.key, path.clone(), vec![bp(4), disabled, cond]).await.unwrap();
+    let thread = Breakpoint { suspend_thread: true, ..bp(9) };
+    let states =
+        h.manager.set_breakpoints(&h.owner.key, path.clone(), vec![bp(4), disabled, cond, thread]).await.unwrap();
     assert!(states.iter().all(|s| !s.verified), "no session yet");
 
     let id = h.start(config()).await.unwrap();
@@ -1093,8 +1095,11 @@ async fn full_protocol_flow() {
     assert_eq!(launch["arguments"]["cwd"], "/p");
     let sb = h.request("setBreakpoints");
     assert_eq!(sb["arguments"]["source"]["path"], "/p/a.py");
-    // 0-based → 1-based, disabled omitted, condition passed through.
-    assert_eq!(sb["arguments"]["breakpoints"], json!([{"line": 5}, {"line": 8, "condition": "x > 1"}]));
+    // 0-based → 1-based, disabled omitted, condition and thread-only suspension passed through.
+    assert_eq!(
+        sb["arguments"]["breakpoints"],
+        json!([{"line": 5}, {"line": 8, "condition": "x > 1"}, {"line": 10, "suspendPolicy": "thread"}])
+    );
     assert_eq!(h.request("setExceptionBreakpoints")["arguments"]["filters"], json!(["uncaught"]), "defaults");
 
     match h.wait_event(|e| matches!(e, DebugEvent::Stopped { .. })).await {
@@ -2878,7 +2883,14 @@ async fn godot_gets_resolved_paths() {
         godot_registry(1, "godot", &[]),
         Arc::new(FakeLauncher { log: log.clone(), script: Script::default() }),
     );
-    let bp = Breakpoint { line: 0, condition: None, hit_condition: None, log_message: None, enabled: true };
+    let bp = Breakpoint {
+        line: 0,
+        condition: None,
+        hit_condition: None,
+        log_message: None,
+        suspend_thread: false,
+        enabled: true,
+    };
     manager.set_breakpoints("main", link.join("player.gd"), vec![bp]).await.unwrap();
     let id = manager.start(godot_launch(&link), owner).await.unwrap();
     let sent = log.lock().iter().find(|m| m["command"] == "setBreakpoints").cloned().unwrap();
