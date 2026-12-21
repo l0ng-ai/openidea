@@ -1195,6 +1195,7 @@ type SettingSnapshots = BTreeMap<(Option<String>, String), BTreeMap<String, Stri
 /// State shared by the host and every plugin's [`PluginApi`].
 pub(super) struct Shared {
     pub sink: Arc<dyn PluginEventSink>,
+    pub run_metrics: super::run_metrics::RunMetricsHub,
     pub websockets: super::websocket::WebSocketHub,
     pub(super) input_method_reader: RwLock<Option<super::InputMethodReader>>,
     pub workspace: RwLock<Option<Arc<dyn PluginWorkspace>>>,
@@ -1330,6 +1331,7 @@ impl Shared {
             appearance: RwLock::default(),
             http_environments: RwLock::default(),
             sink: sink.clone(),
+            run_metrics: Default::default(),
             websockets: super::websocket::WebSocketHub::new(sink.clone()),
             input_method_reader: RwLock::default(),
             workspace: RwLock::new(None),
