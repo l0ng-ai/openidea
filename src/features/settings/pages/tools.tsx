@@ -342,7 +342,7 @@ function TerminalFont() {
       cancelAnimationFrame(focusTimers.current.raf);
       window.clearTimeout(focusTimers.current.timeout);
     }
-    const highlightClass = terminalStyles.focusedSection;
+    const highlightClass = terminalStyles.focusedFontRow;
     if (highlightClass) section.classList.add(highlightClass);
     section.scrollIntoView({ block: "center", inline: "nearest" });
     const raf = requestAnimationFrame(() => {
