@@ -12,7 +12,7 @@ import { lastSettingsPage, rememberSettingsPage } from "./lastPage";
 import { deepEqual, getAt, putAt, setAt, validateSettings, type ValidSettings } from "./schema";
 import { createWebDescriptors } from "@/platform/projectFacets";
 import { validateProjectStructure } from "@/platform/languageSettings";
-import { isQuickListActionId, quickListActionId, validateQuickLists } from "@/platform/quickLists";
+import { isQuickListActionId, quickListActionId, validateQuickLists } from "../quickLists";
 
 export type Scope = "global" | "project";
 

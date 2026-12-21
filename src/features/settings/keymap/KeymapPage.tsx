@@ -13,7 +13,7 @@ import { useActions, type Action } from "@/platform/actions";
 import { defaultPreset, formatBinding, type Keymap, PRESET_TITLES, PRESETS } from "@/platform/keymap";
 import { shortcutParent } from "@/platform/keymaps/shortcutInheritance";
 import { readDesktopText, writeDesktopText } from "@/platform/desktopFiles";
-import { overlayQuickListActions } from "@/platform/quickLists";
+import { overlayQuickListActions } from "../quickLists";
 import { notifications } from "@/workbench/contributions";
 import { ask, confirm, showError } from "@/workbench/messages";
 import {

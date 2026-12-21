@@ -5,7 +5,7 @@
  * from the action's category (and the `plugin.` id prefix of plugin commands).
  */
 import type { Action } from "@/platform/actions";
-import { isQuickListActionId, QUICK_LIST_CATEGORY } from "@/platform/quickLists";
+import { isQuickListActionId, QUICK_LIST_CATEGORY } from "../quickLists";
 
 export const MAIN_MENU = "Main Menu";
 export const EDITOR_ACTIONS = "Editor Actions";

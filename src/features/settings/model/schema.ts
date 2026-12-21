@@ -6,7 +6,7 @@
  */
 import { AGENT_IDLE_RELEASE_LIMITS, DEFAULT_AGENT_SETTINGS } from "@/platform/agentSettings";
 import { DEFAULT_FILE_COLORS, validateFileColors, type FileColorSettings } from "@/platform/fileColors";
-import { validateQuickLists, type QuickListValid } from "@/platform/quickLists";
+import { validateQuickLists, type QuickListValid } from "../quickLists";
 import { validateScopes, type NamedScope } from "@/platform/scopes";
 import { validateCMake, validateToolchains, type ToolchainValid } from "@/platform/cmakeSettings";
 import { SUPPORTED_LOCALES, type Locale } from "@/platform/i18n";

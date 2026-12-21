@@ -14,7 +14,7 @@ import { installMonoStack } from "@/platform/fonts";
 import { isTauri, onIdeEvent } from "@/platform/ipc";
 import { applyKeymapSettings } from "@/platform/keymap";
 import { loadSettings, useProject } from "@/platform/project";
-import { quickListToAction, type QuickListValid } from "@/platform/quickLists";
+import { quickListToAction, type QuickListValid } from "./quickLists";
 import { contributedThemeAppearance, useContributedThemes } from "@/platform/themes";
 import { currentThemeChoice, useThemeOverride } from "@/workbench/theme";
 import {

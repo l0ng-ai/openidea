@@ -3,10 +3,17 @@
  * popup menus of chosen IDE actions. Each quick list registers as a bindable
  * action (`quickList.<id>`) in Settings › Keymap and Search Everywhere.
  */
-import { actionToggled, executeActionFrom, getAction, isActionEnabled, isActionVisible, type Action } from "./actions";
-import { getContext, type ContextKeys } from "./context";
-import { tx } from "./i18n";
-import { shortcutLabel } from "./keymap";
+import {
+  actionToggled,
+  executeActionFrom,
+  getAction,
+  isActionEnabled,
+  isActionVisible,
+  type Action,
+} from "@/platform/actions";
+import { getContext, type ContextKeys } from "@/platform/context";
+import { tx } from "@/platform/i18n";
+import { shortcutLabel } from "@/platform/keymap";
 import { showContextMenu, type MenuItem } from "@/ui";
 
 export const QUICK_LIST_ACTION_PREFIX = "quickList.";

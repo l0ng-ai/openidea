@@ -15,7 +15,7 @@ import {
   quickListDisplayName,
   validateQuickLists,
   type QuickListValid,
-} from "@/platform/quickLists";
+} from "../quickLists";
 import { Button, Dialog, fuzzyMatch, Icon, IconButton, Input, List, listNavigate, SearchField, T } from "@/ui";
 import { Row, Section } from "../components/Form";
 import { useSetting } from "../components/context";

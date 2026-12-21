@@ -4,7 +4,7 @@ import { allActions, registerActions } from "@/platform/actions";
 import { _resetI18nForTests, setLocale } from "@/platform/i18n";
 import { installKeyboardDispatcher } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
-import { quickListActionId } from "@/platform/quickLists";
+import { quickListActionId } from "../quickLists";
 import { ContextMenuHost, hideContextMenu } from "@/ui";
 import { useSettingsPages } from "@/workbench/contributions";
 import { PageContext } from "../components/context";

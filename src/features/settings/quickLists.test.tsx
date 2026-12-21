@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { registerActions } from "./actions";
-import { clearContext, getContext, setContext } from "./context";
-import { _resetI18nForTests, setLocale } from "./i18n";
-import { applyKeymapSettings } from "./keymap";
+import { registerActions } from "@/platform/actions";
+import { clearContext, getContext, setContext } from "@/platform/context";
+import { _resetI18nForTests, setLocale } from "@/platform/i18n";
+import { applyKeymapSettings } from "@/platform/keymap";
 import {
   buildQuickListMenuItems,
   newQuickListId,
