@@ -285,7 +285,6 @@ class ArgHintWidget extends WidgetType {
 }
 
 const quoteMarker = Decoration.replace({});
-const codeLine = Decoration.line({ class: chipStyles.codeLine });
 /** A fence line hidden while the caret edits inside its block (the text stays in the draft). */
 const hiddenFenceLine = Decoration.line({ class: chipStyles.hiddenFence });
 const hiddenFence = Decoration.replace({});
@@ -315,20 +314,14 @@ function paint(state: EditorState): Painted {
     const to = doc.line(fence.close + 1).to;
     for (let n = fence.open + 1; n <= fence.close + 1; n++) coded.add(n);
     if (head > from && head <= to) {
-      // Raw view: the fence lines stay hidden while the caret edits inside the block,
-      // except the line the caret sits on (so a language typed there stays visible).
+      // Hide both fence lines while the caret edits inside the block so raw ``` never
+      // flashes into view during navigation (the fence text stays in the draft).
       for (let n = fence.open + 1; n <= fence.close + 1; n++) {
         const line = doc.line(n);
         const isFence = n === fence.open + 1 || n === fence.close + 1;
-        if (isFence && !(head >= line.from && head <= line.to)) {
+        if (isFence) {
           decorations.push(hiddenFenceLine.range(line.from));
           if (line.length > 0) decorations.push(hiddenFence.range(line.from, line.to));
-          continue;
-        }
-        // The code area reads as one rounded container; a fence line the caret sits on
-        // (typing a language) stays plain text.
-        if (isFence) {
-          decorations.push(codeLine.range(line.from));
           continue;
         }
         const cls = [

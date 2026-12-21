@@ -33,6 +33,7 @@ import {
   fenceAutoCreateAfterInsert,
   fenceAutoCreateAt,
   fenceBlockDeleteAt,
+  fenceExitAfterAt,
   fenceExitBeforeAt,
   indentLineChange,
   insideFencedBlock,
@@ -156,7 +157,19 @@ describe("composerModel markdown & code-block ergonomics", () => {
     expect(fenceExitBeforeAt("intro\n```\ncode\n```", 10)).toEqual({ from: 10, to: 10, insert: "", caret: 5 });
     // Mid-line inside the code block: leaves normal ArrowLeft alone.
     expect(fenceExitBeforeAt("```\ncode\n```", 6)).toBeNull();
+    // On the whole line (ArrowUp): exits before the block from mid-line too.
+    expect(fenceExitBeforeAt("```\ncode\n```", 6, true)).toEqual({ from: 0, to: 0, insert: "\n", caret: 0 });
     expect(fenceExitBeforeAt("plain", 0)).toBeNull();
+  });
+
+  it("exits after a fenced code block on ArrowRight at line end or ArrowDown on its last code line", () => {
+    // At the end of the document: inserts a blank line below the block.
+    expect(fenceExitAfterAt("```\ncode\n```", 8)).toEqual({ from: 12, to: 12, insert: "\n", caret: 13 });
+    // With a line after the block: jumps to that line's start without editing text.
+    expect(fenceExitAfterAt("```\ncode\n```\nafter", 8)).toEqual({ from: 8, to: 8, insert: "", caret: 13 });
+    // Mid-line on ArrowRight: leaves normal movement alone; on ArrowDown exits below.
+    expect(fenceExitAfterAt("```\ncode\n```", 6)).toBeNull();
+    expect(fenceExitAfterAt("```\ncode\n```", 6, true)).toEqual({ from: 12, to: 12, insert: "\n", caret: 13 });
   });
 
   it("indents and outdents lines inside lists and fenced blocks, leaving plain text to cycle mode", () => {

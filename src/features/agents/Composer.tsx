@@ -88,6 +88,7 @@ import {
   fenceAutoCreateAt,
   fenceAutoCreateAtLine,
   fenceBlockDeleteAt,
+  fenceExitAfterAt,
   fenceExitBeforeAt,
   indentLineChange,
   insideFencedBlock,
@@ -1695,7 +1696,12 @@ export function Composer(props: ComposerProps) {
       !e.metaKey &&
       !e.ctrlKey &&
       !e.altKey &&
-      (e.key === "`" || e.key === "Backspace" || e.key === "ArrowLeft")
+      (e.key === "`" ||
+        e.key === "Backspace" ||
+        e.key === "ArrowLeft" ||
+        e.key === "ArrowUp" ||
+        e.key === "ArrowRight" ||
+        e.key === "ArrowDown")
     ) {
       const docText = view.state.doc.toString();
       const head = view.state.selection.main.head;
@@ -1704,7 +1710,9 @@ export function Composer(props: ComposerProps) {
           ? fenceAutoCreateAt(docText, head)
           : e.key === "Backspace"
             ? fenceBlockDeleteAt(docText, head)
-            : fenceExitBeforeAt(docText, head);
+            : e.key === "ArrowLeft" || e.key === "ArrowUp"
+              ? fenceExitBeforeAt(docText, head, e.key === "ArrowUp")
+              : fenceExitAfterAt(docText, head, e.key === "ArrowDown");
       if (change) {
         e.preventDefault();
         if (change.insert === "" && change.from === change.to) {

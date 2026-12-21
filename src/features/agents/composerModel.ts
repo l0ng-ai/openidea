@@ -544,12 +544,14 @@ export function fenceBlockDeleteAt(
 
 /**
  * Moves the caret outside a fenced code block when the user presses ArrowLeft at the start
- * of the first code line. If a line already precedes the opening fence, jumps to its end
- * without modifying text; if the block starts the document, inserts a blank line above it.
+ * of the first code line or ArrowUp on the first code line. If a line already precedes the
+ * opening fence, jumps to its end without modifying text; if the block starts the document,
+ * inserts a blank line above it.
  */
 export function fenceExitBeforeAt(
   text: string,
   pos: number,
+  onWholeLine = false,
 ): { from: number; to: number; insert: string; caret: number } | null {
   const lines = text.split("\n");
   for (const fence of fencedBlocks(lines)) {
@@ -557,13 +559,43 @@ export function fenceExitBeforeAt(
     if (firstCodeIdx >= fence.close) continue;
     let firstCodeStart = 0;
     for (let i = 0; i < firstCodeIdx; i++) firstCodeStart += (lines[i]?.length ?? 0) + 1;
-    if (pos !== firstCodeStart) continue;
+    const firstCodeEnd = firstCodeStart + (lines[firstCodeIdx]?.length ?? 0);
+    if (onWholeLine ? pos < firstCodeStart || pos > firstCodeEnd : pos !== firstCodeStart) continue;
     if (fence.open > 0) {
       let prevLineEnd = 0;
       for (let i = 0; i < fence.open; i++) prevLineEnd += (lines[i]?.length ?? 0) + 1;
       return { from: pos, to: pos, insert: "", caret: prevLineEnd - 1 };
     }
     return { from: 0, to: 0, insert: "\n", caret: 0 };
+  }
+  return null;
+}
+
+/**
+ * Moves the caret outside a fenced code block when the user presses ArrowRight at the end
+ * of the last code line or ArrowDown on the last code line. If a line already follows the
+ * closing fence, jumps to its start without modifying text; if the block ends the document,
+ * inserts a blank line below it.
+ */
+export function fenceExitAfterAt(
+  text: string,
+  pos: number,
+  onWholeLine = false,
+): { from: number; to: number; insert: string; caret: number } | null {
+  const lines = text.split("\n");
+  for (const fence of fencedBlocks(lines)) {
+    const lastCodeIdx = fence.close - 1;
+    if (lastCodeIdx <= fence.open) continue;
+    let lastCodeStart = 0;
+    for (let i = 0; i < lastCodeIdx; i++) lastCodeStart += (lines[i]?.length ?? 0) + 1;
+    const lastCodeEnd = lastCodeStart + (lines[lastCodeIdx]?.length ?? 0);
+    if (onWholeLine ? pos < lastCodeStart || pos > lastCodeEnd : pos !== lastCodeEnd) continue;
+    if (fence.close < lines.length - 1) {
+      let nextLineStart = 0;
+      for (let i = 0; i <= fence.close; i++) nextLineStart += (lines[i]?.length ?? 0) + 1;
+      return { from: pos, to: pos, insert: "", caret: nextLineStart };
+    }
+    return { from: text.length, to: text.length, insert: "\n", caret: text.length + 1 };
   }
   return null;
 }
