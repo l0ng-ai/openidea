@@ -759,6 +759,19 @@ pub enum ResumeInterruptedPolicy {
     Off,
 }
 
+/// Which built-in IDE tools the MCP server exposes before per-tool `disabled_tools` overrides.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum McpToolProfile {
+    /// Expose all built-in IDE tools (default).
+    #[default]
+    All,
+    /// Expose IDE-exclusive tools (code insight, diagnostics, refactoring, editors, run/debug,
+    /// database, dev containers, HTTP client, automations, plugins) and omit tools that duplicate
+    /// an agent's built-in file, text-search, shell, and Git CLI tools.
+    IdeOnly,
+}
+
 /// Which folders without an open window the MCP server still serves tools for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -817,6 +830,15 @@ pub struct McpServerSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = Vec<String>)]
     pub disabled_tools: Vec<String>,
+    /// Preset controlling whether built-in IDE tools that overlap with CLI agent tools are exposed.
+    /// Read from the IDE's own settings only, never a project's.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = McpToolProfile)]
+    pub tool_profile: McpToolProfile,
+    /// Omit tool groups whose backing features are absent from the project (Database with no data
+    /// sources, Dev Containers without a `devcontainer.json`, HTTP Client without `.http`/`.rest`
+    /// files, and Plugin views with no declared views). Read from the IDE's own settings only.
+    pub contextual_tools: bool,
 }
 
 /// The default of [`McpServerSettings::port`].
@@ -840,6 +862,8 @@ impl Default for McpServerSettings {
             background_idle_minutes: 30,
             background_project_limit: 8,
             disabled_tools: Vec::new(),
+            tool_profile: McpToolProfile::All,
+            contextual_tools: false,
         }
     }
 }
@@ -3624,6 +3648,15 @@ mod tests {
             settings.mcp_server.background_project_limit = 32;
             let json = serde_json::to_string(&settings).unwrap();
             assert!(json.contains(r#""backgroundProjects":""#), "{json}");
+            let restored: Settings = serde_json::from_str(&json).unwrap();
+            assert_eq!(restored.mcp_server, settings.mcp_server);
+        }
+        for profile in [McpToolProfile::All, McpToolProfile::IdeOnly] {
+            let mut settings = Settings::default();
+            settings.mcp_server.tool_profile = profile;
+            settings.mcp_server.contextual_tools = true;
+            let json = serde_json::to_string(&settings).unwrap();
+            assert!(json.contains(r#""contextualTools":true"#), "{json}");
             let restored: Settings = serde_json::from_str(&json).unwrap();
             assert_eq!(restored.mcp_server, settings.mcp_server);
         }

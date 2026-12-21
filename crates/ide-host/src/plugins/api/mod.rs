@@ -2226,8 +2226,8 @@ fn project_subdirectory(root: &Path, cwd: &str) -> Result<PathBuf, HostError> {
     if relative.is_absolute() || relative.has_root() {
         return Err(invalid("must be relative to the project root"));
     }
-    let base = dunce::canonicalize(root).map_err(|_| invalid("the project root is gone"))?;
-    let dir = dunce::canonicalize(base.join(relative)).map_err(|_| invalid("no such directory"))?;
+    let base = ide_core::canonicalize(root).map_err(|_| invalid("the project root is gone"))?;
+    let dir = ide_core::canonicalize(base.join(relative)).map_err(|_| invalid("no such directory"))?;
     if !dir.starts_with(&base) {
         return Err(invalid("outside the project"));
     }
@@ -4305,6 +4305,10 @@ impl HostApi for PluginApi {
         self.shared.websockets.send(self.id(), connection, bytes).map_err(HostError::Failed)
     }
 
+    fn websocket_send_text(&self, connection: u64, text: String) -> Result<(), HostError> {
+        self.shared.websockets.send_text(self.id(), connection, text).map_err(HostError::Failed)
+    }
+
     fn websocket_drain(&self, connection: u64, limit: usize) -> Result<ide_plugin::WebSocketBatch, HostError> {
         self.shared.websockets.drain(self.id(), connection, limit).map_err(HostError::Invalid)
     }
@@ -5161,11 +5165,11 @@ impl HostApi for PluginApi {
         ide_vfs::create_private_dir(&data).map_err(failed)?;
         let files = data.join("files");
         ide_vfs::create_private_dir(&files).map_err(failed)?;
-        dunce::canonicalize(files).map_err(failed)
+        ide_core::canonicalize(files).map_err(failed)
     }
 
     fn install_dir(&self) -> Result<PathBuf, HostError> {
-        dunce::canonicalize(&self.pkg.dir).map_err(failed)
+        ide_core::canonicalize(&self.pkg.dir).map_err(failed)
     }
 
     fn read_text_file(&self, real: &Path, max: usize) -> Result<String, HostError> {

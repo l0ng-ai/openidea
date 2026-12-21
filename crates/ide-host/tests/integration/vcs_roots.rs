@@ -13,7 +13,7 @@ fn git(root: &Path, args: &[&str]) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn patches_read_and_write_the_requested_repository() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let project_root = base.join("project");
     let roots = [project_root.join("front"), project_root.join("back")];
     let mut revisions = Vec::new();
@@ -501,7 +501,7 @@ async fn patches_read_and_write_the_requested_repository() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn add_to_ignore_accepts_the_repositories_of_attached_projects() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let project_root = base.join("project");
     let attached_root = base.join("attached");
     for root in [&project_root, &attached_root] {
@@ -560,7 +560,7 @@ async fn add_to_ignore_accepts_the_repositories_of_attached_projects() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_repository_created_in_the_project_is_known_when_init_returns() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let project_root = base.join("project");
     std::fs::create_dir_all(&project_root).unwrap();
     let host = Host::new(common::host_config(&base));
@@ -576,7 +576,7 @@ async fn a_repository_created_in_the_project_is_known_when_init_returns() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn vcs_roots_reports_unavailable_root_until_it_returns() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let project_root = base.join("project");
     let external_main = base.join("external-main");
     let wt = project_root.join("wt");
@@ -640,7 +640,7 @@ async fn vcs_roots_reports_unavailable_root_until_it_returns() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_repository_scoped_status_keeps_nested_repositories_changes() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let (root, library) = (base.join("project"), base.join("library"));
     for dir in [&root, &library] {
         std::fs::create_dir_all(dir).unwrap();
@@ -715,7 +715,7 @@ async fn a_repository_scoped_status_keeps_nested_repositories_changes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn vcs_roots_refs_version_and_commit_refs_track_only_real_ref_changes() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     std::fs::create_dir_all(&root).unwrap();
     git(&root, &["init", "-q", "-b", "main"]);

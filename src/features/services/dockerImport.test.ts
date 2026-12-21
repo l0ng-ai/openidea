@@ -15,7 +15,7 @@ vi.mock("@/platform/remote", async (original) => ({
 }));
 
 import type { RunConfig } from "@/platform/ipc";
-import { dockerfileType } from "./runTypes";
+import { dockerComposeType, dockerImageType, dockerfileType, startedContainer } from "./runTypes";
 
 const imported = async () => (await dockerfileType.prepareImport!(parsed())).config;
 
@@ -118,4 +118,129 @@ it("keeps the local Docker PATH off SSH run targets while preserving user overri
   expect((await dockerfileType.prepareLaunch!(remote)).env).toEqual({ DOCKER_HOST: "tcp://box" });
   expect((await dockerfileType.prepareLaunch!({ ...remote, env: { PATH: "/custom" } })).env.PATH).toBe("/custom");
   expect((await dockerfileType.prepareLaunch!(c)).env.PATH).toBe("C:\\Docker");
+});
+
+it("imports a build-only Dockerfile configuration without docker run or a tracked container", async () => {
+  const buildOnly: RunConfig = {
+    ...parsed(),
+    name: "dongshan-build-uav-algorithm",
+    params: {
+      dockerfile: "ruoyi-modules/uav-algorithm/Dockerfile",
+      tag: "uav/uav-algorithm:2.5.9",
+      serverName: "Remote Docker",
+      runImage: "false",
+    },
+  };
+  const { config: c, unmapped } = await dockerfileType.prepareImport!(buildOnly);
+  expect(unmapped).toBeUndefined();
+  expect(c.params?.connection).toBe("remote-id");
+  expect(c.command).toBe(
+    "docker build -f ruoyi-modules/uav-algorithm/Dockerfile -t uav/uav-algorithm:2.5.9 ruoyi-modules/uav-algorithm",
+  );
+  expect(c.command).not.toContain("docker run");
+  expect(c.stopCommand).toBeUndefined();
+  expect(startedContainer(c)).toBeNull();
+});
+
+it("preserves build stage, build args, semicolon values in buildOptions, ports, volumes, and container env", async () => {
+  const full: RunConfig = {
+    ...parsed(),
+    params: {
+      dockerfile: "svc/docker/Dockerfile",
+      context: "svc",
+      tag: "acme/app:dev",
+      target: "debug",
+      buildArgs: "VERSION=1.2.3",
+      buildOptions: "--no-cache --build-arg CONN=a=1;b=2",
+      runImage: "true",
+      containerName: "acme-dev",
+      ports: "127.0.0.1:8080:80, 25565:25565/udp",
+      volumes: "/p/svc/data:/app/data:ro; app-cache:/cache",
+      containerEnv: "LOG_LEVEL=debug",
+      runOptions: "--network host --entrypoint /bin/sh",
+      command: "-c 'echo hi'",
+      serverName: "Remote Docker",
+    },
+  };
+  const { config: c } = await dockerfileType.prepareImport!(full);
+  expect(c.command).toContain(
+    "docker build -f svc/docker/Dockerfile -t acme/app:dev --target debug --build-arg VERSION=1.2.3 --no-cache --build-arg 'CONN=a=1;b=2' svc",
+  );
+  expect(c.command).toContain(
+    "docker run -d --name acme-dev -p 127.0.0.1:8080:80 -p 25565:25565/udp -v /p/svc/data:/app/data:ro -v app-cache:/cache -e LOG_LEVEL=debug --network host --entrypoint /bin/sh acme/app:dev -c 'echo hi'",
+  );
+
+  // On Windows, single-quoted container commands and shell metacharacters are safely double-quoted.
+  host.os.mockReturnValue("windows");
+  const win = (await dockerfileType.prepareImport!(full)).config;
+  expect(win.command).toContain('acme/app:dev -c "echo hi")');
+
+  host.os.mockReturnValue("linux");
+  const injected = (
+    await dockerfileType.prepareImport!({
+      ...full,
+      params: { ...full.params, command: "sleep 1); touch /tmp/pwned; (true" },
+    })
+  ).config;
+  expect(injected.command).toContain("acme/app:dev sleep '1);' touch '/tmp/pwned;' '(true')");
+});
+
+it("imports Docker Image and Docker Compose configurations with connection resolution, --env-file and stop commands", async () => {
+  const imgInput: RunConfig = {
+    ...parsed(),
+    id: "user:postgres",
+    name: "Postgres",
+    kind: "docker-image",
+    params: {
+      image: "postgres:16",
+      containerName: "dev-db",
+      pull: "true",
+      ports: "5432:5432",
+      containerEnv: "POSTGRES_PASSWORD=secret",
+      runOptions: "--rm",
+      serverName: "Remote Docker",
+    },
+  };
+  const { config: img, unmapped: imgUnmapped } = await dockerImageType.prepareImport!(imgInput);
+  expect(imgUnmapped).toBeUndefined();
+  expect(img.params?.connection).toBe("remote-id");
+  expect(img.params?.detach).toBe("true");
+  expect(img.command).toContain(
+    "docker run -d --name dev-db --pull always -p 5432:5432 -e POSTGRES_PASSWORD=secret --rm postgres:16",
+  );
+  expect(img.stopCommand).toBeUndefined();
+
+  const composeInput: RunConfig = {
+    ...parsed(),
+    id: "user:stack",
+    name: "Stack",
+    kind: "docker-compose",
+    params: {
+      files: "docker-compose.yml; docker-compose.override.yml",
+      envFiles: ".env; .env.local",
+      services: "postgres redis",
+      project: "acme-dev",
+      build: "true",
+      detach: "false",
+      upOptions: "--force-recreate --remove-orphans",
+      serverName: "Remote Docker",
+    },
+  };
+  const { config: cmp, unmapped: cmpUnmapped } = await dockerComposeType.prepareImport!(composeInput);
+  expect(cmpUnmapped).toBeUndefined();
+  expect(cmp.params?.connection).toBe("remote-id");
+  expect(cmp.params?.detach).toBe("false");
+  expect(cmp.command).toBe(
+    "docker compose -f docker-compose.yml -f docker-compose.override.yml --env-file .env --env-file .env.local -p acme-dev up --build --force-recreate --remove-orphans postgres redis",
+  );
+  expect(cmp.stopCommand).toBe(
+    "docker compose -f docker-compose.yml -f docker-compose.override.yml --env-file .env --env-file .env.local -p acme-dev down",
+  );
+
+  // Unmapped server on Docker Compose blocks launch until a server is selected.
+  docker.connections.mockReturnValue([]);
+  const { config: missingServer, unmapped } = await dockerComposeType.prepareImport!(composeInput);
+  expect(missingServer.params?.connection).toBe("");
+  expect(unmapped).toEqual(["server-name (Remote Docker)"]);
+  await expect(dockerComposeType.prepareLaunch!(missingServer)).rejects.toThrow("Select a Docker server");
 });

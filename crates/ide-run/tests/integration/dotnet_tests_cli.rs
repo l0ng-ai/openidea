@@ -50,7 +50,7 @@ fn lists_each_test_project_of_a_solution_without_running_it() {
         return;
     }
     let temp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(temp.path()).unwrap().join("sp ace");
+    let root = ide_core::canonicalize(temp.path()).unwrap().join("sp ace");
     copy(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/dotnet-tests"), &root);
     let solution = std::fs::read_to_string(root.join("Tests.slnx")).unwrap();
     let projects: Vec<_> = solution_projects(&solution, true).into_iter().map(|p| root.join(p)).collect();

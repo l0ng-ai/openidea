@@ -52,7 +52,7 @@ fn copy_dir(from: &Path, to: &Path) {
 
 async fn open(fixture: &str) -> Opened {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join(fixture);
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join(fixture);
     let manifest_dir =
         std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from);
     copy_dir(&manifest_dir.join("../../fixtures").join(fixture), &root);

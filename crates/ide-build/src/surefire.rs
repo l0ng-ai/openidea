@@ -35,7 +35,7 @@ pub fn surefire_config(
     module: &Path,
     local_repository: Option<&Path>,
 ) -> Option<SurefireConfig> {
-    let same = |a: &Path, b: &Path| dunce::canonicalize(a).ok() == dunce::canonicalize(b).ok();
+    let same = |a: &Path, b: &Path| ide_core::canonicalize(a).ok() == ide_core::canonicalize(b).ok();
     let project = model.projects.iter().find(|p| same(&root.join(&p.dir), module))?;
     let pom = root.join(&project.pom);
     let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();

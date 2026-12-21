@@ -60,7 +60,7 @@ export function activate(): () => void {
         category: "Run",
         icon: "profile",
         when: "projectOpen",
-        keywords: ["profiler", "flame graph", "cpu"],
+        keywords: ["profiler", "flame graph", "cpu", "jfr", "flight recorder"],
         run: () => executeAction("run.withExecutor", { executor: "profiler" }).then(() => undefined),
       },
       {
@@ -101,7 +101,7 @@ export function activate(): () => void {
         category: "Run",
         icon: "profile",
         when: "projectOpen",
-        keywords: ["allocation", "memory", "async-profiler"],
+        keywords: ["allocation", "memory", "async-profiler", "jfr"],
         run: () => executeAction("run.withExecutor", { executor: "profilerAllocations" }).then(() => undefined),
       },
       {

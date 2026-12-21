@@ -634,28 +634,34 @@ async fn stat_path(path: &str) -> FsResult<Option<FsEntry>> {
 }
 
 async fn list_dir(dir: &str) -> FsResult<Vec<FsEntry>> {
-    let mut read = tokio::fs::read_dir(dir).await.map_err(|e| FsError::from_io(Some(dir), e))?;
+    let dir = dir.to_owned();
+    tokio::task::spawn_blocking(move || list_dir_sync(&dir))
+        .await
+        .map_err(|e| FsError::new(FsErrorKind::Io, e.to_string()))?
+}
+
+/// Runs the entire directory scan in one blocking task to avoid per-entry `spawn_blocking` hops.
+fn list_dir_sync(dir: &str) -> FsResult<Vec<FsEntry>> {
+    let read = std::fs::read_dir(dir).map_err(|e| FsError::from_io(Some(dir), e))?;
     let mut entries = Vec::new();
-    while let Some(item) = read.next_entry().await.map_err(|e| FsError::from_io(Some(dir), e))? {
+    for item in read {
+        let item = item.map_err(|e| FsError::from_io(Some(dir), e))?;
         let name = item.file_name().to_string_lossy().into_owned();
         if name == "." || name == ".." || name.contains('/') {
             continue;
         }
         let item_path = item.path();
-        let sym_meta = match tokio::fs::symlink_metadata(&item_path).await {
+        let sym_meta = match item.metadata() {
             Ok(m) => m,
             Err(_) => continue,
         };
         let is_symlink = sym_meta.file_type().is_symlink();
         let path_str = path_string(&item_path);
-        let is_dir = sym_meta.is_dir()
-            || (is_symlink && tokio::fs::metadata(&item_path).await.is_ok_and(|target| target.is_dir()));
-        let mut entry = entry_from_meta(&path_str, &sym_meta, is_symlink);
-        entry.name = name;
-        entry.is_dir = is_dir;
-        entries.push(entry);
+        let is_dir =
+            sym_meta.is_dir() || (is_symlink && std::fs::metadata(&item_path).is_ok_and(|target| target.is_dir()));
+        entries.push(entry_with_name(name, path_str, &sym_meta, is_symlink, is_dir));
     }
-    entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    entries.sort_by_cached_key(|e| (!e.is_dir, e.name.to_lowercase()));
     Ok(entries)
 }
 
@@ -681,6 +687,11 @@ async fn create_symlink(target: &str, link: &str) -> FsResult<()> {
 }
 
 fn entry_from_meta(path: &str, meta: &std::fs::Metadata, is_symlink: bool) -> FsEntry {
+    let name = Path::new(path).file_name().unwrap_or_default().to_string_lossy().into_owned();
+    entry_with_name(name, path.to_owned(), meta, is_symlink, meta.is_dir())
+}
+
+fn entry_with_name(name: String, path: String, meta: &std::fs::Metadata, is_symlink: bool, is_dir: bool) -> FsEntry {
     #[cfg(unix)]
     let permissions = {
         use std::os::unix::fs::PermissionsExt;
@@ -688,13 +699,12 @@ fn entry_from_meta(path: &str, meta: &std::fs::Metadata, is_symlink: bool) -> Fs
     };
     #[cfg(not(unix))]
     let permissions = if meta.permissions().readonly() { "r--r--r--" } else { "rw-rw-rw-" }.to_owned();
-    let name = Path::new(path).file_name().unwrap_or_default().to_string_lossy().into_owned();
     let mtime = meta
         .modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .and_then(|d| u32::try_from(d.as_secs()).ok());
-    FsEntry { name, path: path.to_owned(), is_dir: meta.is_dir(), is_symlink, size: meta.len(), mtime, permissions }
+    FsEntry { name, path, is_dir, is_symlink, size: meta.len(), mtime, permissions }
 }
 
 #[cfg(unix)]

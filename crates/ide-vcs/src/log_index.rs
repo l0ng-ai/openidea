@@ -693,7 +693,7 @@ mod tests {
         assert_eq!(repo.log(&canonical).unwrap().len(), 2);
 
         // A watcher event is authoritative even when the writer preserves size and mtime.
-        let file = dunce::canonicalize(dir).unwrap().join(".mailmap");
+        let file = ide_core::canonicalize(dir).unwrap().join(".mailmap");
         let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
         std::fs::write(&file, "Different Name <different@example.com> Variant Name <variant@example.com>\n").unwrap();
         std::fs::File::options().write(true).open(&file).unwrap().set_modified(modified).unwrap();

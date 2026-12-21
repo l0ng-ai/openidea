@@ -114,8 +114,11 @@ export const commands = {
 	 *  executable used for sign-in. Probes each install's `--version`.
 	 */
 	agentExecutables: (id: string) => typedError<AgentExecutables, IdeError>(__TAURI_INVOKE("agent_executables", { id })),
-	/**  Sessions of the project on this machine that no task holds yet, newest first. */
-	agentExternalSessions: () => typedError<ExternalSession[], IdeError>(__TAURI_INVOKE("agent_external_sessions")),
+	/**
+	 *  Sessions on this machine that no task holds yet, newest first: those of the open project
+	 *  (`SessionScope::Project`) or every project (`SessionScope::All`).
+	 */
+	agentExternalSessions: (scope: SessionScope) => typedError<ExternalSession[], IdeError>(__TAURI_INVOKE("agent_external_sessions", { scope })),
 	/**  Copies the task's conversation into a new task, up to its first `turns` turns (all when `None`). */
 	agentFork: (task: string, turns: number | null) => typedError<AgentTask_Serialize, IdeError>(__TAURI_INVOKE("agent_fork", { task, turns })),
 	/**
@@ -371,6 +374,8 @@ export const commands = {
 	 *  updated list. `SKILL.md` files are never touched; the default `auto` removes the entry.
 	 */
 	agentSkillsSetMode: (name: string, scope: McpScope, mode: AgentSkillMode) => typedError<AgentSkillState_Serialize[], IdeError>(__TAURI_INVOKE("agent_skills_set_mode", { name, scope, mode })),
+	/**  Stages client-uploaded attachment bytes into a read-only folder on the project host. */
+	agentStageAttachment: (task: string | null, name: string, dataBase64: string) => typedError<AgentStagedAttachment, IdeError>(__TAURI_INVOKE("agent_stage_attachment", { task, name, dataBase64 })),
 	/**  Stops one of the task's background tasks. */
 	agentStopBackground: (task: string, background: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_stop_background", { task, background })),
 	/**
@@ -1966,6 +1971,8 @@ export const commands = {
 	 *  no project or content root has it.
 	 */
 	navResolveModule: (name: string, from: IpcPath) => typedError<string | null, IdeError>(__TAURI_INVOKE("nav_resolve_module", { name, from })),
+	/**  Every Express / Fastify / NestJS / Koa / Hono route source of the project, for the request-path index. */
+	nodeRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("node_route_sources")),
 	notebookCellDocs: (id: string) => typedError<NotebookCellDoc[], IdeError>(__TAURI_INVOKE("notebook_cell_docs", { id })),
 	notebookClose: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("notebook_close", { id })),
 	/**
@@ -2345,6 +2352,12 @@ export const commands = {
 	 *  run that is gone, remote, or has no JVM with an attach listener.
 	 */
 	profilerGcBeforeStop: (run: RunId) => typedError<number, IdeError>(__TAURI_INVOKE("profiler_gc_before_stop", { run })),
+	/**
+	 *  Asks the JVM of `run` that records into the JFR `spec`'s file to write the recording now.
+	 *  Stop on Windows ends the process tree at once, before the JVM writes it on exit; elsewhere
+	 *  Stop lets the JVM exit and this does nothing. Returns whether the recording was written.
+	 */
+	profilerJfrDumpBeforeStop: (run: RunId, spec: ProfileSpec) => typedError<boolean, IdeError>(__TAURI_INVOKE("profiler_jfr_dump_before_stop", { run, spec })),
 	/**  How to run `config` under a profiler, or which profiler is missing. */
 	profilerPrepare: (config: RunConfig_Deserialize, mode: ProfileMode) => typedError<ProfilePrepared_Serialize, IdeError>(__TAURI_INVOKE("profiler_prepare", { config, mode })),
 	/**  The project open in this window (a settings window: its parent's), if any. */
@@ -4318,6 +4331,10 @@ export type AgentCapabilities_Deserialize = {
 	contextUsage?: boolean,
 	/**  The live session can report account usage without sending a prompt. */
 	usageLimits?: boolean,
+	/**  Audio in messages (`promptCapabilities.audio`). */
+	audio?: boolean,
+	/**  Native document attachments (e.g. PDF document blocks or document blobs). */
+	documents?: boolean,
 };
 
 /**
@@ -4339,6 +4356,10 @@ export type AgentCapabilities_Serialize = {
 	contextUsage: boolean,
 	/**  The live session can report account usage without sending a prompt. */
 	usageLimits?: boolean,
+	/**  Audio in messages (`promptCapabilities.audio`). */
+	audio?: boolean,
+	/**  Native document attachments (e.g. PDF document blocks or document blobs). */
+	documents?: boolean,
 };
 
 /**
@@ -6177,6 +6198,14 @@ export type AgentSource = { kind: "builtin" } |
 /**  A newer version the registry offers. */
 update: string | null };
 
+/**  A file staged as a read-only copy in the task's host attachment directory. */
+export type AgentStagedAttachment = {
+	path: IpcPath,
+	name: string,
+	size: number,
+	mimeType: string | null,
+};
+
 export type AgentStatus = 
 /**  Creating the worktree / starting the agent. */
 "starting" | "running" | 
@@ -7771,6 +7800,33 @@ export type BuildSettings = {
 	 */
 	javacOptions?: string,
 };
+
+/**
+ *  The sync of one Gradle build, as the Build tool window's Sync tab shows it: when it started,
+ *  its steps, and how it ended.
+ */
+export type BuildSyncEvent = 
+/**  The build's sync began. `name` is its root project's name. */
+{ kind: "started"; name: string; startedAtMs: number } | 
+/**  A step began: waiting for another build, loading the tasks, configuring a project. */
+{ kind: "step"; title: string } | { kind: "finished"; durationMs: number; outcome: BuildSyncOutcome };
+
+/**
+ *  One failure of a sync: Gradle's `* What went wrong:` section, with its stack trace when Gradle
+ *  printed one (`--stacktrace`, `org.gradle.logging.stacktrace`).
+ */
+export type BuildSyncFailure = {
+	/**  The innermost cause, one line: "Dependency requires at least JVM runtime version 25. …". */
+	cause: string,
+	/**  The whole section, then the stack trace. */
+	detail: string,
+	/**  "Gradle runs on Java 17, but this build needs JDK 25 or newer.", when the failure says so. */
+	hint: string | null,
+};
+
+export type BuildSyncOutcome = { status: "succeeded" } | 
+/**  At least one failure, in the order the build tool reported them. */
+{ status: "failed"; failures: BuildSyncFailure[] } | { status: "cancelled" };
 
 export type BuildSystem = "maven" | "gradle" | "cargo" | "go" | "typescript" | "cmake" | "dotnet" | "sbt" | 
 /**  A Java project without a build tool, compiled from its Project Structure. */
@@ -11877,8 +11933,9 @@ export type ExternalSession = {
 	/**  When the session started, when the transcript names it; else unknown. */
 	createdMs: number | null,
 	/**
-	 *  Another live process (VS Code, a terminal Copilot CLI) has it open: importing would let two
-	 *  apps write the same session, so forking a copy is the safe choice.
+	 *  Another live process (VS Code, a terminal Copilot CLI, a running Codex or Jcode) has it
+	 *  open: importing would let two apps write the same session, so forking a copy is the safe
+	 *  choice.
 	 */
 	inUse: boolean,
 	/**
@@ -16134,6 +16191,17 @@ export type McpServerSettings_Deserialize = {
 	 *  own settings only, never a project's.
 	 */
 	disabledTools?: string[],
+	/**
+	 *  Preset controlling whether built-in IDE tools that overlap with CLI agent tools are exposed.
+	 *  Read from the IDE's own settings only, never a project's.
+	 */
+	toolProfile?: McpToolProfile,
+	/**
+	 *  Omit tool groups whose backing features are absent from the project (Database with no data
+	 *  sources, Dev Containers without a `devcontainer.json`, HTTP Client without `.http`/`.rest`
+	 *  files, and Plugin views with no declared views). Read from the IDE's own settings only.
+	 */
+	contextualTools?: boolean,
 };
 
 /**  Agents › MCP Server: agents use the IDE's built-in tools. */
@@ -16188,6 +16256,17 @@ export type McpServerSettings_Serialize = {
 	 *  own settings only, never a project's.
 	 */
 	disabledTools: string[],
+	/**
+	 *  Preset controlling whether built-in IDE tools that overlap with CLI agent tools are exposed.
+	 *  Read from the IDE's own settings only, never a project's.
+	 */
+	toolProfile: McpToolProfile,
+	/**
+	 *  Omit tool groups whose backing features are absent from the project (Database with no data
+	 *  sources, Dev Containers without a `devcontainer.json`, HTTP Client without `.http`/`.rest`
+	 *  files, and Plugin views with no declared views). Read from the IDE's own settings only.
+	 */
+	contextualTools: boolean,
 };
 
 /**  What Settings › Agents › IDE MCP Server shows. */
@@ -16309,6 +16388,17 @@ export type McpServer_Serialize = {
 	/**  Normalized MCP registry base URL when installed from an MCP registry. */
 	registryUrl?: string | null,
 };
+
+/**  Which built-in IDE tools the MCP server exposes before per-tool `disabled_tools` overrides. */
+export type McpToolProfile = 
+/**  Expose all built-in IDE tools (default). */
+"all" | 
+/**
+ *  Expose IDE-exclusive tools (code insight, diagnostics, refactoring, editors, run/debug,
+ *  database, dev containers, HTTP client, automations, plugins) and omit tools that duplicate
+ *  an agent's built-in file, text-search, shell, and Git CLI tools.
+ */
+"ideOnly";
 
 /**  One tool advertised by an MCP server during `tools/list`. */
 export type McpToolSummary = {
@@ -18335,6 +18425,11 @@ export type ProfileSpec =
  *  allocation modes the last frame of a JVM stack is the allocated type.
  */
 { kind: "folded"; profiler: string; dir: IpcPath; ext: string; base: IpcPath; jvmRoot: IpcPath | null; mode: ProfileMode } | 
+/**
+ *  The Java Flight Recorder recording the JVM wrote when it exited: CPU samples, or
+ *  allocation samples for [`ProfileMode::Allocations`]. Class frames map to sources below `root`.
+ */
+{ kind: "jfr"; file: IpcPath; root: IpcPath; mode: ProfileMode } | 
 /**
  *  The speedscope JSON `dotnet-trace` wrote: CPU samples of every thread. When the tracer
  *  was ended before it converted (Stop on Windows ends the process tree at once), `tracer`
@@ -20463,6 +20558,13 @@ export type SessionSchedule_Serialize = {
 	createdMs: number | null,
 };
 
+/**  Which sessions to list: those of the open project, or every session on the machine. */
+export type SessionScope = 
+/**  Sessions that ran in the project (or a folder below it), the default. */
+"project" | 
+/**  Every session on this machine, whatever project it belongs to. */
+"all";
+
 export type Settings = Settings_Serialize | Settings_Deserialize;
 
 export type SettingsImport = SettingsImport_Serialize | SettingsImport_Deserialize;
@@ -21953,6 +22055,13 @@ export type SyncProgress = {
 	fraction: number | null,
 	/**  One line of the build tool's output; `message` and `fraction` then carry nothing. */
 	line: string | null,
+	/**
+	 *  The Gradle build this progress is about, as `GradleModel::dir` names it in the published
+	 *  model; `None` for Maven and sbt.
+	 */
+	build: string | null,
+	/**  A change in the state of that build's sync: started, a step, finished. */
+	event: BuildSyncEvent | null,
 };
 
 export type SyncStatus = "localOnly" | "remoteOnly" | "localNewer" | "remoteNewer" | 
@@ -22032,7 +22141,33 @@ export type SyntaxForeground = {
 /**  Highlight classes sent to the UI, which maps each onto a Lezer tag. */
 export type SyntaxHighlightKind = "keyword" | "string" | "stringSpecial" | "escape" | "regexp" | "atom" | "number" | "constant" | "comment" | "docComment" | "function" | "functionCall" | "builtin" | "type" | "namespace" | "variable" | "selfVariable" | "property" | "attribute" | "macro" | "label" | "tag" | "operator" | "punctuation" | "parameter" | 
 /**  A shell command name (`pgrep`, a script's own function). */
-"command";
+"command" | 
+/**  A class declaration's name (Scala class). */
+"class" | 
+/**  A trait declaration's name (Scala trait). */
+"trait" | 
+/**  An object declaration's name (Scala object). */
+"object" | 
+/**  An enum declaration's name (Scala enum). */
+"enum" | 
+/**  An enum case's name (Scala enum entry). */
+"enumEntry" | 
+/**  A type alias' name (Scala `type Alias = …`). */
+"typeAlias" | 
+/**  A type parameter's name. */
+"typeParameter" | 
+/**  A `val` (Scala field or top-level value). */
+"val" | 
+/**  A `var` (Scala field or top-level variable). */
+"var" | 
+/**  A local `val`/`var` inside a block. */
+"localVariable" | 
+/**  A name bound by a pattern (`case x =>`). */
+"patternVariable" | 
+/**  An `implicit` parameter (Scala implicit parameter). */
+"implicitParameter" | 
+/**  A tag in a documentation comment (`@param`). */
+"docCommentTag";
 
 /**  Highlighted ranges of a whole document, packed like LSP semantic tokens. */
 export type SyntaxHighlights = {

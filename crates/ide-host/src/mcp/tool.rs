@@ -209,19 +209,19 @@ impl Call {
                 let path = if path.is_absolute() { path } else { root.join(path) };
                 let (local, entry) =
                     ide_vfs::split_archive_path(&path).map_or((path.clone(), None), |(p, e)| (p, Some(e)));
-                let real = if let Ok(real) = dunce::canonicalize(&local) {
+                let real = if let Ok(real) = ide_core::canonicalize(&local) {
                     real
                 } else {
                     let parent =
                         local.ancestors().find(|p| p.exists()).ok_or_else(|| IdeError::not_found("path not found"))?;
                     normalize(
-                        &dunce::canonicalize(parent)?
+                        &ide_core::canonicalize(parent)?
                             .join(local.strip_prefix(parent).map_err(|e| IdeError::invalid(e.to_string()))?),
                     )
                 };
                 if !std::iter::once(root).chain(roots).any(|r| {
                     let r = ide_vfs::split_archive_path(&r).map_or(r.clone(), |(archive, _)| archive);
-                    dunce::canonicalize(r).is_ok_and(|r| real.starts_with(r))
+                    ide_core::canonicalize(r).is_ok_and(|r| real.starts_with(r))
                 }) {
                     return Err(IdeError::invalid(
                         "path is outside the project's content roots: ask the user before reading anything else outside the project",
@@ -354,12 +354,12 @@ pub fn resolve_inside(root: &Path, raw: &str) -> IdeResult<PathBuf> {
     let path = normalize(&path);
     let ancestor =
         path.ancestors().find(|p| p.exists()).ok_or_else(|| IdeError::invalid("path has no existing parent"))?;
-    let mut real = dunce::canonicalize(ancestor)?;
+    let mut real = ide_core::canonicalize(ancestor)?;
     let suffix = path.strip_prefix(ancestor).map_err(|e| IdeError::invalid(e.to_string()))?;
     if !suffix.as_os_str().is_empty() {
         real.push(suffix);
     }
-    let root = dunce::canonicalize(root)?;
+    let root = ide_core::canonicalize(root)?;
     if !real.starts_with(&root) {
         return Err(IdeError::invalid(
             "path is outside the project: these tools change files inside it only; ask the user before touching anything outside it",

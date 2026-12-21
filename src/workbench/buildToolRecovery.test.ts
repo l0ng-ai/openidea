@@ -48,7 +48,10 @@ it.each(["maven", "gradle"] as const)("offers settings for %s sync failures, ret
   await syncTool(tool);
   expect(mocks.notify).toHaveBeenLastCalledWith(
     expect.objectContaining({
-      actions: [expect.objectContaining({ label: `Open ${tool === "maven" ? "Maven" : "Gradle"} Settings` })],
+      // A Gradle sync failure also offers Show in Build (the Sync tab).
+      actions: expect.arrayContaining([
+        expect.objectContaining({ label: `Open ${tool === "maven" ? "Maven" : "Gradle"} Settings` }),
+      ]),
       body: expect.stringContaining(message),
     }),
   );
@@ -59,7 +62,9 @@ it.each(["maven", "gradle"] as const)("offers settings for %s sync failures, ret
   await syncTool(tool);
   expect(mocks.notify).toHaveBeenLastCalledWith(
     expect.objectContaining({
-      actions: [expect.objectContaining({ label: `Open ${tool === "maven" ? "Maven" : "Gradle"} Settings` })],
+      actions: expect.arrayContaining([
+        expect.objectContaining({ label: `Open ${tool === "maven" ? "Maven" : "Gradle"} Settings` }),
+      ]),
     }),
   );
 });

@@ -45,11 +45,37 @@ pub enum SyntaxHighlightKind {
     Parameter,
     /// A shell command name (`pgrep`, a script's own function).
     Command,
+    /// A class declaration's name (Scala class).
+    Class,
+    /// A trait declaration's name (Scala trait).
+    Trait,
+    /// An object declaration's name (Scala object).
+    Object,
+    /// An enum declaration's name (Scala enum).
+    Enum,
+    /// An enum case's name (Scala enum entry).
+    EnumEntry,
+    /// A type alias' name (Scala `type Alias = …`).
+    TypeAlias,
+    /// A type parameter's name.
+    TypeParameter,
+    /// A `val` (Scala field or top-level value).
+    Val,
+    /// A `var` (Scala field or top-level variable).
+    Var,
+    /// A local `val`/`var` inside a block.
+    LocalVariable,
+    /// A name bound by a pattern (`case x =>`).
+    PatternVariable,
+    /// An `implicit` parameter (Scala implicit parameter).
+    ImplicitParameter,
+    /// A tag in a documentation comment (`@param`).
+    DocCommentTag,
 }
 
 impl SyntaxHighlightKind {
     /// Every kind, in `as u32` order: the legend for [`SyntaxHighlights::data`].
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 39] = [
         Self::Keyword,
         Self::String,
         Self::StringSpecial,
@@ -76,6 +102,19 @@ impl SyntaxHighlightKind {
         Self::Punctuation,
         Self::Parameter,
         Self::Command,
+        Self::Class,
+        Self::Trait,
+        Self::Object,
+        Self::Enum,
+        Self::EnumEntry,
+        Self::TypeAlias,
+        Self::TypeParameter,
+        Self::Val,
+        Self::Var,
+        Self::LocalVariable,
+        Self::PatternVariable,
+        Self::ImplicitParameter,
+        Self::DocCommentTag,
     ];
 
     /// The kebab-case name plugins use (`doc-comment`, `function-call`, …).
@@ -177,18 +216,53 @@ const CAPTURES: &[(&str, Paint)] = {
         ("tag", Kind(K::Tag)),
         ("operator", Kind(K::Operator)),
         ("punctuation", Kind(K::Punctuation)),
+        ("type.class", Kind(K::Class)),
+        ("type.trait", Kind(K::Trait)),
+        ("type.object", Kind(K::Object)),
+        ("type.enum.entry", Kind(K::EnumEntry)),
+        ("type.enum", Kind(K::Enum)),
+        ("type.alias", Kind(K::TypeAlias)),
+        ("type.parameter", Kind(K::TypeParameter)),
+        ("variable.val", Kind(K::Val)),
+        ("variable.var", Kind(K::Var)),
+        ("variable.local", Kind(K::LocalVariable)),
+        ("variable.pattern", Kind(K::PatternVariable)),
+        ("parameter.implicit", Kind(K::ImplicitParameter)),
+        ("comment.documentation.tag", Kind(K::DocCommentTag)),
     ]
 };
 
+/// Capture names that only apply to one language, consulted before [`CAPTURES`].
+const SCALA_CAPTURES: &[(&str, Paint)] = {
+    use Paint::{Clear, Kind};
+    use SyntaxHighlightKind as K;
+    &[
+        // `@none` clears the string paint around interpolated identifiers (see `scala::adjust`).
+        ("none", Clear),
+        ("parameter", Kind(K::Parameter)),
+        ("parameter.implicit", Kind(K::ImplicitParameter)),
+        ("method", Kind(K::Function)),
+        ("method.call", Kind(K::FunctionCall)),
+    ]
+};
+
+fn language_captures(lang: &str) -> &'static [(&'static str, Paint)] {
+    match lang {
+        "scala" => SCALA_CAPTURES,
+        _ => &[],
+    }
+}
+
 /// The paint for a capture name: its longest prefix (on `.` boundaries) in
 /// [`CAPTURES`]. Private captures (`@__name__`) and unknown names paint nothing.
-fn paint_for(name: &str) -> Option<Paint> {
+fn paint_for(name: &str, lang: &str) -> Option<Paint> {
     if name.starts_with('_') {
         return None;
     }
+    let own = language_captures(lang);
     let mut prefix = name;
     loop {
-        if let Some((_, p)) = CAPTURES.iter().find(|(n, _)| *n == prefix) {
+        if let Some((_, p)) = own.iter().chain(CAPTURES).find(|(n, _)| *n == prefix) {
             return Some(*p);
         }
         prefix = &prefix[..prefix.rfind('.')?];
@@ -206,6 +280,16 @@ enum Check {
     Unsupported,
 }
 
+/// Language-specific pass run on the paint buffer after the query fills it.
+type Adjust = fn(&Tree, &str, &mut [u8]);
+
+fn adjust_for(lang: &str) -> Option<Adjust> {
+    match lang {
+        "scala" => Some(super::scala::adjust),
+        _ => None,
+    }
+}
+
 pub(crate) struct HighlightQuery {
     query: Query,
     /// By capture index.
@@ -213,12 +297,18 @@ pub(crate) struct HighlightQuery {
     /// By pattern index.
     checks: Vec<Vec<Check>>,
     first_wins: bool,
+    adjust: Option<Adjust>,
 }
 
 impl HighlightQuery {
-    pub(crate) fn new(language: &Language, source: &str, first_wins: bool) -> Result<Self, tree_sitter::QueryError> {
+    pub(crate) fn new(
+        language: &Language,
+        lang: &str,
+        source: &str,
+        first_wins: bool,
+    ) -> Result<Self, tree_sitter::QueryError> {
         let query = Query::new(language, source)?;
-        let paints = query.capture_names().iter().map(|n| paint_for(n)).collect();
+        let paints = query.capture_names().iter().map(|n| paint_for(n, lang)).collect();
         let checks = (0..query.pattern_count())
             .map(|i| {
                 query
@@ -239,7 +329,7 @@ impl HighlightQuery {
                     .collect()
             })
             .collect();
-        Ok(Self { query, paints, checks, first_wins })
+        Ok(Self { query, paints, checks, first_wins, adjust: adjust_for(lang) })
     }
 
     fn accepts(&self, m: &QueryMatch<'_, '_>, text: &str) -> bool {
@@ -305,7 +395,12 @@ fn lua_pattern_to_regex(pat: &str) -> String {
 }
 
 /// Byte value for "no colour" in the paint buffer; kinds are `1 + index`.
-const NONE: u8 = 0;
+pub(super) const NONE: u8 = 0;
+
+/// The paint buffer byte for a kind.
+pub(super) fn kind_value(kind: SyntaxHighlightKind) -> u8 {
+    1 + kind as u8
+}
 
 /// `[from, to, kind]` UTF-16 triples for `text`; see [`SyntaxHighlights::data`].
 pub(crate) fn highlights(q: &HighlightQuery, tree: &Tree, text: &str) -> Vec<u32> {
@@ -333,10 +428,13 @@ pub(crate) fn highlights(q: &HighlightQuery, tree: &Tree, text: &str) -> Vec<u32
     let mut painted = vec![NONE; text.len()];
     for &(_, _, start, end, paint) in &captures {
         let v = match paint {
-            Paint::Kind(k) => 1 + k as u8,
+            Paint::Kind(k) => kind_value(k),
             Paint::Clear => NONE,
         };
         painted[start..end].fill(v);
+    }
+    if let Some(adjust) = q.adjust {
+        adjust(tree, text, &mut painted);
     }
 
     let lines = LineIndex::new(text);
@@ -363,17 +461,24 @@ mod tests {
     #[test]
     fn capture_names_fold_to_the_longest_known_prefix() {
         use SyntaxHighlightKind as K;
-        assert_eq!(paint_for("keyword.function"), Some(Paint::Kind(K::Keyword)));
-        assert_eq!(paint_for("string.special.symbol"), Some(Paint::Kind(K::Atom)));
-        assert_eq!(paint_for("string.special.path"), Some(Paint::Kind(K::StringSpecial)));
-        assert_eq!(paint_for("comment.doc.__attribute__"), Some(Paint::Kind(K::DocComment)));
-        assert_eq!(paint_for("punctuation.bracket"), Some(Paint::Kind(K::Punctuation)));
-        assert_eq!(paint_for("parameter.kotlin"), Some(Paint::Kind(K::Parameter)));
-        assert_eq!(paint_for("parameter"), Some(Paint::Kind(K::Variable)));
-        assert_eq!(paint_for("variable.parameter"), Some(Paint::Kind(K::Variable)));
-        assert_eq!(paint_for("embedded"), Some(Paint::Clear));
-        assert_eq!(paint_for("__name__"), None);
-        assert_eq!(paint_for("spell"), None);
+        assert_eq!(paint_for("keyword.function", ""), Some(Paint::Kind(K::Keyword)));
+        assert_eq!(paint_for("string.special.symbol", ""), Some(Paint::Kind(K::Atom)));
+        assert_eq!(paint_for("string.special.path", ""), Some(Paint::Kind(K::StringSpecial)));
+        assert_eq!(paint_for("comment.doc.__attribute__", ""), Some(Paint::Kind(K::DocComment)));
+        assert_eq!(paint_for("punctuation.bracket", ""), Some(Paint::Kind(K::Punctuation)));
+        assert_eq!(paint_for("parameter.kotlin", ""), Some(Paint::Kind(K::Parameter)));
+        assert_eq!(paint_for("parameter", ""), Some(Paint::Kind(K::Variable)));
+        assert_eq!(paint_for("parameter", "scala"), Some(Paint::Kind(K::Parameter)));
+        assert_eq!(paint_for("parameter.implicit", "scala"), Some(Paint::Kind(K::ImplicitParameter)));
+        assert_eq!(paint_for("variable.parameter", ""), Some(Paint::Kind(K::Variable)));
+        assert_eq!(paint_for("embedded", ""), Some(Paint::Clear));
+        assert_eq!(paint_for("__name__", ""), None);
+        assert_eq!(paint_for("spell", ""), None);
+        assert_eq!(paint_for("type.class", ""), Some(Paint::Kind(K::Class)));
+        assert_eq!(paint_for("type.enum.entry", ""), Some(Paint::Kind(K::EnumEntry)));
+        assert_eq!(paint_for("type.enum", ""), Some(Paint::Kind(K::Enum)));
+        assert_eq!(paint_for("variable.pattern", ""), Some(Paint::Kind(K::PatternVariable)));
+        assert_eq!(paint_for("comment.documentation.tag", ""), Some(Paint::Kind(K::DocCommentTag)));
     }
 
     /// `(text, kind)` of every highlighted range.
@@ -495,32 +600,73 @@ mod tests {
         assert_eq!(kind("// hi"), Some(K::Comment));
         assert_eq!(kind("package"), Some(K::Keyword));
         assert_eq!(kind("class"), Some(K::Keyword));
-        assert_eq!(kind("Greeter"), Some(K::Type));
+        assert_eq!(kind("Greeter"), Some(K::Class));
         assert_eq!(kind("String"), Some(K::Type));
-        assert_eq!(kind("name"), Some(K::Variable));
+        assert_eq!(kind("name"), Some(K::Parameter));
         assert_eq!(kind("val"), Some(K::Keyword));
-        assert_eq!(kind("greeting"), Some(K::Variable));
+        assert_eq!(kind("greeting"), Some(K::Val));
         assert_eq!(kind("\"hello\""), Some(K::String));
         assert_eq!(kind("def"), Some(K::Keyword));
-        assert_eq!(kind("greet"), Some(K::FunctionCall));
-        assert_eq!(kind("prefix"), Some(K::Variable));
+        // Method declarations use the declaration colour; calls use the call colour.
+        assert_eq!(kind("greet"), Some(K::Function));
+        assert_eq!(kind("prefix"), Some(K::Parameter));
         assert_eq!(kind("object"), Some(K::Keyword));
-        assert_eq!(kind("Main"), Some(K::Type));
-        assert_eq!(kind("main"), Some(K::FunctionCall));
-        assert_eq!(kind("args"), Some(K::Variable));
+        assert_eq!(kind("Main"), Some(K::Object));
+        assert_eq!(kind("main"), Some(K::Function));
+        assert_eq!(kind("args"), Some(K::Parameter));
         assert_eq!(kind("Array"), Some(K::Type));
         assert_eq!(kind("Unit"), Some(K::Type));
         assert_eq!(kind("println"), Some(K::FunctionCall));
-        // Interpolated string: the interpolator is a call, `$` punctuation; the inner
-        // identifier keeps the outer string colour (its `@none` capture paints nothing).
+        // Interpolated string: the interpolator is a call, `$` punctuation and the
+        // interpolated identifier a variable (not string-coloured).
         assert_eq!(kind("s"), Some(K::FunctionCall));
         assert_eq!(kind("$"), Some(K::Punctuation));
-        // The interpolated identifier's span runs to the closing quote: `$greeting"` is one
-        // String-coloured range (the engine clears a capture only on `@embedded`).
-        let interpolated_tail: Option<K> = kind("greeting\"");
-        assert_eq!(interpolated_tail, Some(K::String));
+        // The interpolated reference is a variable; the declaration above keeps its Val colour.
+        assert!(got.iter().any(|(text, kind)| text == "greeting" && *kind == K::Variable), "{got:?}");
         assert_eq!(kind("42"), Some(K::Number));
         // Sorted and non-overlapping.
+        assert!(sorted_non_overlapping("scala", src));
+    }
+
+    #[test]
+    fn scala_syntax_roles_docs_patterns_and_interpolations() {
+        use SyntaxHighlightKind as K;
+        let src = "package demo.app\n/** Docs @param name the name @return the result */\nclass Box[+A](val value: A) {\n  private var cache: Map[String, A] = Map.empty\n  def get[B >: A](implicit ctx: Context, name: String): Option[B] = {\n    val local = name\n    cache.get(name) match {\n      case Some(v) => Some(v)\n      case _ => None\n    }\n  }\n  type Alias = A\n}\ntrait Named\nenum Color { case Red, Green }\nobject Main {\n  def main(args: Array[String]): Unit = {\n    val box = new Box(1)\n    println(s\"value=$local ${box.get(\"x\")} \\n\")\n  }\n}\n";
+        let got = spans("scala", src);
+        for (text, expected) in [
+            ("/** Docs ", K::DocComment),
+            ("@param", K::DocCommentTag),
+            ("@return", K::DocCommentTag),
+            ("Box", K::Class),
+            ("A", K::TypeParameter),
+            ("value", K::Parameter),
+            ("var", K::Keyword),
+            ("cache", K::Var),
+            ("get", K::Function),
+            ("B", K::TypeParameter),
+            ("name", K::ImplicitParameter),
+            ("ctx", K::ImplicitParameter),
+            ("local", K::LocalVariable),
+            ("v", K::PatternVariable),
+            ("_", K::PatternVariable),
+            ("Alias", K::TypeAlias),
+            ("Named", K::Trait),
+            ("Color", K::Enum),
+            ("Red", K::EnumEntry),
+            ("Green", K::EnumEntry),
+            ("Main", K::Object),
+            ("box", K::LocalVariable),
+            ("\\n", K::Escape),
+        ] {
+            assert!(
+                got.iter().any(|(word, kind)| word == text && *kind == expected),
+                "missing {text}: {expected:?} in {got:?}"
+            );
+        }
+        // Calls inside `${…}` keep their own colours; the interpolated variable is not a string.
+        assert!(got.contains(&("get".to_owned(), K::FunctionCall)), "{got:?}");
+        assert!(got.contains(&("\"x\"".to_owned(), K::String)), "{got:?}");
+        assert!(got.contains(&("local".to_owned(), K::LocalVariable)), "{got:?}");
         assert!(sorted_non_overlapping("scala", src));
     }
 
@@ -708,7 +854,7 @@ mod tests {
         for spec in super::super::grammars::SPECS {
             if let Some(h) = &spec.highlights {
                 let lang = Language::new(spec.language);
-                if let Err(e) = HighlightQuery::new(&lang, h.query, h.first_wins) {
+                if let Err(e) = HighlightQuery::new(&lang, spec.name, h.query, h.first_wins) {
                     panic!("{}: {e}", spec.name);
                 }
             }

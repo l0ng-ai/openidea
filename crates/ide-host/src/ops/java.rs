@@ -43,7 +43,7 @@ fn javac_encoding_from_defaults(
     canonical_root: &Path,
     path: &Path,
 ) -> String {
-    let target = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let target = ide_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let configured = defaults.configured_encoding_for(&target);
     let label = match configured.source {
         ide_workspace::file_defaults::EncodingSource::Global => defaults.project_encoding_for(canonical_root).label,
@@ -54,7 +54,7 @@ fn javac_encoding_from_defaults(
 
 #[cfg(test)]
 pub(super) fn javac_encoding_for(root: &Path, settings: &Settings, path: &Path) -> String {
-    let canonical_root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let canonical_root = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let defaults = ide_workspace::file_defaults::FileDefaults::from_settings(settings, Some(&canonical_root));
     javac_encoding_from_defaults(&defaults, &canonical_root, path)
 }
@@ -412,7 +412,7 @@ impl ServiceBuild<'_> {
                 .or_else(|| ide_sdk::java::pick_jdk(&ide_sdk::java::installed_jdks(), release).cloned())
                 .map(|jdk| jdk.home)
         };
-        let canonical_root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let canonical_root = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         let file_defaults = ide_workspace::file_defaults::FileDefaults::from_settings(settings, Some(&canonical_root));
         let fallback_encoding = |path: &Path| Some(javac_encoding_from_defaults(&file_defaults, &canonical_root, path));
         let version = ide_sdk::java::java_build_version();
@@ -1373,7 +1373,7 @@ mod tests {
     #[test]
     fn library_groups_skip_excluded_folders() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         for dir in ["", "scratch/clone"] {
             std::fs::create_dir_all(root.join(dir).join("node_modules/dep")).unwrap();
             std::fs::write(root.join(dir).join("package.json"), r#"{"dependencies":{"dep":"1"}}"#).unwrap();
@@ -1399,7 +1399,7 @@ mod tests {
     #[test]
     fn library_groups_match_exclude_globs_like_the_index() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         for dir in ["app/scratch", "app/nested/scratch"] {
             std::fs::create_dir_all(root.join(dir).join("node_modules/dep")).unwrap();
             std::fs::write(root.join(dir).join("package.json"), r#"{"dependencies":{"dep":"1"}}"#).unwrap();
@@ -1481,7 +1481,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn library_constants_of_member_classes() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let (root, gradle) = (base.join("project"), base.join("gradle-home"));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(
@@ -1676,7 +1676,7 @@ mod tests {
     #[test]
     fn java_server_launch_classpath_includes_local_maven_system_jars() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let jar = ["src", "main", "resources", "lib", "offline.jar"].iter().fold(root.clone(), |p, c| p.join(c));
         std::fs::create_dir_all(jar.parent().unwrap()).unwrap();
         std::fs::write(&jar, "").unwrap();

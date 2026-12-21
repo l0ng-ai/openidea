@@ -388,7 +388,7 @@ fn cache_classpath(path: &Path, cached: &CachedClasspath) -> IdeResult<()> {
 fn classpath_entries_exist(root: &Path, classpath: &str) -> bool {
     // Temp directories on macOS are commonly reached through `/var`, while Maven
     // reports the canonical `/private/var` path. Compare against both spellings.
-    let canonical_root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let canonical_root = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     std::env::split_paths(classpath).all(|entry| {
         entry.exists()
             || ((entry.starts_with(root) || entry.starts_with(&canonical_root))
@@ -884,7 +884,7 @@ done
     #[test]
     fn target_finds_the_owning_module_and_the_test_scope() {
         let dir = tempfile::tempdir().unwrap();
-        let root_buf = dunce::canonicalize(dir.path()).unwrap();
+        let root_buf = ide_core::canonicalize(dir.path()).unwrap();
         let root = root_buf.as_path();
         let model = fixture(root);
         let main = single_file_target(root, &model, &root.join("app/src/main/java/demo/Main.java")).unwrap();
@@ -899,7 +899,7 @@ done
     #[test]
     fn javac_reads_sources_in_the_encoding_of_the_module_pom() {
         let dir = tempfile::tempdir().unwrap();
-        let root_buf = dunce::canonicalize(dir.path()).unwrap();
+        let root_buf = ide_core::canonicalize(dir.path()).unwrap();
         let root = root_buf.as_path();
         fixture(root);
         write(
@@ -921,7 +921,7 @@ done
     #[test]
     fn target_rejects_non_java_missing_and_unlinked_files() {
         let dir = tempfile::tempdir().unwrap();
-        let root_buf = dunce::canonicalize(dir.path()).unwrap();
+        let root_buf = ide_core::canonicalize(dir.path()).unwrap();
         let root = root_buf.as_path();
         let model = fixture(root);
         write(root, "app/pom.xml", "<project/>");
@@ -937,7 +937,7 @@ done
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         fixture(&root);
         let pom = fs::read_to_string(root.join("app/pom.xml")).unwrap();
         write(
@@ -986,7 +986,7 @@ done
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         fixture(&root);
         let pom = fs::read_to_string(root.join("app/pom.xml")).unwrap();
         write(
@@ -1029,7 +1029,7 @@ done
     #[test]
     fn javac_prefers_the_module_jdk_and_scopes_test_sources() {
         let dir = tempfile::tempdir().unwrap();
-        let root_buf = dunce::canonicalize(dir.path()).unwrap();
+        let root_buf = ide_core::canonicalize(dir.path()).unwrap();
         let root = root_buf.as_path();
         let model = fixture(root);
         let file = root.join("app/src/test/java/demo/MainTest.java");
@@ -1066,7 +1066,7 @@ done
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
-        let root_buf = dunce::canonicalize(dir.path()).unwrap();
+        let root_buf = ide_core::canonicalize(dir.path()).unwrap();
         let root = root_buf.as_path();
         fixture(root);
         let script = root.join("mvnw");
@@ -1117,7 +1117,7 @@ done
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
-        let root_buf = dunce::canonicalize(dir.path()).unwrap();
+        let root_buf = ide_core::canonicalize(dir.path()).unwrap();
         let root = root_buf.as_path();
         fixture(root);
         let script = root.join("mvnw");
@@ -1181,7 +1181,7 @@ done
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
-        let root_buf = dunce::canonicalize(dir.path()).unwrap();
+        let root_buf = ide_core::canonicalize(dir.path()).unwrap();
         let root = root_buf.as_path();
         fixture(root);
         let script = root.join("mvnw");
@@ -1215,7 +1215,7 @@ done
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
-        let root_buf = dunce::canonicalize(dir.path()).unwrap();
+        let root_buf = ide_core::canonicalize(dir.path()).unwrap();
         let root = root_buf.as_path();
         fixture(root);
         let script = root.join("mvnw");
@@ -1253,7 +1253,7 @@ done
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         write(
             &root,
             "pom.xml",
@@ -1313,7 +1313,7 @@ done
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
-        let root_buf = dunce::canonicalize(dir.path()).unwrap();
+        let root_buf = ide_core::canonicalize(dir.path()).unwrap();
         let root = root_buf.as_path();
         fixture(root);
         write(root, "lib/src/main/java/demo/Lib.java", "class Lib {}");
@@ -1356,7 +1356,7 @@ done
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
-        let root_buf = dunce::canonicalize(dir.path()).unwrap();
+        let root_buf = ide_core::canonicalize(dir.path()).unwrap();
         let root = root_buf.as_path();
         fixture(root);
         let script = root.join("mvnw");
@@ -1429,7 +1429,7 @@ done
     #[test]
     fn javac_step_omits_empty_classpath_and_uses_source_target_on_jdk_8() {
         let dir = tempfile::tempdir().unwrap();
-        let root_buf = dunce::canonicalize(dir.path()).unwrap();
+        let root_buf = ide_core::canonicalize(dir.path()).unwrap();
         let root = root_buf.as_path();
         let mut model = fixture(root);
         let file = root.join("app/src/main/java/demo/Main.java");
@@ -1453,7 +1453,7 @@ done
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
-        let root_buf = dunce::canonicalize(dir.path()).unwrap();
+        let root_buf = ide_core::canonicalize(dir.path()).unwrap();
         let root = root_buf.as_path();
         write(root, "settings.gradle", "include ':lib', ':app'");
         write(root, "lib/build.gradle", "plugins { id 'java' }");
@@ -1576,7 +1576,7 @@ done
     fn a_remembered_isolated_projects_failure_holds_for_the_projects_the_sync_reported() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let root_buf = dunce::canonicalize(dir.path()).unwrap();
+        let root_buf = ide_core::canonicalize(dir.path()).unwrap();
         let root = root_buf.as_path();
         // Gradle reports `:extra`, which a settings script computes and the settings parser can't see.
         write(root, "settings.gradle", "include ':app'");
@@ -1642,7 +1642,7 @@ done
         };
         const ISOLATED: &str = "org.gradle.daemon=false\norg.gradle.configuration-cache=true\norg.gradle.isolated-projects=true\norg.gradle.unsafe.isolated-projects=true\n";
         let dir = tempfile::tempdir().unwrap();
-        let root_buf = dunce::canonicalize(dir.path()).unwrap();
+        let root_buf = ide_core::canonicalize(dir.path()).unwrap();
         let root = root_buf.as_path();
         write(root, "gradle.properties", ISOLATED);
         // A reused configuration cache skips the settings script: it counts the configurations.
@@ -1748,7 +1748,7 @@ afterEvaluate { tasks.register('openideaCompileCp') { dependsOn 'sideEffect' } }
             return;
         };
         let dir = tempfile::tempdir().unwrap();
-        let root_buf = dunce::canonicalize(dir.path()).unwrap();
+        let root_buf = ide_core::canonicalize(dir.path()).unwrap();
         let root = root_buf.as_path();
         let down = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
         let port = flaky_repository(root.join("repo"), down.clone());
@@ -1838,7 +1838,7 @@ afterEvaluate { tasks.register('openideaCompileCp') { dependsOn 'sideEffect' } }
             (String::new(), "runtime"),
         ] {
             let dir = tempfile::tempdir().unwrap();
-            let root = dunce::canonicalize(dir.path()).unwrap();
+            let root = ide_core::canonicalize(dir.path()).unwrap();
             write(
                 &root,
                 "pom.xml",
@@ -1890,7 +1890,7 @@ esac
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
-        let root_buf = dunce::canonicalize(dir.path()).unwrap();
+        let root_buf = ide_core::canonicalize(dir.path()).unwrap();
         let root = root_buf.as_path();
         write(
             root,

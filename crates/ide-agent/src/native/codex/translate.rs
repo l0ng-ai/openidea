@@ -484,8 +484,13 @@ pub(super) fn user_input(prompt: &Value) -> Vec<Value> {
             "resource" => {
                 let r = b.get("resource")?;
                 let path = crate::images::uri_path(r.get("uri").and_then(Value::as_str).unwrap_or_default());
-                let text = r.get("text").and_then(Value::as_str)?;
-                Some(json!({ "type": "text", "text": format!("<file path=\"{path}\">\n{text}\n</file>") }))
+                if let Some(text) = r.get("text").and_then(Value::as_str) {
+                    Some(json!({ "type": "text", "text": format!("<file path=\"{path}\">\n{text}\n</file>") }))
+                } else if !path.is_empty() {
+                    Some(json!({ "type": "text", "text": path }))
+                } else {
+                    None
+                }
             }
             "resource_link" => {
                 Some(json!({ "type": "text", "text": crate::images::uri_path(b.get("uri")?.as_str()?) }))

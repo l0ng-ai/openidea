@@ -558,7 +558,7 @@ fn gradle_distribution_version(build_dir: &Path, command: &str) -> Option<(u32, 
     }
     let path = Path::new(command);
     let path = if path.is_absolute() { path.to_path_buf() } else { crate::exec::which(command)? };
-    let path = dunce::canonicalize(path).ok()?;
+    let path = ide_core::canonicalize(path).ok()?;
     let home = path.parent()?.parent()?;
     for lib in [home.join("lib"), home.join("libexec/lib")] {
         let Ok(entries) = std::fs::read_dir(lib) else { continue };
@@ -937,7 +937,7 @@ pub fn maven_global_settings(root: &Path, s: &Settings) -> Option<PathBuf> {
         None if root.join("mvnw").is_file() || root.join("mvnw.cmd").is_file() => return None,
         None => crate::exec::which("mvn")?,
     };
-    let mvn = dunce::canonicalize(&mvn).unwrap_or(mvn);
+    let mvn = ide_core::canonicalize(&mvn).unwrap_or(mvn);
     let file = mvn.parent()?.parent()?.join("conf").join("settings.xml");
     file.is_file().then_some(file)
 }
@@ -982,7 +982,8 @@ pub(crate) fn walk_up_to<T>(
     if server_root.starts_with(boundary) {
         return server_root.ancestors().take_while(|dir| dir.starts_with(boundary)).find_map(probe);
     }
-    if let (Ok(canon_boundary), Ok(canon_server)) = (dunce::canonicalize(boundary), dunce::canonicalize(server_root))
+    if let (Ok(canon_boundary), Ok(canon_server)) =
+        (ide_core::canonicalize(boundary), ide_core::canonicalize(server_root))
         && canon_server.starts_with(&canon_boundary)
     {
         return canon_server.ancestors().take_while(|dir| dir.starts_with(&canon_boundary)).find_map(probe);

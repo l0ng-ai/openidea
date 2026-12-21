@@ -627,6 +627,10 @@ export function DatabaseView() {
 
   const tooltip = (n: Node): string | undefined => {
     if (n.kind === "source") return n.source.comment || undefined;
+    if (n.kind === "column") {
+      const comment = st.showTableComments ? n.column.comment?.trim() : undefined;
+      return comment || undefined;
+    }
     if (n.kind !== "table") return undefined;
     const comment = st.showTableComments ? n.table.comment?.trim() : undefined;
     const size = tableSize(n);
