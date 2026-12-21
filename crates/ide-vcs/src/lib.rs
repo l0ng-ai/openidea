@@ -1146,6 +1146,14 @@ pub fn clone(
     let parent = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent)?;
     let dest = if dest.is_absolute() { dest.to_path_buf() } else { std::env::current_dir()?.join(dest) };
+    #[cfg(windows)]
+    if let Some(target) = wsl_clone_target(&dest) {
+        let args = clone_args(url, &target.dest, depth, recurse_submodules)?;
+        let mut cmd = cli::wsl_git_command(&target.distro, &target.cwd);
+        cmd.args(&args);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        return cli::run_streaming_prepared(cmd, &args, cancel, on_output);
+    }
     let dest = dest.to_string_lossy();
     // Cloning must not inherit an enclosing project's executable Git settings.
     let cwd = tempfile::tempdir()?;
@@ -1156,9 +1164,53 @@ pub fn clone(
     cli::run_streaming(cwd.path(), &args, cancel, on_output)
 }
 
+/// Where a clone into a WSL distro's share (`\\wsl.localhost\<distro>\…`) runs: that distro's
+/// git, in the Linux parent of the destination.
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct WslCloneTarget {
+    distro: String,
+    cwd: String,
+    dest: String,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn wsl_clone_target(dest: &Path) -> Option<WslCloneTarget> {
+    let wsl = ide_core::wsl::parse(dest)?;
+    if !ide_core::wsl::is_valid_distro(&wsl.distro) || wsl.path == "/" {
+        return None;
+    }
+    let cwd = match wsl.path.rsplit_once('/') {
+        Some(("", _)) | None => "/".to_owned(),
+        Some((parent, _)) => parent.to_owned(),
+    };
+    Some(WslCloneTarget { distro: wsl.distro, cwd, dest: wsl.path })
+}
+
 #[cfg(test)]
 mod clone_tests {
-    use super::clone_args;
+    use super::{WslCloneTarget, clone_args, wsl_clone_target};
+    use std::path::Path;
+
+    #[test]
+    fn a_clone_into_a_wsl_share_runs_in_that_distro() {
+        assert_eq!(
+            wsl_clone_target(Path::new(r"\\wsl.localhost\Ubuntu-24.04\home\me\code\app")),
+            Some(WslCloneTarget {
+                distro: "Ubuntu-24.04".into(),
+                cwd: "/home/me/code".into(),
+                dest: "/home/me/code/app".into(),
+            })
+        );
+        assert_eq!(
+            wsl_clone_target(Path::new("//wsl$/Debian/app")),
+            Some(WslCloneTarget { distro: "Debian".into(), cwd: "/".into(), dest: "/app".into() })
+        );
+        assert_eq!(wsl_clone_target(Path::new(r"C:\code\app")), None);
+        assert_eq!(wsl_clone_target(Path::new(r"\\server\share\app")), None);
+        assert_eq!(wsl_clone_target(Path::new(r"\\wsl.localhost\Ubuntu")), None);
+        assert_eq!(wsl_clone_target(Path::new(r"\\wsl.localhost\-x\app")), None);
+    }
 
     #[test]
     fn builds_full_and_shallow_clone_commands() {

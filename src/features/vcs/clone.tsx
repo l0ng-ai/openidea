@@ -212,8 +212,11 @@ async function openCloned(dir: string, remote = useRemote.getState().session?.ta
     });
   };
   try {
+    // A folder in a WSL distro's share is that distro's project: the remote host knows it by its Linux path.
+    const wsl = remote ? await commands.wslResolve(dir).catch(() => null) : null;
     // The phone has one window: the clone opens in it.
     if (import.meta.env.VITE_OPENIDEA_PHONE) await openProject(dir);
+    else if (wsl) await openRemoteProject(wsl.target, wsl.path);
     else if (remote) await openRemoteProject(remote, dir);
     else await executeAction("file.openProjectPath", { path: dir, onFailed: failed });
   } catch (e) {

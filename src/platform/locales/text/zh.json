@@ -6879,6 +6879,7 @@
   "Multiple sources match {name}. Set a unique SQL alias in Workspace Settings.": "名称 {name} 匹配多个数据源。请在工作区设置中指定唯一的 SQL 别名。",
   "Mute Breakpoints": "静音断点",
   "Mute breakpoints": "静音断点",
+  "Muted notifications": "已静音的通知",
   "My Commits": "我的提交",
   "My agent": "我的 Agent",
   "My code only": "仅我的代码",
