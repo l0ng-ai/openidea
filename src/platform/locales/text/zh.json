@@ -11536,6 +11536,7 @@
   "Static Website": "静态网站",
   "Static field": "静态字段",
   "Static method": "静态方法",
+  "Static method call": "静态方法调用",
   "Static notebook HTML output": "笔记本静态 HTML 输出",
   "Static scan passed: no hidden Unicode, out-of-root symlinks, shell tool grants, or executable scripts detected.": "静态扫描通过：未发现隐藏 Unicode、越界符号链接、Shell 工具授权或可执行脚本。",
   "Static security scan found {count} warnings": "静态安全扫描发现 {count} 项警告",
