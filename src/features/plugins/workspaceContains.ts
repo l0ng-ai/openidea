@@ -65,18 +65,31 @@ export async function refreshWorkspaceContains(
   }
 }
 
-/** Which of the relative `paths` the open project has. */
+/**
+ * Which of `paths` the open project has: a relative path that exists, or a `*.<extension>`
+ * pattern that an indexed file in any folder matches (case-insensitively).
+ */
 export async function projectHas(
   paths: readonly string[],
   list: (dir: string) => Promise<string[]> = listNames,
+  extensions: () => Promise<string[]> = listExtensions,
 ): Promise<Set<string>> {
   const roots = projectRoots();
-  const valid = paths.filter((p) => relativePath(`${PREFIX}${p}`) !== null);
-  const found = await Promise.all(valid.map(async (p) => [p, await existsUnder(roots, p, list)] as const));
-  return new Set(found.filter(([, ok]) => ok).map(([p]) => p));
+  const patterns = paths.filter((p) => p.startsWith("*."));
+  const valid = paths.filter((p) => !p.startsWith("*.") && relativePath(`${PREFIX}${p}`) !== null);
+  const [found, indexed] = await Promise.all([
+    Promise.all(valid.map(async (p) => [p, await existsUnder(roots, p, list)] as const)),
+    patterns.length ? extensions().catch(() => []) : [],
+  ]);
+  const have = new Set(indexed.map((e) => e.toLowerCase()));
+  return new Set([
+    ...found.filter(([, ok]) => ok).map(([p]) => p),
+    ...patterns.filter((p) => have.has(p.slice(2).toLowerCase())),
+  ]);
 }
 
 const listNames = (dir: string) => call(commands.fsReadDir(dir)).then((entries) => entries.map((e) => e.name));
+const listExtensions = () => call(commands.indexFileExtensions()).then((counts) => counts.map((c) => c.extension));
 
 const projectRoots = () => {
   const project = useProject.getState().project;

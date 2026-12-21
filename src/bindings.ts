@@ -495,7 +495,8 @@ export const commands = {
 	androidPreviewInstallEngine: (reinstall: boolean, request: RequestId, onEvent: Channel<InstallEvent>) => typedError<AndroidPreviewStatus, IdeError>(__TAURI_INVOKE("android_preview_install_engine", { reinstall, request, onEvent })),
 	/**
 	 *  Discovers Jetpack Compose `@Preview` functions (including Multipreview expansions and `@file:JvmName`)
-	 *  in a Kotlin file by compiling on demand via Gradle and scanning compiled `.class` bytecode with ASM.
+	 *  in a Kotlin file in pure Rust without spawning a JVM worker: falls back to source scanning before
+	 *  the first compile and scans compiled `.class` bytecode directly once class outputs exist.
 	 */
 	androidPreviewListPreviews: (request: RequestId, req: AndroidPreviewListRequest) => typedError<AndroidPreviewListResult, IdeError>(__TAURI_INVOKE("android_preview_list_previews", { request, req })),
 	/**
@@ -2371,8 +2372,8 @@ export const commands = {
 	 */
 	profilerGcBeforeStop: (run: RunId) => typedError<number, IdeError>(__TAURI_INVOKE("profiler_gc_before_stop", { run })),
 	/**
-	 *  Asks the JVM of `run` that records into the JFR `spec`'s file to write the recording now.
-	 *  Stop on Windows ends the process tree at once, before the JVM writes it on exit; elsewhere
+	 *  Asks the JVMs of `run` that record into the JFR `spec`'s directory to write their recordings
+	 *  now. Stop on Windows ends the process tree at once, before a JVM writes it on exit; elsewhere
 	 *  Stop lets the JVM exit and this does nothing. Returns whether the recording was written.
 	 */
 	profilerJfrDumpBeforeStop: (run: RunId, spec: ProfileSpec) => typedError<boolean, IdeError>(__TAURI_INVOKE("profiler_jfr_dump_before_stop", { run, spec })),
@@ -2931,6 +2932,12 @@ export const commands = {
 	 *  with the Maven / Gradle dependency jars of the build model.
 	 */
 	sdkProjectLibraries: (request: RequestId, onGroups: Channel<LibraryGroup[]>) => typedError<LibraryGroup[], IdeError>(__TAURI_INVOKE("sdk_project_libraries", { request, onGroups })),
+	/**
+	 *  Installs package `name`, which an unresolved import in the file `path` names, for the interpreter
+	 *  that file uses (`uv add` in a uv project, else pip); output streams through `on_output`.
+	 *  The project's Python type checkers then restart: they read installed packages when they start.
+	 */
+	sdkPythonAddPackage: (path: string, name: string, request: RequestId, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("sdk_python_add_package", { path, name, request, onOutput })),
 	/**
 	 *  Creates a Python environment and streams its output through `on_output`.
 	 *  With Pipenv, `install_packages` also installs the packages declared in the project's `Pipfile`.
@@ -14122,7 +14129,8 @@ export type IndexEntry_Deserialize = {
 	featured?: boolean,
 	/**
 	 *  Project-relative paths whose presence makes the plugin worth suggesting
-	 *  (`pom.xml`, `config/routes.rb`).
+	 *  (`pom.xml`, `config/routes.rb`), or `*.<extension>` patterns matching files
+	 *  in any folder (`*.pio`).
 	 */
 	suggest?: string[],
 };
@@ -14167,7 +14175,8 @@ export type IndexEntry_Serialize = {
 	featured: boolean,
 	/**
 	 *  Project-relative paths whose presence makes the plugin worth suggesting
-	 *  (`pom.xml`, `config/routes.rb`).
+	 *  (`pom.xml`, `config/routes.rb`), or `*.<extension>` patterns matching files
+	 *  in any folder (`*.pio`).
 	 */
 	suggest: string[],
 };
@@ -18645,10 +18654,12 @@ export type ProfileSpec =
  */
 { kind: "folded"; profiler: string; dir: IpcPath; ext: string; base: IpcPath; jvmRoot: IpcPath | null; mode: ProfileMode } | 
 /**
- *  The Java Flight Recorder recording the JVM wrote when it exited: CPU samples, or
- *  allocation samples for [`ProfileMode::Allocations`]. Class frames map to sources below `root`.
+ *  The Java Flight Recorder recordings (`*.jfr`) the JVMs wrote into `dir` when they exited:
+ *  the program's, or one per `JavaExec` task of a Gradle build, merged into one profile.
+ *  CPU samples, or allocation samples for [`ProfileMode::Allocations`]. Class frames map to
+ *  sources below `root`.
  */
-{ kind: "jfr"; file: IpcPath; root: IpcPath; mode: ProfileMode } | 
+{ kind: "jfr"; dir: IpcPath; root: IpcPath; mode: ProfileMode } | 
 /**
  *  The speedscope JSON `dotnet-trace` wrote: CPU samples of every thread. When the tracer
  *  was ended before it converted (Stop on Windows ends the process tree at once), `tracer`

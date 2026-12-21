@@ -33,6 +33,12 @@ export const scalaLocalVariable = Tag.define(t.variableName);
 export const scalaPatternVariable = Tag.define(t.variableName);
 export const scalaImplicitParameter = Tag.define(parameter);
 export const scalaDocCommentTag = Tag.define(t.docComment);
+/** JSON's punctuation and property keys: IntelliJ's JSON page colours each apart from the generic ones. */
+export const jsonBraces = Tag.define(t.brace);
+export const jsonBrackets = Tag.define(t.squareBracket);
+export const jsonColon = Tag.define(t.separator);
+export const jsonComma = Tag.define(t.separator);
+export const jsonPropertyKey = Tag.define(t.propertyName);
 
 function token(
   tag: Tag | Tag[],
@@ -117,6 +123,11 @@ export const openideaHighlightStyle = HighlightStyle.define([
     bold: "var(--fw-code, 400)",
     effect: "var(--syn-doc-comment-tag-effect, none)",
   }),
+  token(jsonBraces, "json-braces", { color: "punct" }),
+  token(jsonBrackets, "json-brackets", { color: "punct" }),
+  token(jsonColon, "json-colon", { color: "punct" }),
+  token(jsonComma, "json-comma", { color: "punct" }),
+  token(jsonPropertyKey, "json-property-key", { color: "property" }),
   // `<!doctype>` is a sub-tag of `meta`; PyCharm leaves the XML prologue as plain text.
   { tag: t.documentMeta, color: "var(--fg-editor)" },
   token([t.constant(t.variableName), t.atom, t.special(t.variableName)], "constant", { italic: "italic" }),

@@ -58,6 +58,7 @@ mod plugin_diagnostics;
 mod plugin_hover;
 mod plugin_indexing;
 mod plugin_inlay_hints;
+mod plugin_inline_completion;
 mod plugin_input_method;
 mod plugin_language_features;
 mod plugin_merge_editor;

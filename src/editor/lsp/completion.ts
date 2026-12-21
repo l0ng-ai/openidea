@@ -11,20 +11,21 @@ import {
   autocompletion,
   closeCompletion,
   completeFromList,
+  CompletionContext,
   completionStatus,
   currentCompletions,
   moveCompletionSelection,
   pickedCompletion,
   selectedCompletion,
+  selectedCompletionIndex,
   startCompletion,
   type Completion,
-  type CompletionContext,
   type CompletionInfo,
   type CompletionResult,
   type CompletionSource,
 } from "@codemirror/autocomplete";
 import { syntaxTree } from "@codemirror/language";
-import { EditorSelection, EditorState, Prec, StateEffect, StateField, type Text } from "@codemirror/state";
+import { EditorSelection, EditorState, Prec, StateEffect, StateField, Transaction, type Text } from "@codemirror/state";
 import type { SyntaxNode } from "@lezer/common";
 import {
   EditorView,
@@ -65,7 +66,7 @@ import { iconNode } from "@/ui/iconNode";
 import { parameterInfoOrLeave, triggerSignatureHelp } from "./signature";
 import { featureBackoff } from "./availability";
 import { pathCompletionSource, pathContext, pathLike } from "./fileReferences";
-import { cssVariablePrefix, cssVariableSource, STYLESHEETS, type VariableOption } from "./cssVariables";
+import { cssVariablePrefixAt, cssVariableSource, type VariableOption } from "./cssVariables";
 import { javaDeclarationAt, variableNameSource } from "./variableNames";
 import { editorPrefs } from "@/platform/editorSettings";
 import { tx } from "@/platform/i18n";
@@ -851,17 +852,9 @@ function cancelInflight() {
   inflight = null;
 }
 
-/** Inside a stylesheet's `var(`, where `cssVariableSource` lists the project's custom properties instead of the server or the document's words. */
-function inVarCall(ctx: CompletionContext): boolean {
-  const language = ctx.state.facet(lspDoc)?.language ?? "";
-  if (!STYLESHEETS.has(language) || !isTauri()) return false;
-  const line = ctx.state.doc.lineAt(ctx.pos);
-  return cssVariablePrefix(line.text.slice(0, ctx.pos - line.from)) !== null;
-}
-
 /** Language-data completion sources (keywords etc.), used when no server answers. */
 async function fallback(ctx: CompletionContext): Promise<CompletionResult | null> {
-  if (inVarCall(ctx)) return null;
+  if (cssVariablePrefixAt(ctx) !== null) return null;
   const sources = ctx.state.languageDataAt<CompletionSource | readonly (string | Completion)[]>(
     "autocomplete",
     ctx.pos,
@@ -1021,7 +1014,7 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
       ? list.items.filter((it) => matchesCase(it.filterText ?? it.label, typed, prefs.caseSensitivity))
       : list.items,
   );
-  if (inVarCall(ctx)) items = items.filter((it) => !it.label.startsWith("--"));
+  if (cssVariablePrefixAt(ctx) !== null) items = items.filter((it) => !it.label.startsWith("--"));
   const pruned = pruneItems(items, typed);
   items = [...pruned.items];
   // A server snippet named like a keyword it also lists (jdtls `interface`, `class`, `enum` declaration
@@ -1035,7 +1028,7 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
     const names = new Set(own?.options.map((o) => o.label));
     if (names.size) items = items.filter((it) => it.kind !== "snippet" || !names.has(it.label));
   }
-  return {
+  const result: CompletionResult = {
     from: completionFrom,
     options: items.map((item) => {
       const option = makeCompletion(item, req);
@@ -1045,11 +1038,82 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
     }),
     // "All letters" must re-check case on every keystroke; Smart Type resolved only what matched the typed letters.
     validFor:
-      list.isIncomplete || (prefs.matchCase && prefs.caseSensitivity === "all") || (smart && typed)
+      (prefs.matchCase && prefs.caseSensitivity === "all") || (smart && typed)
         ? undefined
         : completionValidFor(items, pruned.prunedBy),
     filter: true,
   };
+  if (list.isIncomplete && result.validFor) incompleteResults.add(result);
+  return result;
+}
+
+// ---------------------------------------------------------------------------
+// Incomplete lists
+
+/**
+ * Lists the server marked incomplete (kotlin-lsp and basedpyright always do, jdtls for a short
+ * prefix). Typing on in the word filters the list on screen at once and asks the server again for
+ * what is typed by then; its answer replaces the list. Without this, every answer that arrives after
+ * the next keystroke is dropped and asked for again, and nothing shows until typing pauses.
+ */
+const incompleteResults = new WeakSet<CompletionResult>();
+
+/** The server asked again for one document and caret; `fresh` holds its answer until the list takes it. */
+interface Refresh {
+  doc: Text;
+  pos: number;
+  fresh?: CompletionResult;
+}
+
+const refreshes = new WeakMap<EditorView, Refresh>();
+
+function refreshing(
+  result: CompletionResult,
+  view: EditorView,
+  explicit: boolean,
+  source: CompletionSource,
+): CompletionResult {
+  const { update } = result;
+  return {
+    ...result,
+    update: (current, from, to, ctx) => {
+      const refresh = refreshes.get(view);
+      if (refresh?.fresh && refresh.doc === ctx.state.doc && refresh.pos === ctx.pos) {
+        const { fresh } = refresh;
+        refresh.fresh = undefined;
+        return fresh;
+      }
+      const next = update?.(current, from, to, ctx);
+      if (!next) return null;
+      setTimeout(() => askAgain(view, explicit, source), 0);
+      return refreshing(next, view, explicit, source);
+    },
+  };
+}
+
+/** Asks the server again for the editor's current text, unless already asked for it. */
+function askAgain(view: EditorView, explicit: boolean, source: CompletionSource) {
+  const { state } = view;
+  const pos = state.selection.main.head;
+  const asked = refreshes.get(view);
+  if (asked && asked.doc === state.doc && asked.pos === pos) return;
+  if (!completionStatus(state)) return;
+  const refresh: Refresh = { doc: state.doc, pos };
+  refreshes.set(view, refresh);
+  const current = () =>
+    refreshes.get(view) === refresh && view.state.doc === refresh.doc && view.state.selection.main.head === pos;
+  void Promise.resolve(source(new CompletionContext(state, pos, explicit, view))).then(
+    (result) => {
+      // A newer keystroke asks again; a lookup the user moved through keeps its selection; a failed
+      // request keeps the list on screen.
+      if (!result || !current() || !view.dom.isConnected || view.composing) return;
+      if (!completionStatus(view.state) || (selectedCompletionIndex(view.state) ?? 0) > 0) return;
+      refresh.fresh = result;
+      // A typing transaction with no change makes the list consult `update`, which hands it over.
+      view.dispatch({ annotations: [Transaction.userEvent.of("input.type"), Transaction.addToHistory.of(false)] });
+    },
+    () => {},
+  );
 }
 
 /**
@@ -1356,7 +1420,7 @@ function inEmbedded(ctx: CompletionContext): boolean {
 
 /** Show suggestions as you type: sources only answer explicit requests when it is off. */
 function gated(source: CompletionSource, exact = false): CompletionSource {
-  return (ctx) => {
+  const gatedSelf: CompletionSource = (ctx) => {
     if (ctx.explicit && ctx.view) explicitLookups.add(ctx.view);
     if (ctx.state.field(smartLookup, false) && source !== claimingLspSource) return null;
     const only = exclusiveSource(ctx);
@@ -1368,8 +1432,14 @@ function gated(source: CompletionSource, exact = false): CompletionSource {
     if (!ctx.explicit && (!editorPrefs().completion.autoPopup || inplaceRenameActive(ctx.state))) return null;
     const sort = editorPrefs().completion.sortAlphabetically ? sortAlphabetically : sortByNearest;
     if (source === contributedSource) return contributedItems(ctx, exact, sort);
-    return Promise.resolve(source(ctx)).then((r) => r && sort(r, ctx.state.sliceDoc(r.from, r.to ?? ctx.pos)));
+    return Promise.resolve(source(ctx)).then((r) => {
+      if (!r) return r;
+      const sorted = sort(r, ctx.state.sliceDoc(r.from, r.to ?? ctx.pos));
+      if (!incompleteResults.has(r)) return sorted;
+      return ctx.view ? refreshing(sorted, ctx.view, ctx.explicit, gatedSelf) : { ...sorted, update: undefined };
+    });
   };
+  return gatedSelf;
 }
 
 // ---------------------------------------------------------------------------
