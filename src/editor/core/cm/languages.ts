@@ -623,11 +623,25 @@ const AFTER_ANNOTATION = /^(?:\s|\/\/[^\n]*|\/\*(?:[^*]|\*(?!\/))*\*\/)*$/;
 
 const memberContinuation = continuedIndent({ except: /^\{/ });
 
+/** Whether `cx.pos` is inside a text block's content, closed or not (`literalBounds` in javaInjections.ts). */
+function inTextBlock(cx: TreeIndentContext): boolean {
+  // The outer tree: a `// language=` injection mounted over the block hides TextBlock from resolveInner.
+  for (let n: SyntaxNode | null = cx.node.resolve(cx.pos, -1); n && n !== cx.node; n = n.parent) {
+    if (n.name === "TextBlock") {
+      const raw = cx.state.sliceDoc(n.from, n.to);
+      const closed = raw.length >= 6 && raw.endsWith('"""');
+      return n.from + 3 <= cx.pos && cx.pos <= (closed ? n.to - 3 : n.to);
+    }
+    // `"""` with no line break after it yet parses as `""` and an error quote.
+    if (n.type.isError && cx.state.sliceDoc(n.from - 2, n.from + 1) === '"""') return true;
+  }
+  return false;
+}
+
 /** A member's annotations are part of its declaration; the line after one starts the member, not a continuation. */
 function javaMemberIndent(cx: TreeIndentContext): number | null {
   // A text block's lines are its content: the stock rules leave them alone.
-  for (let n: SyntaxNode | null = cx.node.resolveInner(cx.pos, -1); n && n !== cx.node; n = n.parent)
-    if (n.name === "TextBlock" && n.from < cx.pos && cx.pos < n.to) return cx.continue();
+  if (inTextBlock(cx)) return cx.continue();
   for (let mod = cx.node.getChild("Modifiers")?.firstChild; mod; mod = mod.nextSibling)
     if (
       (mod.name === "Annotation" || mod.name === "MarkerAnnotation") &&

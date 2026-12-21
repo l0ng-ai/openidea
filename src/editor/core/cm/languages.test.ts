@@ -747,7 +747,33 @@ describe("language modes", () => {
     expect(getIndentation(new IndentContext(midState, { simulateBreak: at }), at)).toBe(8);
     // Two block comments do not hide the code between them.
     expect(enter("class A {\n    @A /* note */\n    int x = /* units */")).toBe(8);
-    // A text block's content is left as the stock rules indent it.
+    // A text block's content, closed or not, keeps the stock indentation.
+    const reindent = (doc: string, line: number) => {
+      const state = EditorState.create({ doc, extensions: [support!, indentUnit.of("    ")] });
+      return getIndentation(state, state.doc.line(line).from);
+    };
+    const breakAt = (doc: string, pos: number) => {
+      const state = EditorState.create({ doc, extensions: [support!, indentUnit.of("    ")] });
+      return getIndentation(new IndentContext(state, { simulateBreak: pos }), pos);
+    };
+    expect(enter('class A {\n    String s = """\n        abc')).toBe(4);
+    expect(reindent('class A {\n    String s = """\n        abc\n', 4)).toBe(4);
+    expect(enter('interface I {\n    String S = """\n        ab')).toBe(4);
+    expect(enter('class A {\n    Supplier<String> s = () -> """\n        ab')).toBe(4);
+    expect(enter('class A {\n    String s = """')).toBe(4);
+    const open = 'class A {\n    String s = """;\n    int y;\n}';
+    expect(breakAt(open, open.indexOf('""";') + 3)).toBe(4);
+    const sql = 'class A {\n    // language=sql\n    String s = """\n        select x\n        """;\n}';
+    expect(breakAt(sql, sql.indexOf("select x") + 8)).toBe(4);
+    expect(reindent(sql, 4)).toBe(4);
+    expect(enter('class A {\n    // language=sql\n    String s = """\n        select x')).toBe(4);
+    const closed = 'class A {\n    String s = """\n        abcdef\n        """;\n}';
+    for (const pos of [closed.indexOf('"""') + 3, closed.indexOf("def"), closed.lastIndexOf('"""')])
+      expect(breakAt(closed, pos), String(pos)).toBe(4);
+    expect([3, 4].map((line) => reindent(closed, line))).toEqual([4, 4]);
+    // After the closing quotes the declaration continues as usual.
+    expect(breakAt(closed, closed.lastIndexOf(";"))).toBe(8);
+    expect(enter('class A {\n    String s = """\n        a\n        """ +')).toBe(8);
     const block = 'class A {\n    String s = """\n    abcdef\n    """;\n}';
     const view = new EditorView({
       state: EditorState.create({
