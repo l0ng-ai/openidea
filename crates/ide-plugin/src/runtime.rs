@@ -405,6 +405,7 @@ pub trait HostApi: Send + Sync {
         timeout: Duration,
     ) -> Result<(), HostError>;
     /// Register the session before presenting it as an activation reply or a standalone event.
+    /// A `standalone` review of a key, path and diff already open in `client` gets its session back.
     fn register_diff_review(
         &self,
         client: &str,
@@ -412,6 +413,7 @@ pub trait HostApi: Send + Sync {
         key: String,
         path: &str,
         review: &crate::DiffReview,
+        standalone: bool,
     ) -> Result<String, HostError>;
     fn show_diff_review(
         &self,
