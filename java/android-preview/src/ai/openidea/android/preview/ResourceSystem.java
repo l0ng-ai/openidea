@@ -75,7 +75,14 @@ public final class ResourceSystem {
     private static final ILogger LOGGER = NullLogger.getLogger();
 
     private final Path frameworkResDir;
-    private final Map<String, ResourceTable> frameworkCacheByLang = new HashMap<>();
+    /** Parsed framework tables per language; bounded so switching locales cannot grow it forever. */
+    private static final int FRAMEWORK_CACHE_LIMIT = 2;
+    private final Map<String, ResourceTable> frameworkCacheByLang = new java.util.LinkedHashMap<>(4, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, ResourceTable> eldest) {
+            return size() > FRAMEWORK_CACHE_LIMIT;
+        }
+    };
     private Map<String, Map<String, Integer>> enumValueMap;
 
     public ResourceSystem(Path frameworkResJar, Path unpackRoot) throws IOException {
@@ -298,10 +305,11 @@ public final class ResourceSystem {
         frameworkSet.addSource(frameworkResDir.toFile());
         frameworkSet.loadFromFiles(LOGGER);
 
+        // The merger and resource set are the heavy intermediate objects: they are kept in local
+        // variables so only the resulting ResourceTable outlives this method.
+        ResourceTable table = new ResourceTable();
         ResourceMerger merger = new ResourceMerger(0);
         merger.addDataSet(frameworkSet);
-
-        ResourceTable table = new ResourceTable();
         ResourceRepositories.updateTableFromMerger(merger, table);
         frameworkCacheByLang.put(langKey, table);
         System.err.println("[preview] Loaded framework resources for lang=" + langKey

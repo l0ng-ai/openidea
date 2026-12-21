@@ -15,7 +15,10 @@ import java.util.List;
 import java.util.Set;
 import java.util.zip.ZipFile;
 import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.commons.ClassRemapper;
 import org.objectweb.asm.commons.Remapper;
 
@@ -43,6 +46,7 @@ public final class ProjectClassLoader extends URLClassLoader {
         "com.android.resources.",
         "dalvik.",
         "libcore.",
+        "ai.openidea.android.preview.",
     };
 
     private final List<Path> acceptedEntries;
@@ -207,8 +211,17 @@ public final class ProjectClassLoader extends URLClassLoader {
         }
     }
 
+    private static final String PREVIEW_ANIMATION_CLOCK_CLASS =
+            "androidx.compose.ui.tooling.animation.PreviewAnimationClock";
+
     @Override
     protected Class<?> findClass(String name) throws ClassNotFoundException {
+        if (PREVIEW_ANIMATION_CLOCK_CLASS.equals(name)) {
+            Class<?> instrumented = defineInstrumentedPreviewAnimationClock(name);
+            if (instrumented != null) {
+                return instrumented;
+            }
+        }
         try {
             return super.findClass(name);
         } catch (ClassNotFoundException e) {
@@ -219,6 +232,56 @@ public final class ProjectClassLoader extends URLClassLoader {
                 }
             }
             throw e;
+        }
+    }
+
+    /**
+     * Instruments {@code PreviewAnimationClock.notifySubscribe/notifyUnsubscribe} with ASM so
+     * subscribed Compose animations are forwarded to {@link AnimationHook}.
+     */
+    private Class<?> defineInstrumentedPreviewAnimationClock(String name) {
+        String resource = name.replace('.', '/') + ".class";
+        URL url = findResource(resource);
+        if (url == null) {
+            return null;
+        }
+        try (InputStream in = url.openStream()) {
+            ClassReader reader = new ClassReader(in);
+            ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+            ClassVisitor cv = new ClassVisitor(Opcodes.ASM9, writer) {
+                @Override
+                public MethodVisitor visitMethod(
+                        int access, String methodName, String descriptor, String signature, String[] exceptions) {
+                    MethodVisitor mv = super.visitMethod(access, methodName, descriptor, signature, exceptions);
+                    boolean isSubscribe = "notifySubscribe".equals(methodName);
+                    boolean isUnsubscribe = "notifyUnsubscribe".equals(methodName);
+                    if (!isSubscribe && !isUnsubscribe) {
+                        return mv;
+                    }
+                    String hookMethod = isSubscribe ? "onSubscribe" : "onUnsubscribe";
+                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                        @Override
+                        public void visitCode() {
+                            super.visitCode();
+                            mv.visitVarInsn(Opcodes.ALOAD, 0);
+                            mv.visitVarInsn(Opcodes.ALOAD, 1);
+                            mv.visitMethodInsn(
+                                    Opcodes.INVOKESTATIC,
+                                    "ai/openidea/android/preview/AnimationHook",
+                                    hookMethod,
+                                    "(Ljava/lang/Object;Ljava/lang/Object;)V",
+                                    false);
+                        }
+                    };
+                }
+            };
+            reader.accept(cv, 0);
+            byte[] bytes = writer.toByteArray();
+            System.err.println("[preview] ASM-instrumented " + PREVIEW_ANIMATION_CLOCK_CLASS);
+            return defineClass(name, bytes, 0, bytes.length);
+        } catch (Throwable t) {
+            System.err.println("[preview] Failed to instrument PreviewAnimationClock: " + t);
+            return null;
         }
     }
 

@@ -522,6 +522,7 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::PlotAdded { .. }
         | IdeEvent::ProjectTrustChanged { .. }
         | IdeEvent::AndroidSdkChanged { .. }
+        | IdeEvent::AndroidPreviewAnimation { .. }
         | IdeEvent::Direnv { .. }
         | IdeEvent::FlutterDevices { .. }
         | IdeEvent::UnityEditor { .. }

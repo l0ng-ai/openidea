@@ -4468,7 +4468,9 @@ dependencies = [
 name = "ide-android-preview"
 version = "0.1.62"
 dependencies = [
+ "base64 0.22.1",
  "dunce",
+ "flate2",
  "hex",
  "ide-build",
  "ide-core",

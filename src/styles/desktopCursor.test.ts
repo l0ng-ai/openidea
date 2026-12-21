@@ -49,6 +49,9 @@ const POINTER_OWNERS = new Set(
       ["src/features/settings/dialog/SettingsDialog.module.css", ".reset"],
       ["src/features/settings/languages/Sdk.module.css", ".psDialogReset"],
       ["src/features/vcs/CommitView.module.css", ".inspectionFix"],
+      ["src/features/android-preview/AndroidPreview.module.css", ".zoomBtn"],
+      ["src/features/android-preview/AndroidPreview.module.css", ".staticInspectWrapClickable"],
+      ["src/features/android-preview/AndroidPreview.module.css", ".interactiveFrame"],
       ["src/workbench/Notifications.module.css", ".clear"],
       ["src/features/vcs/inlineBlame.ts", '.cm-vcs-inline-blame-inner[role="button"]'],
     ] as Array<[string, string]>
@@ -104,8 +107,8 @@ it("keeps the hand cursor limited to links, link-styled text and clickable gutte
       for (let line = 0; line < lines.length; line++) {
         for (const match of lines[line]!.matchAll(/cursor\s*:\s*["']?pointer["']?/gi)) {
           const owner = ownerAt(lines, line, match.index);
-          if (!pointerOwner(file.slice(ROOT.length + 1), owner))
-            offenders.push(`${file.slice(ROOT.length + 1)}:${line + 1} (${owner})`);
+          if (!pointerOwner(file.slice(ROOT.length + 1).replaceAll("\\", "/"), owner))
+            offenders.push(`${file.slice(ROOT.length + 1).replaceAll("\\", "/")}:${line + 1} (${owner})`);
         }
       }
     }

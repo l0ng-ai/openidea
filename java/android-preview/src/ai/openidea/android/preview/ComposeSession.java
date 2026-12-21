@@ -7,9 +7,12 @@ import com.android.ide.common.rendering.api.ViewInfo;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -33,6 +36,43 @@ public final class ComposeSession {
             this.widthDp = widthDp;
             this.heightDp = heightDp;
             this.densityDpi = densityDpi;
+        }
+    }
+
+    /**
+     * Flattened Compose UI tooling ViewInfo node carrying pixel bounds in the rendered image
+     * and source file/line metadata for hover inspection and click-to-navigate.
+     */
+    public static final class InspectViewInfo {
+        public final String name;
+        public final String fileName;
+        public final int lineNumber;
+        public final int packageHash;
+        public final int left;
+        public final int top;
+        public final int right;
+        public final int bottom;
+        public final int depth;
+
+        public InspectViewInfo(
+                String name,
+                String fileName,
+                int lineNumber,
+                int packageHash,
+                int left,
+                int top,
+                int right,
+                int bottom,
+                int depth) {
+            this.name = name != null ? name : "";
+            this.fileName = fileName != null ? fileName : "";
+            this.lineNumber = lineNumber;
+            this.packageHash = packageHash;
+            this.left = left;
+            this.top = top;
+            this.right = right;
+            this.bottom = bottom;
+            this.depth = depth;
         }
     }
 
@@ -181,6 +221,39 @@ public final class ComposeSession {
             String previewWrapperProvider,
             String parameterProvider,
             int parameterProviderIndex) {
+        return buildSyntheticXml(
+                fqcn,
+                method,
+                widthDp,
+                heightDp,
+                showBackground,
+                backgroundColor,
+                showSystemUi,
+                device,
+                previewWrapperProvider,
+                parameterProvider,
+                parameterProviderIndex,
+                false);
+    }
+
+    /**
+     * @param animationClock when {@code true} sets {@code tools:animationClockStartTime="0"} so
+     *     ComposeViewAdapter creates a {@code PreviewAnimationClock} and attaches
+     *     {@code animate*AsState}-style animations for Animation Preview.
+     */
+    public static String buildSyntheticXml(
+            String fqcn,
+            String method,
+            Integer widthDp,
+            Integer heightDp,
+            boolean showBackground,
+            String backgroundColor,
+            boolean showSystemUi,
+            String device,
+            String previewWrapperProvider,
+            String parameterProvider,
+            int parameterProviderIndex,
+            boolean animationClock) {
         String composableName = (fqcn != null && !fqcn.isEmpty()) ? (fqcn + "." + method) : method;
         String widthAttr = showSystemUi
                 ? "match_parent"
@@ -216,7 +289,11 @@ public final class ComposeSession {
                     .append(Math.max(0, parameterProviderIndex))
                     .append("\"\n");
         }
-        sb.append("    tools:composableName=\"").append(xmlEscape(composableName)).append("\" />\n");
+        sb.append("    tools:composableName=\"").append(xmlEscape(composableName)).append("\"");
+        if (animationClock) {
+            sb.append("\n    tools:animationClockStartTime=\"0\"");
+        }
+        sb.append(" />\n");
         return sb.toString();
     }
 
@@ -249,7 +326,7 @@ public final class ComposeSession {
         session.setElapsedFrameTimeNanos(0L);
 
         Result lastResult = session.getResult();
-        for (int frame = 0; frame < 3; frame++) {
+        for (int frame = 0; frame < 5; frame++) {
             long elapsed = frame * frameStepNanos;
             session.setSystemTimeNanos(bootNanos + elapsed);
             session.setElapsedFrameTimeNanos(elapsed);
@@ -317,6 +394,235 @@ public final class ComposeSession {
             }
         }
         return null;
+    }
+
+    private static final int MAX_VIEW_INFOS = 500;
+
+    /**
+     * Extracts Compose tooling {@code ViewInfo} bounding boxes and source locations from
+     * {@code ComposeViewAdapter.getViewInfos()} after rendering completes.
+     */
+    public static List<InspectViewInfo> extractViewInfos(RenderSession session) {
+        if (session == null) {
+            return List.of();
+        }
+        List<ViewInfo> roots = session.getRootViews();
+        if (roots == null || roots.isEmpty()) {
+            return List.of();
+        }
+        Map<String, InspectViewInfo> dedup = new LinkedHashMap<>();
+        for (ViewInfo root : roots) {
+            findAndExtractComposeViewInfos(root, 0, 0, dedup);
+        }
+        return new ArrayList<>(dedup.values());
+    }
+
+    /**
+     * Extracts XML layout {@code ViewInfo} bounding boxes and source line numbers from
+     * layoutlib cookies ({@code "<fileName>:<line>:<col>"}).
+     */
+    public static List<InspectViewInfo> extractXmlViewInfos(RenderSession session) {
+        if (session == null) {
+            return List.of();
+        }
+        List<ViewInfo> roots = session.getRootViews();
+        if (roots == null || roots.isEmpty()) {
+            return List.of();
+        }
+        Map<String, InspectViewInfo> dedup = new LinkedHashMap<>();
+        for (ViewInfo root : roots) {
+            collectXmlViewInfo(root, 0, 0, 0, dedup);
+        }
+        return new ArrayList<>(dedup.values());
+    }
+
+    private static void collectXmlViewInfo(
+            ViewInfo info, int offsetX, int offsetY, int depth, Map<String, InspectViewInfo> out) {
+        if (info == null || out.size() >= MAX_VIEW_INFOS) {
+            return;
+        }
+        int left = offsetX + info.getLeft();
+        int top = offsetY + info.getTop();
+        int right = offsetX + info.getRight();
+        int bottom = offsetY + info.getBottom();
+
+        Object cookie = info.getCookie();
+        if (cookie instanceof String s && right > left && bottom > top) {
+            int lastColon = s.lastIndexOf(':');
+            int prevColon = lastColon > 0 ? s.lastIndexOf(':', lastColon - 1) : -1;
+            if (prevColon > 0) {
+                String fileName = s.substring(0, prevColon);
+                try {
+                    int lineNumber = Integer.parseInt(s.substring(prevColon + 1, lastColon));
+                    if (!fileName.isEmpty() && lineNumber > 0) {
+                        String clsName = info.getClassName();
+                        String shortName = "";
+                        if (clsName != null && !clsName.isEmpty()) {
+                            int dot = clsName.lastIndexOf('.');
+                            shortName = dot >= 0 ? clsName.substring(dot + 1) : clsName;
+                        }
+                        String key = fileName + ":" + lineNumber + ":" + left + "," + top + "," + right + "," + bottom;
+                        InspectViewInfo existing = out.get(key);
+                        if (existing == null || depth >= existing.depth) {
+                            out.put(key, new InspectViewInfo(
+                                    shortName, fileName, lineNumber, -1, left, top, right, bottom, depth));
+                        }
+                    }
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+
+        List<ViewInfo> children = info.getChildren();
+        if (children != null) {
+            for (ViewInfo child : children) {
+                collectXmlViewInfo(child, left, top, depth + 1, out);
+            }
+        }
+    }
+
+    private static void findAndExtractComposeViewInfos(
+            ViewInfo info, int offsetX, int offsetY, Map<String, InspectViewInfo> out) {
+        if (info == null || out.size() >= MAX_VIEW_INFOS) {
+            return;
+        }
+        int curX = offsetX + info.getLeft();
+        int curY = offsetY + info.getTop();
+        Object view = info.getViewObject();
+        if (view != null && COMPOSE_VIEW_ADAPTER_CLASS.equals(view.getClass().getName())) {
+            try {
+                invokeVoidNoArg(view.getClass(), view, "processViewInfos");
+                Object listObj = invokeObject(view.getClass(), view, "getViewInfos");
+                if (listObj instanceof List<?> list) {
+                    for (Object item : list) {
+                        collectComposeViewInfo(item, curX, curY, 0, out);
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            return;
+        }
+        List<ViewInfo> children = info.getChildren();
+        if (children != null) {
+            for (ViewInfo child : children) {
+                findAndExtractComposeViewInfos(child, curX, curY, out);
+            }
+        }
+    }
+
+    private static void collectComposeViewInfo(
+            Object node, int offsetX, int offsetY, int depth, Map<String, InspectViewInfo> out) {
+        if (node == null || out.size() >= MAX_VIEW_INFOS) {
+            return;
+        }
+        try {
+            Class<?> cls = node.getClass();
+            String fileName = invokeString(cls, node, "getFileName");
+            int lineNumber = invokeInt(cls, node, "getLineNumber", -1);
+            String name = invokeString(cls, node, "getName");
+            int packageHash = -1;
+
+            Object location = invokeObject(cls, node, "getLocation");
+            if (location != null) {
+                Class<?> locCls = location.getClass();
+                String locFile = invokeString(locCls, location, "getSourceFile");
+                if ((fileName == null || fileName.isEmpty()) && locFile != null && !locFile.isEmpty()) {
+                    fileName = locFile;
+                }
+                if (lineNumber <= 0) {
+                    lineNumber = invokeInt(locCls, location, "getLineNumber", -1);
+                }
+                packageHash = invokeInt(locCls, location, "getPackageHash", -1);
+            }
+
+            Object bounds = invokeObject(cls, node, "getBounds");
+            if (bounds != null && fileName != null && !fileName.isEmpty() && lineNumber > 0) {
+                Class<?> bCls = bounds.getClass();
+                int left = invokeInt(bCls, bounds, "getLeft", 0) + offsetX;
+                int top = invokeInt(bCls, bounds, "getTop", 0) + offsetY;
+                int right = invokeInt(bCls, bounds, "getRight", 0) + offsetX;
+                int bottom = invokeInt(bCls, bounds, "getBottom", 0) + offsetY;
+                if (right > left && bottom > top) {
+                    String key = fileName + ":" + lineNumber + ":" + left + "," + top + "," + right + "," + bottom;
+                    InspectViewInfo existing = out.get(key);
+                    if (existing == null || depth >= existing.depth) {
+                        out.put(key, new InspectViewInfo(
+                                name, fileName, lineNumber, packageHash, left, top, right, bottom, depth));
+                    }
+                }
+            }
+
+            Object childrenObj = invokeObject(cls, node, "getChildren");
+            if (childrenObj instanceof List<?> children) {
+                for (Object child : children) {
+                    collectComposeViewInfo(child, offsetX, offsetY, depth + 1, out);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void invokeVoidNoArg(Class<?> cls, Object target, String methodName) {
+        String mangledPrefix = methodName + "$";
+        for (Class<?> c = cls; c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Method m : c.getDeclaredMethods()) {
+                if (m.getParameterCount() == 0
+                        && (m.getName().equals(methodName) || m.getName().startsWith(mangledPrefix))) {
+                    try {
+                        m.setAccessible(true);
+                        m.invoke(target);
+                        return;
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }
+    }
+
+    private static Object invokeObject(Class<?> cls, Object target, String methodName) {
+        try {
+            Method m = cls.getMethod(methodName);
+            m.setAccessible(true);
+            return m.invoke(target);
+        } catch (Throwable ignored) {
+        }
+        // Kotlin `internal` properties compile to mangled names like `getViewInfos$ui_tooling_release`.
+        String mangledPrefix = methodName + "$";
+        for (Class<?> c = cls; c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Method m : c.getDeclaredMethods()) {
+                if (m.getParameterCount() == 0
+                        && (m.getName().equals(methodName) || m.getName().startsWith(mangledPrefix))) {
+                    try {
+                        m.setAccessible(true);
+                        return m.invoke(target);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }
+        // Direct backing field fallback (e.g. `getViewInfos` -> `viewInfos`).
+        if (methodName.startsWith("get") && methodName.length() > 3) {
+            String fieldName = Character.toLowerCase(methodName.charAt(3)) + methodName.substring(4);
+            for (Class<?> c = cls; c != null && c != Object.class; c = c.getSuperclass()) {
+                try {
+                    Field f = c.getDeclaredField(fieldName);
+                    f.setAccessible(true);
+                    return f.get(target);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String invokeString(Class<?> cls, Object target, String methodName) {
+        Object v = invokeObject(cls, target, methodName);
+        return v instanceof String s ? s : "";
+    }
+
+    private static int invokeInt(Class<?> cls, Object target, String methodName, int fallback) {
+        Object v = invokeObject(cls, target, methodName);
+        return v instanceof Number n ? n.intValue() : fallback;
     }
 
     private static String xmlEscape(String s) {

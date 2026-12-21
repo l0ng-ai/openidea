@@ -29,6 +29,13 @@ const mocks = vi.hoisted(() => ({
   listCalls: [] as Array<{ request: number; req: unknown }>,
   renderQueue: [] as Array<() => Promise<AndroidPreviewRenderResult>>,
   renderCalls: [] as Array<{ request: number; req: Record<string, unknown> }>,
+  sessionStartCalls: [] as Array<{ request: number; req: Record<string, unknown> }>,
+  streamFramesCalls: [] as Array<{ request: number; sessionId: number }>,
+  touchCalls: [] as Array<{ action: string; x: number; y: number }>,
+  keyCalls: [] as string[],
+  clockCalls: [] as Array<{ animation: string | null; timeMs: number }>,
+  updateStateCalls: [] as Array<{ animation: string; fromState: string | null; toState: string | null }>,
+  sessionStopCalls: 0,
   readImageCalls: [] as string[],
   cancelCalls: [] as number[],
   installEngineCalls: [] as Array<{ reinstall: boolean; request: number }>,
@@ -99,6 +106,118 @@ vi.mock("@/platform/ipc", async (original) => {
       androidPreviewDownloadJdk: vi.fn(async (request: number) => {
         mocks.downloadJdkCalls.push(request);
         return new Promise(() => {});
+      }),
+      androidPreviewSessionStart: vi.fn(async (request: number, req: Record<string, unknown>) => {
+        mocks.sessionStartCalls.push({ request, req });
+        const animMode = Boolean(req.animationClock);
+        return {
+          status: "ok",
+          data: {
+            sessionId: mocks.sessionStartCalls.length,
+            hasClock: animMode,
+            maxDurationMs: animMode ? 128 : 0,
+            framesRendered: 1,
+            idleEntered: false,
+            animations: animMode
+              ? [
+                  {
+                    id: "anim_1",
+                    label: "buttonColor",
+                    type: "ANIMATE_X_AS_STATE",
+                    states: ["Purple", "Orange"],
+                  },
+                ]
+              : [],
+            frameSeq: 1,
+            rssMb: 640,
+          },
+        };
+      }),
+      androidPreviewStreamFrames: vi.fn(
+        async (request: number, sessionId: number, onFrame: { onmessage: (frame: unknown) => void }) => {
+          mocks.streamFramesCalls.push({ request, sessionId });
+          onFrame.onmessage({
+            seq: 1,
+            width: 100,
+            height: 200,
+            mime: "image/png",
+            dataBase64: "iVBORw0KGgo=",
+          });
+          return new Promise(() => {});
+        },
+      ),
+      androidPreviewTouch: vi.fn(async (action: string, x: number, y: number) => {
+        mocks.touchCalls.push({ action, x, y });
+        return { status: "ok", data: null };
+      }),
+      androidPreviewKey: vi.fn(async (key: string) => {
+        mocks.keyCalls.push(key);
+        return { status: "ok", data: null };
+      }),
+      androidPreviewSetClockTime: vi.fn(async (animation: string | null, timeMs: number) => {
+        mocks.clockCalls.push({ animation, timeMs });
+        return {
+          status: "ok",
+          data: {
+            sessionId: 1,
+            hasClock: true,
+            maxDurationMs: 128,
+            framesRendered: 4,
+            idleEntered: false,
+            animations: [
+              {
+                id: "anim_1",
+                label: "buttonColor",
+                type: "ANIMATE_X_AS_STATE",
+                states: ["Purple", "Orange"],
+              },
+            ],
+            frameSeq: mocks.clockCalls.length + 1,
+            rssMb: 640,
+          },
+        };
+      }),
+      androidPreviewUpdateAnimationStates: vi.fn(
+        async (animation: string, fromState: string | null, toState: string | null) => {
+          mocks.updateStateCalls.push({ animation, fromState, toState });
+          return {
+            status: "ok",
+            data: {
+              sessionId: 1,
+              hasClock: true,
+              maxDurationMs: 128,
+              framesRendered: 5,
+              idleEntered: false,
+              animations: [
+                {
+                  id: "anim_1",
+                  label: "buttonColor",
+                  type: "ANIMATE_X_AS_STATE",
+                  states: ["Orange", "Purple"],
+                },
+              ],
+              frameSeq: 10,
+              rssMb: 640,
+            },
+          };
+        },
+      ),
+      androidPreviewSessionInfo: vi.fn(async () => ({
+        status: "ok",
+        data: {
+          sessionId: 1,
+          hasClock: true,
+          maxDurationMs: 128,
+          framesRendered: 2,
+          idleEntered: false,
+          animations: [],
+          frameSeq: 2,
+          rssMb: 640,
+        },
+      })),
+      androidPreviewSessionStop: vi.fn(async () => {
+        mocks.sessionStopCalls += 1;
+        return { status: "ok", data: null };
       }),
       fsReadImage: vi.fn(async (path: string) => {
         mocks.readImageCalls.push(path);
@@ -471,5 +590,73 @@ describe("AndroidPreviewPane state machine and rendering", () => {
     expect(await screen.findByText("Jetpack Compose ui-tooling dependency is missing")).toBeInTheDocument();
     expect(screen.getByText('debugImplementation("androidx.compose.ui:ui-tooling")')).toBeInTheDocument();
     expect(mocks.renderCalls).toHaveLength(0);
+  });
+
+  it("toggles Interactive Mode, streams live frames over IPC channel, forwards touch events, and stops on exit", async () => {
+    mocks.sessionStartCalls.length = 0;
+    mocks.streamFramesCalls.length = 0;
+    mocks.touchCalls.length = 0;
+    mocks.cancelCalls.length = 0;
+    mocks.sessionStopCalls = 0;
+    mocks.status = baseStatus({ hasComposePreview: true, hasUiTooling: true });
+    render(<AndroidPreviewPane path={composePath} tabId="compose-interactive" active kind="compose" />);
+
+    await screen.findByRole("img", { name: "Jetpack Compose preview" });
+    fireEvent.click(screen.getByRole("button", { name: "Interactive Mode" }));
+
+    const liveCanvas = await screen.findByRole("img", { name: "Interactive preview" });
+    expect(liveCanvas.tagName).toBe("CANVAS");
+    expect(mocks.sessionStartCalls).toHaveLength(1);
+    expect(mocks.sessionStartCalls[0]!.req.animationClock).toBe(false);
+    expect(mocks.sessionStartCalls[0]!.req.autoPump).toBe(true);
+    await waitFor(() => expect(mocks.streamFramesCalls).toHaveLength(1));
+    expect(mocks.streamFramesCalls[0]!.sessionId).toBe(1);
+    const streamReqId = mocks.streamFramesCalls[0]!.request;
+
+    vi.spyOn(liveCanvas, "getBoundingClientRect").mockReturnValue({
+      left: 10,
+      top: 20,
+      width: 100,
+      height: 200,
+      right: 110,
+      bottom: 220,
+      x: 10,
+      y: 20,
+      toJSON: () => ({}),
+    });
+    fireEvent.pointerDown(liveCanvas, { clientX: 60, clientY: 120, pointerId: 1 });
+    fireEvent.pointerUp(liveCanvas, { clientX: 60, clientY: 120, pointerId: 1 });
+    await waitFor(() => expect(mocks.touchCalls).toHaveLength(2));
+    expect(mocks.touchCalls[0]).toEqual({ action: "down", x: 50, y: 100 });
+    expect(mocks.touchCalls[1]).toEqual({ action: "up", x: 50, y: 100 });
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop Interactive Mode" }));
+    await waitFor(() => expect(mocks.sessionStopCalls).toBeGreaterThanOrEqual(1));
+    await waitFor(() => expect(mocks.cancelCalls).toContain(streamReqId));
+  });
+
+  it("toggles Animation Preview, lists subscribed animations, and seeks clock time", async () => {
+    mocks.sessionStartCalls.length = 0;
+    mocks.clockCalls.length = 0;
+    mocks.updateStateCalls.length = 0;
+    mocks.status = baseStatus({ hasComposePreview: true, hasUiTooling: true });
+    render(<AndroidPreviewPane path={composePath} tabId="compose-anim" active kind="compose" />);
+
+    await screen.findByRole("img", { name: "Jetpack Compose preview" });
+    fireEvent.click(screen.getByRole("button", { name: "Animation Preview" }));
+
+    await screen.findByText("buttonColor");
+    expect(mocks.sessionStartCalls).toHaveLength(1);
+    expect(mocks.sessionStartCalls[0]!.req.animationClock).toBe(true);
+    expect(mocks.sessionStartCalls[0]!.req.autoPump).toBe(false);
+
+    const slider = screen.getByRole("slider", { name: "Animation timeline" });
+    fireEvent.change(slider, { target: { value: "64" } });
+    await waitFor(() => expect(mocks.clockCalls).toHaveLength(1));
+    expect(mocks.clockCalls[0]).toEqual({ animation: null, timeMs: 64 });
+
+    fireEvent.click(screen.getByRole("button", { name: "Swap States" }));
+    await waitFor(() => expect(mocks.updateStateCalls).toHaveLength(1));
+    expect(mocks.updateStateCalls[0]).toEqual({ animation: "anim_1", fromState: "Purple", toState: "Orange" });
   });
 });

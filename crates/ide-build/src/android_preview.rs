@@ -163,6 +163,100 @@ fn save_cached_preview_model(
     }
 }
 
+/// Writes `content` to `path` only when missing or changed so Gradle does not recompile
+/// unchanged init scripts on every invocation.
+fn write_if_changed(path: &Path, content: &str) -> std::io::Result<()> {
+    if std::fs::read_to_string(path).ok().as_deref() == Some(content) {
+        return Ok(());
+    }
+    std::fs::write(path, content)
+}
+
+fn capitalize_variant(variant: &str) -> String {
+    let mut chars = variant.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+/// Resolves the narrowest single-module Kotlin compile task for incremental Compose preview rebuilds.
+fn fast_kotlin_compile_task(module_path: &str, variant: &str, cached: &PreviewGradleModel) -> String {
+    let task_name = if cached.compile_tasks.iter().any(|t| t == "compileAndroidMain") {
+        "compileAndroidMain".to_owned()
+    } else if let Some(kt) = cached.compile_tasks.iter().find(|t| t.starts_with("compile") && t.ends_with("Kotlin")) {
+        kt.clone()
+    } else {
+        let is_kmp_android = cached.class_dirs.iter().chain(cached.r_class_jars.iter()).any(|p| {
+            let norm = p.to_string_lossy().replace('\\', "/");
+            norm.contains("/androidMain/") || norm.ends_with("/androidMain")
+        });
+        if is_kmp_android {
+            "compileAndroidMain".to_owned()
+        } else {
+            let v = if variant.trim().is_empty() { "debug" } else { variant.trim() };
+            format!("compile{}Kotlin", capitalize_variant(v))
+        }
+    };
+    if module_path == ":" || module_path.is_empty() {
+        format!(":{task_name}")
+    } else {
+        format!("{module_path}:{task_name}")
+    }
+}
+
+/// Fast incremental compile path when a valid cached [`PreviewGradleModel`] already exists
+/// (no Gradle build files changed). Runs only the module's Kotlin compile task without
+/// `--init-script`, without disabling Configuration Cache, and without triggering
+/// `openideaPreviewModel`'s full `runtimeClasspath` artifact resolution.
+///
+/// Returns `Ok(true)` if compilation succeeded, `Ok(false)` if the inferred task name does not
+/// exist in this project (caller should fall back to [`extract_preview_model`]), or `Err` on
+/// actual compilation / Gradle errors or cancellation.
+pub fn compile_preview_module(
+    req: &PreviewModelRequest<'_>,
+    cached: &PreviewGradleModel,
+    cancel: &CancellationToken,
+    on_progress: &dyn Fn(&str),
+) -> IdeResult<bool> {
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    with_build_slot(
+        req.project_root,
+        cancel,
+        || on_progress("Waiting for the running Gradle build…"),
+        || {
+            let task_path = fast_kotlin_compile_task(req.module_path, req.variant, cached);
+            let mut args: Vec<String> = vec!["--console=plain".into()];
+            if req.offline {
+                args.push("--offline".into());
+            }
+            args.push(task_path.clone());
+
+            let out = process::run_bounded(req.gradle_command, &args, req.build_dir, req.env, cancel, |_, line| {
+                if let Some(task) = line.trim().strip_prefix("> Task ") {
+                    on_progress(&format!("Running {}", task.split_whitespace().next().unwrap_or(task)));
+                }
+            })?;
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            if out.success {
+                return Ok(true);
+            }
+            // If this project uses a non-standard Kotlin compile task name, let the caller
+            // fall back to `openideaPreviewModel` instead of failing.
+            if out.text.contains("not found in project") || out.text.contains("not found in root project") {
+                tracing::debug!(task = %task_path, "fast preview compile task not found; falling back to preview-model");
+                return Ok(false);
+            }
+            let summary = sync::error_summary(&out);
+            Err(IdeError::internal(format!("Gradle preview build failed:\n{summary}")))
+        },
+    )
+}
+
 /// Runs `preview-model.gradle` (and optional compile/resource tasks) inside the unified
 /// per-project `ide-build` queue, returning the exported [`PreviewGradleModel`].
 pub fn extract_preview_model(
@@ -203,7 +297,7 @@ fn extract_preview_model_locked(
         let script_name =
             if per_project { "openidea-preview-model-isolated.gradle" } else { "openidea-preview-model.gradle" };
         let init_script = script_dir.join(script_name);
-        std::fs::write(&init_script, format!("{PREVIEW_MODEL_INIT_SCRIPT}\n{extra}"))?;
+        write_if_changed(&init_script, &format!("{PREVIEW_MODEL_INIT_SCRIPT}\n{extra}"))?;
 
         let mut args: Vec<String> = vec!["--console=plain".into()];
         if per_project {
