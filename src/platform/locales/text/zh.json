@@ -1175,7 +1175,7 @@
   "App icon": "应用图标",
   "Choose SVG…": "选择 SVG…",
   "Shown in the Dock or taskbar while OpenIDEA is running": "OpenIDEA 运行时显示在程序坞或任务栏中",
-  "On Wayland the desktop shows the launcher's icon, which this setting does not change": "在 Wayland 上，桌面显示启动器的图标，此设置无法更改它",
+  "Also changes the launcher's icon, which Wayland desktops show for the window. AppImage and Flatpak installs keep the installed icon": "同时更改启动器图标，Wayland 桌面上的窗口图标也随之改变。AppImage 和 Flatpak 安装保留原图标",
   "The agent cannot read a path with both spaces and double quotes.": "智能体无法读取同时包含空格和双引号的路径。",
   "This agent does not accept image attachments": "此 agent 不接受图片附件",
   "This is not an SVG file": "这不是 SVG 文件",

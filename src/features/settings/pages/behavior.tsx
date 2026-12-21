@@ -736,7 +736,7 @@ function AppIconRow() {
   const hint =
     error ??
     (wayland
-      ? "On Wayland the desktop shows the launcher's icon, which this setting does not change"
+      ? "Also changes the launcher's icon, which Wayland desktops show for the window. AppImage and Flatpak installs keep the installed icon"
       : "Shown in the Dock or taskbar while OpenIDEA is running");
   return (
     <div className={styles.appIconGroup}>

@@ -708,7 +708,7 @@
   "App icon": "App icon",
   "Choose SVG…": "Choose SVG…",
   "Shown in the Dock or taskbar while OpenIDEA is running": "Shown in the Dock or taskbar while OpenIDEA is running",
-  "On Wayland the desktop shows the launcher's icon, which this setting does not change": "On Wayland the desktop shows the launcher's icon, which this setting does not change",
+  "Also changes the launcher's icon, which Wayland desktops show for the window. AppImage and Flatpak installs keep the installed icon": "Also changes the launcher's icon, which Wayland desktops show for the window. AppImage and Flatpak installs keep the installed icon",
   "The agent cannot read a path with both spaces and double quotes.": "The agent cannot read a path with both spaces and double quotes.",
   "This agent does not accept image attachments": "This agent does not accept image attachments",
   "This is not an SVG file": "This is not an SVG file",
