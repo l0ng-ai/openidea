@@ -1117,6 +1117,14 @@ pub async fn android_preview_render(
                     apply_sibling_ui_tooling_fallback(&project, &req.file_path, &mut ctx);
                     apply_overlay_dir(&mut ctx, overlay_dir.as_deref());
                 }
+                // No model means the Gradle build model was not ready when this render ran (a
+                // switch racing a sync or a cancelled session). Proceeding would hand the worker
+                // an empty classpath and fail with a misleading MISSING_UI_TOOLING from the JVM.
+                if gradle_model.is_none() && ctx.classpath.is_empty() {
+                    return Err(IdeError::unavailable(
+                        "PREVIEW_MODEL_NOT_READY: The Gradle preview model for this file is not ready yet. Refresh the preview to retry.",
+                    ));
+                }
 
                 if ctx.has_ui_tooling == Some(false) {
                     return Err(IdeError::unavailable(
@@ -1333,6 +1341,11 @@ pub async fn android_preview_session_start(
             ctx.apply_gradle_preview_model(gm);
             apply_sibling_ui_tooling_fallback(&project, &req.file_path, &mut ctx);
             apply_overlay_dir(&mut ctx, overlay_dir.as_deref());
+        }
+        if gradle_model.is_none() && ctx.classpath.is_empty() {
+            return Err(IdeError::unavailable(
+                "PREVIEW_MODEL_NOT_READY: The Gradle preview model for this file is not ready yet. Refresh the preview to retry.",
+            ));
         }
         if ctx.has_ui_tooling == Some(false) {
             return Err(IdeError::unavailable(
