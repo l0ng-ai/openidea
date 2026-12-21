@@ -37,6 +37,9 @@ import {
   type DatabaseTableContext,
 } from "@/workbench/contributions";
 import {
+  defaultTextEditorWrapperFor,
+  firstMatchedFileEditorCandidate,
+  maybeEditorService,
   registerEditorKind,
   registerExternalOpenSuppression,
   firstFileEditorCandidate,
@@ -50,6 +53,9 @@ import {
   registerServiceProvider,
   registerServiceSelectionItems,
   registerTextEditorWrapper,
+  setTextEditorWrapperOverride,
+  textEditorWrapperFor,
+  useTextEditorWrappers,
   type ContextMenuId,
   type ContributedCommitProblem,
   type ProjectViewMenuContext,
@@ -79,7 +85,15 @@ import {
   customEditorInput,
   type CustomEditorDecl,
 } from "./views/customEditor";
-import { customEditorToolbarSlot, layoutActions, layoutWrapper, registerTabsCustomEditor } from "./views/editorLayout";
+import {
+  TABS_WRAPPER_ID,
+  customEditorToolbarSlot,
+  layoutActions,
+  layoutWrapper,
+  openTabStateForPath,
+  registerTabsCustomEditor,
+  revealCustomEditorTab,
+} from "./views/editorLayout";
 import { editorPanelUpdates, projectEditorPanel, type EditorPanelDecl } from "./views/editorPanel";
 import { projectOverlay, type OverlayDecl } from "./views/overlay";
 import { defineProgressBarUiPoint } from "./views/progressBar";
@@ -867,24 +881,26 @@ export function defineViewUiPoints(): () => void {
         // Default-priority editors beat Settings › Files opened in associated applications.
         const suppressExternal =
           decl.priority === "default" ? registerExternalOpenSuppression(editorId, matches) : () => {};
-        const provider =
-          decl.priority !== "default"
+        const provider = beside
+          ? registerTextEditorWrapper({
+              id: editorId,
+              title: decl.title,
+              verbatimTitle: true,
+              optionOnly: decl.priority !== "default",
+              matches,
+              component: layoutWrapper(pluginId, decl),
+              tabActions: layoutActions(pluginId, decl),
+            })
+          : decl.priority !== "default"
             ? () => {}
             : tabs
               ? registerTabsCustomEditor(pluginId, decl, matches)
-              : beside
-                ? registerTextEditorWrapper({
-                    id: editorId,
-                    matches,
-                    component: layoutWrapper(pluginId, decl),
-                    tabActions: layoutActions(pluginId, decl),
-                  })
-                : registerFileEditorProvider({
-                    id: editorId,
-                    order: 40,
-                    matches,
-                    resolve: (path) => customEditorInput(pluginId, decl, path),
-                  });
+              : registerFileEditorProvider({
+                  id: editorId,
+                  order: 40,
+                  matches,
+                  resolve: (path) => customEditorInput(pluginId, decl, path),
+                });
         openWith.set(`${pluginId}/${decl.id}`, { pluginId, decl, matches });
         return () => {
           suppressExternal();
@@ -987,7 +1003,11 @@ function projectWebTab(pluginId: string, decl: WebTabDecl): () => void {
 }
 
 /** One-time registrations behind the points: the editor kind and the context menu group. */
-export function startViewUi(openInput: (input: ReturnType<typeof customEditorInput>) => void): () => void {
+export function startViewUi(
+  openInput: (input: ReturnType<typeof customEditorInput>) => void,
+  openTextFile: (path: string) => void | Promise<void> = (path) =>
+    maybeEditorService()?.openFile(path, { asText: true, focus: true }),
+): () => void {
   const disposers = [
     registerLogActions(),
     registerContentActions(),
@@ -1050,20 +1070,98 @@ export function startViewUi(openInput: (input: ReturnType<typeof customEditorInp
         const path = ctx.paths[0];
         if ((menu === "projectView" || menu === "editorTab") && path && !ctx.dirs?.[0]) {
           const editors = [...openWith.values()].filter((e) => e.matches(path));
-          const [only] = editors;
-          const opensDirectly =
-            editors.length === 1 &&
-            only &&
-            firstFileEditorCandidate(path) === `plugin.${only.pluginId}.${only.decl.id}`;
-          if (editors.length && !opensDirectly)
-            items.push({
-              label: tx("Open With"),
-              submenu: editors.map((e) => ({
-                label: e.decl.title,
-                verbatim: true,
-                run: () => openInput(customEditorInput(e.pluginId, e.decl, path)),
-              })),
-            });
+          if (editors.length) {
+            const { wrappers, overrides } = useTextEditorWrappers.getState();
+            const builtinWrappers = [...wrappers.values()].filter(
+              (w) => w.fallback && w.title && (w.matchesOpenWith ? w.matchesOpenWith(path) : w.matches(path)),
+            );
+            const [only] = editors;
+            const onlyId = only ? `plugin.${only.pluginId}.${only.decl.id}` : null;
+            const defaultIsFileProvider = !!firstMatchedFileEditorCandidate(path);
+            const opensDirectly =
+              editors.length === 1 &&
+              builtinWrappers.length === 0 &&
+              !!only &&
+              (only.decl.layout === "split" || only.decl.layout === "preview"
+                ? !defaultIsFileProvider && defaultTextEditorWrapperFor(wrappers, path)?.id === onlyId
+                : only.decl.layout === "tabs"
+                  ? !defaultIsFileProvider &&
+                    only.decl.priority === "default" &&
+                    defaultTextEditorWrapperFor(wrappers, path)?.id === TABS_WRAPPER_ID
+                  : firstFileEditorCandidate(path) === onlyId);
+            if (!opensDirectly) {
+              const { activeIsCustomTab, textTabOpen } = openTabStateForPath(path);
+              const activeWrapper =
+                !activeIsCustomTab && (textTabOpen || !defaultIsFileProvider)
+                  ? textEditorWrapperFor(wrappers, path, false, overrides)
+                  : undefined;
+              const activeWrapperId = activeWrapper?.id;
+              const submenu: MenuItem[] = editors.map((e) => {
+                const editorId = `plugin.${e.pluginId}.${e.decl.id}`;
+                const beside = e.decl.layout === "split" || e.decl.layout === "preview";
+                const tabs = e.decl.layout === "tabs" && e.decl.priority === "default";
+                if (beside) {
+                  return {
+                    label: e.decl.title,
+                    verbatim: true,
+                    ...(activeWrapperId ? { checked: activeWrapperId === editorId } : {}),
+                    run: () => {
+                      setTextEditorWrapperOverride(path, editorId);
+                      void Promise.resolve(openTextFile(path)).catch(() => {});
+                    },
+                  };
+                }
+                if (tabs) {
+                  return {
+                    label: e.decl.title,
+                    verbatim: true,
+                    ...(activeWrapperId ? { checked: activeWrapperId === TABS_WRAPPER_ID } : {}),
+                    run: () => {
+                      setTextEditorWrapperOverride(path, TABS_WRAPPER_ID);
+                      void Promise.resolve(openTextFile(path))
+                        .then(() => revealCustomEditorTab(e.pluginId, e.decl.id, path))
+                        .catch(() => {});
+                    },
+                  };
+                }
+                return {
+                  label: e.decl.title,
+                  verbatim: true,
+                  run: () => openInput(customEditorInput(e.pluginId, e.decl, path)),
+                };
+              });
+              const defaultWrapper = defaultTextEditorWrapperFor(wrappers, path);
+              if (builtinWrappers.length) {
+                submenu.push({ kind: "separator" });
+                for (const w of builtinWrappers) {
+                  submenu.push({
+                    label: w.verbatimTitle ? w.title! : tx(w.title!),
+                    verbatim: true,
+                    ...(activeWrapperId ? { checked: activeWrapperId === w.id } : {}),
+                    run: () => {
+                      setTextEditorWrapperOverride(path, w.id);
+                      void Promise.resolve(openTextFile(path))
+                        .then(() => w.onSelected?.(path))
+                        .catch(() => {});
+                    },
+                  });
+                }
+              } else if (activeWrapper?.optionOnly && (!defaultWrapper || defaultWrapper.fallback)) {
+                submenu.push(
+                  { kind: "separator" },
+                  {
+                    label: tx("Open as Text"),
+                    verbatim: true,
+                    run: () => {
+                      setTextEditorWrapperOverride(path, null);
+                      void Promise.resolve(openTextFile(path)).catch(() => {});
+                    },
+                  },
+                );
+              }
+              items.push({ label: tx("Open With"), submenu });
+            }
+          }
         }
         return items;
       },
