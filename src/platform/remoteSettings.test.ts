@@ -161,6 +161,7 @@ describe("remote client settings", () => {
     "agents.newTaskApprovals",
     "agents.networkRetryWindow",
     "agents.resumeInterrupted",
+    "agents.showClaudeStatusLine",
     "agents.idleReleaseMinutes",
     "agents.defaults",
     "agents.mcpServers",

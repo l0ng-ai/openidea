@@ -1,0 +1,11 @@
+.line {
+  min-width: 0;
+  padding: 0 var(--space-3) var(--space-2);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--font-ui);
+  font-size: var(--agent-ui-fs-small, var(--fs-small));
+  line-height: var(--agent-chat-line-height);
+  color: var(--fg-secondary);
+}

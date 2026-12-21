@@ -1083,13 +1083,10 @@ export function AndroidPreviewPane({
           )}
 
           {renderError && (
-            <div className={styles.errorBanner} role="alert">
-              <Icon name="error" size={14} className={styles.errorIcon} />
-              <div className={styles.errorBannerText}>{renderError}</div>
-              <Button size="small" onClick={() => triggerRefresh(true, lastAttemptCompiledRef.current)}>
-                <T>Retry</T>
-              </Button>
-            </div>
+            <PreviewErrorBanner
+              message={renderError}
+              onRetry={() => triggerRefresh(true, lastAttemptCompiledRef.current)}
+            />
           )}
 
           {isCompose && !listing && !renderError && composePreviews.length === 0 ? (
@@ -1158,6 +1155,36 @@ export function AndroidPreviewPane({
           />
         </>
       )}
+    </div>
+  );
+}
+
+function PreviewErrorBanner({ message, onRetry }: { message: string; onRetry: () => void }) {
+  const [expandedFor, setExpandedFor] = useState<string | null>(null);
+  const expanded = expandedFor === message;
+
+  const lineCount = message.split("\n").length;
+  const collapsible = lineCount > 3 || message.length > 220;
+  const textClass = expanded
+    ? `${styles.errorBannerText} ${styles.errorBannerTextExpanded}`
+    : collapsible
+      ? `${styles.errorBannerText} ${styles.errorBannerTextCollapsed}`
+      : styles.errorBannerText;
+
+  return (
+    <div className={styles.errorBanner} role="alert">
+      <Icon name="error" size={14} className={styles.errorIcon} />
+      <div className={textClass}>{message}</div>
+      <div className={styles.errorBannerActions}>
+        {collapsible && (
+          <Button size="small" onClick={() => setExpandedFor((cur) => (cur === message ? null : message))}>
+            {expanded ? <T>Collapse</T> : <T>Expand</T>}
+          </Button>
+        )}
+        <Button size="small" onClick={onRetry}>
+          <T>Retry</T>
+        </Button>
+      </div>
     </div>
   );
 }

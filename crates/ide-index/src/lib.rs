@@ -149,6 +149,21 @@ impl From<Vec<PathBuf>> for IndexRoots {
     }
 }
 
+/// The work that takes the index from `previous`'s scope to `next`'s.
+pub(crate) fn scope_jobs(previous: &filter::PathFilter, next: &filter::PathFilter) -> Vec<Job> {
+    let Some((paths, narrowed)) = previous.reopened(next) else { return vec![Job::Rescan] };
+    let mut jobs = Vec::new();
+    if narrowed {
+        jobs.push(Job::PruneExcluded);
+    }
+    // Only the folders that left the excludes can bring files back: walk those alone, as
+    // removed paths are (walked when there, dropped from the index when gone meanwhile).
+    if !paths.is_empty() {
+        jobs.push(Job::Removed(paths));
+    }
+    jobs
+}
+
 impl ProjectIndex {
     /// Opens (or creates) the persistent index at `cache_dir` and starts a
     /// background full scan that skips files whose content hash is unchanged.
@@ -200,8 +215,9 @@ impl ProjectIndex {
 
     /// Changes what is indexed besides the root (content roots) and the exclude
     /// globs, rescanning in the background (unchanged files are not re-read).
-    /// When exclusions only tighten without changing roots, already-indexed
-    /// paths are pruned in place instead of re-walking the whole project.
+    /// When the walked roots stay and exclusions only tighten, or drop excludes
+    /// naming one path, already-indexed paths are pruned and those paths walked
+    /// in place of re-walking the whole project.
     /// Returns whether anything changed.
     pub fn set_scope(&self, content_roots: impl Into<IndexRoots>, excludes: Vec<String>) -> bool {
         let content_roots = content_roots.into();
@@ -209,9 +225,13 @@ impl ProjectIndex {
         if current.same_config(&content_roots, &excludes) {
             return false;
         }
-        let prune_only = current.strictly_narrowed(&content_roots, &excludes);
-        self.shared.set_filter(filter::PathFilter::new(&self.root, &content_roots, &excludes));
-        self.shared.enqueue(if prune_only { Job::PruneExcluded } else { Job::Rescan });
+        let next = std::sync::Arc::new(filter::PathFilter::new(&self.root, &content_roots, &excludes));
+        // Compared with the filter this one actually replaces: another scope change may have
+        // landed since `current` was read, and the jobs must answer for this step.
+        let previous = self.shared.replace_filter(next.clone());
+        for job in scope_jobs(&previous, &next) {
+            self.shared.enqueue(job);
+        }
         true
     }
 

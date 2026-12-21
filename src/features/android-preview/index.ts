@@ -3,10 +3,10 @@
  * and `*.kt` text editor wrapper (lightweight per-tab `@Preview` detection, zero disk I/O in `matches`)
  * and the `android.preview.*` workbench actions.
  */
-import { activeEditor } from "@/editor/api";
+import { activeEditor, editorsFor } from "@/editor/api";
 import { registerActions, type Action } from "@/platform/actions";
 import { lazyComponent } from "@/ui";
-import { registerTextEditorWrapper } from "@/workbench/contributions";
+import { registerTextEditorWrapper, textEditorWrapperFor, useTextEditorWrappers } from "@/workbench/contributions";
 import { AndroidPreviewLayoutActions } from "./LayoutActions";
 import {
   isTabPreviewAvailable,
@@ -16,12 +16,19 @@ import {
   useAndroidPreviewSourceHidden,
   type AndroidPreviewMode,
 } from "./modes";
-import { isAndroidPreviewCandidatePath } from "./paths";
+import { hasComposePreviewInKotlin, isAndroidLayoutXmlPath, isAndroidPreviewCandidatePath } from "./paths";
+
+function matchesAndroidOpenWith(path: string): boolean {
+  if (isAndroidLayoutXmlPath(path)) return true;
+  return editorsFor(path).some((ed) => hasComposePreviewInKotlin(ed.view.state.doc.toString()));
+}
 
 function resolveTargetTab(arg: unknown): string | null {
   if (typeof arg === "string" && arg) return arg;
   const ed = activeEditor();
   if (!ed?.tabId || !isAndroidPreviewCandidatePath(ed.ctx.path)) return null;
+  const { wrappers, overrides } = useTextEditorWrappers.getState();
+  if (textEditorWrapperFor(wrappers, ed.ctx.path, false, overrides)?.id !== "android.preview") return null;
   if (!isTabPreviewAvailable(useAndroidPreviewModes.getState(), ed.tabId, ed.ctx.path)) return null;
   return ed.tabId;
 }
@@ -77,7 +84,10 @@ export function activate(): () => void {
     registerActions(previewActions()),
     registerTextEditorWrapper({
       id: "android.preview",
+      title: "Android Preview",
+      fallback: true,
       matches: isAndroidPreviewCandidatePath,
+      matchesOpenWith: matchesAndroidOpenWith,
       component: lazyComponent(() => import("./AndroidPreviewEditor").then((m) => m.AndroidPreviewEditor)),
       tabActions: AndroidPreviewLayoutActions,
       useSourceHidden: useAndroidPreviewSourceHidden,

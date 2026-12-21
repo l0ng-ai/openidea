@@ -75,6 +75,20 @@ test("shows compact remote CPU+RAM pill beside SSH status and opens detailed das
                       },
                     ]),
                 {
+                  category: "agent",
+                  label: "GitHub Copilot",
+                  detail: "Optimize worker · acme-api",
+                  pid: 4096,
+                  processes: 3,
+                  bytes: 3400 * MB,
+                  cpuPercent: 129.0,
+                  children: [
+                    { pid: 4098, label: "rustc", detail: "worker", bytes: 3200 * MB, cpuPercent: 128.5, isSelf: false },
+                    { pid: 4096, label: "copilot", detail: null, bytes: 140 * MB, cpuPercent: 0.5, isSelf: true },
+                    { pid: 4097, label: "openidea", detail: "MCP", bytes: 10 * MB, cpuPercent: 0, isSelf: false },
+                  ],
+                },
+                {
                   category: "process",
                   label: "pnpm run dev",
                   detail: "Run",
@@ -135,6 +149,12 @@ test("shows compact remote CPU+RAM pill beside SSH status and opens detailed das
   await expect(dialog.getByText("116G / 200G")).toBeVisible();
   await expect(dialog.getByText(/84G free · R/)).toBeVisible();
   await expect(dialog.getByRole("group", { name: "Language servers" })).toContainText("rust-analyzer");
+  const agentsGroup = dialog.getByRole("group", { name: "Agents" });
+  await expect(agentsGroup).toContainText("GitHub Copilot");
+  await expect(agentsGroup).toContainText("+2");
+  await agentsGroup.getByRole("button", { name: "Expand GitHub Copilot" }).click();
+  await expect(agentsGroup).toContainText("rustc");
+  await expect(agentsGroup).toContainText("self");
   await expect(dialog.getByRole("group", { name: "Other host processes" })).toContainText("dockerd");
 
   // Hover the row and its End Process button: single TooltipHost bubble replaces cleanly with no native title overlap.

@@ -322,6 +322,8 @@ fn nested_run_gets_env_file_of_starting_file() {
             env: Some("dev"),
             overrides: &step.overrides,
             env_file: Some(&orders),
+            env_mount: None,
+            env_dir: None,
         },
         &HashMap::new(),
     )
@@ -376,6 +378,8 @@ async fn run_steps(steps: &[RunStep], root: &Path, env_file: &Path, env: Option<
                 env,
                 overrides: &step.overrides,
                 env_file: Some(env_file),
+                env_mount: None,
+                env_dir: None,
             },
             &globals,
             &cancel,
