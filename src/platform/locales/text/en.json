@@ -8347,5 +8347,9 @@
   "System resources: {tooltip}": "System resources: {tooltip}",
   "Memory {used} / {total}": "Memory {used} / {total}",
   "Disk {used} / {total} ({free} free)": "Disk {used} / {total} ({free} free)",
-  "Disk {free} free": "Disk {free} free"
+  "Disk {free} free": "Disk {free} free",
+  "This Project": "This Project",
+  "These add to your user-level blocked commands; a project cannot allow what you block. Allowed commands and approval modes are user settings.": "These add to your user-level blocked commands; a project cannot allow what you block. Allowed commands and approval modes are user settings.",
+  "Always rejected here, even when allowed. Supports * and ? wildcards.": "Always rejected here, even when allowed. Supports * and ? wildcards.",
+  "Could not read this project's blocked commands. Editing stays off until it loads.": "Could not read this project's blocked commands. Editing stays off until it loads."
 }
