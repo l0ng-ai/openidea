@@ -52,6 +52,17 @@ and metrics; `DESIGN.md` and `PRODUCT.md` describe the design system and who the
   `src/platform/locales/text/en.json` and `zh.json` (`textCatalog.test.ts` enforces it).
   Other locales may lack entries; their UI shows the English text until a translator adds it.
 - Keep comments sparse and purposeful; match surrounding style.
+- <a id="privacy"></a>Privacy (`PRIVACY.md` is the commitment; this section enforces it):
+  - No telemetry, analytics, usage tracking or crash reporting, and no third-party SDK that
+    transmits data. Don't add one, and don't add a dependency that phones home.
+  - Every outbound connection is triggered by a user action or a setting the user chose. Never
+    contact a host in the background that the user did not pick.
+  - Never send project contents, file paths, usernames, hostnames or machine identifiers to an
+    endpoint the user did not choose. A new exporter or sync feature is opt-in and off by default.
+  - Keep secrets out of logs, exports, errors and test fixtures; resolve credentials in the backend only.
+  - A change that adds a destination or a kind of data updates `PRIVACY.md`, `docs/en/privacy.mdx`
+    and `docs/zh/privacy.mdx` in the same PR, and states the privacy impact in **How it was verified**.
+  - A coding agent that would need to break any of these stops and asks a maintainer.
 - New regular expressions in frontend code must run on WebKit (no lookbehind):
   `src/platform/webkitCompatibility.test.ts` checks them.
 - For GUI verification, prefer Tauri MCP; use Computer Use only when Tauri MCP is
@@ -97,6 +108,7 @@ Every PR carries evidence a reviewer can accept without re-running everything, i
 | Run / debug                                     | `pnpm smoke smoke/run.test.ts` / `smoke/debug.test.ts -t <language>` output                                                            |
 | Performance                                     | Before/after numbers on the same machine (`pnpm perf`, `pnpm perf:rust` or a stated measurement), plus proof the results are unchanged |
 | Windows / Linux only                            | The platform's CI job, and a screenshot or log from a real machine                                                                     |
+| Network / data flow                             | Destination, trigger, data sent and how to turn it off; `PRIVACY.md` and both privacy docs pages updated, or "No new data flow"        |
 | Backend / IPC                                   | Test output; regenerated `src/bindings.ts` when types changed                                                                          |
 | Remote development                              | The flow against a real `openidea-server` host                                                                                         |
 | Plugin API / `wit/`                             | `plugins/build.sh` run and `dist/` committed; a sample plugin using the change                                                         |
