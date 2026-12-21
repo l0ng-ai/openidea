@@ -808,6 +808,8 @@ describe("language modes", () => {
     expect(lines("class A {\n    int x = 1\n    void f() {\n    }\n}", 3, 5)).toEqual([4, 4, 0]);
     expect(lines("class A {\n    int x = (1 + ;\n    int y;\n}", 3, 4)).toEqual([4, 0]);
     expect(lines("class A {\n    int x = foo(;\n    int y;\n    void g() {}\n}", 3, 5)).toEqual([4, 4, 0]);
+    expect(lines("class A {\n    int x = 1\n    // next\n    int y;\n}", 3, 5)).toEqual([4, 4, 0]);
+    expect(lines("class A {\n    int x = 1\n    /** d */\n    int y;\n}", 3, 5)).toEqual([4, 4, 0]);
     // The declaration's own continuation lines still continue.
     expect(lines("class A {\n    String s = a\n            + b\n    int y;\n}", 3, 4)).toEqual([8, 4]);
     const breakAt = (doc: string, pos: number) => {

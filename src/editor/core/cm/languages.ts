@@ -639,13 +639,21 @@ function inTextBlock(cx: TreeIndentContext): boolean {
   return false;
 }
 
+/** Where `node`'s own code ends: recovered errors and comments trailing it don't count. */
+function codeEnd(node: SyntaxNode): number {
+  for (let child = node.lastChild; child; child = child.prevSibling)
+    if (!child.type.isError && child.name !== "LineComment" && child.name !== "BlockComment")
+      return child.firstChild ? codeEnd(child) : child.to;
+  return node.from;
+}
+
 /** A member's annotations are part of its declaration; the line after one starts the member, not a continuation. */
 function javaMemberIndent(cx: TreeIndentContext): number | null {
   // A text block's lines are its content: the stock rules leave them alone.
   if (inTextBlock(cx)) return cx.continue();
-  // Error recovery can leave a declaration missing its `;` in charge of the next member's line.
+  // Error recovery can leave a declaration missing its `;` in charge of the lines after it.
   const code = cx.textAfter.search(/\S/);
-  if (code >= 0 && cx.pos + code >= cx.node.to) return cx.continue();
+  if (code >= 0 && cx.pos + code >= codeEnd(cx.node)) return cx.continue();
   for (let mod = cx.node.getChild("Modifiers")?.firstChild; mod; mod = mod.nextSibling)
     if (
       (mod.name === "Annotation" || mod.name === "MarkerAnnotation") &&
