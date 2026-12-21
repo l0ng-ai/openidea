@@ -568,6 +568,14 @@ pub trait HostApi: Send + Sync {
         prompt: Prompt,
         cancel: &CancellationToken,
     ) -> Result<Option<Vec<String>>, HostError>;
+    fn open_picker(
+        &self,
+        client: Option<&str>,
+        title: String,
+        items: Vec<crate::PickItem>,
+        multiple: bool,
+        cancel: CancellationToken,
+    ) -> Result<Box<dyn crate::PickerSession>, HostError>;
     /// Brings the plugin's declared view to the front in `client`'s window.
     /// When `allow_dialogs` is `false` (non-interactive MCP presentation), only declared
     /// tool-window views are allowed.
@@ -1187,6 +1195,8 @@ pub struct StoreData {
     pub(crate) invocation: Invocation,
     /// The running call is a command or an event.
     pub(crate) interactive: bool,
+    pub(crate) picker: Option<Box<dyn crate::PickerSession>>,
+    pub(crate) lookup_cancel: Option<CancellationToken>,
     /// Non-modal UI presentation is permitted (commands, events, or MCP tool calls with an open window).
     pub(crate) can_present: bool,
     /// The running call is an MCP tool invocation.
@@ -1512,6 +1522,8 @@ impl Runtime {
             review_activation: None,
             invocation: Invocation::default(),
             interactive: false,
+            picker: None,
+            lookup_cancel: None,
             can_present: false,
             in_mcp_call: false,
             user_invoked: false,
@@ -2911,6 +2923,9 @@ impl Runtime {
         let data = self.store.data_mut();
         data.invocation = Invocation::default();
         data.interactive = false;
+        // A guest can trap or return without answering the last lookup.
+        data.picker = None;
+        data.lookup_cancel = None;
         data.can_present = false;
         data.in_mcp_call = false;
         data.user_invoked = false;

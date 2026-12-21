@@ -24,6 +24,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+mod picker;
 mod secrets;
 #[cfg(test)]
 mod tests;
@@ -452,6 +453,7 @@ pub(super) struct PromptEntry {
 }
 
 pub(super) enum Waiter {
+    Picker(picker::Handle),
     Prompt(std::sync::mpsc::SyncSender<Option<Vec<String>>>),
     Commit(std::sync::mpsc::SyncSender<CommitAnswer>),
     Command(std::sync::mpsc::SyncSender<super::CommandAnswer>),
@@ -1765,6 +1767,29 @@ pub(super) struct PluginApi {
 }
 
 impl PluginApi {
+    fn register_prompt(&self, client: &str, prompt: Prompt, answer: Waiter) -> Result<u64, HostError> {
+        let id = self.shared.next_prompt.fetch_add(1, Ordering::Relaxed);
+        {
+            let closed = self.shared.closed_clients.lock();
+            if closed.contains(client) {
+                return Err(HostError::Cancelled);
+            }
+            let blocked = self.shared.prompts_blocked.lock();
+            if blocked.contains(self.id()) {
+                return Err(HostError::Cancelled);
+            }
+            self.shared
+                .prompts
+                .lock()
+                .insert(id, PromptEntry { plugin: self.id().to_owned(), client: client.to_owned(), answer });
+        }
+        let prompt_id = id.to_string();
+        self.shared
+            .sink
+            .emit(Some(client), PluginEvent::PromptRequested { plugin_id: self.id().to_owned(), prompt_id, prompt });
+        Ok(id)
+    }
+
     fn id(&self) -> &str {
         self.pkg.id()
     }
@@ -3395,6 +3420,18 @@ impl HostApi for PluginApi {
         Ok(())
     }
 
+    fn open_picker(
+        &self,
+        client: Option<&str>,
+        title: String,
+        items: Vec<ide_plugin::PickItem>,
+        multiple: bool,
+        cancel: CancellationToken,
+    ) -> Result<Box<dyn ide_plugin::PickerSession>, HostError> {
+        let client = from_window(client, "open a search picker")?;
+        picker::open(self, client, title, items, multiple, cancel)
+    }
+
     fn ask(
         &self,
         client: Option<&str>,
@@ -3402,27 +3439,9 @@ impl HostApi for PluginApi {
         cancel: &CancellationToken,
     ) -> Result<Option<Vec<String>>, HostError> {
         let client = from_window(client, "ask the user")?;
-        let id = self.shared.next_prompt.fetch_add(1, Ordering::Relaxed);
         let (answer, answers) = std::sync::mpsc::sync_channel(1);
-        {
-            let closed = self.shared.closed_clients.lock();
-            if closed.contains(client) {
-                return Err(HostError::Cancelled);
-            }
-            let blocked = self.shared.prompts_blocked.lock();
-            if blocked.contains(self.id()) {
-                return Err(HostError::Cancelled);
-            }
-            self.shared.prompts.lock().insert(
-                id,
-                PromptEntry { plugin: self.id().to_owned(), client: client.to_owned(), answer: Waiter::Prompt(answer) },
-            );
-        }
+        let id = self.register_prompt(client, prompt, Waiter::Prompt(answer))?;
         let prompt_id = id.to_string();
-        self.shared.sink.emit(
-            Some(client),
-            PluginEvent::PromptRequested { plugin_id: self.id().to_owned(), prompt_id: prompt_id.clone(), prompt },
-        );
         loop {
             match answers.recv_timeout(Duration::from_millis(100)) {
                 Ok(answer) => return Ok(answer),

@@ -244,6 +244,13 @@ pub struct PickItem {
     pub description: Option<String>,
 }
 
+/// A page from a [searchable picker](crate::host::pick_search).
+pub struct PickPage {
+    pub items: Vec<PickItem>,
+    /// Opaque continuation for the same query. None ends pagination.
+    pub next: Option<String>,
+}
+
 impl PickItem {
     pub fn new(key: &str, label: &str) -> Self {
         Self { key: key.to_owned(), label: label.to_owned(), description: None }

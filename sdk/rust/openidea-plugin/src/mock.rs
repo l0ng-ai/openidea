@@ -185,6 +185,7 @@ struct State {
     opened_urls: Vec<String>,
     opened_projects: Vec<(String, bool)>,
     answers: VecDeque<Option<Vec<String>>>,
+    pick_queries: VecDeque<(String, Option<String>)>,
     revealed_views: Vec<String>,
     view_badges: BTreeMap<String, String>,
     opened_settings: Vec<Option<String>>,
@@ -840,6 +841,11 @@ impl MockHost {
     pub fn answer_next_prompt(&self, answer: Option<&[&str]>) {
         let answer = answer.map(|a| a.iter().map(|&s| s.to_owned()).collect());
         self.state.borrow_mut().answers.push_back(answer);
+    }
+
+    /// Script a lookup before the next search picker's final answer.
+    pub fn queue_pick_query(&self, text: &str, cursor: Option<&str>) {
+        self.state.borrow_mut().pick_queries.push_back((text.to_owned(), cursor.map(str::to_owned)));
     }
 
     /// Views brought forward with [`crate::host::reveal_view`], in order.
@@ -1763,6 +1769,21 @@ pub mod current {
             Some(keys) if keys.len() > 1 => Err(Error::Invalid("more than one item chosen".into())),
             keys => Ok(keys.and_then(|keys| keys.into_iter().next())),
         }
+    }
+
+    pub fn pick_search(
+        title: &str,
+        initial: &[PickItem],
+        multiple: bool,
+        mut search: impl FnMut(&str, Option<&str>) -> Result<crate::PickPage, Error>,
+    ) -> Result<Option<Vec<String>>, Error> {
+        let mut items = initial.to_vec();
+        while let Some((text, cursor)) = with(|s| s.pick_queries.pop_front()) {
+            if let Ok(page) = search(&text, cursor.as_deref()) {
+                items.extend(page.items);
+            }
+        }
+        if multiple { pick_many(title, &items) } else { Ok(pick(title, &items)?.map(|key| vec![key])) }
     }
 
     pub fn pick_many(_title: &str, items: &[PickItem]) -> Result<Option<Vec<String>>, Error> {
@@ -4885,6 +4906,14 @@ mod tests {
         assert_eq!(host::pick("Pick", &items).unwrap().as_deref(), Some("b"));
         mock.answer_next_prompt(Some(&["a", "b"]));
         assert_eq!(host::pick_many("Pick", &items).unwrap(), Some(vec!["a".to_owned(), "b".to_owned()]));
+        mock.queue_pick_query("other", None);
+        mock.answer_next_prompt(Some(&["a", "other"]));
+        let picked = host::pick_search("Find", &items, true, |text, cursor| {
+            assert!(cursor.is_none());
+            Ok(crate::PickPage { items: vec![PickItem::new(text, text)], next: None })
+        })
+        .unwrap();
+        assert_eq!(picked.unwrap(), ["a", "other"]);
         mock.answer_next_prompt(Some(&["zzz"]));
         assert!(matches!(host::pick_many("Pick", &items), Err(Error::Invalid(_))));
         mock.answer_next_prompt(Some(&["x.txt"]));

@@ -708,7 +708,7 @@ function trackWorkbenchEvents(): () => void {
 const openPrompts = new Map<string, AbortController>();
 
 /** The user's answer in the shape `plugin_answer_prompt` takes: `null` when dismissed. */
-async function askUser(prompt: Prompt, signal: AbortSignal): Promise<string[] | null> {
+async function askUser(promptId: string, prompt: Prompt, signal: AbortSignal): Promise<string[] | null> {
   switch (prompt.kind) {
     case "pickFile":
     case "pickDirectory": {
@@ -737,6 +737,29 @@ async function askUser(prompt: Prompt, signal: AbortSignal): Promise<string[] | 
           });
         return null;
       }
+    }
+    case "searchPick": {
+      let sequence = 0;
+      const backend = pluginsBackend();
+      return pickItems({
+        title: prompt.title,
+        items: prompt.items,
+        multiple: prompt.multiple,
+        verbatim: true,
+        signal,
+        search: async (text, cursor, signal) => {
+          const request = ++sequence;
+          const cancel = () => void backend.pickerAction(promptId, { kind: "cancel", request }).catch(() => {});
+          signal.addEventListener("abort", cancel, { once: true });
+          try {
+            const page = await backend.pickerAction(promptId, { kind: "search", request, text, cursor });
+            if (!page) throw new Error(tx("Search failed"));
+            return page;
+          } finally {
+            signal.removeEventListener("abort", cancel);
+          }
+        },
+      });
     }
     case "quickPick": {
       // A plugin asks for a pick precisely so the user can choose from what it searched; the
@@ -796,12 +819,15 @@ async function answerPrompt(promptId: string, prompt: Prompt, pluginId: string) 
   const answer =
     prompt.kind === "netPermission"
       ? await askNetPermission(pluginId, prompt.host, prompt.sessionOnly, controller.signal)
-      : await askUser(prompt, controller.signal);
+      : await askUser(promptId, prompt, controller.signal);
   openPrompts.delete(promptId);
   if (controller.signal.aborted) return;
-  await pluginsBackend()
-    .answerPrompt(promptId, answer)
-    .catch(() => {});
+  const backend = pluginsBackend();
+  if (prompt.kind === "searchPick") {
+    await backend.pickerAction(promptId, { kind: "finish", keys: answer }).catch(() => {});
+  } else {
+    await backend.answerPrompt(promptId, answer).catch(() => {});
+  }
 }
 
 /** Answers a plugin's request to this window's Commit view (`commit` API). */
