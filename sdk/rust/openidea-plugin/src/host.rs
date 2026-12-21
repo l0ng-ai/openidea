@@ -307,6 +307,13 @@ mod imp {
         wit::ui::locale()
     }
 
+    pub fn appearance() -> Appearance {
+        match wit::ui::appearance() {
+            wit::ui::ColorScheme::Light => Appearance::Light,
+            wit::ui::ColorScheme::Dark => Appearance::Dark,
+        }
+    }
+
     pub fn http_environment(path: Option<&str>) -> Option<String> {
         wit::ui::http_environment(path)
     }
@@ -762,6 +769,11 @@ mod imp {
 
     pub fn cancel_schedule(id: &str) {
         wit::events::cancel_schedule(id)
+    }
+
+    pub fn call_budget() -> CallBudget {
+        let budget = wit::call_budget::remaining();
+        CallBudget { answer_ms: budget.answer_ms, interrupt_ms: budget.interrupt_ms }
     }
 
     pub fn begin_task(title: &str, cancellable: bool) -> TaskRes {
@@ -2685,6 +2697,12 @@ impl TextEditor {
     }
 }
 
+/// Reads the time left in this call without extending it (API 1.26).
+/// Leave a margin for returning the answer after a blocking operation.
+pub fn call_budget() -> CallBudget {
+    imp::call_budget()
+}
+
 /// Long-running work shown in the status bar; dropping it ends it. While a
 /// task is open, the current call may run for up to 60 s instead of 5 s.
 pub struct Task {
@@ -2845,6 +2863,14 @@ pub fn set_view_badge(view: &str, badge: Option<&str>) -> Result<(), Error> {
 /// a change of language.
 pub fn locale() -> String {
     imp::locale()
+}
+
+/// Whether the IDE window is light or dark (API 1.26): the appearance of the
+/// active theme, the same one HTML views get as `data-theme`. It follows a
+/// theme change and the OS light/dark setting; High Contrast is
+/// [`Appearance::Dark`]. Read it when the colours are chosen.
+pub fn appearance() -> Appearance {
+    imp::appearance()
 }
 
 /// Returns the active HTTP Client environment selected in the calling window

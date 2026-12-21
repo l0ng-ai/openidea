@@ -261,6 +261,8 @@
   "A Go module with a main package.": "带 main 包的 Go 模块。",
   "A Hono app from create-hono.": "用 create-hono 创建的 Hono 应用。",
   "A Kotlin/JVM application built with Gradle or Maven.": "用 Gradle 或 Maven 构建的 Kotlin/JVM 应用。",
+  "Minimum SDK:": "最低 SDK：",
+  "An Android app with an empty Jetpack Compose activity, built with Gradle.": "使用 Gradle 构建、包含空 Jetpack Compose Activity 的 Android 应用。",
   "A Ktor server application built with Gradle.": "用 Gradle 构建的 Ktor 服务端应用。",
   "A Laravel application from composer create-project.": "用 composer create-project 创建的 Laravel 应用。",
   "A Micronaut application from Micronaut Launch.": "用 Micronaut Launch 创建的 Micronaut 应用。",

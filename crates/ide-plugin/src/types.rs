@@ -13,6 +13,15 @@ pub enum NotificationLevel {
     Error,
 }
 
+/// Whether the IDE window is light or dark, as `ui.appearance()` reports it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum Appearance {
+    #[default]
+    Light,
+    Dark,
+}
+
 /// The focused editor of the window a command came from.
 #[derive(Clone, Debug, Default)]
 pub struct EditorContext {
