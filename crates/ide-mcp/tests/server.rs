@@ -319,8 +319,12 @@ async fn a_folder_served_in_the_background_answers_initialize_list_and_call() {
     let init = rpc_for(&s, &inside, "initialize", json!({})).await;
     let instructions = init["result"]["instructions"].as_str().unwrap();
     assert!(instructions.contains(inventory.to_str().unwrap()), "{instructions}");
-    // Clients that load tool descriptions lazily still learn to establish the workspace first (#5751).
-    assert!(instructions.contains("first project-related operation in a session, call `get_workspace_roots`"));
+    // Single-root projects soften the workspace-root directive to avoid a mandatory turn-1 call.
+    assert!(
+        !instructions.contains("Before the first project-related operation"),
+        "single-root workspace should not require a turn-1 get_workspace_roots call: {instructions}"
+    );
+    assert!(instructions.contains("Call `get_workspace_roots` when checking for attached projects"), "{instructions}");
     assert!(!instructions.contains("no project of its own"), "{instructions}");
     let list = rpc_for(&s, &inside, "tools/list", json!({})).await;
     assert_eq!(list["result"]["tools"][0]["description"], format!("Names {}", inventory.display()), "{list}");
@@ -377,6 +381,36 @@ async fn a_folder_that_is_neither_open_nor_served_in_the_background_says_where_t
     let instructions = init["result"]["instructions"].as_str().unwrap();
     assert!(
         instructions.contains("pass `projectPath`, a folder inside a project OpenIDEA serves, in every call"),
+        "{instructions}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn multi_root_workspace_keeps_first_operation_get_workspace_roots_instruction() {
+    struct WithAttachment(PathBuf);
+    impl ToolRegistry for WithAttachment {
+        fn projects(&self) -> Vec<PathBuf> {
+            vec![self.0.clone()]
+        }
+        fn has_attached_projects(&self, project: &Path) -> bool {
+            project == self.0
+        }
+        fn tools(&self, _: &Path) -> Result<Vec<Tool>, String> {
+            Ok(vec![named("echo")])
+        }
+        fn call(&self, _: &Path, _: &str, _: &str, _: ide_mcp::CancellationToken) -> Result<String, ToolCallError> {
+            Ok("ok".into())
+        }
+    }
+
+    let mut s = setup();
+    let project = s.project.clone();
+    restart(&mut s, WithAttachment(project));
+
+    let init = rpc(&s, "initialize", json!({})).await;
+    let instructions = init["result"]["instructions"].as_str().unwrap();
+    assert!(
+        instructions.contains("Before the first project-related operation in a session, call `get_workspace_roots`"),
         "{instructions}"
     );
 }

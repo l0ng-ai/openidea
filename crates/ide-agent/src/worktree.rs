@@ -2643,7 +2643,33 @@ pub(crate) fn line_stats(old: Option<&[u8]>, new: Option<&[u8]>) -> (u32, u32) {
         .fold((0, 0), |(added, removed), h| (added + h.lines, removed + h.old_lines))
 }
 
-/// Only text files small enough to preview. A generator can write thousands of files.
+/// When a turn's tool calls that can write files without reporting them ran (ms since the
+/// epoch). A file last modified during the turn but outside all of them was written by someone
+/// else: the user saving it, or another task in the same checkout.
+pub(crate) struct WriteWindows {
+    pub turn_start: f64,
+    pub windows: Vec<(f64, f64)>,
+}
+
+impl WriteWindows {
+    /// Leeway around each call for the time its start and end take to be reported.
+    const SLACK_MS: f64 = 2000.0;
+
+    /// Whether a file modified at `modified_ms` was written by someone else. A time outside the
+    /// turn (a file system whose clock differs) can't be told and stays the turn's.
+    pub(crate) fn written_by_others(&self, modified_ms: f64, now: f64) -> bool {
+        modified_ms >= self.turn_start
+            && modified_ms <= now
+            && !self
+                .windows
+                .iter()
+                .any(|&(from, to)| modified_ms >= from - Self::SLACK_MS && modified_ms <= to + Self::SLACK_MS)
+    }
+}
+
+/// Only text files small enough to preview. A generator can write thousands of files. With
+/// `writes`, a file the turn's own calls didn't write is left out.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn turn_previews(
     cwd: &Path,
     wc: Option<&dyn ide_vcs::Backend>,
@@ -2652,10 +2678,12 @@ pub(crate) fn turn_previews(
     changed: &BTreeSet<String>,
     reported: &BTreeSet<PathBuf>,
     previous: &[PathBuf],
+    writes: Option<&WriteWindows>,
 ) -> IdeResult<Vec<crate::AgentToolDiff>> {
     if changed.is_empty() {
         return Ok(Vec::new());
     }
+    let now = crate::now_ms();
     let collect = |base: &Path, then: &dyn Fn(&str) -> IdeResult<Option<Entry>>| {
         const LIMIT: u64 = 512 * 1024;
         let mut budget = crate::tool_diff::PreviewBudget::default();
@@ -2669,7 +2697,14 @@ pub(crate) fn turn_previews(
                 continue;
             }
             match std::fs::symlink_metadata(&path) {
-                Ok(meta) if meta.is_file() && meta.len() <= LIMIT => {}
+                Ok(meta) if meta.is_file() && meta.len() <= LIMIT => {
+                    let modified = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+                    if let (Some(writes), Some(modified)) = (writes, modified)
+                        && writes.written_by_others(modified.as_secs_f64() * 1000.0, now)
+                    {
+                        continue;
+                    }
+                }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 _ => continue,
             }
@@ -2864,6 +2899,18 @@ fn unique_slug(base: &str, taken: impl Fn(&str) -> bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_write_during_the_turn_but_outside_its_commands_is_someone_elses() {
+        let writes = WriteWindows { turn_start: 10_000.0, windows: vec![(20_000.0, 21_000.0)] };
+        let now = 60_000.0;
+        assert!(!writes.written_by_others(20_500.0, now), "during the command");
+        assert!(!writes.written_by_others(22_500.0, now), "within the leeway after it");
+        assert!(writes.written_by_others(30_000.0, now), "well after the command");
+        assert!(writes.written_by_others(12_000.0, now), "before the command, in the turn");
+        assert!(!writes.written_by_others(5_000.0, now), "before the turn: a clock that differs");
+        assert!(!writes.written_by_others(90_000.0, now), "after now: a clock that differs");
+    }
 
     fn put(path: &Path, native: &Path, rel: &str, content: Option<Entry>) -> IdeResult<()> {
         let item = PutBack { path: path.into(), native: native.into(), rel: rel.into(), content, missing: false };

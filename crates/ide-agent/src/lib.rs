@@ -1592,6 +1592,8 @@ struct Task {
     /// Set once an ACP v2 agent sends `replay_complete` during a resumed session replay.
     replay_complete: AtomicBool,
     replay_notify: tokio::sync::Notify,
+    /// During replay the new peer hasn't been published to `live` yet.
+    loading_session: Mutex<Option<String>>,
     /// The task has a session but none of its history (an imported session): the next load's
     /// replay becomes the task's history instead of being dropped.
     adopting_replay: AtomicBool,
@@ -6332,6 +6334,7 @@ impl Task {
             replaying: AtomicBool::new(false),
             replay_complete: AtomicBool::new(false),
             replay_notify: tokio::sync::Notify::new(),
+            loading_session: Mutex::new(None),
             adopting_replay: AtomicBool::new(adopt),
             recorded_load_started: AtomicBool::new(false),
             start_fresh: AtomicBool::new(false),
@@ -6566,7 +6569,7 @@ impl Task {
     // concurrent commands and the user can all be changing the same checkout.
     async fn refresh_turn_previews(self: &Arc<Self>, epoch: u64) {
         let (cwd, Some(start), dir) = self.last_turn() else { return };
-        let (index, reported, anchor, previous) = {
+        let (index, reported, anchor, previous, writes) = {
             let s = self.state.lock();
             let entries = &s.history.conversation.main.entries;
             let Some(index) = running_turn(entries) else { return };
@@ -6590,9 +6593,9 @@ impl Task {
                 self.set_turn_previews(index, Vec::new(), None, epoch);
                 return;
             }
-            let AgentEntry::User { turn_diffs, .. } = &entries[index] else { return };
+            let AgentEntry::User { turn_diffs, sent_ms, .. } = &entries[index] else { return };
             let previous: Vec<_> = turn_diffs.iter().map(|diff| diff.path.0.clone()).collect();
-            (index, reported, anchor.cloned(), previous)
+            (index, reported, anchor.cloned(), previous, unreported_writes(&entries[index..], *sent_ms))
         };
         let read = read_changes(&self.shared, cwd.clone(), move |wc| {
             let live;
@@ -6605,7 +6608,7 @@ impl Task {
                 };
                 &live
             };
-            worktree::turn_previews(&cwd, wc, &start, &dir, changed, &reported, &previous)
+            worktree::turn_previews(&cwd, wc, &start, &dir, changed, &reported, &previous, writes.as_ref())
         })
         .await;
         if let Ok(diffs) = read {
@@ -9438,6 +9441,7 @@ impl Task {
                 // The replay goes before what this turn already showed (the user's message).
                 let shown = self.adopts_replay().then(|| self.take_entries());
                 self.replay_complete.store(false, Ordering::Release);
+                *self.loading_session.lock() = Some(id.clone());
                 self.replaying.store(true, Ordering::Release);
                 let mut params = opening_params.clone();
                 params["sessionId"] = json!(&id);
@@ -9460,6 +9464,7 @@ impl Task {
                     let _ = tokio::time::timeout(REPLAY_GRACE, self.wait_replay_complete()).await;
                 }
                 self.replaying.store(false, Ordering::Release);
+                *self.loading_session.lock() = None;
                 if let Some(shown) = shown {
                     if loaded.is_ok() {
                         self.adopting_replay.store(false, Ordering::Release);
@@ -10020,6 +10025,14 @@ impl Task {
         );
     }
 
+    fn is_foreign_session(&self, session: &str) -> bool {
+        if let Some(loading) = self.loading_session.lock().as_deref() {
+            return session != loading;
+        }
+        // Before new/fork replies, neither a saved id nor a disconnected peer identifies the parent.
+        self.live.lock().as_ref().is_some_and(|live| !live.peer.is_closed() && live.session != session)
+    }
+
     fn on_update_for_epoch(
         self: &Arc<Self>,
         session: Option<&str>,
@@ -10031,6 +10044,26 @@ impl Task {
             return;
         }
         let kind = update.get("sessionUpdate").and_then(Value::as_str).unwrap_or_default();
+        let (provider, is_child) = {
+            let s = self.state.lock();
+            (s.task.provider.clone(), s.history.conversation.owner(session).is_some())
+        };
+        let base = self.shared.base_id(&provider);
+        if base == "cursor" {
+            if !is_child && session.is_some_and(|id| self.is_foreign_session(id)) {
+                return;
+            }
+            if is_child && matches!(kind, "replay_complete" | "notice") {
+                return;
+            }
+            // AIR terminal events can only update a child already announced by its parent.
+            if kind == "subagent_update" && !timeline::is_announcement(update) {
+                let child = update.get("sessionId").and_then(Value::as_str);
+                if self.state.lock().history.conversation.owner(child).is_none() {
+                    return;
+                }
+            }
+        }
         if kind == "replay_complete" {
             self.replay_complete.store(true, Ordering::Release);
             self.replay_notify.notify_waiters();
@@ -10058,7 +10091,7 @@ impl Task {
             return;
         }
         // A subagent's title, settings and usage are its own, not the task's.
-        if self.state.lock().history.conversation.owner(session).is_some() {
+        if is_child {
             if !SESSION_STATE.contains(&kind) && (!self.replaying.load(Ordering::Acquire) || self.adopts_replay()) {
                 self.apply(session, kind, update, epoch);
             }
@@ -10072,7 +10105,6 @@ impl Task {
         }
         if kind == LIMITS_UPDATE {
             if !self.replaying.load(Ordering::Acquire) {
-                let provider = self.state.lock().task.provider.clone();
                 if update["signedOut"] == true {
                     if self.shared.clear_limits_if_current(&provider, Some(limits_generation)) {
                         self.shared.paths.catalogs.clear_peer_limits(&self.shared, &provider);
@@ -10144,8 +10176,6 @@ impl Task {
             return;
         }
         // Session state (also while `session/load` replays history).
-        let provider = self.state.lock().task.provider.clone();
-        let base = self.shared.base_id(&provider);
         let driver = self.live.lock().as_ref().map(|live| live.driver);
         let task_changed = {
             let mut s = self.state.lock();
@@ -11460,6 +11490,24 @@ fn may_write_files(kind: &str) -> bool {
     matches!(kind, "execute" | "other" | "edit" | "delete" | "move")
 }
 
+/// When the turn's tool calls that may write files without reporting them, and its subagents,
+/// ran: a file the turn didn't write itself (the user's save, another task's edit) is told
+/// apart by its modification time (#11694). `None` when a time is missing (tasks saved before).
+fn unreported_writes(entries: &[AgentEntry], sent_ms: Option<f64>) -> Option<worktree::WriteWindows> {
+    let now = now_ms();
+    let mut windows = Vec::new();
+    for entry in entries {
+        match entry {
+            AgentEntry::Tool { kind, diffs, started_ms, ended_ms, .. } if may_write_files(kind) && diffs.is_empty() => {
+                windows.push(((*started_ms)?, ended_ms.unwrap_or(now)));
+            }
+            AgentEntry::Subagent { started_ms, ended_ms, .. } => windows.push((*started_ms, ended_ms.unwrap_or(now))),
+            _ => {}
+        }
+    }
+    Some(worktree::WriteWindows { turn_start: sent_ms?, windows })
+}
+
 /// The turn running now: the last message that started one, until the turn ends.
 fn running_turn(entries: &[AgentEntry]) -> Option<usize> {
     let last = *turn_starts(entries).last()?;
@@ -12542,6 +12590,9 @@ fn entry_event(
         _ => None,
     };
     let Some(text) = text else {
+        if matches!(entry, AgentEntry::Subagent { .. }) {
+            streamed.tools.remove(&(subagent.clone(), i));
+        }
         if streamed.messages.get(&subagent).is_some_and(|sent| sent.index == i) {
             streamed.messages.remove(&subagent);
         }

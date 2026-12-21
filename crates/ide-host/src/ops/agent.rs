@@ -660,7 +660,7 @@ pub struct MobileImageRef {
     height: u32,
 }
 
-mod mobile_images;
+pub(in crate::ops) mod mobile_images;
 
 /// Read backwards from an exclusive entry index. An explicit start is for Find or a turn jump.
 #[command(trust = always)]

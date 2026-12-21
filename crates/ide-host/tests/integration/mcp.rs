@@ -4731,3 +4731,21 @@ async fn open_file_in_editor_description_guides_the_agent() {
     assert_eq!(tool.input_schema["required"], json!(["filePath"]));
     assert!(!tool.read_only);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn workspace_roots_hint_is_softened_for_single_root_and_reports_attachments() {
+    let h = Harness::new();
+    h.trust().await;
+    let registry = Registry::new(h.host.clone());
+
+    let tools = registry.tools(&h.root).unwrap();
+    let ws = tools.iter().find(|t| t.name == "get_workspace_roots").unwrap();
+    assert!(!ws.description.contains("Call this before the first project-related operation"), "{}", ws.description);
+
+    assert!(!registry.has_attached_projects(&h.root));
+    let attached = dunce::canonicalize(h.tmp.path()).unwrap().join("attached_ws");
+    std::fs::create_dir_all(&attached).unwrap();
+    h.host.trust.decide(&attached, true, false).unwrap();
+    ide_host::ops::project::attach_workspace(&h.host, "main", &attached).unwrap();
+    assert!(registry.has_attached_projects(&h.root));
+}

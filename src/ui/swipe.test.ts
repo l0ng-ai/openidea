@@ -58,6 +58,31 @@ describe("installSwipe", () => {
     off();
   });
 
+  it("supports a completing swipe in the negative direction", () => {
+    const { off } = setUp();
+    off();
+    const target = document.createElement("div");
+    Object.defineProperty(target, "offsetWidth", { value: 400 });
+    document.body.append(target);
+    const complete = vi.fn();
+    const remove = installSwipe(window, {
+      axis: "x",
+      direction: "negative",
+      accept: (t) => t.clientX >= 380,
+      target: () => target,
+      complete,
+    });
+    touch("touchstart", 395, 300);
+    const move = touch("touchmove", 195, 305);
+    expect(move.defaultPrevented).toBe(true);
+    expect(target.style.translate).toBe("-200px 0");
+    touch("touchend", 195, 305);
+    vi.advanceTimersByTime(400);
+    expect(complete).toHaveBeenCalledOnce();
+    remove();
+    target.remove();
+  });
+
   it("springs back from a short swipe and ignores a vertical scroll or a touch away from the edge", () => {
     const { page, complete, off } = setUp();
     touch("touchstart", 5, 300);

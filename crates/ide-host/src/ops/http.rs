@@ -3,7 +3,7 @@
 use crate::Host;
 use ide_command::command;
 use ide_core::{IdeResult, IpcPath, Location, RequestId};
-use ide_http::{HistoryEntry, HttpExchange};
+use ide_http::{HistoryEntry, HttpExchange, HttpRequestBlock};
 use std::path::PathBuf;
 
 use super::blocking;
@@ -309,14 +309,28 @@ pub async fn http_run_steps(
     result
 }
 
+/// The requests of an `.http` file (gutter run icons, Run All).
+#[command(trust = trusted)]
+pub fn http_requests(text: String) -> IdeResult<Vec<HttpRequestBlock>> {
+    ide_http::parse::requests(&text)
+}
+
+/// A pasted `curl …` command as `.http` request text; `None` when it isn't one.
+#[command(trust = trusted)]
+pub fn http_from_curl(command: String) -> Option<String> {
+    ide_http::curl::from_curl(&command)
+}
+
 ide_command::domain!(
     http: http_curl,
     http_environment_file,
     http_environments,
     http_execute,
+    http_from_curl,
     http_history,
     http_history_clear,
     http_history_get,
+    http_requests,
     http_run_steps,
     http_variable_definitions,
 );

@@ -2879,7 +2879,10 @@ With `engines.openidea = "^1.24"`, call
 to scroll to zero-based `line` of `side`, clamped to that side's last line).
 The existing `open_diff` and `open_file_diff` calls stay read-only. The key identifies
 the immutable revision in your plugin. The path names the file and picks its syntax
-highlighting. Neither value grants access to a local file.
+highlighting. Neither value grants access to a local file. Opening the same key, path
+and diff again while its tab is open in that window focuses the tab and replaces its
+threads and permissions with the new snapshot (unsent drafts stay); its session and
+pending action are kept. Another key or diff opens its own tab.
 
 `DiffReview` contains `can_comment` and a list of threads. Each thread has a unique
 ID, an existing side, a zero-based inclusive line range, resolved state, reply and

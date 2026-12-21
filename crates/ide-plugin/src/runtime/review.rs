@@ -235,7 +235,8 @@ impl StoreData {
         if self.review_activation.as_ref().is_some_and(|a| a.opened.is_some()) {
             return Err(crate::HostError::Invalid("review activation already opened a diff".into()));
         }
-        let session = self.host.register_diff_review(client, &diff, key, &path, &review)?;
+        let standalone = self.review_activation.is_none();
+        let session = self.host.register_diff_review(client, &diff, key, &path, &review, standalone)?;
         if let Some(activation) = &mut self.review_activation {
             activation.opened = Some(ReviewReply::Discussion { session, diff, path, review, at });
         } else {

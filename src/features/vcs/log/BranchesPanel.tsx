@@ -748,7 +748,6 @@ export function BranchesPanel() {
             const activated = selected.has(n.key) ? selected : new Set([n.key]);
             filterTo(refs.filter((r) => activated.has(r.key)));
           }}
-          showPhoneMenu={(n) => !!n.branch || n.kind === "tag"}
           onContextMenu={(n, _sel, e) => {
             if (readOnly) {
               if (!n?.ref) return;

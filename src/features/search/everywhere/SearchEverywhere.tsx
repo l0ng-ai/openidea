@@ -40,8 +40,10 @@ import {
   T,
 } from "@/ui";
 import { useFileDecoration } from "@/workbench/contributions";
+import { onLibraryRootsChanged } from "@/editor/api";
+import { isClassFile } from "@/platform/classFiles";
 import { highlightTokens, languageForPath, type CodeToken } from "@/editor/lsp/markdown";
-import { badgeKind, basename, openInListOrder, openLocation, projectRoot, relDir } from "../common/open";
+import { badgeKind, basename, openInListOrder, openLocation, projectRoot, relDir, relPath } from "../common/open";
 import { parseLocationQuery } from "../common/query";
 import { useFormFactor } from "@/platform/formFactor";
 import { setTextSearchOption, useFindPopup } from "../find/store";
@@ -233,6 +235,16 @@ function SearchEverywhereDialog() {
         setFilesVersion((v) => v + 1);
       }),
     [controller],
+  );
+  useEffect(
+    () =>
+      includeNonProject
+        ? onLibraryRootsChanged(() => {
+            controller.invalidateLibraryFiles();
+            setFilesVersion((v) => v + 1);
+          })
+        : undefined,
+    [controller, includeNonProject],
   );
   useEffect(
     () =>
@@ -485,9 +497,13 @@ function SearchEverywhereDialog() {
     ];
     items.push(
       { label: "Copy Path", run: () => copy(nativePath(row.path)) },
-      { label: "Copy Path from Project Root", run: () => copy(row.rel) },
+      // An archive entry's `rel` is its path inside the archive.
+      {
+        label: "Copy Path from Project Root",
+        run: () => copy(row.kind === "file" && row.archive ? relPath(row.path) : row.rel),
+      },
       ...(row.kind === "symbol" ? [{ label: "Copy Name", run: () => copy(row.name) }] : []),
-      ...(row.kind === "file" || row.kind === "text"
+      ...((row.kind === "file" && !row.archive) || row.kind === "text"
         ? [
             {
               label: "Find in Directory…",
@@ -921,7 +937,10 @@ function describe(row: SeRow | undefined): string {
 function previewOf(row: SeRow | undefined): { path: string; line: number; highlights: PreviewHighlight[] } | null {
   switch (row?.kind) {
     case "file":
-      return row.folder ? null : { path: row.path, line: row.line ?? 0, highlights: [] };
+      // A library `.class` is binary until its source is resolved, which opening it does.
+      return row.folder || (row.archive && isClassFile(row.path))
+        ? null
+        : { path: row.path, line: row.line ?? 0, highlights: [] };
     case "symbol":
       return {
         path: row.path,
@@ -1002,6 +1021,7 @@ function ResultRow({
           indices={row.nameIndices}
           line={row.line}
           folder={row.folder}
+          archive={row.archive}
         />
       );
     case "symbol":
@@ -1165,6 +1185,7 @@ function FileRow({
   indices,
   line,
   folder,
+  archive,
 }: {
   path: string;
   name: string;
@@ -1172,10 +1193,11 @@ function FileRow({
   indices: number[];
   line: number | null;
   folder?: boolean;
+  archive?: string;
 }) {
   const deco = useFileDecoration(path);
   const { icon } = useFilePresentation(path);
-  const origin = useLibrarySourceOrigin(path, !folder);
+  const origin = useLibrarySourceOrigin(path, !folder && !archive);
   const displayDir = origin ? sourceOriginContainer(origin) : dir;
   return (
     <>
@@ -1187,6 +1209,7 @@ function FileRow({
         </span>
         {displayDir && <ResultPath path={displayDir} className={styles.location} />}
       </span>
+      {archive && <span className={styles.right}>{archive}</span>}
     </>
   );
 }

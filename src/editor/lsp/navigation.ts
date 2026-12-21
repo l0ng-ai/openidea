@@ -879,7 +879,7 @@ async function gotoResolved(
     const own = contributedAtAll<ContributedDefinition>(view.state, CONTRIBUTED_DEFINITION, offset);
     const anyHandled = async (index: number): Promise<boolean> => {
       if (index >= own.length) return false;
-      return (await own[index]!(view, offset)) || anyHandled(index + 1);
+      return (await own[index]!(view, offset, superseded)) || (!superseded() && anyHandled(index + 1));
     };
     if (await anyHandled(0)) return;
     if (showPhpConstructDocumentation(view, offset)) return;
@@ -1401,9 +1401,15 @@ function linkAt(view: EditorView, x: number, y: number): { from: number; to: num
   const pos = view.posAtCoords({ x, y }, false);
   if (pos == null) return null;
   const links = knownLinks(view);
-  const ref =
-    (links && linkReference(view.state.doc, links, pos, docOf(view)?.path ?? "")) ?? textReference(view.state.doc, pos);
+  const ref = links && linkReference(view.state.doc, links, pos, docOf(view)?.path ?? "");
   if (ref) return { from: ref.from, to: ref.to, link: true };
+  // A reference a contributed definition reads (a class name in Spring XML) is no path to guess at.
+  for (const definition of contributedAtAll<ContributedDefinition>(view.state, CONTRIBUTED_DEFINITION, pos)) {
+    const own = definition.referenceAt?.(view.state, pos);
+    if (own) return { from: own.from, to: own.to, link: false };
+  }
+  const text = textReference(view.state.doc, pos);
+  if (text) return { from: text.from, to: text.to, link: true };
   const word = navigationWord(view, pos);
   return word && word.from < word.to ? { from: word.from, to: word.to, link: false } : null;
 }
