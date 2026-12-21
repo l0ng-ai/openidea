@@ -572,6 +572,31 @@ gradle.beforeProject { Project p ->
                             })
                         } catch (Throwable ignored) {}
                     }
+                    // KGP also accepts compiler plugin arguments as `-P plugin:<id>:<key>=<value>`
+                    // inside `freeCompilerArgs` (what AGP's Compose setup emits). Pick those up so a
+                    // single-file Fast Preview compile keeps the same Compose transforms the Gradle
+                    // build applies; without them the overlay class lacks the plugin's synthetic
+                    // members and layoutlib fails to inflate it.
+                    if (ktCompileTask.hasProperty('compilerOptions')) {
+                        try {
+                            def opts = ktCompileTask.compilerOptions
+                            if (opts != null && opts.hasProperty('freeCompilerArgs')) {
+                                t.kotlinPluginOptions.addAll(opts.freeCompilerArgs.map { args ->
+                                    def out = new LinkedHashSet<String>()
+                                    def list = args instanceof List ? args : (args?.getOrElse([]) ?: [])
+                                    list.each { a ->
+                                        if (a == null) return
+                                        def s = a.toString().trim()
+                                        if (s.startsWith('-P') && s.length() > 2) {
+                                            def value = s.substring(2).trim()
+                                            if (value.startsWith('plugin:')) out.add(value)
+                                        }
+                                    }
+                                    out as List<String>
+                                })
+                            }
+                        } catch (Throwable ignored) {}
+                    }
                     if (ktCompileTask.hasProperty('libraries')) {
                         t.kotlinCompileLibrariesFiles.from(ktCompileTask.libraries)
                     }

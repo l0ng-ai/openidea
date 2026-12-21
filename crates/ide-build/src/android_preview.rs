@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 pub const PREVIEW_MODEL_LINE: &str = "@openidea-preview-model\t";
 
 const PREVIEW_MODEL_INIT_SCRIPT: &str = include_str!("preview-model.gradle");
-const PREVIEW_MODEL_CACHE_VERSION: u32 = 3;
+const PREVIEW_MODEL_CACHE_VERSION: u32 = 4;
 
 /// Public Kotlin compiler inputs exported from the module's `KotlinCompile` task
 /// for single-file Fast Preview compilation via `K2JVMCompiler`.

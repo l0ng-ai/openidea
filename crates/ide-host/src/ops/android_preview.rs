@@ -594,6 +594,11 @@ fn is_overlay_linkage_error(err: &IdeError) -> bool {
         || msg.contains("VerifyError")
         || msg.contains("AbstractMethodError")
         || msg.contains("ClassFormatError")
+        // layoutlib reports a class it could not inflate as ERROR_NOT_INFLATED with no
+        // message, which is what a single-file Fast Preview overlay produces when its class is
+        // missing members the Gradle build's compiler plugins add. Treat it as an overlay
+        // problem so the caller rebuilds the module with Gradle instead of surfacing it.
+        || msg.contains("ERROR_NOT_INFLATED")
 }
 
 /// Resolves the Compose preview model for `file_path`, attempting a single-file Fast Preview
