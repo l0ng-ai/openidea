@@ -97,6 +97,7 @@ import { runDirectory } from "./navigate";
 import {
   cleanupRemovedProject,
   registerRunServiceActions,
+  revealInServices,
   runServiceProvider,
   runServiceSelection,
   watchServiceRunningCount,
@@ -166,6 +167,7 @@ import {
   dropStaleContextConfigs,
   selectConfig,
   selectedConfig,
+  setServicesRevealer,
   startRun,
   debugSingleInstance,
   startSampleOutput,
@@ -777,6 +779,7 @@ export function activate(): () => void {
     registerServiceSelectionItems(runServiceSelection),
     registerDebugSessionExtension("tomcat", tomcatDebugExtension),
     registerRunServiceActions(),
+    setServicesRevealer(revealInServices),
     watchServiceRunningCount(),
     registerRunningProcessesProvider({
       id: "run",

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
@@ -238,6 +238,8 @@ export function TomcatServerTab({
 
 export function TomcatDeploymentTab({ session }: { session: RunSession }) {
   const tomcatState = useTomcatSessions((s) => s.sessions[session.id]);
+  // The Run and Services windows can both show one session; a group id shared by both moves the other one.
+  const panelId = useId();
   const fallbackList = useMemo(() => fallbackDeployments(session.config), [session.config]);
   const deployments = tomcatState?.deployments ?? fallbackList;
   const logEntries = tomcatState?.log ?? [];
@@ -314,7 +316,7 @@ export function TomcatDeploymentTab({ session }: { session: RunSession }) {
       </div>
       <SplitGroup
         orientation="horizontal"
-        id={`tomcat-deploy-${session.id}`}
+        id={`tomcat-deploy-${session.id}-${panelId}`}
         storageKey="openidea.tomcat.deploymentSplit"
         defaultLayout={{ artifacts: 46, log: 54 }}
         className={styles.deploymentSplit}
