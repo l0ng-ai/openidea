@@ -30,6 +30,7 @@ import {
   List,
   MenuList,
   Popup,
+  RadioGroup,
   SplitGroup,
   SplitHandle,
   SplitPanel,
@@ -38,6 +39,7 @@ import {
 } from "@/ui";
 import { useRowHeight } from "@/ui/density";
 import { isConditional, suspends, type BreakpointEntry } from "../breakpoints/model";
+import { suspendsThreadAlone } from "../java";
 import {
   removeAllBreakpoints,
   removeBreakpoint,
@@ -244,6 +246,24 @@ function BreakpointEditor({
   );
 }
 
+const SUSPEND_POLICIES = [
+  { value: "all", label: "All" },
+  { value: "thread", label: "Thread" },
+] as const;
+
+/** IDEA's "Suspend: All / Thread" choice, offered where the debugger honours it per breakpoint. */
+function useThreadSuspend(path: string): boolean {
+  const [supported, setSupported] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void suspendsThreadAlone(path).then((ok) => live && setSupported(ok));
+    return () => {
+      live = false;
+    };
+  }, [path]);
+  return supported;
+}
+
 /**
  * Line breakpoint properties shared by the gutter popover and the Breakpoints dialog,
  * like IDEA's: Suspend and the two logging options are independent. Text fields
@@ -271,6 +291,7 @@ function BreakpointFields({
   const [logEval, setLogEval] = useState(!!savedLog.trim());
   const [logMessage, setLogMessage] = useState(savedLog);
   const conditionHistory = useMemo(() => readHistory("condition"), []);
+  const threadSuspend = useThreadSuspend(path);
   const historyId = useId();
   const draft = useRef({ condition, hitCondition, logEval, logMessage });
   useEffect(() => {
@@ -321,11 +342,25 @@ function BreakpointFields({
         onChange={(enabled) => updateBreakpoint(path, bp.id, { enabled })}
         label="Enabled"
       />
-      <Checkbox
-        checked={suspends(bp)}
-        onChange={(on) => updateBreakpoint(path, bp.id, { suspend: on ? undefined : false })}
-        label="Suspend"
-      />
+      <div className={styles.suspendRow}>
+        <Checkbox
+          checked={suspends(bp)}
+          onChange={(on) => updateBreakpoint(path, bp.id, { suspend: on ? undefined : false })}
+          label="Suspend"
+        />
+        {threadSuspend && (
+          <RadioGroup
+            inline
+            aria-label="Suspend policy"
+            value={bp.suspendPolicy ?? "all"}
+            options={SUSPEND_POLICIES}
+            disabled={!suspends(bp)}
+            onChange={(policy) =>
+              updateBreakpoint(path, bp.id, { suspendPolicy: policy === "thread" ? "thread" : undefined })
+            }
+          />
+        )}
+      </div>
       <label className={styles.field}>
         <span className={styles.label}>
           <T>Condition</T>

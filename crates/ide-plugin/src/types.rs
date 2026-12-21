@@ -183,6 +183,9 @@ pub struct ConsoleLinkRule {
     pub enabled: bool,
 }
 
+/// Maximum number of distinct items retained by one picker.
+pub const MAX_PICK_ITEMS: usize = 5000;
+
 /// An entry of a plugin's `pick`, `pick-many` or `pick-at`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -190,6 +193,23 @@ pub struct PickItem {
     pub key: String,
     pub label: String,
     pub description: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Type)]
+pub struct PickerPage {
+    pub items: Vec<PickItem>,
+    pub next: Option<String>,
+}
+
+/// Interactive lookups run on the plugin's existing actor. Only the user
+/// wait is excluded from the call budget, not the lookup itself.
+pub trait PickerSession: Send + Sync {
+    fn next(&mut self, reply: Option<Result<PickerPage, String>>) -> Result<PickerStep, HostError>;
+}
+
+pub enum PickerStep {
+    Search { text: String, cursor: Option<String>, cancel: ide_core::CancellationToken },
+    Finished(Option<Vec<String>>),
 }
 
 /// Where `ui.pick-at` shows its list: 0-based `line` of `path` in the call's window.
@@ -214,6 +234,8 @@ pub struct PluginFileFilter {
 pub enum Prompt {
     #[serde(rename_all = "camelCase")]
     QuickPick { title: String, items: Vec<PickItem>, multiple: bool, anchor: Option<PickAnchor> },
+    #[serde(rename_all = "camelCase")]
+    SearchPick { title: String, items: Vec<PickItem>, multiple: bool },
     #[serde(rename_all = "camelCase")]
     Input { prompt: String, value: Option<String>, multiline: bool },
     #[serde(rename_all = "camelCase")]

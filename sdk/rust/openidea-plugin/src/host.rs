@@ -274,6 +274,27 @@ mod imp {
         wit::ui::pick_many(title, &pick_items(items)).map_err(error)
     }
 
+    pub fn pick_search(
+        title: &str,
+        initial: &[PickItem],
+        multiple: bool,
+        mut search: impl FnMut(&str, Option<&str>) -> Result<PickPage, Error>,
+    ) -> Result<Option<Vec<String>>, Error> {
+        use wit::ui::PickStep;
+        let mut step = wit::ui::pick_search(title, &pick_items(initial), multiple).map_err(error)?;
+        loop {
+            match step {
+                PickStep::Finished(keys) => return Ok(keys),
+                PickStep::Search(query) => {
+                    let page = search(&query.text, query.cursor.as_deref())
+                        .map(|page| wit::ui::PickPage { items: pick_items(&page.items), next: page.next })
+                        .map_err(|err| err.to_string());
+                    step = wit::ui::pick_reply(page.as_ref().map_err(String::as_str)).map_err(error)?;
+                }
+            }
+        }
+    }
+
     pub fn input(prompt: &str, value: Option<&str>) -> Result<Option<String>, Error> {
         wit::ui::input(prompt, value).map_err(error)
     }
@@ -782,6 +803,10 @@ mod imp {
 
     pub fn begin_task(title: &str, cancellable: bool) -> TaskRes {
         wit::tasks::begin(title, cancellable)
+    }
+
+    pub fn begin_detached_task(id: &str, title: &str) -> Result<TaskRes, Error> {
+        wit::tasks::begin_detached(id, title).map_err(error)
     }
 
     pub fn task_report(t: &TaskRes, done: u32, total: Option<u32>, message: Option<&str>) {
@@ -2719,8 +2744,7 @@ pub fn call_budget() -> CallBudget {
     imp::call_budget()
 }
 
-/// Long-running work shown in the status bar; dropping it ends it. While a
-/// task is open, the current call may run for up to 60 s instead of 5 s.
+/// A progress indicator in the status bar. Drop the handle to finish.
 pub struct Task {
     inner: imp::TaskRes,
 }
@@ -2737,9 +2761,18 @@ impl Task {
     }
 }
 
-/// Starts a task (see [`Task`]).
+/// Starts a task for this call, extending its budget to 60 s instead of 5 s.
 pub fn begin_task(title: &str, cancellable: bool) -> Task {
     Task { inner: imp::begin_task(title, cancellable) }
+}
+
+/// Starts a window-bound task that survives across calls without extending
+/// their budgets (API 1.26). Keep the handle until the job finishes. Cancel
+/// delivers [`crate::Event::Other`] with kind `task-cancelled` and the id as
+/// a JSON string, and releases the idle pin. Up to four may be open, each
+/// with a unique 1–128 byte id.
+pub fn begin_detached_task(id: &str, title: &str) -> Result<Task, Error> {
+    imp::begin_detached_task(id, title).map(|inner| Task { inner })
 }
 
 /// Writes to the IDE log, tagged with the plugin id.
@@ -2830,6 +2863,20 @@ pub fn pick_at(title: &str, path: &str, line: u32, items: &[PickItem]) -> Result
 /// Like [`pick`], with any number of items chosen.
 pub fn pick_many(title: &str, items: &[PickItem]) -> Result<Option<Vec<String>>, Error> {
     imp::pick_many(title, items)
+}
+
+/// Opens a searchable picker in a window command or event. The host filters
+/// loaded items immediately, then asks for a page after typing pauses. Reuse
+/// the same key for each item across queries. Errors are displayed for retry.
+/// The callback runs in this invocation with its existing grants and budget.
+/// Returns all chosen keys (one for single selection), or None on dismissal.
+pub fn pick_search(
+    title: &str,
+    initial: &[PickItem],
+    multiple: bool,
+    search: impl FnMut(&str, Option<&str>) -> Result<PickPage, Error>,
+) -> Result<Option<Vec<String>>, Error> {
+    imp::pick_search(title, initial, multiple, search)
 }
 
 /// Asks for a line of text, pre-filled with `value`; `None` when dismissed.

@@ -29,6 +29,8 @@ import type {
   PluginEditor,
   PluginEndpoint,
   PluginSearchPage,
+  PickerAction,
+  PickerPage,
   RequestId,
   PluginEvent,
   PluginInfo,
@@ -127,6 +129,7 @@ export interface PluginsBackend {
   viewBadges(): Promise<PluginViewBadge[]>;
   contextKeys(): Promise<PluginContextKey[]>;
   cancelTask(taskId: string): Promise<void>;
+  pickerAction(promptId: string, action: PickerAction): Promise<PickerPage | null>;
   /** Reports the answer to a plugin's `promptRequested`: keys, `[text]`, anything for OK, `null` when dismissed. */
   answerPrompt(promptId: string, answer: string[] | null): Promise<void>;
   /** This window's answer to a plugin's `commitRequested`. */
@@ -345,6 +348,7 @@ export const tauriPluginsBackend: PluginsBackend = {
   cancelTask: async (taskId) => {
     await commands.pluginCancelTask(taskId);
   },
+  pickerAction: (promptId, action) => call(commands.pluginPickerAction(promptId, action)),
   answerPrompt: async (promptId, answer) => {
     await commands.pluginAnswerPrompt(promptId, answer);
   },
@@ -836,6 +840,7 @@ export function createMemoryPluginsBackend(
     viewBadges: async () => [],
     contextKeys: async () => [],
     cancelTask: async () => {},
+    pickerAction: async () => null,
     answerPrompt: async () => {},
     market: async () => [],
     marketUrl: async () => marketUrl,

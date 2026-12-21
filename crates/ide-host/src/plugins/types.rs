@@ -11,6 +11,15 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::BTreeMap;
 
+/// Only the window owning a search picker may drive its session.
+#[derive(Debug, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PickerAction {
+    Search { request: u32, text: String, cursor: Option<String> },
+    Cancel { request: u32 },
+    Finish { keys: Option<Vec<String>> },
+}
+
 /// A line a view's `process` body printed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

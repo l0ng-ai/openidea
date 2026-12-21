@@ -46,8 +46,8 @@ describe("javaDeclarationRanges", () => {
       A: "cm-sem-function cm-sem-declaration",
       helper: "cm-sem-function cm-sem-static cm-sem-declaration",
       id: "cm-sem-function cm-sem-declaration",
-      LOW: "cm-sem-constant cm-sem-static cm-sem-declaration",
-      HIGH: "cm-sem-constant cm-sem-static cm-sem-declaration",
+      LOW: "cm-sem-property cm-sem-static cm-sem-declaration cm-sem-java-constant",
+      HIGH: "cm-sem-property cm-sem-static cm-sem-declaration cm-sem-java-constant",
       f: "cm-sem-function cm-sem-declaration",
       Level: "cm-sem-function cm-sem-declaration",
       C: "cm-sem-property cm-sem-static cm-sem-declaration cm-sem-java-constant",
@@ -68,11 +68,16 @@ describe("javaDeclarationRanges", () => {
   });
 
   it("matches the classes of jdtls's own declaration tokens", () => {
-    // MAX (line 5, col 26) and C (line 10, col 20), as jdtls sends them; IDEA colours `static final` fields as static fields.
+    // MAX (line 5, col 26), C (line 10, col 20) and the enum constant LOW (line 9, col 15), as jdtls sends them;
+    // IDEA colours `static final` fields as static fields.
     const mods = ["static", "readonly", "declaration"];
-    const tokens = { data: [5, 26, 3, 0, 7, 10, 20, 1, 0, 7], tokenTypes: ["property"], tokenModifiers: mods };
+    const tokens = {
+      data: [5, 26, 3, 0, 7, 10, 20, 1, 0, 7, 9, 15, 3, 1, 7],
+      tokenTypes: ["property", "enumMember"],
+      tokenModifiers: mods,
+    };
     const fallback = named(javaDeclarationRanges(tree));
     const server = named(semanticRanges(doc, tokens, false, "java", tree).filter((r) => !("source" in r)));
-    expect(server).toEqual({ MAX: fallback.MAX, C: fallback.C });
+    expect(server).toEqual({ MAX: fallback.MAX, C: fallback.C, LOW: fallback.LOW });
   });
 });

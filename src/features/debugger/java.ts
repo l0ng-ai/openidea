@@ -25,6 +25,17 @@ export const KOTLIN_ADAPTER = "kotlin-debug-adapter";
 export const JAVA_ANALYZER_ADAPTER = "java-analyzer";
 const KOTLIN_LSP = "kotlin-lsp";
 
+/** Whether breakpoints in `path` can suspend only the thread that hits them: java-analyzer debugs it
+ * (java-debug suspends by its own global setting, not per breakpoint). */
+export async function suspendsThreadAlone(path: string): Promise<boolean> {
+  if (!path.endsWith(".java")) return false;
+  try {
+    return (await call(commands.javaDebugAdapter(path))) === JAVA_ANALYZER_ADAPTER;
+  } catch {
+    return false;
+  }
+}
+
 export function isJavaDebuggable(rc: RunConfig): boolean {
   return isJvmApplication(rc) && [JAVA_ADAPTER, KOTLIN_ADAPTER].includes(rc.debugAdapter ?? JAVA_ADAPTER);
 }

@@ -935,8 +935,12 @@ const SAMPLES: Record<string, CodeSample> = {
         ["        ", "text"],
         ["times", "java.reassignedLocal"],
         [" += ", "java.operator"],
+        ["Math", "java.className"],
+        [".", "java.operator"],
+        ["abs", "java.staticMethodCall"],
+        ["(", "java.operator"],
         ["count", "java.staticField"],
-        [";", "java.operator"],
+        [");", "java.operator"],
       ],
       [
         ["        ", "text"],
