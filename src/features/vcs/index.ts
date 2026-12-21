@@ -15,6 +15,7 @@ import { useTodoSettings } from "@/platform/todo";
 import { editorsFor, registerEditorContribution } from "@/editor/api";
 import {
   notifications,
+  onMergeResolved,
   provideChangesViewSelection,
   registerEditorKind,
   registerMenuGroup,
@@ -55,7 +56,7 @@ import {
   useBranchesPopup,
 } from "./BranchWidget";
 import { SyncCommitsPopupHost } from "./SyncCommitsPopup";
-import { clearUnstashConflictNotices, showConflictsDialog } from "./conflictsUi";
+import { clearUnstashConflictNotices, mergeResolved, showConflictsDialog } from "./conflictsUi";
 import { registerCompareActions } from "./compare";
 import { activateDiffViewer } from "./diffViewer";
 import { installDiffEditorHost } from "./DiffWindow";
@@ -420,6 +421,7 @@ export function activate(): () => void {
     installSubmoduleNotice(),
     installUnavailableReposNotice(),
     clearUnstashConflictNotices,
+    onMergeResolved((path) => void mergeResolved(path)),
     installOperationNoticeExpiry(() => resolvedNoticeRepo),
     installRootSync(),
     installGitLog(),

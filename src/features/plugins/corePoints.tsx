@@ -22,6 +22,7 @@ import { useProject } from "@/platform/project";
 import { Badge, Button, Kbd, T } from "@/ui";
 import { addIconTheme, iconThemeKey, selectIconTheme, useSelectedIconTheme } from "./iconThemes";
 import { defineUiPoint, type UiItem } from "./projection";
+import { projectMergeEditor, type MergeEditorDecl } from "./mergeEditors";
 import { SecretsDetails, type SecretDecl } from "./secrets";
 import { pluginSettingsPageId } from "./settings";
 import { pluginsBackend } from "./backend";
@@ -235,7 +236,7 @@ function providePluginEndpoints(pluginId: string): () => void {
   };
 }
 
-/** Registers the editor-free UI points (commands, themes, icon themes, secrets, endpoints, search categories). */
+/** Registers the editor-free UI points (commands, themes, icon themes, secrets, endpoints, search categories, merge editors). */
 export function defineCoreUiPoints(): () => void {
   const disposers = [
     // Read by the backend (or straight from the store) only: defined so their items aren't reported as unknown.
@@ -243,6 +244,8 @@ export function defineCoreUiPoints(): () => void {
     defineUiPoint("serverCommands", {}),
     defineUiPoint("runConfigurations", {}),
     defineUiPoint("locales", {}),
+    // In both windows: the Settings window lists them as choices of `vcs.mergeEditor`.
+    defineUiPoint<MergeEditorDecl>("mergeEditor", { title: "Merge Editors", project: projectMergeEditor }),
     defineUiPoint<{ id: string; title: string }>("searchCategories", {
       project: ({ pluginId, decl }) => {
         let active = true;
