@@ -2760,3 +2760,103 @@ fn maven_build_without_declared_encoding_falls_back_to_project_encoding() {
     let back_to_utf8 = build_with(Some("UTF-8"));
     assert!(back_to_utf8.failure.is_some(), "expected changing fallback back to UTF-8 to recompile and fail");
 }
+
+#[test]
+fn relevant_maven_reactors_skips_unrelated_sibling_services() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let app_pom = standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]).replace(
+        "</project>",
+        "<build><plugins><plugin><artifactId>maven-compiler-plugin</artifactId><configuration>\
+         <annotationProcessorPaths><path><groupId>t</groupId><artifactId>proc</artifactId><version>1</version>\
+         </path></annotationProcessorPaths></configuration></plugin></plugins></build></project>",
+    );
+    let core_pom = standalone_pom("core", "1.0-SNAPSHOT", &[]).replace(
+        "</project>",
+        "<profiles><profile><id>extra</id><dependencies><dependency><groupId>t</groupId>\
+         <artifactId>helper</artifactId><version>1</version></dependency></dependencies></profile></profiles></project>",
+    );
+    let projects = [
+        ("ap-center", standalone_pom("ap-center", "1", &[])),
+        ("app", app_pom),
+        ("canal-center", standalone_pom("canal-center", "1", &[])),
+        ("core", core_pom),
+        ("core-v2", standalone_pom("core", "2.0-SNAPSHOT", &[])),
+        ("helper", standalone_pom("helper", "1", &[])),
+        ("proc", standalone_pom("proc", "1", &[])),
+    ];
+    for (dir, pom) in &projects {
+        write(root, &format!("{dir}/pom.xml"), pom);
+    }
+    let cache = root.join(".cache");
+    let settings = ide_core::settings::MavenSettings {
+        linked_projects: projects.iter().map(|(dir, _)| format!("{dir}/pom.xml")).collect(),
+        ..Default::default()
+    };
+    let model = crate::load_linked(root, &cache, None, &settings, &Default::default(), &Default::default());
+    let service = JavaBuildService::default();
+    let jdk = |_: Option<u32>| None;
+    let build = JavaBuild {
+        root,
+        model: &model,
+        cache: &cache,
+        jar: Path::new(JAR),
+        jar_version: "test",
+        local_repo: None,
+        ignored_maven_compile_goals: &[],
+        javac_heap_mb: None,
+        service: &service,
+        jdk: &jdk,
+        fallback_encoding: None,
+    };
+    let m = model.maven.as_ref().unwrap();
+    let reactor_of = |dir: &str| Reactor::Maven(m.projects.iter().find(|p| p.dir == dir).unwrap());
+    let keys = |dir: &str| -> Vec<String> {
+        build.relevant_maven_reactors(reactor_of(dir), &HashSet::new()).into_iter().map(|r| r.key()).collect()
+    };
+    // `app` pulls in direct `core`, transitive `helper` (inside a profile), and `proc` (annotationProcessorPaths),
+    // while skipping unrelated services (`ap-center`, `canal-center`) and mismatched version `core-v2`.
+    assert_eq!(keys("app"), vec!["core", "helper", "proc"]);
+    assert_eq!(keys("core"), vec!["helper"]);
+    assert!(keys("ap-center").is_empty());
+    assert!(keys("canal-center").is_empty());
+}
+
+#[test]
+fn a_launch_does_not_prepare_unrelated_sibling_reactors() {
+    let core = standalone_pom("core", "1.0-SNAPSHOT", &[]);
+    let projects = [
+        ("ap-center", standalone_pom("ap-center", "1", &[])),
+        ("canal-center", standalone_pom("canal-center", "1", &[])),
+        ("core", core.clone()),
+        ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"])),
+    ];
+    let Some(f) = workspace(&projects, &[core], &SOURCES) else { return };
+    f.steps();
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    assert_eq!(run_app(&built.class_paths), "workspace");
+    let steps = f.steps();
+    assert!(!steps.iter().any(|s| s.contains("ap-center") || s.contains("canal-center")), "{steps:?}");
+    assert!(!model::reactor_dir(&f.cache, "ap-center").exists());
+    assert!(!model::reactor_dir(&f.cache, "canal-center").exists());
+
+    // Editing an unrelated sibling service must not invalidate `app`'s cached build.
+    f.write("ap-center/pom.xml", &standalone_pom("ap-center", "2", &[]));
+    assert_eq!(f.steps_of_launch(), Vec::<String>::new());
+}
+
+#[test]
+fn a_launch_discovers_transitive_workspace_reactor_through_installed_jar() {
+    // `app` depends only on installed `middle:1` (outside the workspace), which transitively
+    // depends on `core:1.0-SNAPSHOT` (a sibling reactor in the workspace).
+    let core = standalone_pom("core", "1.0-SNAPSHOT", &[]);
+    let middle = standalone_pom("middle", "1", &["core:1.0-SNAPSHOT"]);
+    let projects = [("core", core.clone()), ("app", standalone_pom("app", "1", &["middle:1"]))];
+    let Some(f) = workspace(&projects, &[core, middle], &SOURCES) else { return };
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    assert_eq!(run_app(&built.class_paths), "workspace");
+    let core_out = model::output_root(&f.cache, "core").join("t.core/classes");
+    assert!(built.class_paths.contains(&core_out), "{:?}", built.class_paths);
+}

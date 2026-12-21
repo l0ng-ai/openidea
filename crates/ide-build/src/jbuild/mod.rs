@@ -1153,53 +1153,98 @@ impl JavaBuild<'_> {
         let mut upstream_failure = None;
         let info = |text: String| BuildMessage { severity: Severity::Info, text, path: None, range: None, code: None };
         for top in tops {
-            // The other reactors are prepared first: this one resolves their linked projects from
-            // what their prepare runs gave (#9365).
+            // Only the other reactors `top` may depend on are prepared first: this one resolves
+            // their linked projects from what their prepare runs gave (#9365), without touching
+            // unrelated sibling reactors in the workspace.
             // The reactors whose prepare run failed, with why. The ones waiting for this build were
             // prepared before it, and are offered as they were.
             let mut skip: HashMap<String, String> = HashMap::new();
-            if matches!(top, Reactor::Maven(_)) {
-                let others = self.other_maven_reactors(top);
-                // A reactor prepared before a linked project it uses was offered is prepared again,
-                // until what this one is offered stops changing.
-                let mut offered = None;
-                loop {
-                    for other in &others {
-                        // One that failed is tried again: what it was offered changed.
-                        if nest.building.contains(&other.key()) {
-                            continue;
-                        }
-                        let (workspace, _) = self.linked_workspace(*other, &skip, &nest.models);
-                        let other_dir = model::reactor_dir(self.cache, &other.key());
-                        let lock = self.service.lock(&other_dir);
-                        let _guard = lock.lock().unwrap();
-                        match self.prepared(*other, &other_dir, BuildKind::Build, cancel, &nested, &workspace)? {
-                            Some(prepared) => {
-                                skip.remove(&other.key());
-                                nest.models.insert(other.key(), prepared);
-                            }
-                            None => {
-                                nest.models.remove(&other.key());
-                                skip.insert(other.key(), "the IDE could not prepare its build".to_owned());
-                            }
-                        }
-                    }
-                    let now: Vec<String> =
-                        self.linked_workspace(top, &skip, &nest.models).0.into_iter().map(|l| l.coordinates).collect();
-                    if offered.as_ref() == Some(&now) {
-                        break;
-                    }
-                    offered = Some(now);
-                }
-            }
-            let (linked, kept) = self.linked_workspace(top, &skip, &nest.models);
+            let mut extra_reactors: HashSet<String> = HashSet::new();
             let dir = model::reactor_dir(self.cache, &top.key());
             let lock = self.service.lock(&dir);
-            let _guard = lock.lock().unwrap();
-            let Some(reactor_model) = self.prepared(top, &dir, kind, cancel, &nested, &linked)? else {
-                // The build tool's own build reports why (a build script error, a version the
-                // extension doesn't load in).
-                return Ok(Built::Unsupported(format!("{} could not prepare the build", top.name())));
+            let (reactor_model, linked, kept, _guard) = loop {
+                if matches!(top, Reactor::Maven(_)) {
+                    let others = self.relevant_maven_reactors(top, &extra_reactors);
+                    if !others.is_empty() {
+                        // A reactor prepared before a linked project it uses was offered is
+                        // prepared again, until what this one is offered stops changing.
+                        let mut offered = None;
+                        let empty_extra = HashSet::new();
+                        loop {
+                            for other in &others {
+                                // One that failed is tried again: what it was offered changed.
+                                if nest.building.contains(&other.key()) {
+                                    continue;
+                                }
+                                let (workspace, _) = self.linked_workspace(*other, &skip, &nest.models, &empty_extra);
+                                let other_dir = model::reactor_dir(self.cache, &other.key());
+                                let lock = self.service.lock(&other_dir);
+                                let _guard = lock.lock().unwrap();
+                                match self.prepared(
+                                    *other,
+                                    &other_dir,
+                                    BuildKind::Build,
+                                    cancel,
+                                    &nested,
+                                    &workspace,
+                                )? {
+                                    Some(prepared) => {
+                                        skip.remove(&other.key());
+                                        nest.models.insert(other.key(), prepared);
+                                    }
+                                    None => {
+                                        nest.models.remove(&other.key());
+                                        skip.insert(other.key(), "the IDE could not prepare its build".to_owned());
+                                    }
+                                }
+                            }
+                            let now: Vec<String> = self
+                                .linked_workspace(top, &skip, &nest.models, &extra_reactors)
+                                .0
+                                .into_iter()
+                                .map(|l| l.coordinates)
+                                .collect();
+                            if offered.as_ref() == Some(&now) {
+                                break;
+                            }
+                            offered = Some(now);
+                        }
+                    }
+                }
+                let (linked, kept) = self.linked_workspace(top, &skip, &nest.models, &extra_reactors);
+                let guard = lock.lock().unwrap();
+                let Some(reactor_model) = self.prepared(top, &dir, kind, cancel, &nested, &linked)? else {
+                    // The build tool's own build reports why (a build script error, a version the
+                    // extension doesn't load in).
+                    return Ok(Built::Unsupported(format!("{} could not prepare the build", top.name())));
+                };
+                // If `top` resolved an installed jar of another workspace reactor that was not
+                // statically referenced (e.g. transitively through an external library), prepare
+                // that reactor and re-prepare `top` with it offered.
+                if matches!(top, Reactor::Maven(_))
+                    && let Some(m) = &self.model.maven
+                {
+                    let already: HashSet<String> =
+                        self.relevant_maven_reactors(top, &extra_reactors).into_iter().map(|r| r.key()).collect();
+                    let all_sets: Vec<(&ProjectModel, bool)> =
+                        reactor_model.projects.iter().flat_map(|p| [(p, false), (p, true)]).collect();
+                    let mut discovered = false;
+                    for p in self.workspace_artifacts(top, &all_sets) {
+                        if let Some(r) = maven_reactor_dir(m, &p.dir)
+                            && r.dir != top.key()
+                            && !already.contains(&r.dir)
+                            && !nest.building.contains(&r.dir)
+                            && extra_reactors.insert(r.dir.clone())
+                        {
+                            discovered = true;
+                        }
+                    }
+                    if discovered {
+                        drop(guard);
+                        continue;
+                    }
+                }
+                break (reactor_model, linked, kept, guard);
             };
             nest.models.insert(top.key(), reactor_model.clone());
             let mut force = BTreeSet::new();
@@ -1351,7 +1396,8 @@ impl JavaBuild<'_> {
         let mut out: Vec<&maven::MavenProject> = Vec::new();
         for (project, test) in projects {
             let set = project.set(*test);
-            for entry in set.classpath.iter().chain(&set.runtime_classpath) {
+            let processors = set.compiler.iter().flat_map(|c| c.processor_path.iter().flatten());
+            for entry in set.classpath.iter().chain(&set.runtime_classpath).chain(processors) {
                 let Some(candidates) = entry.file_name().and_then(|n| n.to_str()).and_then(|n| by_jar.get(n)) else {
                     continue;
                 };
@@ -1375,11 +1421,44 @@ impl JavaBuild<'_> {
         out
     }
 
-    /// The Maven reactors of the workspace other than `top`.
-    fn other_maven_reactors(&self, top: Reactor) -> Vec<Reactor<'_>> {
-        let own = top.key();
-        let projects = self.model.maven.iter().flat_map(|m| m.projects.iter().filter(|p| !p.aggregated));
-        projects.map(Reactor::Maven).filter(|r| r.key() != own).collect()
+    /// Other Maven reactors in the workspace that `top` may (transitively) depend on based on
+    /// static POM references, plus any reactors already discovered dynamically in `extra`.
+    fn relevant_maven_reactors<'a>(&'a self, top: Reactor<'a>, extra: &HashSet<String>) -> Vec<Reactor<'a>> {
+        let Some(m) = &self.model.maven else { return Vec::new() };
+        let Reactor::Maven(top_project) = top else { return Vec::new() };
+        let all_tops: Vec<&maven::MavenProject> = m.projects.iter().filter(|p| !p.aggregated).collect();
+        if all_tops.len() <= 1 {
+            return Vec::new();
+        }
+        let by_dir: HashMap<&str, Vec<&maven::MavenProject>> =
+            all_tops.iter().map(|r| (r.dir.as_str(), reactor_projects_of(m, r))).collect();
+        let mut visited: HashSet<&str> = HashSet::from([top_project.dir.as_str()]);
+        let mut selected: HashSet<&str> = HashSet::new();
+        let mut queue: VecDeque<&maven::MavenProject> = VecDeque::from([top_project]);
+        for r in &all_tops {
+            if r.dir != top_project.dir && extra.contains(&r.dir) && visited.insert(r.dir.as_str()) {
+                selected.insert(r.dir.as_str());
+                queue.push_back(r);
+            }
+        }
+        while let Some(cur) = queue.pop_front() {
+            let refs = reactor_coord_refs(self.root, m, cur);
+            if refs.is_empty() {
+                continue;
+            }
+            for cand in &all_tops {
+                if visited.contains(cand.dir.as_str()) {
+                    continue;
+                }
+                let Some(members) = by_dir.get(cand.dir.as_str()) else { continue };
+                if members.iter().any(|p| refs.iter().any(|r| coord_matches(r, p))) {
+                    visited.insert(cand.dir.as_str());
+                    selected.insert(cand.dir.as_str());
+                    queue.push_back(cand);
+                }
+            }
+        }
+        all_tops.into_iter().filter(|r| selected.contains(r.dir.as_str())).map(Reactor::Maven).collect()
     }
 
     /// The linked Maven projects of other reactors that `top`'s prepare run resolves as Maven
@@ -1393,11 +1472,12 @@ impl JavaBuild<'_> {
         top: Reactor,
         skip: &HashMap<String, String>,
         models: &HashMap<String, ReactorModel>,
+        extra: &HashSet<String>,
     ) -> (Vec<Linked>, HashMap<PathBuf, String>) {
         let mut linked = Vec::new();
         let mut kept = HashMap::new();
         let Some(m) = &self.model.maven else { return (linked, kept) };
-        for other in self.other_maven_reactors(top) {
+        for other in self.relevant_maven_reactors(top, extra) {
             let Reactor::Maven(other_top) = other else { continue };
             let dir = model::reactor_dir(self.cache, &other.key());
             let record = match skip.get(&other.key()) {
@@ -1964,6 +2044,79 @@ impl PartialEq for Linked {
     fn eq(&self, other: &Self) -> bool {
         self.module == other.module
     }
+}
+
+/// A coordinate reference from a Maven model or POM file, used to find other workspace reactors
+/// a reactor may depend on before preparing them.
+struct CoordRef {
+    group_id: Option<String>,
+    artifact_id: String,
+    version: Option<String>,
+}
+
+fn coord_matches(r: &CoordRef, p: &maven::MavenProject) -> bool {
+    if r.artifact_id != p.artifact_id {
+        return false;
+    }
+    if let Some(g) = &r.group_id
+        && !g.contains("${")
+        && !p.group_id.is_empty()
+        && !p.group_id.contains("${")
+        && g != &p.group_id
+    {
+        return false;
+    }
+    if let Some(v) = &r.version
+        && !v.contains("${")
+        && !p.version.is_empty()
+        && !p.version.contains("${")
+        && v != &p.version
+    {
+        return false;
+    }
+    true
+}
+
+fn collect_xml_refs(el: &crate::xml::Element, is_root: bool, out: &mut Vec<CoordRef>) {
+    if !is_root && let Some(artifact_id) = el.text_of("artifactId") {
+        out.push(CoordRef { group_id: el.text_of("groupId"), artifact_id, version: el.text_of("version") });
+    }
+    for child in &el.children {
+        collect_xml_refs(child, false, out);
+    }
+}
+
+fn reactor_coord_refs(root: &Path, m: &maven::MavenModel, top: &maven::MavenProject) -> Vec<CoordRef> {
+    let mut refs = Vec::new();
+    for q in reactor_projects_of(m, top) {
+        for d in &q.dependencies {
+            if !d.artifact_id.is_empty() {
+                refs.push(CoordRef {
+                    group_id: (!d.group_id.is_empty()).then(|| d.group_id.clone()),
+                    artifact_id: d.artifact_id.clone(),
+                    version: d.version.clone(),
+                });
+            }
+        }
+        if let Some(parent) = &q.parent {
+            let mut parts = parent.split(':');
+            if let (Some(g), Some(a)) = (parts.next(), parts.next())
+                && !a.is_empty()
+            {
+                refs.push(CoordRef {
+                    group_id: (!g.is_empty()).then(|| g.to_owned()),
+                    artifact_id: a.to_owned(),
+                    version: parts.next().filter(|v| !v.is_empty()).map(str::to_owned),
+                });
+            }
+        }
+        if let Some(text) = crate::xml::read_text(&subdir(root, &q.pom))
+            && let Some(doc) = crate::xml::parse(&text)
+        {
+            collect_xml_refs(&doc, true, &mut refs);
+        }
+    }
+    refs
 }
 
 /// Why the IDE doesn't compile `projects`, if it doesn't.
