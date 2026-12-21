@@ -17,6 +17,7 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// One row of a process listing.
@@ -32,12 +33,32 @@ pub struct ProcEntry {
 pub struct ProcessTable {
     entries: HashMap<u32, ProcEntry>,
     children: HashMap<u32, Vec<u32>>,
+    #[cfg(windows)]
+    threads: HashMap<u32, u32>,
 }
 
 impl ProcessTable {
     /// Every process the OS lists (empty where unsupported).
     pub fn snapshot() -> Self {
+        #[cfg(windows)]
+        {
+            let mut threads = HashMap::new();
+            let entries = imp::list_processes(&mut threads);
+            Self { threads, ..Self::from_entries(entries) }
+        }
+        #[cfg(not(windows))]
         Self::from_entries(imp::list_processes())
+    }
+
+    /// Thread count recorded during a Windows process snapshot, if available.
+    pub fn threads(&self, pid: u32) -> Option<u32> {
+        #[cfg(windows)]
+        return self.threads.get(&pid).copied();
+        #[cfg(not(windows))]
+        {
+            let _ = pid;
+            None
+        }
     }
 
     pub fn from_entries(entries: impl IntoIterator<Item = ProcEntry>) -> Self {
@@ -596,6 +617,25 @@ fn parse_procargs2(data: &[u8]) -> Option<Vec<String>> {
     (!args.is_empty()).then_some(args)
 }
 
+/// Resource counters for one process, excluding its children.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProcessCounters {
+    /// Resident memory in bytes, or None when the OS cannot report it.
+    pub resident_bytes: Option<u64>,
+    /// Number of threads, or None when unavailable.
+    pub threads: Option<u32>,
+}
+
+/// Windows reads thread counts from the caller's snapshot. Other systems query the process directly.
+pub fn process_counters(pid: u32, table: Option<&ProcessTable>) -> ProcessCounters {
+    imp::process_counters(pid, table)
+}
+
+/// Path of the running executable, if the OS permits reading it.
+pub fn exe_path(pid: u32) -> Option<PathBuf> {
+    imp::exe_path(pid)
+}
+
 /// CPU load per process from the change of its CPU time between measurements.
 #[derive(Debug, Default)]
 pub struct CpuSampler {
@@ -739,6 +779,20 @@ mod imp {
     use std::ffi::{c_char, c_void};
 
     const PROC_PIDTBSDINFO: i32 = 3;
+    const PROC_PIDTASKINFO: i32 = 4;
+    const PROC_PIDPATHINFO_MAXSIZE: usize = 4096;
+
+    /// Layout of proc_taskinfo in `<sys/proc_info.h>`.
+    #[repr(C)]
+    #[derive(Default)]
+    struct ProcTaskInfo {
+        sizes_and_times: [u64; 6],
+        policy_through_csw: [i32; 9],
+        threadnum: i32,
+        numrunning: i32,
+        priority: i32,
+    }
+
     const RUSAGE_INFO_V4: i32 = 4;
     const CTL_KERN: i32 = 1;
     const KERN_PROCARGS2: i32 = 49;
@@ -747,6 +801,7 @@ mod imp {
     /// (16-byte uuid, then user/system time, idle/interrupt wakeups, pageins,
     /// wired size, resident size).
     const PHYS_FOOTPRINT_WORD: usize = 9;
+    const RESIDENT_SIZE_WORD: usize = 8;
 
     /// `struct proc_bsdinfo` from `<sys/proc_info.h>` (pbi_ppid is word 4).
     #[repr(C)]
@@ -761,6 +816,7 @@ mod imp {
     }
 
     unsafe extern "C" {
+        fn proc_pidpath(pid: i32, buffer: *mut c_void, size: u32) -> i32;
         fn proc_listallpids(buffer: *mut c_void, size: i32) -> i32;
         fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut c_void, size: i32) -> i32;
         fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut c_void) -> i32;
@@ -830,11 +886,38 @@ mod imp {
             .collect()
     }
 
-    pub fn footprint_bytes(pid: u32) -> Option<u64> {
+    fn rusage(pid: u32) -> Option<[u64; 64]> {
         let mut info = [0u64; 64];
         // SAFETY: `info` (512 bytes) is larger than `rusage_info_v4`.
         let rc = unsafe { proc_pid_rusage(pid as i32, RUSAGE_INFO_V4, info.as_mut_ptr().cast()) };
-        (rc == 0).then_some(info[PHYS_FOOTPRINT_WORD])
+        (rc == 0).then_some(info)
+    }
+
+    pub fn footprint_bytes(pid: u32) -> Option<u64> {
+        Some(rusage(pid)?[PHYS_FOOTPRINT_WORD])
+    }
+
+    pub fn process_counters(pid: u32, _table: Option<&super::ProcessTable>) -> super::ProcessCounters {
+        let mut info = ProcTaskInfo::default();
+        let size = std::mem::size_of::<ProcTaskInfo>() as i32;
+        // SAFETY: info is a writable proc_taskinfo with the exact size passed to proc_pidinfo.
+        let got = unsafe { proc_pidinfo(pid as i32, PROC_PIDTASKINFO, 0, (&raw mut info).cast(), size) };
+        super::ProcessCounters {
+            resident_bytes: rusage(pid).map(|usage| usage[RESIDENT_SIZE_WORD]),
+            threads: (got == size).then_some(info.threadnum).and_then(|n| n.try_into().ok()),
+        }
+    }
+
+    pub fn exe_path(pid: u32) -> Option<super::PathBuf> {
+        use std::os::unix::ffi::OsStringExt;
+        let mut buf = vec![0u8; PROC_PIDPATHINFO_MAXSIZE];
+        // SAFETY: buf has the full capacity required by proc_pidpath.
+        let n = unsafe { proc_pidpath(pid.try_into().ok()?, buf.as_mut_ptr().cast(), buf.len() as u32) };
+        if n <= 0 {
+            return None;
+        }
+        buf.truncate(n as usize);
+        Some(std::ffi::OsString::from_vec(buf).into())
     }
 
     pub fn fast_resident_bytes(pid: u32) -> Option<u64> {
@@ -850,10 +933,8 @@ mod imp {
             let ok = unsafe { mach_timebase_info(&mut tb) } == 0 && tb.denom != 0;
             if ok { (tb.numer as u64, tb.denom as u64) } else { (1, 1) }
         });
-        let mut info = [0u64; 64];
-        // SAFETY: `info` (512 bytes) is larger than `rusage_info_v4`.
-        let rc = unsafe { proc_pid_rusage(pid as i32, RUSAGE_INFO_V4, info.as_mut_ptr().cast()) };
-        let ticks = (rc == 0).then(|| info[2].saturating_add(info[3]))?;
+        let info = rusage(pid)?;
+        let ticks = info[2].saturating_add(info[3]);
         Some(std::time::Duration::from_nanos((ticks as u128 * numer as u128 / denom as u128) as u64))
     }
 
@@ -951,6 +1032,19 @@ mod imp {
             .collect()
     }
 
+    fn status_threads(text: &str) -> Option<u32> {
+        text.lines().find_map(|line| line.strip_prefix("Threads:"))?.trim().parse().ok()
+    }
+
+    pub fn process_counters(pid: u32, _table: Option<&super::ProcessTable>) -> super::ProcessCounters {
+        let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) else { return Default::default() };
+        super::ProcessCounters { resident_bytes: kb_field(&status, "VmRSS:"), threads: status_threads(&status) }
+    }
+
+    pub fn exe_path(pid: u32) -> Option<super::PathBuf> {
+        std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+    }
+
     fn kb_field(text: &str, key: &str) -> Option<u64> {
         let line = text.lines().find(|l| l.starts_with(key))?;
         let kb: u64 = line[key.len()..].split_whitespace().next()?.parse().ok()?;
@@ -1017,6 +1111,19 @@ mod imp {
 
     #[cfg(test)]
     #[test]
+    fn status_threads_parses_the_threads_line() {
+        assert_eq!(status_threads("Name:\tThreads: 9\nThreads:\t17\nVmRSS: 100 kB\n"), Some(17));
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn status_without_threads_is_none() {
+        assert_eq!(status_threads("VmRSS: 100 kB\n"), None);
+        assert_eq!(status_threads("Threads:\tunknown\n"), None);
+    }
+
+    #[cfg(test)]
+    #[test]
     fn reads_cpu_ticks_from_stat() {
         let text = "7 (a (b) c) S 3 7 7 0 -1 4194560 100 0 0 0 250 50 0 0 20 0 1 0";
         assert_eq!(stat_ticks(text), Some(300));
@@ -1078,6 +1185,7 @@ mod imp {
         fn Process32NextW(snapshot: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
         fn CloseHandle(handle: *mut c_void) -> i32;
         fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn QueryFullProcessImageNameW(process: *mut c_void, flags: u32, name: *mut u16, size: *mut u32) -> i32;
         fn K32GetProcessMemoryInfo(process: *mut c_void, counters: *mut c_void, cb: u32) -> i32;
         fn GetProcessTimes(
             process: *mut c_void,
@@ -1091,7 +1199,7 @@ mod imp {
 
     const PROCESS_TERMINATE: u32 = 0x1;
 
-    pub fn list_processes() -> Vec<ProcEntry> {
+    pub fn list_processes(threads: &mut super::HashMap<u32, u32>) -> Vec<ProcEntry> {
         // SAFETY: plain Win32 call; the handle is closed below.
         let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
         if snap.is_null() || snap == INVALID_HANDLE_VALUE {
@@ -1104,6 +1212,7 @@ mod imp {
         // SAFETY: `snap` is a valid snapshot and `e` a writable entry with dwSize set.
         let mut ok = unsafe { Process32FirstW(snap, &mut e) };
         while ok != 0 {
+            threads.insert(e.th32ProcessID, e.cntThreads);
             let end = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
             out.push(ProcEntry {
                 pid: e.th32ProcessID,
@@ -1118,7 +1227,7 @@ mod imp {
         out
     }
 
-    pub fn footprint_bytes(pid: u32) -> Option<u64> {
+    fn memory_info(pid: u32) -> Option<ProcessMemoryCountersEx> {
         // SAFETY: plain Win32 call; the handle is closed below.
         let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         if h.is_null() {
@@ -1130,7 +1239,34 @@ mod imp {
         let ok = unsafe { K32GetProcessMemoryInfo(h, (&raw mut c).cast(), c.cb) };
         // SAFETY: `h` came from OpenProcess.
         unsafe { CloseHandle(h) };
-        (ok != 0).then_some(c.PrivateUsage as u64)
+        (ok != 0).then_some(c)
+    }
+
+    pub fn footprint_bytes(pid: u32) -> Option<u64> {
+        Some(memory_info(pid)?.PrivateUsage as u64)
+    }
+
+    pub fn process_counters(pid: u32, table: Option<&super::ProcessTable>) -> super::ProcessCounters {
+        super::ProcessCounters {
+            resident_bytes: memory_info(pid).map(|info| info.WorkingSetSize as u64),
+            threads: table.and_then(|t| t.threads(pid)),
+        }
+    }
+
+    pub fn exe_path(pid: u32) -> Option<super::PathBuf> {
+        use std::os::windows::ffi::OsStringExt;
+        // SAFETY: the returned handle is closed below.
+        let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if h.is_null() {
+            return None;
+        }
+        let mut buf = vec![0u16; 32 * 1024];
+        let mut len = buf.len() as u32;
+        // SAFETY: h has query access and len is the capacity in UTF-16 code units.
+        let ok = unsafe { QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) };
+        // SAFETY: h came from OpenProcess.
+        unsafe { CloseHandle(h) };
+        (ok != 0).then(|| std::ffi::OsString::from_wide(&buf[..len as usize]).into())
     }
 
     pub fn fast_resident_bytes(pid: u32) -> Option<u64> {
@@ -1180,6 +1316,12 @@ mod imp {
 
     pub fn list_processes() -> Vec<ProcEntry> {
         Vec::new()
+    }
+    pub fn process_counters(_pid: u32, _table: Option<&super::ProcessTable>) -> super::ProcessCounters {
+        Default::default()
+    }
+    pub fn exe_path(_pid: u32) -> Option<super::PathBuf> {
+        None
     }
     pub fn footprint_bytes(_pid: u32) -> Option<u64> {
         None
@@ -1326,6 +1468,83 @@ mod tests {
         assert!(end_process_tree(std::process::id(), child.id(), Duration::from_secs(2)));
         assert!(child.wait().is_ok());
         assert!(ProcessTable::snapshot().get(sleeper).is_none(), "grandchild ended too");
+    }
+
+    #[test]
+    fn process_counters_counts_new_threads_of_this_process() {
+        use std::sync::Barrier;
+
+        // Isolate the thread count from other tests running in parallel.
+        if std::env::var_os("OPENIDEA_COUNT_THREADS").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "memory::tests::process_counters_counts_new_threads_of_this_process"])
+                .env("OPENIDEA_COUNT_THREADS", "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+
+        let read = || process_counters(std::process::id(), Some(&ProcessTable::snapshot()));
+        let before = read();
+        let barrier = Barrier::new(4);
+        let after = std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| {
+                    barrier.wait();
+                    barrier.wait();
+                });
+            }
+            barrier.wait();
+            let counters = read();
+            barrier.wait();
+            counters
+        });
+        assert_eq!(after.threads.unwrap(), before.threads.unwrap() + 3);
+        assert!(after.resident_bytes.is_some_and(|bytes| bytes > 0));
+    }
+
+    #[test]
+    fn a_missing_process_has_no_counters() {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "no_such_test"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        drop(child);
+        let counters = process_counters(pid, Some(&ProcessTable::snapshot()));
+        assert_eq!(counters.resident_bytes, None);
+        assert_eq!(counters.threads, None);
+        assert_eq!(exe_path(pid), None);
+    }
+
+    #[test]
+    fn exe_path_of_a_child_is_its_program() {
+        if std::env::var_os("OPENIDEA_WAIT_FOR_STDIN").is_some() {
+            std::io::stdin().read_line(&mut String::new()).unwrap();
+            return;
+        }
+        let program = std::env::current_exe().unwrap();
+        let mut child = std::process::Command::new(&program)
+            .args(["--exact", "memory::tests::exe_path_of_a_child_is_its_program"])
+            .env("OPENIDEA_WAIT_FOR_STDIN", "1")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let path = exe_path(child.id());
+        assert!(child.wait().unwrap().success());
+        assert_eq!(path.unwrap().canonicalize().unwrap(), program.canonicalize().unwrap());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn snapshot_threads_match_this_process() {
+        let pid = std::process::id();
+        let table = ProcessTable::snapshot();
+        assert!(table.threads(pid).is_some_and(|n| n >= 1));
+        assert_eq!(process_counters(pid, Some(&table)).threads, table.threads(pid));
+        assert_eq!(process_counters(pid, None).threads, None);
     }
 
     #[test]
