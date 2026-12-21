@@ -137,6 +137,7 @@ impl Timeline {
                     started_ms: Some(crate::now_ms()),
                     ended_ms: None,
                     command: None,
+                    raw_command: None,
                     description: None,
                     attribution: None,
                 };
@@ -225,6 +226,7 @@ impl Timeline {
             diffs,
             ended_ms,
             command,
+            raw_command,
             description,
             attribution,
             ..
@@ -288,6 +290,7 @@ impl Timeline {
         if let Some(raw) = update.pointer("/rawInput/command").or_else(|| update.pointer("/rawInput/cmd"))
             && let Some(cmd) = crate::security::command_from_value(raw)
         {
+            *raw_command = Some(Box::new(cmd.clone()));
             *command = Some(crate::shell_script(&cmd).unwrap_or(cmd));
         }
         if update.get("locations").is_some_and(Value::is_array) {
@@ -772,10 +775,36 @@ mod tests {
         assert_eq!(command(&t, 2).as_deref(), Some("node hello.js"));
         let mut old = serde_json::to_value(&t.entries[2]).unwrap();
         old.as_object_mut().unwrap().remove("command");
+        old.as_object_mut().unwrap().remove("rawCommand");
         old.as_object_mut().unwrap().remove("description");
         assert!(matches!(
             serde_json::from_value(old).unwrap(),
-            AgentEntry::Tool { command: None, description: None, .. }
+            AgentEntry::Tool { command: None, raw_command: None, description: None, .. }
+        ));
+    }
+
+    #[test]
+    fn a_powershell_command_is_unwrapped_for_display_and_its_raw_line_is_kept() {
+        let mut t = Timeline::default();
+        let raw = r#""C:\Program Files\PowerShell\7\pwsh.exe" -NoProfile -Command 'git status --short'"#;
+        t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "p", "title": "git status --short",
+            "kind": "execute", "rawInput": {"command": raw}}));
+        let AgentEntry::Tool { command, raw_command, title, .. } = &t.entries[0] else { panic!() };
+        assert_eq!(title, "git status --short");
+        assert_eq!(command.as_deref(), Some("git status --short"));
+        assert_eq!(raw_command.as_deref().map(String::as_str), Some(raw));
+        // An ordinary command stays in both fields.
+        t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "q", "title": "Run command",
+            "kind": "execute", "rawInput": {"command": "git status --short"}}));
+        let AgentEntry::Tool { command, raw_command, .. } = &t.entries[1] else { panic!() };
+        assert_eq!(command.as_deref(), Some("git status --short"));
+        assert_eq!(raw_command.as_deref().map(String::as_str), Some("git status --short"));
+        // Tasks saved before `rawCommand` existed load it as absent.
+        let mut old = serde_json::to_value(&t.entries[0]).unwrap();
+        old.as_object_mut().unwrap().remove("rawCommand");
+        assert!(matches!(
+            serde_json::from_value::<AgentEntry>(old).unwrap(),
+            AgentEntry::Tool { raw_command: None, .. }
         ));
     }
 
