@@ -389,8 +389,18 @@ pub struct EditorRes {
 /// The current call's invocation (read from [`StoreData`]).
 pub struct InvocationRes;
 
-pub struct TaskRes {
-    id: u64,
+pub enum TaskRes {
+    Call(u64),
+    Detached { id: u64, host: std::sync::Arc<dyn crate::HostApi>, last_report: Option<Instant> },
+}
+
+impl Drop for TaskRes {
+    fn drop(&mut self) {
+        // Dropping the store after a trap also releases outstanding handles.
+        if let Self::Detached { id, host, .. } = self {
+            host.task_end(*id);
+        }
+    }
 }
 
 const MAX_EDITS: usize = 10_000;
@@ -2298,7 +2308,20 @@ impl tasks::Host for StoreData {
         self.open_tasks.push(id);
         // The call may now run for the background budget.
         self.renew_background(self.call_started);
-        self.push(TaskRes { id })
+        self.push(TaskRes::Call(id))
+    }
+
+    fn begin_detached(&mut self, id: String, title: String) -> Fallible<Resource<TaskRes>> {
+        if let Err(e) = self.host.require_api("tasks.begin-detached", 26) {
+            return Ok(Err(to_wit(e)));
+        }
+        let Some(client) = self.client() else {
+            return Ok(Err(wit::Error::Invalid("a detached task needs a window".into())));
+        };
+        match self.host.task_begin_detached(client, id, clip(title, MAX_TITLE)) {
+            Ok(id) => self.push(TaskRes::Detached { id, host: self.host.clone(), last_report: None }).map(Ok),
+            Err(e) => Ok(Err(to_wit(e))),
+        }
     }
 }
 
@@ -2310,32 +2333,38 @@ impl tasks::HostTask for StoreData {
         total: Option<u32>,
         message: Option<String>,
     ) -> wasmtime::Result<()> {
-        let id = self.table.get(&this)?.id;
         let now = Instant::now();
-        // A task that is still reporting is still working: the call gets another
-        // background budget, so long work isn't cut off at the first deadline
-        // while a task that goes quiet still is.
-        self.renew_background(now);
-        // At most ~10 updates per second reach the UI.
-        if self.last_report.is_none_or(|t| now.duration_since(t).as_millis() >= 100) || total.is_some_and(|t| done >= t)
-        {
-            self.last_report = Some(now);
+        let (id, last_report) = match self.table.get_mut(&this)? {
+            TaskRes::Call(id) => {
+                let id = *id;
+                self.renew_background(now);
+                (id, &mut self.last_report)
+            }
+            TaskRes::Detached { id, last_report, .. } => (*id, last_report),
+        };
+        // Detached tasks keep their own throttle across calls.
+        if last_report.is_none_or(|t| now.duration_since(t).as_millis() >= 100) || total.is_some_and(|t| done >= t) {
+            *last_report = Some(now);
             self.host.task_report(id, done, total, message.map(|m| clip(m, 256)));
         }
         Ok(())
     }
 
     fn is_cancelled(&mut self, this: Resource<TaskRes>) -> wasmtime::Result<bool> {
-        let id = self.table.get(&this)?.id;
+        let id = match self.table.get(&this)? {
+            TaskRes::Detached { id, .. } => return Ok(self.host.task_cancelled(*id).unwrap_or(true)),
+            TaskRes::Call(id) => *id,
+        };
         // Asking whether to stop is the same sign of life as reporting is.
         self.renew_background(Instant::now());
-        Ok(self.cancel.token().is_cancelled() || self.host.task_cancelled(id))
+        Ok(self.cancel.token().is_cancelled() || self.host.task_cancelled(id).unwrap_or(false))
     }
 
     fn drop(&mut self, rep: Resource<TaskRes>) -> wasmtime::Result<()> {
-        let id = self.table.delete(rep)?.id;
-        self.open_tasks.retain(|t| *t != id);
-        self.host.task_end(id);
+        if let TaskRes::Call(id) = self.table.delete(rep)? {
+            self.open_tasks.retain(|t| *t != id);
+            self.host.task_end(id);
+        }
         Ok(())
     }
 }

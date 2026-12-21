@@ -256,8 +256,8 @@ pub fn plugin_context_keys(plugins: &Arc<PluginHost>, window: &str) -> Vec<Plugi
 
 /// Cancels a plugin task (`taskStarted` with `cancellable`).
 #[command(trust = trusted)]
-pub fn plugin_cancel_task(plugins: &Arc<PluginHost>, task_id: String) -> bool {
-    plugins.cancel_task(&task_id)
+pub fn plugin_cancel_task(plugins: &Arc<PluginHost>, window: &str, task_id: String) -> bool {
+    plugins.cancel_task(window, &task_id)
 }
 
 /// Reports the user's answer to a plugin's `promptRequested`: the chosen keys
