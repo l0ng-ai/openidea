@@ -1105,6 +1105,7 @@ vcs_gpg_signing_keys                         trusted            project_host bin
 vcs_has_commit                               always             project_host bindings async
 vcs_has_hook                                 always             project_host bindings async
 vcs_ignore_blame_revision                    trusted            project_host bindings async
+vcs_ignored_additions                        trusted            project_host bindings async
 vcs_ignored_files                            always             project_host bindings async
 vcs_image_at                                 always             project_host bindings async
 vcs_init                                     always             project_host bindings async
@@ -1188,6 +1189,7 @@ vcs_undo_branch_creation                     trusted            project_host bin
 vcs_undo_commit                              trusted            project_host bindings async
 vcs_unshelve                                 trusted            project_host bindings async
 vcs_unstage                                  trusted            project_host bindings async
+vcs_unstage_ignored_additions                trusted            project_host bindings async
 vcs_update_branches                          trusted            project_host bindings async
 vcs_watch_commit_messages                    always             project_host bindings async
 vcs_worktree_include                         always             project_host bindings async
