@@ -3,7 +3,8 @@ import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Action } from "@/platform/actions";
 import { keymapReference, KeymapReferenceOverlay, showKeymapReference } from "../KeymapReference";
-import { windowTitle } from "../title";
+import { windowTitle, worktreeBranch } from "../title";
+import type { Worktree } from "@/bindings";
 import { aboutRows } from "../AboutDialog";
 import { ask, MessagesHost as PromptOverlay } from "@/workbench/messages";
 import { usePlatform } from "@/platform/platformInfo";
@@ -17,6 +18,44 @@ describe("window title", () => {
   it("names the host of a remote project", () => {
     expect(windowTitle("rproj", "/home/me/rproj/a.ts", false, "me@server")).toBe("rproj [me@server] – a.ts");
     expect(windowTitle("rproj", null, false, "me@server")).toBe("rproj [me@server]");
+  });
+  it("names the branch of a worktree window", () => {
+    expect(windowTitle("openidea", "/w/fix-lexer/src/a.rs", false, null, "fix-lexer")).toBe(
+      "openidea (fix-lexer) – a.rs",
+    );
+    expect(windowTitle("openidea", null, false, null, "fix-lexer")).toBe("openidea (fix-lexer)");
+  });
+  it("takes the branch Git reports for a linked worktree root only", () => {
+    const root = "/repo/openidea-worktrees/fix-lexer";
+    const tree = (path: string, branch: string | null, main: boolean): Worktree => ({
+      path,
+      head: "abc123",
+      branch,
+      main,
+      locked: false,
+      prunable: false,
+    });
+    const worktrees = [
+      tree("/repo/openidea", "main", true),
+      tree("/repo/openidea-worktrees/fix-lexer", "agent/fix-lexer", false),
+    ];
+    expect(worktreeBranch(root, worktrees)).toBe("agent/fix-lexer");
+    expect(worktreeBranch("/repo/openidea", worktrees)).toBeNull();
+  });
+  it("returns null for a detached HEAD, an unknown root and a trailing-slash path", () => {
+    const root = "/repo/openidea-worktrees/fix-lexer";
+    const tree = (path: string, branch: string | null, main: boolean): Worktree => ({
+      path,
+      head: "abc123",
+      branch,
+      main,
+      locked: false,
+      prunable: false,
+    });
+    const worktrees = [tree("/repo/openidea-worktrees/fix-lexer/", null, false)];
+    expect(worktreeBranch(root, worktrees)).toBeNull();
+    expect(worktreeBranch("/elsewhere", worktrees)).toBeNull();
+    expect(worktreeBranch(null, worktrees)).toBeNull();
   });
 });
 
