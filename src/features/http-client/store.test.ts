@@ -1,17 +1,24 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { IpcError, type HttpExchange, type HttpRequestBlock } from "@/platform/ipc";
+import { IpcError, type HttpEnvironmentSource, type HttpExchange, type HttpRequestBlock } from "@/platform/ipc";
 import {
   cancelRunning,
   copyAsCurl,
+  effectiveEnvironment,
+  effectiveEnvironmentSource,
+  loadEnvironments,
+  openEnvironmentFile,
   resetHttpClient,
   runAll,
   runRequest,
   selectEntry,
   setEnvironment,
+  setEnvironmentSource,
   useHttpClient,
 } from "./store";
 
 const backend = vi.hoisted(() => ({
+  httpEnvironmentFile: vi.fn(),
+  httpEnvironmentSources: vi.fn(),
   httpEnvironments: vi.fn(),
   httpCurl: vi.fn(),
   httpExecute: vi.fn(),
@@ -77,10 +84,15 @@ const exchange: HttpExchange = {
 const ok = <T>(data: T) => ({ status: "ok" as const, data });
 const initial = useHttpClient.getState();
 
+const defaultSources: HttpEnvironmentSource[] = [
+  { dir: "/project", label: "http-client.env.json", environments: ["A", "B"], error: null },
+];
+
 beforeEach(() => {
   localStorage.clear();
   useHttpClient.setState(initial);
   vi.resetAllMocks();
+  backend.httpEnvironmentSources.mockResolvedValue(ok(defaultSources));
   backend.httpEnvironments.mockResolvedValue(ok(["A", "B"]));
   backend.httpExecute.mockResolvedValue(ok(exchange));
   backend.httpRequests.mockResolvedValue(blocks);
@@ -109,6 +121,7 @@ it.each(["A", null])("keeps the starting environment %s throughout a batch", asy
       startingEnvironment,
       null,
       [],
+      null,
     ),
   );
   setEnvironment(path, "B");
@@ -123,32 +136,53 @@ it.each(["A", null])("keeps the starting environment %s throughout a batch", asy
     startingEnvironment,
     null,
     [],
+    null,
   );
 
   await runAll(path, text);
-  expect(backend.httpExecute).toHaveBeenNthCalledWith(3, expect.any(Number), path, text, 0, "B", null, []);
-  expect(backend.httpExecute).toHaveBeenNthCalledWith(4, expect.any(Number), path, text, 1, "B", null, []);
+  expect(backend.httpExecute).toHaveBeenNthCalledWith(3, expect.any(Number), path, text, 0, "B", null, [], null);
+  expect(backend.httpExecute).toHaveBeenNthCalledWith(4, expect.any(Number), path, text, 1, "B", null, [], null);
   await runRequest(path, text, 1);
-  expect(backend.httpExecute).toHaveBeenNthCalledWith(5, expect.any(Number), path, text, 1, "B", null, []);
+  expect(backend.httpExecute).toHaveBeenNthCalledWith(5, expect.any(Number), path, text, 1, "B", null, [], null);
 });
 
 it.each(["A", "missing"])("validates the starting choice %s once when environments load", async (choice) => {
   setEnvironment(path, choice);
-  let finishLoading!: (value: ReturnType<typeof ok<string[]>>) => void;
-  backend.httpEnvironments.mockImplementationOnce(
+  let finishLoading!: (value: ReturnType<typeof ok<HttpEnvironmentSource[]>>) => void;
+  backend.httpEnvironmentSources.mockImplementationOnce(
     () =>
       new Promise((resolve) => {
         finishLoading = resolve;
       }),
   );
   const batch = runAll(path, text);
-  await vi.waitFor(() => expect(backend.httpEnvironments).toHaveBeenCalledExactlyOnceWith(path));
+  await vi.waitFor(() => expect(backend.httpEnvironmentSources).toHaveBeenCalledExactlyOnceWith(path));
   setEnvironment(path, "B");
-  finishLoading(ok(["A", "B"]));
+  finishLoading(ok(defaultSources));
   await batch;
   const environment = choice === "A" ? "A" : null;
-  expect(backend.httpExecute).toHaveBeenNthCalledWith(1, expect.any(Number), path, text, 0, environment, null, []);
-  expect(backend.httpExecute).toHaveBeenNthCalledWith(2, expect.any(Number), path, text, 1, environment, null, []);
+  expect(backend.httpExecute).toHaveBeenNthCalledWith(
+    1,
+    expect.any(Number),
+    path,
+    text,
+    0,
+    environment,
+    null,
+    [],
+    null,
+  );
+  expect(backend.httpExecute).toHaveBeenNthCalledWith(
+    2,
+    expect.any(Number),
+    path,
+    text,
+    1,
+    environment,
+    null,
+    [],
+    null,
+  );
 });
 
 function response(id: string): HttpExchange {
@@ -255,6 +289,7 @@ it("run executes steps in order", async () => {
     null,
     caller,
     [],
+    null,
   );
   expect(backend.httpExecute).toHaveBeenNthCalledWith(
     2,
@@ -265,6 +300,7 @@ it("run executes steps in order", async () => {
     null,
     caller,
     [["token", "abc"]],
+    null,
   );
 });
 
@@ -289,6 +325,7 @@ it("a step gets the env_path of the calling file", async () => {
     "dev",
     caller,
     [],
+    null,
   );
 });
 
@@ -318,6 +355,7 @@ it("nested run steps get the env_path of the starting file", async () => {
     "dev",
     caller,
     [],
+    null,
   );
   expect(backend.httpExecute).toHaveBeenNthCalledWith(
     2,
@@ -328,6 +366,7 @@ it("nested run steps get the env_path of the starting file", async () => {
     "dev",
     caller,
     [["host", "outer"]],
+    null,
   );
 });
 
@@ -408,8 +447,9 @@ it("Run All with run lines and ordinary requests", async () => {
     "dev",
     caller,
     [],
+    null,
   );
-  expect(backend.httpExecute).toHaveBeenNthCalledWith(2, expect.any(Number), caller, file, 1, "dev", null, []);
+  expect(backend.httpExecute).toHaveBeenNthCalledWith(2, expect.any(Number), caller, file, 1, "dev", null, [], null);
 });
 
 it("Stop in the calling file cancels the current and remaining steps", async () => {
@@ -658,15 +698,16 @@ it.each([cancelRunning, resetHttpClient])("cancels Run All during initial parsin
 });
 
 it("cancels Run All while loading environments", async () => {
-  const loading = held(ok(["A"]));
-  backend.httpEnvironments.mockReturnValueOnce(loading.promise);
+  const loading = held(ok(defaultSources));
+  backend.httpEnvironmentSources.mockReturnValueOnce(loading.promise);
   const batch = runAll(path, text);
-  await vi.waitFor(() => expect(backend.httpEnvironments).toHaveBeenCalled());
+  await vi.waitFor(() => expect(backend.httpEnvironmentSources).toHaveBeenCalled());
   resetHttpClient();
   loading.release();
   await batch;
   expect(backend.httpExecute).not.toHaveBeenCalled();
   expect(useHttpClient.getState().environments).toEqual({});
+  expect(useHttpClient.getState().environmentSources).toEqual({});
 });
 
 it.each(["single", "all"])("ignores an exchange completed after switching projects (%s)", async (mode) => {
@@ -695,4 +736,226 @@ it("keeps the clipboard when the project changes during conversion", async () =>
   resetHttpClient();
   await copy;
   expect(writeClipboardText).not.toHaveBeenCalled();
+});
+
+it("remembers explicit environment source per file and passes it to Run, Run All, Copy as cURL and Add Environment File", async () => {
+  const listA = "/scratches/requests/orders/list.http";
+  const listB = "/scratches/requests/orders/other.http";
+  const sources: HttpEnvironmentSource[] = [
+    {
+      dir: "/scratches/requests/orders",
+      label: "requests/orders/http-client.env.json",
+      environments: ["dev", "orders-only"],
+      error: null,
+    },
+    {
+      dir: "/scratches/requests",
+      label: "requests/http-client.env.json",
+      environments: ["dev", "shared-only"],
+      error: null,
+    },
+  ];
+  backend.httpEnvironmentSources.mockResolvedValue(ok(sources));
+  backend.httpCurl.mockResolvedValue(ok("curl https://shared.test/orders"));
+  backend.httpEnvironmentFile.mockResolvedValue(ok("/scratches/requests/http-client.private.env.json"));
+
+  // Default (no choice made): envDir is null (nearest source applies).
+  await loadEnvironments(listA);
+  expect(effectiveEnvironmentSource(listA)).toBeNull();
+  setEnvironment(listA, "orders-only");
+  expect(effectiveEnvironment(listA)).toBe("orders-only");
+
+  // Explicit choice for listA does not affect listB and persists in localStorage.
+  setEnvironmentSource(listA, "/scratches/requests");
+  expect(effectiveEnvironmentSource(listA)).toBe("/scratches/requests");
+  expect(effectiveEnvironmentSource(listB)).toBeNull();
+  expect(JSON.parse(localStorage.getItem("openidea.httpClient.environmentSources")!)).toEqual({
+    [listA]: "/scratches/requests",
+  });
+  // `orders-only` is not in the selected source, so effectiveEnvironment clears to null until a valid env is chosen.
+  expect(effectiveEnvironment(listA)).toBeNull();
+
+  setEnvironment(listA, "dev");
+  expect(effectiveEnvironment(listA)).toBe("dev");
+
+  await runRequest(listA, text, 0);
+  expect(backend.httpExecute).toHaveBeenLastCalledWith(
+    expect.any(Number),
+    listA,
+    text,
+    0,
+    "dev",
+    null,
+    [],
+    "/scratches/requests",
+  );
+
+  // Run All keeps the starting source throughout the batch even if the user changes it mid-batch.
+  let releaseFirst!: () => void;
+  const holdFirst = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  backend.httpExecute.mockImplementationOnce(async () => {
+    await holdFirst;
+    return ok(exchange);
+  });
+  const batch = runAll(listA, text);
+  await vi.waitFor(() =>
+    expect(backend.httpExecute).toHaveBeenLastCalledWith(
+      expect.any(Number),
+      listA,
+      text,
+      0,
+      "dev",
+      null,
+      [],
+      "/scratches/requests",
+    ),
+  );
+  setEnvironmentSource(listA, "/scratches/requests/orders");
+  releaseFirst();
+  await batch;
+  expect(backend.httpExecute).toHaveBeenLastCalledWith(
+    expect.any(Number),
+    listA,
+    text,
+    1,
+    "dev",
+    null,
+    [],
+    "/scratches/requests",
+  );
+
+  // Copy as cURL and openEnvironmentFile use the current selected source.
+  setEnvironmentSource(listA, "/scratches/requests");
+  await copyAsCurl(listA, text, 0);
+  expect(backend.httpCurl).toHaveBeenCalledWith(listA, text, 0, "dev", "/scratches/requests");
+
+  await openEnvironmentFile(listA, true);
+  expect(backend.httpEnvironmentFile).toHaveBeenCalledWith(listA, true, "/scratches/requests");
+
+  // If a remembered source disappears from disk, fall back to the default (null).
+  backend.httpEnvironmentSources.mockResolvedValueOnce(ok([sources[0]!]));
+  await loadEnvironments(listA);
+  expect(effectiveEnvironmentSource(listA)).toBeNull();
+});
+
+it.each([
+  { kind: "protocol" as const, message: "command http_environment_sources is not available remotely" },
+  {
+    kind: "unavailable" as const,
+    message: "openidea-server 0.1.61: command http_environment_sources is not available remotely",
+  },
+  { kind: "unavailable" as const, message: "command http_environment_sources is not available" },
+])("falls back to httpEnvironments when remote server returns $kind", async (error) => {
+  backend.httpEnvironmentSources.mockResolvedValueOnce({ status: "error", error });
+  backend.httpEnvironments.mockResolvedValueOnce(ok(["dev"]));
+  expect(await loadEnvironments(path)).toEqual(["dev"]);
+  expect(useHttpClient.getState().environments[path]).toEqual(["dev"]);
+  expect(notify).not.toHaveBeenCalled();
+});
+
+it("drops envDir override when discovered sources collapse to a single source", async () => {
+  const list = "/proj/api/orders/list.http";
+  const two: HttpEnvironmentSource[] = [
+    { dir: "/proj/api/orders", label: "api/orders/http-client.env.json", environments: ["dev"], error: null },
+    { dir: "/proj/api", label: "api/http-client.private.env.json", environments: ["dev"], error: null },
+  ];
+  backend.httpEnvironmentSources.mockResolvedValueOnce(ok(two));
+  await loadEnvironments(list);
+  setEnvironmentSource(list, "/proj/api");
+  expect(effectiveEnvironmentSource(list)).toBe("/proj/api");
+
+  // Deleting orders/http-client.env.json leaves a single source matching the remembered dir.
+  backend.httpEnvironmentSources.mockResolvedValueOnce(
+    ok([{ dir: "/proj/api", label: "api/http-client.private.env.json", environments: ["dev", "prod"], error: null }]),
+  );
+  await loadEnvironments(list);
+  expect(effectiveEnvironmentSource(list)).toBeNull();
+});
+
+it("openEnvironmentFile validates stale remembered source before opening and ignores superseded loads", async () => {
+  const list = "/scratches/requests/orders/list.http";
+  // Simulate a stale localStorage choice before environments have loaded.
+  setEnvironmentSource(list, "/scratches/requests");
+  backend.httpEnvironmentSources.mockResolvedValueOnce(
+    ok([
+      {
+        dir: "/scratches/requests/orders",
+        label: "requests/orders/http-client.env.json",
+        environments: ["dev"],
+        error: null,
+      },
+    ]),
+  );
+  backend.httpEnvironmentFile.mockResolvedValueOnce(ok("/scratches/requests/orders/http-client.private.env.json"));
+
+  await openEnvironmentFile(list, true);
+  expect(backend.httpEnvironmentFile).toHaveBeenCalledWith(list, true, null);
+
+  // Concurrent loadEnvironments: an earlier slow reply must not overwrite a newer reply.
+  const first = held(
+    ok([
+      {
+        dir: "/scratches/requests/orders",
+        label: "requests/orders/http-client.env.json",
+        environments: ["stale"],
+        error: null,
+      },
+    ]),
+  );
+  const second = held(
+    ok([
+      {
+        dir: "/scratches/requests/orders",
+        label: "requests/orders/http-client.env.json",
+        environments: ["fresh"],
+        error: null,
+      },
+    ]),
+  );
+  backend.httpEnvironmentSources.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  const p1 = loadEnvironments(list);
+  const p2 = loadEnvironments(list);
+  second.release();
+  await p2;
+  first.release();
+  await p1;
+  expect(useHttpClient.getState().environments[list]).toEqual(["fresh"]);
+
+  // Superseded earlier load waits for the newer load instead of letting callers proceed with unvalidated localStorage state.
+  const list2 = "/scratches/requests/orders/raced.http";
+  setEnvironmentSource(list2, "/scratches/requests");
+  const firstRaced = held(
+    ok([
+      {
+        dir: "/scratches/requests/orders",
+        label: "requests/orders/http-client.env.json",
+        environments: ["dev"],
+        error: null,
+      },
+    ]),
+  );
+  const secondRaced = held(
+    ok([
+      {
+        dir: "/scratches/requests/orders",
+        label: "requests/orders/http-client.env.json",
+        environments: ["dev"],
+        error: null,
+      },
+    ]),
+  );
+  backend.httpEnvironmentSources.mockReturnValueOnce(firstRaced.promise).mockReturnValueOnce(secondRaced.promise);
+  backend.httpEnvironmentFile.mockResolvedValueOnce(ok("/scratches/requests/orders/http-client.private.env.json"));
+
+  const opening = openEnvironmentFile(list2, true);
+  await vi.waitFor(() => expect(backend.httpEnvironmentSources).toHaveBeenCalledWith(list2));
+  const newerLoad = loadEnvironments(list2);
+  firstRaced.release();
+  await Promise.resolve();
+  expect(backend.httpEnvironmentFile).not.toHaveBeenCalledWith(list2, expect.anything(), expect.anything());
+  secondRaced.release();
+  await Promise.all([opening, newerLoad]);
+  expect(backend.httpEnvironmentFile).toHaveBeenCalledWith(list2, true, null);
 });
