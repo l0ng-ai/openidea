@@ -4305,6 +4305,10 @@ impl HostApi for PluginApi {
         self.shared.websockets.send(self.id(), connection, bytes).map_err(HostError::Failed)
     }
 
+    fn websocket_send_text(&self, connection: u64, text: String) -> Result<(), HostError> {
+        self.shared.websockets.send_text(self.id(), connection, text).map_err(HostError::Failed)
+    }
+
     fn websocket_drain(&self, connection: u64, limit: usize) -> Result<ide_plugin::WebSocketBatch, HostError> {
         self.shared.websockets.drain(self.id(), connection, limit).map_err(HostError::Invalid)
     }

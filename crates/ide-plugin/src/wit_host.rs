@@ -2522,6 +2522,15 @@ impl net::HostWebsocket for StoreData {
         Ok(self.host.websocket_send(id, bytes).map_err(to_wit))
     }
 
+    fn send_text(&mut self, this: Resource<WebSocketRes>, text: String) -> Fallible<()> {
+        let id = self.table.get(&this)?.id;
+        Ok(self
+            .host
+            .require_api("net.websocket.send-text", 26)
+            .and_then(|()| self.host.websocket_send_text(id, text))
+            .map_err(to_wit))
+    }
+
     fn drain(&mut self, this: Resource<WebSocketRes>, limit: u32) -> Fallible<net::WebsocketBatch> {
         let id = self.table.get(&this)?.id;
         Ok(self

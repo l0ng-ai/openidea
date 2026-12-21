@@ -29,6 +29,10 @@ id = "fetch-stream"
 title = "fetch-stream"
 
 [[contributes.commands]]
+id = "websocket"
+title = "websocket"
+
+[[contributes.commands]]
 id = "window-status"
 title = "window-status"
 
