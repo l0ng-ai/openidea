@@ -86,7 +86,7 @@ fn scopes_at(
     })
 }
 
-fn absolute(root: &Path, path: &str) -> String {
+pub(super) fn absolute(root: &Path, path: &str) -> String {
     let path = if path.is_empty() { root.to_owned() } else { root.join(path) };
     ide_core::ipc_path::to_ipc(&path)
 }

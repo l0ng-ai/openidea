@@ -477,7 +477,7 @@ const SCHEME_LANGUAGES = {
   sql: "SQL",
 } as const;
 /** Languages that scope their overrides into a per-language editor block; Python ships its own attributes. */
-const SCHEME_LANGUAGE_SCOPES = { ...SCHEME_LANGUAGES, python: "Python" } as const;
+const SCHEME_LANGUAGE_SCOPES = { ...SCHEME_LANGUAGES, python: "Python", scala: "Scala" } as const;
 /** `data-language` of the editors a page styles, where they are not the page's own name. */
 const SCHEME_EDITORS: Record<string, readonly string[]> = {
   [JS]: ["JavaScript", "JSX", "TypeScript", "TSX", "Angular TypeScript", "Svelte"],
@@ -624,6 +624,28 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
   ).map(([id, name, token, inherit, italic]) => ({
     ...syn(`java.${id}`, name, ["Java"], token, { inherit, defaultItalic: italic }),
     language: "Java",
+  })),
+  // IntelliJ's Scala page: declaration roles with their own colours. Unset, each keeps the
+  // Language Defaults token its `inherit` names; the built-in themes alias every token to it.
+  ...(
+    [
+      ["class", "Classes › Class", "scala-class", "type"],
+      ["trait", "Classes › Trait", "scala-trait", "type"],
+      ["object", "Classes › Object", "scala-object", "type"],
+      ["enum", "Classes › Enum", "scala-enum", "type"],
+      ["enumEntry", "Classes › Enum entry", "scala-enum-entry", "constant"],
+      ["typeAlias", "Classes › Type alias", "scala-type-alias", "type"],
+      ["typeParameter", "Classes › Type parameter", "scala-type-parameter", "java-type-parameter"],
+      ["val", "Identifiers › Value (val)", "scala-val", "property"],
+      ["var", "Identifiers › Variable (var)", "scala-var", "property"],
+      ["localVariable", "Identifiers › Local variable", "scala-local-variable", "variable"],
+      ["patternVariable", "Identifiers › Pattern variable", "scala-pattern-variable", "variable"],
+      ["implicitParameter", "Parameters › Implicit parameter", "scala-implicit-parameter", "param"],
+      ["docCommentTag", "Comments › Scaladoc tag", "scala-doc-comment-tag", "doc-comment-tag"],
+    ] as const
+  ).map(([id, name, token, inherit]) => ({
+    ...syn(`scala.${id}`, name, ["Scala"], token, { inherit, defaultItalic: id === "enumEntry" }),
+    language: "Scala",
   })),
   // IntelliJ's Kotlin page: calls of top-level functions, and enum entries (IntelliJ falls back to
   // static method and static field, which are a function call and a constant here).
