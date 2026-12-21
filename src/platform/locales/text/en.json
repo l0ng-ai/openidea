@@ -8249,5 +8249,11 @@
   "Sessions to list": "Sessions to list",
   "Sort sessions": "Sort sessions",
   "revision {revision}": "revision {revision}",
-  "revisions {list}": "revisions {list}"
+  "revisions {list}": "revisions {list}",
+  "Before Task": "Before Task",
+  "Recorded edits": "Recorded edits",
+  "View Before Task": "View Before Task",
+  "Pre-task snapshots are unavailable. Select a file to open it.": "Pre-task snapshots are unavailable. Select a file to open it.",
+  "1 edited file": "1 edited file",
+  "{count} edited files": "{count} edited files"
 }

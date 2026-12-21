@@ -50,6 +50,8 @@ export const commands = {
 "group" | 
 /**  What the last turn changed, against the checkout as that turn started. */
 "lastTurn" | null) => typedError<string | null, IdeError>(__TAURI_INVOKE("agent_base_text", { task, path, view })),
+	/**  Content of `path` as it was when `task` started, independent of later commits. */
+	agentBeforeText: (task: string, path: IpcPath) => typedError<string | null, IdeError>(__TAURI_INVOKE("agent_before_text", { task, path })),
 	/**  Stops the task's current turn, or with `subagent` only that subagent's work. */
 	agentCancel: (task: string, subagent: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_cancel", { task, subagent })),
 	/**  The task's changed files as `view` compares them (without: since it started). */
@@ -244,6 +246,8 @@ export const commands = {
 	 *  recovery policy and safety guardrails.
 	 */
 	agentReconcileInterrupted: () => typedError<AgentRecoveryReport, IdeError>(__TAURI_INVOKE("agent_reconcile_interrupted")),
+	/**  Files recorded as edited by `task` from its own history, independent of Git status or checkpoint expiry. */
+	agentRecordedChanges: (task: string) => typedError<AgentRecordedChange[], IdeError>(__TAURI_INVOKE("agent_recorded_changes", { task })),
 	/**
 	 *  Refreshes the model catalog; force bypasses freshness, not the cooldown.
 	 *  Reads provider config and resolves the agent executable on PATH, so it runs on the
@@ -5766,6 +5770,16 @@ export type AgentQueued_Deserialize = {
 export type AgentQueued_Serialize = {
 	id: string,
 	prompt: AgentPrompt_Serialize,
+};
+
+/**  A file recorded as edited by a task from its own history, independent of Git status or checkpoint expiry. */
+export type AgentRecordedChange = {
+	path: IpcPath,
+	relPath: string,
+	added: number,
+	removed: number,
+	/**  True when the file's pre-task content is still available to view or diff. */
+	hasBefore: boolean,
 };
 
 /**  Summary returned when reconciling interrupted tasks for a connected project window. */

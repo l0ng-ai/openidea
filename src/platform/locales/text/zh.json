@@ -15053,5 +15053,11 @@
   "Sessions to list": "要列出的会话",
   "Sort sessions": "将会话排序",
   "revision {revision}": "修订 {revision}",
-  "revisions {list}": "修订 {list}"
+  "revisions {list}": "修订 {list}",
+  "Before Task": "任务开始前",
+  "Recorded edits": "已记录的更改",
+  "View Before Task": "查看任务开始前版本",
+  "Pre-task snapshots are unavailable. Select a file to open it.": "任务开始前的快照不可用。请选择文件直接打开。",
+  "1 edited file": "1 个已编辑文件",
+  "{count} edited files": "{count} 个已编辑文件"
 }
