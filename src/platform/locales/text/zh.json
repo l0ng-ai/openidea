@@ -261,6 +261,8 @@
   "A Go module with a main package.": "带 main 包的 Go 模块。",
   "A Hono app from create-hono.": "用 create-hono 创建的 Hono 应用。",
   "A Kotlin/JVM application built with Gradle or Maven.": "用 Gradle 或 Maven 构建的 Kotlin/JVM 应用。",
+  "Minimum SDK:": "最低 SDK：",
+  "An Android app with an empty Jetpack Compose activity, built with Gradle.": "使用 Gradle 构建、包含空 Jetpack Compose Activity 的 Android 应用。",
   "A Ktor server application built with Gradle.": "用 Gradle 构建的 Ktor 服务端应用。",
   "A Laravel application from composer create-project.": "用 composer create-project 创建的 Laravel 应用。",
   "A Micronaut application from Micronaut Launch.": "用 Micronaut Launch 创建的 Micronaut 应用。",
@@ -5608,6 +5610,7 @@
   "Install Git LFS…": "安装 Git LFS…",
   "Install GitHub CLI": "安装 GitHub CLI",
   "Install GitHub CLI (`gh`) to switch between multiple GitHub accounts.": "安装 GitHub CLI（`gh`）以在多个 GitHub 账户之间切换。",
+  "Install Gleam (https://gleam.run/getting-started/installing/)": "请安装 Gleam（https://gleam.run/getting-started/installing/）",
   "Install Go: https://go.dev/dl/": "请安装 Go: https://go.dev/dl/",
   "Install IDE Copy": "安装到 IDE",
   "Install ILSpy": "安装 ILSpy",
@@ -15022,5 +15025,7 @@
   "No sessions on this machine": "没有此计算机上的会话",
   "Oldest first": "最早优先",
   "Sessions to list": "要列出的会话",
-  "Sort sessions": "将会话排序"
+  "Sort sessions": "将会话排序",
+  "revision {revision}": "修订 {revision}",
+  "revisions {list}": "修订 {list}"
 }

@@ -173,6 +173,8 @@
   "A Go module with a main package.": "A Go module with a main package.",
   "A Hono app from create-hono.": "A Hono app from create-hono.",
   "A Kotlin/JVM application built with Gradle or Maven.": "A Kotlin/JVM application built with Gradle or Maven.",
+  "Minimum SDK:": "Minimum SDK:",
+  "An Android app with an empty Jetpack Compose activity, built with Gradle.": "An Android app with an empty Jetpack Compose activity, built with Gradle.",
   "A Ktor server application built with Gradle.": "A Ktor server application built with Gradle.",
   "A Laravel application from composer create-project.": "A Laravel application from composer create-project.",
   "A Micronaut application from Micronaut Launch.": "A Micronaut application from Micronaut Launch.",
@@ -1321,6 +1323,7 @@
   "Codex": "Codex",
   "Coding Agents": "Coding Agents",
   "Cold Boot Emulator": "Cold Boot Emulator",
+  "Collapse": "Collapse",
   "Collapse All Files": "Collapse All Files",
   "Collapse File": "Collapse File",
   "Collapse editor": "Collapse editor",
@@ -2327,6 +2330,7 @@
   "Exit code {exit}. The Database tool window's Output tab has the command.": "Exit code {exit}. The Database tool window's Output tab has the command.",
   "Exit model comparison": "Exit model comparison",
   "Exited with code {code}": "Exited with code {code}",
+  "Expand": "Expand",
   "Expand (⇧⏎)": "Expand (⇧⏎)",
   "Expand @all": "Expand @all",
   "Expand All Files": "Expand All Files",
@@ -3015,6 +3019,7 @@
   "Install Git LFS…": "Install Git LFS…",
   "Install GitHub CLI": "Install GitHub CLI",
   "Install GitHub CLI (`gh`) to switch between multiple GitHub accounts.": "Install GitHub CLI (`gh`) to switch between multiple GitHub accounts.",
+  "Install Gleam (https://gleam.run/getting-started/installing/)": "Install Gleam (https://gleam.run/getting-started/installing/)",
   "Install Go: https://go.dev/dl/": "Install Go: https://go.dev/dl/",
   "Install IDE Copy": "Install IDE Copy",
   "Install ILSpy": "Install ILSpy",
@@ -8216,5 +8221,7 @@
   "No sessions on this machine": "No sessions on this machine",
   "Oldest first": "Oldest first",
   "Sessions to list": "Sessions to list",
-  "Sort sessions": "Sort sessions"
+  "Sort sessions": "Sort sessions",
+  "revision {revision}": "revision {revision}",
+  "revisions {list}": "revisions {list}"
 }

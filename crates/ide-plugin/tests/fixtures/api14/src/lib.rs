@@ -73,6 +73,7 @@ impl Plugin for Api14 {
                 let response = host::fetch(&openidea_plugin::HttpRequest::get(arg))?;
                 Ok(Some(String::from_utf8_lossy(&response.body).into()))
             }
+            "appearance" => Ok(Some(format!("{:?}", host::appearance()))),
             "websocket" => {
                 // A text frame, then a binary one, to the server at `arg`.
                 let request =

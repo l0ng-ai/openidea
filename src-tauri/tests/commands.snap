@@ -476,6 +476,7 @@ host_end_process                             trusted            project_host bin
 host_metrics                                 always             project_host bindings async
 http_curl                                    trusted            project_host bindings async
 http_environment_file                        trusted            project_host bindings async
+http_environment_sources                     trusted            project_host bindings async
 http_environments                            trusted            project_host bindings async
 http_execute                                 trusted            project_host bindings async
 http_from_curl                               trusted            project_host bindings sync
@@ -761,6 +762,7 @@ plugin_set_project_enabled                   outside_restricted desktop      bin
 plugin_set_secret                            outside_restricted desktop      bindings async
 plugin_set_theme                             always             desktop      bindings sync
 plugin_set_theme_frame                       always             desktop      bindings sync
+plugin_set_ui_appearance                     always             project_host bindings async
 plugin_set_ui_locale                         always             project_host bindings async
 plugin_stage_package                         always             desktop      bindings async
 plugin_status_items                          trusted            project_host bindings sync

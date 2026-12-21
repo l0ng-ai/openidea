@@ -24,6 +24,14 @@ that only accept text; both go through the same queue, in order.
 Declare `activation = ["on-event:websocket-ready"]` and handle that event to
 call `drain` without polling. Inbound frames are plugin protocol data.
 
+## Light or dark (API 1.26)
+
+`host::appearance()` returns `Appearance::Light` or `Appearance::Dark`: the
+active theme's appearance, the same value HTML views get in `data-theme`
+(High Contrast is dark). It needs no capability and follows theme and OS
+changes, so read it when choosing colours. `MockHost::set_appearance` sets it
+in tests.
+
 ## Background document edits
 
 `host::subscribe_paths("document-changed", &["src/**/*.md"])` delivers each

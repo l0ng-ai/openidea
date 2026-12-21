@@ -2667,7 +2667,30 @@ impl LspManager {
         for (t, result) in join_all(requests).await {
             match result {
                 Ok(v) => {
-                    let (incomplete, items) = convert::parse_completion_response(v);
+                    let (incomplete, mut items) = convert::parse_completion_response(v);
+                    if t.server.name == jdtls::SERVER
+                        && !cancel.is_cancelled()
+                        && !items.iter().any(|i| i.kind == Some(lsp::CompletionItemKind::METHOD))
+                        && jdtls::type_receiver(&snap.text.as_str()[..snap.text.byte_offset(pos)])
+                        && t.caps().commands().iter().any(|c| c == jdtls::STATIC_METHODS)
+                    {
+                        let params = json!({
+                            "command": jdtls::STATIC_METHODS,
+                            "arguments": [snap.uri, pos.line, pos.col]
+                        });
+                        if let Ok(extra) = self
+                            .call::<_, Value>(
+                                t,
+                                "workspace/executeCommand",
+                                params,
+                                Some(&cancel),
+                                Duration::from_secs(1),
+                            )
+                            .await
+                        {
+                            items.extend(convert::parse_completion_response(extra).1);
+                        }
+                    }
                     let conv = self.conv(t.enc());
                     let list = out.value.get_or_insert(CompletionList { is_incomplete: false, items: Vec::new() });
                     list.is_incomplete |= incomplete;

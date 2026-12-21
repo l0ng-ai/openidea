@@ -658,6 +658,10 @@ export function viewOptionsMenu(o: LogOptions): MenuItem[] {
         toggle("Author", o, "showAuthor"),
         toggle("Date", o, "showDate"),
         toggle("Hash", o, "showHash"),
+        // Subversion's revisions; a Git-only project has none to show.
+        ...(useVcs.getState().roots.some((root) => useVcs.getState().kinds[root] === "subversion")
+          ? [toggle("Revision", o, "showRevision")]
+          : []),
         toggle("Signature", o, "showSignature"),
         toggle("GitHub Commit Checks", o, "showGitHubChecks"),
         { kind: "separator" },

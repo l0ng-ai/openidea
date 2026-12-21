@@ -1335,19 +1335,24 @@ export const commands = {
 	 *  Convert to cURL and Copy: request `index` of `text` (the editor buffer of `path`), with
 	 *  the variables of `env` substituted, as a cURL command.
 	 */
-	httpCurl: (path: string | null, text: string, index: number, env: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("http_curl", { path, text, index, env })),
+	httpCurl: (path: string | null, text: string, index: number, env: string | null, envDir: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("http_curl", { path, text, index, env, envDir })),
 	/**
 	 *  The environment file for the request file `path` (`is_private`: the private one): the nearest
-	 *  existing one, else a new one next to it.
+	 *  existing one, else a new one next to it (or in `env_dir` when selected).
 	 */
-	httpEnvironmentFile: (path: IpcPath, isPrivate: boolean) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("http_environment_file", { path, isPrivate })),
+	httpEnvironmentFile: (path: IpcPath, isPrivate: boolean, envDir: string | null) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("http_environment_file", { path, isPrivate, envDir })),
+	/**
+	 *  Environment sources discovered for `path` (from its folder up to the containing scratch mount
+	 *  or project root), ordered nearest first.
+	 */
+	httpEnvironmentSources: (path: string | null) => typedError<HttpEnvironmentSource[], IdeError>(__TAURI_INVOKE("http_environment_sources", { path })),
 	/**  Environment names from the `http-client(.private).env.json` files that apply to `path`. */
-	httpEnvironments: (path: string | null) => typedError<string[], IdeError>(__TAURI_INVOKE("http_environments", { path })),
+	httpEnvironments: (path: string | null, envDir: string | null) => typedError<string[], IdeError>(__TAURI_INVOKE("http_environments", { path, envDir })),
 	/**
 	 *  Sends request `index` of `text` (the editor buffer of `path`) and records
 	 *  the exchange in the response history. Cancel with `cancel_request(request)`.
 	 */
-	httpExecute: (request: RequestId, path: string | null, text: string, index: number, env: string | null, envPath: string | null, overrides: ([string, string])[]) => typedError<HttpExchange_Serialize, IdeError>(__TAURI_INVOKE("http_execute", { request, path, text, index, env, envPath, overrides })),
+	httpExecute: (request: RequestId, path: string | null, text: string, index: number, env: string | null, envPath: string | null, overrides: ([string, string])[], envDir: string | null) => typedError<HttpExchange_Serialize, IdeError>(__TAURI_INVOKE("http_execute", { request, path, text, index, env, envPath, overrides, envDir })),
 	/**  A pasted `curl …` command as `.http` request text; `None` when it isn't one. */
 	httpFromCurl: (command: string) => __TAURI_INVOKE<string | null>("http_from_curl", { command }),
 	httpHistory: () => typedError<HttpHistoryEntry[], IdeError>(__TAURI_INVOKE("http_history")),
@@ -1365,7 +1370,7 @@ export const commands = {
 	 *  (Navigate › Declaration on a variable), private file first. With `env`, only the key a request
 	 *  run in that environment reads.
 	 */
-	httpVariableDefinitions: (path: IpcPath, name: string, env: string | null) => typedError<Location[], IdeError>(__TAURI_INVOKE("http_variable_definitions", { path, name, env })),
+	httpVariableDefinitions: (path: IpcPath, name: string, env: string | null, envDir: string | null) => typedError<Location[], IdeError>(__TAURI_INVOKE("http_variable_definitions", { path, name, env, envDir })),
 	indexFileExtensions: () => typedError<ExtensionCount[], IdeError>(__TAURI_INVOKE("index_file_extensions")),
 	indexSetPaused: (id: TaskId, paused: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("index_set_paused", { id, paused })),
 	indexStatus: () => typedError<IndexStatus_Serialize, IdeError>(__TAURI_INVOKE("index_status")),
@@ -2279,6 +2284,8 @@ export const commands = {
 	 *  which new windows open in before their page loads.
 	 */
 	pluginSetThemeFrame: (color: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_set_theme_frame", { color })),
+	/**  The light/dark appearance of the active theme that plugin code reads with `ui.appearance()`. */
+	pluginSetUiAppearance: (appearance: Appearance) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_set_ui_appearance", { appearance })),
 	/**  The UI language (BCP 47) that plugin code reads with `ui.locale()`. */
 	pluginSetUiLocale: (tag: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_set_ui_locale", { tag })),
 	/**  Writes a package the UI generated (an imported theme); returns the folder for the install page. */
@@ -6928,6 +6935,9 @@ export type AppMetrics = {
 	 */
 	memory: ProcessMemory[],
 };
+
+/**  Whether the IDE window is light or dark, as `ui.appearance()` reports it. */
+export type Appearance = "light" | "dark";
 
 export type AppearanceSettings = AppearanceSettings_Serialize | AppearanceSettings_Deserialize;
 
@@ -13405,6 +13415,21 @@ export type HoverAction = {
 export type HttpEnvironmentChangedEvent = {
 	path: string,
 	environment: string | null,
+};
+
+/**
+ *  One directory along a request file's ancestor chain that holds `http-client.env.json`
+ *  and/or `http-client.private.env.json`.
+ */
+export type HttpEnvironmentSource = {
+	/**  Directory containing this source's environment file(s). */
+	dir: IpcPath,
+	/**  Path relative to the containing mount or project root (e.g. `requests/orders/http-client.env.json`). */
+	label: string,
+	/**  Environment names (excluding `$shared`) from this directory alone, sorted. */
+	environments: string[],
+	/**  Parse or read error for this directory's environment file(s), if any. */
+	error: string | null,
 };
 
 /**  One request with its outcome. */
