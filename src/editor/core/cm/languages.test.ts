@@ -745,6 +745,21 @@ describe("language modes", () => {
     const midState = EditorState.create({ doc: mid, extensions: [support!, indentUnit.of("    ")] });
     const at = mid.indexOf("=") + 1;
     expect(getIndentation(new IndentContext(midState, { simulateBreak: at }), at)).toBe(8);
+    // Two block comments do not hide the code between them.
+    expect(enter("class A {\n    @A /* note */\n    int x = /* units */")).toBe(8);
+    // A text block's content is left as the stock rules indent it.
+    const block = 'class A {\n    String s = """\n    abcdef\n    """;\n}';
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: block,
+        selection: EditorSelection.cursor(block.indexOf("def")),
+        extensions: [support!, indentUnit.of("    ")],
+      }),
+      parent: document.body,
+    });
+    insertNewlineAndIndent(view);
+    expect(view.state.doc.toString()).toBe('class A {\n    String s = """\n    abc\n    def\n    """;\n}');
+    view.destroy();
   });
 
   it("keeps an annotated member's lines at the member's indentation", async () => {

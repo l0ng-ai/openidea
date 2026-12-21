@@ -619,12 +619,15 @@ const EXTRA_TAGS: Record<string, Parameters<typeof styleTags>[0]> = {
 const bracedIndent = delimitedIndent({ closing: "}" });
 
 /** Whitespace and comments only: what may sit between an annotation and the code it annotates. */
-const AFTER_ANNOTATION = /^(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*$/;
+const AFTER_ANNOTATION = /^(?:\s|\/\/[^\n]*|\/\*(?:[^*]|\*(?!\/))*\*\/)*$/;
 
 const memberContinuation = continuedIndent({ except: /^\{/ });
 
 /** A member's annotations are part of its declaration; the line after one starts the member, not a continuation. */
 function javaMemberIndent(cx: TreeIndentContext): number | null {
+  // A text block's lines are its content: the stock rules leave them alone.
+  for (let n: SyntaxNode | null = cx.node.resolveInner(cx.pos, -1); n && n !== cx.node; n = n.parent)
+    if (n.name === "TextBlock" && n.from < cx.pos && cx.pos < n.to) return cx.continue();
   for (let mod = cx.node.getChild("Modifiers")?.firstChild; mod; mod = mod.nextSibling)
     if (
       (mod.name === "Annotation" || mod.name === "MarkerAnnotation") &&
