@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import type { ComponentType } from "react";
 import { MessagesHost } from "@/workbench/messages";
-import { SettingsFormContext, useSettingsPages } from "@/workbench/contributions";
+import { SettingsFormContext, SettingsPageFocusContext, useSettingsPages } from "@/workbench/contributions";
 import { useSettingsFormFor } from "@/features/settings/components/context";
 import {
   applySettings,
@@ -570,7 +570,7 @@ it("shows the plugin's setting titles as the plugin wrote them, keeping the IDE'
   }
 });
 
-it("opens Settings at a plugin's node, one of its pages or its permissions", async () => {
+it("opens Settings at a plugin's node, one of its pages, a specific setting field, or its permissions", async () => {
   const { registerActions } = await import("@/platform/actions");
   const { openPluginSettings } = await import("../settings");
   const opened: unknown[] = [];
@@ -580,15 +580,47 @@ it("opens Settings at a plugin's node, one of its pages or its permissions", asy
   try {
     openPluginSettings("acme.models", null, false);
     openPluginSettings("acme.models", "llm", false);
+    openPluginSettings("acme.models", "#defaultChatFontSize", false);
+    openPluginSettings("acme.models", "llm#profiles", false);
     openPluginSettings("acme.models", null, true);
-    await waitFor(() => expect(opened).toHaveLength(3));
-    // A separate Settings window gets the plugin to select as the page's focus.
+    await waitFor(() => expect(opened).toHaveLength(5));
+    // A separate Settings window gets the plugin or setting key to select as the page's focus.
     expect(opened).toEqual([
       "plugins.acme-models",
       "plugins.acme-models.settings:llm",
+      "plugins.acme-models#defaultChatFontSize",
+      "plugins.acme-models.settings:llm#profiles",
       "plugins#permissions:acme.models",
     ]);
   } finally {
     unregister();
+  }
+});
+
+it("scrolls to and focuses the targeted plugin setting field when opened with a #key focus", async () => {
+  const scrollIntoView = vi.fn();
+  const originalScrollIntoView = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = scrollIntoView;
+  const consume = vi.fn();
+  try {
+    const id = "plugins.example-helper.settings:defaults";
+    const Component = useSettingsPages.getState().pages.get(id)!.component as ComponentType;
+    function FocusHarness() {
+      const form = useSettingsFormFor(id, "global");
+      return (
+        <SettingsFormContext.Provider value={form}>
+          <SettingsPageFocusContext.Provider value={{ focus: "name", consume }}>
+            <Component />
+          </SettingsPageFocusContext.Provider>
+        </SettingsFormContext.Provider>
+      );
+    }
+    render(<FocusHarness />);
+    const input = screen.getByRole("textbox", { name: "Name" });
+    expect(consume).toHaveBeenCalledTimes(1);
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: "center", inline: "nearest" });
+    await waitFor(() => expect(input).toHaveFocus());
+  } finally {
+    Element.prototype.scrollIntoView = originalScrollIntoView;
   }
 });
