@@ -65,7 +65,7 @@ import { iconNode } from "@/ui/iconNode";
 import { parameterInfoOrLeave, triggerSignatureHelp } from "./signature";
 import { featureBackoff } from "./availability";
 import { pathCompletionSource, pathContext, pathLike } from "./fileReferences";
-import { cssVariablePrefix, cssVariableSource, STYLESHEETS, type VariableOption } from "./cssVariables";
+import { cssVariablePrefixAt, cssVariableSource, type VariableOption } from "./cssVariables";
 import { javaDeclarationAt, variableNameSource } from "./variableNames";
 import { editorPrefs } from "@/platform/editorSettings";
 import { tx } from "@/platform/i18n";
@@ -851,17 +851,9 @@ function cancelInflight() {
   inflight = null;
 }
 
-/** Inside a stylesheet's `var(`, where `cssVariableSource` lists the project's custom properties instead of the server or the document's words. */
-function inVarCall(ctx: CompletionContext): boolean {
-  const language = ctx.state.facet(lspDoc)?.language ?? "";
-  if (!STYLESHEETS.has(language) || !isTauri()) return false;
-  const line = ctx.state.doc.lineAt(ctx.pos);
-  return cssVariablePrefix(line.text.slice(0, ctx.pos - line.from)) !== null;
-}
-
 /** Language-data completion sources (keywords etc.), used when no server answers. */
 async function fallback(ctx: CompletionContext): Promise<CompletionResult | null> {
-  if (inVarCall(ctx)) return null;
+  if (cssVariablePrefixAt(ctx) !== null) return null;
   const sources = ctx.state.languageDataAt<CompletionSource | readonly (string | Completion)[]>(
     "autocomplete",
     ctx.pos,
@@ -1021,7 +1013,7 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
       ? list.items.filter((it) => matchesCase(it.filterText ?? it.label, typed, prefs.caseSensitivity))
       : list.items,
   );
-  if (inVarCall(ctx)) items = items.filter((it) => !it.label.startsWith("--"));
+  if (cssVariablePrefixAt(ctx) !== null) items = items.filter((it) => !it.label.startsWith("--"));
   const pruned = pruneItems(items, typed);
   items = [...pruned.items];
   // A server snippet named like a keyword it also lists (jdtls `interface`, `class`, `enum` declaration
