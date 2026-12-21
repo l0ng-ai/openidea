@@ -15019,5 +15019,7 @@
   "No sessions on this machine": "没有此计算机上的会话",
   "Oldest first": "最早优先",
   "Sessions to list": "要列出的会话",
-  "Sort sessions": "将会话排序"
+  "Sort sessions": "将会话排序",
+  "revision {revision}": "修订 {revision}",
+  "revisions {list}": "修订 {list}"
 }

@@ -8213,5 +8213,7 @@
   "No sessions on this machine": "No sessions on this machine",
   "Oldest first": "Oldest first",
   "Sessions to list": "Sessions to list",
-  "Sort sessions": "Sort sessions"
+  "Sort sessions": "Sort sessions",
+  "revision {revision}": "revision {revision}",
+  "revisions {list}": "revisions {list}"
 }

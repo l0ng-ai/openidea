@@ -123,6 +123,23 @@ export function repoLabel(root: string, projectRoot: string | null): string {
   return baseName(root) || root;
 }
 
+/**
+ * The revisions a Subversion commit made, for its success balloon: `revision r12` for one
+ * working copy, `revisions r12 (app), r40 (lib)` when the commit spanned several.
+ */
+export function committedRevisions(
+  revisions: readonly { root: string; id: string }[],
+  projectRoot: string | null,
+): string | null {
+  if (!revisions.length) return null;
+  if (revisions.length === 1) {
+    const revision = `r${revisions[0]!.id}`;
+    return tx`revision ${revision}`;
+  }
+  const list = revisions.map(({ root, id }) => `r${id} (${repoLabel(root, projectRoot)})`).join(", ");
+  return tx`revisions ${list}`;
+}
+
 export function baseName(path: string): string {
   const p = stripSlash(path);
   const i = p.lastIndexOf("/");

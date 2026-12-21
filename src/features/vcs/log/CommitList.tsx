@@ -94,10 +94,16 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
   const options = useLogOptions();
   const opts = useMemo(() => {
     if (!fileHistory || options.columnOrder.includes(SUBJECT_COLUMN.id)) return options;
-    const extraColumns = options.columnOrder.filter((id) => id !== "author" && id !== "date");
-    return { ...options, columnOrder: ["author", "date", SUBJECT_COLUMN.id, ...extraColumns] };
+    const extraColumns = options.columnOrder.filter((id) => id !== "revision" && id !== "author" && id !== "date");
+    return { ...options, columnOrder: ["revision", "author", "date", SUBJECT_COLUMN.id, ...extraColumns] };
   }, [fileHistory, options]);
   const ChecksCell = useGitLogChecks((s) => s.cell);
+  const kinds = useVcs((s) => s.kinds);
+  // The Revision column is Subversion's: a Git-only log does not get an empty one.
+  const svnLog = useMemo(
+    () => opts.showRevision && all.some((c) => kinds[commitRepo(c) ?? currentRepoRoot() ?? ""] === "subversion"),
+    [opts.showRevision, all, kinds],
+  );
   const bookmarks = useGitLog((s) => s.bookmarks);
   const fragments = useGitLog((s) => s.fragments);
   const { expanded: expandedFragments, collapsed: collapsedFragments, merges: expandedMerges } = fragments;
@@ -131,6 +137,17 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
           ]
         : []),
       ...(opts.showHash ? [{ id: "hash", title: "Hash", width: 72, render: (c: Commit) => c.shortId }] : []),
+      ...(svnLog
+        ? [
+            {
+              id: "revision",
+              title: "Revision",
+              width: 72,
+              render: (c: Commit) =>
+                kinds[commitRepo(c) ?? currentRepoRoot() ?? ""] === "subversion" ? `r${c.id}` : "",
+            },
+          ]
+        : []),
       ...(opts.showSignature
         ? [{ id: "signature", title: "Signature", width: 100, render: (c: Commit) => <CommitSignature commit={c} /> }]
         : []),
@@ -154,6 +171,8 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
     opts.showAuthor,
     opts.showDate,
     opts.showHash,
+    svnLog,
+    kinds,
     opts.showSignature,
     opts.showGitHubChecks,
     opts.commitTimestamp,
