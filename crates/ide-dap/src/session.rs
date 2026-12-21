@@ -1484,6 +1484,10 @@ pub(crate) fn shorten_java_analyzer_classpath(s: &Arc<Session>, args: &mut Value
     Ok(())
 }
 
+/// What java-analyzer adds to the `java` line it launches, at most: `-Dfile.encoding=…`, the four
+/// `-D…encoding=UTF-8` output properties and `-agentlib:jdwp=…,address=<host:port>` (about 250).
+const JAVA_ANALYZER_ADDED_ARGS_LEN: usize = 512;
+
 fn shorten_java_analyzer_classpath_with(
     args: &mut Value,
     cwd: &Path,
@@ -1502,10 +1506,13 @@ fn shorten_java_analyzer_classpath_with(
     if requested.is_none() {
         let java = Path::new(args.get("javaExec").and_then(Value::as_str).unwrap_or("java"));
         let module_paths = json_string_list(args, "modulePaths");
+        // The same line java-analyzer measures before it shortens on its own (`auto`), so Debug
+        // shortens exactly when Run does instead of a 4 KiB reserve earlier.
         let extra_len = json_args_len(args, "vmArgs")
             + json_args_len(args, "args")
-            + args.get("mainClass").and_then(Value::as_str).map_or(0, |s| s.len() + 3);
-        if !java_cmdline::classpath_too_long(java, &class_paths, &module_paths, extra_len, windows) {
+            + args.get("mainClass").and_then(Value::as_str).map_or(0, |s| s.len() + 3)
+            + JAVA_ANALYZER_ADDED_ARGS_LEN;
+        if !java_cmdline::paths_too_long(java, &class_paths, &module_paths, extra_len, windows) {
             return Ok(None);
         }
         let paths = class_paths.iter().chain(&module_paths).map(String::as_str).collect::<String>();
@@ -1942,6 +1949,23 @@ mod tests {
         assert!(jar.is_none());
         assert_eq!(modern["shortenCommandLine"], "argfile");
         assert_eq!(modern["classPaths"].as_array().unwrap().len(), many.len());
+
+        // A line that fits, as Run measures it, isn't shortened for Debug either: a 30,000-character
+        // classpath with the arguments java-analyzer adds stays under Windows' 32,000.
+        let mut fits: Vec<String> = Vec::new();
+        while fits.join(";").len() < 30_000 {
+            fits.push(format!(r"C:\Users\dev\.m2\repository\org\example\lib-{0:04}\lib-{0:04}.jar", fits.len()));
+        }
+        let mut near_limit = serde_json::json!({
+            "javaExec": jdk.join("bin/java.exe").to_string_lossy(),
+            "mainClass": "com.example.App",
+            "classPaths": fits,
+            "vmArgs": ["-Dspring.output.ansi.enabled=always"],
+            "args": ["--spring.profiles.active=dev"],
+        });
+        let jar = super::shorten_java_analyzer_classpath_with(&mut near_limit, dir.path(), true, dir.path()).unwrap();
+        assert!(jar.is_none());
+        assert!(near_limit.get("shortenCommandLine").is_none());
 
         for key in ["classPaths", "modulePaths"] {
             let mut unicode = modern.clone();
