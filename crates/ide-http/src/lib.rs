@@ -24,7 +24,7 @@ mod script;
 pub mod tunnel;
 
 pub use body::RequestBody;
-pub use env::Environments;
+pub use env::{EnvSearch, Environments, HttpEnvironmentSource};
 pub use exec::{HttpResponse, PreparedRequest};
 pub use history::{History, HistoryEntry, HttpExchange};
 pub use import_run::{RunStep, resolve_run, resolve_run_cancellable};
@@ -50,6 +50,11 @@ pub struct RunInput<'a> {
     pub overrides: &'a [(String, String)],
     /// Folder whose environment files apply. `None` means [`Self::file`].
     pub env_file: Option<&'a Path>,
+    /// Scratch or attached content-root mount bounding environment lookup, when the request
+    /// (or [`Self::env_file`]) lives outside [`Self::root`].
+    pub env_mount: Option<&'a Path>,
+    /// Explicitly selected environment directory (must lie on the request's search path).
+    pub env_dir: Option<&'a Path>,
 }
 
 impl<'a> RunInput<'a> {
@@ -61,7 +66,7 @@ impl<'a> RunInput<'a> {
         root: Option<&'a Path>,
         env: Option<&'a str>,
     ) -> Self {
-        Self { text, index, file, root, env, overrides: &[], env_file: None }
+        Self { text, index, file, root, env, overrides: &[], env_file: None, env_mount: None, env_dir: None }
     }
 }
 
@@ -95,6 +100,8 @@ pub async fn run(
     let env = input.env.map(str::to_owned);
     let overrides = input.overrides.to_vec();
     let env_file = input.env_file.map(Path::to_path_buf);
+    let env_mount = input.env_mount.map(Path::to_path_buf);
+    let env_dir = input.env_dir.map(Path::to_path_buf);
     let globals_prepare = globals.clone();
     let cancel_prepare = cancel.clone();
     let prepared = tokio::task::spawn_blocking(move || {
@@ -107,6 +114,8 @@ pub async fn run(
                 env: env.as_deref(),
                 overrides: &overrides,
                 env_file: env_file.as_deref(),
+                env_mount: env_mount.as_deref(),
+                env_dir: env_dir.as_deref(),
             },
             &globals_prepare,
             &cancel_prepare,
@@ -245,7 +254,11 @@ fn prepare_unchecked(
         }
         parse::Entry::Request(raw) => raw,
     };
-    let envs = Environments::load_with_budget(input.env_file.or(input.file), input.root, &budget)?;
+    let envs = Environments::load_for_with_budget(
+        input.env_file.or(input.file),
+        EnvSearch { project_root: input.root, mount_root: input.env_mount, env_dir: input.env_dir },
+        &budget,
+    )?;
     let file_dir = input.file.and_then(Path::parent);
     // An unsaved buffer has no folder of its own: its relative paths start at the project root.
     let base_dir = file_dir.or(input.root).map(Path::to_path_buf);
@@ -390,4 +403,15 @@ pub fn curl(input: &RunInput<'_>, globals: &HashMap<String, String>) -> IdeResul
 /// Environment names available to `file`.
 pub fn environments(file: Option<&Path>, root: Option<&Path>) -> IdeResult<Vec<String>> {
     Ok(Environments::load(file, root)?.names())
+}
+
+/// Environment names available to `file` within `search`.
+pub fn environments_for(file: Option<&Path>, search: EnvSearch<'_>) -> IdeResult<Vec<String>> {
+    Ok(Environments::load_for(file, search)?.names())
+}
+
+/// Environment sources discovered along `file`'s ancestor chain up to its bounding root,
+/// nearest first.
+pub fn environment_sources(file: Option<&Path>, search: EnvSearch<'_>) -> Vec<HttpEnvironmentSource> {
+    env::environment_sources(file, search)
 }

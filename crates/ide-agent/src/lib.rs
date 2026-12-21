@@ -40,6 +40,7 @@ pub mod security;
 mod shell;
 pub mod skill_installer;
 pub mod skills;
+pub mod statusline;
 pub mod swarm;
 mod swarm_mcp;
 mod timeline;
@@ -384,6 +385,17 @@ pub struct AgentManager {
     swarms: swarm::Swarms,
     catalog_generation: AtomicU64,
     organization: Mutex<()>,
+}
+
+/// A live local OS process owned by a task in an [`AgentManager`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentProcess {
+    pub pid: u32,
+    pub task_id: String,
+    pub provider_id: String,
+    pub provider_name: String,
+    pub title: String,
+    pub project_root: Option<PathBuf>,
 }
 
 pub struct AgentPaths {
@@ -1577,6 +1589,9 @@ pub struct McpCallerSession {
     /// Task id of the live agent session owning this capability nonce.
     pub task_id: String,
     pub is_automation_session: bool,
+    /// Automation id owning this task when it was created for an [`AgentAutomation`], regardless
+    /// of whether a scheduled turn is currently active (used for session-start `tools/list` gating).
+    pub task_automation_id: Option<String>,
     /// `true` while the task is actively executing an unattended scheduled turn
     /// (`AgentAutomation`, `Send Later`, or `/loop`).
     pub in_scheduled_turn: bool,
@@ -2016,6 +2031,32 @@ impl AgentManager {
                 || !state.background_tasks.is_empty()
                 || matches!(state.task.status, AgentStatus::Starting | AgentStatus::Running | AgentStatus::NeedsInput)
         })
+    }
+
+    /// Live local OS processes currently owned by tasks in this manager.
+    pub fn running_processes(&self) -> Vec<AgentProcess> {
+        let tasks: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
+        let mut out = Vec::new();
+        for task in tasks {
+            let pid =
+                task.live.lock().as_ref().and_then(|l| (!l.peer.is_closed()).then(|| l.peer.pid()).flatten()).or_else(
+                    || task.connecting_peer.lock().as_ref().and_then(|p| (!p.is_closed()).then(|| p.pid()).flatten()),
+                );
+            let Some(pid) = pid else { continue };
+            let (provider_id, title, project_root) = {
+                let state = task.state.lock();
+                (
+                    state.task.provider.clone(),
+                    state.task.title.clone(),
+                    state.task.project_root.as_ref().map(|p| p.to_path_buf()),
+                )
+            };
+            let provider_name =
+                self.shared.provider_metadata(&provider_id).map(|p| p.name).unwrap_or_else(|| provider_id.clone());
+            out.push(AgentProcess { pid, task_id: task.id.clone(), provider_id, provider_name, title, project_root });
+        }
+        out.sort_by_key(|p| p.pid);
+        out
     }
 
     /// Sets the callback used to read the active command execution security policy.
@@ -5096,10 +5137,17 @@ impl AgentManager {
             .is_some_and(|l| !l.peer.is_closed() && l.mcp_nonce.as_ref().is_some_and(|guard| guard.nonce == nonce));
         let s = task.state.lock();
         let is_automation_session = s.task.automation.is_some();
+        let task_automation_id = s.task.automation.as_ref().map(|a| a.automation_id.clone());
         let in_scheduled_turn = s.active_scheduled_turn.is_some();
         let active_automation_id =
             if ready { s.active_scheduled_turn.as_ref().and_then(|m| m.automation_id.clone()) } else { None };
-        Some(McpCallerSession { task_id, is_automation_session, in_scheduled_turn, active_automation_id })
+        Some(McpCallerSession {
+            task_id,
+            is_automation_session,
+            task_automation_id,
+            in_scheduled_turn,
+            active_automation_id,
+        })
     }
 
     /// Returns the store directory holding persisted task files and local observability summaries.

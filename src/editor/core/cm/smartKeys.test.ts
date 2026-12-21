@@ -436,6 +436,66 @@ describe("smart angle brackets", () => {
     CPP = (await cmLanguages.find((l) => l.name === "C++")!.load()) as LanguageSupport;
   });
 
+  /** Types `<` over the given `[anchor, head]` ranges; returns the doc and the resulting ranges. */
+  const over = (support: Extension, exts: Extension, doc: string, ranges: [number, number][]) => {
+    const v = make(doc, [support, exts, EditorState.allowMultipleSelections.of(true)]);
+    v.dispatch({ selection: EditorSelection.create(ranges.map(([a, h]) => EditorSelection.range(a, h))) });
+    type(v, "<");
+    return { doc: v.state.doc.toString(), ranges: v.state.selection.ranges.map((r) => [r.anchor, r.head]) };
+  };
+
+  it("wraps a selection in <> and keeps it selected", () => {
+    const doc = "type A = KArray<Raw>;";
+    expect(over(TS, prefs("typescript"), doc, [[16, 19]])).toEqual({
+      doc: "type A = KArray<<Raw>>;",
+      ranges: [[17, 20]],
+    });
+    // A backwards selection keeps its direction.
+    expect(over(TS, prefs("typescript"), doc, [[19, 16]]).ranges).toEqual([[20, 17]]);
+  });
+
+  it("wraps a selection where < never pairs: values, strings, languages without a rule", () => {
+    expect(over(TS, prefs("typescript"), "a + b", [[4, 5]]).doc).toBe("a + <b>");
+    expect(over(TS, prefs("typescript"), 'x = "ab"', [[5, 7]]).doc).toBe('x = "<ab>"');
+    expect(over([], prefs("python"), "ab", [[0, 2]]).doc).toBe("<ab>");
+    expect(over([], prefs(undefined), "ab", [[0, 2]]).doc).toBe("<ab>");
+  });
+
+  it("wraps every selection, and leaves a mix of selections and carets alone", () => {
+    expect(
+      over(TS, prefs("typescript"), "ab cd", [
+        [0, 2],
+        [3, 5],
+      ]),
+    ).toEqual({
+      doc: "<ab> <cd>",
+      ranges: [
+        [1, 3],
+        [6, 8],
+      ],
+    });
+    expect(
+      over(TS, prefs("typescript"), "ab cd", [
+        [0, 2],
+        [4, 4],
+      ]).doc,
+    ).toBe("< c<d");
+  });
+
+  it("replaces a selected comparison operator, but wraps it in a string", () => {
+    expect(over(TS, prefs("typescript"), "a >= b", [[2, 4]]).doc).toBe("a < b");
+    expect(over(TS, prefs("typescript"), "a !== b", [[2, 5]]).doc).toBe("a < b");
+    expect(over(TS, prefs("typescript"), 'x = ">="', [[5, 7]]).doc).toBe('x = "<>=>"');
+  });
+
+  it("replaces the selection with < when Surround selection is off", () => {
+    expect(over(TS, prefs("typescript", { surroundSelection: false }), "a + b", [[4, 5]]).doc).toBe("a + <");
+  });
+
+  it("wraps a selection with pair brackets off", () => {
+    expect(over(TS, prefs("typescript", { pairBrackets: false }), "a + b", [[4, 5]]).doc).toBe("a + <b>");
+  });
+
   it("pairs include brackets in C and C++, and template arguments in C++", () => {
     pair("c", CPP, "#include |", "#include <|>");
     pair("cpp", CPP, "#include |", "#include <|>");

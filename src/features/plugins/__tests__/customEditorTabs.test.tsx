@@ -4,7 +4,13 @@ import type { PluginInfo, UiContribution } from "@/bindings";
 import { fileInput, useTabs } from "@/editor/core/controller";
 import { setContext } from "@/platform/context";
 import { setLocale } from "@/platform/i18n";
-import { textEditorWrapperFor, useTextEditorWrappers } from "@/workbench/contributions";
+import {
+  clearTextEditorWrapperOverrides,
+  registerTextEditorWrapper,
+  setTextEditorWrapperOverride,
+  textEditorWrapperFor,
+  useTextEditorWrappers,
+} from "@/workbench/contributions";
 import { createMemoryPluginsBackend, setPluginsBackend } from "../backend";
 import { defineBuiltinUiPoints } from "../points";
 import { clearUiContributions, syncUiContributions } from "../projection";
@@ -55,6 +61,7 @@ beforeEach(() => {
 afterEach(async () => {
   cleanup();
   clearUiContributions();
+  clearTextEditorWrapperOverrides();
   undefinePoints();
   setPluginsBackend(null);
   usePlugins.setState({ plugins: [], ui: [] });
@@ -215,5 +222,62 @@ describe("customEditors layout = tabs", () => {
       clearUiContributions();
     });
     expect(textEditorWrapperFor(useTextEditorWrappers.getState().wrappers, "/repo/pom.xml")).toBeUndefined();
+  });
+
+  it("overrides a fallback built-in wrapper and restores tabs wrapper on revealCustomEditorTab", () => {
+    const offWeb = registerTextEditorWrapper({
+      id: "web.html",
+      title: "Built-in Preview",
+      fallback: true,
+      matches: (path) => path.endsWith(".html"),
+      component: () => null,
+    });
+    try {
+      useTabs.setState({
+        activePane: "pane-1",
+        panes: {
+          "pane-1": {
+            id: "pane-1",
+            active: "tab-html",
+            mru: ["tab-html"],
+            tabs: [{ id: "tab-html", input: fileInput("/repo/index.html"), pinned: false, preview: false }],
+          },
+        },
+      });
+      const contributions: UiContribution[] = [
+        {
+          pluginId: "html-tools",
+          point: "customEditors",
+          key: "dom-tree",
+          decl: {
+            id: "dom-tree",
+            title: "DOM Tree",
+            patterns: ["*.html"],
+            priority: "default",
+            layout: "tabs",
+            web: "web/dom.html",
+          },
+        },
+      ];
+      const plugins = [makePlugin("html-tools", "HTML Tools")];
+      usePlugins.setState({ plugins, ui: contributions });
+      syncUiContributions(contributions, plugins);
+
+      const wrapperOf = (path: string) => {
+        const { wrappers, overrides } = useTextEditorWrappers.getState();
+        return textEditorWrapperFor(wrappers, path, false, overrides)?.id;
+      };
+      expect(wrapperOf("/repo/index.html")).toBe("plugin.customEditorTabs");
+
+      setTextEditorWrapperOverride("/repo/index.html", "web.html");
+      expect(wrapperOf("/repo/index.html")).toBe("web.html");
+
+      act(() => {
+        expect(revealCustomEditorTab("html-tools", "dom-tree", "/repo/index.html")).toBe(true);
+      });
+      expect(wrapperOf("/repo/index.html")).toBe("plugin.customEditorTabs");
+    } finally {
+      offWeb();
+    }
   });
 });

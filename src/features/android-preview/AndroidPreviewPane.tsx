@@ -73,14 +73,31 @@ function closestFontScaleValue(scale: number): string {
   return best.value;
 }
 
-function DiagnosticsPanel({ diagnostics }: { diagnostics: PreviewDiagnostic[] }) {
+function DiagnosticsPanel({
+  diagnostics,
+  onBuildAndRefresh,
+  busy = false,
+}: {
+  diagnostics: PreviewDiagnostic[];
+  onBuildAndRefresh?: () => void;
+  busy?: boolean;
+}) {
   if (diagnostics.length === 0) return null;
   const seen = new Map<string, number>();
+  const hasMissingClass = diagnostics.some((diag) => diag.code === "MISSING_CLASS");
   return (
     <section className={styles.diagnostics} aria-label={tx("Android preview diagnostics")}>
       <div className={styles.diagnosticsHeader}>
         <Icon name="warning" size={14} className={styles.warnIcon} />
         <span>{tx`Render diagnostics (${diagnostics.length})`}</span>
+        {hasMissingClass && onBuildAndRefresh && (
+          <>
+            <span className={styles.toolbarSpacer} />
+            <Button size="small" onClick={onBuildAndRefresh} disabled={busy}>
+              <T>Build &amp; Refresh Preview</T>
+            </Button>
+          </>
+        )}
       </div>
       {diagnostics.map((diag) => {
         const icon = diagnosticIcon(diag.level);
@@ -107,7 +124,10 @@ function DiagnosticsPanel({ diagnostics }: { diagnostics: PreviewDiagnostic[] })
               <div className={styles.diagnosticMessage}>{diag.message}</div>
               {isMissingClass && (
                 <div className={styles.diagnosticHint}>
-                  <T>Custom View classes are not loaded in XML-only preview and are replaced with placeholder boxes.</T>
+                  <T>
+                    Build the module to populate the preview classpath so compiled custom View and library classes can
+                    be rendered.
+                  </T>
                 </div>
               )}
             </div>
@@ -168,12 +188,19 @@ export function AndroidPreviewPane({
   const [rendered, setRendered] = useState<AndroidPreviewRenderResult | null>(null);
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [imageError, setImageError] = useState<string | null>(null);
-  const [renderTrigger, setRenderTrigger] = useState<{ seq: number; force: boolean }>({ seq: 0, force: false });
+  const [renderTrigger, setRenderTrigger] = useState<{ seq: number; force: boolean; compile: boolean }>({
+    seq: 0,
+    force: false,
+    compile: false,
+  });
 
   const renderRequestRef = useRef<number | null>(null);
   const busyRef = useRef(false);
   const renderKeyRef = useRef("");
   const listKeyRef = useRef("");
+  const consumedTriggerSeqRef = useRef<number>(0);
+  const renderTriggerSeqRef = useRef<number>(0);
+  const lastAttemptCompiledRef = useRef(false);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const device = useMemo(
@@ -231,7 +258,8 @@ export function AndroidPreviewPane({
     listKeyRef.current = listKey;
     busyRef.current = busy;
     selectedPreviewIdRef.current = selectedPreviewId;
-  }, [renderKey, listKey, busy, selectedPreviewId]);
+    renderTriggerSeqRef.current = renderTrigger.seq;
+  }, [renderKey, listKey, busy, selectedPreviewId, renderTrigger.seq]);
 
   const applyComposePreviewDefaults = useCallback((item: ComposePreviewItem) => {
     setSelectedPreviewId(item.id);
@@ -254,6 +282,7 @@ export function AndroidPreviewPane({
       renderRequestRef.current = null;
       void commands.cancelRequest(req).catch(() => {});
     }
+    consumedTriggerSeqRef.current = renderTriggerSeqRef.current;
     busyRef.current = false;
     if (listKeyRef.current) {
       setSettledList({ key: listKeyRef.current, error: null });
@@ -262,7 +291,7 @@ export function AndroidPreviewPane({
   }, []);
 
   const triggerRefresh = useCallback(
-    (force = true) => {
+    (force = true, compile = false) => {
       if (debounceTimerRef.current) {
         clearTimeout(debounceTimerRef.current);
         debounceTimerRef.current = null;
@@ -271,7 +300,7 @@ export function AndroidPreviewPane({
         setComposeStale(false);
         setListTrigger((prev) => ({ seq: prev.seq + 1, compile: true }));
       } else {
-        setRenderTrigger((prev) => ({ seq: prev.seq + 1, force }));
+        setRenderTrigger((prev) => ({ seq: prev.seq + 1, force, compile }));
       }
     },
     [isCompose],
@@ -285,7 +314,7 @@ export function AndroidPreviewPane({
         setComposeStale(false);
         setListTrigger((prev) => ({ seq: prev.seq + 1, compile: true }));
       } else {
-        setRenderTrigger((prev) => ({ seq: prev.seq + 1, force: false }));
+        setRenderTrigger((prev) => ({ seq: prev.seq + 1, force: false, compile: false }));
       }
     }, SAVE_DEBOUNCE_MS);
   }, [isCompose]);
@@ -413,7 +442,7 @@ export function AndroidPreviewPane({
         setSettledList({ key: listKey, error: null });
         // Trigger a fresh render after an explicit compile so newly compiled bytecode renders immediately.
         if (listTrigger.compile || res.compiled) {
-          setRenderTrigger((prev) => ({ seq: prev.seq + 1, force: true }));
+          setRenderTrigger((prev) => ({ seq: prev.seq + 1, force: true, compile: false }));
         }
       })
       .catch((e: unknown) => {
@@ -445,6 +474,11 @@ export function AndroidPreviewPane({
     busyRef.current = true;
 
     const previewApiLevel = selectedPreview?.apiLevel ?? -1;
+    const triggerUnconsumed = renderTrigger.seq > 0 && consumedTriggerSeqRef.current !== renderTrigger.seq;
+    const shouldForce = triggerUnconsumed && renderTrigger.force;
+    const shouldCompileXml = !isCompose && triggerUnconsumed && renderTrigger.compile;
+    lastAttemptCompiledRef.current = shouldCompileXml;
+
     const payload = isCompose
       ? {
           filePath: path,
@@ -456,7 +490,7 @@ export function AndroidPreviewPane({
           locale,
           theme: theme === "auto" ? null : theme,
           apiLevel: previewApiLevel > 0 ? previewApiLevel : DEFAULT_PREVIEW_API_LEVEL,
-          force: renderTrigger.force,
+          force: shouldForce,
           fqcn: selectedPreview!.fqcn,
           method: selectedPreview!.method,
           widthDp: composeWidthDp,
@@ -482,7 +516,7 @@ export function AndroidPreviewPane({
           locale,
           theme: theme === "auto" ? null : theme,
           apiLevel: DEFAULT_PREVIEW_API_LEVEL,
-          force: renderTrigger.force,
+          force: shouldForce,
           fqcn: null,
           method: null,
           widthDp: null,
@@ -496,12 +530,14 @@ export function AndroidPreviewPane({
           previewWrapperProvider: null,
           parameterProvider: null,
           parameterProviderIndex: null,
-          compile: false,
+          compile: shouldCompileXml,
         };
 
     call(commands.androidPreviewRender(request, payload))
       .then((res) => {
         if (!live) return;
+        consumedTriggerSeqRef.current = renderTrigger.seq;
+        lastAttemptCompiledRef.current = false;
         setRendered(res);
         setImageError(null);
         setSettledRender({ key: renderKey, error: null });
@@ -509,6 +545,9 @@ export function AndroidPreviewPane({
       .catch((e: unknown) => {
         if (!live) return;
         const msg = isCancelled(e) ? null : errorMessage(e);
+        if (!isCancelled(e)) {
+          consumedTriggerSeqRef.current = renderTrigger.seq;
+        }
         if (msg && msg.includes("MISSING_UI_TOOLING")) {
           setComposeHasUiTooling(false);
         }
@@ -1044,13 +1083,10 @@ export function AndroidPreviewPane({
           )}
 
           {renderError && (
-            <div className={styles.errorBanner} role="alert">
-              <Icon name="error" size={14} className={styles.errorIcon} />
-              <div className={styles.errorBannerText}>{renderError}</div>
-              <Button size="small" onClick={() => triggerRefresh(true)}>
-                <T>Retry</T>
-              </Button>
-            </div>
+            <PreviewErrorBanner
+              message={renderError}
+              onRetry={() => triggerRefresh(true, lastAttemptCompiledRef.current)}
+            />
           )}
 
           {isCompose && !listing && !renderError && composePreviews.length === 0 ? (
@@ -1112,9 +1148,43 @@ export function AndroidPreviewPane({
             </div>
           )}
 
-          <DiagnosticsPanel diagnostics={rendered?.diagnostics ?? []} />
+          <DiagnosticsPanel
+            diagnostics={rendered?.diagnostics ?? []}
+            onBuildAndRefresh={!isCompose ? () => triggerRefresh(true, true) : undefined}
+            busy={busy}
+          />
         </>
       )}
+    </div>
+  );
+}
+
+function PreviewErrorBanner({ message, onRetry }: { message: string; onRetry: () => void }) {
+  const [expandedFor, setExpandedFor] = useState<string | null>(null);
+  const expanded = expandedFor === message;
+
+  const lineCount = message.split("\n").length;
+  const collapsible = lineCount > 3 || message.length > 220;
+  const textClass = expanded
+    ? `${styles.errorBannerText} ${styles.errorBannerTextExpanded}`
+    : collapsible
+      ? `${styles.errorBannerText} ${styles.errorBannerTextCollapsed}`
+      : styles.errorBannerText;
+
+  return (
+    <div className={styles.errorBanner} role="alert">
+      <Icon name="error" size={14} className={styles.errorIcon} />
+      <div className={textClass}>{message}</div>
+      <div className={styles.errorBannerActions}>
+        {collapsible && (
+          <Button size="small" onClick={() => setExpandedFor((cur) => (cur === message ? null : message))}>
+            {expanded ? <T>Collapse</T> : <T>Expand</T>}
+          </Button>
+        )}
+        <Button size="small" onClick={onRetry}>
+          <T>Retry</T>
+        </Button>
+      </div>
     </div>
   );
 }

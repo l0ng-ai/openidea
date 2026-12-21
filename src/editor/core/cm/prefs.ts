@@ -11,6 +11,7 @@ import {
   StateEffect,
   StateField,
   type Extension,
+  type SelectionRange,
   type Transaction,
   type TransactionSpec,
 } from "@codemirror/state";
@@ -73,6 +74,7 @@ import {
   tabOut,
   templateBrace,
 } from "./smartKeys";
+import { lineLiteralAt } from "./literals";
 import { linkedTags } from "./linkedTags";
 import { textDrag } from "./textDrag";
 import { stringClipboard } from "./stringClipboard";
@@ -730,6 +732,32 @@ const noSurround = EditorView.inputHandler.of((view, from, to, text) => {
 });
 
 /**
+ * Typing `<` over a selection wraps it in `<>` in any language, as IDEA does. `closeBrackets()`
+ * can't: with `<` in its bracket list it would also pair the `<` of a comparison. A selected
+ * operator (`>=`, `!=`) is replaced instead, except in a string or comment.
+ */
+const surroundWithAngles = EditorView.inputHandler.of((view, from, to, text) => {
+  const { state } = view;
+  const { main, ranges } = state.selection;
+  if (text !== "<" || state.readOnly || view.composing || from !== main.from || to !== main.to) return false;
+  if (ranges.some((r) => r.empty)) return false;
+  const operator = (r: SelectionRange) =>
+    /^[<>=!]{1,3}$/.test(state.sliceDoc(r.from, r.to)) && !lineLiteralAt(state, r.from);
+  if (ranges.some(operator)) return false;
+  view.dispatch(
+    state.changeByRange((r) => ({
+      changes: [
+        { from: r.from, insert: "<" },
+        { from: r.to, insert: ">" },
+      ],
+      range: EditorSelection.range(r.anchor + 1, r.head + 1),
+    })),
+    { scrollIntoView: true, userEvent: "input.type" },
+  );
+  return true;
+});
+
+/**
  * Languages whose outer parser is `@lezer/html`, plus JSX / TSX, where
  * simultaneous `<tag></tag>` editing works from the syntax tree. Angular
  * templates carry the `html` backend id (the Angular mode is picked per
@@ -990,6 +1018,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (k.pairBrackets && !o.readOnly) out.push(smartAngleBrackets(o.language));
   if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(templateBrace(o.language ?? "")));
   if (!k.surroundSelection) out.push(Prec.highest(noSurround));
+  else if (!o.readOnly) out.push(surroundWithAngles);
   if (k.pairQuotes) out.push(Prec.highest(skipClosingQuote));
   if (k.pairQuotes && !o.readOnly && o.language)
     out.push(Prec.highest(tripleQuotePairs(languageInfo(o.language)?.editing?.pairs ?? [])));

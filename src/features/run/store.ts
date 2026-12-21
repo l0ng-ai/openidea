@@ -6,7 +6,7 @@
 import { withGradleTestRun, withMavenRunnerToggles } from "@/platform/buildModel";
 import { withRunTarget } from "@/platform/runTargetSelection";
 import { onFlutterDevice, sameRunInstance } from "@/workbench/flutterDevices";
-import { notifyCwdError, withExpandedCwd } from "./cwdMacros";
+import { notifyMacroError, withExpandedRunMacros } from "./cwdMacros";
 import { chosenDevice, onDevice } from "./devices";
 import { ANDROID_KIND, androidRecovery, offerLogcat } from "./androidType";
 import { create } from "zustand";
@@ -1310,9 +1310,9 @@ async function startRunIn(
   config = onFlutterDevice(withGradleTestRun(withMavenRunnerToggles(withRunTarget(config))));
   if (!options.launch && followsVariant(config)) config = await withChosenVariant(config);
   try {
-    config = await withExpandedCwd(config);
+    config = await withExpandedRunMacros(config);
   } catch (e) {
-    if (!check) notifyCwdError(config, e);
+    if (!check) notifyMacroError(config, e);
     return null;
   }
   check?.signal.throwIfAborted();
@@ -2412,10 +2412,14 @@ export async function closeStdin(sessionId: string): Promise<void> {
 
 export function clearConsole(sessionId: string) {
   const rt = runtimes.get(sessionId);
-  rt?.console.clear();
-  rt?.terminal?.clear();
+  if (!rt) return;
+  // Drain queued echoes before clearing so the next animation frame cannot restore them.
+  flush(sessionId);
+  rt.input = "";
+  rt.console.clear();
+  rt.terminal?.clear();
   // A selected test shows its own captured output, so that goes too (as in IDEA).
-  rt?.tests?.clearOutput();
+  rt.tests?.clearOutput();
   bump(sessionId);
 }
 

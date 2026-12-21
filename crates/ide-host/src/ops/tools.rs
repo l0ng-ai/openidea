@@ -57,11 +57,15 @@ fn workspace_vue_release(
 
 /// The installer, reporting the executables chosen in the window's settings.
 fn tools(host: &Host, window: &str) -> IdeResult<Tools> {
-    host.require_trust_if_project(window)?;
     let data = host.local_data_dir.clone();
-    let (settings, root) = match host.project(window) {
-        Ok(project) => (project.settings.effective(), project.root.clone()),
-        Err(_) => (host.global_settings.effective(), Default::default()),
+    // The folder of loose files isn't a project: nothing is taken from it.
+    let project = host.project(window).ok().filter(|p| !p.light);
+    if let Some(project) = &project {
+        project.require_trust()?;
+    }
+    let (settings, root) = match project {
+        Some(project) => (project.settings.effective(), project.root.clone()),
+        None => (host.global_settings.effective(), Default::default()),
     };
     let mut downloads = settings.tool_downloads.clone();
     if let Some(release) = workspace_vue_release(&host.config_dir, &data, &root, &settings) {
@@ -123,7 +127,7 @@ fn reconfigure_servers(host: &Host) {
 }
 
 /// Status of every known language server / debug adapter and the languages using it.
-#[command(trust = outside_restricted)]
+#[command(trust = outside_project)]
 pub async fn tools_list(host: &Host, window: &str) -> IdeResult<Vec<ToolInfo>> {
     let tools = tools(host, window)?;
     let langs = languages(host, window);
@@ -135,7 +139,7 @@ type StoppedServer = (Arc<LspManager>, ServerId);
 
 /// Installs (or reinstalls) a tool into `<app-data>/tools`, streaming output through
 /// `on_event`. Cancel with `cancel_request(request)`.
-#[command(trust = outside_restricted)]
+#[command(trust = outside_project)]
 pub async fn tools_install(
     host: &Host,
     window: &str,

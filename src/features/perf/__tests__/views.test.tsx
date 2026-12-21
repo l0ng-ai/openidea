@@ -167,6 +167,122 @@ describe("perf views", () => {
     expect(rowOrder()).toEqual(["PID 10", "idea [dev@box] · PID 11"]);
   });
 
+  it("renders Agents section and expands child processes with individual End Process", async () => {
+    const calls: [string, unknown][] = [];
+    const withAgent: AppMetrics = {
+      ...metrics,
+      memory: [
+        ...metrics.memory,
+        {
+          category: "agent",
+          label: "GitHub Copilot",
+          detail: "Fix backend CPU · checkout-api",
+          pid: 40,
+          processes: 5,
+          bytes: 3600 * MB,
+          cpuPercent: 129,
+          children: [
+            { pid: 42, label: "rustc", detail: "ide_agent", bytes: 3200 * MB, cpuPercent: 128, isSelf: false },
+            { pid: 40, label: "copilot", detail: null, bytes: 120 * MB, cpuPercent: 0, isSelf: true },
+            { pid: 41, label: "openidea", detail: "MCP", bytes: 10 * MB, cpuPercent: 0, isSelf: false },
+          ],
+        },
+      ],
+    };
+    mockIPC((cmd, args) => {
+      calls.push([cmd, args]);
+      if (cmd === "end_process") return true;
+      if (cmd === "app_metrics") return withAgent;
+    });
+
+    render(<MemoryDetails metrics={withAgent} />);
+    const agents = screen.getByRole("group", { name: "Agents" });
+    expect(agents.textContent).toContain("GitHub Copilot");
+    expect(agents.textContent).toContain("Fix backend CPU · checkout-api");
+    expect(agents.textContent).toContain("+4");
+    expect(screen.queryByText("rustc")).toBeNull();
+
+    const expandBtn = screen.getByRole("button", { name: "Expand GitHub Copilot" });
+    expect(expandBtn.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(expandBtn);
+
+    expect(screen.getByRole("button", { name: "Collapse GitHub Copilot" }).getAttribute("aria-expanded")).toBe("true");
+    expect(agents.textContent).toContain("rustc");
+    expect(agents.textContent).toContain("ide_agent");
+    expect(agents.textContent).toContain("copilot");
+    expect(agents.textContent).toContain("self");
+    expect(agents.textContent).toContain("MCP");
+    expect(agents.textContent).toContain("2 other processes");
+    expect(screen.queryByRole("button", { name: "End Process copilot" })).toBeNull();
+
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "End Process rustc" })));
+    expect(calls[0]).toEqual(["end_process", { pid: 42 }]);
+    clearMocks();
+  });
+
+  it("sorts expanded child rows by active column and freezes child order on hover", () => {
+    const withChildren: AppMetrics = {
+      ...metrics,
+      memory: [
+        {
+          category: "agent",
+          label: "GitHub Copilot",
+          detail: "Build · checkout-api",
+          pid: 40,
+          processes: 3,
+          bytes: 500 * MB,
+          cpuPercent: 130,
+          children: [
+            { pid: 40, label: "copilot", detail: null, bytes: 320 * MB, cpuPercent: 2, isSelf: true },
+            { pid: 42, label: "rustc", detail: "ide_agent", bytes: 120 * MB, cpuPercent: 128, isSelf: false },
+            { pid: 41, label: "openidea", detail: "MCP", bytes: 60 * MB, cpuPercent: 0, isSelf: false },
+          ],
+        },
+      ],
+    };
+
+    const childTooltips = () => {
+      const agents = screen.getByRole("group", { name: "Agents" });
+      return Array.from(agents.querySelectorAll("[data-tooltip]"))
+        .map((el) => el.getAttribute("data-tooltip"))
+        .filter((t): t is string => Boolean(t && !t.startsWith("End Process") && !t.includes("processes")));
+    };
+
+    const { rerender } = render(<MemoryDetails metrics={withChildren} />);
+    fireEvent.click(screen.getByRole("button", { name: "Expand GitHub Copilot" }));
+
+    // Default sort is Memory desc: copilot (320 MB), rustc (120 MB), openidea (60 MB).
+    expect(childTooltips()).toEqual(["self · PID 40", "ide_agent · PID 42", "MCP · PID 41"]);
+
+    // Click CPU: rustc (128%) moves above copilot (2%) and openidea (0%).
+    fireEvent.click(screen.getByRole("button", { name: "CPU" }));
+    expect(childTooltips()).toEqual(["ide_agent · PID 42", "self · PID 40", "MCP · PID 41"]);
+
+    // Hovering freezes expanded child order while live metrics update in place.
+    const processList = screen.getByRole("group", { name: "Agents" }).parentElement!;
+    fireEvent.mouseEnter(processList);
+    const swapped: AppMetrics = {
+      ...withChildren,
+      memory: [
+        {
+          ...withChildren.memory[0]!,
+          children: [
+            { pid: 40, label: "copilot", detail: null, bytes: 320 * MB, cpuPercent: 2, isSelf: true },
+            { pid: 42, label: "rustc", detail: "ide_agent", bytes: 120 * MB, cpuPercent: 10, isSelf: false },
+            { pid: 41, label: "openidea", detail: "MCP", bytes: 60 * MB, cpuPercent: 95, isSelf: false },
+          ],
+        },
+      ],
+    };
+    rerender(<MemoryDetails metrics={swapped} />);
+    expect(childTooltips()).toEqual(["ide_agent · PID 42", "self · PID 40", "MCP · PID 41"]);
+    expect(within(screen.getByRole("group", { name: "Agents" })).getByText("95%")).toBeTruthy();
+
+    // Leaving hover unfreezes and snaps expanded children to the live CPU desc order.
+    fireEvent.mouseLeave(processList);
+    expect(childTooltips()).toEqual(["MCP · PID 41", "ide_agent · PID 42", "self · PID 40"]);
+  });
+
   it("overlay is off by default and degrades without PerformanceObserver", async () => {
     const { container } = render(<PerfOverlay />);
     expect(container.textContent).toBe("");

@@ -176,6 +176,14 @@ For OpenCode, the selected model determines which provider to check. For a confi
 
 In **Settings › Agents › General › Session Info**, choose whether to show **Context window usage**, **Usage limits** and **Session cost**.
 
+### Claude Code status line
+
+Claude Code sessions (including `claude-acp`) can show a status line below the message box controls. It is off by default: turn on **Settings › Agents › General › Claude Code › Show Claude Code status line**. Only you can change it, in your global settings. In an untrusted project (Restricted Mode) the command never runs and there is no status line.
+
+OpenIDEA runs the `statusLine` command on the project host. In Remote Development, that’s the remote machine. OpenIDEA checks `.claude/settings.local.json`, then `.claude/settings.json`, then your user settings (`~/.claude/settings.json` by default). It uses the first `statusLine` it finds. Both project files come from the task’s working directory. If it has no `.claude` directory, OpenIDEA looks in the project root.
+
+The status line shows up to 200 characters of the first output line, preserving ANSI colors. It refreshes after each turn, when you change the model or effort, and at the interval set by `refreshInterval` (in seconds). Updates run at most once every five seconds. If the command fails or times out after five seconds, the line disappears.
+
 ### External MCP servers
 
 **Settings › Agents › MCP › External Servers** configures MCP servers across three persistent levels, while the composer's **MCP** picker (or `/mcp`) controls them per session:

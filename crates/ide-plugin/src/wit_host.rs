@@ -2,7 +2,7 @@
 //! types and the implementation of every import. Capabilities are checked
 //! here; a missing one returns `error::denied` (the plugin can degrade).
 
-use crate::runtime::{MAX_TITLE, SettingsTarget, StoreData, clip};
+use crate::runtime::{CallerDeadline, MAX_TITLE, SettingsTarget, StoreData, clip};
 use crate::sandbox;
 use crate::types::{
     EditorContext, EventKind, HostError, HttpRequest, NotificationLevel, PickItem, ProcessChunk, ProcessCommand,
@@ -330,8 +330,8 @@ pub(crate) mod views_bindings {
 }
 
 use bindings::openidea::plugin::{
-    build, commit, detail_types, diagnostics, editor, events, fs, invocation, ipc, log, net, process, secrets,
-    settings, storage, tasks, types as wit, ui, vcs, views, workspace,
+    build, call_budget, commit, detail_types, diagnostics, editor, events, fs, invocation, ipc, log, net, process,
+    secrets, settings, storage, tasks, types as wit, ui, vcs, views, workspace,
 };
 
 /// A project handle: its root and generation when borrowed.
@@ -1028,6 +1028,18 @@ impl ui::Host for StoreData {
 
     fn locale(&mut self) -> wasmtime::Result<String> {
         Ok(self.host.locale())
+    }
+
+    fn appearance(&mut self) -> wasmtime::Result<ui::ColorScheme> {
+        // Like other calls without an error result, a plugin declaring an older
+        // API gets the neutral value: the default theme's.
+        if self.host.require_api("ui.appearance", 26).is_err() {
+            return Ok(ui::ColorScheme::Light);
+        }
+        Ok(match self.host.appearance() {
+            crate::Appearance::Light => ui::ColorScheme::Light,
+            crate::Appearance::Dark => ui::ColorScheme::Dark,
+        })
     }
 
     fn http_environment(&mut self, path: Option<String>) -> wasmtime::Result<Option<String>> {
@@ -2248,6 +2260,37 @@ const MAX_WATCHED_PATHS: usize = 32;
 const MIN_TIMER_MS: u32 = 250;
 const MAX_TIMER_MS: u32 = 24 * 60 * 60 * 1000;
 
+impl call_budget::Host for StoreData {
+    fn remaining(&mut self) -> wasmtime::Result<call_budget::Budget> {
+        Ok(call_budget_at(self.caller_deadline, self.deadline, Instant::now()))
+    }
+}
+
+fn call_budget_at(caller: CallerDeadline, deadline: Instant, now: Instant) -> call_budget::Budget {
+    let ms = |at: Instant| u32::try_from(at.saturating_duration_since(now).as_millis()).unwrap_or(u32::MAX);
+    let interrupt = match caller {
+        CallerDeadline::Bounded(at) => deadline.min(at),
+        _ => deadline,
+    };
+    call_budget::Budget { answer_ms: caller.answer_by().map(ms), interrupt_ms: ms(interrupt) }
+}
+
+#[test]
+fn soft_deadlines_count_queue_time_and_expire_without_cutting_execution_short() {
+    let queued = Instant::now();
+    let caller = CallerDeadline::Soft(queued + Duration::from_millis(50));
+    let started = queued + Duration::from_millis(40);
+    let deadline = started + Duration::from_millis(500);
+    let entry = call_budget_at(caller, deadline, started);
+    assert_eq!((entry.answer_ms, entry.interrupt_ms), (Some(10), 500));
+    let late = call_budget_at(caller, deadline, started + Duration::from_millis(11));
+    assert_eq!((late.answer_ms, late.interrupt_ms), (Some(0), 489));
+    let expired = call_budget_at(caller, deadline, deadline + Duration::from_millis(1));
+    assert_eq!((expired.answer_ms, expired.interrupt_ms), (Some(0), 0));
+    let long = call_budget_at(CallerDeadline::None, started + Duration::from_secs(5_000_000), started);
+    assert_eq!((long.answer_ms, long.interrupt_ms), (None, u32::MAX));
+}
+
 impl tasks::Host for StoreData {
     fn begin(&mut self, title: String, cancellable: bool) -> wasmtime::Result<Resource<TaskRes>> {
         let token = self.cancel.token();
@@ -2520,6 +2563,15 @@ impl net::HostWebsocket for StoreData {
     fn send(&mut self, this: Resource<WebSocketRes>, bytes: Vec<u8>) -> Fallible<()> {
         let id = self.table.get(&this)?.id;
         Ok(self.host.websocket_send(id, bytes).map_err(to_wit))
+    }
+
+    fn send_text(&mut self, this: Resource<WebSocketRes>, text: String) -> Fallible<()> {
+        let id = self.table.get(&this)?.id;
+        Ok(self
+            .host
+            .require_api("net.websocket.send-text", 26)
+            .and_then(|()| self.host.websocket_send_text(id, text))
+            .map_err(to_wit))
     }
 
     fn drain(&mut self, this: Resource<WebSocketRes>, limit: u32) -> Fallible<net::WebsocketBatch> {
@@ -3875,13 +3927,19 @@ impl From<bindings::openidea::plugin::views::ContentTab> for crate::ContentTab {
 
 impl From<bindings::openidea::plugin::views::ContentDiff> for crate::ContentDiff {
     fn from(v: bindings::openidea::plugin::views::ContentDiff) -> Self {
-        Self { left: v.left, right: v.right, left_label: v.left_label, right_label: v.right_label, title: v.title }
+        let mut diff =
+            Self { left: v.left, right: v.right, left_label: v.left_label, right_label: v.right_label, title: v.title };
+        diff.clip_labels();
+        diff
     }
 }
 
 impl From<bindings::openidea::plugin::views::FileDiff> for crate::FileDiff {
     fn from(v: bindings::openidea::plugin::views::FileDiff) -> Self {
-        Self { left: v.left, right: v.right, left_label: v.left_label, right_label: v.right_label, title: v.title }
+        let mut diff =
+            Self { left: v.left, right: v.right, left_label: v.left_label, right_label: v.right_label, title: v.title };
+        diff.clip_labels();
+        diff
     }
 }
 

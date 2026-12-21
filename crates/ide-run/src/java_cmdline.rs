@@ -271,13 +271,24 @@ pub fn classpath_too_long(
     extra_args_len: usize,
     windows: bool,
 ) -> bool {
+    paths_too_long(java, class_paths, module_paths, extra_args_len.max(OTHER_ARGS_RESERVE), windows)
+}
+
+/// [`classpath_too_long`] for a launcher whose other arguments are known: `other_args_len`
+/// characters exactly, as [`command_line_length`] counts them, with no reserve on top.
+pub fn paths_too_long(
+    java: &Path,
+    class_paths: &[String],
+    module_paths: &[String],
+    other_args_len: usize,
+    windows: bool,
+) -> bool {
     if class_paths.is_empty() {
         return false;
     }
     let sep = if windows { ";" } else { ":" };
     let (cp, mp) = (class_paths.join(sep), module_paths.join(sep));
-    let reserve = extra_args_len.max(OTHER_ARGS_RESERVE);
-    let len = java.as_os_str().len() + cp.len() + mp.len() + 64 + reserve;
+    let len = java.as_os_str().len() + cp.len() + mp.len() + 64 + other_args_len;
     let limit = command_line_limit(windows);
     len > limit || cp.len() > limit || mp.len() > limit
 }

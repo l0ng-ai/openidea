@@ -87,8 +87,16 @@ import {
   attachmentCapabilityNotice,
   commandArgSuggestions,
   commandChoices,
+  fenceAutoCreateAfterInsert,
+  fenceAutoCreateAt,
+  fenceAutoCreateAtLine,
+  fenceBlockDeleteAt,
+  fenceExitAfterAt,
+  fenceExitBeforeAt,
+  fenceForwardDeleteAt,
   formatAttachmentSize,
   indentLineChange,
+  insideFencedBlock,
   isPathQuery,
   listContinuationAt,
   shellHistoryMatches,
@@ -304,6 +312,8 @@ export interface ComposerProps {
   toolbar?: ReactNode;
   /** Right of the bottom row: send / stop buttons. */
   actions?: ReactNode;
+  /** Below the toolbar and actions, inside the composer frame. */
+  footer?: ReactNode;
   addContextRef?: RefObject<HTMLButtonElement | null>;
   /** Capabilities of the active agent/session for attachment hints. */
   capabilities?: AgentCapabilities | null;
@@ -426,6 +436,8 @@ export function Composer(props: ComposerProps) {
   const placeholderSlot = useRef(new Compartment());
   const readOnlySlot = useRef(new Compartment());
   const pasteRawUntilRef = useRef(0);
+  /** The third backtick landed while an input method kept a composition open: transform at compositionend. */
+  const pendingFence = useRef(false);
   const [expanded, setExpanded] = useState(false);
   const [suggestionCycle, setSuggestionCycle] = useState<{ key: string; index: number }>({ key: "", index: 0 });
   const suggestions = props.suggestions?.filter((s) => s.trim().length > 0) ?? [];
@@ -460,6 +472,16 @@ export function Composer(props: ComposerProps) {
     });
     view.focus();
   }, []);
+  /** Applies the deferred code-block transform after the current update tick. */
+  const tryFenceTransformRef = useRef<() => void>(() => {});
+  const tryFenceTransform = () => {
+    const view = viewRef.current;
+    if (!pendingFence.current || !view || view.state.readOnly) return;
+    pendingFence.current = false;
+    const change = fenceAutoCreateAtLine(view.state.doc.toString(), view.state.selection.main.head);
+    if (change) replace(change.from, change.to, change.insert, change.caret);
+  };
+
   const setText = (value: string, caret = value.length) => {
     const view = viewRef.current;
     if (view) replace(0, view.state.doc.length, value, caret);
@@ -497,6 +519,12 @@ export function Composer(props: ComposerProps) {
               keydown: (e, v) => onKeyDownRef.current(e, v),
               paste: (e, v) => onPasteRef.current(e, v),
               contextmenu: (e, v) => onContextMenuRef.current(e, v),
+              // An input method that keeps a composition open reconciles any dispatch made
+              // while it is open back to the DOM: transform the block once it ends.
+              compositionend: () => {
+                if (pendingFence.current) setTimeout(() => tryFenceTransformRef.current(), 0);
+                return false;
+              },
             }),
           ),
           referenceExtensions(),
@@ -589,6 +617,26 @@ export function Composer(props: ComposerProps) {
   const onUpdate = (u: ViewUpdate) => {
     if (u.docChanged) {
       for (const [read, at] of pendingImages.current) pendingImages.current.set(read, u.changes.mapPos(at, -1));
+      // The third backtick auto-creates a code block once it is in the document, also when an
+      // input method committed it: a keydown trigger would race the open composition.
+      const change =
+        !u.transactions.some((t) => t.annotation(fromStore)) &&
+        fenceAutoCreateAfterInsert(
+          u.startState.doc.toString(),
+          u.startState.selection.main.head,
+          u.state.doc.toString(),
+          u.state.selection.main.head,
+        );
+      if (change) {
+        // Dead-key input sources on macOS WebKit keep `composing` true on the 3rd backtick
+        // commit; run the transform on the next tick so it fires immediately instead of
+        // waiting for a 4th key to end composition.
+        if (u.view.composing || u.view.compositionStarted) {
+          pendingFence.current = true;
+          setTimeout(() => tryFenceTransformRef.current(), 0);
+        } else replace(change.from, change.to, change.insert, change.caret);
+        return;
+      }
       if (!u.transactions.some((t) => t.annotation(fromStore))) {
         updateComposer(id, { text: u.state.doc.toString(), images: u.state.field(composerImages).images });
       }
@@ -1479,8 +1527,9 @@ export function Composer(props: ComposerProps) {
     pasteCopied(plain, view) || pasteLink(plain, view) || pastePath(plain, view) || pasteLong(plain, view);
 
   const insertPastedText = (plain: string, view: EditorView) => {
-    if (!pasteSmartText(plain, view))
-      view.dispatch(view.state.replaceSelection(plain), { userEvent: "input.paste", scrollIntoView: true });
+    const smart =
+      !insideFencedBlock(view.state.doc.toString(), view.state.selection.main.head) && pasteSmartText(plain, view);
+    if (!smart) view.dispatch(view.state.replaceSelection(plain), { userEvent: "input.paste", scrollIntoView: true });
     view.focus();
   };
 
@@ -1531,7 +1580,9 @@ export function Composer(props: ComposerProps) {
       );
       return true;
     }
-    if (!rawPaste && plain && pasteSmartText(plain, view)) {
+    // Inside an open fence a paste goes in raw: no smart conversion, no nested fence.
+    const smartAllowed = !insideFencedBlock(view.state.doc.toString(), view.state.selection.main.head);
+    if (!rawPaste && plain && smartAllowed && pasteSmartText(plain, view)) {
       e.preventDefault();
       return true;
     }
@@ -1718,6 +1769,44 @@ export function Composer(props: ComposerProps) {
   };
 
   const onKeyDown = (e: KeyboardEvent, view: EditorView): boolean => {
+    // The fence triggers run before the IME guard: an input method can keep a composition
+    // open across these keys (a dead key has not committed the character yet), and the
+    // patterns they check are too narrow to collide with a real composition.
+    if (
+      !view.state.readOnly &&
+      view.state.selection.main.empty &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      (e.key === "`" ||
+        e.key === "Backspace" ||
+        e.key === "Delete" ||
+        e.key === "ArrowLeft" ||
+        e.key === "ArrowUp" ||
+        e.key === "ArrowRight" ||
+        e.key === "ArrowDown")
+    ) {
+      const docText = view.state.doc.toString();
+      const head = view.state.selection.main.head;
+      const change =
+        e.key === "`"
+          ? fenceAutoCreateAt(docText, head)
+          : e.key === "Backspace"
+            ? fenceBlockDeleteAt(docText, head)
+            : e.key === "Delete"
+              ? fenceForwardDeleteAt(docText, head)
+              : e.key === "ArrowLeft" || e.key === "ArrowUp"
+                ? fenceExitBeforeAt(docText, head, e.key === "ArrowUp")
+                : fenceExitAfterAt(docText, head, e.key === "ArrowDown");
+      if (change) {
+        e.preventDefault();
+        if (change.insert === "" && change.from === change.to) {
+          view.dispatch({ selection: { anchor: change.caret }, scrollIntoView: true });
+          view.focus();
+        } else replace(change.from, change.to, change.insert, change.caret);
+        return true;
+      }
+    }
     // The input method's (the editor leaves them alone too).
     if (view.composing || isImeKey(e)) return false;
     const handled = () => {
@@ -1891,6 +1980,7 @@ export function Composer(props: ComposerProps) {
     onPasteRef.current = onPaste;
     onContextMenuRef.current = onContextMenu;
     onKeyDownRef.current = onKeyDown;
+    tryFenceTransformRef.current = tryFenceTransform;
   });
 
   const [addOpen, setAddOpen] = useState(false);
@@ -2381,6 +2471,7 @@ export function Composer(props: ComposerProps) {
           {props.actions}
         </div>
       </div>
+      {props.footer}
     </div>
   );
 }

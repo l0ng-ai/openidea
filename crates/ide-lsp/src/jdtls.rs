@@ -20,6 +20,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(crate) const SERVER: &str = "jdtls";
+pub(crate) const STATIC_METHODS: &str = "openidea.java.staticMethods";
+
+// Avoid an extra server round trip for ordinary expressions and qualified names.
+pub(crate) fn type_receiver(before: &str) -> bool {
+    let identifier = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    let Some(left) = before.trim_end_matches(identifier).strip_suffix('.') else { return false };
+    let prefix = left.trim_end_matches(identifier);
+    !prefix.trim_end().ends_with('.') && left[prefix.len()..].starts_with(char::is_uppercase)
+}
+
 const GENERATED_SOURCES: &str = "openidea.java.generatedSources";
 const METHOD_REFERENCE_DEFINITION: &str = "openidea.java.methodReferenceDefinition";
 

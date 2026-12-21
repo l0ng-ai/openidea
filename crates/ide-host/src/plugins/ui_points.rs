@@ -1690,6 +1690,8 @@ pub(super) fn dialog(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String>
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WebTabDecl {
     id: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    review: bool,
     title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     icon: Option<String>,
@@ -1734,6 +1736,12 @@ pub(super) fn web_tab(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String
         }
     }
     title(WEB_TABS, &d.title)?;
+    if d.review {
+        pkg.manifest.needs_api("contributes.webTabs.review", 26)?;
+        if pkg.manifest.wasm.is_none() {
+            return Err(format!("{what}: review needs a plugin with code"));
+        }
+    }
     let mut files = super::web::web_files(pkg, &d.web, &what)?;
     d.frames = frame_origins(pkg, &d.frames, true, &what)?;
     let mut assets = Vec::new();
@@ -3277,6 +3285,12 @@ web = "web/chat.html"
         assert_eq!((valid.key.as_str(), valid.label.as_str()), ("conversation", "Conversation"));
         assert_eq!(valid.json["keepAlive"], true);
         assert_eq!(valid.json["restorable"], true);
+        assert!(valid.json.get("review").is_none());
+        let review = format!("{source}\nreview = true\n");
+        assert!(check(&review.replace("^1.23", "^1.26")).is_err_and(|e| e.contains("needs a plugin with code")));
+        let with_code = review.replace("[[contributes.webTabs]]", "wasm = \"plugin.wasm\"\n[[contributes.webTabs]]");
+        assert!(check(&with_code.replace("^1.23", "^1.25")).is_err_and(|e| e.contains("1.26")));
+        assert_eq!(check(&with_code.replace("^1.23", "^1.26")).unwrap().json["review"], true);
         assert_eq!(
             valid.assets.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
             ["webTabIcon/conversation/light", "webTabIcon/conversation/dark"]

@@ -927,7 +927,7 @@ describe("Recent Files window chrome", () => {
     fireEvent.pointerDown(header, { button: 0, clientX: 10, clientY: 10 });
     fireEvent.pointerMove(window, { buttons: 1, clientX: 60, clientY: 40 });
     fireEvent.pointerUp(window);
-    expect(dialog.style.translate).not.toBe("");
+    expect([dialog.style.left, dialog.style.top]).toEqual(["80px", "30px"]);
 
     fireEvent.pointerDown(screen.getByRole("separator", { name: "Resize" }), {
       button: 0,

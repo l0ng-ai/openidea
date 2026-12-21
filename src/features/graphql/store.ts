@@ -383,7 +383,7 @@ async function send(configured: Endpoint, query: string, variables: JsonValue | 
   useGraphQL.setState({ running: request });
   try {
     return await call(
-      commands.httpExecute(request, null, httpRequestText(endpoint, query, variables), 0, null, null, []),
+      commands.httpExecute(request, null, httpRequestText(endpoint, query, variables), 0, null, null, [], null),
     );
   } finally {
     if (useGraphQL.getState().running === request) useGraphQL.setState({ running: null });
