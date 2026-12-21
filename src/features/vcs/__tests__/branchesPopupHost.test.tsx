@@ -233,3 +233,45 @@ it("lists only the current repository's recent branches", async () => {
   await within(list).findByText("Local Branches in a");
   expect(within(list).queryByText("Recent Branches in a")).toBeNull();
 });
+
+it("filters a branch's actions as an action name is typed (#11955)", async () => {
+  const { useProject } = await import("@/platform/project");
+  const branch = (name: string, current = false): Branch => ({
+    name,
+    current,
+    remote: false,
+    upstream: null,
+    ahead: 0,
+    behind: 0,
+    lastCommitMs: null,
+  });
+  repoBranches.set("/work/app", [branch("main", true), branch("develop")]);
+  useProject.setState({ project: { root: "/work/app" } as never });
+  useVcs.setState({
+    available: true,
+    root: "/work/app",
+    repo: "/work/app",
+    roots: ["/work/app"],
+    branchesLoaded: true,
+    branches: repoBranches.get("/work/app")!,
+  });
+  render(<BranchesPopupHost />);
+  act(showBranchesPopup);
+  fireEvent.click(within(screen.getByRole("listbox", { name: "Branches" })).getByText("develop"));
+  const checkoutRow = await screen.findByRole("menuitem", { name: "Checkout" });
+  expect(checkoutRow).toHaveFocus();
+  const menu = checkoutRow.closest<HTMLElement>('[role="menu"]')!;
+  for (const key of "ren") {
+    fireEvent.keyDown(document.activeElement!, { key });
+  }
+  expect(
+    within(menu)
+      .getAllByRole("menuitem")
+      .map((row) => row.textContent),
+  ).toEqual(["Rename…"]);
+  expect(within(menu).getByRole("menuitem", { name: "Rename…" })).toHaveFocus();
+  // Escape clears the query and leaves the actions open.
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(within(menu).getAllByRole("menuitem").length).toBeGreaterThan(1);
+  expect(useBranchesPopup.getState().open).toBe(true);
+});
