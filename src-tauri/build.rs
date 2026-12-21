@@ -19,7 +19,7 @@ fn main() {
         // unoptimized debug frames overflow (STATUS_STACK_OVERFLOW). Match the 8 MB elsewhere.
         println!("cargo:rustc-link-arg=/STACK:8388608");
     }
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         build_dock_tile(&manifest_dir);
     }
@@ -30,8 +30,9 @@ fn main() {
 }
 
 /// Builds the Dock tile plug-in (`dock-tile/`) as a framework the bundler copies and signs
-/// (`tauri.macos.conf.json`). Universal, so either release target can load it in the Dock.
-#[cfg(unix)]
+/// (`tauri.macos.conf.json`). Universal, so either release target can load it in the Dock. Only on a
+/// macOS host: other hosts have no `xcrun` and cannot bundle a macOS app anyway.
+#[cfg(target_os = "macos")]
 fn build_dock_tile(manifest_dir: &std::path::Path) {
     let source = manifest_dir.join("dock-tile");
     println!("cargo:rerun-if-changed={}", source.display());
