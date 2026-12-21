@@ -788,6 +788,38 @@ describe("language modes", () => {
     view.destroy();
   });
 
+  it("leaves the next member's line to the body when a declaration misses its semicolon", async () => {
+    const support = await loadSupport(findLanguageDescription("Java", "/p/A.java")!);
+    const lines = (doc: string, from: number, to: number) => {
+      const state = EditorState.create({ doc, extensions: [support!, indentUnit.of("    ")] });
+      const out: (number | null)[] = [];
+      for (let n = from; n <= to; n++) out.push(getIndentation(state, state.doc.line(n).from));
+      return out;
+    };
+    expect(lines("class A {\n    int x = 1\n    int y;\n}", 3, 4)).toEqual([4, 0]);
+    expect(lines("class A {\n    int x = 1\n    int y;\n    @Override\n    void f() {}\n}", 3, 6)).toEqual([
+      4, 4, 4, 0,
+    ]);
+    expect(lines("class A {\n    int x =\n}", 3, 3)).toEqual([0]);
+    expect(lines("interface I {\n    int X = 1\n    int Y = 2;\n}", 3, 4)).toEqual([4, 0]);
+    expect(lines("interface I {\n    int X =\n}", 3, 3)).toEqual([0]);
+    expect(lines("enum E {\n    A;\n    int x = 1\n    int y;\n}", 4, 5)).toEqual([4, 0]);
+    expect(lines("record R(int a) {\n    static int x = 1\n    static int y;\n}", 3, 4)).toEqual([4, 0]);
+    expect(lines("class A {\n    int x = 1\n    void f() {\n    }\n}", 3, 5)).toEqual([4, 4, 0]);
+    expect(lines("class A {\n    int x = (1 + ;\n    int y;\n}", 3, 4)).toEqual([4, 0]);
+    expect(lines("class A {\n    int x = foo(;\n    int y;\n    void g() {}\n}", 3, 5)).toEqual([4, 4, 0]);
+    // The declaration's own continuation lines still continue.
+    expect(lines("class A {\n    String s = a\n            + b\n    int y;\n}", 3, 4)).toEqual([8, 4]);
+    const breakAt = (doc: string, pos: number) => {
+      const state = EditorState.create({ doc, extensions: [support!, indentUnit.of("    ")] });
+      return getIndentation(new IndentContext(state, { simulateBreak: pos }), pos);
+    };
+    const one = "class A {\n    int x = 1\n    int y;\n}";
+    expect(breakAt(one, one.indexOf("1") + 1)).toBe(8);
+    const plus = "class A {\n    String s = a +\n    void f() {}\n}";
+    expect(breakAt(plus, plus.indexOf("+") + 1)).toBe(8);
+  });
+
   it("keeps an annotated member's lines at the member's indentation", async () => {
     const support = await loadSupport(findLanguageDescription("Java", "/p/A.java")!);
     const doc = [

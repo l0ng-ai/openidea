@@ -12,6 +12,7 @@ import {
   LanguageSupport,
   StreamLanguage,
   continuedIndent,
+  DocInput,
   delimitedIndent,
   type Language,
   indentNodeProp,
@@ -30,6 +31,7 @@ import { _languageMode, editorsFor } from "@/editor/api";
 import { wildcardMatch } from "@/platform/fileTypes";
 import { CSS_TAGS } from "./cssTags";
 import { JS_TAGS } from "./jsTags";
+import { literalBounds } from "./javaLiterals";
 import { rustMacro, rustSelf } from "./highlight";
 import { docCommentTags } from "./docCommentTags";
 import { COMMENT_HOSTS, withCommentInjections } from "./commentHosts";
@@ -623,14 +625,13 @@ const AFTER_ANNOTATION = /^(?:\s|\/\/[^\n]*|\/\*(?:[^*]|\*(?!\/))*\*\/)*$/;
 
 const memberContinuation = continuedIndent({ except: /^\{/ });
 
-/** Whether `cx.pos` is inside a text block's content, closed or not (`literalBounds` in javaInjections.ts). */
+/** Whether `cx.pos` is inside a text block's content, closed or not. */
 function inTextBlock(cx: TreeIndentContext): boolean {
   // The outer tree: a `// language=` injection mounted over the block hides TextBlock from resolveInner.
   for (let n: SyntaxNode | null = cx.node.resolve(cx.pos, -1); n && n !== cx.node; n = n.parent) {
     if (n.name === "TextBlock") {
-      const raw = cx.state.sliceDoc(n.from, n.to);
-      const closed = raw.length >= 6 && raw.endsWith('"""');
-      return n.from + 3 <= cx.pos && cx.pos <= (closed ? n.to - 3 : n.to);
+      const text = literalBounds(n, new DocInput(cx.state.doc));
+      return text.from <= cx.pos && cx.pos <= text.to;
     }
     // `"""` with no line break after it yet parses as `""` and an error quote.
     if (n.type.isError && cx.state.sliceDoc(n.from - 2, n.from + 1) === '"""') return true;
@@ -642,6 +643,9 @@ function inTextBlock(cx: TreeIndentContext): boolean {
 function javaMemberIndent(cx: TreeIndentContext): number | null {
   // A text block's lines are its content: the stock rules leave them alone.
   if (inTextBlock(cx)) return cx.continue();
+  // Error recovery can leave a declaration missing its `;` in charge of the next member's line.
+  const code = cx.textAfter.search(/\S/);
+  if (code >= 0 && cx.pos + code >= cx.node.to) return cx.continue();
   for (let mod = cx.node.getChild("Modifiers")?.firstChild; mod; mod = mod.nextSibling)
     if (
       (mod.name === "Annotation" || mod.name === "MarkerAnnotation") &&
