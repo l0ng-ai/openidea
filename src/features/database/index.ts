@@ -12,6 +12,7 @@ import { call, commands, emitLocalIdeEvent, onIdeEvent } from "@/platform/ipc";
 import { registerActions, type ActionContext } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { databaseSearchIndex } from "./search";
+import { watchConnectionsForSearch } from "./searchWarmup";
 import { activeCellGrid } from "./cellActions";
 import {
   activeTableEditor,
@@ -708,6 +709,7 @@ export function activate(): () => void {
       },
     ]),
   ];
+  disposers.push(watchConnectionsForSearch());
   provideDatabaseService({
     searchIndex: databaseSearchIndex,
     openConsole,

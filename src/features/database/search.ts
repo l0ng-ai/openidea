@@ -5,11 +5,13 @@ import { loadSavedCatalog } from "./introspection";
 import { sourceIcon, splitTarget, targetOf } from "./model";
 import { projectRequest } from "./requests";
 import { loadSources, openConsole, useDatabase } from "./store";
+import { warmSearchIndex } from "./searchWarmup";
 import { openTableData } from "./treeActions";
 
 /** Snapshot for one popup. Searching must never connect to a server or prompt for a password. */
 export async function databaseSearchIndex(): Promise<DatabaseSearchIndex | undefined> {
   const current = projectRequest();
+  warmSearchIndex();
   if (!useDatabase.getState().loaded) await loadSources();
   const { sources } = useDatabase.getState();
   if (!current() || !sources.length) return;
