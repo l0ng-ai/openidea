@@ -1145,8 +1145,9 @@ export function ConsoleView({
     cache.busy = true;
     void Promise.all(
       [...missing].map(async ([name, target]) => {
-        const path = await findByName(target, module);
-        return [name, !path] as const;
+        // A failed lookup keeps the link coloured, and must not leave the batch busy for good.
+        const path = await findByName(target, module).catch(() => undefined);
+        return [name, path === null] as const;
       }),
     ).then((results) => {
       cache.busy = false;
