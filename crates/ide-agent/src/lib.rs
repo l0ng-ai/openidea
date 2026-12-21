@@ -9,6 +9,7 @@
 
 mod acp;
 mod async_questions;
+mod attachments;
 pub mod automation;
 mod backend_changes;
 mod catalogs;
@@ -5613,6 +5614,10 @@ impl AgentManager {
             if Self::store_contains(&store, &applied) {
                 let _ = std::fs::remove_dir_all(applied);
             }
+            let staged = attachments::task_dir(&store, id);
+            if Self::store_contains(&store, &staged) {
+                attachments::remove_dir(&staged);
+            }
             if Self::store_contains(&store, &skills::farm_dir(&store, id)) {
                 skills::remove_farm(&store, id);
             }
@@ -5625,6 +5630,46 @@ impl AgentManager {
 
     fn store_contains(store: &Path, path: &Path) -> bool {
         ide_core::canonicalize(path).is_ok_and(|resolved| resolved != store && resolved.starts_with(store))
+    }
+
+    /// Stages client-uploaded attachment bytes (for remote, web, or mobile windows) into a
+    /// read-only host folder scoped to `task` (or the draft staging folder before creation).
+    pub async fn stage_attachment(
+        &self,
+        task: Option<&str>,
+        name: String,
+        data_base64: String,
+    ) -> IdeResult<AgentStagedAttachment> {
+        let max_b64 = attachments::MAX_UPLOAD_BYTES.div_ceil(3) * 4 + 16;
+        if data_base64.len() > max_b64 {
+            return Err(IdeError::invalid("attachment exceeds 25 MB upload limit"));
+        }
+        let dir = match task {
+            Some(id) => {
+                if !attachments::valid_task_id(id) {
+                    return Err(IdeError::invalid("invalid task id"));
+                }
+                attachments::task_dir(&self.shared.paths.store_dir, id)
+            }
+            None => attachments::draft_dir(&self.shared.paths.store_dir),
+        };
+        let staged = tokio::task::spawn_blocking(move || -> IdeResult<attachments::StagedFile> {
+            let trimmed: String = data_base64.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+            let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, trimmed.as_bytes())
+                .map_err(|_| IdeError::invalid("invalid base64 attachment payload"))?;
+            if bytes.len() > attachments::MAX_UPLOAD_BYTES {
+                return Err(IdeError::invalid("attachment exceeds 25 MB upload limit"));
+            }
+            attachments::stage_bytes(&dir, &name, &bytes)
+        })
+        .await
+        .map_err(|e| IdeError::internal(format!("staging task failed: {e}")))??;
+        Ok(AgentStagedAttachment {
+            path: IpcPath(staged.path),
+            name: staged.name,
+            size: staged.size,
+            mime_type: staged.mime_type.map(str::to_owned),
+        })
     }
 
     /// Files the task changed since it started.
@@ -9177,9 +9222,33 @@ impl Task {
                 audio: live.capabilities.audio,
                 documents: live.capabilities.documents,
             };
-            tokio::task::spawn_blocking(move || files.iter().map(|f| prepare_file(f, options)).collect())
-                .await
-                .unwrap_or_default()
+            let (cwd, root) = {
+                let s = self.state.lock();
+                (
+                    s.task.cwd.0.clone(),
+                    s.task
+                        .project_root
+                        .as_ref()
+                        .map(|r| r.0.clone())
+                        .unwrap_or_else(|| self.shared.paths.project_root.clone()),
+                )
+            };
+            let extra_roots = self.shared.workspace_roots.read().clone();
+            let task_stage = attachments::task_dir(&self.shared.paths.store_dir, &self.id);
+            let draft_stage = attachments::draft_dir(&self.shared.paths.store_dir);
+            tokio::task::spawn_blocking(move || {
+                let mut workspace_roots = vec![cwd, root];
+                if let Some(hook) = extra_roots {
+                    workspace_roots.extend(hook());
+                }
+                let stage_roots = [task_stage.clone(), draft_stage];
+                files
+                    .iter()
+                    .map(|f| prepare_prompt_file(f, options, &workspace_roots, &stage_roots, &task_stage))
+                    .collect()
+            })
+            .await
+            .unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -11393,6 +11462,8 @@ struct PreparedFile {
     inline: Option<PreparedInline>,
     mime_type: Option<&'static str>,
     size: Option<u64>,
+    staged_path: Option<PathBuf>,
+    readonly_snapshot: bool,
 }
 
 /// ACP content blocks, with text and inline images in prompt order. File references and
@@ -11433,18 +11504,24 @@ fn blocks(prompt: &AgentPrompt, prepared: &[PreparedFile], editor: Option<String
             "_meta": { "openidea": { "editorContext": true } },
         }));
     }
+    let mut readonly_notes = Vec::new();
     for (i, f) in prompt.files.iter().enumerate() {
-        let uri = file_uri(&f.0);
         let file = prepared.get(i);
+        let effective = file.and_then(|p| p.staged_path.as_deref()).unwrap_or(&f.0);
+        let uri = file_uri(effective);
         let mime_type = match file {
             Some(p) => p.mime_type,
-            None => mime_type_for_path(&f.0),
+            None => mime_type_for_path(effective),
         };
+        let is_readonly_snapshot = file.is_some_and(|p| p.readonly_snapshot);
         out.push(match file.and_then(|p| p.inline.as_ref()) {
             Some(PreparedInline::Text(text)) => {
                 let mut resource = json!({ "uri": uri, "text": text });
                 if let Some(mime) = mime_type {
                     resource["mimeType"] = json!(mime);
+                }
+                if is_readonly_snapshot {
+                    readonly_notes.push(ide_core::ipc_path::to_ipc(effective));
                 }
                 json!({ "type": "resource", "resource": resource })
             }
@@ -11462,9 +11539,35 @@ fn blocks(prompt: &AgentPrompt, prepared: &[PreparedFile], editor: Option<String
                 if let Some(size) = file.and_then(|p| p.size) {
                     link["size"] = json!(size);
                 }
+                if is_readonly_snapshot {
+                    readonly_notes.push(ide_core::ipc_path::to_ipc(effective));
+                }
                 link
             }
         });
+    }
+    if !readonly_notes.is_empty() {
+        let lines: Vec<String> = readonly_notes
+            .into_iter()
+            .map(|p| {
+                let safe: String = p
+                    .chars()
+                    .flat_map(|c| match c {
+                        '<' => "&lt;".chars().collect::<Vec<_>>(),
+                        '>' => "&gt;".chars().collect(),
+                        '&' => "&amp;".chars().collect(),
+                        c if c.is_control() => vec!['\u{FFFD}'],
+                        c => vec![c],
+                    })
+                    .collect();
+                format!("Read-only attached file snapshot (do not edit): {safe}")
+            })
+            .collect();
+        out.push(json!({
+            "type": "text",
+            "text": format!("<ide-context>\n{}\n</ide-context>", lines.join("\n")),
+            "_meta": { "openidea": { "stagedAttachments": true } },
+        }));
     }
     out.extend(prompt.images.iter().filter(|i| i.inline_number.is_none()).map(images::content));
     out
@@ -11612,10 +11715,10 @@ fn is_non_text_mime(mime: &str) -> bool {
 fn prepare_file(path: &Path, options: PrepareOptions) -> PreparedFile {
     let mime_type = mime_type_for_path(path);
     let Ok(meta) = std::fs::metadata(path) else {
-        return PreparedFile { inline: None, mime_type, size: None };
+        return PreparedFile { mime_type, ..PreparedFile::default() };
     };
     if !meta.is_file() {
-        return PreparedFile { inline: None, mime_type: None, size: None };
+        return PreparedFile::default();
     }
     let size = Some(meta.len());
     let inline = if options.audio
@@ -11636,7 +11739,32 @@ fn prepare_file(path: &Path, options: PrepareOptions) -> PreparedFile {
     } else {
         None
     };
-    PreparedFile { inline, mime_type, size }
+    PreparedFile { inline, mime_type, size, staged_path: None, readonly_snapshot: false }
+}
+
+/// Resolves a prompt file against workspace roots and stages external files as read-only copies.
+fn prepare_prompt_file(
+    path: &Path,
+    options: PrepareOptions,
+    workspace_roots: &[PathBuf],
+    stage_roots: &[PathBuf],
+    task_stage_dir: &Path,
+) -> PreparedFile {
+    if attachments::is_within_any(path, stage_roots) {
+        let mut prepared = prepare_file(path, options);
+        prepared.readonly_snapshot = true;
+        return prepared;
+    }
+    if attachments::is_within_any(path, workspace_roots) {
+        return prepare_file(path, options);
+    }
+    if let Ok(staged) = attachments::stage_external_file(task_stage_dir, path, workspace_roots) {
+        let mut prepared = prepare_file(&staged.path, options);
+        prepared.staged_path = Some(staged.path);
+        prepared.readonly_snapshot = true;
+        return prepared;
+    }
+    prepare_file(path, options)
 }
 
 /// A task file from before a field existed, with that field's empty value.

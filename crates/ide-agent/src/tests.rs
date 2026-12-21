@@ -4230,6 +4230,8 @@ fn prompts_become_acp_content_blocks() {
                 inline: Some(PreparedInline::Text("fn a() {}".into())),
                 mime_type: Some("text/x-rust"),
                 size: Some(9),
+                staged_path: None,
+                readonly_snapshot: false,
             }],
             None
         )[1],
@@ -4374,6 +4376,85 @@ fn prepare_file_emits_audio_and_pdf_blocks_when_agent_supports_them() {
     let (caps, embedded) = capabilities_of(&init);
     assert!(embedded);
     assert!(caps.images && caps.audio && caps.documents);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn external_files_stage_readonly_and_cleanup_on_task_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let downloads = dir.path().join("downloads");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(&downloads).unwrap();
+    let workspace_file = repo.join("notes.md");
+    let external_file = downloads.join("report.csv");
+    std::fs::write(&workspace_file, "# in repo\n").unwrap();
+    std::fs::write(&external_file, "a,b\n".repeat(10_000)).unwrap();
+
+    let stage_dir = attachments::task_dir(dir.path(), "t-stage");
+    let draft_stage = attachments::draft_dir(dir.path());
+    let workspace_roots = vec![repo.clone()];
+    let stage_roots = vec![stage_dir.clone(), draft_stage];
+
+    let prompt = AgentPrompt {
+        text: "compare".into(),
+        files: vec![IpcPath(workspace_file.clone()), IpcPath(external_file.clone())],
+        ..Default::default()
+    };
+    let prepared: Vec<_> = prompt
+        .files
+        .iter()
+        .map(|f| {
+            prepare_prompt_file(
+                &f.0,
+                PrepareOptions { embedded: true, audio: false, documents: false },
+                &workspace_roots,
+                &stage_roots,
+                &stage_dir,
+            )
+        })
+        .collect();
+
+    // Workspace file stays uncopied; external file is staged into task_dir as a read-only copy.
+    assert!(prepared[0].staged_path.is_none());
+    assert!(!prepared[0].readonly_snapshot);
+    let staged_path = prepared[1].staged_path.as_ref().expect("external file staged");
+    assert!(staged_path.starts_with(&stage_dir));
+    assert!(prepared[1].readonly_snapshot);
+    assert!(std::fs::metadata(staged_path).unwrap().permissions().readonly());
+
+    let out = blocks(&prompt, &prepared, None);
+    assert_eq!(out[2]["type"], "resource_link");
+    assert_eq!(out[2]["uri"], file_uri(staged_path));
+    assert_eq!(out[2]["name"], "report.csv");
+    assert_eq!(out[3]["_meta"]["openidea"]["stagedAttachments"], true);
+    assert!(out[3]["text"].as_str().unwrap().contains("Read-only attached file snapshot (do not edit):"));
+
+    // Client-to-host upload staging and cleanup on delete via AgentManager.
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(dir.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let payload = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"col1,col2\n1,2\n");
+    let uploaded = mgr.stage_attachment(Some(&task.id), "upload.csv".into(), payload.clone()).await.unwrap();
+    assert_eq!(uploaded.name, "upload.csv");
+    assert_eq!(uploaded.size, 14);
+    assert_eq!(uploaded.mime_type.as_deref(), Some("text/csv"));
+    assert!(uploaded.path.0.exists());
+    assert!(mgr.stage_attachment(Some("../bad"), "x.txt".into(), payload).await.is_err());
+
+    let task_attach_dir = attachments::task_dir(&dir.path().join("store"), &task.id);
+    assert!(task_attach_dir.exists());
+    mgr.delete(&task.id, false, false).await.unwrap();
+    assert!(!task_attach_dir.exists());
+    shut_down(&mgr, &agent).await;
 }
 
 fn editor_at(path: &Path, visible: bool, dirty: bool) -> EditorContext {

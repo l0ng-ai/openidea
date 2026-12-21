@@ -1,5 +1,6 @@
 /** Pure composer helpers: `@` / `/` completion, attachments, history recall, settings. */
 import type {
+  AgentCapabilities,
   AgentCommand,
   AgentCommandChoice,
   AgentConfigOption,
@@ -23,6 +24,12 @@ export interface FileRef {
   rel: string;
   /** Sent without an `@` mention: a file from outside the project, shown as a chip. */
   attached?: boolean;
+  /** Known file size in bytes (when uploaded or probed). */
+  size?: number;
+  /** Known MIME type (e.g. `"application/pdf"`, `"video/mp4"`). */
+  mimeType?: string;
+  /** True when staged as a read-only copy on the agent host. */
+  staged?: boolean;
 }
 
 export interface ComposerDraft {
@@ -1072,8 +1079,107 @@ export function imageFromDataUrl(url: string, name?: string): AgentImage | null 
 }
 
 export const IMAGE_EXTENSIONS = /\.(png|jpe?g|gif|webp|bmp|avif|heic|heif|tiff?)$/i;
-/** Larger images are refused (agents reject them anyway). */
+/** Larger images are downscaled/re-encoded to fit before sending. */
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+/** Maximum size of a client-to-host attachment upload (remote / web / mobile). */
+export const MAX_UPLOAD_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+
+/** Compact human-readable byte size for attachment chips and tooltips. */
+export function formatAttachmentSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+const MIME_BY_EXT: Readonly<Record<string, string>> = {
+  pdf: "application/pdf",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ppt: "application/vnd.ms-powerpoint",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  md: "text/markdown",
+  markdown: "text/markdown",
+  csv: "text/csv",
+  tsv: "text/tab-separated-values",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  bmp: "image/bmp",
+  avif: "image/avif",
+  heic: "image/heic",
+  heif: "image/heif",
+  tif: "image/tiff",
+  tiff: "image/tiff",
+  wav: "audio/wav",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  aac: "audio/aac",
+  ogg: "audio/ogg",
+  oga: "audio/ogg",
+  opus: "audio/opus",
+  flac: "audio/flac",
+  weba: "audio/webm",
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  mov: "video/quicktime",
+  webm: "video/webm",
+  mkv: "video/x-matroska",
+  avi: "video/x-msvideo",
+};
+
+/** Infers a MIME type from a file path or filename extension when known. */
+export function attachmentMimeFromPath(path: string): string | null {
+  const base = path.split(/[\\/]/).pop() ?? "";
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0 || dot === base.length - 1) return null;
+  return MIME_BY_EXT[base.slice(dot + 1).toLowerCase()] ?? null;
+}
+
+export interface AttachmentNotice {
+  level: "info" | "warning";
+  message: string;
+}
+
+/**
+ * Non-blocking capability hint for an attached file relative to the active agent's reported
+ * capabilities. Returns `null` when the file is natively handled or ordinary text/code.
+ */
+export function attachmentCapabilityNotice(
+  file: Pick<FileRef, "path" | "mimeType">,
+  capabilities?: AgentCapabilities | null,
+): AttachmentNotice | null {
+  const mime = (file.mimeType || attachmentMimeFromPath(file.path) || "").toLowerCase();
+  if (!mime) return null;
+  if (mime.startsWith("video/")) {
+    return {
+      level: "warning",
+      message: "Video is sent as a file reference; the active agent may not inspect video natively",
+    };
+  }
+  if (mime.startsWith("audio/") && capabilities && !capabilities.audio) {
+    return {
+      level: "warning",
+      message: "Audio is sent as a file reference; this agent does not accept inline audio",
+    };
+  }
+  if (mime === "application/pdf" && capabilities && !capabilities.documents) {
+    return {
+      level: "info",
+      message: "PDF is sent as a file reference; the agent will read it with tools if available",
+    };
+  }
+  if (mime.startsWith("image/") && capabilities && !capabilities.images) {
+    return {
+      level: "warning",
+      message: "This agent does not accept image attachments",
+    };
+  }
+  return null;
+}
 
 function escapeRe(s: string) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
