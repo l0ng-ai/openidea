@@ -315,6 +315,11 @@ export interface ChooseManyOptions {
   /** Label of a free-text field for values not in `options` (comma-separated). */
   customLabel?: string;
   okLabel?: string;
+  /**
+   * Offered values the caller knows are gone: struck through and muted but still selectable, so a
+   * stale choice stays visible for diagnosis instead of vanishing from the list.
+   */
+  unavailable?: ReadonlySet<string>;
 }
 
 /** Splits a comma-separated list, trimming blanks. */
@@ -341,8 +346,12 @@ export function chooseMany(opts: ChooseManyOptions): Promise<string[] | null> {
 }
 
 function ChooseManyDialog(props: ChooseManyOptions & { onDone: (r: string[] | null) => void }) {
-  const { title, options, initial, customLabel, okLabel = "OK", onDone } = props;
+  const { title, options, initial, customLabel, okLabel = "OK", unavailable, onDone } = props;
+  const gone = (v: string) => unavailable?.has(v) ?? false;
   const [query, setQuery] = useState("");
+  // A value the caller offers but no longer has is kept in the selection: it stays part of the
+  // filter until something that can confirm it is gone drops it, so narrowing the list to another
+  // repository or another branch cannot silently lose it. It is only drawn struck through.
   const [checked, setChecked] = useState(() => new Set(initial.filter((v) => options.includes(v))));
   const [custom, setCustom] = useState(() => initial.filter((v) => !options.includes(v)).join(", "));
   const q = query.trim().toLowerCase();
@@ -374,22 +383,26 @@ function ChooseManyDialog(props: ChooseManyOptions & { onDone: (r: string[] | nu
           onChange={(e) => setQuery(e.target.value)}
         />
         <div className={styles.choiceList} role="group" aria-label={title}>
-          {shown.map((o) => (
-            <div key={o} className={styles.fileRow}>
-              <Checkbox
-                checked={checked.has(o)}
-                label={o}
-                onChange={(v) =>
-                  setChecked((s) => {
-                    const n = new Set(s);
-                    if (v) n.add(o);
-                    else n.delete(o);
-                    return n;
-                  })
-                }
-              />
-            </div>
-          ))}
+          {shown.map((o) => {
+            const missing = gone(o);
+            return (
+              <div key={o} className={styles.fileRow}>
+                <Checkbox
+                  checked={checked.has(o)}
+                  label={o}
+                  className={missing ? styles.gone : undefined}
+                  onChange={(v) =>
+                    setChecked((s) => {
+                      const n = new Set(s);
+                      if (v) n.add(o);
+                      else n.delete(o);
+                      return n;
+                    })
+                  }
+                />
+              </div>
+            );
+          })}
         </div>
         {customLabel && (
           <>

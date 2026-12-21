@@ -322,6 +322,7 @@ describe("fileIconName", () => {
     ["init.lua", "file-lua"],
     ["build.zig", "file-zig"],
     ["main.odin", "file-odin"],
+    ["main.gleam", "file-gleam"],
     ["main.dart", "file-dart"],
     ["App.vue", "file-vue"],
     ["App.svelte", "file-svelte"],

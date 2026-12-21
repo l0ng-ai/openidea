@@ -455,6 +455,204 @@ export function insideFencedBlock(text: string, pos: number): boolean {
   return openTicks > 0;
 }
 
+const FENCE_OPEN = /^`{3,}[^`]*$/;
+const FENCE_CLOSE = /^`{3,}\s*$/;
+
+/**
+ * The change that turns the two backticks before `pos` into an auto-created code block. Used
+ * from keydown, where a dead-key input source has not committed the third backtick yet: the
+ * line holds exactly two backticks with the caret at its end. `null` otherwise.
+ */
+export function fenceAutoCreateAt(
+  text: string,
+  pos: number,
+): { from: number; to: number; insert: string; caret: number } | null {
+  const { start, end } = lineBoundsAt(text, pos);
+  if (text.slice(start, pos) !== "``" || pos !== end) return null;
+  if (insideFencedBlock(text, pos)) return null;
+  if (text.slice(end).startsWith("\n```")) return null;
+  return { from: start, to: pos, insert: "```\n\n```", caret: start + 4 };
+}
+
+/**
+ * The change that turns the third backtick into an auto-created code block after the character
+ * landed in the document: `oldText`/`oldPos` before the insert, `newText`/`newPos` after. The
+ * line was exactly two backticks with the caret at its end, and is now exactly three with the
+ * caret at its end. `null` for any other change. This runs after an input method commits the
+ * character, where a keydown trigger cannot act: WebKit keeps the composition open and a
+ * dispatch during it gets reconciled away.
+ */
+export function fenceAutoCreateAfterInsert(
+  oldText: string,
+  oldPos: number,
+  newText: string,
+  newPos: number,
+): { from: number; to: number; insert: string; caret: number } | null {
+  const nb = lineBoundsAt(newText, newPos);
+  if (newText.slice(nb.start, newPos) !== "```" || newPos !== nb.end) return null;
+  if (insideFencedBlock(newText, newPos)) return null;
+  if (newText.slice(nb.end).startsWith("\n```")) return null;
+  const ob = lineBoundsAt(oldText, oldPos);
+  if (oldText.slice(ob.start, oldPos) !== "``" || oldPos !== ob.end) return null;
+  return { from: nb.start, to: newPos, insert: "```\n\n```", caret: nb.start + 4 };
+}
+
+/**
+ * The change that turns a complete ```` ``` ```` line with the caret at its end into an
+ * auto-created code block, for when the commit of the third backtick landed while an input
+ * method kept a composition open and the transform had to wait for `compositionend`.
+ * `null` when the line is not exactly three backticks with the caret at its end.
+ */
+export function fenceAutoCreateAtLine(
+  text: string,
+  pos: number,
+): { from: number; to: number; insert: string; caret: number } | null {
+  const { start, end } = lineBoundsAt(text, pos);
+  if (text.slice(start, end) !== "```" || pos !== end) return null;
+  if (insideFencedBlock(text, pos)) return null;
+  if (text.slice(end).startsWith("\n```")) return null;
+  return { from: start, to: end, insert: "```\n\n```", caret: start + 4 };
+}
+
+/**
+ * The change Backspace makes on an auto-created code block: all three lines at once, so
+ * no stray closing fence remains. Fires on the empty middle line, or at the end of the
+ * opening fence when the next line is empty and the one after it closes the block.
+ * `null` elsewhere.
+ */
+export function fenceBlockDeleteAt(
+  text: string,
+  pos: number,
+): { from: number; to: number; insert: string; caret: number } | null {
+  const { start, end, line } = lineBoundsAt(text, pos);
+  const lineEnd = (i: number) => {
+    const nl = text.indexOf("\n", i);
+    return nl < 0 ? text.length : nl;
+  };
+  const prev = start === 0 ? null : lineBoundsAt(text, start - 1);
+  const nextStart = end < text.length ? end + 1 : -1;
+  if (prev) {
+    if (FENCE_OPEN.test(prev.line) && line === "" && nextStart >= 0) {
+      const next = text.slice(nextStart, lineEnd(nextStart));
+      if (FENCE_CLOSE.test(next))
+        return { from: prev.start, to: nextStart + next.length, insert: "", caret: prev.start };
+    }
+  }
+  if (line && FENCE_OPEN.test(line) && nextStart >= 0) {
+    const next = text.slice(nextStart, lineEnd(nextStart));
+    if (next === "" && lineEnd(nextStart) < text.length) {
+      const afterStart = lineEnd(nextStart) + 1;
+      const after = text.slice(afterStart, lineEnd(afterStart));
+      if (FENCE_CLOSE.test(after)) return { from: start, to: afterStart + after.length, insert: "", caret: start };
+    }
+  }
+  // Protect established fenced blocks from being broken when deleting lines outside them.
+  const lines = text.split("\n");
+  for (const fence of fencedBlocks(lines)) {
+    const firstCodeStart = lineOffset(lines, fence.open + 1);
+    const closeStart = lineOffset(lines, fence.close);
+    const closeEnd = closeStart + (lines[fence.close]?.length ?? 0);
+    const afterCloseStart = closeEnd + 1;
+    // Backspace at the start of the first code line of a non-empty block: keep opening fence intact.
+    if (pos === firstCodeStart && fence.close > fence.open + 1) {
+      return { from: pos, to: pos, insert: "", caret: pos };
+    }
+    // Backspace at the start of the line immediately after the closing fence.
+    if (fence.close < lines.length - 1 && pos === afterCloseStart) {
+      const afterLine = lines[fence.close + 1] ?? "";
+      if (afterLine === "") {
+        // Delete just this empty line after the block and move caret to the end of the last code line.
+        const lastCodeEnd = closeStart - 1;
+        return { from: closeEnd, to: afterCloseStart, insert: "", caret: Math.max(firstCodeStart, lastCodeEnd) };
+      }
+      // Non-empty line: never merge its text onto the closing fence.
+      return { from: pos, to: pos, insert: "", caret: pos };
+    }
+  }
+  return null;
+}
+
+/**
+ * Protects established fenced blocks from forward Delete at the end of the line immediately
+ * before an opening fence. Removes only that blank line if empty; otherwise prevents merging
+ * the preceding text onto the opening fence.
+ */
+export function fenceForwardDeleteAt(
+  text: string,
+  pos: number,
+): { from: number; to: number; insert: string; caret: number } | null {
+  const lines = text.split("\n");
+  for (const fence of fencedBlocks(lines)) {
+    if (fence.open === 0) continue;
+    const prevStart = lineOffset(lines, fence.open - 1);
+    const prevEnd = prevStart + (lines[fence.open - 1]?.length ?? 0);
+    if (pos !== prevEnd) continue;
+    if ((lines[fence.open - 1] ?? "") === "") {
+      return { from: prevStart, to: prevEnd + 1, insert: "", caret: prevStart };
+    }
+    return { from: pos, to: pos, insert: "", caret: pos };
+  }
+  return null;
+}
+
+function lineOffset(lines: readonly string[], index: number): number {
+  let offset = 0;
+  for (let i = 0; i < index; i++) offset += (lines[i]?.length ?? 0) + 1;
+  return offset;
+}
+
+/**
+ * Moves the caret outside a fenced code block when the user presses ArrowLeft at the start
+ * of the first code line or ArrowUp on the first code line. If a line already precedes the
+ * opening fence, jumps to its end without modifying text; if the block starts the document,
+ * inserts a blank line above it.
+ */
+export function fenceExitBeforeAt(
+  text: string,
+  pos: number,
+  onWholeLine = false,
+): { from: number; to: number; insert: string; caret: number } | null {
+  const lines = text.split("\n");
+  for (const fence of fencedBlocks(lines)) {
+    const firstCodeIdx = fence.open + 1;
+    if (firstCodeIdx >= fence.close) continue;
+    const firstCodeStart = lineOffset(lines, firstCodeIdx);
+    const firstCodeEnd = firstCodeStart + (lines[firstCodeIdx]?.length ?? 0);
+    if (onWholeLine ? pos < firstCodeStart || pos > firstCodeEnd : pos !== firstCodeStart) continue;
+    if (fence.open > 0) {
+      return { from: pos, to: pos, insert: "", caret: lineOffset(lines, fence.open) - 1 };
+    }
+    return { from: 0, to: 0, insert: "\n", caret: 0 };
+  }
+  return null;
+}
+
+/**
+ * Moves the caret outside a fenced code block when the user presses ArrowRight at the end
+ * of the last code line or ArrowDown on the last code line. If a line already follows the
+ * closing fence, jumps to its start without modifying text; if the block ends the document,
+ * inserts a blank line below it.
+ */
+export function fenceExitAfterAt(
+  text: string,
+  pos: number,
+  onWholeLine = false,
+): { from: number; to: number; insert: string; caret: number } | null {
+  const lines = text.split("\n");
+  for (const fence of fencedBlocks(lines)) {
+    const lastCodeIdx = fence.close - 1;
+    if (lastCodeIdx <= fence.open) continue;
+    const lastCodeStart = lineOffset(lines, lastCodeIdx);
+    const lastCodeEnd = lastCodeStart + (lines[lastCodeIdx]?.length ?? 0);
+    if (onWholeLine ? pos < lastCodeStart || pos > lastCodeEnd : pos !== lastCodeEnd) continue;
+    if (fence.close < lines.length - 1) {
+      return { from: pos, to: pos, insert: "", caret: lineOffset(lines, fence.close + 1) };
+    }
+    return { from: text.length, to: text.length, insert: "\n", caret: text.length + 1 };
+  }
+  return null;
+}
+
 const UNORDERED_LIST_LINE = /^([ \t]*)([-*+])( \[[ xX]\])? (.*)$/;
 const ORDERED_LIST_LINE = /^([ \t]*)(\d+)([.)]) (.*)$/;
 

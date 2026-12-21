@@ -1,4 +1,4 @@
-package openidea:plugin@1.25.0;
+package openidea:plugin@1.26.0;
 
 /// Writes to the IDE log, tagged with the plugin id.
 interface log {
@@ -221,6 +221,15 @@ interface ui {
     /// the strings of its manifest and views are translated from
     /// `locales/<tag>.json`.
     locale: func() -> string;
+    /// Whether the IDE window is light or dark (API 1.26).
+    enum color-scheme {
+        light,
+        dark,
+    }
+    /// The active theme's appearance, as HTML views see it in `data-theme`:
+    /// it follows a theme change and the OS light/dark setting. High
+    /// Contrast is `dark`. Read it when the colours are chosen.
+    appearance: func() -> color-scheme;
     /// Returns the HTTP Client environment selected in the calling window for
     /// `path`, or the one selected there last when `path` is none.
     http-environment: func(path: option<string>) -> option<string>;

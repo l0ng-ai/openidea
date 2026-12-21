@@ -211,6 +211,13 @@ pub async fn plugin_set_ui_locale(plugins: &Arc<PluginHost>, tag: String) -> Ide
     Ok(())
 }
 
+/// The light/dark appearance of the active theme that plugin code reads with `ui.appearance()`.
+#[command(trust = always)]
+pub async fn plugin_set_ui_appearance(plugins: &Arc<PluginHost>, appearance: ide_plugin::Appearance) -> IdeResult<()> {
+    plugins.set_ui_appearance(appearance);
+    Ok(())
+}
+
 /// Workbench events from this window (only the kinds of `plugin_event_kinds`).
 #[command(trust = trusted)]
 pub async fn plugin_post_events(
@@ -636,6 +643,7 @@ ide_command::domain!(
     plugin_select_tests,
     plugin_set_active_file,
     plugin_set_ui_locale,
+    plugin_set_ui_appearance,
     plugin_status_items,
     plugin_syntax_decoration_languages,
     plugin_syntax_decorations,

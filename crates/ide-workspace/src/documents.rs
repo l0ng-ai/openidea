@@ -122,53 +122,14 @@ pub struct SaveIoBlock {
     pub release: std::sync::mpsc::Receiver<()>,
 }
 
-/// Buffer identity and bytes captured under the documents lock before a save writes.
-struct PendingSave {
-    path: PathBuf,
-    version: u32,
-    observed: bool,
-    text: String,
-    native_to_ascii: bool,
-    bytes: Option<Vec<u8>>,
-    properties_text: Option<String>,
-}
-
-impl PendingSave {
-    fn capture(st: &DocState) -> IdeResult<Self> {
-        let (bytes, properties_text) = if st.native_to_ascii {
-            (None, Some(st.doc.text_for_save()))
-        } else {
-            (Some(st.bytes_for_save(&st.doc)?), None)
-        };
-        Ok(Self {
-            path: st.path.clone(),
-            version: st.doc.version(),
-            observed: st.observed,
-            // Only observers read it.
-            text: if st.observed { st.doc.text() } else { String::new() },
-            native_to_ascii: st.native_to_ascii,
-            bytes,
-            properties_text,
-        })
-    }
-
-    fn write(&self) -> IdeResult<(f64, Vec<u8>)> {
-        if self.native_to_ascii {
-            let text = self.properties_text.as_deref().expect("properties save text");
-            ide_vfs::save_properties_text(&self.path, text)
-        } else {
-            let bytes = self.bytes.as_deref().expect("encoded save bytes");
-            Ok((ide_vfs::save_file(&self.path, bytes)?, bytes.to_vec()))
-        }
-    }
-}
-
 /// Hook so other subsystems (LSP sync, local history) observe document life-cycle
 /// without `ide-workspace` depending on them.
 ///
 /// Callbacks run synchronously while the document is locked (which keeps them
 /// in version order); they must be quick and must not call back into
-/// [`Documents`] for the same document. Binary and too-large documents are
+/// [`Documents`]: `saved` may run without the project-wide operations lock, and a
+/// thread holding that lock may be waiting for this document. Callbacks for
+/// different documents may run concurrently. Binary and too-large documents are
 /// not reported to observers.
 pub trait DocumentObserver: Send + Sync {
     fn opened(&self, _info: &DocumentInfo) {}
@@ -1287,60 +1248,31 @@ impl Documents {
         self.save_document(doc, true)
     }
 
-    /// Snapshots under `operations`, writes with only the document lock held, then records the save.
+    /// Checks under `operations`, then writes, records the save and notifies observers holding only
+    /// the document lock, so edits of other documents can proceed meanwhile.
     fn save_document(&self, doc: DocId, autosave: bool) -> IdeResult<bool> {
         let slot;
-        let pending;
-        let st;
+        let mut st;
         {
             let _operation = self.operations.lock();
             slot = self.slot(doc)?;
-            let mut locked = slot.lock();
-            if locked.closed {
+            st = slot.lock();
+            if st.closed {
                 return Err(IdeError::not_found(format!("document {doc} is not open")));
             }
             if autosave {
-                self.check_disk_conflict(doc, &mut locked);
-                if locked.dirty && locked.disk_conflict {
+                self.check_disk_conflict(doc, &mut st);
+                if st.dirty && st.disk_conflict {
                     return Ok(false);
                 }
             }
-            if !locked.dirty || locked.uri.is_some() {
+            if !st.dirty || st.uri.is_some() {
                 return Ok(true);
             }
-            pending = PendingSave::capture(&locked)?;
-            st = locked;
         }
         self.wait_save_io_block();
-        let written = pending.write();
-        drop(st);
-        let (mtime, bytes) = written?;
-        self.record_save(doc, &slot, &pending, mtime, &bytes)?;
+        self.write(doc, &mut st)?;
         Ok(true)
-    }
-
-    /// Records stamp, dirty flag and observers after the disk write. Re-takes `operations` first
-    /// so the document lock is acquired in the same order as every other operation.
-    fn record_save(&self, doc: DocId, slot: &Slot, pending: &PendingSave, mtime: f64, bytes: &[u8]) -> IdeResult<()> {
-        let _operation = self.operations.lock();
-        let mut st = slot.lock();
-        if st.closed || st.path != pending.path {
-            return Ok(());
-        }
-        let len = disk_len(&st.path);
-        if st.doc.version() == pending.version {
-            st.synced(mtime, len);
-            self.set_dirty(doc, &mut st, false);
-        } else {
-            st.disk_mtime = mtime;
-            st.disk_len = len;
-        }
-        if pending.observed {
-            for o in self.observers() {
-                o.saved(doc, &pending.path, &pending.text, bytes);
-            }
-        }
-        Ok(())
     }
 
     /// An unsaved buffer whose file another program wrote or deleted: the watcher event may not

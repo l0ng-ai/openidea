@@ -41,6 +41,15 @@ import javax.imageio.ImageIO;
  * ProjectClassLoader, and XML / Compose rendering to PNG.
  */
 public final class BridgeHost {
+    private static final int UI_MODE_TYPE_NORMAL = 0x01;
+    private static final int UI_MODE_NIGHT_NO = 0x10;
+    private static final int UI_MODE_NIGHT_YES = 0x20;
+    private static final long RENDER_WATCHDOG_TIMEOUT_MS = 12_000L;
+
+    private static int uiModeForNight(boolean night) {
+        return UI_MODE_TYPE_NORMAL | (night ? UI_MODE_NIGHT_YES : UI_MODE_NIGHT_NO);
+    }
+
     public static final class RenderOutcome {
         public final Path pngPath;
         public final int width;
@@ -95,6 +104,7 @@ public final class BridgeHost {
     private List<Path> aarResDirs = new ArrayList<>();
     private List<Path> assetDirs = new ArrayList<>();
     private List<Path> classpath = new ArrayList<>();
+    private ProjectClassLoader.FilteredClasspath filteredClasspath;
     private String applicationId = "com.example.preview";
     private RClassRegistry rClassRegistry;
     private ProjectClassLoader projectClassLoader;
@@ -120,13 +130,19 @@ public final class BridgeHost {
             List<Path> classpath,
             String applicationId) throws IOException {
         stopInteractiveSession();
+        boolean wasInitialized = initialized;
         if (!initialized) {
             initBridge(engineDir);
         }
+        List<Path> nextAarResDirs = aarResDirs != null ? new ArrayList<>(aarResDirs) : new ArrayList<>();
+        boolean aarResChanged = this.rClassRegistry == null || !nextAarResDirs.equals(this.aarResDirs);
+        List<Path> nextClasspath = classpath != null ? new ArrayList<>(classpath) : new ArrayList<>();
+        boolean classpathEntriesChanged = this.filteredClasspath == null || !nextClasspath.equals(this.classpath);
+
         this.resDirs = resDirs != null ? new ArrayList<>(resDirs) : new ArrayList<>();
-        this.aarResDirs = aarResDirs != null ? new ArrayList<>(aarResDirs) : new ArrayList<>();
+        this.aarResDirs = nextAarResDirs;
         this.assetDirs = assetDirs != null ? new ArrayList<>(assetDirs) : new ArrayList<>();
-        this.classpath = classpath != null ? new ArrayList<>(classpath) : new ArrayList<>();
+        this.classpath = nextClasspath;
         if (applicationId != null && !applicationId.isBlank()) {
             this.applicationId = applicationId;
         }
@@ -135,11 +151,35 @@ public final class BridgeHost {
                 this.projectClassLoader.close();
             } catch (IOException ignored) {
             }
+            this.projectClassLoader = null;
         }
-        this.rClassRegistry = new RClassRegistry();
-        this.rClassRegistry.indexExplodedAars(this.aarResDirs);
-        this.projectClassLoader = ProjectClassLoader.create(
-                this.classpath, this.rClassRegistry, Bridge.class.getClassLoader());
+        if (wasInitialized) {
+            try {
+                bridge.clearAllCaches(this);
+            } catch (Throwable ignored) {
+            }
+        }
+        if (aarResChanged) {
+            this.rClassRegistry = new RClassRegistry();
+            this.rClassRegistry.indexExplodedAars(this.aarResDirs);
+        }
+        if (classpathEntriesChanged) {
+            this.filteredClasspath = ProjectClassLoader.filterClasspath(this.classpath);
+        }
+    }
+
+    private ProjectClassLoader createScopedClassLoader(ClassLoader parent) throws IOException {
+        if (this.filteredClasspath != null) {
+            return ProjectClassLoader.create(this.filteredClasspath, this.rClassRegistry, parent);
+        }
+        return ProjectClassLoader.create(this.classpath, this.rClassRegistry, parent);
+    }
+
+    private ProjectClassLoader getOrCreateXmlClassLoader() throws IOException {
+        if (this.projectClassLoader == null) {
+            this.projectClassLoader = createScopedClassLoader(Bridge.class.getClassLoader());
+        }
+        return this.projectClassLoader;
     }
 
     private void initBridge(Path engineDir) throws IOException {
@@ -343,12 +383,14 @@ public final class BridgeHost {
                 widthPx,
                 heightPx,
                 densityDpi,
+                night,
                 locale,
                 1.0f,
                 false,
                 false,
                 apiLevel,
-                false);
+                false,
+                getOrCreateXmlClassLoader());
     }
 
     public synchronized RenderOutcome renderCompose(
@@ -374,76 +416,80 @@ public final class BridgeHost {
         ensureConfigured();
         PreviewLayoutLog log = new PreviewLayoutLog();
 
-        if (!ComposeSession.isComposeViewAdapterAvailable(projectClassLoader)) {
-            log.add("error", "MISSING_UI_TOOLING",
-                    "androidx.compose.ui.tooling.ComposeViewAdapter was not found on the variant classpath. "
-                            + "Add debugImplementation(\"androidx.compose.ui:ui-tooling\") to the module.");
-            throw new IllegalStateException(
-                    "MISSING_UI_TOOLING: androidx.compose.ui:ui-tooling is required to render Compose previews.");
+        try (ProjectClassLoader renderClassLoader = createScopedClassLoader(Bridge.class.getClassLoader())) {
+            if (!ComposeSession.isComposeViewAdapterAvailable(renderClassLoader)) {
+                log.add("error", "MISSING_UI_TOOLING",
+                        "androidx.compose.ui.tooling.ComposeViewAdapter was not found on the variant classpath. "
+                                + "Add debugImplementation(\"androidx.compose.ui:ui-tooling\") to the module.");
+                throw new IllegalStateException(
+                        "MISSING_UI_TOOLING: androidx.compose.ui:ui-tooling is required to render Compose previews.");
+            }
+
+            ComposeSession.DeviceSpecOverride specOverride = ComposeSession.parseDeviceSpec(device);
+            int effectiveDensity = densityDpi > 0
+                    ? densityDpi
+                    : (specOverride.densityDpi != null ? specOverride.densityDpi : 420);
+            Integer effectiveWidthDp = widthDp != null ? widthDp : specOverride.widthDp;
+            Integer effectiveHeightDp = heightDp != null ? heightDp : specOverride.heightDp;
+
+            int viewportWidthDp = effectiveWidthDp != null ? effectiveWidthDp : 411;
+            int viewportHeightDp = effectiveHeightDp != null ? effectiveHeightDp : 891;
+            int effectiveWidthPx = Math.max(1, Math.round(viewportWidthDp * effectiveDensity / 160f));
+            int effectiveHeightPx = Math.max(1, Math.round(viewportHeightDp * effectiveDensity / 160f));
+
+            int effectiveParamIndex = ComposeSession.validateParameterProvider(
+                    renderClassLoader, parameterProvider, parameterProviderIndex, log);
+
+            if (wallpaper >= 0) {
+                log.add("info", "WALLPAPER_PREVIEW",
+                        "Wallpaper preset #" + wallpaper + " requested; dynamic wallpaper tinting uses theme defaults.");
+            }
+
+            String language = extractLanguage(locale);
+            FolderConfiguration folderConfig = ResourceSystem.createFolderConfiguration(
+                    effectiveWidthPx, effectiveHeightPx, effectiveDensity, night, locale, apiLevel);
+            String effectiveTheme = (theme != null && !theme.isBlank())
+                    ? theme
+                    : (night ? "@android:style/Theme.Material.NoActionBar" : "@android:style/Theme.Material.Light.NoActionBar");
+            ResourceResolver resolver = resourceSystem.buildResolver(
+                    aarResDirs, resDirs, folderConfig, effectiveTheme, language);
+            resolver.setLogger(log);
+
+            String syntheticXml = ComposeSession.buildSyntheticXml(
+                    fqcn,
+                    method,
+                    effectiveWidthDp,
+                    effectiveHeightDp,
+                    showBackground,
+                    backgroundColor,
+                    showSystemUi,
+                    device,
+                    previewWrapperProvider,
+                    parameterProvider,
+                    effectiveParamIndex);
+            ILayoutPullParser parser = LayoutPullParser.fromXml(
+                    syntheticXml, ResourceNamespace.RES_AUTO, "compose-preview.xml");
+            SessionParams.RenderingMode mode =
+                    ComposeSession.renderingMode(effectiveWidthDp, effectiveHeightDp, showSystemUi);
+
+            return executeRender(
+                    parser,
+                    mode,
+                    resolver,
+                    log,
+                    outPng,
+                    effectiveWidthPx,
+                    effectiveHeightPx,
+                    effectiveDensity,
+                    night,
+                    locale,
+                    fontScale > 0 ? fontScale : 1.0f,
+                    !showBackground && !showSystemUi,
+                    showSystemUi,
+                    apiLevel,
+                    true,
+                    renderClassLoader);
         }
-
-        ComposeSession.DeviceSpecOverride specOverride = ComposeSession.parseDeviceSpec(device);
-        int effectiveDensity = densityDpi > 0
-                ? densityDpi
-                : (specOverride.densityDpi != null ? specOverride.densityDpi : 420);
-        Integer effectiveWidthDp = widthDp != null ? widthDp : specOverride.widthDp;
-        Integer effectiveHeightDp = heightDp != null ? heightDp : specOverride.heightDp;
-
-        int viewportWidthDp = effectiveWidthDp != null ? effectiveWidthDp : 411;
-        int viewportHeightDp = effectiveHeightDp != null ? effectiveHeightDp : 891;
-        int effectiveWidthPx = Math.max(1, Math.round(viewportWidthDp * effectiveDensity / 160f));
-        int effectiveHeightPx = Math.max(1, Math.round(viewportHeightDp * effectiveDensity / 160f));
-
-        int effectiveParamIndex = ComposeSession.validateParameterProvider(
-                projectClassLoader, parameterProvider, parameterProviderIndex, log);
-
-        if (wallpaper >= 0) {
-            log.add("info", "WALLPAPER_PREVIEW",
-                    "Wallpaper preset #" + wallpaper + " requested; dynamic wallpaper tinting uses theme defaults.");
-        }
-
-        String language = extractLanguage(locale);
-        FolderConfiguration folderConfig = ResourceSystem.createFolderConfiguration(
-                effectiveWidthPx, effectiveHeightPx, effectiveDensity, night, locale, apiLevel);
-        String effectiveTheme = (theme != null && !theme.isBlank())
-                ? theme
-                : (night ? "@android:style/Theme.Material.NoActionBar" : "@android:style/Theme.Material.Light.NoActionBar");
-        ResourceResolver resolver = resourceSystem.buildResolver(
-                aarResDirs, resDirs, folderConfig, effectiveTheme, language);
-        resolver.setLogger(log);
-
-        String syntheticXml = ComposeSession.buildSyntheticXml(
-                fqcn,
-                method,
-                effectiveWidthDp,
-                effectiveHeightDp,
-                showBackground,
-                backgroundColor,
-                showSystemUi,
-                device,
-                previewWrapperProvider,
-                parameterProvider,
-                effectiveParamIndex);
-        ILayoutPullParser parser = LayoutPullParser.fromXml(
-                syntheticXml, ResourceNamespace.RES_AUTO, "compose-preview.xml");
-        SessionParams.RenderingMode mode =
-                ComposeSession.renderingMode(effectiveWidthDp, effectiveHeightDp, showSystemUi);
-
-        return executeRender(
-                parser,
-                mode,
-                resolver,
-                log,
-                outPng,
-                effectiveWidthPx,
-                effectiveHeightPx,
-                effectiveDensity,
-                locale,
-                fontScale > 0 ? fontScale : 1.0f,
-                !showBackground && !showSystemUi,
-                showSystemUi,
-                apiLevel,
-                true);
     }
 
     private RenderOutcome executeRender(
@@ -455,12 +501,14 @@ public final class BridgeHost {
             int widthPx,
             int heightPx,
             int densityDpi,
+            boolean night,
             String locale,
             float fontScale,
             boolean transparentBg,
             boolean showSystemUi,
             int apiLevel,
-            boolean isCompose) throws Exception {
+            boolean isCompose,
+            ProjectClassLoader classLoader) throws Exception {
         Density density = ResourceSystem.closestDensity(densityDpi);
         stopInteractiveSession();
         HardwareConfig hw = new HardwareConfig(
@@ -474,122 +522,109 @@ public final class BridgeHost {
                 ScreenRound.NOTROUND,
                 false);
 
-        // A fresh private loader per Compose render: Compose static singletons
-        // (GlobalSnapshotManager, AndroidUiDispatcher.Main) are bound to the loader that first
-        // loaded them, so a new loader gives every render a clean composition and lets the
-        // previous render's Compose classes be collected when the loader closes.
-        ProjectClassLoader renderClassLoader = isCompose
-                ? ProjectClassLoader.create(classpath, rClassRegistry, BridgeHost.class.getClassLoader())
-                : projectClassLoader;
-        try {
-            PreviewLayoutlibCallback callback = new PreviewLayoutlibCallback(
-                    bridge, renderClassLoader, rClassRegistry, log, applicationId);
-            int sdk = apiLevel > 0 ? apiLevel : 35;
-            SessionParams params = new SessionParams(
-                    parser,
-                    renderingMode,
-                    this,
-                    hw,
-                    resolver,
-                    callback,
-                    24,
-                    sdk,
-                    log);
-            params.setAssetRepository(new AssetRepositoryImpl(assetDirs));
-            if (!showSystemUi) {
-                params.setForceNoDecor();
-            }
-            params.setFontScale(fontScale);
-            if (locale != null && !locale.isBlank()) {
-                params.setLocale(locale);
-            }
-            if (transparentBg) {
-                params.setTransparentBackground();
-            }
-            params.setFlag(RenderParamsFlags.FLAG_KEY_DISABLE_BITMAP_CACHING, Boolean.TRUE);
-            if (isCompose) {
-                params.setFlag(RenderParamsFlags.FLAG_DO_NOT_RENDER_ON_CREATE, Boolean.TRUE);
-            }
-
-            RenderCapture capture = runOnRenderThread(() -> {
-                ClassLoader previousTccl = Thread.currentThread().getContextClassLoader();
-                RenderSession session = null;
-                try {
-                    Thread.currentThread().setContextClassLoader(renderClassLoader);
-                    session = bridge.createSession(params);
-                    if (session == null) {
-                        throw new IllegalStateException("Bridge.createSession returned null");
-                    }
-                    Result createResult = session.getResult();
-                    if (createResult != null && !createResult.isSuccess()) {
-                        System.err.println("[preview] createSession status=" + createResult.getStatus()
-                                + " msg=" + createResult.getErrorMessage());
-                        if (createResult.getException() != null) {
-                            createResult.getException().printStackTrace(System.err);
-                        }
-                    }
-                    Result result = isCompose ? ComposeSession.advanceAndRender(session, log) : session.render();
-                    if (result == null || !result.isSuccess()) {
-                        String status = result != null ? String.valueOf(result.getStatus()) : "null";
-                        String msg = result != null ? result.getErrorMessage() : "null result";
-                        Throwable ex = result != null ? result.getException() : null;
-                        if (ex != null) {
-                            ex.printStackTrace(System.err);
-                        }
-                        throw new IllegalStateException("Render failed (status=" + status + "): " + msg, ex);
-                    }
-                    BufferedImage renderedImg = null;
-                    try (RecyclableImage recyclable = session.getRecyclableImage()) {
-                        if (recyclable != null && recyclable.isValid()) {
-                            renderedImg = recyclable.getCopy();
-                        }
-                    }
-                    if (renderedImg == null) {
-                        renderedImg = session.getImage();
-                    }
-                    if (renderedImg == null) {
-                        throw new IllegalStateException("RenderSession returned no image (getRecyclableImage and getImage both null)");
-                    }
-                    List<ComposeSession.InspectViewInfo> viewInfos = isCompose
-                            ? ComposeSession.extractViewInfos(session)
-                            : ComposeSession.extractXmlViewInfos(session);
-                    return new RenderCapture(renderedImg, viewInfos);
-                } finally {
-                    if (session != null) {
-                        try {
-                            session.releaseRender();
-                        } catch (Throwable ignored) {
-                        }
-                        try {
-                            session.dispose();
-                        } catch (Throwable ignored) {
-                        }
-                    }
-                    Thread.currentThread().setContextClassLoader(previousTccl);
-                }
-            });
-
-            BufferedImage image = capture.image;
-            Path absOut = outPng.toAbsolutePath();
-            if (absOut.getParent() != null) {
-                Files.createDirectories(absOut.getParent());
-            }
-            ImageIO.write(image, "PNG", absOut.toFile());
-            return new RenderOutcome(
-                    absOut,
-                    image.getWidth(),
-                    image.getHeight(),
-                    log.snapshot(),
-                    renderClassLoader.getFilteredStubEntries().size(),
-                    capture.viewInfos);
-        } finally {
-            if (isCompose) {
-                try {
-                    renderClassLoader.close();
-                } catch (IOException ignored) {
-                }
-            }
+        PreviewLayoutlibCallback callback = new PreviewLayoutlibCallback(
+                bridge, classLoader, rClassRegistry, log, applicationId);
+        int sdk = apiLevel > 0 ? apiLevel : 35;
+        SessionParams params = new SessionParams(
+                parser,
+                renderingMode,
+                this,
+                hw,
+                resolver,
+                callback,
+                24,
+                sdk,
+                log);
+        params.setAssetRepository(new AssetRepositoryImpl(assetDirs));
+        if (!showSystemUi) {
+            params.setForceNoDecor();
         }
+        params.setFontScale(fontScale);
+        params.setUiMode(uiModeForNight(night));
+        if (locale != null && !locale.isBlank()) {
+            params.setLocale(locale);
+        }
+        if (transparentBg) {
+            params.setTransparentBackground();
+        }
+        params.setFlag(RenderParamsFlags.FLAG_KEY_DISABLE_BITMAP_CACHING, Boolean.TRUE);
+        if (isCompose) {
+            params.setFlag(RenderParamsFlags.FLAG_DO_NOT_RENDER_ON_CREATE, Boolean.TRUE);
+        }
+
+        RenderCapture capture = runOnRenderThread(() -> {
+            ClassLoader previousTccl = Thread.currentThread().getContextClassLoader();
+            RenderSession session = null;
+            RenderWatchdog.begin(RENDER_WATCHDOG_TIMEOUT_MS);
+            try {
+                Thread.currentThread().setContextClassLoader(classLoader);
+                session = bridge.createSession(params);
+                if (session == null) {
+                    throw new IllegalStateException("Bridge.createSession returned null");
+                }
+                Result createResult = session.getResult();
+                if (createResult != null && !createResult.isSuccess()) {
+                    System.err.println("[preview] createSession status=" + createResult.getStatus()
+                            + " msg=" + createResult.getErrorMessage());
+                    if (createResult.getException() != null) {
+                        createResult.getException().printStackTrace(System.err);
+                    }
+                }
+                Result result = isCompose ? ComposeSession.advanceAndRender(session, log) : session.render();
+                if (result == null || !result.isSuccess()) {
+                    String status = result != null ? String.valueOf(result.getStatus()) : "null";
+                    String msg = result != null ? result.getErrorMessage() : "null result";
+                    Throwable ex = result != null ? result.getException() : null;
+                    if (ex != null) {
+                        ex.printStackTrace(System.err);
+                    }
+                    throw new IllegalStateException("Render failed (status=" + status + "): " + msg, ex);
+                }
+                BufferedImage renderedImg = null;
+                try (RecyclableImage recyclable = session.getRecyclableImage()) {
+                    if (recyclable != null && recyclable.isValid()) {
+                        renderedImg = recyclable.getCopy();
+                    }
+                }
+                if (renderedImg == null) {
+                    renderedImg = session.getImage();
+                }
+                if (renderedImg == null) {
+                    throw new IllegalStateException("RenderSession returned no image (getRecyclableImage and getImage both null)");
+                }
+                List<ComposeSession.InspectViewInfo> viewInfos = isCompose
+                        ? ComposeSession.extractViewInfos(session)
+                        : ComposeSession.extractXmlViewInfos(session);
+                return new RenderCapture(renderedImg, viewInfos);
+            } finally {
+                RenderWatchdog.end();
+                if (session != null) {
+                    try {
+                        session.releaseRender();
+                    } catch (Throwable ignored) {
+                    }
+                    try {
+                        session.dispose();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                Thread.currentThread().setContextClassLoader(previousTccl);
+            }
+        });
+
+        BufferedImage image = capture.image;
+        Path absOut = outPng.toAbsolutePath();
+        if (absOut.getParent() != null) {
+            Files.createDirectories(absOut.getParent());
+        }
+        ImageIO.write(image, "PNG", absOut.toFile());
+        return new RenderOutcome(
+                absOut,
+                image.getWidth(),
+                image.getHeight(),
+                log.snapshot(),
+                classLoader.getFilteredStubEntries().size(),
+                capture.viewInfos);
     }
 
     /**
@@ -626,8 +661,7 @@ public final class BridgeHost {
         // Android Studio's ModuleClassLoaderManager.getPrivate()) so Compose static singletons
         // (GlobalSnapshotManager, AndroidUiDispatcher.Main) start clean on every session and
         // release all loaded Compose classes/caches when the session closes.
-        ProjectClassLoader sessionClassLoader = ProjectClassLoader.create(
-                this.classpath, this.rClassRegistry, Bridge.class.getClassLoader());
+        ProjectClassLoader sessionClassLoader = createScopedClassLoader(Bridge.class.getClassLoader());
         boolean loopOwnsLoader = false;
         try {
             if (!ComposeSession.isComposeViewAdapterAvailable(sessionClassLoader)) {
@@ -702,6 +736,7 @@ public final class BridgeHost {
                 params.setForceNoDecor();
             }
             params.setFontScale(fontScale > 0 ? fontScale : 1.0f);
+            params.setUiMode(uiModeForNight(night));
             if (locale != null && !locale.isBlank()) {
                 params.setLocale(locale);
             }

@@ -3,7 +3,7 @@ import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import type { RemoteTarget } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { parseRemoteLocation, recentRemotes, sameTarget, targetName } from "@/platform/remote";
+import { parseRemoteLocation, recentRemotes, sameTarget, targetName, useRemote } from "@/platform/remote";
 import { refreshWindowGroup, reorderedTabs, useWindowGroup } from "@/platform/windowGroups";
 import { dropIndex, Icon, IconButton, registerDropTarget, showContextMenu, startPointerDrag } from "@/ui";
 import { notifications } from "./contributions";
@@ -25,6 +25,7 @@ function resolveTabRemote(root: string | null, remoteHost: string | null | undef
     targetName(parsed.target);
   return {
     kind: parsed.target.kind,
+    hostId: parsed.target.kind === "iroh" ? parsed.target.host : null,
     kindLabel: REMOTE_KIND_LABEL[parsed.target.kind],
     host,
     path: parsed.path,
@@ -55,6 +56,7 @@ function run(work: Promise<unknown>) {
 export function WindowGroupTabs() {
   const tabs = useWindowGroup((state) => state.tabs);
   const hidden = useProject((s) => s.settings?.appearance?.showProjectTabs === false);
+  const irohLink = useRemote((s) => (s.lost === null ? s.irohLink : null));
   const [dragging, setDragging] = useState<string | null>(null);
   const [drop, setDrop] = useState<number | null>(null);
   const tx = useTx();
@@ -151,7 +153,27 @@ export function WindowGroupTabs() {
       >
         {tabs.map((tab, index) => {
           const remote = resolveTabRemote(tab.root, tab.remoteHost);
-          const baseTitle = remote ? `${remote.kindLabel}: ${remote.host} — ${remote.path}` : (tab.root ?? tab.name);
+          const activeIrohLink =
+            !tab.dormant && remote?.kind === "iroh" && irohLink?.hostId === remote.hostId ? irohLink : null;
+          const relayed = Boolean(activeIrohLink && !activeIrohLink.direct);
+          const kindLabel = remote ? (relayed ? tx("P2P (Relay)") : remote.kindLabel) : null;
+          const rttMs = activeIrohLink?.rttMs;
+          const linkDetail = activeIrohLink
+            ? activeIrohLink.direct
+              ? rttMs != null
+                ? tx`Direct P2P, ${rttMs} ms`
+                : tx("Direct P2P")
+              : activeIrohLink.customRelay
+                ? rttMs != null
+                  ? tx`Custom iroh relay, ${rttMs} ms`
+                  : tx("Custom iroh relay")
+                : rttMs != null
+                  ? tx`Public iroh relay, ${rttMs} ms`
+                  : tx("Public iroh relay")
+            : null;
+          const baseTitle = remote
+            ? `${kindLabel}: ${remote.host} — ${remote.path}${linkDetail ? ` (${linkDetail})` : ""}`
+            : (tab.root ?? tab.name);
           const tabTitle = tab.dormant ? `${baseTitle} (${tx("Sleeping")})` : baseTitle;
           return (
             <div
@@ -253,10 +275,14 @@ export function WindowGroupTabs() {
                 {tab.dormant && <Icon name="moon" size={12} className={styles.dormantIcon} />}
                 <span className={styles.name}>{tab.name}</span>
                 {remote && (
-                  <span className={styles.remoteChip} data-remote-kind={remote.kind}>
+                  <span
+                    className={`${styles.remoteChip} ${relayed ? styles.remoteChipRelayed : ""}`}
+                    data-remote-kind={remote.kind}
+                    data-remote-relayed={relayed ? "" : undefined}
+                  >
                     <Icon name={remote.kind === "iroh" ? "p2p" : "remote"} size={12} />
                     <span className={styles.remoteHost}>
-                      {remote.kindLabel} · {remote.host}
+                      {kindLabel} · {remote.host}
                     </span>
                   </span>
                 )}

@@ -2296,6 +2296,8 @@ export const commands = {
 	 *  which new windows open in before their page loads.
 	 */
 	pluginSetThemeFrame: (color: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_set_theme_frame", { color })),
+	/**  The light/dark appearance of the active theme that plugin code reads with `ui.appearance()`. */
+	pluginSetUiAppearance: (appearance: Appearance) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_set_ui_appearance", { appearance })),
 	/**  The UI language (BCP 47) that plugin code reads with `ui.locale()`. */
 	pluginSetUiLocale: (tag: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_set_ui_locale", { tag })),
 	/**  Writes a package the UI generated (an imported theme); returns the folder for the install page. */
@@ -6974,6 +6976,9 @@ export type AppMetrics = {
 	 */
 	memory: ProcessMemory[],
 };
+
+/**  Whether the IDE window is light or dark, as `ui.appearance()` reports it. */
+export type Appearance = "light" | "dark";
 
 export type AppearanceSettings = AppearanceSettings_Serialize | AppearanceSettings_Deserialize;
 

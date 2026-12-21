@@ -5607,6 +5607,7 @@
   "Install Git LFS…": "安装 Git LFS…",
   "Install GitHub CLI": "安装 GitHub CLI",
   "Install GitHub CLI (`gh`) to switch between multiple GitHub accounts.": "安装 GitHub CLI（`gh`）以在多个 GitHub 账户之间切换。",
+  "Install Gleam (https://gleam.run/getting-started/installing/)": "请安装 Gleam（https://gleam.run/getting-started/installing/）",
   "Install Go: https://go.dev/dl/": "请安装 Go: https://go.dev/dl/",
   "Install IDE Copy": "安装到 IDE",
   "Install ILSpy": "安装 ILSpy",
@@ -14686,8 +14687,14 @@
   "OpenIDEA will ask before starting a server. Nothing is installed automatically.": "OpenIDEA 会在启动服务器前询问，不会自动安装任何软件。",
   "OpenIDEA will unpair this phone and clear the connection’s history and pins. Files on the host won’t change.": "OpenIDEA 将取消此手机与主机的配对，并清除此连接的历史记录和置顶项。主机上的文件不会更改。",
   "Opening {name} on {hostName}…": "正在打开 {hostName} 上的 {name}…",
+  "Custom iroh relay": "自定义 iroh 中继",
+  "Custom iroh relay, {rttMs} ms": "自定义 iroh 中继，{rttMs} ms",
+  "Direct P2P": "直连 P2P",
+  "Direct P2P, {rttMs} ms": "直连 P2P，{rttMs} ms",
   "P2P (Direct)": "P2P（直连）",
   "P2P (Relay)": "P2P（中继）",
+  "Public iroh relay": "公共 iroh 中继",
+  "Public iroh relay, {rttMs} ms": "公共 iroh 中继，{rttMs} ms",
   "P2P uses iroh. The connection is encrypted, even when it uses a relay.": "P2P 使用 iroh。即使通过中继，连接也会加密。",
   "Pair a desktop over P2P to open its remote projects.": "请先通过 P2P 与桌面端配对，再打开它的远程项目。",
   "Parent Directory": "上级目录",
@@ -15032,5 +15039,7 @@
   "No sessions on this machine": "没有此计算机上的会话",
   "Oldest first": "最早优先",
   "Sessions to list": "要列出的会话",
-  "Sort sessions": "将会话排序"
+  "Sort sessions": "将会话排序",
+  "revision {revision}": "修订 {revision}",
+  "revisions {list}": "修订 {list}"
 }

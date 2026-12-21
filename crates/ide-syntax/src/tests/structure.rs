@@ -272,6 +272,7 @@ fn expression_at_across_languages() {
         ("cpp", "int f(int a) {\n  int b = g(a) + 1;\n  return b;\n}\n", "g(a)", "call_expression"),
         ("zig", "fn f(a: u32) u32 {\n    const b = g(a) + 1;\n    return b;\n}\n", "g(a)", "call_expression"),
         ("elixir", "def f(a) do\n  b = g(a) + 1\n  b\nend\n", "g(a)", "call"),
+        ("gleam", "fn f(a) {\n  let b = g(a) + 1\n  b\n}\n", "g(a)", "function_call"),
     ];
     for (language, src, sel, kind) in cases {
         let l = lang(language);
@@ -282,6 +283,16 @@ fn expression_at_across_languages() {
         assert!(e.statement.is_some(), "{language}: no statement: {e:?}");
         assert!(e.block.is_some(), "{language}: no block");
     }
+}
+
+#[test]
+fn gleam_caret_in_a_qualified_call_offers_the_call_within_its_statement() {
+    let src = "fn f(left, rows) {\n  let columns = list.append(left, list.drop(rows, 1))\n  columns\n}\n";
+    let e =
+        service().expression_at(&snap(&lang("gleam"), src), Range::point(span(src, "drop").start), &none()).unwrap();
+    let ranges: Vec<Range> = e.candidates.iter().map(|c| c.range).collect();
+    assert!(ranges.contains(&span(src, "list.drop(rows, 1)")), "{e:?}");
+    assert_eq!(ranges.last(), Some(&span(src, "list.append(left, list.drop(rows, 1))")), "{e:?}");
 }
 
 #[test]

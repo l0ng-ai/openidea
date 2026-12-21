@@ -988,6 +988,8 @@ export function ShelfPanel() {
       onKeyDown={(e) => {
         if (e.defaultPrevented || e.altKey || e.ctrlKey || !current) return;
         if (e.key !== "Delete" && !(e.key === "Backspace" && e.metaKey)) return;
+        // Only the tree's selection; the diff preview and toolbar keep their own keys.
+        if (!(e.target instanceof Element) || !e.target.closest('[role="tree"]')) return;
         e.preventDefault();
         void executeAction("vcs.shelf.delete", { id: current.entry.id, path: current.path });
       }}

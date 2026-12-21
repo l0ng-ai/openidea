@@ -330,9 +330,12 @@ public final class ComposeSession {
             long elapsed = frame * frameStepNanos;
             session.setSystemTimeNanos(bootNanos + elapsed);
             session.setElapsedFrameTimeNanos(elapsed);
-            session.executeCallbacks(bootNanos + elapsed);
+            boolean hasMoreCallbacks = session.executeCallbacks(bootNanos + elapsed);
             lastResult = session.render();
-            if (lastResult != null && !lastResult.isSuccess()) {
+            if (lastResult == null || !lastResult.isSuccess()) {
+                break;
+            }
+            if (frame >= 1 && !hasMoreCallbacks) {
                 break;
             }
         }

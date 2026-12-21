@@ -128,13 +128,27 @@ Verified on Windows x64 (JDK 21, `fixtures/android-compose-app` `GreetingPreview
 
 ---
 
-## 5. Build & CLI PoC Usage
+## 5. Reproducible Jar Build & CLI PoC Usage
 
-Build the committed helper jar (requires JDK 21+):
+### 5.1 Reproducible build & verification of `openidea-android-preview.jar`
+
+`java/android-preview/openidea-android-preview.jar` is a thin, deterministic helper JAR built solely from the Java sources in `java/android-preview/src/` (no third-party classes are shaded or bundled; all runtime dependencies live in the user's downloaded engine directory and are verified by SHA-256).
+
+Build (or verify) from source with any JDK 21+ (`JAVA_HOME` is respected when set):
 
 ```sh
 python3 java/android-preview/build.py --engine-dir <engine-dir> --fetch
 ```
+
+What `build.py` guarantees for reproducible auditing:
+
+1. **Pinned compile classpath**: verifies all 16 jars listed in `java/android-preview/build-dependencies.sha256` against their exact SHA-256 digests before invoking `javac` (`--fetch` downloads any missing jars from Google Maven / Maven Central).
+2. **Deterministic compilation**: compiles sorted `src/**/*.java` files with `javac --release 21 -encoding UTF-8 -g -proc:none`.
+3. **Deterministic JAR packaging**: writes `META-INF/MANIFEST.MF` (`Main-Class: ai.openidea.android.preview.Main`) followed by sorted `ai/openidea/android/preview/*.class` entries with a fixed ZIP timestamp (`2026-01-01 00:00:00`), so rebuilding from the same source tree yields byte-identical `.class` entries.
+
+Runtime launch flags are mirrored line-for-line in `crates/ide-android-preview/src/jdk.rs::PREVIEW_JVM_ARGS` (see Section 2).
+
+### 5.2 CLI PoC usage
 
 Render an XML layout (`fixtures/android-app` `activity_main.xml`):
 

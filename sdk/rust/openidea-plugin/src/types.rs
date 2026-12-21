@@ -58,6 +58,14 @@ pub enum LogLevel {
     Error,
 }
 
+/// Whether the IDE window is light or dark, from [`crate::host::appearance`] (API 1.26).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Appearance {
+    #[default]
+    Light,
+    Dark,
+}
+
 /// Severity of [`crate::host::notify`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotificationLevel {
@@ -126,6 +134,17 @@ impl Document {
         let end = crate::text::offset(&self.text, range.end)?;
         self.text.get(start.min(end)..end.max(start))
     }
+}
+
+/// A snapshot of the running call's time limits in whole milliseconds (API 1.26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallBudget {
+    /// Time left for the answer after queueing. `None` means the caller waits
+    /// for the whole call, while `Some(0)` means less than a millisecond remains.
+    pub answer_ms: Option<u32>,
+    /// Time until interruption, including any task renewals so far and
+    /// limited by the caller's hard deadline, if any.
+    pub interrupt_ms: u32,
 }
 
 /// What `activate` receives.

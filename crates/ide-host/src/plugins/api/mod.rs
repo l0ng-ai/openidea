@@ -1151,6 +1151,8 @@ pub(super) struct Shared {
     pub registry: Arc<ide_extension::ExtensionRegistry>,
     /// The UI language the windows report (BCP 47).
     pub locale: RwLock<String>,
+    /// The light/dark appearance of the windows' theme.
+    pub appearance: RwLock<ide_plugin::Appearance>,
     /// Active HTTP Client environment per window: window -> (file_path -> env_name, plus "" -> last active).
     pub http_environments: RwLock<HashMap<String, HashMap<String, String>>>,
     /// (plugin, window) → the log tabs its code opened there, oldest first:
@@ -1203,6 +1205,7 @@ impl Shared {
             ui,
             registry,
             locale: RwLock::new("en".into()),
+            appearance: RwLock::default(),
             http_environments: RwLock::default(),
             sink: sink.clone(),
             websockets: super::websocket::WebSocketHub::new(sink.clone()),
@@ -4305,6 +4308,10 @@ impl HostApi for PluginApi {
         self.shared.websockets.send(self.id(), connection, bytes).map_err(HostError::Failed)
     }
 
+    fn websocket_send_text(&self, connection: u64, text: String) -> Result<(), HostError> {
+        self.shared.websockets.send_text(self.id(), connection, text).map_err(HostError::Failed)
+    }
+
     fn websocket_drain(&self, connection: u64, limit: usize) -> Result<ide_plugin::WebSocketBatch, HostError> {
         self.shared.websockets.drain(self.id(), connection, limit).map_err(HostError::Invalid)
     }
@@ -5099,6 +5106,10 @@ impl HostApi for PluginApi {
 
     fn locale(&self) -> String {
         self.shared.locale.read().clone()
+    }
+
+    fn appearance(&self) -> ide_plugin::Appearance {
+        *self.shared.appearance.read()
     }
 
     fn http_environment(&self, client: Option<&str>, path: Option<&str>) -> Option<String> {
