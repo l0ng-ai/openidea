@@ -1622,7 +1622,7 @@ pub fn configure_server_with_trust(
     if name == "gopls" {
         let mut build = crate::go::build_settings(&s.languages.go.build_tags);
         let module_env = crate::go::module_environment(server_root, &s.languages.go.modules);
-        for (key, value) in module_env {
+        for (key, value) in &module_env {
             build["env"][key] = json!(value);
         }
         if s.languages.go.gofumpt {
@@ -1642,7 +1642,23 @@ pub fn configure_server_with_trust(
         }
         merge(&mut settings, build);
         cfg.settings = Some(settings);
-        if let Some(goroot) = goroot(root, s) {
+        let sdk = goroot(root, s).or_else(|| {
+            if !trusted {
+                return None;
+            }
+            let mut env = cfg.env.clone();
+            let server = s.language_servers.get(name);
+            if let Some(server) = server {
+                env.extend(server.env.clone());
+            }
+            for options in [cfg.settings.as_ref(), server.and_then(|ls| ls.settings.as_ref())].into_iter().flatten() {
+                if let Some(values) = options.get("env").and_then(Value::as_object) {
+                    env.extend(values.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))));
+                }
+            }
+            crate::go::server_compiler(server_root, &env)
+        });
+        if let Some(goroot) = sdk {
             path_dirs.push(goroot.join("bin"));
             cfg.env.insert("GOROOT".into(), goroot.to_string_lossy().into_owned());
         }

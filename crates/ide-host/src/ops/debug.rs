@@ -105,12 +105,28 @@ pub async fn debug_start(host: &Host, window: &str, mut config: LaunchConfig) ->
             .await?;
     }
     if config.adapter == "delve" && config.request == "launch" {
-        let root = host.project(window).map(|p| p.root.clone()).unwrap_or_default();
+        let root = project.root.clone();
         let settings = settings.clone();
+        let token = cancel.clone();
         config = host
             .blocking(move || {
                 ide_sdk::go::prepare_debug_compiler(&mut config.env, &config.extra_json)?;
                 ide_sdk::go::configure_environment(&root, &settings, &mut config.env);
+                let cwd = config.cwd.as_deref().unwrap_or(&root);
+                if let Some(dlv) = ide_sdk::apply::tool_command(cwd, &settings, "dlv")
+                    .or_else(|| ide_dap::adapter::resolve_binary("dlv", cwd))
+                {
+                    ide_sdk::go::match_debug_compiler(
+                        &root,
+                        &mut config.env,
+                        config.extra_json.as_deref(),
+                        &dlv,
+                        &token,
+                    );
+                }
+                if token.is_cancelled() {
+                    return Err(ide_core::IdeError::cancelled());
+                }
                 ide_sdk::go::apply_to_debug(
                     &mut config.env,
                     &mut config.program,

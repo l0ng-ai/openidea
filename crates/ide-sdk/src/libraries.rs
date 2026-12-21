@@ -1632,12 +1632,13 @@ fn go_groups(root: &Path, project: &Path, s: &Settings, cancel: &CancellationTok
     files.extend([root.join("go.work.sum"), root.join("vendor/modules.txt")]);
     let g = &s.languages.go;
     cached_cancellable(root, "go", serde_json::to_string(g).unwrap_or_default(), &files, cancel, || {
-        let goroot = crate::apply::goroot(root, s);
+        let mut module_env = crate::go::module_environment(root, &g.modules);
+        crate::go::use_workspace(project, root, &mut module_env);
+        let goroot = crate::apply::goroot(root, s).or_else(|| crate::go::project_compiler(root, &module_env));
         let Some(go) = tool(goroot.as_ref().map(|r| r.join("bin")), "go") else { return Vec::new() };
         let goroot_s = goroot.as_ref().map(|p| p.to_string_lossy().into_owned());
         let gopath = crate::apply::setting_path(root, &g.gopath).map(|p| p.to_string_lossy().into_owned());
         // Never download modules or toolchains just to list libraries.
-        let module_env = crate::go::module_environment(root, &g.modules);
         let mut env: Vec<(&str, &str)> = module_env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         // Listing libraries must stay offline even when module commands use a proxy.
         env.extend([("GOPROXY", "off"), ("GOTOOLCHAIN", "local")]);

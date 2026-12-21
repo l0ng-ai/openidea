@@ -369,9 +369,18 @@ fn prepare_plan(mut plan: compile::BuildPlan, root: &Path, settings: &Settings) 
             extras: Default::default(),
         };
         config.extras.module = Some(ide_core::ipc_path::to_ipc(&step.cwd));
+        // go_steps sets a default workspace for out-of-tree members. Keep explicit overrides.
+        if kind == "go"
+            && config.env.contains_key("GOWORK")
+            && (settings.languages.go.modules.env.get("GOWORK").is_some_and(|v| !v.trim().is_empty())
+                || ide_core::process::host_var_os_in(&step.cwd, "GOWORK").is_some())
+        {
+            config.env.remove("GOWORK");
+        }
         ide_sdk::apply::apply_to_run_configs(std::slice::from_mut(&mut config), root, settings);
         if kind == "go" {
             config.extras.params.insert("useTags".into(), "true".into());
+            ide_sdk::go::match_run_compiler(root, &step.cwd, &mut config);
             ide_sdk::go::apply_to_run(&mut config, &settings.languages.go.build_tags);
         }
         step.program = config.command;
