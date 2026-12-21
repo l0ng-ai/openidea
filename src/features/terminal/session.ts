@@ -297,6 +297,13 @@ function endPty(id: number, how: Dispose, desktop = false) {
   }
 }
 
+export interface TerminalFontZoomState {
+  size: number;
+  offset: number;
+}
+
+let activeTerminalZoomIndicator: { session: TerminalSession; dismiss: () => void } | null = null;
+
 export class TerminalSession {
   readonly key: string;
   readonly host: HTMLDivElement;
@@ -305,6 +312,7 @@ export class TerminalSession {
   private readonly searchAddon = new SearchAddon({ highlightLimit: 2000 });
   private searchDecorations: ISearchOptions["decorations"] | null = null;
   private readonly searchListeners = new Set<(r: TerminalSearchResult) => void>();
+  private readonly fontZoomListeners = new Set<(zoom: TerminalFontZoomState | null) => void>();
   private selectingSearchMatch = false;
   private searchSelection = false;
   private readonly linkHighlights: LinkHighlightController;
@@ -655,6 +663,8 @@ export class TerminalSession {
   /** Steps this terminal tab's font size by `delta` px (or resets to 0 when `delta === 0`). */
   stepFontSize(delta: number) {
     const base = fontFor(workflowSettings().terminal).size;
+    const beforeSize = this.term.options.fontSize;
+    const beforeZoom = this.fontZoom;
     if (delta === 0) {
       this.fontZoom = 0;
     } else {
@@ -666,6 +676,32 @@ export class TerminalSession {
       this.term.options.fontSize = targetSize;
       this.refit();
     }
+    if (delta === 0) {
+      this.emitFontZoom(null);
+    } else if (this.term.options.fontSize !== beforeSize || this.fontZoom !== beforeZoom) {
+      if (activeTerminalZoomIndicator && activeTerminalZoomIndicator.session !== this) {
+        activeTerminalZoomIndicator.dismiss();
+      }
+      activeTerminalZoomIndicator = { session: this, dismiss: () => this.emitFontZoom(null) };
+      this.emitFontZoom({ size: targetSize, offset: this.fontZoom });
+    }
+  }
+
+  onFontZoom(listener: (zoom: TerminalFontZoomState | null) => void): () => void {
+    this.fontZoomListeners.add(listener);
+    return () => {
+      this.fontZoomListeners.delete(listener);
+      if (this.fontZoomListeners.size === 0 && activeTerminalZoomIndicator?.session === this) {
+        activeTerminalZoomIndicator = null;
+      }
+    };
+  }
+
+  private emitFontZoom(state: TerminalFontZoomState | null) {
+    if (state === null && activeTerminalZoomIndicator?.session === this) {
+      activeTerminalZoomIndicator = null;
+    }
+    for (const listener of this.fontZoomListeners) listener(state);
   }
 
   get state(): SessionSnapshot {
@@ -1347,6 +1383,8 @@ export class TerminalSession {
     // A session with an owner (`onExit`) is ended by that owner.
     if (this.ptyId !== null && !this.opts.command?.onExit) endPty(this.ptyId, kill, this.desktopPty);
     this.ptyId = null;
+    this.emitFontZoom(null);
+    this.fontZoomListeners.clear();
     this.disposables.forEach((d) => d.dispose());
     this.term.dispose();
     this.host.remove();

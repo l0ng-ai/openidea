@@ -31,6 +31,7 @@ import { DEFAULT_WORKFLOW, TERMINAL_MAX_FPS_OPTIONS } from "@/platform/workflowS
 import { AGENT_IDLE_RELEASE_LIMITS } from "@/platform/agentSettings";
 import { DEFAULT_SETTINGS } from "../model/schema";
 import { updateWebSettings, useWebSettings } from "@/features/web/settings";
+import { useSettingsPageFocus } from "@/workbench/contributions";
 
 export const TOOLS_GROUP = "Tools";
 
@@ -304,6 +305,9 @@ function TerminalOptions() {
 }
 
 function TerminalFont() {
+  const sectionRef = useRef<HTMLDivElement>(null);
+  const focusTimers = useRef<{ raf: number; timeout: number } | null>(null);
+  const { focus, consume } = useSettingsPageFocus();
   const [useEditor, setUseEditor] = useSetting<boolean>("terminal.useEditorFont");
   const [family, setFamily] = useSetting<string>("terminal.fontFamily");
   const [size, setSize] = useSetting<number>("terminal.fontSize");
@@ -319,8 +323,43 @@ function TerminalFont() {
   const monoMatched = useLabelMatch("Show only monospaced fonts");
   const [monoSetting, setMonoOnly] = useSetting<boolean>("editor.onlyMonospacedFonts");
   const monoOnly = monoSetting !== false;
+
+  useEffect(() => {
+    return () => {
+      if (!focusTimers.current) return;
+      cancelAnimationFrame(focusTimers.current.raf);
+      window.clearTimeout(focusTimers.current.timeout);
+      focusTimers.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (focus !== "font") return;
+    const section = sectionRef.current;
+    if (!section) return;
+    consume();
+    if (focusTimers.current) {
+      cancelAnimationFrame(focusTimers.current.raf);
+      window.clearTimeout(focusTimers.current.timeout);
+    }
+    const highlightClass = terminalStyles.focusedSection;
+    if (highlightClass) section.classList.add(highlightClass);
+    section.scrollIntoView({ block: "center", inline: "nearest" });
+    const raf = requestAnimationFrame(() => {
+      const target = useEditor
+        ? section.querySelector<HTMLElement>('input[type="checkbox"]:not(:disabled)')
+        : section.querySelector<HTMLElement>("[data-terminal-font-size] input:not(:disabled)");
+      target?.focus({ preventScroll: true });
+    });
+    const timeout = window.setTimeout(() => {
+      if (highlightClass) section.classList.remove(highlightClass);
+      focusTimers.current = null;
+    }, 2200);
+    focusTimers.current = { raf, timeout };
+  }, [focus, consume, useEditor]);
+
   return (
-    <>
+    <div ref={sectionRef}>
       <div className={clsx(styles.inlineRow, matched && styles.matched)}>
         <Checkbox checked={useEditor} onChange={setUseEditor} label={<SearchLabel text="Use editor font" />} />
         <span className={styles.note}>
@@ -362,17 +401,19 @@ function TerminalFont() {
         </Row>
       </div>
       <div className={terminalStyles.metrics}>
-        <Row label="Size" disabled={useEditor}>
-          <NumberInput
-            value={useEditor ? editorSize : size}
-            onChange={setSize}
-            {...L.terminalFontSize}
-            step={1}
-            unit="px"
-            disabled={useEditor}
-            aria-label="Terminal font size"
-          />
-        </Row>
+        <div data-terminal-font-size="">
+          <Row label="Size" disabled={useEditor}>
+            <NumberInput
+              value={useEditor ? editorSize : size}
+              onChange={setSize}
+              {...L.terminalFontSize}
+              step={1}
+              unit="px"
+              disabled={useEditor}
+              aria-label="Terminal font size"
+            />
+          </Row>
+        </div>
         <Row label="Line height">
           <NumberInput
             value={lineHeight}
@@ -392,7 +433,7 @@ function TerminalFont() {
           />
         </Row>
       </div>
-    </>
+    </div>
   );
 }
 
