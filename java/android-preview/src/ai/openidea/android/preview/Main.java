@@ -82,18 +82,6 @@ public final class Main {
                                     readInt(cfg, "apiLevel", 35));
                             emitJson(out, outcomeJson(id, outcome));
                         }
-                        case "list_compose_previews" -> {
-                            List<Path> classDirs = readPaths(req, "classDirs");
-                            List<Path> extraCp = readPaths(req, "classpath");
-                            String sourceFileStr = readString(req, "sourceFile", null);
-                            Path sourceFile = (sourceFileStr != null && !sourceFileStr.isBlank())
-                                    ? Path.of(sourceFileStr)
-                                    : null;
-                            String expectedPackage = readString(req, "expectedPackage", null);
-                            List<PreviewClassScanner.DiscoveredPreview> previews =
-                                    host.listComposePreviews(classDirs, extraCp, sourceFile, expectedPackage);
-                            emitJson(out, previewsJson(id, previews));
-                        }
                         case "render_compose" -> {
                             String fqcn = req.get("fqcn").getAsString();
                             String method = req.get("method").getAsString();
@@ -270,12 +258,9 @@ public final class Main {
         String previewWrapperProvider = null;
         String parameterProvider = null;
         int parameterProviderIndex = 0;
-        Path sourceFile = null;
-        String expectedPackage = null;
         float fontScale = 1.0f;
         Integer tapX = null;
         Integer tapY = null;
-        List<Path> classDirs = new ArrayList<>();
         List<Path> resDirs = new ArrayList<>();
         List<Path> aarResDirs = new ArrayList<>();
         List<Path> assetDirs = new ArrayList<>();
@@ -311,9 +296,6 @@ public final class Main {
                 case "--font-scale" -> fontScale = Float.parseFloat(nextArg(args, ++i, flag));
                 case "--tap-x" -> tapX = Integer.valueOf(nextArg(args, ++i, flag));
                 case "--tap-y" -> tapY = Integer.valueOf(nextArg(args, ++i, flag));
-                case "--class-dir" -> classDirs.add(Path.of(nextArg(args, ++i, flag)));
-                case "--source-file" -> sourceFile = Path.of(nextArg(args, ++i, flag));
-                case "--expected-package" -> expectedPackage = nextArg(args, ++i, flag);
                 case "--res-dir" -> resDirs.add(Path.of(nextArg(args, ++i, flag)));
                 case "--aar-res-dir" -> aarResDirs.add(Path.of(nextArg(args, ++i, flag)));
                 case "--asset-dir" -> assetDirs.add(Path.of(nextArg(args, ++i, flag)));
@@ -344,15 +326,9 @@ public final class Main {
             }
         }
 
-        if ("list-previews".equals(mode)) {
-            List<PreviewClassScanner.DiscoveredPreview> previews =
-                    PreviewClassScanner.scan(classDirs, classpath, sourceFile, expectedPackage);
-            emitJson(out, previewsJson(1, previews));
-            return;
-        }
         if (mode == null || engineDir == null || outPng == null) {
             throw new IllegalArgumentException(
-                    "Required flags: --mode <xml|compose|list-previews> --engine-dir <dir> --out <png>");
+                    "Required flags: --mode <xml|compose> --engine-dir <dir> --out <png>");
         }
 
         BridgeHost host = new BridgeHost();
@@ -421,57 +397,6 @@ public final class Main {
             throw new IllegalArgumentException("Missing value for " + flag);
         }
         return args[index];
-    }
-
-    private static JsonObject previewsJson(long id, List<PreviewClassScanner.DiscoveredPreview> previews) {
-        JsonObject resp = new JsonObject();
-        resp.addProperty("id", id);
-        resp.addProperty("ok", true);
-        JsonArray arr = new JsonArray();
-        for (PreviewClassScanner.DiscoveredPreview p : previews) {
-            JsonObject item = new JsonObject();
-            item.addProperty("id", p.id);
-            item.addProperty("fqcn", p.fqcn);
-            item.addProperty("method", p.method);
-            item.addProperty("displayName", p.displayName);
-            item.addProperty("name", p.spec.name);
-            item.addProperty("group", p.spec.group);
-            item.addProperty("apiLevel", p.spec.apiLevel);
-            if (p.spec.widthDp != null) {
-                item.addProperty("widthDp", p.spec.widthDp);
-            }
-            if (p.spec.heightDp != null) {
-                item.addProperty("heightDp", p.spec.heightDp);
-            }
-            item.addProperty("locale", p.spec.locale);
-            item.addProperty("fontScale", p.spec.fontScale);
-            item.addProperty("showSystemUi", p.spec.showSystemUi);
-            item.addProperty("showBackground", p.spec.showBackground);
-            if (p.spec.backgroundColor != null) {
-                item.addProperty("backgroundColor", p.spec.backgroundColor);
-            }
-            item.addProperty("uiMode", p.spec.uiMode);
-            item.addProperty("night", p.spec.night);
-            item.addProperty("device", p.spec.device);
-            item.addProperty("wallpaper", p.spec.wallpaper);
-            if (p.previewWrapperProvider != null) {
-                item.addProperty("previewWrapperProvider", p.previewWrapperProvider);
-            }
-            if (p.parameterProvider != null) {
-                item.addProperty("parameterProvider", p.parameterProvider);
-            }
-            if (p.parameterLimit != null) {
-                item.addProperty("parameterLimit", p.parameterLimit);
-            }
-            item.addProperty("parameterCount", p.parameterCount);
-            if (p.sourceFile != null) {
-                item.addProperty("sourceFile", p.sourceFile);
-            }
-            item.addProperty("lineNumber", p.lineNumber);
-            arr.add(item);
-        }
-        resp.add("previews", arr);
-        return resp;
     }
 
     private static JsonObject outcomeJson(long id, BridgeHost.RenderOutcome outcome) {

@@ -36,6 +36,10 @@ The notification and the Android settings page both show the `sdkmanager` comman
 
 Gradle runs on the JDK chosen in **Settings › Build, Execution, Deployment › Gradle › Gradle JVM**. It is used for the Gradle sync, tasks, run configurations and tests, and an explicit `JAVA_HOME` in a run configuration takes precedence. Choose a JDK that your Android Gradle plugin supports; AGP 8 needs JDK 17 or newer. How OpenIDEA finds and downloads JDKs, and which JDK the language servers use, is described under [JDK detection](/en/languages/java#jdk-detection) in the Java and Kotlin guide.
 
+## Create a project
+
+**File › New Project › Android** (under Kotlin) creates an app like Android Studio's **Empty Activity** template: one `app` module with a Jetpack Compose `MainActivity`, a Material 3 theme, Gradle Kotlin DSL build scripts with a version catalog (`gradle/libs.versions.toml`) and the Gradle wrapper. Choose the **Package name** (also the application ID; at least two segments, each starting with a letter, and no Java or Kotlin keyword), the **Minimum SDK** (API 24 to 37; Jetpack Compose needs at least 24) and the JDK Gradle runs on (17 or later). The wrapper is generated with the `gradle` on your `PATH`; without one, the step is skipped with a note, and running `gradle wrapper` in the project later adds it. The first build downloads the compile SDK platform when it is missing.
+
 ## Open a project
 
 Open the project folder (the one with `settings.gradle(.kts)`). OpenIDEA imports it like any Gradle project; the **Gradle** tool window has the tasks and **Reload All Gradle Projects**, see [Build tools](/en/guide/build-tools#gradle). The Gradle sync also reports the Android modules, and it runs again after the build scripts change and you load the changes.

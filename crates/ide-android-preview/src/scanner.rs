@@ -1,6 +1,6 @@
 //! Pure-Rust JVM `.class` bytecode scanner for Jetpack Compose `@Preview` discovery.
 //!
-//! Mirrors `PreviewClassScanner.java` without spawning a JVM worker:
+//! Discovers `@Preview` / Multipreview entries in-process without spawning a JVM worker:
 //! - Parses JVM class files directly (constant pool, `SourceFile`, `LineNumberTable`,
 //!   `RuntimeVisibleAnnotations`, `RuntimeInvisibleAnnotations`, and parameter annotations)
 //! - Expands repeatable `@Preview` (`@Preview$Container`) and built-in/custom Multipreview

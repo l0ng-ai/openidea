@@ -21,6 +21,7 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
@@ -203,12 +204,14 @@ fn attach(
     });
     let codex = connect_codex(Arc::new(CodexEvents(Arc::downgrade(&shim))))?;
     let _ = shim.codex.set(codex.clone());
-    let ours = super::serve(shim.clone(), client);
+    let pid = Arc::new(AtomicU32::new(codex.pid().unwrap_or(0)));
+    let ours = super::serve_with_pid(shim.clone(), client, pid.clone());
     let to_client = shim.client.get().cloned().expect("serve attaches the client");
     {
-        let (shim, codex, to_client) = (shim.clone(), codex.clone(), to_client.clone());
+        let (shim, codex, to_client, pid) = (shim.clone(), codex.clone(), to_client.clone(), pid);
         tokio::spawn(async move {
             codex.closed().await;
+            pid.store(0, Ordering::Release);
             shim.codex_gone();
             // Answers already on their way (the turn that just ended) go out first.
             tokio::time::sleep(EXIT_GRACE).await;

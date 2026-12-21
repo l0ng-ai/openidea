@@ -3539,14 +3539,11 @@ impl HostApi for PluginApi {
                 let Some(decl) = decls.first().map(|i| &i.decl) else {
                     return Err(HostError::NotFound("the plugin declares no [contributes.settings]".into()));
                 };
-                if let Some(page) = &page {
-                    let pages = decl.get("pages").and_then(|p| p.as_array());
-                    if !pages.is_some_and(|ps| ps.iter().any(|p| p.get("id").and_then(|id| id.as_str()) == Some(page)))
-                    {
-                        return Err(HostError::NotFound(format!("the plugin declares no settings page {page:?}")));
-                    }
-                }
-                (page, false)
+                let resolved = match page {
+                    None => None,
+                    Some(raw) => Some(resolve_settings_page_target(decl, &raw)?),
+                };
+                (resolved, false)
             }
         };
         self.shared
@@ -5673,6 +5670,55 @@ fn flatten_outline_symbols(
     }
 }
 
+fn has_setting_key(properties: Option<&serde_json::Value>, key: &str) -> bool {
+    properties
+        .and_then(|p| p.as_array())
+        .is_some_and(|props| props.iter().any(|p| p.get("key").and_then(|k| k.as_str()) == Some(key)))
+}
+
+/// Validates and normalizes `settings.open(page)` targets:
+/// - `"<page>"`: a declared `[[contributes.settings.pages]]` id.
+/// - `"#<key>"`: a declared setting key on a single-page plugin, or resolved to the sub-page
+///   that owns `<key>` on a multi-page plugin (`"<page>#<key>"`).
+/// - `"<page>#<key>"`: a declared setting key on the named sub-page.
+fn resolve_settings_page_target(decl: &serde_json::Value, raw: &str) -> Result<String, HostError> {
+    let pages = decl.get("pages").and_then(|p| p.as_array()).map(Vec::as_slice).unwrap_or(&[]);
+    let (page_id, focus_key) = match raw.split_once('#') {
+        Some((p, f)) => (p, Some(f)),
+        None => (raw, None),
+    };
+    if let Some(key) = focus_key {
+        if key.is_empty() {
+            return Err(HostError::NotFound(format!("the plugin declares no setting {key:?}")));
+        }
+        if page_id.is_empty() {
+            if pages.is_empty() {
+                if has_setting_key(decl.get("properties"), key) {
+                    return Ok(format!("#{key}"));
+                }
+                return Err(HostError::NotFound(format!("the plugin declares no setting {key:?}")));
+            }
+            if let Some(owner) = pages.iter().find(|p| has_setting_key(p.get("properties"), key))
+                && let Some(owner_id) = owner.get("id").and_then(|id| id.as_str())
+            {
+                return Ok(format!("{owner_id}#{key}"));
+            }
+            return Err(HostError::NotFound(format!("the plugin declares no setting {key:?}")));
+        }
+        let Some(page_decl) = pages.iter().find(|p| p.get("id").and_then(|id| id.as_str()) == Some(page_id)) else {
+            return Err(HostError::NotFound(format!("the plugin declares no settings page {page_id:?}")));
+        };
+        if !has_setting_key(page_decl.get("properties"), key) {
+            return Err(HostError::NotFound(format!("settings page {page_id:?} declares no setting {key:?}")));
+        }
+        return Ok(format!("{page_id}#{key}"));
+    }
+    if !pages.iter().any(|p| p.get("id").and_then(|id| id.as_str()) == Some(page_id)) {
+        return Err(HostError::NotFound(format!("the plugin declares no settings page {page_id:?}")));
+    }
+    Ok(page_id.to_owned())
+}
+
 fn map_lsp_err(e: ide_core::IdeError) -> HostError {
     use ide_core::error::ErrorKind;
     match e.kind {
@@ -5681,5 +5727,43 @@ fn map_lsp_err(e: ide_core::IdeError) -> HostError {
         ErrorKind::Cancelled => HostError::Cancelled,
         ErrorKind::PermissionDenied => HostError::Denied(e.message),
         _ => HostError::Failed(e.message),
+    }
+}
+
+#[cfg(test)]
+mod open_settings_tests {
+    use super::*;
+
+    #[test]
+    fn resolves_single_page_and_multi_page_setting_focus_targets() {
+        let single_page = serde_json::json!({
+            "title": "Slack",
+            "properties": [
+                { "key": "workspaceHost", "title": "Workspace Host" },
+                { "key": "defaultChatFontSize", "title": "Default Chat Font Size" }
+            ],
+            "pages": []
+        });
+        assert_eq!(resolve_settings_page_target(&single_page, "#defaultChatFontSize").unwrap(), "#defaultChatFontSize");
+        assert!(resolve_settings_page_target(&single_page, "#missingKey").is_err());
+        assert!(resolve_settings_page_target(&single_page, "#").is_err());
+        assert!(resolve_settings_page_target(&single_page, "general").is_err());
+
+        let multi_page = serde_json::json!({
+            "title": "Helper",
+            "properties": [
+                { "key": "enabled", "title": "Enabled" },
+                { "key": "profiles", "title": "Model profiles" }
+            ],
+            "pages": [
+                { "id": "defaults", "title": "Defaults", "properties": [{ "key": "enabled" }] },
+                { "id": "llm", "title": "LLM", "properties": [{ "key": "profiles" }] }
+            ]
+        });
+        assert_eq!(resolve_settings_page_target(&multi_page, "llm").unwrap(), "llm");
+        assert_eq!(resolve_settings_page_target(&multi_page, "llm#profiles").unwrap(), "llm#profiles");
+        assert_eq!(resolve_settings_page_target(&multi_page, "#profiles").unwrap(), "llm#profiles");
+        assert!(resolve_settings_page_target(&multi_page, "llm#enabled").is_err());
+        assert!(resolve_settings_page_target(&multi_page, "unknown#profiles").is_err());
     }
 }

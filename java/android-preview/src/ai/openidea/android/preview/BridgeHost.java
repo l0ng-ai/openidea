@@ -339,21 +339,6 @@ public final class BridgeHost {
         return props;
     }
 
-    public synchronized List<PreviewClassScanner.DiscoveredPreview> listComposePreviews(
-            List<Path> classDirs,
-            List<Path> extraClasspath,
-            Path sourceFile,
-            String expectedPackage) throws IOException {
-        List<Path> combinedCp = new ArrayList<>();
-        if (this.classpath != null) {
-            combinedCp.addAll(this.classpath);
-        }
-        if (extraClasspath != null) {
-            combinedCp.addAll(extraClasspath);
-        }
-        return PreviewClassScanner.scan(classDirs, combinedCp, sourceFile, expectedPackage);
-    }
-
     public synchronized RenderOutcome renderXml(
             Path layoutFile,
             Path outPng,

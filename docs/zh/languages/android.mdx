@@ -36,6 +36,10 @@ Android 项目的 Gradle 同步结束后，OpenIDEA 会对照同步到的模块�
 
 Gradle 使用 **设置 › 构建、执行、部署 › Gradle › Gradle 使用的 JVM** 中选择的 JDK，用于 Gradle 同步、任务、运行配置和测试；运行配置中显式设置的 `JAVA_HOME` 优先。请选择你的 Android Gradle 插件支持的 JDK；AGP 8 需要 JDK 17 或更高版本。OpenIDEA 如何查找、下载 JDK，以及语言服务器使用哪个 JDK，见 Java 与 Kotlin 指南中的 [JDK 检测](/zh/languages/java#jdk-检测)。
 
+## 新建项目
+
+**文件 › 新建项目 › Android**（位于 Kotlin 分组下）会创建与 Android Studio **Empty Activity** 模板相同的应用：一个 `app` 模块，包含 Jetpack Compose 的 `MainActivity`、Material 3 主题、使用版本目录（`gradle/libs.versions.toml`）的 Gradle Kotlin DSL 构建脚本和 Gradle Wrapper。可以设置 **包名**（同时作为应用 ID；至少两段，每段以字母开头，且不能是 Java 或 Kotlin 关键字）、**最低 SDK**（API 24 到 37；Jetpack Compose 至少需要 24）以及运行 Gradle 的 JDK（17 或更高）。Wrapper 由 `PATH` 中的 `gradle` 生成；没有 `gradle` 时会跳过这一步并给出提示，之后在项目中运行 `gradle wrapper` 即可补上。首次构建时，如果缺少编译所用的 SDK 平台，会自动下载。
+
 ## 打开项目
 
 打开项目文件夹（含 `settings.gradle(.kts)` 的那一层）。OpenIDEA 按普通 Gradle 项目导入；**Gradle** 工具窗口里有任务和 **重新加载所有 Gradle 项目**，见[构建工具](/zh/guide/build-tools#gradle)。Gradle 同步同时会报告 Android 模块，构建脚本修改后加载更改时会再次同步。

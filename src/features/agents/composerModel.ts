@@ -66,9 +66,22 @@ export function messageTokens(text: string): MessageToken[] {
   const out: MessageToken[] = [];
   let last = 0;
   // Full-width punctuation ends one too, as Chinese text runs on without a space after it.
-  for (const match of text.matchAll(/(^|\s)([@/][^\s@，。；：！？、（）【】《》「」『』]+)/g)) {
+  // （） stay inside: file names carry them ("报告（终稿）.md"); a trailing `（…）` note
+  // after an extension still ends it ("@a.md（见附件）" → "@a.md").
+  for (const match of text.matchAll(/(^|\s)([@/][^\s@，。；：！？、【】《》「」『』]+)/g)) {
+    let token = match[2]!;
+    // An unmatched `（` opens a note, not a path: cut there ("@a.md（见附件" → "@a.md").
+    const open = token.lastIndexOf("（");
+    if (open >= 0 && !token.slice(open + 1).includes("）")) token = token.slice(0, open);
     // Punctuation after it ends the sentence, not the path: "see @a.ts, then /review."
-    const token = match[2]!.replace(/^(.+?)[,.;:!?)\]}>'"，。；：！？、）】》」』]+$/, "$1");
+    // A `）` that closes a `（` in the path stays: "@报告（终稿）" keeps its name.
+    while (/[,.;:!?)\]}>'"，。；：！？、）】》」』]$/.test(token)) {
+      if (token.endsWith("）") && token.slice(0, -1).includes("（")) break;
+      token = token.slice(0, -1);
+    }
+    // A parenthetical note ends a path that has an extension (or lines): "@a.md（见附件）" → "@a.md".
+    while (/^(.+?\.[A-Za-z0-9]{1,8}(?::\d+(?:-\d+)?)?)（[^（）]*）$/.test(token))
+      token = token.replace(/（[^（）]*）$/, "");
     const start = match.index! + match[1]!.length;
     const command = /^\/[A-Za-z][\w:.-]*$/.test(token);
     if (token.startsWith("/") && !command) continue;
