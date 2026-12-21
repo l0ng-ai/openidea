@@ -495,7 +495,8 @@ export const commands = {
 	androidPreviewInstallEngine: (reinstall: boolean, request: RequestId, onEvent: Channel<InstallEvent>) => typedError<AndroidPreviewStatus, IdeError>(__TAURI_INVOKE("android_preview_install_engine", { reinstall, request, onEvent })),
 	/**
 	 *  Discovers Jetpack Compose `@Preview` functions (including Multipreview expansions and `@file:JvmName`)
-	 *  in a Kotlin file by compiling on demand via Gradle and scanning compiled `.class` bytecode with ASM.
+	 *  in a Kotlin file in pure Rust without spawning a JVM worker: falls back to source scanning before
+	 *  the first compile and scans compiled `.class` bytecode directly once class outputs exist.
 	 */
 	androidPreviewListPreviews: (request: RequestId, req: AndroidPreviewListRequest) => typedError<AndroidPreviewListResult, IdeError>(__TAURI_INVOKE("android_preview_list_previews", { request, req })),
 	/**
@@ -1723,7 +1724,27 @@ export const commands = {
 	data: number[],
 	tokenTypes: string[],
 	tokenModifiers: string[],
+	/**
+	 *  The server can't send the whole file's tokens (gopls refuses files over 100 KB): `data`
+	 *  is empty, and the editor asks `lsp_semantic_tokens_range` for the lines it shows.
+	 */
+	byRange?: boolean,
 } | null, IdeError>(__TAURI_INVOKE("lsp_semantic_tokens", { doc })),
+	/**
+	 *  The semantic tokens of `range`, for a document whose `lsp_semantic_tokens` answer came back
+	 *  `by_range` (a file too large for the server's whole-file answer); cancellable while scrolling.
+	 */
+	lspSemanticTokensRange: (request: RequestId, doc: DocId, range: Range) => typedError<{
+	/**  Flattened `[line, col, len, typeIdx, modifierBits]` quintuples (absolute). */
+	data: number[],
+	tokenTypes: string[],
+	tokenModifiers: string[],
+	/**
+	 *  The server can't send the whole file's tokens (gopls refuses files over 100 KB): `data`
+	 *  is empty, and the editor asks `lsp_semantic_tokens_range` for the lines it shows.
+	 */
+	byRange?: boolean,
+} | null, IdeError>(__TAURI_INVOKE("lsp_semantic_tokens_range", { request, doc, range })),
 	lspServers: () => typedError<ServerInfo[], IdeError>(__TAURI_INVOKE("lsp_servers")),
 	lspSignatureHelp: (doc: DocId, pos: Pos) => typedError<{
 	signatures: Signature[],
@@ -20564,6 +20585,11 @@ export type SemanticTokens = {
 	data: number[],
 	tokenTypes: string[],
 	tokenModifiers: string[],
+	/**
+	 *  The server can't send the whole file's tokens (gopls refuses files over 100 KB): `data`
+	 *  is empty, and the editor asks `lsp_semantic_tokens_range` for the lines it shows.
+	 */
+	byRange?: boolean,
 };
 
 /**  The key that sends a message; the other one starts a new line. */

@@ -594,6 +594,7 @@ lsp_restart                                  outside_project    project_host bin
 lsp_restart_named                            trusted            project_host bindings async
 lsp_restore_revision                         trusted            project_host bindings sync
 lsp_semantic_tokens                          trusted_file       project_host bindings async
+lsp_semantic_tokens_range                    trusted_file       project_host bindings async
 lsp_servers                                  always             project_host bindings sync
 lsp_signature_help                           trusted_file       project_host bindings async
 lsp_signature_info                           trusted_file       project_host bindings async
