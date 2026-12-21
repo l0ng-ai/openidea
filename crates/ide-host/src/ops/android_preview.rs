@@ -14,6 +14,7 @@ use ide_android_preview::engine::{
     ENGINE_VERSION, engine_dir, estimated_download_bytes, install_engine, installed_engine, required_jvm_arch,
     uninstall_engine,
 };
+use ide_android_preview::image_vector::{ParsedImageVector, parse_image_vectors_in_file};
 use ide_android_preview::jdk::{MIN_PREVIEW_JAVA, resolve_jdk};
 use ide_android_preview::res::{ResolvedLayoutContext, resolve_layout_context};
 use ide_android_preview::scanner::scan_compose_previews;
@@ -631,6 +632,18 @@ pub async fn android_preview_download_jdk(
     result
 }
 
+/// Parses Compose `ImageVector.Builder` Kotlin files and Android `<vector>` drawable XML files
+/// into standalone SVG previews in pure Rust (zero Gradle or JVM required).
+#[command(trust = always)]
+pub async fn android_preview_image_vectors(
+    host: &Host,
+    window: &str,
+    file_path: PathBuf,
+) -> IdeResult<Vec<ParsedImageVector>> {
+    let _ = (host, window);
+    blocking(move || Ok(parse_image_vectors_in_file(&file_path))).await
+}
+
 /// Clears all cached Android layout preview PNGs and returns how many files/bytes were removed.
 #[command(trust = trusted)]
 pub async fn android_preview_clear_cache(host: &Host, window: &str) -> IdeResult<CacheStats> {
@@ -1064,6 +1077,7 @@ ide_command::domain!(
     android_preview:
     android_preview_clear_cache,
     android_preview_download_jdk,
+    android_preview_image_vectors,
     android_preview_install_engine,
     android_preview_list_previews,
     android_preview_render,

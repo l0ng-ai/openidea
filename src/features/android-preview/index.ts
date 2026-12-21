@@ -3,10 +3,15 @@
  * and `*.kt` text editor wrapper (lightweight per-tab `@Preview` detection, zero disk I/O in `matches`)
  * and the `android.preview.*` workbench actions.
  */
-import { activeEditor, editorsFor } from "@/editor/api";
+import { activeEditor, editorsFor, registerEditorContribution } from "@/editor/api";
 import { registerActions, type Action } from "@/platform/actions";
 import { lazyComponent } from "@/ui";
-import { registerTextEditorWrapper, textEditorWrapperFor, useTextEditorWrappers } from "@/workbench/contributions";
+import {
+  registerFileIconThumbnailProvider,
+  registerTextEditorWrapper,
+  textEditorWrapperFor,
+  useTextEditorWrappers,
+} from "@/workbench/contributions";
 import { AndroidPreviewLayoutActions } from "./LayoutActions";
 import {
   isTabPreviewAvailable,
@@ -16,11 +21,21 @@ import {
   useAndroidPreviewSourceHidden,
   type AndroidPreviewMode,
 } from "./modes";
-import { hasComposePreviewInKotlin, isAndroidLayoutXmlPath, isAndroidPreviewCandidatePath } from "./paths";
+import {
+  hasComposePreviewInKotlin,
+  hasImageVectorInKotlin,
+  isAndroidPreviewCandidatePath,
+  isAndroidPreviewXmlPath,
+} from "./paths";
+import { vectorPreviewGutter } from "./vectorGutter";
+import { vectorFileIconThumbnailProvider } from "./vectorIconCache";
 
 function matchesAndroidOpenWith(path: string): boolean {
-  if (isAndroidLayoutXmlPath(path)) return true;
-  return editorsFor(path).some((ed) => hasComposePreviewInKotlin(ed.view.state.doc.toString()));
+  if (isAndroidPreviewXmlPath(path)) return true;
+  return editorsFor(path).some((ed) => {
+    const text = ed.view.state.doc.toString();
+    return hasComposePreviewInKotlin(text) || hasImageVectorInKotlin(text);
+  });
 }
 
 function resolveTargetTab(arg: unknown): string | null {
@@ -82,6 +97,12 @@ function previewActions(): Action[] {
 export function activate(): () => void {
   const disposers = [
     registerActions(previewActions()),
+    registerFileIconThumbnailProvider(vectorFileIconThumbnailProvider),
+    registerEditorContribution({
+      id: "androidPreview.vectorGutter",
+      order: 58,
+      extensions: (ctx) => [vectorPreviewGutter(ctx)],
+    }),
     registerTextEditorWrapper({
       id: "android.preview",
       title: "Android Preview",

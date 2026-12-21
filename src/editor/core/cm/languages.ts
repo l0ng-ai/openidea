@@ -11,6 +11,8 @@ import {
   LanguageDescription,
   LanguageSupport,
   StreamLanguage,
+  continuedIndent,
+  DocInput,
   delimitedIndent,
   type Language,
   indentNodeProp,
@@ -18,6 +20,7 @@ import {
   language as languageFacet,
   syntaxTree,
   type StreamParser,
+  type TreeIndentContext,
 } from "@codemirror/language";
 import { NodeProp, type SyntaxNode } from "@lezer/common";
 import { styleTags, tags as t } from "@lezer/highlight";
@@ -28,6 +31,7 @@ import { _languageMode, editorsFor } from "@/editor/api";
 import { wildcardMatch } from "@/platform/fileTypes";
 import { CSS_TAGS } from "./cssTags";
 import { JS_TAGS } from "./jsTags";
+import { literalBounds } from "./javaLiterals";
 import { rustMacro, rustSelf } from "./highlight";
 import { docCommentTags } from "./docCommentTags";
 import { COMMENT_HOSTS, withCommentInjections } from "./commentHosts";
@@ -616,6 +620,50 @@ const EXTRA_TAGS: Record<string, Parameters<typeof styleTags>[0]> = {
 
 const bracedIndent = delimitedIndent({ closing: "}" });
 
+/** Whitespace and comments only: what may sit between an annotation and the code it annotates. */
+const AFTER_ANNOTATION = /^(?:\s|\/\/[^\n]*(?:\n|$)|\/\*(?:[^*]|\*(?!\/))*\*\/)*$/;
+
+const memberContinuation = continuedIndent({ except: /^\s*\{/ });
+
+/** Whether `cx.pos` is inside a text block's content, closed or not. */
+function inTextBlock(cx: TreeIndentContext): boolean {
+  // The outer tree: a `// language=` injection mounted over the block hides TextBlock from resolveInner.
+  for (let n: SyntaxNode | null = cx.node.resolve(cx.pos, -1); n && n !== cx.node; n = n.parent) {
+    if (n.name === "TextBlock") {
+      const text = literalBounds(n, new DocInput(cx.state.doc));
+      return text.from <= cx.pos && cx.pos <= text.to;
+    }
+    // `"""` with no line break after it yet parses as `""` and an error quote.
+    if (n.type.isError && cx.state.sliceDoc(n.from - 2, n.from + 1) === '"""') return true;
+  }
+  return false;
+}
+
+/** Where `node`'s own code ends: recovered errors and comments trailing it don't count. */
+function codeEnd(node: SyntaxNode): number {
+  for (let child = node.lastChild; child; child = child.prevSibling)
+    if (!child.type.isError && child.name !== "LineComment" && child.name !== "BlockComment")
+      return child.firstChild ? codeEnd(child) : child.to;
+  return node.from;
+}
+
+/** A member's annotations are part of its declaration; the line after one starts the member, not a continuation. */
+function javaMemberIndent(cx: TreeIndentContext): number | null {
+  // A text block's lines are its content: the stock rules leave them alone.
+  if (inTextBlock(cx)) return cx.continue();
+  // Error recovery can leave a declaration missing its `;` in charge of the lines after it.
+  const code = cx.textAfter.search(/\S/);
+  if (code >= 0 && cx.pos + code >= codeEnd(cx.node)) return cx.continue();
+  for (let mod = cx.node.getChild("Modifiers")?.firstChild; mod; mod = mod.nextSibling)
+    if (
+      (mod.name === "Annotation" || mod.name === "MarkerAnnotation") &&
+      mod.to <= cx.pos &&
+      AFTER_ANNOTATION.test(cx.state.sliceDoc(mod.to, cx.pos))
+    )
+      return cx.baseIndent;
+  return memberContinuation(cx);
+}
+
 /**
  * JSX tags pair up as HTML's do: Enter between `<div>` and `</div>` puts the caret on an
  * indented line of its own with the closing tag below, and the tags match each other.
@@ -629,6 +677,9 @@ const JSX_TAG_PAIRS = [
 const EXTRA_PROPS: Record<string, NonNullable<Parameters<LRLanguage["configure"]>[0]["props"]>> = {
   JSX: JSX_TAG_PAIRS,
   TSX: JSX_TAG_PAIRS,
+  // The stock grammar continues only statements: a member's unfinished initializer stayed at the
+  // member's column, where a local variable's goes one level deeper.
+  Java: [indentNodeProp.add({ "FieldDeclaration ConstantDeclaration": javaMemberIndent })],
   // clang-format's built-in styles (NamespaceIndentation: None, no extern block indent) keep the
   // contents of `namespace x { … }` and `extern "C" { … }` at the level of the braces' line.
   "C++": [
@@ -667,7 +718,7 @@ const annotationIndent = indentService.of((cx, pos) => {
   for (let node: SyntaxNode | null = tree.resolveInner(pos, -1); node; node = node.parent) {
     if (node.name !== "Annotation" && node.name !== "MarkerAnnotation") continue;
     // The break must follow the whole annotation, with at most whitespace or a comment between.
-    if (node.to > pos || !/^(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*$/.test(state.sliceDoc(node.to, pos))) return undefined;
+    if (node.to > pos || !AFTER_ANNOTATION.test(state.sliceDoc(node.to, pos))) return undefined;
     if (!JAVA_ANNOTATION.test(state.sliceDoc(node.from, node.to))) return undefined;
     const line = state.doc.lineAt(node.from);
     return cx.countColumn(line.text, line.text.search(/\S|$/));

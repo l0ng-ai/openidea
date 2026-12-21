@@ -3,6 +3,7 @@ import { Fragment, useId, useState, type KeyboardEvent, type ReactNode } from "r
 import clsx from "clsx";
 import { create } from "zustand";
 import {
+  Button,
   Checkbox,
   Dialog,
   HighlightedText,
@@ -330,23 +331,12 @@ export function splitList(text: string): string[] {
     .filter(Boolean);
 }
 
-/** Multi-select chooser (Log Branch / User filters › Select…); null when cancelled. */
-export function chooseMany(opts: ChooseManyOptions): Promise<string[] | null> {
-  return new Promise((resolve) => {
-    const close = openDialog(() => (
-      <ChooseManyDialog
-        {...opts}
-        onDone={(r) => {
-          close();
-          resolve(r);
-        }}
-      />
-    ));
-  });
-}
-
-function ChooseManyDialog(props: ChooseManyOptions & { onDone: (r: string[] | null) => void }) {
-  const { title, options, initial, customLabel, okLabel = "OK", unavailable, onDone } = props;
+/** Log Branch / User filters › Select…: a multi-select popup under the filter; `onDone(null)` when dismissed. */
+export function ChooseManyPopup(
+  props: ChooseManyOptions & { anchor: HTMLElement; onDone: (r: string[] | null) => void },
+) {
+  const { title, options, initial, customLabel, okLabel = "OK", unavailable, anchor, onDone } = props;
+  const tx = useTx();
   const gone = (v: string) => unavailable?.has(v) ?? false;
   const [query, setQuery] = useState("");
   // A value the caller offers but no longer has is kept in the selection: it stays part of the
@@ -358,21 +348,23 @@ function ChooseManyDialog(props: ChooseManyOptions & { onDone: (r: string[] | nu
   const shown = q ? options.filter((o) => o.toLowerCase().includes(q)) : options;
   const submit = () => onDone([...options.filter((o) => checked.has(o)), ...(customLabel ? splitList(custom) : [])]);
   return (
-    <Dialog
+    <Popup
       open
-      title={title}
+      trapFocus
+      anchor={anchor}
       onClose={() => onDone(null)}
-      width={420}
-      buttons={[
-        { label: okLabel, role: "default", onClick: submit },
-        { label: "Cancel", role: "cancel" },
-      ]}
+      aria-label={tx(title)}
+      className={styles.choicePopup}
     >
       <form
-        className={styles.form}
+        className={styles.choiceForm}
         onSubmit={(e) => {
           e.preventDefault();
           submit();
+        }}
+        onKeyDown={(e) => {
+          // Enter that confirms an IME composition must not apply the filter.
+          if (e.key === "Enter" && isImeKey(e.nativeEvent)) e.preventDefault();
         }}
       >
         <Input
@@ -382,7 +374,7 @@ function ChooseManyDialog(props: ChooseManyOptions & { onDone: (r: string[] | nu
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
-        <div className={styles.choiceList} role="group" aria-label={title}>
+        <div className={styles.choiceList} role="group" aria-label={tx(title)}>
           {shown.map((o) => {
             const missing = gone(o);
             return (
@@ -403,17 +395,28 @@ function ChooseManyDialog(props: ChooseManyOptions & { onDone: (r: string[] | nu
               </div>
             );
           })}
+          {!shown.length && (
+            <div className={styles.choiceEmpty}>
+              <T>No matches</T>
+            </div>
+          )}
         </div>
         {customLabel && (
-          <>
+          <div className={styles.choiceCustom}>
             <label className={styles.fieldLabel}>
               <T>{customLabel}</T>
             </label>
             <Input aria-label={customLabel} value={custom} onChange={(e) => setCustom(e.target.value)} />
-          </>
+          </div>
         )}
+        <div className={styles.choiceFooter}>
+          <Button type="submit" variant="primary">
+            {okLabel}
+          </Button>
+          <Button onClick={() => onDone(null)}>Cancel</Button>
+        </div>
       </form>
-    </Dialog>
+    </Popup>
   );
 }
 
