@@ -68,6 +68,7 @@ struct WebSocketState {
     project: String,
     request: crate::host::WebSocketRequest,
     sent: Vec<Vec<u8>>,
+    sent_text: Vec<String>,
     incoming: VecDeque<Vec<u8>>,
     closed: bool,
 }
@@ -78,7 +79,10 @@ pub struct MockWebSocket {
     pub id: u64,
     pub project: String,
     pub request: crate::host::WebSocketRequest,
+    /// Binary frames, from `WebSocket::send`.
     pub sent: Vec<Vec<u8>>,
+    /// Text frames, from `WebSocket::send_text`.
+    pub sent_text: Vec<String>,
     pub closed: bool,
 }
 
@@ -377,6 +381,7 @@ impl MockHost {
                 project: socket.project.clone(),
                 request: socket.request.clone(),
                 sent: socket.sent.clone(),
+                sent_text: socket.sent_text.clone(),
                 closed: socket.closed,
             })
             .collect()
@@ -3248,6 +3253,7 @@ pub mod current {
                     project: project.root.clone(),
                     request,
                     sent: Vec::new(),
+                    sent_text: Vec::new(),
                     incoming: VecDeque::new(),
                     closed: false,
                 },
@@ -3267,6 +3273,18 @@ pub mod current {
                 .filter(|socket| !socket.closed)
                 .ok_or_else(|| Error::NotFound("WebSocket connection".into()))?;
             socket.sent.push(bytes.to_vec());
+            Ok(())
+        })
+    }
+
+    pub fn websocket_send_text(connection: &WebSocketRes, text: &str) -> Result<(), Error> {
+        with(|s| {
+            let socket = s
+                .websockets
+                .get_mut(connection)
+                .filter(|socket| !socket.closed)
+                .ok_or_else(|| Error::NotFound("WebSocket connection".into()))?;
+            socket.sent_text.push(text.into());
             Ok(())
         })
     }
@@ -4713,12 +4731,14 @@ mod tests {
         )
         .unwrap();
         socket.send(b"outbound").unwrap();
+        socket.send_text("outbound text").unwrap();
         mock.push_websocket_message(socket.id(), b"inbound").unwrap();
         assert_eq!(socket.drain(8).unwrap().messages, [b"inbound"]);
 
         let recorded = &mock.websockets()[0];
         assert_eq!(recorded.request.headers[0].1, "Bearer member-secret");
         assert_eq!(recorded.sent, [b"outbound"]);
+        assert_eq!(recorded.sent_text, ["outbound text"]);
 
         mock.close_websocket(socket.id()).unwrap();
         assert!(socket.drain(8).unwrap().closed);

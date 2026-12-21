@@ -27,6 +27,13 @@ describe("suggestNames", () => {
     expect(s("compute(a + b, c)")).toEqual(["compute", "value"]);
   });
 
+  it("names calls whose node kind mentions functions after the callee, not as lambdas", () => {
+    expect(s("get_user_name(id)", "function_call", "lua")).toEqual(["user_name", "name", "value"]);
+    expect(s("getUserName($id)", "function_call_expression", "php")).toEqual(["userName", "name", "value"]);
+    expect(s("function(x) return x end", "function_definition", "lua")).toEqual(["callback"]);
+    expect(s("fn($x) => $x * 2", "arrow_function", "php")).toEqual(["callback"]);
+  });
+
   it("names constructions after the type", () => {
     expect(s("new StringBuilder()", "object_creation_expression")).toEqual(["stringBuilder", "builder"]);
     expect(s("new java.util.ArrayList<String>()", "object_creation_expression")).toEqual(["arrayList", "list"]);

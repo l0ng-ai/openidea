@@ -75,7 +75,7 @@ fn containers(label: &str) -> String {
 #[ignore = "requires a Docker daemon and OPENIDEA_DOCKER_TEST_DIR"]
 async fn runs_in_docker_and_compose_containers() {
     let root = PathBuf::from(std::env::var("OPENIDEA_DOCKER_TEST_DIR").expect("OPENIDEA_DOCKER_TEST_DIR"));
-    let root = dunce::canonicalize(root).unwrap();
+    let root = ide_core::canonicalize(root).unwrap();
     let name = root.file_name().unwrap().to_string_lossy().into_owned();
     std::fs::write(
         root.join("main.py"),
@@ -207,7 +207,7 @@ impl Dap {
 async fn debugs_python_in_a_container() {
     let root = PathBuf::from(std::env::var("OPENIDEA_DOCKER_TEST_DIR").expect("OPENIDEA_DOCKER_TEST_DIR"));
     // A project of its own: the other test may run at the same time.
-    let root = dunce::canonicalize(root).unwrap().join("debug");
+    let root = ide_core::canonicalize(root).unwrap().join("debug");
     std::fs::create_dir_all(&root).unwrap();
     let name = "debug";
     let main = root.join("main.py");

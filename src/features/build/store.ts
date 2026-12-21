@@ -50,6 +50,8 @@ function whenMatches(when: BuildToolWindowWhen, reason: "start" | "error"): bool
  * `activate` flag: false keeps before-launch builds hidden at start.
  */
 function showBuildWindow(reason: "start" | "error", requested: boolean) {
+  // A build's output replaces the Sync tab, as in IDEA.
+  useBuildTab.setState({ tab: "build" });
   if (reason === "start" && !requested) return;
   const { openToolWindow, focusToolWindow } = workflowSettings().build;
   if (!whenMatches(openToolWindow, reason)) return;
@@ -59,6 +61,9 @@ function showBuildWindow(reason: "start" | "error", requested: boolean) {
     // No workbench (tests / settings window).
   }
 }
+
+/** The Build tool window's tab: the last build, or the last Gradle sync. */
+export const useBuildTab = create<{ tab: "build" | "sync" }>(() => ({ tab: "build" }));
 
 export const BUILD_TASK_ID = "build:compile";
 export const BUILD_RUNNING = "build.running";

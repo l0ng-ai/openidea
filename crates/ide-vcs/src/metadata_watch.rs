@@ -77,7 +77,7 @@ impl MetadataWatch {
         // Held from before the mailmaps are read: a call that read them earlier can't replace
         // the watches of one that read them later.
         let mut watcher = self.watcher.lock().unwrap_or_else(|e| e.into_inner());
-        let covered = dunce::canonicalize(covered).unwrap_or_else(|_| covered.to_path_buf());
+        let covered = ide_core::canonicalize(covered).unwrap_or_else(|_| covered.to_path_buf());
         let mut wanted = BTreeMap::new();
         let mut git_dirs = BTreeSet::new();
         for repo in repos {
@@ -85,7 +85,7 @@ impl MetadataWatch {
             for (dir, scope) in
                 [(git_dir, metadata()), (common_dir.clone(), metadata()), (common_dir.join("refs"), Scope::Refs)]
             {
-                let Ok(dir) = dunce::canonicalize(&dir) else { continue };
+                let Ok(dir) = ide_core::canonicalize(&dir) else { continue };
                 if scope != Scope::Refs {
                     git_dirs.insert(dir.clone());
                 }
@@ -238,7 +238,7 @@ mod tests {
     #[test]
     fn external_commits_surface_for_projects_outside_their_git_dir() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let main = base.join("main");
         std::fs::create_dir_all(main.join("sub")).unwrap();
         git(&main, &["init", "-q", "-b", "main"]);
@@ -277,7 +277,7 @@ mod tests {
     #[test]
     fn a_mailmap_folder_that_becomes_refs_still_reports_branch_updates() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let (a, b) = (base.join("a"), base.join("b"));
         for dir in [&a, &b] {
             std::fs::create_dir(dir).unwrap();
@@ -324,7 +324,7 @@ mod tests {
     #[test]
     fn metadata_below_the_covered_folder_is_left_to_the_project_watcher() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         git(&root, &["init", "-q"]);
         let repo = Arc::new(Repo::discover(&root).unwrap().unwrap());
         let watch = MetadataWatch::new(|_| {}).unwrap();

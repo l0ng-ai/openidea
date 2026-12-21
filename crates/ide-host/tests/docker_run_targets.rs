@@ -62,7 +62,7 @@ async fn output_of(host: &Host, config: RunConfig) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn docker_targets_run_through_the_docker_cli() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let docker = base.join("docker");
     std::fs::write(
         &docker,

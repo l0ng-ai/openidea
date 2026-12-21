@@ -676,7 +676,7 @@ impl Shim {
                         "promptCapabilities": { "image": true, "embeddedContext": true },
                         "sessionCapabilities": { "fork": {}, "additionalDirectories": {} },
                         "mcpCapabilities": { "stdio": true, "http": true, "sse": true },
-                        "_meta": { "openidea": { "rollback": true, "steer": true, "steerWaits": true, "backgroundTasks": true, "contextUsage": true } },
+                        "_meta": { "openidea": { "rollback": true, "steer": true, "steerWaits": true, "backgroundTasks": true, "contextUsage": true, "documents": true } },
                     },
                     "agentInfo": { "name": "claude", "title": "Claude Code", "version": self.version() },
                     "authMethods": [],
@@ -1938,11 +1938,27 @@ fn user_message(prompt: &Value, uuid: &str, steer: bool) -> Value {
             "resource" => {
                 let r = block.get("resource").cloned().unwrap_or_default();
                 let uri = r.get("uri").and_then(Value::as_str).unwrap_or_default();
-                if let Some(text) = r.get("text").and_then(Value::as_str) {
+                if let Some(blob) = r.get("blob").and_then(Value::as_str).filter(|b| !b.is_empty())
+                    && r.get("mimeType").and_then(Value::as_str) == Some("application/pdf")
+                {
+                    let mut doc = json!({
+                        "type": "document",
+                        "source": { "type": "base64", "media_type": "application/pdf", "data": blob },
+                    });
+                    let decoded = crate::images::uri_path(uri);
+                    if let Some(title) =
+                        Path::new(&decoded).file_name().and_then(|n| n.to_str()).filter(|t| !t.is_empty())
+                    {
+                        doc["title"] = json!(title);
+                    }
+                    content.push(doc);
+                } else if let Some(text) = r.get("text").and_then(Value::as_str) {
                     content.push(json!({ "type": "text", "text": link(uri) }));
                     context.push(
                         json!({ "type": "text", "text": format!("\n<context ref=\"{uri}\">\n{text}\n</context>") }),
                     );
+                } else if !uri.is_empty() {
+                    content.push(json!({ "type": "text", "text": link(uri) }));
                 }
             }
             "image" if !s("data").is_empty() => content.push(json!({

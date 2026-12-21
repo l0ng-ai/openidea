@@ -56,7 +56,7 @@ struct Fixture {
 impl Fixture {
     async fn new(trusted: bool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let root = base.join("app");
         std::fs::create_dir_all(&root).unwrap();
         let notices = Arc::new(Mutex::new(Vec::new()));

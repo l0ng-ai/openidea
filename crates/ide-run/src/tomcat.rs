@@ -318,14 +318,14 @@ pub fn detect_installations() -> Vec<TomcatInstallation> {
                 let xml_path = dir.join("options/javaeeAppServers.xml");
                 let Ok(xml) = fs::read_to_string(&xml_path) else { continue };
                 for srv in parse_idea_app_servers(&xml, home) {
-                    let Ok(canon) = dunce::canonicalize(&srv.home) else { continue };
+                    let Ok(canon) = ide_core::canonicalize(&srv.home) else { continue };
                     if !seen.insert(canon.clone()) {
                         continue;
                     }
                     if let Ok(info) = validate_home(&canon) {
                         let base = srv
                             .base
-                            .and_then(|b| dunce::canonicalize(b).ok())
+                            .and_then(|b| ide_core::canonicalize(b).ok())
                             .filter(|b| b != &canon)
                             .map(|b| b.to_string_lossy().into_owned());
                         let libraries = if srv.libraries.is_empty() { info.libraries } else { srv.libraries };
@@ -387,7 +387,7 @@ pub fn detect_installations() -> Vec<TomcatInstallation> {
         }
     }
     for candidate in candidates {
-        let Ok(canon) = dunce::canonicalize(&candidate) else { continue };
+        let Ok(canon) = ide_core::canonicalize(&candidate) else { continue };
         if !seen.insert(canon.clone()) {
             continue;
         }
@@ -426,7 +426,7 @@ fn canonical_path(path: &Path) -> IdeResult<PathBuf> {
             std::path::Component::CurDir => {}
             _ => resolved.push(component),
         }
-        match dunce::canonicalize(&resolved) {
+        match ide_core::canonicalize(&resolved) {
             Ok(path) => resolved = path,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && fs::symlink_metadata(&resolved).is_err() => {}
             Err(e) => return Err(e.into()),
@@ -1280,7 +1280,7 @@ pub fn deployment(root: &Path, base: &Path, config: &RunConfig, resources_only: 
                 .filter(|v| !v.trim().is_empty())
                 .ok_or_else(|| invalid("Choose a WAR file or exploded directory"))?;
             let path = root.join(value);
-            let path = dunce::canonicalize(&path)
+            let path = ide_core::canonicalize(&path)
                 .map_err(|e| invalid(format!("Invalid Tomcat deployment: {} ({e})", path.display())))?;
             if (kind == "war" && (!path.is_file() || !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("war"))))
                 || (kind == "directory" && !path.is_dir())
@@ -1362,7 +1362,7 @@ pub fn patch_catalina_properties(props: &str, extra_jars: &[String]) -> String {
 
 pub fn prepare(root: &Path, cache: &Path, config: &mut RunConfig) -> IdeResult<()> {
     // Batch scripts and their environment variables require ordinary Windows paths.
-    let home = dunce::canonicalize(root.join(
+    let home = ide_core::canonicalize(root.join(
         config.extras.params.get("tomcatHome").ok_or_else(|| invalid("Choose a Tomcat installation directory"))?,
     ))?;
     validate_home(&home)?;
@@ -1449,7 +1449,7 @@ pub fn prepare(root: &Path, cache: &Path, config: &mut RunConfig) -> IdeResult<(
     let server = strip_inline_contexts(&server, inline_contexts)?;
     fs::write(base.join("conf/server.xml"), server)?;
     if let Some(jre) = config.extras.params.get("jre").filter(|s| !s.trim().is_empty()) {
-        let jre = dunce::canonicalize(root.join(jre))?;
+        let jre = ide_core::canonicalize(root.join(jre))?;
         config.env.insert("JAVA_HOME".into(), jre.to_string_lossy().into_owned());
         config.env.insert("JRE_HOME".into(), jre.to_string_lossy().into_owned());
     } else if let Some(java) = config.env.get("JAVA_HOME").cloned() {
@@ -1880,7 +1880,7 @@ mod tests {
         assert_eq!(fs::read_to_string(dest.join("WEB-INF/classes/App.class")).unwrap(), "class2");
         c.extras.params.insert("deployment".into(), "war".into());
         c.extras.params.insert("deploymentPath".into(), "web app.war".into());
-        assert_eq!(deployment(tmp.path(), &base, &c, false).unwrap(), dunce::canonicalize(&war).unwrap());
+        assert_eq!(deployment(tmp.path(), &base, &c, false).unwrap(), ide_core::canonicalize(&war).unwrap());
         fs::create_dir_all(tmp.path().join("WebContent")).unwrap();
         c.extras.params.insert("deployment".into(), "directory".into());
         c.extras.params.insert("deploymentPath".into(), "WebContent".into());
@@ -2324,7 +2324,7 @@ mod tests {
     #[test]
     fn prepares_plain_windows_paths_from_verbatim_root() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = PathBuf::from(format!(r"\\?\{}", dunce::canonicalize(tmp.path()).unwrap().display()));
+        let root = PathBuf::from(format!(r"\\?\{}", ide_core::canonicalize(tmp.path()).unwrap().display()));
         check_prepared_paths(&root);
     }
     #[test]
@@ -2378,10 +2378,10 @@ mod tests {
         assert_eq!(fs::read_to_string(home.join("conf/server.xml")).unwrap(), server);
         let base = PathBuf::from(&c.env["CATALINA_BASE"]);
         let context = base.join("conf/Catalina/localhost/app.xml");
-        let doc = dunce::canonicalize(root.join("WebRoot")).unwrap();
+        let doc = ide_core::canonicalize(root.join("WebRoot")).unwrap();
         assert_eq!(fs::read_to_string(&context).unwrap(), context_xml(&doc, false));
-        assert_eq!(c.env["CATALINA_HOME"], dunce::canonicalize(&home).unwrap().to_string_lossy());
-        assert_eq!(base, dunce::canonicalize(base_dir(&cache, &c.id)).unwrap());
+        assert_eq!(c.env["CATALINA_HOME"], ide_core::canonicalize(&home).unwrap().to_string_lossy());
+        assert_eq!(base, ide_core::canonicalize(base_dir(&cache, &c.id)).unwrap());
         assert!(c.env["CATALINA_OPTS"].contains("suspend=n,address=127.0.0.1:0"));
         assert_eq!(c.env["CATALINA_OPTS"].contains(" -XX:+StartAttachListener -agentlib:jdwp="), !cfg!(windows));
         assert!(c.env["CATALINA_OPTS"].contains("-Xmx256m"));
@@ -2395,7 +2395,7 @@ mod tests {
         fs::create_dir_all(root.join("JDK Home")).unwrap();
         c.extras.params.insert("jre".into(), "JDK Home".into());
         prepare(root, &cache, &mut c).unwrap();
-        let jre = dunce::canonicalize(root.join("JDK Home")).unwrap();
+        let jre = ide_core::canonicalize(root.join("JDK Home")).unwrap();
         for key in ["JAVA_HOME", "JRE_HOME"] {
             assert_eq!(c.env[key], jre.to_string_lossy());
         }
@@ -2473,7 +2473,7 @@ mod tests {
         prepare(root, &cache, &mut c).unwrap();
 
         let base = PathBuf::from(&c.env["CATALINA_BASE"]);
-        assert_eq!(base, dunce::canonicalize(base_dir(&cache, &c.id)).unwrap());
+        assert_eq!(base, ide_core::canonicalize(base_dir(&cache, &c.id)).unwrap());
         let patched_server = fs::read_to_string(base.join("conf/server.xml")).unwrap();
         assert!(patched_server.contains("port=\"18005\""));
         assert!(patched_server.contains("port=\"18080\""));
@@ -2565,7 +2565,7 @@ mod tests {
                 c.extras.params.insert("deployTomcatApps".into(), deploy.to_string());
                 prepare(root, &cache, &mut c).unwrap();
                 assert_eq!(PathBuf::from(&c.env["CATALINA_BASE"]), base);
-                assert_eq!(PathBuf::from(&c.env["CATALINA_HOME"]), dunce::canonicalize(&home).unwrap());
+                assert_eq!(PathBuf::from(&c.env["CATALINA_HOME"]), ide_core::canonicalize(&home).unwrap());
                 assert!(!base.join("work/stale").exists());
                 for dir in ["logs", "temp", "work"] {
                     assert!(base.join(dir).is_dir());
@@ -2605,7 +2605,7 @@ mod tests {
     fn rejects_runtime_overlapping_either_source_before_any_write() {
         let tmp = tempfile::tempdir().unwrap();
         check_prepared_paths(tmp.path());
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let cache = root.join("cache");
         let mut c = config();
         c.extras.params.insert("tomcatHome".into(), "Tomcat Home".into());

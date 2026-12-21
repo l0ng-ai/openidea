@@ -1,7 +1,7 @@
 //! Web framework routes, source side: the project's files that could declare a route
 //! (Spring's Java and Kotlin, Flask's and FastAPI's Python, Laravel's and Symfony's PHP
-//! and YAML, ASP.NET Core's C# and Razor Pages), with their text. The UI owns
-//! the parsers and the index they feed, so this side stays a cheap scan.
+//! and YAML, ASP.NET Core's C# and Razor Pages, and Node.js's JS/TS), with their text.
+//! The UI owns the parsers and the index they feed, so this side stays a cheap scan.
 
 use crate::Host;
 use ide_command::command;
@@ -127,6 +127,42 @@ pub(crate) const ASPNET: RouteFiles = RouteFiles {
         owners: &[],
     }],
     skipped: &["bin", "obj", "node_modules"],
+    generated: &[],
+};
+
+/// Node.js routes (Express, Fastify, NestJS, Koa, Hono): JS/TS sources that import or require
+/// one of those frameworks (quoted package specifiers so words like `expression` or `honor` do
+/// not match), outside installed packages and build outputs (`node_modules`, `dist`, `build`).
+pub(crate) const NODE: RouteFiles = RouteFiles {
+    extensions: &["js", "ts", "mjs", "cjs", "mts", "cts", "jsx", "tsx"],
+    rules: &[RouteRule {
+        words: &[
+            "'express'",
+            "\"express\"",
+            "'express-promise-router'",
+            "\"express-promise-router\"",
+            "'fastify'",
+            "\"fastify\"",
+            "'fastify/",
+            "\"fastify/",
+            "'fastify-plugin'",
+            "\"fastify-plugin\"",
+            "'@nestjs/",
+            "\"@nestjs/",
+            "'@koa/router'",
+            "\"@koa/router\"",
+            "'koa-router'",
+            "\"koa-router\"",
+            "'koa'",
+            "\"koa\"",
+            "'hono'",
+            "\"hono\"",
+            "'hono/",
+            "\"hono/",
+        ],
+        owners: &[],
+    }],
+    skipped: &["node_modules", "dist", "build"],
     generated: &[],
 };
 
@@ -259,8 +295,15 @@ pub async fn aspnet_route_sources(host: &Host, window: &str) -> IdeResult<Vec<Ro
     route_sources(host, window, ASPNET, "aspnet").await
 }
 
+/// Every Express / Fastify / NestJS / Koa / Hono route source of the project, for the request-path index.
+#[command(trust = trusted)]
+pub async fn node_route_sources(host: &Host, window: &str) -> IdeResult<Vec<RouteSource>> {
+    route_sources(host, window, NODE, "node").await
+}
+
 ide_command::domain!(
     routes: aspnet_route_sources,
+    node_route_sources,
     php_route_sources,
     python_route_sources,
     spring_route_sources,
@@ -508,6 +551,52 @@ mod tests {
                 "OrdersApi.java",
             ]
         );
+    }
+
+    #[test]
+    fn node_sources_that_name_a_framework_are_read_outside_packages_and_builds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let write = |rel: &str, text: &str| {
+            let path = tmp.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("src/app.js", "const express = require('express');\n");
+        write("src/server.ts", "import Fastify from 'fastify';\n");
+        write("src/users.controller.mts", "import { Controller, Get } from '@nestjs/common';\n");
+        write("src/koa.mjs", "import Router from '@koa/router';\n");
+        write("src/edge.tsx", "import { Hono } from 'hono';\n");
+        write("src/legacy.cjs", "const { Router } = require('express');\n");
+        write("src/typed.cts", "import { Hono } from 'hono/tiny';\n");
+        write("src/page.JSX", "import { Hono } from 'hono';\n");
+        write("src/util.ts", "export const add = (a: number, b: number) => a + b;\n");
+        write("src/false_pos.ts", "const expression = honor(); // express fastify koa hono\n");
+        write("README.md", "'express' 'fastify' '@nestjs/common' '@koa/router' 'hono'\n");
+        write("node_modules/express/index.js", "module.exports = require('./lib/express');\n");
+        write("dist/app.js", "const express = require('express');\n");
+        write("build/server.js", "const Fastify = require('fastify');\n");
+        let files = sources_in(tmp.path(), &[], NODE);
+        let found: Vec<String> = files
+            .iter()
+            .map(|f| Path::new(&*f.path).strip_prefix(tmp.path()).unwrap().to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                "src/app.js",
+                "src/edge.tsx",
+                "src/koa.mjs",
+                "src/legacy.cjs",
+                "src/page.JSX",
+                "src/server.ts",
+                "src/typed.cts",
+                "src/users.controller.mts",
+            ]
+        );
+        // Skipping `dist` / `build` / `node_modules` applies relative to the project root.
+        assert!(!NODE.declares_routes(Path::new("node_modules/express/index.js")));
+        assert!(!NODE.declares_routes(Path::new("dist/app.js")));
+        assert!(!NODE.declares_routes(Path::new("build/app.js")));
     }
 
     #[test]

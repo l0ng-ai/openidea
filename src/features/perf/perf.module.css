@@ -13,10 +13,14 @@
   font-size: var(--fs-small);
   color: var(--fg-subtle);
 }
-.section + .section {
+.section + .section,
+.processList + .section {
   margin-top: 4px;
   padding-top: 4px;
   border-top: 1px solid var(--border-popup);
+}
+.processList {
+  min-width: 0;
 }
 .row {
   display: flex;
@@ -84,10 +88,52 @@
   text-align: right;
 }
 .cpu {
-  width: 44px;
+  width: 46px;
 }
 .memory {
-  width: 60px;
+  width: 64px;
+}
+.sortCol {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+}
+.sortButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-0-5);
+  max-width: 100%;
+  min-width: 0;
+  padding: 1px 0;
+  margin: -1px 0;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: default;
+}
+.sortButton:hover {
+  color: var(--fg-strong);
+}
+.sortButton:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.sortButton svg {
+  flex: none;
+}
+.sortLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sorted {
+  color: var(--fg-strong);
+  font-weight: 500;
 }
 .processRow .value {
   margin-left: 0;

@@ -193,7 +193,7 @@ fn resolve_debug_target(
             return Err(ide_core::IdeError::invalid("Select Go source files or one package for debugging"));
         }
         let files: Vec<_> =
-            targets.iter().map(|target| dunce::canonicalize(dir.join(target))).collect::<Result<_, _>>()?;
+            targets.iter().map(|target| ide_core::canonicalize(dir.join(target))).collect::<Result<_, _>>()?;
         let first = files.first().ok_or_else(|| ide_core::IdeError::invalid("Go debug target is missing"))?;
         if files.iter().any(|file| file.parent() != first.parent()) {
             return Err(ide_core::IdeError::invalid("Go source files must be in the same directory"));
@@ -291,7 +291,7 @@ pub fn apply_to_debug(
                     let exclusions = ide_run::go::file_test_exclusions(command, file, &args)?;
                     *program = file
                         .parent()
-                        .map(dunce::canonicalize)
+                        .map(ide_core::canonicalize)
                         .transpose()?
                         .map(|dir| dir.to_string_lossy().into_owned());
                     ide_run::go::exclude_tests(program_args, &exclusions, true);
@@ -334,7 +334,7 @@ mod command_tests {
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::write(root.join("go.mod"), "module example.com/debugtargets\ngo 1.22\n").unwrap();
         for name in ["a", "b"] {
             std::fs::create_dir(root.join(name)).unwrap();
@@ -423,7 +423,7 @@ mod command_tests {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         std::fs::write(root.join("go.mod"), "module example.com/scoped\ngo 1.22\n").unwrap();
         std::fs::write(
             root.join("chosen_test.go"),

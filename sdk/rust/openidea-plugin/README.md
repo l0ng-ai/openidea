@@ -18,6 +18,9 @@ The outgoing and incoming
 queues are bounded (256 frames, 8 MiB total, 1 MiB per frame). A full queue
 rejects the new frame explicitly instead of reporting it as sent.
 
+`send` sends a binary frame and `send_text` (API 1.26) a text frame, for servers
+that only accept text; both go through the same queue, in order.
+
 Declare `activation = ["on-event:websocket-ready"]` and handle that event to
 call `drain` without polling. Inbound frames are plugin protocol data.
 

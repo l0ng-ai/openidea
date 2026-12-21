@@ -358,7 +358,7 @@ mod tests {
     #[tokio::test]
     async fn mcp_server_tools_lists_core_tools_and_respects_restricted_mode() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let project_dir = base.join("sample");
         std::fs::create_dir_all(&project_dir).unwrap();
         let host = Arc::new(Host::new(crate::HostConfig::for_test(&base)));

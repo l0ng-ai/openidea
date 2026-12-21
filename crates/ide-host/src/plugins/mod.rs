@@ -124,7 +124,7 @@ pub const DEV_PLUGINS_DIR: &str = ".openidea/plugins";
 
 /// Canonical persistence key for a local project's per-project plugin overrides.
 pub fn local_project_key(root: &Path) -> String {
-    let canonical = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let canonical = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     ide_core::ipc_path::to_ipc(&canonical)
 }
 
@@ -1461,9 +1461,9 @@ impl PluginHost {
         let hash = ledger::package_hash(src, &files)?;
         let root = self.plugins_dir.join(&id);
         let current = install::active_dir(&root);
-        let same_dir = dunce::canonicalize(src)
+        let same_dir = ide_core::canonicalize(src)
             .ok()
-            .zip(current.as_ref().and_then(|c| dunce::canonicalize(c).ok()))
+            .zip(current.as_ref().and_then(|c| ide_core::canonicalize(c).ok()))
             .is_some_and(|(a, b)| a == b);
         let subject = Subject::Installed(id.clone());
         let old_grant = self.ledger.lock().get(&subject).cloned();
@@ -4919,7 +4919,7 @@ mod tests {
     #[test]
     fn input_mode_changed_does_not_restart_filesystem_debounce() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let host = input_host(&root);
         let delay = Duration::from_secs(1);
         let filter = event_paths::PathFilter::with_debounce("files-changed", vec!["**/*".into()], Some(delay)).unwrap();
@@ -4965,7 +4965,7 @@ mod tests {
     #[test]
     fn event_dispatch_does_not_deadlock_with_concurrent_activation() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir_all(root.join("config")).unwrap();
         let yaml = root.join("config/app.yaml");
         std::fs::write(&yaml, "a: 1\n").unwrap();

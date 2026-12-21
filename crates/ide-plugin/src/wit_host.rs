@@ -2217,7 +2217,7 @@ impl events::Host for StoreData {
         if paths.len() > MAX_WATCHED_PATHS {
             return Ok(Err(wit::Error::Invalid(format!("at most {MAX_WATCHED_PATHS} watched paths"))));
         }
-        let real_project = dunce::canonicalize(&project).unwrap_or_else(|_| project.clone());
+        let real_project = ide_core::canonicalize(&project).unwrap_or_else(|_| project.clone());
         let mut resolved = Vec::with_capacity(paths.len());
         for path in &paths {
             let real = match self.granted_file(path) {
@@ -2520,6 +2520,15 @@ impl net::HostWebsocket for StoreData {
     fn send(&mut self, this: Resource<WebSocketRes>, bytes: Vec<u8>) -> Fallible<()> {
         let id = self.table.get(&this)?.id;
         Ok(self.host.websocket_send(id, bytes).map_err(to_wit))
+    }
+
+    fn send_text(&mut self, this: Resource<WebSocketRes>, text: String) -> Fallible<()> {
+        let id = self.table.get(&this)?.id;
+        Ok(self
+            .host
+            .require_api("net.websocket.send-text", 26)
+            .and_then(|()| self.host.websocket_send_text(id, text))
+            .map_err(to_wit))
     }
 
     fn drain(&mut self, this: Resource<WebSocketRes>, limit: u32) -> Fallible<net::WebsocketBatch> {
@@ -3875,13 +3884,19 @@ impl From<bindings::openidea::plugin::views::ContentTab> for crate::ContentTab {
 
 impl From<bindings::openidea::plugin::views::ContentDiff> for crate::ContentDiff {
     fn from(v: bindings::openidea::plugin::views::ContentDiff) -> Self {
-        Self { left: v.left, right: v.right, left_label: v.left_label, right_label: v.right_label, title: v.title }
+        let mut diff =
+            Self { left: v.left, right: v.right, left_label: v.left_label, right_label: v.right_label, title: v.title };
+        diff.clip_labels();
+        diff
     }
 }
 
 impl From<bindings::openidea::plugin::views::FileDiff> for crate::FileDiff {
     fn from(v: bindings::openidea::plugin::views::FileDiff) -> Self {
-        Self { left: v.left, right: v.right, left_label: v.left_label, right_label: v.right_label, title: v.title }
+        let mut diff =
+            Self { left: v.left, right: v.right, left_label: v.left_label, right_label: v.right_label, title: v.title };
+        diff.clip_labels();
+        diff
     }
 }
 

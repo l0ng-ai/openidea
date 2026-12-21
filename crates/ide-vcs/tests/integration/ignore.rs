@@ -24,7 +24,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join("repo");
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("repo");
         std::fs::create_dir(&root).unwrap();
         git(&root, &["init", "-q"]);
         git(&root, &["config", "core.excludesFile", if cfg!(windows) { "NUL" } else { "/dev/null" }]);

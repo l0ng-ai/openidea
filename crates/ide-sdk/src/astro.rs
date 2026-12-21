@@ -49,7 +49,7 @@ pub(crate) fn configure(
     let bundled_ts = || {
         let package = package_dir(&bin, "@astrojs/language-server")
             .or_else(|| crate::npm::shim_package(&bin, "@astrojs/language-server", &search, server_root, &cfg.env))?;
-        let real = dunce::canonicalize(&package).unwrap_or_else(|_| package.clone());
+        let real = ide_core::canonicalize(&package).unwrap_or_else(|_| package.clone());
         own_typescript(&real).or_else(|| own_typescript(&package))
     };
     let lib = if !trusted {
@@ -144,7 +144,7 @@ mod tests {
     #[test]
     fn project_sdk_then_managed_sdk_with_explicit_settings_winning() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let t = root.as_path();
         let bin = binary(&t.join("tools/node_modules/.bin"), SERVER);
         touch(&t.join("tools/node_modules/@astrojs/language-server/package.json"));

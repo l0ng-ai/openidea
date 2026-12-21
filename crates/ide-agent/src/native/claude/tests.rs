@@ -1604,6 +1604,31 @@ fn prompts_become_user_messages() {
 }
 
 #[test]
+fn native_claude_translates_pdf_resource_blobs_to_document_blocks() {
+    let m = user_message(
+        &json!([
+            {"type": "text", "text": "summarize"},
+            {"type": "resource", "resource": {"uri": "file:///p/my%20spec.pdf", "mimeType": "application/pdf", "blob": "JVBERi0="}},
+            {"type": "resource", "resource": {"uri": "file:///p/other.bin", "mimeType": "application/octet-stream", "blob": "AAAA"}},
+        ]),
+        "u2",
+        false,
+    );
+    assert_eq!(
+        m["message"]["content"],
+        json!([
+            {"type": "text", "text": "summarize"},
+            {
+                "type": "document",
+                "source": {"type": "base64", "media_type": "application/pdf", "data": "JVBERi0="},
+                "title": "my spec.pdf",
+            },
+            {"type": "text", "text": "[@other.bin](file:///p/other.bin)"},
+        ])
+    );
+}
+
+#[test]
 fn native_claude_passes_the_editor_context_block_as_text() {
     let m = user_message(
         &json!([

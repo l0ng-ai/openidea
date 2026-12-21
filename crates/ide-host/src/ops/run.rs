@@ -254,7 +254,7 @@ fn linked_build_dirs(
         dirs.dedup();
         dirs
     };
-    let canonical = |dir: &Path| dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let canonical = |dir: &Path| ide_core::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let activation = ide_build::maven::ProfileActivation::new(
         root,
         &settings.languages.java.maven,
@@ -1210,7 +1210,7 @@ mod ownership_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn maven_reactor_run_completes_and_returns_module_reports() {
         let temp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(temp.path()).unwrap().join("project");
+        let root = ide_core::canonicalize(temp.path()).unwrap().join("project");
         std::fs::create_dir_all(root.join("child")).unwrap();
         std::fs::write(
             root.join("pom.xml"),
@@ -1533,7 +1533,7 @@ mod ownership_tests {
 
         // A POM linked from outside the project folder (an extra content root).
         let (temp, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let external = dunce::canonicalize(outside.path()).unwrap().join("svc");
+        let external = ide_core::canonicalize(outside.path()).unwrap().join("svc");
         std::fs::create_dir_all(&external).unwrap();
         std::fs::write(external.join("pom.xml"), BOOT_POM).unwrap();
         let mut settings = ide_core::settings::Settings::default();
@@ -1547,7 +1547,7 @@ mod ownership_tests {
     #[test]
     fn cmake_configs_skips_unrelated_language_detectors() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir_all(root.join("cpp_mod")).unwrap();
         std::fs::write(root.join("cpp_mod/CMakeLists.txt"), "cmake_minimum_required(VERSION 3.16)\nproject(cpp_mod)\n")
             .unwrap();
@@ -1567,7 +1567,7 @@ mod ownership_tests {
     #[test]
     fn detected_configs_skip_excluded_folders_and_nested_worktrees() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
 
         // Main nested repo with a CMake project.
         let app = root.join("app");

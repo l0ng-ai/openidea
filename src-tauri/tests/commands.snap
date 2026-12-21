@@ -116,6 +116,7 @@ agent_skills_install                         always             project_host bin
 agent_skills_list                            always             project_host bindings async
 agent_skills_preview                         always             project_host bindings async
 agent_skills_set_mode                        always             project_host bindings sync
+agent_stage_attachment                       trusted            project_host bindings async
 agent_statusline                             trusted            project_host bindings async
 agent_stop_background                        always             project_host bindings async
 agent_subscribe                              always             project_host bindings sync
@@ -647,6 +648,7 @@ nav_pytest_fixtures                          always             project_host bin
 nav_python_library_imports                   always             project_host bindings async
 nav_python_stubs                             always             project_host bindings async
 nav_resolve_module                           always             project_host bindings async
+node_route_sources                           trusted            project_host bindings async
 notebook_cell_docs                           trusted            project_host bindings sync
 notebook_close                               always             project_host bindings async
 notebook_debug_start                         trusted            project_host bindings async
@@ -779,6 +781,7 @@ plugin_web_save_file                         trusted            desktop      bin
 prepare_workspace_edit                       always             project_host bindings async
 profiler_collect                             trusted            desktop      bindings async
 profiler_gc_before_stop                      trusted            desktop      bindings async
+profiler_jfr_dump_before_stop                trusted            desktop      bindings async
 profiler_prepare                             trusted            desktop      bindings async
 project_current                              always             project_host bindings sync
 project_rename                               always             desktop      bindings sync

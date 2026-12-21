@@ -18,6 +18,12 @@ const MARKER: &str = "openidea-saved-changes";
 /// `.git/<DELETED>` lists the [`deleted_files`] of the saved entry and, ending in `/`, the
 /// folders above them that existed, NUL-separated.
 const DELETED: &str = "openidea-saved-deletions";
+const NOT_RESTORED: &str = "Local changes were not restored.";
+
+/// A failure to apply saved changes, which therefore stay where they were saved.
+fn not_restored(error: IdeError) -> IdeError {
+    IdeError { message: format!("{NOT_RESTORED}\n{}", error.message), ..error }
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
@@ -173,7 +179,7 @@ fn apply_snapshot(r: &Repo, snapshot: &str, allow_unstaged: bool) -> IdeResult<V
             return Ok(conflicts);
         }
         if !allow_unstaged {
-            return Err(cli::failure(&with_index, &out.stderr, &out.stdout, out.code));
+            return Err(not_restored(cli::failure(&with_index, &out.stderr, &out.stdout, out.code)));
         }
         let staged = merge_saved_index(r, snapshot).unwrap_or_else(|error| {
             tracing::debug!(%error, "cannot merge saved index");
@@ -184,7 +190,7 @@ fn apply_snapshot(r: &Repo, snapshot: &str, allow_unstaged: bool) -> IdeResult<V
         if out.code != Some(0) {
             let conflicts = unmerged_paths(r)?;
             return if conflicts.is_empty() {
-                Err(cli::failure(&args, &out.stderr, &out.stdout, out.code))
+                Err(not_restored(cli::failure(&args, &out.stderr, &out.stdout, out.code)))
             } else {
                 Ok(conflicts)
             };
@@ -417,7 +423,7 @@ fn restore_selected(
         .collect();
     let selected = crate::patch::sections(patch);
     if selected.iter().any(|(section, file)| originals.get(&file.path) != Some(section)) {
-        return Ok(crate::patch::apply_with_prefix(r, patch, prefix)?.conflicts);
+        return Ok(crate::patch::apply_with_prefix(r, patch, prefix).map_err(not_restored)?.conflicts);
     }
     let paths: HashSet<_> = selected.into_iter().map(|(_, file)| file.path).collect();
     let select = |source: &str| -> String {
@@ -474,7 +480,7 @@ fn restore_shelf(
 ) -> IdeResult<Vec<String>> {
     match crate::shelf::pending_snapshot(directory, entry, snapshot)? {
         None => Ok(Vec::new()),
-        Some(false) => Ok(crate::shelf::unshelve(r, directory, entry, true)?.conflicts),
+        Some(false) => Ok(crate::shelf::unshelve(r, directory, entry, true).map_err(not_restored)?.conflicts),
         Some(true) => {
             crate::shelf::materialize_snapshot(r, directory, entry)?;
             let conflicts = apply_snapshot(r, snapshot, allow_unstaged)?;
@@ -563,9 +569,21 @@ fn restore_saved(r: &Repo, batch: Option<&str>) -> IdeResult<()> {
 pub(crate) fn around<T>(r: &Repo, message: &str, op: impl FnOnce() -> IdeResult<T>) -> IdeResult<T> {
     save(r, message)?;
     let result = op();
-    let restored = restore(r);
-    let value = result?;
-    restored.map(|_| value)
+    with_restored(result, restore(r))
+}
+
+/// `result` of an operation run with the local changes put aside, then `restored`: a failed
+/// operation must not hide local changes it could not bring back (#11730).
+pub(crate) fn with_restored<T>(result: IdeResult<T>, restored: IdeResult<()>) -> IdeResult<T> {
+    match (result, restored) {
+        (Ok(value), restored) => restored.map(|()| value),
+        (Err(error), Ok(())) => Err(error),
+        // Keeps the operation's kind; a cancelled one stays quiet, and the next operation
+        // reports what is still put aside.
+        (Err(error), Err(restore)) => {
+            Err(IdeError { message: format!("{}\n{}", error.message, restore.message), ..error })
+        }
+    }
 }
 
 #[cfg(test)]
@@ -660,5 +678,58 @@ mod tests {
         let error = save(&repo, "Local changes saved before checkout").expect_err("deleted-list removal fails");
         assert!(error.message.contains("injected deleted-list removal failure"), "{}", error.message);
         assert_local_changes_restored(&repo, tmp.path());
+    }
+
+    /// Something rewrites a file the operation put aside, so the saved changes no longer apply.
+    fn rewrite_and_fail(dir: &Path, kind: ide_core::error::ErrorKind) -> IdeResult<()> {
+        std::fs::write(dir.join("file.txt"), "rewritten\n").unwrap();
+        Err(IdeError::new(kind, "merge refused"))
+    }
+
+    #[test]
+    fn local_changes_a_failed_operation_could_not_restore_are_reported() {
+        let (tmp, repo) = repo_with_local_change();
+        let _scope = repo.execution_scope();
+        let error = around(&repo, "Local changes saved before update", || {
+            rewrite_and_fail(tmp.path(), ide_core::error::ErrorKind::Cancelled)
+        })
+        .expect_err("the operation fails");
+        assert_eq!(error.kind, ide_core::error::ErrorKind::Cancelled);
+        assert!(error.message.contains("merge refused"), "{}", error.message);
+        assert!(error.message.contains(NOT_RESTORED), "{}", error.message);
+        // Nothing is lost: the saved changes wait for the next operation.
+        assert!(repo.git_dir.join(MARKER).exists());
+        assert_eq!(repo.stashes().unwrap().len(), 1);
+
+        // The next operation says why it stops instead of a bare Git refusal.
+        let mut ran = false;
+        let error = around(&repo, "Local changes saved before update", || {
+            ran = true;
+            Ok(())
+        })
+        .expect_err("the saved changes still do not apply");
+        assert!(!ran, "the next operation ran without putting the local changes aside");
+        assert!(error.message.contains(NOT_RESTORED), "{}", error.message);
+
+        // Restored by hand: the record goes with the stash.
+        git(tmp.path(), &["checkout", "--", "file.txt"]);
+        git(tmp.path(), &["stash", "pop", "-q"]);
+        restore(&repo).unwrap();
+        assert!(!repo.git_dir.join(MARKER).exists());
+        assert_eq!(std::fs::read_to_string(tmp.path().join("file.txt")).unwrap(), "changed\n");
+    }
+
+    #[test]
+    fn a_restore_failure_follows_the_operation_result() {
+        use ide_core::error::ErrorKind;
+        let fail = |kind, message: &str| -> IdeResult<()> { Err(IdeError::new(kind, message)) };
+        assert_eq!(with_restored(Ok(1), Ok(())).unwrap(), 1);
+        let error = with_restored(Ok(1), fail(ErrorKind::InvalidInput, "restore")).unwrap_err();
+        assert_eq!((error.kind, error.message.as_str()), (ErrorKind::InvalidInput, "restore"));
+        let error = with_restored::<()>(fail(ErrorKind::Io, "op"), Ok(())).unwrap_err();
+        assert_eq!((error.kind, error.message.as_str()), (ErrorKind::Io, "op"));
+        let error =
+            with_restored::<()>(fail(ErrorKind::Io, "op"), fail(ErrorKind::InvalidInput, "restore")).unwrap_err();
+        assert_eq!((error.kind, error.message.as_str()), (ErrorKind::Io, "op\nrestore"));
     }
 }

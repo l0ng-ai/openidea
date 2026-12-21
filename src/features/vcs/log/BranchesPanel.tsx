@@ -701,6 +701,7 @@ export function BranchesPanel() {
         </div>
         <Tree<BranchTreeNode>
           key={treeId}
+          horizontalScroll
           roots={roots}
           getKey={(n) => n.key}
           getLabel={(n) => (n.kind === "head" || n.kind === "group" ? tx(n.label) : n.label)}

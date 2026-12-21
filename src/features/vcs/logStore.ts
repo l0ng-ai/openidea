@@ -1,5 +1,5 @@
 /** Git log tool window state: filters, paged commits, graph, selection. */
-import { branchesByRepo, commitKey, commitRepo, mergeRepoLogs, type RepoCommit } from "./multiRoot";
+import { commitKey, commitRepo, mergeRepoLogs, type RepoCommit } from "./multiRoot";
 import { create } from "zustand";
 import { useContext } from "react";
 import { LogIdContext } from "./logContext";
@@ -22,11 +22,13 @@ import { clearConsole, errorMessage } from "./ops";
 import {
   branchLines,
   cachedGitBranches,
+  cachedGitTags,
   currentRepo,
   currentRepoRoot,
   knownGitBranches,
   repoName,
   repoOf,
+  tagLines,
   useVcs,
   vcsKindOf,
 } from "./store";
@@ -1213,6 +1215,141 @@ export function loadNewer(id = useGitLog.getState().shownLog): Promise<void> {
   return loadPage(false, id, true);
 }
 
+/** A filter name that is a commit hash: git resolves (or rejects) it; the ref lists cannot tell. */
+const isRevisionLike = (ref: string) => /^[0-9a-f]{7,40}$/i.test(ref);
+
+/**
+ * A filter entry naming one concrete branch. Everything else — HEAD, exclusions, ranges, hashes,
+ * rev expressions and patterns (ide-vcs treats names no revision resolves that carry pattern
+ * metacharacters as regexes) — is left for git/ide-vcs to resolve instead of judged against a
+ * branch or tag list.
+ */
+export const isPlainBranchRef = (ref: string) =>
+  ref !== "HEAD" &&
+  !ref.startsWith("-") &&
+  !ref.includes("..") &&
+  !isRevisionLike(ref) &&
+  !/[\s~^:?*+.[\]()|@$\\{}]/.test(ref);
+
+/**
+ * Whether `ref` names one of `names` — a short branch (`x`) or git's longer spelling
+ * (`heads/x`, `refs/heads/x`, `remotes/x`). `tags` only matches the tag spellings.
+ */
+export function holdsName(names: ReadonlySet<string>, kind: "branches" | "tags", ref: string): boolean {
+  if (names.has(ref)) return true;
+  const form = /^(?:refs\/)?(heads|tags|remotes)\/(.+)$/.exec(ref);
+  const name = form?.[2];
+  if (!name) return false;
+  return kind === "tags" ? form[1] === "tags" && names.has(name) : form[1] !== "tags" && names.has(name);
+}
+
+/**
+ * Branch names `repo` has. Uses the shared ref cache when it is valid for the current refs;
+ * otherwise reads it once when `load` is set, or asks git again when `refresh` is set (the cache
+ * is updated in both cases). Null when the list is unavailable.
+ */
+async function repoBranches(
+  repo: string | null,
+  { load = false, refresh = false }: { load?: boolean; refresh?: boolean } = {},
+): Promise<Set<string> | null> {
+  if (!refresh) {
+    const cached = cachedGitBranches(repo);
+    if (cached) return new Set(cached.map((b) => b.name));
+    if (!load) return null;
+  }
+  try {
+    const list = await branchLines(repo, refresh);
+    return new Set(list.map((b) => b.name));
+  } catch {
+    return null;
+  }
+}
+
+/** Tag names `repo` has, from the shared ref cache or read once (or freshly when `refresh`). */
+async function repoTags(repo: string | null, refresh = false): Promise<Set<string> | null> {
+  if (!refresh) {
+    const cached = cachedGitTags(repo);
+    if (cached) return new Set(cached);
+  }
+  try {
+    return new Set(await tagLines(repo, refresh));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fresh ref lists read by a failed load's recovery, used to route that Log's single retry without
+ * touching the Branch filter: the filter stays what the UI shows, only the query parameters change.
+ */
+const retryRefLists = new Map<
+  string,
+  { branches: readonly string[]; lists: Map<string, { branches: Set<string>; tags: Set<string> }> }
+>();
+
+/** Consumes the fresh lists a recovered failure left for `id` when it still filters by `branches`. */
+function takeRetryRefLists(
+  id: string,
+  branches: readonly string[],
+): Map<string, { branches: Set<string>; tags: Set<string> }> | null {
+  const pending = retryRefLists.get(id);
+  if (!pending) return null;
+  retryRefLists.delete(id);
+  return pending.branches === branches ? pending.lists : null;
+}
+
+/**
+ * Recovers from a failed load that named a Branch filter entry as `unknown revision`: git reports
+ * only the first name it cannot resolve, so the selected repositories' branch and tag lists are
+ * read again (bypassing stale cache and storing the fresh lists) and the Log reloads once using
+ * those lists to route each repository's query. The Branch filter itself is left untouched (it
+ * stays the state the picker shows), so a name no repository resolves is simply not sent to any
+ * of them. Lists that cannot be read leave the load as it was.
+ */
+async function pruneStaleBranches(
+  id: string,
+  activeBranches: readonly string[],
+  failures: readonly string[],
+  scopeRoots: readonly (string | null)[],
+  gen: number,
+): Promise<void> {
+  const named = activeBranches.filter(
+    (ref) => isPlainBranchRef(ref) && failures.some((m) => m.includes(`unknown revision ${ref.trim()}:`)),
+  );
+  if (!named.length) return;
+  const roots: string[] = [];
+  for (const root of scopeRoots) {
+    if (!root) return;
+    if (!roots.includes(root)) roots.push(root);
+  }
+  if (!roots.length) return;
+  const held = await Promise.all(
+    roots.map(async (root) => {
+      const branches = await repoBranches(root, { refresh: true });
+      if (!branches) return null;
+      const tags = await repoTags(root, true);
+      return tags ? { branches, tags } : null;
+    }),
+  );
+  // Nothing could be read, or a list failed: no fresh lists to route with, so no retry.
+  if (held.some((h) => !h)) return;
+  // The filter or the view moved on while the lists were read: this result belongs to the old load.
+  const cur = logState(id);
+  if (
+    cur.generation !== gen ||
+    cur.filters.branches !== activeBranches ||
+    cur.filters.range ||
+    cur.filters.branchTargets?.length ||
+    id !== useGitLog.getState().shownLog
+  )
+    return;
+  retryRefLists.set(id, {
+    branches: activeBranches,
+    lists: new Map(roots.map((root, i) => [root, held[i]!] as const)),
+  });
+  void reloadLog();
+}
+
 function loadPage(replace: boolean, id: string, before = false): Promise<void> {
   const s = logState(id);
   if (!replace && !before && s.done) return Promise.resolve();
@@ -1244,42 +1381,91 @@ function loadPage(replace: boolean, id: string, before = false): Promise<void> {
       }
       const limit = Math.min(replace ? Math.max(PAGE, s.commits.length) : PAGE, cap - loaded);
       const nonNullRoots = roots.filter((r): r is string => !!r);
-      const projectRoots = useVcs.getState().roots;
-      // The Paths filter can narrow a multi-repository project to a single root: ownership
-      // still has to be resolved then, or a name another repository owns reaches the query.
-      const needsBranchOwnership =
-        projectRoots.length > 1 && !f.branchTargets?.length && f.branches.some((ref) => ref !== "HEAD");
-      const refs: Record<string, Branch[]> = needsBranchOwnership
-        ? await branchesByRepo(nonNullRoots)
-        : Object.fromEntries(
-            nonNullRoots.flatMap((r) => {
-              const cached = cachedGitBranches(r);
-              return cached ? [[r, cached] as const] : [];
+      const refs: Record<string, Branch[]> = Object.fromEntries(
+        nonNullRoots.flatMap((r) => {
+          const cached = cachedGitBranches(r);
+          return cached ? [[r, cached] as const] : [];
+        }),
+      );
+      // Each repository's query is routed by its own branch list: a plain branch name it does
+      // not have is not sent to it. This shapes query parameters only; the Branch filter stays
+      // exactly what the UI shows. A repository without a valid list keeps the raw query and a
+      // failure reads the lists afresh and retries once (pruneStaleBranches).
+      const activeBranches = f.branches;
+      const retryLists = takeRetryRefLists(id, activeBranches);
+      // Plain names whose lists could not be read are kept as-is so git/ide-vcs still resolves
+      // them (or reports `unknown revision`) instead of dropping them unconfirmed.
+      const keptAsIs = new Set<string>();
+      const branchSets = new Map<string, Set<string> | null>();
+      const tagSets = new Map<string, Set<string>>();
+      const cachedSets = new Set<string>();
+      const routedByRepo = new Map<string, string[]>();
+      if (!f.branchTargets?.length && !f.range) {
+        await Promise.all(
+          nonNullRoots.map(async (repo) => {
+            const fresh = retryLists?.get(repo);
+            if (fresh) {
+              branchSets.set(repo, fresh.branches);
+              return;
+            }
+            if (cachedGitBranches(repo)) cachedSets.add(repo);
+            branchSets.set(repo, await repoBranches(repo));
+          }),
+        );
+        const plain = activeBranches.filter(isPlainBranchRef);
+        // Plain names no selected repository lists are either tags or names git cannot resolve;
+        // only the tag lists tell the two apart. (A name another repository has is not a suspect:
+        // it is sent to the repositories that list it and to none of the others.)
+        const suspects =
+          nonNullRoots.length > 0 && nonNullRoots.every((repo) => branchSets.get(repo))
+            ? plain.filter((ref) => !nonNullRoots.some((repo) => holdsName(branchSets.get(repo)!, "branches", ref)))
+            : [];
+        if (suspects.length) {
+          const tags = await Promise.all(
+            nonNullRoots.map(async (repo) => {
+              const fresh = retryLists?.get(repo);
+              return [repo, fresh ? fresh.tags : await repoTags(repo)] as const;
             }),
           );
-      const knownRefs: Set<string> | null = needsBranchOwnership
-        ? new Set(
-            Object.values(refs)
-              .flat()
-              .map((b) => b.name),
-          )
-        : null;
-      // A name another repository of the project owns is not a typo, even when the Paths filter
-      // scoped this log out of that repository; only a name no repository knows stays in the
-      // query, so a real typo still surfaces as "unknown revision". Looked up lazily: only when
-      // a filtered name is missing from the scoped repositories.
-      if (knownRefs && projectRoots.length > nonNullRoots.length) {
-        const missing = f.branches.filter((ref) => ref !== "HEAD" && !knownRefs.has(ref));
-        if (missing.length) {
-          const others = projectRoots.filter((root) => !nonNullRoots.includes(root));
-          for (const b of Object.values(await branchesByRepo(others)).flat()) knownRefs.add(b.name);
+          if (tags.some(([, tagSet]) => !tagSet)) {
+            for (const ref of suspects) keptAsIs.add(ref);
+          } else {
+            for (const [repo, tagSet] of tags) tagSets.set(repo, tagSet!);
+            // A cached list can predate a branch created or renamed just now (the reload a rename
+            // triggers races the refs refresh that invalidates the cache). A suspect that is no
+            // repository's tag is confirmed against freshly read branch lists before it is
+            // dropped, so only a name git itself lacks leaves the query.
+            const untagged = suspects.some((ref) => [...tagSets.values()].every((set) => !holdsName(set, "tags", ref)));
+            if (untagged && cachedSets.size) {
+              await Promise.all(
+                [...cachedSets].map(async (repo) => {
+                  const fresh = await repoBranches(repo, { refresh: true });
+                  if (fresh) branchSets.set(repo, fresh);
+                }),
+              );
+            }
+          }
+        }
+        for (const repo of nonNullRoots) {
+          const set = branchSets.get(repo);
+          if (!set) continue;
+          const tags = tagSets.get(repo);
+          routedByRepo.set(
+            repo,
+            activeBranches.filter((ref) => {
+              if (!isPlainBranchRef(ref)) return true;
+              if (keptAsIs.has(ref)) return true;
+              if (holdsName(set, "branches", ref)) return true;
+              return tags ? holdsName(tags, "tags", ref) : false;
+            }),
+          );
         }
       }
       let joined = false;
       const needsHydration = new Set<string>();
       const results = await Promise.allSettled(
         roots.map(async (repo) => {
-          const branches = f.branchTargets?.length
+          const branches: string[] = f.branchTargets?.length
             ? [
                 ...new Set(
                   f.branchTargets
@@ -1287,10 +1473,8 @@ function loadPage(replace: boolean, id: string, before = false): Promise<void> {
                     .map((target) => target.fullRef ?? target.ref),
                 ),
               ]
-            : knownRefs
-              ? f.branches.filter((ref) => !knownRefs.has(ref) || (repo && refs[repo]?.some((b) => b.name === ref)))
-              : f.branches;
-          if (f.branches.length && !branches.length) return [];
+            : [...(repo ? (routedByRepo.get(repo) ?? activeBranches) : activeBranches)];
+          if (activeBranches.length && !branches.length) return [];
           const config = (key: string) => call(commands.vcsConfigGet(repo, key)).catch(() => null);
           const [userEmail, userName] = await Promise.all([config("user.email"), config("user.name")]);
           const user = userEmail || userName;
@@ -1489,6 +1673,18 @@ function loadPage(replace: boolean, id: string, before = false): Promise<void> {
       }
       const cur = logState(id);
       if (cur.generation !== gen) return;
+      // A failed query that names a Branch filter entry as `unknown revision` means the entry is
+      // gone: read the ref lists afresh and retry once with the queries routed by them, without
+      // touching the Branch filter the UI shows.
+      if (
+        failures.length &&
+        activeBranches.length &&
+        !f.branchTargets?.length &&
+        !f.range &&
+        !retryLists &&
+        id === useGitLog.getState().shownLog
+      )
+        void pruneStaleBranches(id, activeBranches, failures, roots, gen);
       if (replace && results.length > 0 && failures.length === results.length && cur.commits.length) {
         setViewState(id, { error: failures.join("\n") });
         return;

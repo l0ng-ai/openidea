@@ -73,6 +73,16 @@ impl Plugin for Api14 {
                 let response = host::fetch(&openidea_plugin::HttpRequest::get(arg))?;
                 Ok(Some(String::from_utf8_lossy(&response.body).into()))
             }
+            "websocket" => {
+                // A text frame, then a binary one, to the server at `arg`.
+                let request =
+                    host::WebSocketRequest { url: arg.into(), headers: Vec::new(), subprotocol: String::new() };
+                let socket = host::WebSocket::connect(&ctx.project().unwrap(), &request)?;
+                socket.send_text(r#"{"type":"hello"}"#)?;
+                socket.send(b"binary")?;
+                socket.close()?;
+                Ok(None)
+            }
             "fetch-stream" => {
                 // `<count> <url>`: the first `count` events, then the stream is dropped.
                 let (count, url) = arg.split_once(' ').unwrap_or(("1", arg));

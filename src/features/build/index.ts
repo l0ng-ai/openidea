@@ -16,9 +16,11 @@ import {
   registerMenuGroup,
   registerTitleItem,
   registerToolWindow,
+  toolWindowService,
 } from "@/workbench/contributions";
 import { BuildTitleItem } from "./BuildTitleItem";
-import { BuildHeaderActions, BuildView } from "./BuildView";
+import { BuildHeaderActions, BuildTabs, BuildView } from "./BuildView";
+import { useBuildSync } from "@/platform/buildSync";
 import {
   BUILD_RUNNING,
   followLaunchBuild,
@@ -32,9 +34,19 @@ import {
   startDotnetPublish,
   stopBuild,
   useBuildRun,
+  useBuildTab,
 } from "./store";
 
 const WHEN = `projectOpen && !${BUILD_RUNNING}`;
+
+function showSync(focus: boolean) {
+  useBuildTab.setState({ tab: "sync" });
+  try {
+    toolWindowService().show("build", focus);
+  } catch {
+    // No workbench (tests / settings window).
+  }
+}
 
 /** The module to build: the invoker's path (project view) or the active editor's file. */
 function moduleTarget(arg: unknown): string | null {
@@ -71,6 +83,7 @@ export function activate(): () => void {
       stripe: "onUse",
       order: 6,
       component: BuildView,
+      headerContent: BuildTabs,
       headerActions: BuildHeaderActions,
       useBadge: useErrorBadge,
     }),
@@ -246,6 +259,14 @@ export function activate(): () => void {
         when: BUILD_RUNNING,
         run: () => stopBuild(),
       },
+      {
+        id: "build.showSync",
+        title: "Show Sync in Build",
+        description: "Shows the last Gradle sync, build by build, in the Build tool window",
+        category: "Build",
+        when: "projectOpen",
+        run: () => showSync(true),
+      },
     ]),
     registerMenuGroup({
       id: "build.module",
@@ -270,6 +291,10 @@ export function activate(): () => void {
     }),
     useProject.subscribe((s, prev) => {
       if (s.project?.root !== prev.project?.root) resetBuildRun();
+    }),
+    // A failed sync shows its Sync tab, as IDEA does; one that succeeds stays out of the way.
+    useBuildSync.subscribe((s, prev) => {
+      if (s.run?.status === "failed" && prev.run?.status === "running" && s.run.id === prev.run.id) showSync(false);
     }),
   ];
   return () => {

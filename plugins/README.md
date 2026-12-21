@@ -21,7 +21,7 @@ crates/ide-plugin/tests/fixtures/  # test plugins: hello, jobs, language-toy, mi
 crates/ide-host/src/bin/openidea-plugin/theme-template/  # the theme new themes start from
 ```
 
-The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.25.0`, world
+The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.26.0`, world
 `plugin`).
 
 ## 1. Quick start
@@ -450,10 +450,17 @@ are always available. Calling a gated function without its capability returns
 
 ## 3. Writing code (Rust SDK)
 
+### API 1.26
+
+API 1.26.0 is in development on `main`. Use `engines.openidea = "^1.26"` and the
+matching SDK. Plugins for 1.25 and earlier keep working.
+
+`WebSocket::send_text` (`net.websocket.send-text`) sends an RFC 6455 text frame,
+for servers that reject binary frames; `send` still sends binary frames.
+
 ### API 1.25
 
-API 1.25.0 is in development on `main`. Use `engines.openidea = "^1.25"` and the
-matching SDK. Plugins for 1.24 and earlier keep working.
+API 1.25.0 shipped with OpenIDEA 0.1.62. New in 1.25:
 
 Add a `rendered-doc` provider to supply alternate HTML for documentation comments
 rendered in the editor (Render Documentation Comments) — for example, a translation
@@ -1183,7 +1190,7 @@ then run `openidea-plugin check`.
 | `Plugin::activate` / `deactivate`                                                                              | export `lifecycle`                           | Per instance: after a crash or idle reclaim a new one is activated.                                                                                                                                                                                                                                                                                                                                                                         |
 | `TextEditor::document()` → `{version, text}`                                                                   | `editor.text-editor.document`                | `selections()` are those when the command ran (0-based lines, UTF-16 columns).                                                                                                                                                                                                                                                                                                                                                              |
 | `Project::document`, `apply_document_edits`                                                                    | `editor.{document,apply-edits}-at`           | API 1.6: versioned access to an explicitly named open project document from background events. Requires `project.read` and `editor.read`/`editor.write`; stale edits change nothing.                                                                                                                                                                                                                                                        |
-| `WebSocket::{connect,send,drain,close}`                                                                        | `net.websocket-*`                            | API 1.6: project-bound, bounded host-owned WSS transport with secret-filled headers, close state and event-driven wakeups.                                                                                                                                                                                                                                                                                                                  |
+| `WebSocket::{connect,send,send_text,drain,close}`                                                              | `net.websocket-*`                            | API 1.6: project-bound, bounded host-owned WSS transport with secret-filled headers, close state and event-driven wakeups. `send` sends binary frames; `send_text` (API 1.26) sends text frames.                                                                                                                                                                                                                                            |
 | `Project::{upsert_data_source,remove_data_source,data_sources,set_data_source_credential,connect_data_source}` | `database`                                   | API 1.4: owned project sources; requires `database.sources` and trust. See _Database sources_.                                                                                                                                                                                                                                                                                                                                              |
 | `host::mcp_stdio_command()`                                                                                    | `mcp.stdio-command`                          | API 1.4: invoking project bridge argv, `None` while off. No URL/token.                                                                                                                                                                                                                                                                                                                                                                      |
 | `McpProvider::call(tool, arguments, ctx)`                                                                      | export `mcp-provider.call`                   | API 1.4: declared tools under plugin grants and command budget. See _Plugin MCP tools_.                                                                                                                                                                                                                                                                                                                                                     |
@@ -1815,9 +1822,12 @@ API 1.16 adds `set_markdown_decorations`: the same items, limits and set ids, wi
 code highlighting and safe links) while the pointer rests on the range or its
 `after` label. `hover` remains the plain-text fallback. API 1.17 adds
 `set_styled_decorations`: those items plus `colors` (`foreground` / `background`,
-each `#rrggbb` or `#rrggbbaa`). Palette styles follow the theme; use colors only
-when the user chose them (or the plugin's own data defines them), since they do not
-adapt to light and dark themes. The line-end `after` label takes the foreground only. A plugin that pushes
+each `#rrggbb` or `#rrggbbaa`). Palette styles follow the theme, and the `warning`,
+`error` and `typo` marks also follow the color scheme's Error / Warning / Typo Bold and
+Italic attributes like diagnostics; their line-end `after` labels keep the surrounding
+text's weight and slant. Use colors only when the user chose them (or the plugin's own
+data defines them), since they do not adapt to light and dark themes. The line-end
+`after` label takes the foreground only. A plugin that pushes
 labels when a file is opened or focused should subscribe to
 `file-opened`/`editor-focused` and call `clear_decorations` when its data no
 longer applies; the host already bounds what a set can carry.
@@ -1999,6 +2009,10 @@ headers go with the handshake (secret placeholders are expanded by the host);
 `Host`, `Connection`, `Upgrade` and `Sec-WebSocket-*` belong to the handshake and
 are rejected. An empty subprotocol requests none; otherwise the server must
 accept it. A plugin may hold eight connections; dropping the handle closes it.
+`send` sends a binary frame; since API 1.26, `send_text` sends a text frame, for
+servers that only accept text (JSON-RPC, Socket.IO, many chat relays). Both share
+the outgoing queue and keep their order. Incoming text and binary frames both
+arrive as bytes.
 
 Incoming frames use a separate bounded FIFO. Activate on
 `on-event:websocket-ready`, then call `drain`; the returned batch includes the
@@ -2007,7 +2021,8 @@ connection instead of reporting delivery or growing memory. Connections are
 removed on disconnect, plugin stop or transport failure.
 
 Native plugin tests use the same `WebSocket` wrapper with `MockHost`. Inspect
-opened connections and outbound frames with `websockets`, queue an inbound
+opened connections and outbound frames with `websockets` (`sent` holds binary
+frames, `sent_text` text frames), queue an inbound
 binary frame with `push_websocket_message`, and finish the peer side with
 `close_websocket`. The mock expands declared secret placeholders, enforces the
 network grant and project binding, and reports
@@ -2278,12 +2293,12 @@ languages = ["*"]
 [[contributes.commands]]
 id = "translate-doc"
 title = "Translate Documentation"
-when = "editorRenderedDoc && !editorRenderedDocTranslated"
 hidden = true
 
 [[contributes.menus]]
 menu = "renderedDoc.context"
 command = "translate-doc"
+when = "editorRenderedDoc && !editorRenderedDocTranslated"
 ```
 
 Register with `register_plugin!(MyPlugin, rendered_doc)` and implement
@@ -2298,8 +2313,11 @@ answer changes; at most 256 KiB of HTML is accepted. Only enabled plugins with t
 
 `renderedDoc.context` is the right-click menu of a rendered doc comment. Only the
 menu's `when` sees `editorRenderedDoc` (true there) and `editorRenderedDocTranslated`
-(whether the comment currently shows the provider's HTML); the command's argument
-is JSON `{path, language, style, start, end, text, html, translated}`. See the
+(whether the comment currently shows the provider's HTML). Put these conditions on
+the menu entry, not the command: a command's own `when` is evaluated against the
+workbench context, where those keys are absent, so the entry would show greyed out.
+The command's argument is JSON
+`{path, language, style, start, end, text, html, translated}`. See the
 `rendered-doc` fixture.
 
 #### Diagnostics while typing
@@ -2879,7 +2897,10 @@ With `engines.openidea = "^1.24"`, call
 to scroll to zero-based `line` of `side`, clamped to that side's last line).
 The existing `open_diff` and `open_file_diff` calls stay read-only. The key identifies
 the immutable revision in your plugin. The path names the file and picks its syntax
-highlighting. Neither value grants access to a local file.
+highlighting. Neither value grants access to a local file. Opening the same key, path
+and diff again while its tab is open in that window focuses the tab and replaces its
+threads and permissions with the new snapshot (unsent drafts stay); its session and
+pending action are kept. Another key or diff opens its own tab.
 
 `DiffReview` contains `can_comment` and a list of threads. Each thread has a unique
 ID, an existing side, a zero-based inclusive line range, resolved state, reply and

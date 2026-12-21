@@ -86,6 +86,79 @@ fn allowed(tool: &ide_mcp::Tool, trusted: bool) -> bool {
     trusted || tool.read_only
 }
 
+/// Built-in IDE tools that duplicate native agent CLI file, text-search, shell, and Git tools.
+/// Omitted from `tools/list` when `mcpServer.toolProfile == "ideOnly"`.
+const CLI_OVERLAPPING_TOOLS: &[&str] = &[
+    "read_file",
+    "list_directory_tree",
+    "search_text",
+    "search_regex",
+    "search_file",
+    "create_new_file",
+    "apply_patch",
+    "run_command",
+    "wait_for_run",
+    "send_run_input",
+    "stop_run",
+    "get_run_status",
+    "read_run_output",
+    "list_runs",
+    "get_repositories",
+    "git_status",
+    "git_diff",
+];
+
+#[derive(Default)]
+struct ContextualOmissions {
+    database: bool,
+    devcontainer: bool,
+    http_client: bool,
+    plugin_views: bool,
+}
+
+impl ContextualOmissions {
+    fn omits(&self, group: &str, name: &str) -> bool {
+        (self.database && group == "Database")
+            || (self.devcontainer && group == "Dev Containers")
+            || (self.http_client && group == "HTTP Client")
+            || (self.plugin_views && matches!(name, "list_plugin_views" | "reveal_plugin_view"))
+    }
+}
+
+/// Computes which optional tool groups have no backing assets in `root`, without opening any
+/// unloaded background project.
+fn contextual_omissions(host: &Host, root: &Path) -> ContextualOmissions {
+    if root.as_os_str().is_empty() {
+        return ContextualOmissions::default();
+    }
+    let has_db = ide_db::source::load(root)
+        .unwrap_or_default()
+        .into_iter()
+        .chain(ide_db::source::load_global(&host.data_dir).unwrap_or_default())
+        .any(|s| s.plugin_owner.is_none());
+    let has_devcontainer = !devcontainer::config_files(root).is_empty();
+    let has_plugin_views = host.plugin_host().is_some_and(|plugins| !plugins.plugin_views(root).is_empty());
+    // Only hide HTTP Client tools once a loaded project's index has finished scanning with no
+    // `.http` / `.rest` files, so nothing is prematurely hidden during initial indexing.
+    let loaded_project = {
+        let projects = host.projects.read();
+        projects.iter().find(|(w, p)| !p.light && Host::is_project_window(w) && p.root == root).map(|(_, p)| p.clone())
+    }
+    .or_else(|| host.mcp_background.project(host, root));
+    let omit_http = loaded_project.is_some_and(|project| {
+        let status = project.index.status();
+        !status.indexing
+            && status.files > 0
+            && project.index.files_with_extensions(&["http".into(), "rest".into()], 1).is_empty()
+    });
+    ContextualOmissions {
+        database: !has_db,
+        devcontainer: !has_devcontainer,
+        http_client: omit_http,
+        plugin_views: !has_plugin_views,
+    }
+}
+
 /// The tools turned off in Settings › Exposed IDE Tools (the IDE's own settings, never a project's).
 fn disabled_tools(host: &Host) -> Vec<String> {
     host.global_settings.effective().mcp_server.disabled_tools
@@ -104,8 +177,19 @@ fn tool_list(host: &Host, root: &Path, trusted: bool) -> Vec<(&'static str, ide_
 }
 
 fn tools_for(host: &Host, root: &Path, trusted: bool) -> Vec<ide_mcp::Tool> {
-    let disabled = disabled_tools(host);
-    tool_list(host, root, trusted).into_iter().map(|(_, t)| t).filter(|t| !disabled.contains(&t.name)).collect()
+    let settings = host.global_settings.effective().mcp_server;
+    let ide_only = settings.tool_profile == ide_core::settings::McpToolProfile::IdeOnly;
+    let omissions =
+        if settings.contextual_tools { contextual_omissions(host, root) } else { ContextualOmissions::default() };
+    tool_list(host, root, trusted)
+        .into_iter()
+        .filter(|(group, t)| {
+            !settings.disabled_tools.contains(&t.name)
+                && (!ide_only || !CLI_OVERLAPPING_TOOLS.contains(&t.name.as_str()))
+                && !omissions.omits(group, &t.name)
+        })
+        .map(|(_, t)| t)
+        .collect()
 }
 
 /// A plugin's tool as clients see it: it takes `projectPath` like every other tool, which the
@@ -139,6 +223,15 @@ pub(crate) fn list_tools_for_window(host: &Host, window: &str) -> Vec<(&'static 
     match host.project(window).ok().filter(|p| !p.light) {
         Some(project) => tool_list(host, &project.root, project.is_trusted()),
         None => tool_list(host, Path::new(""), true),
+    }
+}
+
+/// Count of built-in IDE and plugin-contributed MCP tools currently exposed to `window` after
+/// applying `disabledTools`, `toolProfile`, and `contextualTools` (for Agent Observability).
+pub(crate) fn active_tool_count_for_window(host: &Host, window: &str) -> u32 {
+    match host.project(window).ok().filter(|p| !p.light) {
+        Some(project) => tools_for(host, &project.root, project.is_trusted()).len() as u32,
+        None => tools_for(host, Path::new(""), true).len() as u32,
     }
 }
 
@@ -228,6 +321,9 @@ impl ToolRegistry for Registry {
     fn tools(&self, root: &Path) -> Result<Vec<ide_mcp::Tool>, String> {
         let trusted = self.lists_as_trusted(root)?;
         Ok(tools_for(&self.0, root, trusted))
+    }
+    fn has_attached_projects(&self, root: &Path) -> bool {
+        !tool::trusted_attachments(&self.0.trust, root).is_empty()
     }
     fn tools_without_project(&self) -> Vec<ide_mcp::Tool> {
         tools_for(&self.0, Path::new(""), true)
@@ -365,6 +461,7 @@ impl ToolRegistry for Registry {
         };
         let args = serde_json::from_str(arguments).map_err(|e| ToolCallError::Failed(e.to_string()))?;
         let task_id_for_ledger = caller_session.as_ref().map(|c| c.task_id.clone());
+        let confirm_wait = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let call = tool::Call {
             host: self.0.clone(),
             project,
@@ -374,6 +471,7 @@ impl ToolRegistry for Registry {
             client: client.to_owned(),
             caller_session,
             tool: name.to_owned(),
+            confirm_wait_ms: confirm_wait.clone(),
         };
         if cancel.is_cancelled() {
             return Err(ToolCallError::Failed(IdeError::cancelled().message));
@@ -385,6 +483,8 @@ impl ToolRegistry for Registry {
         let started = std::time::Instant::now();
         let result = self.0.runtime.block_on((tool.handler)(call));
         let duration_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+        let confirm_wait_ms =
+            u32::try_from(confirm_wait.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(u32::MAX);
         if cancel.is_cancelled() {
             return Err(ToolCallError::Failed(IdeError::cancelled().message));
         }
@@ -408,7 +508,7 @@ impl ToolRegistry for Registry {
                     }),
                     started_ms,
                     duration_ms,
-                    confirm_wait_ms: 0,
+                    confirm_wait_ms,
                     ok,
                     error,
                     result_bytes,
@@ -440,7 +540,7 @@ impl Registry {
             .map(|d| d.as_secs_f64() * 1000.0)
             .unwrap_or(0.0);
         let started = std::time::Instant::now();
-        let mut confirm_wait_ms = 0u32;
+        let confirm_wait = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let full_tool_name = metadata.name.clone();
         let plugin_name = plugins
             .list(Some(&project.root))
@@ -460,15 +560,13 @@ impl Registry {
                 client: client.into(),
                 caller_session: caller_session.cloned(),
                 tool: metadata.name,
+                confirm_wait_ms: confirm_wait.clone(),
             };
             if cancel.is_cancelled() {
                 return Err(IdeError::cancelled());
             }
             if metadata.destructive {
-                let confirm_started = std::time::Instant::now();
-                let res = self.0.runtime.block_on(call.confirm(&metadata.description, None));
-                confirm_wait_ms = u32::try_from(confirm_started.elapsed().as_millis()).unwrap_or(u32::MAX);
-                res?;
+                self.0.runtime.block_on(call.confirm(&metadata.description, None))?;
             }
             if !metadata.read_only {
                 project.require_trust()?;
@@ -482,6 +580,8 @@ impl Registry {
         };
         let mapped = run().map_err(|e| ToolCallError::Failed(e.message));
         let duration_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+        let confirm_wait_ms =
+            u32::try_from(confirm_wait.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(u32::MAX);
         if let Some(caller) = caller_session {
             let (ok, error, result_bytes) = match &mapped {
                 Ok(out) => (true, None, u32::try_from(out.len()).unwrap_or(u32::MAX)),

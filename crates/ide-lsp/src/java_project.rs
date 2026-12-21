@@ -369,7 +369,7 @@ impl LspManager {
             }
             let origin = self.java_source_origin(Path::new(&doc)).await?.ok_or_else(not_found)?;
             let origin = PathBuf::from(origin.archive);
-            return if origin == dunce::canonicalize(sources).unwrap_or_else(|_| sources.to_owned()) {
+            return if origin == ide_core::canonicalize(sources).unwrap_or_else(|_| sources.to_owned()) {
                 Ok((doc, None))
             } else if is_jdk(sources) && is_jdk(&origin) {
                 Ok((doc, Some(origin)))
@@ -429,7 +429,7 @@ impl LspManager {
         let archive = parse_uri(&origin.archive)?;
         let binary_archive = origin.binary_archive.as_deref().map(parse_uri).transpose()?;
         let (archive, binary_archive) = tokio::task::spawn_blocking(move || {
-            let norm = |p: PathBuf| dunce::canonicalize(&p).unwrap_or(p).to_string_lossy().into_owned();
+            let norm = |p: PathBuf| ide_core::canonicalize(&p).unwrap_or(p).to_string_lossy().into_owned();
             (norm(archive), binary_archive.map(norm))
         })
         .await
