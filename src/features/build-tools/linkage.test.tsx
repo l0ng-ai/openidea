@@ -1180,3 +1180,23 @@ it("checks the same linked POM when opening the file menu through an alias", asy
   await prepareMenuGroups("projectView", ctx);
   expect(mavenItems(ctx)).toEqual([]);
 });
+
+it("leads a failed sync's banner with the root cause and offers the Gradle JVM when the build needs a newer one", async () => {
+  const syncError =
+    "Gradle runs on Java 17, but this build needs JDK 25 or newer.\n" +
+    "Dependency requires at least JVM runtime version 25. This build uses a Java 17 JVM.\n\n" +
+    "A problem occurred configuring root project 'mod'.\n> Could not resolve all artifacts for configuration 'classpath'.";
+  act(() => useBuild.setState({ model: { maven: null, gradle: [{ ...gradleBuild("mod"), syncError }] } }));
+  const opened: unknown[] = [];
+  const off = registerAction({
+    id: "file.settings",
+    title: "Settings",
+    hidden: true,
+    run: ({ arg }) => void opened.push(arg),
+  });
+  render(<GradleView />);
+  expect(screen.getByText("Gradle runs on Java 17, but this build needs JDK 25 or newer.")).toBeTruthy();
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Choose Gradle JVM" })));
+  expect(opened).toEqual(["build.gradle"]);
+  off();
+});
