@@ -1,6 +1,7 @@
 //! Settings › Appearance › App icon: a custom icon for the app (Dock, taskbar, windows, tray). The
 //! installed app never changes. While the app is closed, a Dock tile plug-in (`dock-tile/`) shows it on
-//! macOS, and this user's shortcuts and Explorer menu entries do on Windows (see `shortcuts`).
+//! macOS, this user's shortcuts and Explorer menu entries do on Windows (see `shortcuts`), and a
+//! per-user copy of the launcher entry does on Linux (see `launcher`).
 //!
 //! The settings page renders the chosen SVG once; the images are stored here, so a launch shows the
 //! icon before any page loads.
@@ -109,9 +110,12 @@ pub fn init() -> TauriPlugin<Wry> {
             if let Ok(config) = ide_host::data_dirs::config_dir(&app.config().identifier) {
                 let file = config.join("app-icon.json");
                 let icon = load(&file).map(Arc::new);
-                // Again at each start: an update writes the installed icon back.
+                // Again at each start: an update writes the installed icon back (Windows) or changes the
+                // launcher entry's `Exec=` line (Linux).
                 #[cfg(windows)]
                 update_shortcuts(&file, icon.as_deref());
+                #[cfg(target_os = "linux")]
+                launcher::update(&app.package_info().name, &file, icon.as_deref());
                 app.manage(AppIcon { file, icon: parking_lot::Mutex::new(icon) });
             }
             Ok(())
@@ -154,6 +158,8 @@ pub fn set(app: &AppHandle, images: Option<&[String]>) -> IdeResult<()> {
         *icon = store(&state.file, images)?.map(Arc::new);
         #[cfg(windows)]
         update_shortcuts(&state.file, icon.as_deref());
+        #[cfg(target_os = "linux")]
+        launcher::update(&app.package_info().name, &state.file, icon.as_deref());
     }
     #[cfg(target_os = "macos")]
     native::show_in_dock_tile(&app.config().identifier);
@@ -273,6 +279,277 @@ mod native {
         if let Some(icon) = custom.or_else(|| window.app_handle().default_window_icon().cloned().map(|i| i.to_owned()))
         {
             let _ = window.set_icon(icon);
+        }
+    }
+}
+
+/// The launcher entry (`.desktop` file) of a package install, copied to the user's applications folder
+/// with `Icon=` changed. The copy shadows the installed entry for this user only, package updates leave
+/// it alone, and Wayland desktops, which take a window's icon from the entry, show the custom icon too.
+#[cfg(any(target_os = "linux", test))]
+mod launcher {
+    use std::ffi::OsString;
+    use std::io;
+    use std::path::{Path, PathBuf};
+
+    /// Marks a copy written here, so one the user made themselves is never changed or deleted.
+    const MARKER: &str = "X-OpenIDEA-Custom-Icon=true";
+
+    pub struct Entry {
+        /// The `applications` folders of the system's data directories, most important first.
+        pub system: Vec<PathBuf>,
+        /// The user's `applications` folder.
+        pub user: PathBuf,
+        /// The entry's file name: the product name, as the deb and rpm bundles install it.
+        pub name: OsString,
+        /// The running executable, the copy's `TryExec=`: once the package is removed, desktops hide
+        /// the copy left behind.
+        pub exe: PathBuf,
+    }
+
+    /// `None` where the installed entry is not ours to shadow: AppImage and Flatpak name their entries
+    /// themselves (and Flatpak cannot write outside its sandbox), and a debug build would change the
+    /// release's launcher.
+    pub fn locate(var: impl Fn(&str) -> Option<OsString>, product: &str, exe: &Path) -> Option<Entry> {
+        if var("APPIMAGE").is_some() || var("FLATPAK_ID").is_some() {
+            return None;
+        }
+        let dirs =
+            var("XDG_DATA_DIRS").filter(|d| !d.is_empty()).unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+        let home = var("XDG_DATA_HOME")
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| var("HOME").map(|home| Path::new(&home).join(".local/share")))?;
+        Some(Entry {
+            system: std::env::split_paths(&dirs).map(|dir| dir.join("applications")).collect(),
+            user: home.join("applications"),
+            name: format!("{product}.desktop").into(),
+            exe: exe.to_owned(),
+        })
+    }
+
+    /// Writes the user's copy pointing at `icon`, or removes it with `None`. Leaves alone a copy this
+    /// module did not write, and removes its own once no installed entry is found.
+    pub fn apply(entry: &Entry, icon: Option<&Path>) -> io::Result<()> {
+        let target = entry.user.join(&entry.name);
+        let ours = match std::fs::read_to_string(&target) {
+            Ok(text) => text.lines().any(|line| line.trim() == MARKER),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+            // Not text we can read, so not ours.
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => false,
+            Err(e) => return Err(e),
+        };
+        if !ours {
+            return Ok(());
+        }
+        let installed = entry.system.iter().find_map(|dir| std::fs::read_to_string(dir.join(&entry.name)).ok());
+        let (Some(icon), Some(installed)) = (icon, installed) else {
+            return match std::fs::remove_file(&target) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            };
+        };
+        std::fs::create_dir_all(&entry.user)?;
+        let mut temporary = tempfile::NamedTempFile::new_in(&entry.user)?;
+        io::Write::write_all(&mut temporary, with_icon(&installed, icon, &entry.exe).as_bytes())?;
+        temporary.persist(&target).map_err(|e| e.error)?;
+        Ok(())
+    }
+
+    /// `text` with the `[Desktop Entry]` group's icons and `TryExec=` replaced by `icon`, `exe` and the
+    /// marker, right after the group's header.
+    fn with_icon(text: &str, icon: &Path, exe: &Path) -> String {
+        let mut out = String::new();
+        let mut in_entry = false;
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('[') {
+                in_entry = trimmed == "[Desktop Entry]";
+            } else if in_entry
+                && (["Icon=", "Icon[", "TryExec="].iter().any(|key| trimmed.starts_with(key)) || trimmed == MARKER)
+            {
+                continue;
+            }
+            out.push_str(line);
+            out.push('\n');
+            if in_entry && trimmed.starts_with('[') {
+                out.push_str(&format!("Icon={}\nTryExec={}\n{MARKER}\n", icon.display(), exe.display()));
+            }
+        }
+        out
+    }
+
+    /// Brings the launcher entry in line with `icon`, saving its image beside `file`. Failures are
+    /// logged: the running app already shows the icon.
+    #[cfg(target_os = "linux")]
+    pub fn update(product: &str, file: &Path, icon: Option<&super::Icon>) {
+        if cfg!(debug_assertions) {
+            return;
+        }
+        let Ok(exe) = std::env::current_exe() else { return };
+        let Some(entry) = locate(|key| std::env::var_os(key), product, &exe) else { return };
+        // Named after its content: launchers cache icons by path.
+        let png = icon.and_then(|icon| icon.png(256)).map(|bytes| {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            bytes.hash(&mut hasher);
+            (file.with_file_name(format!("app-icon-{:016x}.png", hasher.finish())), bytes)
+        });
+        let result = match &png {
+            Some((path, bytes)) => std::fs::write(path, bytes).and_then(|()| apply(&entry, Some(path.as_path()))),
+            None => apply(&entry, None),
+        };
+        // Earlier images, which the entry no longer names.
+        let keep = png.as_ref().map(|(path, _)| path.file_name());
+        if result.is_ok()
+            && let Some(dir) = file.parent()
+            && let Ok(files) = std::fs::read_dir(dir)
+        {
+            for old in files.flatten().map(|f| f.path()) {
+                let name = old.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+                if name.starts_with("app-icon-") && name.ends_with(".png") && keep != Some(old.file_name()) {
+                    let _ = std::fs::remove_file(&old);
+                }
+            }
+        }
+        if let Err(error) = result {
+            tracing::warn!(%error, "cannot update the launcher entry's icon");
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const INSTALLED: &str = "[Desktop Entry]\nExec=openidea\nTryExec=openidea\nIcon=openidea\nName=OpenIDEA\nActions=new-window;\n\n[Desktop Action new-window]\nName=New Window\nExec=openidea --new-window\n";
+
+        fn entry(dir: &Path) -> Entry {
+            Entry {
+                system: vec![dir.join("local/applications"), dir.join("usr/applications")],
+                user: dir.join("home/applications"),
+                name: "OpenIDEA.desktop".into(),
+                exe: "/opt/openidea/openidea".into(),
+            }
+        }
+
+        fn install(dir: &Path, text: &str) {
+            std::fs::create_dir_all(dir.join("usr/applications")).unwrap();
+            std::fs::write(dir.join("usr/applications/OpenIDEA.desktop"), text).unwrap();
+        }
+
+        fn user_copy(dir: &Path) -> Option<String> {
+            std::fs::read_to_string(dir.join("home/applications/OpenIDEA.desktop")).ok()
+        }
+
+        #[test]
+        fn the_copy_changes_only_the_icon_and_reset_removes_it() {
+            let dir = tempfile::tempdir().unwrap();
+            install(dir.path(), INSTALLED);
+            let entry = entry(dir.path());
+            let icon = Path::new("/config/app-icon.png");
+            apply(&entry, Some(icon)).unwrap();
+            let copy = user_copy(dir.path()).unwrap();
+            let expected = INSTALLED.replace("TryExec=openidea\nIcon=openidea\n", "").replace(
+                "[Desktop Entry]\n",
+                &format!("[Desktop Entry]\nIcon=/config/app-icon.png\nTryExec=/opt/openidea/openidea\n{MARKER}\n"),
+            );
+            assert_eq!(copy, expected);
+            // Applying again rewrites the copy instead of stacking icons.
+            apply(&entry, Some(Path::new("/config/other.png"))).unwrap();
+            let copy = user_copy(dir.path()).unwrap();
+            for key in ["Icon=", "TryExec="] {
+                assert_eq!(copy.lines().filter(|line| line.starts_with(key)).count(), 1);
+            }
+            assert!(copy.contains("Icon=/config/other.png\n"));
+            assert_eq!(copy.matches(MARKER).count(), 1);
+            for _ in 0..2 {
+                apply(&entry, None).unwrap();
+                assert!(user_copy(dir.path()).is_none());
+            }
+        }
+
+        #[test]
+        fn an_entry_without_an_icon_or_other_groups_gets_one() {
+            let dir = tempfile::tempdir().unwrap();
+            install(dir.path(), "[Desktop Entry]\nName=OpenIDEA\nIcon[de]=x\n");
+            apply(&entry(dir.path()), Some(Path::new("/i.png"))).unwrap();
+            assert_eq!(
+                user_copy(dir.path()).unwrap(),
+                format!("[Desktop Entry]\nIcon=/i.png\nTryExec=/opt/openidea/openidea\n{MARKER}\nName=OpenIDEA\n")
+            );
+        }
+
+        #[test]
+        fn the_first_data_directory_with_the_entry_wins() {
+            let dir = tempfile::tempdir().unwrap();
+            install(dir.path(), INSTALLED);
+            std::fs::create_dir_all(dir.path().join("local/applications")).unwrap();
+            std::fs::write(dir.path().join("local/applications/OpenIDEA.desktop"), "[Desktop Entry]\nName=Local\n")
+                .unwrap();
+            apply(&entry(dir.path()), Some(Path::new("/i.png"))).unwrap();
+            assert!(user_copy(dir.path()).unwrap().contains("Name=Local"));
+        }
+
+        #[test]
+        fn without_an_installed_entry_nothing_is_written_and_a_stale_copy_goes() {
+            let dir = tempfile::tempdir().unwrap();
+            let entry = entry(dir.path());
+            apply(&entry, Some(Path::new("/i.png"))).unwrap();
+            assert!(user_copy(dir.path()).is_none());
+            assert!(!entry.user.exists());
+            // The package was removed after the copy was written.
+            install(dir.path(), INSTALLED);
+            apply(&entry, Some(Path::new("/i.png"))).unwrap();
+            std::fs::remove_file(dir.path().join("usr/applications/OpenIDEA.desktop")).unwrap();
+            apply(&entry, Some(Path::new("/i.png"))).unwrap();
+            assert!(user_copy(dir.path()).is_none());
+        }
+
+        #[test]
+        fn a_copy_the_user_made_is_left_alone() {
+            let dir = tempfile::tempdir().unwrap();
+            install(dir.path(), INSTALLED);
+            let entry = entry(dir.path());
+            std::fs::create_dir_all(&entry.user).unwrap();
+            let theirs = "[Desktop Entry]\nExec=openidea --flag\nIcon=mine\n";
+            std::fs::write(entry.user.join(&entry.name), theirs).unwrap();
+            apply(&entry, Some(Path::new("/i.png"))).unwrap();
+            assert_eq!(user_copy(dir.path()).unwrap(), theirs);
+            apply(&entry, None).unwrap();
+            assert_eq!(user_copy(dir.path()).unwrap(), theirs);
+            std::fs::write(entry.user.join(&entry.name), [0xff, 0xfe, 0]).unwrap();
+            apply(&entry, None).unwrap();
+            assert!(entry.user.join(&entry.name).exists());
+        }
+
+        #[test]
+        fn appimage_and_flatpak_installs_are_skipped() {
+            let exe = Path::new("/usr/bin/openidea");
+            let env = |vars: &'static [(&'static str, &'static str)]| {
+                move |key: &str| vars.iter().find(|(k, _)| *k == key).map(|(_, v)| OsString::from(v))
+            };
+            let base: &[(&str, &str)] = &[("HOME", "/home/u")];
+            let found = locate(env(base), "OpenIDEA", exe).unwrap();
+            assert_eq!(found.name, "OpenIDEA.desktop");
+            assert_eq!(found.exe, exe);
+            assert_eq!(found.user, Path::new("/home/u/.local/share/applications"));
+            assert_eq!(
+                found.system,
+                [Path::new("/usr/local/share/applications"), Path::new("/usr/share/applications")]
+            );
+            let xdg = locate(
+                env(&[("HOME", "/home/u"), ("XDG_DATA_HOME", "/d"), ("XDG_DATA_DIRS", "/a:/b")]),
+                "OpenIDEA",
+                exe,
+            )
+            .unwrap();
+            assert_eq!(xdg.user, Path::new("/d/applications"));
+            assert_eq!(xdg.system, [Path::new("/a/applications"), Path::new("/b/applications")]);
+            assert!(
+                locate(env(&[("HOME", "/home/u"), ("APPIMAGE", "/x/OpenIDEA.AppImage")]), "OpenIDEA", exe).is_none()
+            );
+            assert!(locate(env(&[("HOME", "/home/u"), ("FLATPAK_ID", "ai.l0ng.openidea")]), "OpenIDEA", exe).is_none());
+            assert!(locate(env(&[]), "OpenIDEA", exe).is_none());
         }
     }
 }

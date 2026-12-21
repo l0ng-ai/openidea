@@ -81,6 +81,8 @@ pub struct Settings {
     pub scopes: Vec<NamedScope>,
     /// Appearance & Behavior › File Colors.
     pub file_colors: FileColorSettings,
+    /// Appearance & Behavior › Quick Lists: user-defined popup menus of actions.
+    pub quick_lists: Vec<QuickList>,
     /// Database › Query Execution, Languages & Frameworks › SQL Resolution Scopes.
     pub database: DatabaseSettings,
     /// Settings › Settings Sync (global only, never synced itself).
@@ -1243,6 +1245,7 @@ impl Default for Settings {
             scopes: Vec::new(),
             json_schemas: Vec::new(),
             file_colors: FileColorSettings::default(),
+            quick_lists: Vec::new(),
             database: DatabaseSettings::default(),
             settings_sync: SettingsSyncSettings::default(),
             mobile: MobileSettings::default(),
@@ -1264,6 +1267,17 @@ fn default_keymap() -> &'static str {
 pub struct NamedScope {
     pub name: String,
     pub pattern: String,
+}
+
+/// A user-defined Quick List (Appearance & Behavior › Quick Lists).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct QuickList {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    /// Action ids in display order, or `"-"` for a separator.
+    pub actions: Vec<String>,
 }
 
 /// A schema for the JSON and YAML files matching `files`; wins over a built-in SchemaStore mapping.
@@ -2948,6 +2962,27 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quick_lists_default_empty_and_round_trip() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(old.quick_lists.is_empty());
+        let parsed: Settings = serde_json::from_str(
+            r#"{"quickLists":[{"id":"ql-1","name":"My Tools","description":"Common actions","actions":["editor.formatDocument","-","vcs.commit"]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            parsed.quick_lists,
+            vec![QuickList {
+                id: "ql-1".into(),
+                name: "My Tools".into(),
+                description: "Common actions".into(),
+                actions: vec!["editor.formatDocument".into(), "-".into(), "vcs.commit".into()],
+            }]
+        );
+        let round: Settings = serde_json::from_value(serde_json::to_value(&parsed).unwrap()).unwrap();
+        assert_eq!(round.quick_lists, parsed.quick_lists);
+    }
 
     #[test]
     fn the_xcode_setting_becomes_a_developer_dir() {

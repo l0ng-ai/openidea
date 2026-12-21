@@ -3326,6 +3326,7 @@ fn debugger_window(h: &Harness) {
                         condition: breakpoint.condition,
                         hit_condition: breakpoint.hit_condition,
                         log_message: breakpoint.log_message,
+                        suspend_thread: false,
                         enabled: breakpoint.enabled,
                     });
                     bps.sort_by_key(|b| b.line);

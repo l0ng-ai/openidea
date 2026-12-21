@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.net.URLConnection;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -22,6 +23,7 @@ import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.Label;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.Type;
 import org.objectweb.asm.commons.ClassRemapper;
 import org.objectweb.asm.commons.Remapper;
 
@@ -54,33 +56,48 @@ public final class ProjectClassLoader extends URLClassLoader {
 
     private final List<Path> acceptedEntries;
     private final List<Path> filteredStubEntries;
+    private final List<String> rInnerClassNames;
     private final RClassRegistry rClassRegistry;
+    private volatile boolean rClassesIndexed;
 
     private ProjectClassLoader(
             URL[] urls,
             ClassLoader parent,
             List<Path> acceptedEntries,
             List<Path> filteredStubEntries,
+            List<String> rInnerClassNames,
             RClassRegistry rClassRegistry) {
         super(urls, parent);
         this.acceptedEntries = Collections.unmodifiableList(acceptedEntries);
         this.filteredStubEntries = Collections.unmodifiableList(filteredStubEntries);
+        this.rInnerClassNames = Collections.unmodifiableList(rInnerClassNames);
         this.rClassRegistry = rClassRegistry;
     }
 
     /**
-     * Pre-filtered classpath URLs and stub diagnostics so creating per-render or per-session
-     * {@link ProjectClassLoader} instances never re-opens hundreds of classpath jars via ZipFile.
+     * Pre-filtered classpath URLs, stub diagnostics, and cached {@code R$*} class names so
+     * creating per-render or per-session {@link ProjectClassLoader} instances never re-opens
+     * hundreds of classpath jars via ZipFile.
      */
     public static final class FilteredClasspath {
         private final URL[] urls;
         private final List<Path> acceptedEntries;
         private final List<Path> filteredStubEntries;
+        private final List<String> rInnerClassNames;
 
-        private FilteredClasspath(URL[] urls, List<Path> acceptedEntries, List<Path> filteredStubEntries) {
+        private FilteredClasspath(
+                URL[] urls,
+                List<Path> acceptedEntries,
+                List<Path> filteredStubEntries,
+                List<String> rInnerClassNames) {
             this.urls = urls;
             this.acceptedEntries = Collections.unmodifiableList(acceptedEntries);
             this.filteredStubEntries = Collections.unmodifiableList(filteredStubEntries);
+            this.rInnerClassNames = Collections.unmodifiableList(rInnerClassNames);
+        }
+
+        public List<String> getRInnerClassNames() {
+            return rInnerClassNames;
         }
     }
 
@@ -89,6 +106,7 @@ public final class ProjectClassLoader extends URLClassLoader {
         List<Path> filtered = new ArrayList<>();
         List<URL> urls = new ArrayList<>();
         Set<Path> seen = new LinkedHashSet<>();
+        Set<String> rInnerClassNames = new LinkedHashSet<>();
 
         if (rawClasspath != null) {
             for (Path entry : rawClasspath) {
@@ -106,15 +124,55 @@ public final class ProjectClassLoader extends URLClassLoader {
                 }
                 accepted.add(normalized);
                 urls.add(normalized.toUri().toURL());
+                collectRInnerClassNames(normalized, rInnerClassNames);
             }
         }
-        return new FilteredClasspath(urls.toArray(new URL[0]), accepted, filtered);
+        return new FilteredClasspath(
+                urls.toArray(new URL[0]), accepted, filtered, new ArrayList<>(rInnerClassNames));
+    }
+
+    private static void collectRInnerClassNames(Path entry, Set<String> out) {
+        if (Files.isDirectory(entry)) {
+            try (var stream = Files.walk(entry)) {
+                stream.filter(Files::isRegularFile).forEach(p -> {
+                    String rel = entry.relativize(p).toString().replace('\\', '/');
+                    maybeCollectRClass(rel, out);
+                });
+            } catch (IOException ignored) {
+            }
+        } else if (Files.isRegularFile(entry) && entry.getFileName().toString().endsWith(".jar")) {
+            try (ZipFile zip = new ZipFile(entry.toFile())) {
+                var entries = zip.entries();
+                while (entries.hasMoreElements()) {
+                    maybeCollectRClass(entries.nextElement().getName(), out);
+                }
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
+    private static void maybeCollectRClass(String entryName, Set<String> out) {
+        if (!entryName.endsWith(".class")) {
+            return;
+        }
+        int slash = entryName.lastIndexOf('/');
+        String simple = slash >= 0 ? entryName.substring(slash + 1) : entryName;
+        if (!simple.startsWith("R$")) {
+            return;
+        }
+        String className = entryName.substring(0, entryName.length() - ".class".length()).replace('/', '.');
+        out.add(className);
     }
 
     public static ProjectClassLoader create(
             FilteredClasspath filtered, RClassRegistry rClassRegistry, ClassLoader parent) {
         return new ProjectClassLoader(
-                filtered.urls.clone(), parent, filtered.acceptedEntries, filtered.filteredStubEntries, rClassRegistry);
+                filtered.urls.clone(),
+                parent,
+                filtered.acceptedEntries,
+                filtered.filteredStubEntries,
+                filtered.rInnerClassNames,
+                rClassRegistry);
     }
 
     public static ProjectClassLoader create(
@@ -156,6 +214,22 @@ public final class ProjectClassLoader extends URLClassLoader {
 
     public List<Path> getFilteredStubEntries() {
         return filteredStubEntries;
+    }
+
+    public List<String> getRInnerClassNames() {
+        return rInnerClassNames;
+    }
+
+    public boolean isRClassesIndexed() {
+        return rClassesIndexed;
+    }
+
+    public void markRClassesIndexed() {
+        this.rClassesIndexed = true;
+    }
+
+    public boolean hasLoadedClass(String name) {
+        return findLoadedClass(name) != null;
     }
 
     private static boolean isParentFirst(String name) {
@@ -240,8 +314,11 @@ public final class ProjectClassLoader extends URLClassLoader {
         }
     }
 
+    private static final String PREVIEW_ANIMATION_CLOCK_CLASS =
+            "androidx.compose.ui.tooling.animation.PreviewAnimationClock";
     private static final String GAP_WORKER_CLASS = "androidx.recyclerview.widget.GapWorker";
     private static final String FONTS_CONTRACT_COMPAT_CLASS = "androidx.core.provider.FontsContractCompat";
+    private static final String REQUEST_EXECUTOR_CLASS = "androidx.core.provider.RequestExecutor";
     private static final String JB_PREVIEW_PARAM_PROVIDER_INTERNAL =
             "org/jetbrains/compose/ui/tooling/preview/PreviewParameterProvider";
     private static final String ANDROIDX_PREVIEW_PARAM_PROVIDER_INTERNAL =
@@ -251,13 +328,23 @@ public final class ProjectClassLoader extends URLClassLoader {
 
     @Override
     protected Class<?> findClass(String name) throws ClassNotFoundException {
-        if (GAP_WORKER_CLASS.equals(name)) {
+        if (PREVIEW_ANIMATION_CLOCK_CLASS.equals(name)) {
+            Class<?> instrumented = defineInstrumentedPreviewAnimationClock(name);
+            if (instrumented != null) {
+                return instrumented;
+            }
+        } else if (GAP_WORKER_CLASS.equals(name)) {
             Class<?> patched = definePatchedGapWorker(name);
             if (patched != null) {
                 return patched;
             }
         } else if (FONTS_CONTRACT_COMPAT_CLASS.equals(name)) {
             Class<?> patched = definePatchedFontsContractCompat(name);
+            if (patched != null) {
+                return patched;
+            }
+        } else if (REQUEST_EXECUTOR_CLASS.equals(name)) {
+            Class<?> patched = definePatchedRequestExecutor(name);
             if (patched != null) {
                 return patched;
             }
@@ -280,6 +367,56 @@ public final class ProjectClassLoader extends URLClassLoader {
         }
     }
 
+    /**
+     * Instruments {@code PreviewAnimationClock.notifySubscribe/notifyUnsubscribe} with ASM so
+     * subscribed Compose animations are forwarded to {@link AnimationHook}.
+     */
+    private Class<?> defineInstrumentedPreviewAnimationClock(String name) {
+        String resource = name.replace('.', '/') + ".class";
+        URL url = findResource(resource);
+        if (url == null) {
+            return null;
+        }
+        try (InputStream in = openResourceNoCache(url)) {
+            ClassReader reader = new ClassReader(in);
+            ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+            ClassVisitor cv = new ClassVisitor(Opcodes.ASM9, writer) {
+                @Override
+                public MethodVisitor visitMethod(
+                        int access, String methodName, String descriptor, String signature, String[] exceptions) {
+                    MethodVisitor mv = super.visitMethod(access, methodName, descriptor, signature, exceptions);
+                    boolean isSubscribe = "notifySubscribe".equals(methodName);
+                    boolean isUnsubscribe = "notifyUnsubscribe".equals(methodName);
+                    if (!isSubscribe && !isUnsubscribe) {
+                        return mv;
+                    }
+                    String hookMethod = isSubscribe ? "onSubscribe" : "onUnsubscribe";
+                    return new MethodVisitor(Opcodes.ASM9, mv) {
+                        @Override
+                        public void visitCode() {
+                            super.visitCode();
+                            mv.visitVarInsn(Opcodes.ALOAD, 0);
+                            mv.visitVarInsn(Opcodes.ALOAD, 1);
+                            mv.visitMethodInsn(
+                                    Opcodes.INVOKESTATIC,
+                                    "ai/openidea/android/preview/AnimationHook",
+                                    hookMethod,
+                                    "(Ljava/lang/Object;Ljava/lang/Object;)V",
+                                    false);
+                        }
+                    };
+                }
+            };
+            reader.accept(cv, 0);
+            byte[] bytes = writer.toByteArray();
+            System.err.println("[preview] ASM-instrumented " + PREVIEW_ANIMATION_CLOCK_CLASS);
+            return defineClass(name, bytes, 0, bytes.length);
+        } catch (Throwable t) {
+            System.err.println("[preview] Failed to instrument PreviewAnimationClock: " + t);
+            return null;
+        }
+    }
+
     private static boolean shouldTransformProjectClass(String name) {
         return !name.startsWith("kotlin.")
                 && !name.startsWith("kotlinx.")
@@ -295,7 +432,10 @@ public final class ProjectClassLoader extends URLClassLoader {
      * Single-pass ASM transform for project classes:
      * 1. Injects cooperative timeout checks ({@link RenderWatchdog#check()}) at method entries
      *    and loop back-edges so infinite loops abort cleanly without killing the JVM worker.
-     * 2. Remaps JetBrains Compose Multiplatform {@code PreviewParameterProvider} references to
+     * 2. No-ops {@code finalize()} and guards custom View lifecycle methods ({@code onMeasure},
+     *    {@code onLayout}, {@code onDraw}, {@code onFinishInflate}) with {@link ViewGuard} so a
+     *    throwing custom View logs an error instead of crashing the preview session.
+     * 3. Remaps JetBrains Compose Multiplatform {@code PreviewParameterProvider} references to
      *    AndroidX {@code PreviewParameterProvider} when present.
      */
     private Class<?> defineTransformedProjectClass(String name) {
@@ -304,16 +444,59 @@ public final class ProjectClassLoader extends URLClassLoader {
         if (url == null) {
             return null;
         }
-        try (InputStream in = url.openStream()) {
+        try (InputStream in = openResourceNoCache(url)) {
             byte[] raw = in.readAllBytes();
             boolean needsKmpRemap = containsBytes(raw, JB_PREVIEW_PARAM_PROVIDER_BYTES);
             ClassReader reader = new ClassReader(raw);
             ClassWriter writer = new ClassWriter(reader, 0);
             ClassVisitor visitor = new ClassVisitor(Opcodes.ASM9, writer) {
+                private String internalClassName;
+                private String superClassName;
+                private boolean isInterface;
+
+                @Override
+                public void visit(
+                        int version,
+                        int access,
+                        String className,
+                        String signature,
+                        String superName,
+                        String[] interfaces) {
+                    this.internalClassName = className;
+                    this.superClassName = superName;
+                    this.isInterface = (access & Opcodes.ACC_INTERFACE) != 0;
+                    super.visit(version, access, className, signature, superName, interfaces);
+                }
+
                 @Override
                 public MethodVisitor visitMethod(
                         int access, String mName, String descriptor, String signature, String[] exceptions) {
-                    MethodVisitor mv = super.visitMethod(access, mName, descriptor, signature, exceptions);
+                    if (!isInterface
+                            && "finalize".equals(mName)
+                            && "()V".equals(descriptor)
+                            && (access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE | Opcodes.ACC_STATIC)) == 0) {
+                        MethodVisitor stub = super.visitMethod(access, mName, descriptor, signature, exceptions);
+                        if (stub != null) {
+                            stub.visitCode();
+                            stub.visitInsn(Opcodes.RETURN);
+                            stub.visitMaxs(0, 1);
+                            stub.visitEnd();
+                        }
+                        return new MethodVisitor(Opcodes.ASM9) {};
+                    }
+                    String targetName = mName;
+                    int targetAccess = access;
+                    if (!isInterface
+                            && superClassName != null
+                            && !"java/lang/Object".equals(superClassName)
+                            && isGuardedViewMethod(mName, descriptor)
+                            && (access & (Opcodes.ACC_PUBLIC | Opcodes.ACC_PROTECTED)) != 0
+                            && (access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE | Opcodes.ACC_STATIC)) == 0) {
+                        emitGuardedViewWrapper(access, mName, descriptor, signature, exceptions);
+                        targetName = mName + "_OpenIdeaOriginal";
+                        targetAccess = (access & ~(Opcodes.ACC_PUBLIC | Opcodes.ACC_PROTECTED)) | Opcodes.ACC_PRIVATE;
+                    }
+                    MethodVisitor mv = super.visitMethod(targetAccess, targetName, descriptor, signature, exceptions);
                     if (mv == null
                             || "<clinit>".equals(mName)
                             || "<init>".equals(mName)
@@ -354,6 +537,54 @@ public final class ProjectClassLoader extends URLClassLoader {
                         }
                     };
                 }
+
+                private void emitGuardedViewWrapper(
+                        int access, String mName, String descriptor, String signature, String[] exceptions) {
+                    MethodVisitor mw = super.visitMethod(access, mName, descriptor, signature, exceptions);
+                    if (mw == null) {
+                        return;
+                    }
+                    Type[] argTypes = Type.getArgumentTypes(descriptor);
+                    Label tryStart = new Label();
+                    Label tryEnd = new Label();
+                    Label tryHandler = new Label();
+                    Label exit = new Label();
+                    mw.visitCode();
+                    mw.visitTryCatchBlock(tryStart, tryEnd, tryHandler, "java/lang/Throwable");
+                    mw.visitLabel(tryStart);
+                    mw.visitVarInsn(Opcodes.ALOAD, 0);
+                    int localSlot = 1;
+                    for (Type argType : argTypes) {
+                        mw.visitVarInsn(argType.getOpcode(Opcodes.ILOAD), localSlot);
+                        localSlot += argType.getSize();
+                    }
+                    mw.visitMethodInsn(
+                            Opcodes.INVOKESPECIAL,
+                            internalClassName,
+                            mName + "_OpenIdeaOriginal",
+                            descriptor,
+                            false);
+                    mw.visitLabel(tryEnd);
+                    mw.visitJumpInsn(Opcodes.GOTO, exit);
+                    mw.visitLabel(tryHandler);
+                    mw.visitFrame(Opcodes.F_SAME1, 0, null, 1, new Object[] { "java/lang/Throwable" });
+                    int throwableSlot = localSlot++;
+                    mw.visitVarInsn(Opcodes.ASTORE, throwableSlot);
+                    mw.visitVarInsn(Opcodes.ALOAD, 0);
+                    mw.visitLdcInsn(mName);
+                    mw.visitVarInsn(Opcodes.ALOAD, throwableSlot);
+                    mw.visitMethodInsn(
+                            Opcodes.INVOKESTATIC,
+                            "ai/openidea/android/preview/ViewGuard",
+                            "onViewMethodError",
+                            "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/Throwable;)V",
+                            false);
+                    mw.visitLabel(exit);
+                    mw.visitFrame(Opcodes.F_SAME, 0, null, 0, null);
+                    mw.visitInsn(Opcodes.RETURN);
+                    mw.visitMaxs(Math.max(argTypes.length + 1, 3), localSlot);
+                    mw.visitEnd();
+                }
             };
             if (needsKmpRemap) {
                 Remapper remapper = new Remapper() {
@@ -386,7 +617,7 @@ public final class ProjectClassLoader extends URLClassLoader {
         if (url == null) {
             return null;
         }
-        try (InputStream in = url.openStream()) {
+        try (InputStream in = openResourceNoCache(url)) {
             ClassReader reader = new ClassReader(in);
             ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
             ClassVisitor cv = new ClassVisitor(Opcodes.ASM9, writer) {
@@ -396,16 +627,16 @@ public final class ProjectClassLoader extends URLClassLoader {
                     MethodVisitor mv = super.visitMethod(access, methodName, descriptor, signature, exceptions);
                     boolean isRun = "run".equals(methodName) && "()V".equals(descriptor);
                     boolean isPost = "postFromTraversal".equals(methodName) && descriptor.endsWith(")V");
-                    if (!isRun && !isPost) {
+                    if ((!isRun && !isPost) || (access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) != 0) {
                         return mv;
                     }
-                    return new MethodVisitor(Opcodes.ASM9, mv) {
-                        @Override
-                        public void visitCode() {
-                            super.visitCode();
-                            mv.visitInsn(Opcodes.RETURN);
-                        }
-                    };
+                    if (mv != null) {
+                        mv.visitCode();
+                        mv.visitInsn(Opcodes.RETURN);
+                        mv.visitMaxs(0, 0);
+                        mv.visitEnd();
+                    }
+                    return new MethodVisitor(Opcodes.ASM9) {};
                 }
             };
             reader.accept(cv, 0);
@@ -427,7 +658,7 @@ public final class ProjectClassLoader extends URLClassLoader {
         if (url == null) {
             return null;
         }
-        try (InputStream in = url.openStream()) {
+        try (InputStream in = openResourceNoCache(url)) {
             ClassReader reader = new ClassReader(in);
             ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
             ClassVisitor cv = new ClassVisitor(Opcodes.ASM9, writer) {
@@ -435,16 +666,18 @@ public final class ProjectClassLoader extends URLClassLoader {
                 public MethodVisitor visitMethod(
                         int access, String methodName, String descriptor, String signature, String[] exceptions) {
                     MethodVisitor mv = super.visitMethod(access, methodName, descriptor, signature, exceptions);
-                    if (!"requestFont".equals(methodName) || !descriptor.endsWith(")V")) {
+                    if (!"requestFont".equals(methodName)
+                            || !descriptor.endsWith(")V")
+                            || (access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) != 0) {
                         return mv;
                     }
-                    return new MethodVisitor(Opcodes.ASM9, mv) {
-                        @Override
-                        public void visitCode() {
-                            super.visitCode();
-                            mv.visitInsn(Opcodes.RETURN);
-                        }
-                    };
+                    if (mv != null) {
+                        mv.visitCode();
+                        mv.visitInsn(Opcodes.RETURN);
+                        mv.visitMaxs(0, 0);
+                        mv.visitEnd();
+                    }
+                    return new MethodVisitor(Opcodes.ASM9) {};
                 }
             };
             reader.accept(cv, 0);
@@ -454,6 +687,60 @@ public final class ProjectClassLoader extends URLClassLoader {
             System.err.println("[preview] Failed to patch FontsContractCompat: " + t);
             return null;
         }
+    }
+
+    private static boolean isGuardedViewMethod(String name, String descriptor) {
+        return ("onLayout".equals(name) && "(ZIIII)V".equals(descriptor))
+                || ("onMeasure".equals(name) && "(II)V".equals(descriptor))
+                || ("onDraw".equals(name) && "(Landroid/graphics/Canvas;)V".equals(descriptor))
+                || ("onFinishInflate".equals(name) && "()V".equals(descriptor));
+    }
+
+    /**
+     * No-ops {@code androidx.core.provider.RequestExecutor.execute(...)} void overloads so
+     * downloadable font requests never spawn leaked background executor threads inside layoutlib.
+     */
+    private Class<?> definePatchedRequestExecutor(String name) {
+        String resource = name.replace('.', '/') + ".class";
+        URL url = findResource(resource);
+        if (url == null) {
+            return null;
+        }
+        try (InputStream in = openResourceNoCache(url)) {
+            ClassReader reader = new ClassReader(in);
+            ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+            ClassVisitor cv = new ClassVisitor(Opcodes.ASM9, writer) {
+                @Override
+                public MethodVisitor visitMethod(
+                        int access, String methodName, String descriptor, String signature, String[] exceptions) {
+                    MethodVisitor mv = super.visitMethod(access, methodName, descriptor, signature, exceptions);
+                    if (!"execute".equals(methodName)
+                            || !descriptor.endsWith(")V")
+                            || (access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) != 0) {
+                        return mv;
+                    }
+                    if (mv != null) {
+                        mv.visitCode();
+                        mv.visitInsn(Opcodes.RETURN);
+                        mv.visitMaxs(0, 0);
+                        mv.visitEnd();
+                    }
+                    return new MethodVisitor(Opcodes.ASM9) {};
+                }
+            };
+            reader.accept(cv, 0);
+            byte[] bytes = writer.toByteArray();
+            return defineClass(name, bytes, 0, bytes.length);
+        } catch (Throwable t) {
+            System.err.println("[preview] Failed to patch RequestExecutor: " + t);
+            return null;
+        }
+    }
+
+    private static InputStream openResourceNoCache(URL url) throws IOException {
+        URLConnection conn = url.openConnection();
+        conn.setUseCaches(false);
+        return conn.getInputStream();
     }
 
     private static boolean containsBytes(byte[] haystack, byte[] needle) {
@@ -475,7 +762,6 @@ public final class ProjectClassLoader extends URLClassLoader {
         }
         return false;
     }
-
     @Override
     public URL getResource(String name) {
         URL local = findResource(name);

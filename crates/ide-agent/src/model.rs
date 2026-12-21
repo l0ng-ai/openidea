@@ -950,9 +950,14 @@ pub enum AgentEntry {
         started_ms: Option<f64>,
         #[serde(default)]
         ended_ms: Option<f64>,
-        /// The command an `execute` call runs, from its structured input; `None` when the agent gave none.
+        /// The command an `execute` call runs, from its structured input with a shell wrapper
+        /// (`sh -c`, `pwsh -Command`) unwrapped; `None` when the agent gave none.
         #[serde(default)]
         command: Option<String>,
+        /// The command line from the structured input before that unwrapping, for Copy Command
+        /// and the tooltip; `None` when the agent gave no command or it was saved before this was kept.
+        #[serde(default)]
+        raw_command: Option<Box<String>>,
         /// The purpose the agent supplied for this command.
         #[serde(default)]
         description: Option<String>,

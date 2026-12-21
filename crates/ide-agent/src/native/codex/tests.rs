@@ -478,6 +478,18 @@ fn commands_are_titled_by_what_they_do() {
 }
 
 #[test]
+fn a_windows_powershell_command_keeps_its_raw_line_and_an_unwrapped_title() {
+    let raw = r#""C:\Program Files\PowerShell\7\pwsh.exe" -Command 'git status --short'"#;
+    let item = json!({"id": "c", "type": "commandExecution", "command": raw, "cwd": "C:\\repo",
+        "status": "inProgress", "commandActions": [{"type": "unknown", "command": "git status --short"}]});
+    let call = tool_call(&item, false, Some("C:\\repo"), None).unwrap();
+    assert_eq!(call["title"], "git status --short");
+    assert_eq!(call["kind"], "execute");
+    // The structured input keeps the whole PowerShell line; the timeline unwraps it for display.
+    assert_eq!(call["rawInput"]["command"], raw);
+}
+
+#[test]
 fn file_changes_carry_diffs() {
     let item = json!({"id": "f", "type": "fileChange", "status": "completed", "changes": [
         {"path": "/p/new.txt", "kind": {"type": "add"}, "diff": "hello\n"},
