@@ -17,7 +17,7 @@ use ide_agent::{
     McpRegistryPage, McpScope, McpServer, McpServerInput, McpTransport, NewAgentBatch, NewAgentBatchTarget,
     NewAgentTask, ObservabilityCatalog, ObservabilityScope, OtelExportResult, PromoteAgentMemoryInput,
     RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput, SessionObservabilityReport, SessionSchedule,
-    SkillsPolicy, WorkspaceObservabilityFilter, WorkspaceObservabilityReport,
+    SessionScope, SkillsPolicy, WorkspaceObservabilityFilter, WorkspaceObservabilityReport,
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
@@ -788,19 +788,24 @@ fn gzip_json(value: &(impl serde::Serialize + ?Sized)) -> IdeResult<String> {
     Ok(base64::engine::general_purpose::STANDARD.encode(encoder.finish()?))
 }
 
-/// Sessions of the project on this machine that no task holds yet, newest first.
+/// Sessions on this machine that no task holds yet, newest first: those of the open project
+/// (`SessionScope::Project`) or every project (`SessionScope::All`).
 #[command(trust = trusted)]
-pub async fn agent_external_sessions(host: &Host, window: &str) -> IdeResult<Vec<ExternalSession>> {
+pub async fn agent_external_sessions(
+    host: &Host,
+    window: &str,
+    scope: SessionScope,
+) -> IdeResult<Vec<ExternalSession>> {
     // Reads transcripts from disk on the blocking pool.
     let agents = host.project(window)?.agents.clone();
     let mut sessions = blocking_value({
         let agents = agents.clone();
-        move || agents.external_sessions()
+        move || agents.external_sessions(scope)
     })
     .await?;
     // Other ACP agents list their own sessions, which starts them: only in a trusted project.
     if host.require_trust(window).is_ok() {
-        sessions.extend(agents.listed_sessions().await);
+        sessions.extend(agents.listed_sessions(scope).await);
         sessions.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
     }
     Ok(sessions)

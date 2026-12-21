@@ -2939,7 +2939,6 @@
   "Another app has this session open. Fork copies it so both can continue.": "另一個應用已開啟此工作階段。Fork 會複製一份，雙方都能繼續。",
   "Import Sessions…": "匯入工作階段…",
   "Import Sessions": "匯入工作階段",
-  "No sessions from other apps": "沒有來自其他應用的代理工作階段",
   "Already importing": "正在匯入",
   "Filter sessions": "篩選工作階段",
   "Import {count}": "匯入 {count} 個",

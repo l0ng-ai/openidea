@@ -5099,6 +5099,12 @@ const NATIVE_TARGET: &str = "22222222-2222-4222-8222-222222222222";
 
 /// Plants a recorded claude transcript for `session_id` under the project's escaped folder.
 fn plant_claude_session(mgr: &AgentManager, root: &Path, session_id: &str) {
+    plant_claude_session_in(mgr, root, root, session_id);
+}
+
+/// Plants a Claude Code transcript that ran in `cwd`, below the test home `root`; `cwd` may lie
+/// outside the project, which is what an all-projects listing is for.
+fn plant_claude_session_in(mgr: &AgentManager, root: &Path, cwd: &Path, session_id: &str) {
     let config = root.join("claude-config");
     mgr.set_builtin_env(
         "claude",
@@ -5107,7 +5113,7 @@ fn plant_claude_session(mgr: &AgentManager, root: &Path, session_id: &str) {
     .unwrap();
     mgr.reload_providers();
     let escaped: String =
-        root.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        cwd.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     let transcript = config.join("projects").join(escaped).join(format!("{session_id}.jsonl"));
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
     std::fs::write(
@@ -5119,7 +5125,7 @@ fn plant_claude_session(mgr: &AgentManager, root: &Path, session_id: &str) {
                 "uuid": "u1",
                 "parentUuid": null,
                 "message": {"role": "user", "content": "fix the login bug"},
-                "cwd": root.to_string_lossy(),
+                "cwd": cwd.to_string_lossy(),
             })
         ),
     )
@@ -5301,13 +5307,37 @@ fn plant_jcode_session(root: &Path, session_id: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn lists_another_projects_sessions_only_in_the_all_scope_and_imports_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let outside = elsewhere.path().join("elsewhere");
+    std::fs::create_dir_all(&outside).unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    plant_claude_session_in(&mgr, tmp.path(), &outside, NATIVE_SOURCE);
+
+    assert!(
+        mgr.external_sessions(SessionScope::Project).iter().all(|s| s.session_id != NATIVE_SOURCE),
+        "a session of another folder is not part of this project"
+    );
+    let all = mgr.external_sessions(SessionScope::All);
+    let found = all.iter().find(|s| s.session_id == NATIVE_SOURCE).unwrap_or_else(|| panic!("{all:?}"));
+    assert_eq!(found.cwd.as_deref(), Some(outside.to_string_lossy().as_ref()));
+
+    // Importing from the all-projects list keeps the folder it ran in.
+    let task = mgr.import_session("claude", NATIVE_SOURCE).unwrap();
+    assert_eq!(task.cwd.0, outside);
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn imports_jcode_sessions_and_loads_their_history() {
     let tmp = tempfile::tempdir().unwrap();
     let agent = Arc::new(FakeAgent::default());
     let mgr = manager(tmp.path(), agent.clone());
     plant_jcode_session(tmp.path(), NATIVE_SOURCE);
 
-    let sessions = mgr.external_sessions();
+    let sessions = mgr.external_sessions(SessionScope::Project);
     assert!(
         sessions.iter().any(|session| session.provider == "jcode" && session.session_id == NATIVE_SOURCE),
         "{sessions:?}"
@@ -5341,7 +5371,7 @@ async fn imports_copilot_sessions_and_loads_their_history() {
     let mgr = manager(tmp.path(), agent.clone());
     plant_copilot_session(tmp.path(), NATIVE_SOURCE);
 
-    let sessions = mgr.external_sessions();
+    let sessions = mgr.external_sessions(SessionScope::Project);
     assert!(sessions.iter().any(|session| session.provider == "copilot" && session.session_id == NATIVE_SOURCE));
     let task = mgr.import_session("copilot", NATIVE_SOURCE).unwrap();
     assert_eq!(task.provider, "copilot");
@@ -12735,9 +12765,10 @@ async fn sessions_an_acp_agent_lists_are_imported_and_loaded() {
     let mgr = manager(tmp.path(), agent.clone());
     mgr.providers();
     // Not installed: the agent is asked once this project has probed it.
-    assert!(mgr.listed_sessions().await.iter().all(|s| s.provider != "gemini"));
+    assert!(mgr.listed_sessions(SessionScope::Project).await.iter().all(|s| s.provider != "gemini"));
     mgr.probe("gemini", false).await.unwrap();
-    let listed: Vec<_> = mgr.listed_sessions().await.into_iter().filter(|s| s.provider == "gemini").collect();
+    let listed: Vec<_> =
+        mgr.listed_sessions(SessionScope::Project).await.into_iter().filter(|s| s.provider == "gemini").collect();
     let shown: Vec<_> = listed.iter().map(|s| (s.session_id.as_str(), s.title.as_str(), s.forkable)).collect();
     assert_eq!(shown, [("p1", "Fix the lexer", false), ("p2", "p2", false)]);
     assert_eq!(listed[0].updated_ms, 1_796_809_318_977.0);
@@ -12750,7 +12781,10 @@ async fn sessions_an_acp_agent_lists_are_imported_and_loaded() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(agent.calls.lock().iter().any(|c| c == "session/load"), "importing loads the session");
-    assert!(mgr.listed_sessions().await.iter().all(|s| s.session_id != "p1"), "an imported session is not listed");
+    assert!(
+        mgr.listed_sessions(SessionScope::Project).await.iter().all(|s| s.session_id != "p1"),
+        "an imported session is not listed"
+    );
     assert!(mgr.import_session("gemini", "p3").is_err());
 }
 
@@ -13341,7 +13375,7 @@ async fn v2_session_resume_sends_replay_from_and_initial_config_options() {
 
     // External import via ACP session/list adopts replay on v2 with replayFrom and wakes on replay_complete.
     mgr.probe("gemini", false).await.unwrap();
-    let listed = mgr.listed_sessions().await;
+    let listed = mgr.listed_sessions(SessionScope::Project).await;
     assert!(listed.iter().any(|s| s.provider == "gemini" && s.session_id == "ext-1"), "{listed:?}");
     let imported = mgr.import_session("gemini", "ext-1").unwrap();
     let handle = mgr.task(&imported.id).unwrap();

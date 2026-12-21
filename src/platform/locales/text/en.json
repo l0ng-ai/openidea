@@ -3957,7 +3957,6 @@
   "No schema mappings. Click + to add one.": "No schema mappings. Click + to add one.",
   "No scopes. Click + to add one.": "No scopes. Click + to add one.",
   "No server in this group will run": "No server in this group will run",
-  "No sessions from other apps": "No sessions from other apps",
   "No settings OpenIDEA can import were found": "No settings OpenIDEA can import were found",
   "No simulators": "No simulators",
   "No simulators available": "No simulators available",
@@ -8177,5 +8176,13 @@
   "Sync output": "Sync output",
   "Reload the Gradle projects to see each build's sync here": "Reload the Gradle projects to see each build's sync here",
   "Show in Build": "Show in Build",
-  "Build Output": "Build Output"
+  "Build Output": "Build Output",
+  "All projects": "All projects",
+  "In use first": "In use first",
+  "Newest first": "Newest first",
+  "No sessions in this project": "No sessions in this project",
+  "No sessions on this machine": "No sessions on this machine",
+  "Oldest first": "Oldest first",
+  "Sessions to list": "Sessions to list",
+  "Sort sessions": "Sort sessions"
 }

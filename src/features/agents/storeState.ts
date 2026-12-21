@@ -14,6 +14,7 @@ import type {
 } from "@/bindings";
 import type { ComposerDraft } from "./composerModel";
 import { EMPTY_ORGANIZE, type TaskOrganize } from "./organize";
+import type { SessionScope } from "./sessionListOptions";
 import {
   HISTORY_KEY,
   HOME,
@@ -94,6 +95,8 @@ export interface AgentsState {
   organizeRoot: string | null;
   /** Sessions on this machine that no task holds yet (#312). */
   external: ExternalSession[];
+  /** Which scope `external` was listed for; the dialog reloads when another one is chosen. */
+  externalScope: SessionScope;
   /** Why the external sessions could not be listed. */
   externalError: string | null;
   /** The Import Sessions dialog is open. */
@@ -141,6 +144,7 @@ export const useAgents = create<AgentsState>(() => ({
   organize: EMPTY_ORGANIZE,
   organizeRoot: null,
   external: [],
+  externalScope: "project",
   externalError: null,
   importOpen: false,
   importing: new Set(),
