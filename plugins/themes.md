@@ -386,7 +386,7 @@ a token.
 
 <!-- BEGIN GENERATED TOKEN REFERENCE: pnpm gen:theme-docs -->
 
-304 themeable tokens: 150 in the UI theme file, 154 in the editor colour scheme file.
+319 themeable tokens: 152 in the UI theme file, 167 in the editor colour scheme file.
 
 ### Surfaces (UI theme)
 
@@ -444,6 +444,13 @@ a token.
 |---|---|---|
 | `--chart-series` | `#e07a7c` | `#d9686a` |
 | `--chart-series-secondary` | `#d59637` | `#b55e12` |
+
+### Table heatmap (UI theme)
+
+| Token | Islands Dark | Islands Light |
+|---|---|---|
+| `--db-heatmap-low` | `#57965c70` | `#36965099` |
+| `--db-heatmap-high` | `#bd575770` | `#e46c7899` |
 
 ### Status (UI theme)
 
@@ -540,6 +547,19 @@ a token.
 | `--syn-python-property` | `var(--syn-property)` | `var(--syn-property)` |
 | `--syn-python-type-parameter` | `var(--syn-type)` | `var(--syn-type)` |
 | `--syn-java-type-parameter` | `#16baac` | `#007e8a` |
+| `--syn-scala-class` | `var(--syn-type)` | `var(--syn-type)` |
+| `--syn-scala-trait` | `var(--syn-type)` | `var(--syn-type)` |
+| `--syn-scala-object` | `var(--syn-type)` | `var(--syn-type)` |
+| `--syn-scala-enum` | `var(--syn-type)` | `var(--syn-type)` |
+| `--syn-scala-enum-entry` | `var(--syn-constant)` | `var(--syn-constant)` |
+| `--syn-scala-type-alias` | `var(--syn-type)` | `var(--syn-type)` |
+| `--syn-scala-type-parameter` | `var(--syn-java-type-parameter)` | `var(--syn-java-type-parameter)` |
+| `--syn-scala-val` | `var(--syn-property)` | `var(--syn-property)` |
+| `--syn-scala-var` | `var(--syn-property)` | `var(--syn-property)` |
+| `--syn-scala-local-variable` | `var(--syn-variable)` | `var(--syn-variable)` |
+| `--syn-scala-pattern-variable` | `var(--syn-variable)` | `var(--syn-variable)` |
+| `--syn-scala-implicit-parameter` | `var(--syn-param)` | `var(--syn-param)` |
+| `--syn-scala-doc-comment-tag` | `var(--syn-doc-comment-tag)` | `var(--syn-doc-comment-tag)` |
 | `--syn-python-parentheses` | `var(--syn-punct)` | `var(--syn-punct)` |
 | `--syn-python-brackets` | `var(--syn-punct)` | `var(--syn-punct)` |
 | `--syn-python-braces` | `var(--syn-punct)` | `var(--syn-punct)` |

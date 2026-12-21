@@ -31,7 +31,7 @@ async fn roslyn_loads_a_referenced_sibling_project() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let root = base.join("app");
     write(
         &root.join("Lib/Lib.csproj"),

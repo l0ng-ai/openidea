@@ -513,7 +513,7 @@ fn real_project_path(path: &Path, root: &Path) -> Option<PathBuf> {
     if !path.starts_with(root) || ide_core::network_path::is_network_path(path) {
         return None;
     }
-    let real = dunce::canonicalize(path).ok()?;
+    let real = ide_core::canonicalize(path).ok()?;
     (real != path && real.starts_with(root)).then_some(real)
 }
 
@@ -798,7 +798,7 @@ mod real_project_path_tests {
     #[test]
     fn links_through_symlinks_resolve_to_the_file_in_the_project() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap().join("repo");
+        let root = ide_core::canonicalize(dir.path()).unwrap().join("repo");
         let core = root.join("packages/core");
         std::fs::create_dir_all(&core).unwrap();
         std::fs::write(core.join("_colors.scss"), "").unwrap();

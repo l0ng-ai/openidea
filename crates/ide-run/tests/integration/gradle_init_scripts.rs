@@ -99,7 +99,7 @@ fn run_debug_and_test_scripts_configure_each_project() {
         return;
     };
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let jvm = ide_run::gradle_jvm::init_script(&["-Dopenidea.vm=1".to_owned()]);
     write(
         &base,

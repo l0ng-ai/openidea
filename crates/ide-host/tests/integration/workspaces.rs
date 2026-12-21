@@ -16,7 +16,7 @@ async fn java_launch_builds_the_owning_workspace_reactor() {
     use std::{fs, os::unix::fs::PermissionsExt};
 
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let config_dir = base.join("config");
     let primary = base.join("primary");
     let sibling = base.join("spring");
@@ -130,7 +130,7 @@ done
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn linked_projects_share_navigation_but_keep_files_repositories_and_run_directories() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let roots = vec![base.join("frontend"), base.join("backend")];
     for (index, root) in roots.iter().enumerate() {
         std::fs::create_dir(root).unwrap();
@@ -220,7 +220,7 @@ async fn linked_projects_share_navigation_but_keep_files_repositories_and_run_di
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_project_attached_inside_the_root_is_searched_and_indexed_once() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("app");
     // `.wt/feature` is its own repository, which the outer one ignores; `lib` is not ignored.
     let (ignored, covered) = (root.join(".wt/feature"), root.join("lib"));
@@ -274,7 +274,7 @@ async fn a_project_attached_inside_the_root_is_searched_and_indexed_once() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn python_effective_interpreter_falls_back_to_the_primary_project() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let primary = base.join("primary");
     let venv_python =
         if cfg!(windows) { primary.join(".venv/Scripts/python.exe") } else { primary.join(".venv/bin/python") };
@@ -324,7 +324,7 @@ async fn python_effective_interpreter_falls_back_to_the_primary_project() {
 async fn php_language_level_follows_the_member_of_the_file() {
     use ide_sdk::php::{PhpLanguageLevel, PhpLevelSource};
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let (api, legacy) = (base.join("api"), base.join("legacy"));
     for (member, composer) in [
         (&api, r#"{"require": {"php": "^7.4"}}"#),
@@ -364,7 +364,7 @@ async fn php_language_level_follows_the_member_of_the_file() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn build_tool_availability_follows_workspace_members_and_trust() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let members: Vec<_> = ["first", "second"].into_iter().map(|name| base.join(name)).collect();
     for member in &members {
         std::fs::create_dir(member).unwrap();
@@ -395,7 +395,7 @@ async fn build_tool_availability_follows_workspace_members_and_trust() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn attach_and_detach_preserve_the_primary_project_session() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let roots = vec![base.join("primary"), base.join("other")];
     for root in &roots {
         std::fs::create_dir(root).unwrap();
@@ -518,7 +518,7 @@ async fn attach_and_detach_preserve_the_primary_project_session() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_member_whose_folder_is_gone_can_be_removed_and_its_new_folder_attached() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let primary = base.join("primary");
     let moved_to = base.join("sapp");
     let gone = moved_to.join("sapp");
@@ -554,7 +554,7 @@ async fn a_member_whose_folder_is_gone_can_be_removed_and_its_new_folder_attache
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn workspace_create_without_replace_keeps_the_protocol_five_path_or_error() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let host = Arc::new(Host::new(common::host_config(&base.join("app"))));
     let root = base.join("shop");
     let legacy = || ops::project::workspace_create(&host, root.clone(), "Shop".into(), vec![], None);
@@ -580,7 +580,7 @@ async fn create(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn creating_over_a_workspace_reports_it_and_replaces_it_only_when_asked() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let [storefront, billing, notifications] = ["storefront", "billing", "notifications"].map(|name| {
         let path = base.join(name);
         std::fs::create_dir(&path).unwrap();
@@ -625,7 +625,7 @@ async fn creating_over_a_workspace_reports_it_and_replaces_it_only_when_asked() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_new_workspace_takes_only_trusted_projects() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let [trusted, undecided, restricted] = ["trusted", "undecided", "restricted"].map(|name| {
         let path = base.join(name);
         std::fs::create_dir(&path).unwrap();
@@ -656,7 +656,7 @@ async fn a_new_workspace_takes_only_trusted_projects() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn replacing_a_workspace_requires_trust_only_for_the_projects_it_gains() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let (kept, added) = (base.join("kept"), base.join("added"));
     for path in [&kept, &added] {
         std::fs::create_dir(path).unwrap();
@@ -679,7 +679,7 @@ async fn replacing_a_workspace_requires_trust_only_for_the_projects_it_gains() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_workspace_held_without_a_window_is_replaced_and_refreshed() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let (old, new) = (base.join("old"), base.join("new"));
     for path in [&old, &new] {
         std::fs::create_dir(path).unwrap();
@@ -709,7 +709,7 @@ async fn a_workspace_held_without_a_window_is_replaced_and_refreshed() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn creating_never_replaces_attachments_or_an_unreadable_workspace_file() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let host = Arc::new(Host::new(common::host_config(&base.join("app"))));
     let (root, other) = (base.join("primary"), base.join("other"));
     for path in [&root, &other] {

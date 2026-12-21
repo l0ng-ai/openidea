@@ -339,7 +339,7 @@ fn harness_languages_in(
     adjust: impl Fn(&mut LanguageServerConfig),
 ) -> Harness {
     // Edits and references report canonical paths.
-    let root = dunce::canonicalize(dir.path()).unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
     let configs = languages
         .iter()
         .map(|(lang_id, ext, servers)| LanguageConfig {
@@ -810,7 +810,7 @@ async fn shared_java_waits_for_an_abandoned_launcher_before_replacing_the_worksp
     let old = state.peer();
     let id = h.mgr.servers()[0].id;
     let external = tempfile::tempdir().unwrap();
-    h.mgr.set_content_roots(vec![dunce::canonicalize(external.path()).unwrap()]);
+    h.mgr.set_content_roots(vec![ide_core::canonicalize(external.path()).unwrap()]);
     eventually(|| h.mgr.servers().iter().all(|s| s.id != id)).await;
     h.open("Another.java", "class Another {}");
     let mut transition = tokio::spawn({
@@ -955,7 +955,7 @@ async fn java_classpath_does_not_retry_permanently_unavailable_servers() {
 async fn external_maven_import_joins_the_opened_root_without_replacing_discovery() {
     let h = harness_for("java", "java", &[("jdtls", incremental_caps())], &[]);
     let external = tempfile::tempdir().unwrap();
-    let external = dunce::canonicalize(external.path()).unwrap();
+    let external = ide_core::canonicalize(external.path()).unwrap();
     std::fs::write(external.join("pom.xml"), "<project><artifactId>b</artifactId></project>").unwrap();
     let outside = external.join("src/Main.java");
     std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
@@ -990,7 +990,7 @@ async fn shared_java_external_roots_reach_initialization_queries_and_watches() {
     let h = harness_for("java", "java", &[("jdtls", incremental_caps())], &[]);
     h.mgr.set_jdtls_shared_hook(Box::new(|| true));
     let external = tempfile::tempdir().unwrap();
-    let external = dunce::canonicalize(external.path()).unwrap();
+    let external = ide_core::canonicalize(external.path()).unwrap();
     h.mgr.set_content_roots(vec![external.clone(), external.clone(), h.root.clone()]);
     let file = external.join("External.java");
     std::fs::write(&file, "class External {}").unwrap();
@@ -1271,7 +1271,7 @@ async fn open_document_watches_resolve_path_aliases() {
         }
         let mut aliases = vec![path.clone()];
         let case_alias = h.root.join("mixed.mk");
-        if dunce::canonicalize(&case_alias).ok() == Some(path.clone()) {
+        if ide_core::canonicalize(&case_alias).ok() == Some(path.clone()) {
             aliases.push(case_alias);
         }
         #[cfg(unix)]
@@ -1561,7 +1561,7 @@ async fn registered_file_watchers_choose_the_changes_a_server_hears_of() {
     h.wait_status("mock", ServerStatus::Ready).await;
     let s = h.launcher.state("mock");
     let outside = tempfile::tempdir().unwrap();
-    let outside = dunce::canonicalize(outside.path()).unwrap();
+    let outside = ide_core::canonicalize(outside.path()).unwrap();
     let external = outside.join("venv/lib/site-packages");
     s.peer()
         .request::<_, Value>(
@@ -4337,7 +4337,7 @@ async fn library_classes_in_jars_open_as_their_source_or_decompiled() {
 async fn library_classes_without_sources_open_decompiled_by_a_running_jdtls() {
     use std::io::Write;
     let repo = tempfile::tempdir().unwrap();
-    let jar = dunce::canonicalize(repo.path()).unwrap().join("acme/lib/1.0/lib-1.0.jar");
+    let jar = ide_core::canonicalize(repo.path()).unwrap().join("acme/lib/1.0/lib-1.0.jar");
     std::fs::create_dir_all(jar.parent().unwrap()).unwrap();
     let mut zip = zip::ZipWriter::new(std::fs::File::create(&jar).unwrap());
     zip.start_file("acme/Thing.class", zip::write::SimpleFileOptions::default()).unwrap();
@@ -6926,7 +6926,7 @@ async fn library_sources_open_as_the_class_document_of_java_analyzer() {
     write_zip(&zip, &[(entry, source)]);
     write_zip(&other_jdk, &[(entry, source)]);
     write_zip(&newer_jdk, &[(entry, "package java.util;\n\npublic class Collections {\n    void added() {}\n}\n")]);
-    let zip = dunce::canonicalize(&zip).unwrap();
+    let zip = ide_core::canonicalize(&zip).unwrap();
     let cached: PathBuf = ["cache", "java", "util", "Collections.java"].iter().fold(h.root.clone(), |p, s| p.join(s));
     std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
     std::fs::write(&cached, source).unwrap();
@@ -8709,7 +8709,7 @@ async fn java_usages_in_the_jdk_come_from_its_classes_opened_for_the_search() {
     let h = harness_for("java", "java", &[("java-analyzer", caps)], &[]);
     let s = h.launcher.state("java-analyzer");
     let jdk = tempfile::tempdir().unwrap();
-    let jdk = dunce::canonicalize(jdk.path()).unwrap();
+    let jdk = ide_core::canonicalize(jdk.path()).unwrap();
     let cached = jdk.join("cache/java/util");
     std::fs::create_dir_all(&cached).unwrap();
     let sources = jdk.join("src.zip");
@@ -11320,7 +11320,7 @@ async fn missing_injected_server_uses_the_normal_single_install_notification() {
 #[tokio::test(flavor = "multi_thread")]
 async fn gomod_files_are_served_by_gopls() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
     let registry = Arc::new(LanguageRegistry::load(None).unwrap());
     // The bundled configs route Go files of every kind to gopls.
     for lang in ["go", "go.mod", "go.work"] {
@@ -14047,7 +14047,7 @@ async fn workspace_members_with_maven_projects_share_one_java_analyzer() {
             cfg.root_markers = vec!["pom.xml".into(), "build.xml".into()];
         });
         let outside = tempfile::tempdir().unwrap();
-        let outside = dunce::canonicalize(outside.path()).unwrap();
+        let outside = ide_core::canonicalize(outside.path()).unwrap();
         let members = vec![outside.join("app"), outside.join("framework")];
         let files = java_projects(&members, poms);
         h.mgr.set_content_roots(members.clone());
@@ -14078,8 +14078,8 @@ async fn an_attached_workspace_shares_one_java_analyzer_with_the_opened_project(
         cfg.root_markers = vec!["pom.xml".into()];
     });
     let outside = tempfile::tempdir().unwrap();
-    let other = dunce::canonicalize(outside.path()).unwrap().join("lib");
-    let root = dunce::canonicalize(&h.root).unwrap();
+    let other = ide_core::canonicalize(outside.path()).unwrap().join("lib");
+    let root = ide_core::canonicalize(&h.root).unwrap();
     let files = java_projects(&[root.clone(), other.clone()], 2);
     h.mgr.set_content_roots(vec![other.clone()]);
     h.mgr.set_linked_build_roots(vec![root.clone(), other.clone()]);
@@ -14107,7 +14107,7 @@ async fn a_member_gaining_a_pom_moves_open_files_to_the_shared_java_analyzer() {
         cfg.root_markers = vec!["pom.xml".into(), "build.xml".into()];
     });
     let outside = tempfile::tempdir().unwrap();
-    let outside = dunce::canonicalize(outside.path()).unwrap();
+    let outside = ide_core::canonicalize(outside.path()).unwrap();
     let members = vec![outside.join("app"), outside.join("framework")];
     let files = java_projects(&members, 1);
     h.mgr.set_content_roots(members.clone());
@@ -14149,7 +14149,7 @@ async fn a_member_folder_created_after_opening_joins_the_shared_java_analyzer() 
         cfg.root_markers = vec!["pom.xml".into()];
     });
     let outside = tempfile::tempdir().unwrap();
-    let outside = dunce::canonicalize(outside.path()).unwrap();
+    let outside = ide_core::canonicalize(outside.path()).unwrap();
     let members = vec![outside.join("app"), outside.join("framework")];
     let files = java_projects(&members[..1], 1);
     h.mgr.set_content_roots(members.clone());
@@ -14175,7 +14175,7 @@ async fn a_nested_non_maven_workspace_member_keeps_its_own_java_analyzer() {
         cfg.root_markers = vec!["pom.xml".into(), "build.xml".into()];
     });
     let outside = tempfile::tempdir().unwrap();
-    let outside = dunce::canonicalize(outside.path()).unwrap();
+    let outside = ide_core::canonicalize(outside.path()).unwrap();
     let members = vec![outside.join("app"), outside.join("lib"), outside.join("app/nested")];
     let files = java_projects(&members, 2);
     h.mgr.set_content_roots(members.clone());
@@ -14198,7 +14198,7 @@ async fn a_gradle_primary_keeps_its_analyzer_when_attached_maven_members_share_o
         cfg.root_markers = vec!["pom.xml".into(), "build.gradle".into()];
     });
     let outside = tempfile::tempdir().unwrap();
-    let outside = dunce::canonicalize(outside.path()).unwrap();
+    let outside = ide_core::canonicalize(outside.path()).unwrap();
     let members = vec![outside.join("maven-a"), outside.join("maven-b"), h.root.clone()];
     let files = java_projects(&members, 2);
     std::fs::write(h.root.join("build.gradle"), "plugins { id 'java' }").unwrap();
@@ -14231,7 +14231,7 @@ async fn removing_a_member_folder_stops_sharing_its_java_analyzer() {
         cfg.root_markers = vec!["pom.xml".into()];
     });
     let outside = tempfile::tempdir().unwrap();
-    let outside = dunce::canonicalize(outside.path()).unwrap();
+    let outside = ide_core::canonicalize(outside.path()).unwrap();
     let members = vec![outside.join("app"), outside.join("lib")];
     let files = java_projects(&members, 2);
     h.mgr.set_content_roots(members.clone());

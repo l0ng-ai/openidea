@@ -111,7 +111,7 @@ fn custom_classpath(build: &Path, module: &Path) -> bool {
 }
 
 fn bundled_stdlib(bin: &Path) -> Option<PathBuf> {
-    let bin = dunce::canonicalize(bin).ok()?;
+    let bin = ide_core::canonicalize(bin).ok()?;
     let home = bin.parent()?.parent()?;
     // The release distribution and Homebrew's libexec wrapper.
     [home.join("lib"), home.join("libexec/lib")].into_iter().find_map(|dir| {

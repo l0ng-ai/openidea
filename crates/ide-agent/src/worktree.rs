@@ -45,7 +45,7 @@ struct WorktreeOwnership {
 /// Returns the canonical root of the Git repository containing `project_root`, if any.
 pub fn canonical_repo_root(project_root: &Path) -> IdeResult<Option<PathBuf>> {
     match Repo::discover(project_root)? {
-        Some(repo) => Ok(Some(dunce::canonicalize(repo.root())?)),
+        Some(repo) => Ok(Some(ide_core::canonicalize(repo.root())?)),
         None => Ok(None),
     }
 }
@@ -60,22 +60,106 @@ fn discover(path: &Path) -> IdeResult<Option<Repo>> {
     Ok(repo)
 }
 
+/// Scoped repository cache for one blocking agent operation.
+///
+/// When the host supplies the project's discovered [`ide_vcs::Repos`] (already honoring
+/// Excluded folders and VCS Directory Mappings), calls rooted at that project reuse it in O(1)
+/// instead of walking the filesystem up to `MAX_DEPTH` on every `spans_repos` / `TurnRepos::of`
+/// query. Fallback discoveries (e.g. isolated worktrees or standalone `AgentManager`) are also
+/// memoized for the lifetime of the scope so compound operations like `changed_in_turn` +
+/// `turn_previews` never walk twice.
+type NestedRepos = (PathBuf, Vec<Arc<Repo>>);
+
+struct RepoScope {
+    project: Option<(PathBuf, ide_vcs::Repos)>,
+    discovered: HashMap<PathBuf, Option<NestedRepos>>,
+}
+
+thread_local! {
+    static REPO_SCOPE: std::cell::RefCell<Option<RepoScope>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn with_known_repos<T>(project: Option<(PathBuf, ide_vcs::Repos)>, f: impl FnOnce() -> T) -> T {
+    struct Guard(Option<RepoScope>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            REPO_SCOPE.with(|cell| *cell.borrow_mut() = self.0.take());
+        }
+    }
+    let prev = REPO_SCOPE.with(|cell| cell.borrow_mut().replace(RepoScope { project, discovered: HashMap::new() }));
+    let _guard = Guard(prev);
+    f()
+}
+
+fn nested_from_repos(cwd: &Path, found: &ide_vcs::Repos) -> Option<(PathBuf, Vec<Arc<Repo>>)> {
+    if found.all().iter().all(|r| cwd.starts_with(r.root())) {
+        return None;
+    }
+    let base = found.all().iter().map(|r| r.root()).filter(|r| cwd.starts_with(r)).max().unwrap_or(cwd).to_path_buf();
+    let repos: Vec<Arc<Repo>> = found.all().to_vec();
+    for repo in &repos {
+        repo.set_execution_allowed(true);
+    }
+    Some((base, repos))
+}
+
 /// The repositories of a project with nested ones (an own `.git` under the project root, not a
 /// submodule), with the folder their files are named from: the root of the repository holding
 /// `cwd`, else `cwd`. `None` when only the repository holding `cwd` (if any) is there.
 /// Repositories in folders the outer one ignores are left out, as their files are.
 fn nested_repos(cwd: &Path) -> IdeResult<Option<(PathBuf, Vec<Arc<Repo>>)>> {
-    let Ok(cwd) = dunce::canonicalize(cwd) else { return Ok(None) };
+    let Ok(cwd) = ide_core::canonicalize(cwd) else { return Ok(None) };
+    let cached = REPO_SCOPE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let scope = guard.as_mut()?;
+        if let Some(entry) = scope.discovered.get(&cwd) {
+            return Some(entry.clone());
+        }
+        if let Some((project_root, repos)) = &scope.project
+            && *project_root == cwd
+        {
+            let found = repos.unignored_under(&cwd);
+            let result = nested_from_repos(&cwd, &found);
+            scope.discovered.insert(cwd.clone(), result.clone());
+            return Some(result);
+        }
+        None
+    });
+    if let Some(result) = cached {
+        return Ok(result);
+    }
     let found = ide_vcs::Repos::discover_unignored(&cwd, &|_| false)?;
-    if found.all().iter().all(|r| cwd.starts_with(r.root())) {
-        return Ok(None);
-    }
-    let base = found.all().iter().map(|r| r.root()).filter(|r| cwd.starts_with(r)).max().unwrap_or(&cwd).to_path_buf();
-    let repos: Vec<Arc<Repo>> = found.all().to_vec();
-    for repo in &repos {
-        repo.set_execution_allowed(true);
-    }
-    Ok(Some((base, repos)))
+    let result = nested_from_repos(&cwd, &found);
+    REPO_SCOPE.with(|cell| {
+        if let Some(scope) = cell.borrow_mut().as_mut() {
+            scope.discovered.insert(cwd, result.clone());
+        }
+    });
+    Ok(result)
+}
+
+/// Reuses the enclosing repository from the host-supplied project `Repos` when `cwd` matches
+/// the project root: `Some(Some(repo))` = known single repo, `Some(None)` = known non-git /
+/// excluded project root, `None` = no host `Repos` for `cwd` (caller should run `discover`).
+fn known_enclosing_repo(cwd: &Path) -> Option<Option<Arc<Repo>>> {
+    let canon = ide_core::canonicalize(cwd).ok()?;
+    REPO_SCOPE.with(|cell| {
+        let guard = cell.borrow();
+        let (project_root, repos) = guard.as_ref()?.project.as_ref()?;
+        if *project_root != canon {
+            return None;
+        }
+        let repo = repos
+            .all()
+            .iter()
+            .filter(|r| canon.starts_with(r.root()))
+            .max_by_key(|r| r.root().as_os_str().len())
+            .cloned();
+        if let Some(repo) = &repo {
+            repo.set_execution_allowed(true);
+        }
+        Some(repo)
+    })
 }
 
 /// Whether the project at `cwd` holds repositories nested in it: its changes are each one's.
@@ -95,6 +179,13 @@ impl TurnRepos {
     fn of(cwd: &Path) -> IdeResult<Option<Self>> {
         if let Some((base, repos)) = nested_repos(cwd)? {
             return Ok(Some(Self { base, repos, nested: true }));
+        }
+        if let Some(enclosing) = known_enclosing_repo(cwd) {
+            return Ok(enclosing.map(|repo| Self {
+                base: repo.root().to_path_buf(),
+                repos: vec![repo],
+                nested: false,
+            }));
         }
         Ok(discover(cwd)?.map(|repo| Self {
             base: repo.root().to_path_buf(),
@@ -246,8 +337,8 @@ pub(crate) fn create_for_task_with_options(
     opts: CreateWorktreeOptions<'_>,
 ) -> IdeResult<Created> {
     let repo = repo_at(project_root)?;
-    let canon_repo = dunce::canonicalize(repo.root())?;
-    let canon_proj = dunce::canonicalize(project_root)?;
+    let canon_repo = ide_core::canonicalize(repo.root())?;
+    let canon_proj = ide_core::canonicalize(project_root)?;
     let rel_subdir = if canon_proj != canon_repo {
         canon_proj
             .strip_prefix(&canon_repo)
@@ -281,7 +372,7 @@ pub(crate) fn create_for_task_with_options(
     let branch = format!("agent/{slug}");
     repo.add_worktree(&path, &base_commit, Some(&branch))?;
 
-    let canon_wt = match dunce::canonicalize(&path) {
+    let canon_wt = match ide_core::canonicalize(&path) {
         Ok(p) => p,
         Err(e) => {
             let _ = repo.remove_worktree(&path, false);
@@ -302,7 +393,7 @@ pub(crate) fn create_for_task_with_options(
             return Err(e);
         }
     };
-    if dunce::canonicalize(&git_dir).ok() == dunce::canonicalize(&common_dir).ok() {
+    if ide_core::canonicalize(&git_dir).ok() == ide_core::canonicalize(&common_dir).ok() {
         let _ = repo.remove_worktree(&path, false);
         return Err(IdeError::internal("linked worktree did not receive a separate git metadata directory"));
     }
@@ -356,25 +447,25 @@ pub(crate) fn reuse_for_task(project_root: &Path, worktrees_dir: &Path, worktree
     let wt_repo = repo_at(&canon_input)?;
     let [_, project_common] = project_repo.metadata_dirs()?;
     let [wt_git_dir, wt_common] = wt_repo.metadata_dirs()?;
-    let canon_wt_git_dir = dunce::canonicalize(&wt_git_dir)?;
-    let canon_wt_common = dunce::canonicalize(&wt_common)?;
-    let canon_project_common = dunce::canonicalize(&project_common)?;
+    let canon_wt_git_dir = ide_core::canonicalize(&wt_git_dir)?;
+    let canon_wt_common = ide_core::canonicalize(&wt_common)?;
+    let canon_project_common = ide_core::canonicalize(&project_common)?;
     if canon_wt_git_dir == canon_wt_common || canon_wt_common != canon_project_common {
         return Err(IdeError::invalid(format!(
             "worktree {} is not a linked worktree of this repository",
             worktree_path.display()
         )));
     }
-    let canon_wt_root = dunce::canonicalize(wt_repo.root())?;
-    let canon_wt_dir = dunce::canonicalize(worktrees_dir)?;
+    let canon_wt_root = ide_core::canonicalize(wt_repo.root())?;
+    let canon_wt_dir = ide_core::canonicalize(worktrees_dir)?;
     if !canon_wt_root.starts_with(&canon_wt_dir)
         || canon_wt_root == canon_wt_dir
         || canon_wt_root.parent() != Some(canon_wt_dir.as_path())
     {
         return Err(IdeError::invalid("worktree root does not match managed worktrees directory"));
     }
-    let canon_repo = dunce::canonicalize(project_repo.root())?;
-    let canon_proj = dunce::canonicalize(project_root)?;
+    let canon_repo = ide_core::canonicalize(project_repo.root())?;
+    let canon_proj = ide_core::canonicalize(project_root)?;
     let rel_subdir = if canon_proj != canon_repo {
         canon_proj
             .strip_prefix(&canon_repo)
@@ -426,7 +517,7 @@ pub(crate) fn checkout_branch(
 }
 
 fn verify_confined_worktree_subdir(canon_wt_root: &Path, target_cwd: &Path) -> IdeResult<PathBuf> {
-    let canon_cwd = dunce::canonicalize(target_cwd)?;
+    let canon_cwd = ide_core::canonicalize(target_cwd)?;
     let real_wt = ide_core::real_path::resolve_real(canon_wt_root);
     let real_cwd = ide_core::real_path::resolve_real(target_cwd);
     if !canon_cwd.starts_with(canon_wt_root)
@@ -454,8 +545,8 @@ pub(crate) fn verify_confined_worktree_cwd(worktrees_dir: &Path, cwd: &Path) -> 
             worktrees_dir.display()
         )));
     }
-    let canon_wt_root = dunce::canonicalize(&wt_root)?;
-    let canon_wt_dir = dunce::canonicalize(worktrees_dir)?;
+    let canon_wt_root = ide_core::canonicalize(&wt_root)?;
+    let canon_wt_dir = ide_core::canonicalize(worktrees_dir)?;
     if !canon_wt_root.starts_with(&canon_wt_dir)
         || canon_wt_root == canon_wt_dir
         || canon_wt_root.parent() != Some(canon_wt_dir.as_path())
@@ -469,7 +560,7 @@ pub(crate) fn verify_confined_worktree_cwd(worktrees_dir: &Path, cwd: &Path) -> 
 /// so two tasks pointing to different subdirs or path casings of the same worktree match.
 pub(crate) fn shared_worktree_root(worktrees_dir: &Path, path: &Path) -> PathBuf {
     let (root, _) = worktree_checkout_root(worktrees_dir, path);
-    let resolved = dunce::canonicalize(&root).unwrap_or(root);
+    let resolved = ide_core::canonicalize(&root).unwrap_or(root);
     normalize_path_key(resolved)
 }
 
@@ -511,11 +602,11 @@ pub(crate) fn worktree_checkout_root(worktrees_dir: &Path, path: &Path) -> (Path
     if let Some(child) = first_child_under(worktrees_dir, path) {
         return (child, worktrees_dir.to_path_buf());
     }
-    if let Ok(canon_wt_dir) = dunce::canonicalize(worktrees_dir) {
+    if let Ok(canon_wt_dir) = ide_core::canonicalize(worktrees_dir) {
         if let Some(child) = first_child_under(&canon_wt_dir, path) {
             return (child, canon_wt_dir);
         }
-        if let Ok(canon_path) = dunce::canonicalize(path)
+        if let Ok(canon_path) = ide_core::canonicalize(path)
             && let Some(child) = first_child_under(&canon_wt_dir, &canon_path)
         {
             return (child, canon_wt_dir);
@@ -567,14 +658,14 @@ pub(crate) fn remove_owned_automation_worktree(
     if !cwd.exists() || !worktrees_dir.exists() {
         return Ok(false);
     }
-    let canon_worktrees = dunce::canonicalize(worktrees_dir)?;
-    let canon_cwd = dunce::canonicalize(cwd)?;
+    let canon_worktrees = ide_core::canonicalize(worktrees_dir)?;
+    let canon_cwd = ide_core::canonicalize(cwd)?;
     if !canon_cwd.starts_with(&canon_worktrees) || canon_cwd == canon_worktrees {
         return Err(IdeError::invalid("refusing to clean worktree outside managed worktrees directory"));
     }
     let main_repo = repo_at(project_root)?;
     let wt_repo = repo_at(&canon_cwd)?;
-    let canon_wt_root = dunce::canonicalize(wt_repo.root())?;
+    let canon_wt_root = ide_core::canonicalize(wt_repo.root())?;
     if !canon_wt_root.starts_with(&canon_worktrees)
         || canon_wt_root == canon_worktrees
         || canon_wt_root.parent() != Some(canon_worktrees.as_path())
@@ -583,9 +674,9 @@ pub(crate) fn remove_owned_automation_worktree(
     }
     let [git_dir, wt_common] = wt_repo.metadata_dirs()?;
     let [_, main_common] = main_repo.metadata_dirs()?;
-    let canon_git_dir = dunce::canonicalize(&git_dir)?;
-    let canon_wt_common = dunce::canonicalize(&wt_common)?;
-    let canon_main_common = dunce::canonicalize(&main_common)?;
+    let canon_git_dir = ide_core::canonicalize(&git_dir)?;
+    let canon_wt_common = ide_core::canonicalize(&wt_common)?;
+    let canon_main_common = ide_core::canonicalize(&main_common)?;
     if canon_git_dir == canon_wt_common || canon_wt_common != canon_main_common {
         return Err(IdeError::invalid("target checkout is not a linked worktree of this repository"));
     }
@@ -593,7 +684,7 @@ pub(crate) fn remove_owned_automation_worktree(
         .map_err(|_| IdeError::invalid("refusing to remove worktree without OpenIDEA ownership marker"))?;
     let marker: WorktreeOwnership = serde_json::from_slice(&marker_bytes)
         .map_err(|_| IdeError::invalid("corrupt OpenIDEA worktree ownership marker"))?;
-    let marker_root = dunce::canonicalize(&marker.worktree_root).unwrap_or(marker.worktree_root);
+    let marker_root = ide_core::canonicalize(&marker.worktree_root).unwrap_or(marker.worktree_root);
     if marker.owner != OWNERSHIP_TAG || marker.task_id != task_id || marker_root != canon_wt_root {
         return Err(IdeError::invalid("worktree ownership marker does not match task"));
     }
@@ -944,7 +1035,7 @@ impl Confined {
             Some(repo) => repo.metadata_dirs()?.iter().map(|d| ide_core::real_path::resolve_real(d)).collect(),
             None => Vec::new(),
         };
-        Ok(Self { root: dunce::canonicalize(root)?, metadata })
+        Ok(Self { root: ide_core::canonicalize(root)?, metadata })
     }
 
     /// Whether `rel` may be read or written here: it doesn't name git's metadata under any
@@ -1004,7 +1095,7 @@ fn save_replaced_blob(applied_dir: Option<&Path>, prior: Option<&[u8]>) -> IdeRe
 /// Canonical local checkout root that [`accept`] writes into for `root`.
 pub(crate) fn local_checkout_root(root: &Path) -> PathBuf {
     let raw = discover(root).ok().flatten().map_or_else(|| root.to_path_buf(), |r| r.root().to_path_buf());
-    dunce::canonicalize(&raw).unwrap_or(raw)
+    ide_core::canonicalize(&raw).unwrap_or(raw)
 }
 
 fn prune_empty_parents(path: &Path, stop_at: &Path) {
@@ -2028,7 +2119,7 @@ fn checkout_root(planned: &[PutBack]) -> IdeResult<PathBuf> {
             return Err(IdeError::invalid(format!("{} is outside the checkout", file.path.display())));
         }
     }
-    Ok(dunce::canonicalize(root)?)
+    Ok(ide_core::canonicalize(root)?)
 }
 
 /// Where the folder of a file is, looked up from the checkout without following a link.
@@ -2846,8 +2937,8 @@ pub(crate) fn rel_in(root: &Path, path: &Path) -> IdeResult<String> {
         .ok()
         .or_else(|| {
             // Another spelling of the same place (a link, `/var` and `/private/var`); the file may be gone.
-            let root = dunce::canonicalize(root).ok()?;
-            let parent = dunce::canonicalize(path.parent()?).ok()?;
+            let root = ide_core::canonicalize(root).ok()?;
+            let parent = ide_core::canonicalize(path.parent()?).ok()?;
             Some(parent.strip_prefix(&root).ok()?.join(path.file_name()?))
         })
         .ok_or_else(|| IdeError::invalid(format!("{} is outside the repository", path.display())))?;
@@ -2956,7 +3047,7 @@ mod tests {
     #[test]
     fn baseline_keeps_completed_copies_when_a_source_grows_after_measurement() {
         let repo = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(repo.path()).unwrap();
+        let root = ide_core::canonicalize(repo.path()).unwrap();
         let copies = tempfile::tempdir().unwrap();
         let dir = copies.path();
         git(&root, &["init", "-q", "-b", "main"]);
@@ -3097,7 +3188,7 @@ mod tests {
     fn attributed_changes_only_diff_the_owning_checkout() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
         for n in 0..15 {
             let repo = root.join(format!("repo{n:02}"));
             std::fs::create_dir_all(&repo).unwrap();
@@ -3146,7 +3237,7 @@ mod tests {
     #[test]
     fn a_project_with_nested_repositories_sees_changes_in_each_one() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let (nested, deeper) = (root.join("libs/validation"), root.join("libs/validation/pkg/sdk"));
         for repo in [&root, &nested, &deeper] {
             std::fs::create_dir_all(repo).unwrap();
@@ -3200,7 +3291,7 @@ mod tests {
     #[test]
     fn repositories_in_folders_the_project_ignores_are_not_tracked() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let kept = root.join("libs").join("kept");
         let (excluded, ignored) = (root.join("research").join("clones").join("x"), root.join("scratch").join("y"));
         for repo in [&root, &kept, &excluded, &ignored] {
@@ -3343,7 +3434,7 @@ mod tests {
     #[test]
     fn a_turns_start_is_found_through_another_spelling_of_the_checkout() {
         let tmp = tempfile::tempdir().unwrap();
-        let repo = dunce::canonicalize(tmp.path()).unwrap().join("repo");
+        let repo = ide_core::canonicalize(tmp.path()).unwrap().join("repo");
         std::fs::create_dir(&repo).unwrap();
         git(&repo, &["init", "-q", "-b", "main"]);
         std::fs::write(repo.join("a.txt"), "base\n").unwrap();
@@ -3784,8 +3875,8 @@ mod tests {
         let wt_dir = tmp.path().join("wt");
         let created = create_for_task(&sub, &wt_dir, "task-1", "Sub Audit", None).unwrap();
         assert_eq!(
-            dunce::canonicalize(&created.cwd).unwrap(),
-            dunce::canonicalize(&created.path).unwrap().join("packages").join("subapp"),
+            ide_core::canonicalize(&created.cwd).unwrap(),
+            ide_core::canonicalize(&created.path).unwrap().join("packages").join("subapp"),
             "project-relative cwd inside parent repo must be preserved inside worktree"
         );
 
@@ -3883,7 +3974,7 @@ mod tests {
 
         let created = create_for_task(&legit_sub, &wt_dir, "task-reuse", "Legit", None).unwrap();
         let verified = super::verify_confined_worktree_cwd(&wt_dir, &created.cwd).unwrap();
-        assert!(verified.starts_with(dunce::canonicalize(&created.path).unwrap()));
+        assert!(verified.starts_with(ide_core::canonicalize(&created.path).unwrap()));
 
         std::fs::remove_dir_all(&created.cwd).unwrap();
         std::os::unix::fs::symlink(&outside, &created.cwd).unwrap();
@@ -3970,7 +4061,7 @@ mod tests {
         // Passing either the worktree root or the subdir cwd resolves to the same subdir cwd.
         let reused_from_root = super::reuse_for_task(&sub, &wt_dir, &created.path).unwrap();
         assert_eq!(reused_from_root.cwd, created.cwd);
-        assert_eq!(reused_from_root.path, dunce::canonicalize(&created.path).unwrap());
+        assert_eq!(reused_from_root.path, ide_core::canonicalize(&created.path).unwrap());
 
         let reused_from_sub = super::reuse_for_task(&sub, &wt_dir, &created.cwd).unwrap();
         assert_eq!(reused_from_sub.cwd, created.cwd);
@@ -4007,7 +4098,7 @@ mod tests {
         #[test]
         fn a_saved_folder_link_comes_back_as_one_while_its_folder_is_missing() {
             let tmp = tempfile::tempdir().unwrap();
-            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let root = ide_core::canonicalize(tmp.path()).unwrap();
             std::fs::create_dir(root.join("zdir")).unwrap();
             // Making links needs a privilege some machines don't give; CI has it, and a skip there
             // would pass without proving anything.
@@ -4050,7 +4141,7 @@ mod tests {
             const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
             const ERROR_SHARING_VIOLATION: i32 = 32;
             let tmp = tempfile::tempdir().unwrap();
-            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let root = ide_core::canonicalize(tmp.path()).unwrap();
             let anchor = hold_root(&root).unwrap();
             let Held::Folders(held) = hold_parent(&root, Path::new("new/f.txt"), true).unwrap() else {
                 panic!("new parent not held")
@@ -4075,7 +4166,7 @@ mod tests {
         #[test]
         fn a_held_folder_cannot_be_swapped_for_a_link() {
             let tmp = tempfile::tempdir().unwrap();
-            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let root = ide_core::canonicalize(tmp.path()).unwrap();
             let (repo, outside) = (root.join("repo"), root.join("outside"));
             std::fs::create_dir_all(repo.join("sub/deep")).unwrap();
             std::fs::create_dir_all(&outside).unwrap();
@@ -4118,7 +4209,7 @@ mod tests {
         #[test]
         fn a_folder_that_is_a_link_is_never_held_or_made_through() {
             let tmp = tempfile::tempdir().unwrap();
-            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let root = ide_core::canonicalize(tmp.path()).unwrap();
             let (repo, outside) = (root.join("repo"), root.join("outside"));
             std::fs::create_dir_all(&repo).unwrap();
             std::fs::create_dir_all(outside.join("deep")).unwrap();
@@ -4153,7 +4244,7 @@ mod tests {
         #[test]
         fn a_link_in_the_way_of_a_file_is_replaced_not_followed() {
             let tmp = tempfile::tempdir().unwrap();
-            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let root = ide_core::canonicalize(tmp.path()).unwrap();
             let (repo, outside) = (root.join("repo"), root.join("outside"));
             std::fs::create_dir_all(&repo).unwrap();
             std::fs::create_dir_all(&outside).unwrap();
@@ -4215,7 +4306,7 @@ mod tests {
         #[test]
         fn a_folder_swapped_for_a_link_after_it_is_opened_is_not_followed() {
             let tmp = tempfile::tempdir().unwrap();
-            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let root = ide_core::canonicalize(tmp.path()).unwrap();
             let (repo, outside) = (root.join("repo"), root.join("outside"));
             std::fs::create_dir_all(repo.join("sub")).unwrap();
             std::fs::create_dir_all(&outside).unwrap();
@@ -4258,7 +4349,7 @@ mod tests {
         #[test]
         fn a_file_is_found_by_its_path_not_by_the_name_the_user_sees() {
             let tmp = tempfile::tempdir().unwrap();
-            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let root = ide_core::canonicalize(tmp.path()).unwrap();
             let path = root.join("a\\b.txt");
             std::fs::write(&path, "old").unwrap();
 
@@ -4274,7 +4365,7 @@ mod tests {
         #[test]
         fn a_nested_file_with_a_backslash_is_restored_where_it_is() {
             let tmp = tempfile::tempdir().unwrap();
-            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let root = ide_core::canonicalize(tmp.path()).unwrap();
             let nested = root.join("libs/validation");
             for repo in [&root, &nested] {
                 std::fs::create_dir_all(repo).unwrap();
@@ -4304,7 +4395,7 @@ mod tests {
         #[test]
         fn a_turn_does_not_reuse_the_copy_of_a_link_for_a_file_stamped_like_it() {
             let tmp = tempfile::tempdir().unwrap();
-            let repo = dunce::canonicalize(tmp.path()).unwrap().join("repo");
+            let repo = ide_core::canonicalize(tmp.path()).unwrap().join("repo");
             std::fs::create_dir(&repo).unwrap();
             git(&repo, &["init", "-q", "-b", "main"]);
             git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
@@ -4333,7 +4424,7 @@ mod tests {
         #[test]
         fn a_file_copy_is_not_read_as_a_link_kept_under_its_name() {
             let tmp = tempfile::tempdir().unwrap();
-            let dir = dunce::canonicalize(tmp.path()).unwrap();
+            let dir = ide_core::canonicalize(tmp.path()).unwrap();
             let turn = TurnStart {
                 stamped: true,
                 before: BTreeMap::from([("mine".to_owned(), Some((4, 7)))]),
@@ -4354,7 +4445,7 @@ mod tests {
         #[test]
         fn what_is_below_a_file_the_plan_removes_is_put_back() {
             let tmp = tempfile::tempdir().unwrap();
-            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let root = ide_core::canonicalize(tmp.path()).unwrap();
             std::fs::write(root.join("sub"), "now a file").unwrap();
             let file = |rel: &str, content| PutBack {
                 rel: rel.to_owned(),
@@ -4382,7 +4473,7 @@ mod tests {
         #[test]
         fn a_saved_link_is_a_link_and_git_links_follow_core_symlinks() {
             let tmp = tempfile::tempdir().unwrap();
-            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let root = ide_core::canonicalize(tmp.path()).unwrap();
             git(&root, &["init", "-q", "-b", "main"]);
             git(&root, &["config", "user.email", "t@t"]);
             git(&root, &["config", "user.name", "t"]);
@@ -4409,7 +4500,7 @@ mod tests {
         fn a_folder_that_cannot_be_read_is_still_searched() {
             use std::os::unix::fs::PermissionsExt;
             let tmp = tempfile::tempdir().unwrap();
-            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let root = ide_core::canonicalize(tmp.path()).unwrap();
             std::fs::create_dir(root.join("sub")).unwrap();
             std::fs::write(root.join("sub/f.txt"), "old").unwrap();
             std::fs::set_permissions(root.join("sub"), std::fs::Permissions::from_mode(0o300)).unwrap();
@@ -4425,7 +4516,7 @@ mod tests {
         #[test]
         fn a_folder_that_is_a_link_is_never_opened_or_made_through() {
             let tmp = tempfile::tempdir().unwrap();
-            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let root = ide_core::canonicalize(tmp.path()).unwrap();
             let (repo, outside) = (root.join("repo"), root.join("outside"));
             std::fs::create_dir_all(&repo).unwrap();
             std::fs::create_dir_all(outside.join("deep")).unwrap();
@@ -4463,7 +4554,7 @@ mod tests {
         /// A repository with a file link (`link` → `a.txt`) and a folder link (`dirlink` → `sub`).
         fn fixture() -> Fixture {
             let tmp = tempfile::tempdir().unwrap();
-            let root = dunce::canonicalize(tmp.path()).unwrap();
+            let root = ide_core::canonicalize(tmp.path()).unwrap();
             let (repo, outside) = (root.join("repo"), root.join("outside"));
             for dir in [&repo, &outside, &repo.join("sub"), &repo.join("other")] {
                 std::fs::create_dir(dir).unwrap();
@@ -4637,6 +4728,49 @@ mod tests {
             restore(&f.repo, rev.as_deref(), file, &before, None).unwrap_err();
             assert_eq!(std::fs::read_to_string(f.outside.join("c.txt")).unwrap(), "theirs\n");
         }
+    }
+
+    #[test]
+    fn with_known_repos_reuses_host_repos_and_honors_directory_mappings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = ide_core::canonicalize(tmp.path()).unwrap();
+        let repo_a = workspace.join("repo-a");
+        let repo_b = workspace.join("repo-b");
+        for repo in [&repo_a, &repo_b] {
+            std::fs::create_dir_all(repo).unwrap();
+            git(repo, &["init", "-q", "-b", "main"]);
+            std::fs::write(repo.join("file.txt"), "base\n").unwrap();
+            git(repo, &["add", "."]);
+            git(repo, &["commit", "-q", "-m", "init"]);
+        }
+        std::fs::write(repo_a.join("file.txt"), "edited-a\n").unwrap();
+        std::fs::write(repo_b.join("file.txt"), "edited-b\n").unwrap();
+
+        // Without host-supplied repos, both nested repositories are discovered.
+        let full = snapshot_with_untracked(&workspace).unwrap();
+        assert_eq!(full.before.keys().collect::<Vec<_>>(), ["repo-a/file.txt", "repo-b/file.txt"]);
+
+        // With host-supplied repos excluding `repo-b` (e.g. Directory Mappings / Excluded folder),
+        // `worktree` reuses the host set and skips `repo-b`.
+        let discovered = ide_vcs::Repos::discover(&workspace, &|_| false).unwrap();
+        let mapped = discovered.mapped(std::slice::from_ref(&repo_b), &[], &workspace);
+        let scoped = with_known_repos(Some((workspace.clone(), mapped.clone())), || {
+            assert!(spans_repos(&workspace));
+            let turn_repos = TurnRepos::of(&workspace).unwrap().unwrap();
+            assert_eq!(turn_repos.repos.len(), 1);
+            assert!(Arc::ptr_eq(&turn_repos.repos[0], &mapped.all()[0]));
+            snapshot_with_untracked(&workspace).unwrap()
+        });
+        assert_eq!(scoped.before.keys().collect::<Vec<_>>(), ["repo-a/file.txt"]);
+
+        // Single-repo project also reuses the host's opened `Arc<Repo>`.
+        let single = ide_vcs::Repos::enclosing(&repo_a).unwrap();
+        with_known_repos(Some((repo_a.clone(), single.clone())), || {
+            assert!(!spans_repos(&repo_a));
+            let turn_repos = TurnRepos::of(&repo_a).unwrap().unwrap();
+            assert!(!turn_repos.nested);
+            assert!(Arc::ptr_eq(&turn_repos.repos[0], &single.all()[0]));
+        });
     }
 
     #[test]

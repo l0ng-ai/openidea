@@ -1486,7 +1486,7 @@ impl Repo {
         }
         let Ok(repo) = self.gix() else { return Vec::new() };
         let canonical =
-            |file: PathBuf| match (file.parent().and_then(|dir| dunce::canonicalize(dir).ok()), file.file_name()) {
+            |file: PathBuf| match (file.parent().and_then(|dir| ide_core::canonicalize(dir).ok()), file.file_name()) {
                 (Some(dir), Some(name)) => dir.join(name),
                 _ => file,
             };
@@ -1497,7 +1497,7 @@ impl Repo {
         let mut files: Vec<_> = files.into_iter().map(canonical).collect();
         // Git follows symlinks for mailmap.file only. Watch both a replaced link and its target.
         if let Some(file) = files.get(1)
-            && let Ok(target) = dunce::canonicalize(file)
+            && let Ok(target) = ide_core::canonicalize(file)
             && target != *file
         {
             files.push(target);

@@ -209,10 +209,10 @@ pub(crate) fn module_selector(root: &Path, top: &MavenProject, module: &MavenPro
     if top.pom == module.pom {
         return None;
     }
-    let base = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let base = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let resolve_dir = |dir: &str| {
         let raw = if dir.is_empty() { base.clone() } else { base.join(dir) };
-        dunce::canonicalize(&raw).unwrap_or(raw)
+        ide_core::canonicalize(&raw).unwrap_or(raw)
     };
     let from = resolve_dir(&top.dir);
     let to = resolve_dir(&module.dir);
@@ -874,7 +874,7 @@ pub fn maven_version(command: &str) -> Option<MavenVersion> {
     } else {
         ide_core::process::find_executable(command, &ide_core::tool_path::search_path())?
     };
-    let launcher = dunce::canonicalize(launcher).ok()?;
+    let launcher = ide_core::canonicalize(launcher).ok()?;
     let home = launcher.parent()?.parent()?;
     [home.join("lib"), home.join("libexec").join("lib")].iter().find_map(|lib| {
         std::fs::read_dir(lib).ok()?.flatten().find_map(|e| {
@@ -1290,7 +1290,7 @@ fn project_inputs(
         let mut path = pom;
         let mut seen = HashSet::new();
         loop {
-            let canonical = dunce::canonicalize(&path).ok()?;
+            let canonical = ide_core::canonicalize(&path).ok()?;
             if !seen.insert(canonical) || seen.len() > MAX_PARENT_DEPTH {
                 return None;
             }
@@ -1604,8 +1604,8 @@ pub fn is_maven_project(root: &Path) -> bool {
 /// keeps its own wrapper, and the search does not continue to the filesystem root.
 fn wrapper(root: &Path, dir: &Path) -> String {
     let name = if cfg!(windows) { "mvnw.cmd" } else { "mvnw" };
-    let root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let dir = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let root = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let dir = ide_core::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let external = !dir.starts_with(&root);
     let mut cur = Some(dir.as_path());
     while let Some(d) = cur {
@@ -1693,10 +1693,10 @@ pub(crate) fn load_with(root: &Path, local_repo: Option<PathBuf>, profiles: &[St
 /// `../sibling/pom.xml`, or absolute) and canonicalized; a path that is not an existing
 /// `pom.xml` is skipped. Nothing here lists a directory or walks parents looking for builds.
 fn linked_poms(root: &Path, linked: &[String]) -> Vec<PathBuf> {
-    let base = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let base = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut out: Vec<PathBuf> = Vec::new();
     for pom in linked {
-        let Some(path) = dunce::canonicalize(base.join(pom.trim())).ok() else { continue };
+        let Some(path) = ide_core::canonicalize(base.join(pom.trim())).ok() else { continue };
         if is_pom_file(&path) && !out.contains(&path) {
             out.push(path);
         }
@@ -1727,7 +1727,7 @@ fn linked_identities(root: &Path, linked: &[String]) -> HashMap<PathBuf, String>
         if entry.is_empty() {
             continue;
         }
-        let Some(path) = dunce::canonicalize(root.join(entry)).ok() else { continue };
+        let Some(path) = ide_core::canonicalize(root.join(entry)).ok() else { continue };
         if is_pom_file(&path) {
             out.entry(path).or_insert_with(|| entry.replace('\\', "/"));
         }
@@ -1742,7 +1742,7 @@ fn linked_identities(root: &Path, linked: &[String]) -> HashMap<PathBuf, String>
 /// is dropped. A `pom.xml` that cannot be resolved yet is kept, so a link is not
 /// discarded while its volume is offline. No directory is scanned.
 pub fn normalize_linked_poms(root: &Path, poms: &[String]) -> Vec<String> {
-    let Some(root) = dunce::canonicalize(root).ok() else {
+    let Some(root) = ide_core::canonicalize(root).ok() else {
         let mut out = Vec::new();
         for pom in poms {
             let pom = normalized_pom(pom);
@@ -1759,7 +1759,7 @@ pub fn normalize_linked_poms(root: &Path, poms: &[String]) -> Vec<String> {
         if pom.is_empty() {
             continue;
         }
-        let key = match dunce::canonicalize(root.join(pom)) {
+        let key = match ide_core::canonicalize(root.join(pom)) {
             Ok(path) if is_pom_file(&path) => project_rel(&root, &path),
             Ok(_) => continue,
             Err(_) => {
@@ -1787,7 +1787,7 @@ fn pom_name_ok(path: &str) -> bool {
 /// Directories of linked `pom.xml` files inside `root` (canonical), each Maven project the
 /// user linked in the opened folder.
 pub fn internal_pom_dirs(root: &Path, linked: &[String]) -> Vec<PathBuf> {
-    let base = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let base = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut out = Vec::new();
     for pom in linked_poms(root, linked) {
         let Some(dir) = pom.parent() else { continue };
@@ -1803,7 +1803,7 @@ pub fn internal_pom_dirs(root: &Path, linked: &[String]) -> Vec<PathBuf> {
 /// outside its own directory are not included: a linked file cannot widen the indexed
 /// tree to an arbitrary path.
 pub fn external_pom_dirs(root: &Path, linked: &[String]) -> Vec<PathBuf> {
-    let base = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let base = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut out = Vec::new();
     for pom in linked_poms(root, linked) {
         let Some(dir) = pom.parent() else { continue };
@@ -1820,7 +1820,7 @@ pub fn external_pom_dirs(root: &Path, linked: &[String]) -> Vec<PathBuf> {
 /// below another Maven project's folder (a deployable module its parent doesn't list) is
 /// never found. jdtls imports this way.
 pub fn linked_poms_below_projects(root: &Path, linked: &[String]) -> Vec<PathBuf> {
-    let base = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let base = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     linked_poms(root, linked)
         .into_iter()
         .filter(|pom| {
@@ -1880,7 +1880,7 @@ fn reactor(root: &Path, activation: &ProfileActivation, unlinked: &[String]) -> 
 
 /// Reads only the POMs the reactor lists (no parent resolution and no directory walk).
 fn scan_reactor(root: &Path, activation: &ProfileActivation, unlinked: &[String]) -> ReactorScan {
-    let canonical_root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let canonical_root = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut resolver = Resolver::new(None, activation.clone());
     let unlinked: HashSet<String> = unlinked.iter().map(|p| normalized_pom(p.trim())).collect();
     let first = root.join("pom.xml");
@@ -1893,13 +1893,13 @@ fn scan_reactor(root: &Path, activation: &ProfileActivation, unlinked: &[String]
         if seen.len() >= MAX_PROJECTS {
             break;
         }
-        let canonical = dunce::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        let canonical = ide_core::canonicalize(&path).unwrap_or_else(|_| path.clone());
         if !seen.insert(canonical.clone()) || unlinked.contains(&project_rel(&canonical_root, &canonical)) {
             continue;
         }
         let Some(pom) = xml::read_text(&path).as_deref().and_then(parse_pom) else { continue };
         let dir = path.parent().unwrap_or(root).to_path_buf();
-        let dir_canon = dunce::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+        let dir_canon = ide_core::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
         scan.members.push(dir_canon.clone());
         if !dir_canon.starts_with(&canonical_root) {
             if canonical_root.starts_with(&dir_canon) {
@@ -2019,7 +2019,7 @@ pub(crate) fn load_from_poms(
     let mut model = MavenModel::default();
     // Canonical POM → its project, for a module listed again by a later aggregator.
     let mut seen: HashMap<PathBuf, Option<usize>> = HashMap::new();
-    let canonical_root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let canonical_root = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let linked_ids = linked_identities(&canonical_root, linked);
     // Each project's POM as the model reaches it, which is how the parent chains spell it.
     let mut project_paths: HashMap<PathBuf, String> = HashMap::new();
@@ -2032,7 +2032,7 @@ pub(crate) fn load_from_poms(
         if model.projects.len() >= MAX_PROJECTS {
             break;
         }
-        let canonical = dunce::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        let canonical = ide_core::canonicalize(&path).unwrap_or_else(|_| path.clone());
         if let Some(known) = seen.get(&canonical) {
             // Found as a top-level POM first, then listed by an aggregator elsewhere
             // (`<module>../</module>` of `parent/pom.xml`): it is that aggregator's module.
@@ -2048,7 +2048,7 @@ pub(crate) fn load_from_poms(
         seen.insert(canonical.clone(), None);
         let Some(pom) = resolver.pom(&path) else { continue };
         let dir = path.parent().unwrap_or(root).to_path_buf();
-        let dir_canon = dunce::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+        let dir_canon = ide_core::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
         let ctx = resolver.context(&path, &dir, pom.packaging(), 0);
         let props = resolver.properties_for(&pom, &ctx, &dir);
         let i = |s: &str| interpolate(s, &props);
@@ -2175,7 +2175,7 @@ pub(crate) fn load_from_poms(
         let module_ids: Vec<String> = modules
             .iter()
             .map(|m| {
-                let canonical = dunce::canonicalize(m).unwrap_or_else(|_| m.clone());
+                let canonical = ide_core::canonicalize(m).unwrap_or_else(|_| m.clone());
                 linked_ids.get(&canonical).cloned().unwrap_or_else(|| project_rel(&canonical_root, &canonical))
             })
             .collect();
@@ -2236,7 +2236,7 @@ pub(crate) fn load_from_poms(
     model.untracked_inputs |= resolver.poms.keys().any(|path| {
         !seen.contains_key(path)
             && !hashed.contains(&crate::gradle::normalize(path))
-            && !dunce::canonicalize(path).is_ok_and(|p| seen.contains_key(&p))
+            && !ide_core::canonicalize(path).is_ok_and(|p| seen.contains_key(&p))
     });
     for (path, owner) in model.parent_poms.values_mut().flatten() {
         *owner = project_paths.get(path).cloned();
@@ -2984,14 +2984,14 @@ fn pom_goto(path: PathBuf, text: &str, label: String) -> PomGoto {
 /// via `relativePath` in the project or the local repository), with their texts.
 fn parent_chain(path: &Path, text: &str, local_repo: Option<PathBuf>) -> Vec<(PathBuf, String)> {
     let mut resolver = Resolver::new(local_repo, ProfileActivation::default());
-    let path = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = ide_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut chain = vec![(path.clone(), text.to_owned())];
     let mut dir = path.parent().unwrap_or(Path::new("")).to_path_buf();
     let mut pom = parse_pom(text);
     for _ in 0..MAX_PARENT_DEPTH {
         let Some(parent) = pom.and_then(|p| p.parent) else { return chain };
         let Some(pp) = resolver.parent_path(&dir, &parent) else { return chain };
-        let pp = dunce::canonicalize(&pp).unwrap_or(pp);
+        let pp = ide_core::canonicalize(&pp).unwrap_or(pp);
         let Some(next) = xml::read_text(&pp) else { return chain };
         pom = resolver.pom(&pp);
         dir = pp.parent().unwrap_or(Path::new("")).to_path_buf();
@@ -3164,7 +3164,7 @@ impl ManagedSearch<'_> {
         if depth >= MAX_PARENT_DEPTH {
             return None;
         }
-        let canonical = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let canonical = ide_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         if !self.visited.insert(canonical) {
             return None;
         }
@@ -3274,12 +3274,12 @@ mod tests {
         }
     }
 
-    /// `parent_chain` returns paths normalized by `dunce::canonicalize`, so the
+    /// `parent_chain` returns paths normalized by `ide_core::canonicalize`, so the
     /// expected values compared against them must go through the same call: the
     /// temp dirs sit behind symlinks on macOS (`/var` → `/private/var`) and under
     /// an 8.3 short name on Windows, and raw paths would not match on those runners.
     fn canon(path: &Path) -> PathBuf {
-        dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+        ide_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
     }
 
     /// A plugin jar in `repo` whose descriptor declares `goals`.
@@ -3770,7 +3770,7 @@ mod tests {
         write(root, "child/pom.xml", "<project><artifactId>child</artifactId><version>${revision}</version></project>");
         write(root, ".mvn/maven.config", "-Dmodule.dir=child\n-Drevision=2.0\n");
         let members = reactor_member_dirs(root, &ProfileActivation::default());
-        assert!(members.contains(&dunce::canonicalize(root.join("child")).unwrap()));
+        assert!(members.contains(&ide_core::canonicalize(root.join("child")).unwrap()));
         let model = load_with_repo(root, None);
         assert_eq!(model.projects[0].modules, ["child/pom.xml"]);
         assert_eq!(model.projects[1].version, "2.0");
@@ -3885,7 +3885,7 @@ mod tests {
     #[test]
     fn cache_inputs_follow_the_relative_parent_chain_of_retained_projects() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let root = base.join("reactor");
         write(
             &base,
@@ -3927,7 +3927,7 @@ mod tests {
     #[test]
     fn cache_inputs_follow_a_relative_parent_chain_past_the_model_depth() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         // p0 at the top, p11 under it, and the module inheriting p11.
         let mut dir = base.clone();
         for level in 0..12 {
@@ -4049,7 +4049,7 @@ mod tests {
     #[test]
     fn cache_inputs_stop_at_a_relative_parent_cycle() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join("r");
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("r");
         write(
             &root,
             "pom.xml",
@@ -4115,7 +4115,7 @@ mod tests {
     #[test]
     fn cache_inputs_take_the_parent_of_a_symlinked_module_lexically() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let coords = "<groupId>g</groupId><artifactId>root</artifactId><version>1</version>";
         write(
             &base,
@@ -4138,7 +4138,7 @@ mod tests {
     #[test]
     fn a_symlinked_module_takes_the_relative_parent_next_to_the_link() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         write(
             &base,
             "reactor/pom.xml",
@@ -4184,7 +4184,7 @@ mod tests {
     #[test]
     fn a_symlinked_module_skips_a_parent_only_next_to_the_link() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         write(
             &base,
             "reactor/pom.xml",
@@ -4237,7 +4237,7 @@ mod tests {
     #[test]
     fn cache_inputs_skip_a_lexical_parent_that_is_not_a_file() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         write(
             &base,
             "ext/parent.xml",
@@ -4434,7 +4434,7 @@ mod tests {
     #[test]
     fn external_sibling_keeps_its_directory_and_does_not_edit_poms() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let a = base.join("A");
         let b = base.join("B");
         let c = base.join("C");
@@ -4462,12 +4462,18 @@ mod tests {
         let b_project = linked.projects.iter().find(|p| p.artifact_id == "b").unwrap();
         assert!(!b_project.aggregated);
         assert_eq!(b_project.pom, "../B/pom.xml");
-        assert_eq!(dunce::canonicalize(a.join(&b_project.dir)).unwrap(), b);
-        assert_eq!(dunce::canonicalize(&b_project.command).unwrap(), dunce::canonicalize(b.join(wrapper)).unwrap());
+        assert_eq!(ide_core::canonicalize(a.join(&b_project.dir)).unwrap(), b);
+        assert_eq!(
+            ide_core::canonicalize(&b_project.command).unwrap(),
+            ide_core::canonicalize(b.join(wrapper)).unwrap()
+        );
         let a_project = linked.projects.iter().find(|p| p.artifact_id == "a").unwrap();
         assert!(!a_project.aggregated);
         assert_eq!(a_project.modules, ["core/pom.xml"]);
-        assert_eq!(dunce::canonicalize(&a_project.command).unwrap(), dunce::canonicalize(a.join(wrapper)).unwrap());
+        assert_eq!(
+            ide_core::canonicalize(&a_project.command).unwrap(),
+            ide_core::canonicalize(a.join(wrapper)).unwrap()
+        );
         assert_eq!(linked.projects.iter().filter(|p| p.artifact_id == "a").count(), 1);
         assert_eq!(linked.projects.iter().filter(|p| p.artifact_id == "b").count(), 1);
         assert!(linked.projects.iter().any(|p| p.artifact_id == "c" && p.aggregated));
@@ -4493,7 +4499,10 @@ mod tests {
             ],
         );
         assert_eq!(normalized.len(), 3, "{normalized:?}");
-        assert_eq!(normalized[0], dunce::canonicalize(b.join("pom.xml")).unwrap().to_string_lossy().replace('\\', "/"));
+        assert_eq!(
+            normalized[0],
+            ide_core::canonicalize(b.join("pom.xml")).unwrap().to_string_lossy().replace('\\', "/")
+        );
         assert_eq!(normalized[1], "pom.xml");
         assert_eq!(normalized[2], "stub/pom.xml");
         let external_roots = |linked: &[String]| {
@@ -4517,7 +4526,7 @@ mod tests {
     #[test]
     fn external_project_wrapper_runs_in_its_own_directory() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let a = base.join("A");
         let b = base.join("B");
         std::fs::create_dir_all(b.join("src/main/java")).unwrap();
@@ -4539,7 +4548,7 @@ mod tests {
         let model = load_with_linked(&a, None, &[], &["../B/pom.xml".into()]);
         let project = model.projects.iter().find(|p| p.artifact_id == "b").unwrap();
         let cwd = a.join(&project.dir);
-        assert_eq!(dunce::canonicalize(&cwd).unwrap(), b);
+        assert_eq!(ide_core::canonicalize(&cwd).unwrap(), b);
         let marker = tmp.path().join("cwd");
         let out = crate::process::run(
             &project.command,
@@ -4551,7 +4560,7 @@ mod tests {
         )
         .unwrap();
         assert!(out.success, "{}", out.text);
-        let recorded = dunce::canonicalize(std::fs::read_to_string(&marker).unwrap().trim()).unwrap();
+        let recorded = ide_core::canonicalize(std::fs::read_to_string(&marker).unwrap().trim()).unwrap();
         assert_eq!(recorded, b);
     }
 

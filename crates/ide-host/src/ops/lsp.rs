@@ -3790,7 +3790,7 @@ mod tests {
         use super::*;
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir(&root).unwrap();
         let file = root.join("main.py");
@@ -3943,7 +3943,7 @@ mod tests {
         use crate::plugins::navigation::{IndexedAnchors, IndexedSymbol};
         use ide_core::{FileEdit, LanguageId};
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let shared = root.join("shared.idx");
         let native = root.join("native.txt");
         std::fs::write(&shared, "old old").unwrap();
@@ -4312,7 +4312,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("proj");
         std::fs::create_dir(&root).unwrap();
-        let root = dunce::canonicalize(root).unwrap();
+        let root = ide_core::canonicalize(root).unwrap();
         let outside = tmp.path().join("outside.txt");
         std::fs::write(&outside, "unchanged").unwrap();
         std::fs::write(root.join("target.txt"), "inside").unwrap();
@@ -4360,7 +4360,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("proj");
         std::fs::create_dir_all(&root).unwrap();
-        let root = dunce::canonicalize(&root).unwrap();
+        let root = ide_core::canonicalize(&root).unwrap();
         let action = |operations: Vec<FileOperation>| ide_plugin::CodeAction {
             title: "Create view".into(),
             kind: Some("quickfix".into()),
@@ -4440,7 +4440,7 @@ mod tests {
         std::fs::create_dir_all(root.join(".git")).unwrap();
         std::fs::write(root.join(".git/config"), "[core]\n").unwrap();
         std::fs::write(root.join("a.txt"), "a").unwrap();
-        let root = dunce::canonicalize(&root).unwrap();
+        let root = ide_core::canonicalize(&root).unwrap();
         let edits_only = |path: std::path::PathBuf| ide_plugin::CodeAction {
             title: "Add import".into(),
             kind: Some("quickfix".into()),
@@ -4474,7 +4474,7 @@ mod tests {
         for dir in ["group/.openidea", "member/.git", "member/src", "elsewhere"] {
             std::fs::create_dir_all(tmp.path().join(dir)).unwrap();
         }
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::write(base.join("member/src/a.txt"), "a").unwrap();
         std::fs::write(base.join("member/.git/config"), "[core]\n").unwrap();
         let roots = [base.join("group"), base.join("member")];
@@ -4514,8 +4514,8 @@ mod tests {
         for dir in ["proj/.git/hooks", "worktree"] {
             std::fs::create_dir_all(tmp.path().join(dir)).unwrap();
         }
-        let root = dunce::canonicalize(tmp.path().join("proj")).unwrap();
-        let worktree = dunce::canonicalize(tmp.path().join("worktree")).unwrap();
+        let root = ide_core::canonicalize(tmp.path().join("proj")).unwrap();
+        let worktree = ide_core::canonicalize(tmp.path().join("worktree")).unwrap();
         std::fs::write(
             root.join(".git/config"),
             "[core]

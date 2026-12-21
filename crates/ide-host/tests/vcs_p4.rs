@@ -78,7 +78,7 @@ async fn wait_for_workspace(project: &ide_host::Project) -> bool {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_perforce_project_edits_groups_and_submits() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let Some(root) = workspace(&base) else { return };
     let project_root = root.join("app");
     std::fs::create_dir_all(&project_root).unwrap();
@@ -143,7 +143,7 @@ async fn a_perforce_project_edits_groups_and_submits() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restricted_mode_never_runs_p4() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let Some(root) = workspace(&base) else { return };
     let host = host(&base);
     host.trust.decide(&root, false, false).unwrap();

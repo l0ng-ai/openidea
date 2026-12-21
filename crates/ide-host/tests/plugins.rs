@@ -421,7 +421,7 @@ fn fixture(limits: Limits) -> Fixture {
     std::fs::create_dir_all(project.join("src")).unwrap();
     std::fs::write(project.join("src/notes.txt"), "one two three\nfour five\n").unwrap();
     std::fs::write(tmp.path().join("secret.txt"), "top secret").unwrap();
-    let project = dunce::canonicalize(project).unwrap();
+    let project = ide_core::canonicalize(project).unwrap();
     let events: Events = Arc::default();
     let sink = {
         let events = events.clone();
@@ -2417,7 +2417,7 @@ fn plugin_languages_join_the_registry_and_start_only_granted_servers() {
     f.host.set_capability("language-toy", "process:toylsp", true).unwrap();
     let server = project.get(&toy).unwrap().language_servers[0].clone();
     let pin = server.pinned.expect("pinned");
-    assert_eq!(pin.verify().unwrap(), dunce::canonicalize(bin.join("toylsp")).unwrap());
+    assert_eq!(pin.verify().unwrap(), ide_core::canonicalize(bin.join("toylsp")).unwrap());
     // Replaced afterwards: refused when it would start.
     std::fs::write(bin.join("toylsp"), "#!/bin/sh\necho replaced\n").unwrap();
     assert!(pin.verify().unwrap_err().contains("changed since it was approved"));
@@ -2526,7 +2526,7 @@ fn run_detectors_offer_granted_commands_in_marked_projects() {
         (config.id.as_str(), config.name.as_str(), config.is_test),
         ("plugin:acme.forge:test", "forge test", true)
     );
-    assert_eq!(detection.launch(config).unwrap(), dunce::canonicalize(bin.join("forge")).unwrap());
+    assert_eq!(detection.launch(config).unwrap(), ide_core::canonicalize(bin.join("forge")).unwrap());
 
     std::fs::write(bin.join("forge"), "#!/bin/sh\necho swapped\n").unwrap();
     assert!(detection.launch(config).unwrap_err().contains("changed since it was approved"));
@@ -2573,7 +2573,7 @@ fn java_agent_loads_only_while_granted_and_unchanged() {
     let info = f.host.set_capability("java-agent", "java.agent", true).unwrap();
     assert!(info.capabilities.iter().any(|c| c.id == "java.agent" && c.granted));
     assert!(info.java_agent.as_ref().is_some_and(|agent| agent.approved));
-    let jar = dunce::canonicalize(f.installed("java-agent").join("agent/fixture agent.jar")).unwrap();
+    let jar = ide_core::canonicalize(f.installed("java-agent").join("agent/fixture agent.jar")).unwrap();
     let option = format!("-javaagent:{}=mode=test", jar.display());
     let mut with_agent = plain.clone();
     with_agent.insert(3, option.clone());
@@ -2626,7 +2626,7 @@ fn an_executor_bound_java_agent_loads_only_through_its_executor() {
     assert!(ungranted.notes[0].contains("needs the java.agent permission"), "{:?}", ungranted.notes);
 
     f.host.set_capability("java-agent", "java.agent", true).unwrap();
-    let jar = dunce::canonicalize(f.installed("java-agent").join("agent/fixture agent.jar")).unwrap();
+    let jar = ide_core::canonicalize(f.installed("java-agent").join("agent/fixture agent.jar")).unwrap();
     let option = format!("-javaagent:{}=mode=test", jar.display());
     let plain = ide_run::java_agent::for_executor(&source.agents(), None, None);
     assert_eq!(plain, ide_run::java_agent::Agents::default(), "a plain Run leaves it out");
@@ -2847,7 +2847,7 @@ fn thousands_of_icons_install_and_reload_within_budget() {
 
 /// Simulate the CLI updating links.json, then let the host pick up the change.
 fn set_links(host: &PluginHost, paths: &[&Path]) {
-    let paths: Vec<_> = paths.iter().map(|path| dunce::canonicalize(path).unwrap()).collect();
+    let paths: Vec<_> = paths.iter().map(|path| ide_core::canonicalize(path).unwrap()).collect();
     let links = serde_json::json!({ "paths": paths });
     std::fs::write(host.plugins_dir().join("links.json"), links.to_string()).unwrap();
     host.sync_links();
@@ -3890,7 +3890,7 @@ fn views_open_locations_use_invoking_root_and_reject_symlink_escapes() {
     f.install(&sample("jobs"));
     let other = f._tmp.path().join("project-b");
     std::fs::create_dir_all(&other).unwrap();
-    let other = dunce::canonicalize(other).unwrap();
+    let other = ide_core::canonicalize(other).unwrap();
     for root in [&f.project, &other] {
         std::fs::write(root.join("jobs.log"), "build\ndeploy\nfailed\n").unwrap();
     }
@@ -8404,7 +8404,7 @@ struct GroupFixture {
 impl GroupFixture {
     fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let (root, alpha, beta) = (base.join("workspace"), base.join("alpha"), base.join("beta"));
         let inner = alpha.join("inner");
         for dir in [alpha.join("src"), inner.join("mappers"), beta.join("src")] {
@@ -8455,7 +8455,7 @@ impl GroupFixture {
     fn run(&self, id: &str, command: &str, arg: Option<&str>, root: Option<&Path>) -> Result<Option<String>, String> {
         let inv = Invocation {
             client: Some("main".into()),
-            workspace_root: Some(dunce::canonicalize(root.unwrap_or(&self.root)).unwrap()),
+            workspace_root: Some(ide_core::canonicalize(root.unwrap_or(&self.root)).unwrap()),
             ..Default::default()
         };
         self.plugins.run_command(id, command, arg, inv).map_err(|e| e.message)
@@ -8487,14 +8487,14 @@ fn projects_list_the_workspace_members() {
         f.listed_roots(),
         [f.alpha.clone(), f.inner.clone(), f.beta.clone(), f.root.clone()]
             .iter()
-            .map(|p| dunce::canonicalize(p).unwrap())
+            .map(|p| ide_core::canonicalize(p).unwrap())
             .collect::<Vec<_>>()
     );
     assert_eq!(
         HostWorkspace(Arc::downgrade(&f.host)).member_roots(&f.root),
         [f.alpha.clone(), f.inner.clone(), f.beta.clone()]
             .iter()
-            .map(|p| dunce::canonicalize(p).unwrap())
+            .map(|p| ide_core::canonicalize(p).unwrap())
             .collect::<Vec<_>>()
     );
     // A member has no members of its own.

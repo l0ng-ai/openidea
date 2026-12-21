@@ -97,6 +97,9 @@ pub struct Project {
     backend_scan: Arc<Mutex<()>>,
     /// Set by a Retry that dropped repositories, until a scan updates the metadata watches.
     repos_retried: Arc<AtomicBool>,
+    /// True once the initial background `scan_repositories` pass has completed so `ide-agent`
+    /// can safely reuse `self.repos` instead of re-walking the filesystem.
+    repos_scanned: Arc<AtomicBool>,
     /// Folders with a working-copy marker that a scan did not make roots (svn missing, a format
     /// it cannot read), with the marker's time then: saving files there does not scan again
     /// until the marker or the svn settings change.
@@ -343,7 +346,7 @@ impl Host {
             laps.push((name, lap.elapsed().as_millis()));
             lap = std::time::Instant::now();
         };
-        let root = dunce::canonicalize(root)?;
+        let root = ide_core::canonicalize(root)?;
         let opening = self.opening(window);
         let _opening = opening.lock();
         let mut carried = Vec::new();
@@ -826,6 +829,7 @@ impl Host {
         let vcs_providers: Arc<[Arc<dyn BackendProvider>]> = providers.into();
         let backend_scan: Arc<Mutex<()>> = Arc::default();
         let repos_retried: Arc<AtomicBool> = Arc::default();
+        let repos_scanned: Arc<AtomicBool> = Arc::default();
         let unresolved_markers: Arc<Mutex<HashMap<PathBuf, Option<std::time::SystemTime>>>> = Arc::default();
         for repo in repos.read().all() {
             repo.set_execution_allowed(trusted.load(Ordering::Acquire));
@@ -1006,7 +1010,7 @@ impl Host {
                         }
                         // `gitdir` may be relative to itself (`git worktree add --relative-paths`).
                         let worktree = std::fs::read_to_string(gitdir.join("gitdir"))
-                            .and_then(|gitfile| dunce::canonicalize(gitdir.join(gitfile.trim())));
+                            .and_then(|gitfile| ide_core::canonicalize(gitdir.join(gitfile.trim())));
                         worktree.ok().as_deref().and_then(Path::parent).is_some_and(|dir| {
                             !known.iter().any(|r| r == dir) && repository_searched(&root, dir, &settings.effective())
                         })
@@ -1244,7 +1248,7 @@ impl Host {
             let (root, repos, settings, sink) = (root.clone(), repos.clone(), settings.clone(), sink.clone());
             let (build_cache, git_metadata) = (build_cache.clone(), git_metadata.clone());
             let (backends, providers, trust) = (backends.clone(), vcs_providers.clone(), trusted.clone());
-            let (scan, retried) = (backend_scan.clone(), repos_retried.clone());
+            let (scan, retried, scanned) = (backend_scan.clone(), repos_retried.clone(), repos_scanned.clone());
             let trusted = trusted.load(Ordering::Acquire);
             if let Err(error) = std::thread::Builder::new().name("openidea-vcs-roots".into()).spawn(move || {
                 scan_repositories(
@@ -1257,6 +1261,7 @@ impl Host {
                     trusted,
                     &retried,
                 );
+                scanned.store(true, Ordering::Release);
                 let backend_scan =
                     BackendScan { backends: &backends, providers: &providers, lock: &scan, trusted: &trust };
                 backend_scan.run(&root, &settings, &sink, &build_cache);
@@ -1314,6 +1319,7 @@ impl Host {
             vcs_providers,
             backend_scan,
             repos_retried,
+            repos_scanned,
             unresolved_markers,
             svn,
             external_log_repos: RwLock::default(),
@@ -1408,6 +1414,18 @@ impl Host {
             project.agents.set_git_executable_hook(Arc::new(move || weak.upgrade()?.git_executable()));
             let weak = Arc::downgrade(&project);
             project.agents.set_git_enabled_hook(Arc::new(move || weak.upgrade().is_some_and(|p| p.git_enabled())));
+            let weak = Arc::downgrade(&project);
+            let canon_root = ide_core::canonicalize(&project.root).unwrap_or_else(|_| project.root.clone());
+            project.agents.set_repos_hook(Arc::new(move |cwd| {
+                let p = weak.upgrade()?;
+                if !p.repos_scanned.load(Ordering::Acquire) {
+                    return None;
+                }
+                let same = cwd == p.root
+                    || cwd == canon_root
+                    || ide_core::canonicalize(cwd).ok().as_deref() == Some(canon_root.as_path());
+                same.then(|| p.repos())
+            }));
         }
         project.agents.set_skills_policy_hook(self.make_skills_policy_hook(
             project.settings.clone(),
@@ -1745,7 +1763,7 @@ impl Host {
 
     pub fn open_light_with_untitled(&self, window: &str, file: Option<&Path>) -> IdeResult<OpenedProject> {
         if let Some(file) = file {
-            let file = dunce::canonicalize(file)?;
+            let file = ide_core::canonicalize(file)?;
             if file.is_dir() {
                 return Err(IdeError::invalid(format!("{} is a folder", file.display())));
             }
@@ -1841,6 +1859,7 @@ impl Host {
             vcs_providers: Arc::new([]),
             backend_scan: Arc::default(),
             repos_retried: Arc::default(),
+            repos_scanned: Arc::default(),
             unresolved_markers: Arc::default(),
             svn: None,
             external_log_repos: RwLock::default(),
@@ -2002,7 +2021,7 @@ impl Project {
         if !self.light {
             return;
         }
-        let dir = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let dir = ide_core::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
         let mut watchers = self.content_watchers.lock();
         if dir == self.root || watchers.iter().any(|(p, _)| *p == dir) {
             return;
@@ -2193,11 +2212,11 @@ fn repository_searched(root: &Path, dir: &Path, settings: &ide_core::settings::S
 }
 
 fn repository_excluded(project_root: &Path, repo_root: &Path, mappings: &VcsMappings) -> bool {
-    let repo_canon = dunce::canonicalize(repo_root).ok();
+    let repo_canon = ide_core::canonicalize(repo_root).ok();
     mappings.excluded.iter().any(|entry| {
         let excluded = VcsMappings::resolve(project_root, entry);
         excluded == repo_root
-            || dunce::canonicalize(&excluded)
+            || ide_core::canonicalize(&excluded)
                 .ok()
                 .is_some_and(|path| path == repo_root || repo_canon.as_deref() == Some(path.as_path()))
     })
@@ -2336,6 +2355,7 @@ impl Project {
             self.is_trusted(),
             &self.repos_retried,
         );
+        self.repos_scanned.store(true, Ordering::Release);
         self.refresh_backends();
     }
 
@@ -2480,7 +2500,7 @@ impl Project {
     }
 
     pub fn open_external_log(&self, path: &Path) -> IdeResult<PathBuf> {
-        let root = dunce::canonicalize(path)?;
+        let root = ide_core::canonicalize(path)?;
         let repo = Repo::discover(&root)?.ok_or_else(|| IdeError::unavailable("folder is not a Git worktree"))?;
         let root = repo.root().to_path_buf();
         repo.set_execution_allowed(false);
@@ -2596,7 +2616,7 @@ impl Project {
         if relative.components().any(|component| !matches!(component, std::path::Component::Normal(_))) {
             return None;
         }
-        let target = dunce::canonicalize(path).ok()?;
+        let target = ide_core::canonicalize(path).ok()?;
         if target == path || !target.is_file() {
             return None;
         }
@@ -2809,7 +2829,7 @@ impl Project {
                     }
                     // A nested member may be covered by the main walk, but a selected link
                     // still cannot use the exception to leave that member.
-                    if !dunce::canonicalize(&selected).is_ok_and(|target| target.starts_with(owner)) {
+                    if !ide_core::canonicalize(&selected).is_ok_and(|target| target.starts_with(owner)) {
                         scope = &ide_search::SearchScope::Project;
                     }
                 }
@@ -3783,7 +3803,7 @@ fn overlay_reported_roots(
             // absolute owner (without `normalize`, which strips a leading `/`), except an ancestor
             // of the root (opened from a subproject) or a filesystem/drive root, which stay
             // `<tag>` so they cannot shadow in-project modules or collapse to a bare drive `D:`.
-            let project = dunce::canonicalize(&project).unwrap_or(project);
+            let project = ide_core::canonicalize(&project).unwrap_or(project);
             let detected_from = match project.strip_prefix(root) {
                 Ok(rel) if !rel.as_os_str().is_empty() => {
                     format!("{}/{}", ide_workspace::roots::normalize(&rel.to_string_lossy()), tag)
@@ -3825,7 +3845,7 @@ fn external_maven_roots(
 ) -> Vec<SourceFolder> {
     let mut out: Vec<SourceFolder> = Vec::new();
     for dir in ide_build::maven_external_roots(root, build_cache, &settings.languages.java.maven, trusted) {
-        let dir = dunce::canonicalize(&dir).unwrap_or(dir);
+        let dir = ide_core::canonicalize(&dir).unwrap_or(dir);
         if dir.starts_with(root) || root.starts_with(&dir) {
             continue;
         }
@@ -3876,7 +3896,7 @@ fn attached_in_root(root: &Path, settings: &ide_core::settings::Settings) -> Vec
         }
         let p = Path::new(trimmed);
         let abs = if p.is_absolute() { p.to_path_buf() } else { root.join(p) };
-        push(&dunce::canonicalize(&abs).unwrap_or(abs));
+        push(&ide_core::canonicalize(&abs).unwrap_or(abs));
     }
     out
 }
@@ -3961,7 +3981,7 @@ fn exclude_globs(
 }
 
 fn canonicalize_existing(path: &Path) -> PathBuf {
-    if let Ok(canon) = dunce::canonicalize(path) {
+    if let Ok(canon) = ide_core::canonicalize(path) {
         return canon;
     }
     let mut tail = Vec::new();
@@ -3970,7 +3990,7 @@ fn canonicalize_existing(path: &Path) -> PathBuf {
         if let Some(name) = cur.file_name() {
             tail.push(name.to_os_string());
         }
-        if let Ok(mut canon) = dunce::canonicalize(parent) {
+        if let Ok(mut canon) = ide_core::canonicalize(parent) {
             for part in tail.into_iter().rev() {
                 canon.push(part);
             }
@@ -4547,7 +4567,7 @@ mod maven_linkage_tests {
     #[test]
     fn external_maven_link_is_a_content_root_and_not_its_sibling_module() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let a = base.join("A");
         let b = base.join("B");
         let c = base.join("C");
@@ -4666,7 +4686,7 @@ fn affected_repo_roots(repos: &[Arc<Repo>], paths: &[PathBuf]) -> Option<Vec<Pat
     if repos.is_empty() || paths.is_empty() {
         return None;
     }
-    let canonical = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let canonical = |p: &Path| ide_core::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let matches_dir = |path: &Path, raw: &Path, canon: &Path| {
         path.starts_with(raw)
             .then_some(raw.as_os_str().len())
@@ -4810,7 +4830,7 @@ mod gradle_roots_tests {
     #[test]
     fn excluded_gradle_build_does_not_trigger_a_shared_workspace() {
         let temp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(temp.path()).unwrap();
+        let root = ide_core::canonicalize(temp.path()).unwrap();
         for dir in ["app", "scratch/other"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
             std::fs::write(root.join(dir).join("settings.gradle.kts"), "").unwrap();
@@ -4828,7 +4848,7 @@ mod gradle_roots_tests {
         // #8224: both shapes of a workspace window hand their projects to the Java language server.
         use ide_workspace::workspace::Workspace;
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let (app, lib, ws) = (base.join("app"), base.join("lib"), base.join("ws"));
         for dir in [&app, &lib, &ws] {
             std::fs::create_dir_all(dir).unwrap();
@@ -4845,7 +4865,7 @@ mod gradle_roots_tests {
     #[test]
     fn sbt_sync_roots_keep_the_project_they_belong_to() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let cache = root.join(".cache");
         for d in [
             root.join("core/src/main/scala"),
@@ -4890,7 +4910,7 @@ mod gradle_roots_tests {
     #[test]
     fn gradle_sync_roots_keep_the_module_they_belong_to() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let cache = root.join(".cache");
         for d in [root.join("src/main/java"), root.join("lib/src/main/java"), root.join("lib/build"), cache.clone()] {
             std::fs::create_dir_all(d).unwrap();
@@ -4932,7 +4952,7 @@ mod gradle_roots_tests {
     #[test]
     fn gradle_sync_roots_win_and_reach_outside_the_project() {
         let tmp = tempfile::tempdir().unwrap();
-        let ws = dunce::canonicalize(tmp.path()).unwrap();
+        let ws = ide_core::canonicalize(tmp.path()).unwrap();
         let (root, svc, cache) = (ws.join("p"), ws.join("svc"), ws.join("cache"));
         for d in [root.join("src/it/java"), svc.join("src/main/java"), svc.join("build")] {
             std::fs::create_dir_all(d).unwrap();
@@ -4969,7 +4989,7 @@ mod gradle_roots_tests {
     #[test]
     fn gradle_sync_roots_keep_plain_gradle_for_ancestors_and_fs_roots() {
         let tmp = tempfile::tempdir().unwrap();
-        let composite = dunce::canonicalize(tmp.path()).unwrap();
+        let composite = ide_core::canonicalize(tmp.path()).unwrap();
         let app = composite.join("app");
         let lib = app.join("lib");
         let cache = composite.join("cache");
@@ -5022,7 +5042,7 @@ mod gradle_roots_tests {
         use ide_build::gradle::ReportedRoot;
         use ide_workspace::roots::RootKind;
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         for d in ["src/release/java", "src/release/shared", "src/release/out", "src/releaseNotes/java"] {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
@@ -5045,7 +5065,7 @@ mod gradle_roots_tests {
     #[test]
     fn gradle_sync_roots_canonicalize_symlinked_project_dirs() {
         let tmp = tempfile::tempdir().unwrap();
-        let ws = dunce::canonicalize(tmp.path()).unwrap();
+        let ws = ide_core::canonicalize(tmp.path()).unwrap();
         let real = ws.join("real");
         let link = ws.join("link");
         let app = real.join("app");
@@ -5337,7 +5357,7 @@ mod content_roots_tests {
     #[test]
     fn python_dependency_roots_use_the_members_own_picks_inside_a_workspace() {
         let tmp = tempfile::tempdir().unwrap();
-        let ws = dunce::canonicalize(tmp.path()).unwrap();
+        let ws = ide_core::canonicalize(tmp.path()).unwrap();
         let (app, lib, other) = (ws.join("app"), ws.join("lib"), ws.join("other"));
         for dir in [&app, &lib, &other] {
             std::fs::create_dir_all(dir).unwrap();
@@ -5355,7 +5375,7 @@ mod content_roots_tests {
     #[test]
     fn projects_attached_inside_the_root_get_their_own_language_server_root() {
         let tmp = tempfile::tempdir().unwrap();
-        let ws = dunce::canonicalize(tmp.path()).unwrap();
+        let ws = ide_core::canonicalize(tmp.path()).unwrap();
         let (root, nested, other) = (ws.join("app"), ws.join("app/.wt/feature"), ws.join("other"));
         for dir in [&nested, &other] {
             std::fs::create_dir_all(dir).unwrap();
@@ -5376,7 +5396,7 @@ mod content_roots_tests {
     #[test]
     fn each_workspace_project_excludes_its_own_folders() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let (config, root, nested, other) =
             (base.join("config"), base.join("app"), base.join("app/mod"), base.join("lib"));
         for dir in [&nested, &other] {
@@ -5448,7 +5468,7 @@ mod external_git_metadata_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn external_commits_refresh_vcs_wherever_the_git_dir_lives() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let main = base.join("main");
         std::fs::create_dir_all(main.join("sub")).unwrap();
         git(&main, &["init", "-q", "-b", "main"]);
@@ -5503,7 +5523,7 @@ mod external_git_metadata_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn retry_keeps_watching_a_repository_that_is_away() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let project_dir = base.join("project");
         std::fs::create_dir(&project_dir).unwrap();
         git(&project_dir, &["init", "-q", "-b", "main"]);
@@ -5529,8 +5549,8 @@ mod external_git_metadata_tests {
             .unwrap();
         project.refresh_repositories();
         let watch = project.git_metadata.clone().unwrap();
-        let b_git_dir = dunce::canonicalize(main_b.join(".git/worktrees/wt-b")).unwrap();
-        let a_common = dunce::canonicalize(main_a.join(".git")).unwrap();
+        let b_git_dir = ide_core::canonicalize(main_b.join(".git/worktrees/wt-b")).unwrap();
+        let a_common = ide_core::canonicalize(main_a.join(".git")).unwrap();
         assert!(watch.watched_dirs().contains(&b_git_dir));
         assert!(watch.watched_dirs().contains(&a_common));
 
@@ -5551,7 +5571,7 @@ mod external_git_metadata_tests {
     #[test]
     fn affected_repo_roots_scopes_multi_repo_and_worktree_metadata_changes() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let repo_a = base.join("repo-a");
         let repo_b = base.join("repo-b");
         let wt_a = base.join("wt-a");
@@ -5618,7 +5638,7 @@ mod repository_scan_tests {
     #[test]
     fn folders_marked_excluded_are_not_searched_for_repositories() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
         let (clone, sibling, lib) =
             (root.join("research/clones/x"), root.join("research/notes"), root.join("research/clones/lib"));
         init(&root);
@@ -5862,7 +5882,7 @@ mod internal_exclude_tests {
         assert_eq!(
             tsdk.as_deref(),
             Some(
-                dunce::canonicalize(&ext_trusted)
+                ide_core::canonicalize(&ext_trusted)
                     .unwrap()
                     .join("node_modules/typescript/lib")
                     .to_string_lossy()
@@ -5875,7 +5895,7 @@ mod internal_exclude_tests {
         assert_eq!(
             tsdk.as_deref(),
             Some(
-                dunce::canonicalize(&ext_trusted_local)
+                ide_core::canonicalize(&ext_trusted_local)
                     .unwrap()
                     .join("node_modules/typescript/lib")
                     .to_string_lossy()

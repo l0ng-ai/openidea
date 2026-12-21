@@ -27,7 +27,7 @@ async fn find(host: &Host, pattern: &str) -> Vec<ide_search::FileMatches> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn find_in_files_decodes_closed_files_with_the_project_encoding() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     std::fs::create_dir(&root).unwrap();
     let text = "class CreditQuerySendUtils {\n    //中文搜索验证 Chinese Chinese Chinese\n}\n";
@@ -54,7 +54,7 @@ async fn find_in_files_decodes_closed_files_with_the_project_encoding() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn find_in_files_decodes_closed_files_with_the_editorconfig_charset() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     std::fs::create_dir(&root).unwrap();
     std::fs::write(root.join(".editorconfig"), "root = true\n[*.java]\ncharset = iso-8859-15\n").unwrap();

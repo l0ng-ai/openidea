@@ -356,7 +356,7 @@ pub fn maven_dependencies(
             }
             let joined = norm_pom_key(&scope_root.join(&p.pom).to_string_lossy());
             joined == wanted
-                || dunce::canonicalize(scope_root.join(&p.pom))
+                || ide_core::canonicalize(scope_root.join(&p.pom))
                     .ok()
                     .is_some_and(|c| norm_pom_key(&c.to_string_lossy()) == wanted)
         }) {

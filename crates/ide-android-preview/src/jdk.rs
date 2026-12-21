@@ -168,7 +168,7 @@ mod tests {
         let exe_bytes = pe_machine.map(fake_pe).unwrap_or_default();
         std::fs::write(home.join("bin").join("java.exe"), &exe_bytes).unwrap();
         std::fs::write(home.join("bin").join("java"), &exe_bytes).unwrap();
-        Jdk { major, home: dunce::canonicalize(&home).unwrap() }
+        Jdk { major, home: ide_core::canonicalize(&home).unwrap() }
     }
 
     #[test]

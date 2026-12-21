@@ -363,7 +363,11 @@ describe("docker run targets", () => {
       build: "true",
     })!;
     expect(detached).toMatchObject({ command: "docker compose -f a.yml -f b.yml -p demo up -d --build", stop: null });
-    expect(shellQuote('a "b"', true)).toBe('"a ""b"""');
+    expect(shellQuote('a "b"', true)).toBe('"a "\\^""b"\\^"');
+    expect(shellQuote('echo "hello world"', true)).toBe('"echo "\\^""hello world"\\^"');
+    expect(shellQuote("DIR=C:\\my dir\\", true)).toBe('"DIR=C:\\my dir\\\\"');
+    expect(shellQuote("FOO=%PATH%", true)).toBe('"FOO="^%"PATH"^%');
+    expect(shellQuote("", true)).toBe('""');
   });
 });
 

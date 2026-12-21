@@ -66,7 +66,7 @@ async fn run_once(
     })
     .await
     .map_err(|e| e.to_string())??;
-    let cwd = dunce::canonicalize(&root).unwrap_or(root);
+    let cwd = ide_core::canonicalize(&root).unwrap_or(root);
     let updates = Arc::new(DiscoveryUpdates { provider: spec.base_id().to_owned(), ..Default::default() });
     let client = Dialect::wrap(updates.clone());
     let on_stderr: Box<dyn Fn(String) + Send + Sync> = Box::new(|_| {});

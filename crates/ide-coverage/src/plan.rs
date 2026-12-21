@@ -763,7 +763,7 @@ mod tests {
             .collect::<Vec<_>>();
         parts.resize(2, 0);
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let script = base.join("coverage.init.gradle");
         std::fs::write(&script, GRADLE_INIT).unwrap();
         for (name, props) in [

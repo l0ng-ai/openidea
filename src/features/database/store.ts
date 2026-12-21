@@ -18,6 +18,7 @@ import {
   isCancelled,
   nextRequestId,
   type DataSource,
+  type DatabaseSettings,
   type DbCatalogSchema,
   type DbCompletion,
   type DbDatabases,
@@ -48,6 +49,15 @@ import {
   type FileDecoration,
 } from "@/workbench/contributions";
 import { workflowSettings } from "@/platform/workflowSettings";
+import {
+  COLOR_MAPPINGS,
+  COLOR_MAPPING_SCOPES,
+  DEFAULT_COLOR_BOOLEAN_COLUMNS,
+  DEFAULT_COLOR_MAPPING,
+  DEFAULT_COLOR_MAPPING_SCOPE,
+  type ColorMapping,
+  type ColorMappingScope,
+} from "@/platform/tableColorMapping";
 import { ask, confirm } from "@/workbench/messages";
 import {
   activeSchema,
@@ -143,6 +153,97 @@ export function alternateRowColors(settings: unknown = useProject.getState().set
 export async function setAlternateRowColors(on: boolean): Promise<void> {
   const settings = await call(commands.settingsSet("global", "database.alternateRowColors", JSON.stringify(on)));
   useProject.setState({ settings });
+}
+
+/**
+ * Writes one Table Color Mapping setting, the global `database.<key>`, and shows it at once. The key and
+ * its value are checked against the `DatabaseSettings` the bindings generate from `ide-core`.
+ */
+async function writeTableColoring<
+  K extends keyof Pick<DatabaseSettings, "tableColorMapping" | "tableColorMappingScope" | "colorBooleanColumns">,
+>(key: K, value: NonNullable<DatabaseSettings[K]>): Promise<void> {
+  const settings = await call(commands.settingsSet("global", `database.${key}`, JSON.stringify(value)));
+  useProject.setState({ settings });
+}
+
+/**
+ * The modes of Table Color Mapping, in menu order (IDEA's Off / Sequential / Diverging). `label` is the
+ * menu row under the Table Color Mapping header, `title` the action's name on its own (Find Action).
+ */
+export const TABLE_COLOR_MAPPINGS = [
+  {
+    mapping: "off",
+    action: "db.tableColorMappingOff",
+    label: "Off",
+    title: "Table Color Mapping: Off",
+    description: "Do not shade the cells of data grids by value",
+  },
+  {
+    mapping: "sequential",
+    action: "db.tableColorMappingSequential",
+    label: "Sequential",
+    title: "Table Color Mapping: Sequential",
+    description: "Shade numeric cells of data grids in one color, strongest at the lowest value",
+  },
+  {
+    mapping: "diverging",
+    action: "db.tableColorMappingDiverging",
+    label: "Diverging",
+    title: "Table Color Mapping: Diverging",
+    description: "Shade numeric cells of data grids in two colors, towards the lowest and the highest value",
+  },
+] as const satisfies readonly { mapping: ColorMapping; [text: string]: string }[];
+
+/** The ranges of Table Color Mapping, in menu order (IDEA's Options). */
+export const TABLE_COLOR_MAPPING_SCOPES = [
+  {
+    scope: "column",
+    action: "db.tableColorMappingEachColumn",
+    label: "Each Column Independently",
+    title: "Table Color Mapping: Each Column Independently",
+    description: "Place each value in the range of its own column",
+  },
+  {
+    scope: "table",
+    action: "db.tableColorMappingWholeTable",
+    label: "Whole Table",
+    title: "Table Color Mapping: Whole Table",
+    description: "Place each value in the range of all numeric columns",
+  },
+] as const satisfies readonly { scope: ColorMappingScope; [text: string]: string }[];
+
+type TableColoringRead = {
+  database?: { tableColorMapping?: unknown; tableColorMappingScope?: unknown; colorBooleanColumns?: unknown };
+} | null;
+
+/** Table Coloring Options › Table Color Mapping: how data grids shade cells by value. Off until a mode is picked, as in IDEA. */
+export function tableColorMapping(settings: unknown = useProject.getState().settings): ColorMapping {
+  const stored = (settings as TableColoringRead)?.database?.tableColorMapping;
+  return COLOR_MAPPINGS.find((mapping) => mapping === stored) ?? DEFAULT_COLOR_MAPPING;
+}
+
+export async function setTableColorMapping(mapping: ColorMapping): Promise<void> {
+  await writeTableColoring("tableColorMapping", mapping);
+}
+
+/** Table Coloring Options › Options: the range a value is placed in. The whole table unless set, as in IDEA. */
+export function tableColorMappingScope(settings: unknown = useProject.getState().settings): ColorMappingScope {
+  const stored = (settings as TableColoringRead)?.database?.tableColorMappingScope;
+  return COLOR_MAPPING_SCOPES.find((scope) => scope === stored) ?? DEFAULT_COLOR_MAPPING_SCOPE;
+}
+
+export async function setTableColorMappingScope(scope: ColorMappingScope): Promise<void> {
+  await writeTableColoring("tableColorMappingScope", scope);
+}
+
+/** Table Coloring Options › Color Boolean Columns: a mapping also shades boolean cells. On unless switched off, as in IDEA. */
+export function colorBooleanColumns(settings: unknown = useProject.getState().settings): boolean {
+  const stored = (settings as TableColoringRead)?.database?.colorBooleanColumns;
+  return typeof stored === "boolean" ? stored : DEFAULT_COLOR_BOOLEAN_COLUMNS;
+}
+
+export async function setColorBooleanColumns(on: boolean): Promise<void> {
+  await writeTableColoring("colorBooleanColumns", on);
 }
 
 /** One line of the consoles' Output log (IDEA's Database Console output). */

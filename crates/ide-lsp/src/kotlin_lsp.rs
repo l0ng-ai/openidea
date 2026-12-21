@@ -200,7 +200,7 @@ async fn wait_for_import(server: &Server, path: &Path) -> Result<(), KotlinDebug
 /// `/private/tmp` on macOS) and the folder URIs kotlin-lsp reports name one directory alike.
 fn canonical(path: &Path) -> PathBuf {
     for ancestor in path.ancestors() {
-        if let Ok(real) = dunce::canonicalize(ancestor) {
+        if let Ok(real) = ide_core::canonicalize(ancestor) {
             let rest = path.strip_prefix(ancestor).unwrap_or(Path::new(""));
             return if rest.as_os_str().is_empty() { real } else { real.join(rest) };
         }
