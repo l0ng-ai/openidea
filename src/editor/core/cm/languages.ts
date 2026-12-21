@@ -32,7 +32,8 @@ import { wildcardMatch } from "@/platform/fileTypes";
 import { CSS_TAGS } from "./cssTags";
 import { JS_TAGS } from "./jsTags";
 import { literalBounds } from "./javaLiterals";
-import { rustMacro, rustSelf } from "./highlight";
+import { jsonBraces, jsonBrackets, jsonColon, jsonComma, jsonPropertyKey, rustMacro, rustSelf } from "./highlight";
+import { jsonEscapes } from "./jsonEscapes";
 import { docCommentTags } from "./docCommentTags";
 import { COMMENT_HOSTS, withCommentInjections } from "./commentHosts";
 import type { FencedCodeMode } from "./markdown";
@@ -590,6 +591,13 @@ const EXTRA_TAGS: Record<string, Parameters<typeof styleTags>[0]> = {
   JSX: JS_TAGS,
   TSX: JS_TAGS,
   Java: JAVA_TAGS,
+  JSON: {
+    "{ }": jsonBraces,
+    "[ ]": jsonBrackets,
+    ":": jsonColon,
+    ",": jsonComma,
+    PropertyName: jsonPropertyKey,
+  },
   // CLion colours `this` as a keyword, RustRover `self`.
   "C++": { this: t.keyword },
   Rust: {
@@ -812,6 +820,7 @@ const EXTRA_SUPPORT: Record<string, Extension[]> = {
   C: [caseBodyIndent],
   "C++": [...cppAccessSpecifierIndent, caseBodyIndent],
   PHP: [caseBodyIndent],
+  JSON: [jsonEscapes],
   Kotlin: [kotlinContinuation],
 };
 

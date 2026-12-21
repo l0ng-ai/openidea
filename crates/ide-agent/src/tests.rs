@@ -27,6 +27,71 @@ fn permission_shows_the_script_inside_a_shell_wrapper() {
     assert_eq!(permission_title(&request), "Run python3 -c 'import pathlib\\np = pathlib.Path(\"a.txt\")'");
 }
 
+#[test]
+fn permission_shows_the_script_inside_a_powershell_wrapper() {
+    let wrapped = r#""C:\Program Files\PowerShell\7\pwsh.exe" -NoProfile -Command 'git status --short'"#;
+    let request = json!({"toolCall": {"toolCallId": "write", "kind": "execute",
+        "title": "Run git status", "rawInput": {"command": wrapped}}});
+    assert_eq!(permission_title(&request), "Run git status --short");
+}
+
+/// The script of a PowerShell line, with the path and flags Codex puts before `-Command`.
+#[test]
+fn shell_script_unwraps_powershell_commands() {
+    let script = shell_script;
+    assert_eq!(
+        script(r#""C:\Program Files\PowerShell\7\pwsh.exe" -Command 'git status --short'"#).as_deref(),
+        Some("git status --short")
+    );
+    assert_eq!(
+        script(
+            r#""C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -c "rg --files -g AGENTS.md -g '*.md'""#
+        )
+        .as_deref(),
+        Some("rg --files -g AGENTS.md -g '*.md'")
+    );
+    // An unquoted absolute path with spaces, up to `.exe`.
+    assert_eq!(
+        script(r#"C:\Program Files\PowerShell\7\pwsh.exe -NoProfile -Command 'Get-Content C:\repo\notes.txt'"#)
+            .as_deref(),
+        Some(r#"Get-Content C:\repo\notes.txt"#)
+    );
+    // One quote kind inside the other; `\"` and `""` are one quote in a double-quoted script.
+    assert_eq!(script(r#"pwsh -Command 'Write-Output "hi there"'"#).as_deref(), Some(r#"Write-Output "hi there""#));
+    assert_eq!(script(r#"pwsh -Command "Write-Output \"hi there\"""#).as_deref(), Some(r#"Write-Output "hi there""#));
+    assert_eq!(script(r#"pwsh -Command "echo ""hi there""""#).as_deref(), Some(r#"echo "hi there""#));
+    assert_eq!(script(r#"pwsh -Command 'echo ''hi'''"#).as_deref(), Some("echo 'hi'"));
+    // A flag's value is not the script, and a quoted value stays whole.
+    assert_eq!(
+        script(r#"pwsh.exe -WorkingDirectory "C:\my repo" -Command 'git status'"#).as_deref(),
+        Some("git status")
+    );
+    assert_eq!(script("pwsh -command 'git diff'").as_deref(), Some("git diff"));
+}
+
+#[test]
+fn shell_script_leaves_other_commands_alone() {
+    for command in [
+        "python3 -c 'print(1)'",
+        "git status --short",
+        "pwsh -File script.ps1",
+        "pwsh -EncodedCommand ZQBjAGgAbwA=",
+        "pwsh -Command Get-ChildItem",
+        "pwsh -Command 'git status' -NoProfile",
+        "pwsh -Command 'git status' && git diff",
+        "powershell.exe -NoProfile",
+        r#"echo C:\Program Files\PowerShell\7\pwsh.exe -Command 'git status'"#,
+        r#"echo "C:\Program Files\PowerShell\7\pwsh.exe" -Command 'git status'"#,
+    ] {
+        assert_eq!(shell_script(command), None, "{command}");
+    }
+    // POSIX wrappers keep unwrapping as before.
+    assert_eq!(shell_script("sh -lc 'ls -la'").as_deref(), Some("ls -la"));
+    assert_eq!(shell_script(r#"/bin/zsh -lc "echo \"hi\"""#).as_deref(), Some(r#"echo "hi""#));
+    assert_eq!(shell_script("bash -lc 'echo '\\''hi'\\'''").as_deref(), Some("echo 'hi'"));
+    assert_eq!(shell_script("/bin/zsh -lc ls"), None);
+}
+
 /// Says "Hi", edits a file, asks to run a command and reports what it was allowed.
 #[derive(Default)]
 struct FakeAgent {
@@ -8113,6 +8178,7 @@ fn a_running_tools_output_is_sent_as_appends() {
         started_ms: Some(1.0),
         ended_ms: None,
         command: None,
+        raw_command: None,
         description: None,
         attribution: None,
     };
@@ -13929,4 +13995,415 @@ async fn a_task_still_lists_a_file_another_task_edited_in_an_earlier_turn() {
     assert!(changed(&mgr, &b).await.is_empty());
     mgr.delete(&a, false, false).await.unwrap();
     mgr.delete(&b, false, false).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recorded_changes_and_before_text_survive_commit_and_checkpoint_expiry() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("a.py", "line1\nline2\n");
+    repo.write("dirty.py", "committed\n");
+    repo.write("readonly.py", "keep\n");
+    repo.commit("init");
+    // Uncommitted user edit before the task starts: copied into `<task>.before/`.
+    repo.write("dirty.py", "user-before\n");
+
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("edit files"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let id = &task.id;
+    wait_for(&mgr, id, AgentStatus::NeedsInput).await;
+    let handle = mgr.task(id).unwrap();
+
+    handle.on_update(
+        None,
+        &json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "read-1",
+            "kind": "read",
+            "title": "Read readonly.py",
+            "status": "completed",
+            "locations": [{"path": repo.dir.join("readonly.py")}]
+        }),
+    );
+    repo.write("a.py", "line1\nchanged\nadded\n");
+    handle.on_update(
+        None,
+        &json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "edit-1",
+            "kind": "edit",
+            "title": "Edit a.py",
+            "status": "completed",
+            "content": [{"type": "diff", "path": "./a.py", "oldText": "line1\nline2\n", "newText": "line1\nchanged\nadded\n"}]
+        }),
+    );
+    repo.write("dirty.py", "user-before\nagent-line\n");
+    handle.on_update(
+        None,
+        &json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "edit-2",
+            "kind": "edit",
+            "title": "Edit dirty.py",
+            "status": "completed",
+            "content": [{"type": "diff", "path": repo.dir.join("dirty.py"), "oldText": "user-before\n", "newText": "user-before\nagent-line\n"}]
+        }),
+    );
+    repo.write("new.py", "x = 1\ny = 2\n");
+    handle.on_update(
+        None,
+        &json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "write-1",
+            "kind": "edit",
+            "title": "Write new.py",
+            "status": "completed",
+            "content": [{"type": "diff", "path": "new.py", "oldText": "", "newText": "x = 1\ny = 2\n"}]
+        }),
+    );
+    handle.on_update(
+        None,
+        &json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "edit-fail",
+            "kind": "edit",
+            "title": "Edit readonly.py",
+            "status": "failed",
+            "locations": [{"path": repo.dir.join("readonly.py")}]
+        }),
+    );
+    mgr.cancel(id, None).unwrap();
+    wait_for(&mgr, id, AgentStatus::Ready).await;
+
+    repo.commit("commit agent edits");
+    assert!(mgr.changes(id).await.unwrap().is_empty(), "committed local edits leave live working-tree changes empty");
+
+    let recorded = mgr.recorded_changes(id).await.unwrap();
+    assert_eq!(
+        recorded,
+        vec![
+            AgentRecordedChange {
+                path: IpcPath(repo.dir.join("a.py")),
+                rel_path: "a.py".into(),
+                added: 2,
+                removed: 1,
+                has_before: true,
+            },
+            AgentRecordedChange {
+                path: IpcPath(repo.dir.join("dirty.py")),
+                rel_path: "dirty.py".into(),
+                added: 1,
+                removed: 0,
+                has_before: true,
+            },
+            AgentRecordedChange {
+                path: IpcPath(repo.dir.join("new.py")),
+                rel_path: "new.py".into(),
+                added: 2,
+                removed: 0,
+                has_before: false,
+            },
+        ]
+    );
+
+    assert_eq!(mgr.before_text(id, repo.dir.join("a.py")).await.unwrap().as_deref(), Some("line1\nline2\n"));
+    assert_eq!(mgr.before_text(id, repo.dir.join("dirty.py")).await.unwrap().as_deref(), Some("user-before\n"));
+    assert_eq!(mgr.before_text(id, repo.dir.join("new.py")).await.unwrap(), None);
+
+    mgr.shutdown();
+    let before_dir = repo.dir.join("store").join(format!("{id}.before"));
+    if before_dir.exists() {
+        std::fs::remove_dir_all(&before_dir).unwrap();
+    }
+    let task_path = task_file(&repo.dir, id);
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&task_path).unwrap()).unwrap();
+    record["task"]["expiredCheckpoints"] = json!({"baseline": true, "turns": 1});
+    std::fs::write(&task_path, serde_json::to_vec(&record).unwrap()).unwrap();
+
+    let reopened = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let after_expiry = reopened.recorded_changes(id).await.unwrap();
+    assert_eq!(
+        after_expiry,
+        vec![
+            AgentRecordedChange {
+                path: IpcPath(repo.dir.join("a.py")),
+                rel_path: "a.py".into(),
+                added: 2,
+                removed: 1,
+                has_before: true,
+            },
+            AgentRecordedChange {
+                path: IpcPath(repo.dir.join("dirty.py")),
+                rel_path: "dirty.py".into(),
+                added: 1,
+                removed: 0,
+                has_before: false,
+            },
+            AgentRecordedChange {
+                path: IpcPath(repo.dir.join("new.py")),
+                rel_path: "new.py".into(),
+                added: 2,
+                removed: 0,
+                has_before: false,
+            },
+        ]
+    );
+    assert_eq!(reopened.before_text(id, repo.dir.join("dirty.py")).await.unwrap(), None);
+    assert_eq!(reopened.before_text(id, repo.dir.join("a.py")).await.unwrap().as_deref(), Some("line1\nline2\n"));
+    assert!(reopened.rollback_changes(id, None, AgentChangesView::SinceStart).await.is_err());
+    reopened.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recorded_changes_includes_legacy_touched_and_subagent_edits_while_filtering_leaked_reads() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("bash_edit.txt", "before\n");
+    repo.write("only_read.txt", "same\n");
+    repo.write("sub_edit.txt", "s1\n");
+    repo.commit("init");
+
+    let store = repo.dir.join("store");
+    std::fs::create_dir_all(&store).unwrap();
+    let task_json = json!({
+        "task": {
+            "id": "legacy-task",
+            "title": "Legacy task",
+            "provider": "claude",
+            "model": null,
+            "status": "ready",
+            "isolation": "local",
+            "cwd": repo.dir,
+            "branch": null,
+            "base": "main",
+            "baseCommit": null,
+            "error": null,
+            "createdMs": 100.0,
+            "updatedMs": 200.0,
+            "config": [],
+            "commands": [],
+            "usage": null,
+            "queue": [],
+            "capabilities": {},
+            "resetsMs": null,
+            "retry": null
+        },
+        "sessionId": null,
+        "entries": [
+            {"type": "user", "text": "do work", "attachments": [], "sentMs": 100.0, "doneMs": 200.0, "steered": false},
+            {
+                "type": "tool",
+                "id": "r1",
+                "title": "Read only_read.txt",
+                "kind": "read",
+                "status": "completed",
+                "locations": [repo.dir.join("only_read.txt")],
+                "output": null,
+                "diffs": []
+            }
+        ],
+        "subagents": [
+            {
+                "id": "sub-1",
+                "parent": null,
+                "entries": [
+                    {
+                        "type": "tool",
+                        "id": "se1",
+                        "title": "Edit sub_edit.txt",
+                        "kind": "edit",
+                        "status": "completed",
+                        "locations": [],
+                        "output": null,
+                        "diffs": [{"path": "sub_edit.txt", "added": 3, "removed": 1}]
+                    }
+                ]
+            }
+        ],
+        "wanted": [],
+        "touched": ["bash_edit.txt", "only_read.txt"],
+        "turns": [
+            {
+                "changed": ["bash_edit.txt", "sub_edit.txt"]
+            }
+        ]
+    });
+    std::fs::write(store.join("legacy-task.json"), serde_json::to_vec(&task_json).unwrap()).unwrap();
+
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let recorded = mgr.recorded_changes("legacy-task").await.unwrap();
+    assert_eq!(
+        recorded,
+        vec![
+            AgentRecordedChange {
+                path: IpcPath(repo.dir.join("bash_edit.txt")),
+                rel_path: "bash_edit.txt".into(),
+                added: 0,
+                removed: 0,
+                has_before: false,
+            },
+            AgentRecordedChange {
+                path: IpcPath(repo.dir.join("sub_edit.txt")),
+                rel_path: "sub_edit.txt".into(),
+                added: 3,
+                removed: 1,
+                has_before: false,
+            },
+        ]
+    );
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recorded_changes_handles_subdir_repos_git_disabled_unloaded_history_and_subagent_dedup() {
+    let repo = Checkout::new(Eol::Lf);
+    std::fs::create_dir_all(repo.dir.join("apps/web/src")).unwrap();
+    repo.write("apps/web/src/app.py", "v1\n");
+    repo.commit("init");
+    let start_commit = ide_vcs::Repo::discover(&repo.dir).unwrap().unwrap().branch_info().unwrap().head_commit.unwrap();
+    repo.write("apps/web/src/app.py", "v2\n");
+    repo.commit("later");
+
+    let cwd = repo.dir.join("apps/web");
+    let store = cwd.join("store");
+    std::fs::create_dir_all(&store).unwrap();
+    let task_json = json!({
+        "task": {
+            "id": "subdir-task",
+            "title": "Subdir task",
+            "provider": "claude",
+            "model": null,
+            "status": "ready",
+            "isolation": "local",
+            "cwd": cwd,
+            "branch": null,
+            "base": "main",
+            "baseCommit": null,
+            "error": null,
+            "createdMs": 100.0,
+            "updatedMs": 200.0,
+            "config": [],
+            "commands": [],
+            "usage": null,
+            "queue": [],
+            "capabilities": {},
+            "resetsMs": null,
+            "retry": null
+        },
+        "sessionId": null,
+        "entries": [
+            {
+                "type": "user",
+                "text": "update",
+                "attachments": [],
+                "sentMs": 100.0,
+                "doneMs": 200.0,
+                "steered": false,
+                "turnDiffs": [{"path": "src/app.py", "added": 1, "removed": 1}]
+            },
+            {
+                "type": "subagent",
+                "id": "sub-1",
+                "title": "Helper",
+                "description": null,
+                "status": "done",
+                "error": null,
+                "prompt": null,
+                "reply": null,
+                "tools": 1,
+                "activity": null,
+                "startedMs": 100.0,
+                "endedMs": 200.0,
+                "cancellable": false
+            }
+        ],
+        "subagents": [
+            {
+                "id": "sub-1",
+                "parent": null,
+                "entries": [
+                    {
+                        "type": "tool",
+                        "id": "t1",
+                        "title": "Edit app.py",
+                        "kind": "edit",
+                        "status": "completed",
+                        "locations": [],
+                        "output": null,
+                        "diffs": [{"path": "src/app.py", "added": 1, "removed": 1}]
+                    }
+                ]
+            }
+        ],
+        "wanted": [],
+        "touched": ["src/app.py"],
+        "turns": [{"head": start_commit, "changed": ["apps/web/src/app.py"]}]
+    });
+    std::fs::write(store.join("subdir-task.json"), serde_json::to_vec(&task_json).unwrap()).unwrap();
+
+    // 1. Calling `before_text` BEFORE history is loaded still loads turn-0 head and returns pre-task content.
+    let mgr = manager(&cwd, Arc::new(FakeAgent::default()));
+    assert_eq!(mgr.before_text("subdir-task", cwd.join("src/app.py")).await.unwrap().as_deref(), Some("v1\n"));
+
+    // 2. Subdirectory repo produces a single normalized entry (no phantom repo-root duplicate) and does not
+    //    double-count subagent Tool.diffs + same-turn User.turn_diffs.
+    let recorded = mgr.recorded_changes("subdir-task").await.unwrap();
+    assert_eq!(
+        recorded,
+        vec![AgentRecordedChange {
+            path: IpcPath(repo.dir.join("apps/web/src/app.py")),
+            rel_path: "apps/web/src/app.py".into(),
+            added: 1,
+            removed: 1,
+            has_before: true,
+        }]
+    );
+
+    // 3. Unread baseline sentinel `""` never leaks `base_commit`.
+    {
+        let h = mgr.task("subdir-task").unwrap();
+        let mut s = h.state.lock();
+        s.before = Arc::new(BTreeMap::from([(String::new(), None)]));
+    }
+    assert!(!mgr.recorded_changes("subdir-task").await.unwrap()[0].has_before);
+    assert_eq!(mgr.before_text("subdir-task", cwd.join("src/app.py")).await.unwrap(), None);
+
+    // 4. Disabling Git integration still returns a single deduplicated entry even when `touched`
+    //    holds repo-root-relative paths from earlier Git-enabled turns.
+    {
+        let h = mgr.task("subdir-task").unwrap();
+        let mut s = h.state.lock();
+        s.touched = Some(Arc::new(BTreeSet::from(["apps/web/src/app.py".to_owned()])));
+    }
+    mgr.set_git_enabled_hook(Arc::new(|| false));
+    let without_git = mgr.recorded_changes("subdir-task").await.unwrap();
+    assert_eq!(
+        without_git,
+        vec![AgentRecordedChange {
+            path: IpcPath(cwd.join("src/app.py")),
+            rel_path: "src/app.py".into(),
+            added: 1,
+            removed: 1,
+            has_before: false,
+        }]
+    );
+    mgr.shutdown();
+
+    // 5. `rel_in` resolves deleted parent directories even across a symlinked workspace root.
+    #[cfg(unix)]
+    {
+        let link_tmp = tempfile::tempdir().unwrap();
+        let alias = link_tmp.path().join("repo-link");
+        std::os::unix::fs::symlink(&repo.dir, &alias).unwrap();
+        assert_eq!(
+            worktree::rel_in(&repo.dir, &alias.join("deleted_dir/sub/mod.rs")).unwrap(),
+            "deleted_dir/sub/mod.rs"
+        );
+    }
 }

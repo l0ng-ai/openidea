@@ -149,7 +149,7 @@ work), but 0.1 code no longer runs: rebuild it against the 1.0 SDK.
 | `progressBar`       | `id`, `web`, `width` (40–400 px), `height` (4–32 px), `when?`, `surfaces?` — skins the status-bar task progress indicator (API 1.23; [Progress bar skins](#progress-bar-skins))                                                                                                                                                                                                                                             | no            |
 | `runAnything`       | `prefix`, `title?` — Run Anything lines starting with `prefix`, answered by the `run-anything-provider` export (API 1.18; _Run Anything entries_)                                                                                                                                                                                                                                                                           | no            |
 | `dialogs`           | `id`, `title`, `web`, `width` (320–1600), `height` (200–1200) — a modal, resizable dialog opened by `views::reveal(id)` (API 1.18; _Dialogs_)                                                                                                                                                                                                                                                                               | no            |
-| `webTabs`           | `id`, `title`, `icon?`, `iconDark?`, `web`, `frames?`, `keepAlive?`, `restorable?` — keyed web editor tabs opened via `views.open-web-tab` (API 1.23; _Web tabs_)                                                                                                                                                                                                                                                           | to open them  |
+| `webTabs`           | `id`, `title`, `icon?`, `iconDark?`, `web`, `frames?`, `keepAlive?`, `restorable?`, `review?` — keyed web editor tabs opened via `views.open-web-tab` (API 1.23; _Web tabs_)                                                                                                                                                                                                                                                | to open them  |
 | `runConfigTypes`    | `id`, `label`, `web`, `layout?` (`embedded` / `full`), `height?`, `icon?`, `iconDark?`, `group?`, `command?`, `args?`, `prepareCommand?`, `matchConfigPrefix?`, `defaults?` — a custom Run/Debug Configurations form (`openidea.runConfig`; API 1.20; _Custom run configuration forms_)                                                                                                                                     | no            |
 | `cloneSources`      | `id`, `label`, `icon?` (icon name or package SVG), `web` — an entry of the Clone Repository dialog whose page posts the chosen URL (API 1.21; _Clone sources_)                                                                                                                                                                                                                                                              | no            |
 | `fileIcons`         | `id`, `patterns` (file names), `icon` (SVG), `iconDark?` — whatever icon theme is in use                                                                                                                                                                                                                                                                                                                                    | no            |
@@ -157,6 +157,7 @@ work), but 0.1 code no longer runs: rebuild it against the 1.0 SDK.
 | `projectGenerators` | `path` (`generators/<id>.toml` format; optional `icon = "<file>.svg"` and `[[remote-fields]]`) — Welcome / File › New Project (API 1.24)                                                                                                                                                                                                                                                                                    | no            |
 | `commitChecks`      | `id`, `title` — a before-commit check in Commit Options (see _Commits_)                                                                                                                                                                                                                                                                                                                                                     | yes           |
 | `serverCommands`    | `server`, `command`, `run` — a language server's client command run by this plugin's command (API 1.9; see _Commands a server hands to the client_)                                                                                                                                                                                                                                                                         |
+| `mergeEditor`       | `command`, `when?` — a merge editor the user can choose in Settings › Version Control › Confirmation; resolving a conflict then runs `command` with the file (API 1.26; [Merge editors](#merge-editors-api-126))                                                                                                                                                                                                            | yes           |
 
 A `viewItem.context` menu needs `view`, the id of one of the plugin's own
 views. It adds the commands to the right-click menu of the items in that
@@ -370,7 +371,7 @@ machine. Users can revoke optional capabilities in Settings › Plugins.
 | `editor.read`            | low    | `TextEditor::document`, `selections`, `host::open_editors`                                                                                                                                                                             |
 | `editor.write`           | medium | `TextEditor::apply_edits`                                                                                                                                                                                                              |
 | `vcs.read`               | low    | `Project::vcs_status`, `vcs_remotes`, `vcs_log`, `vcs_blame`, `vcs_diff` (new reads require trust), `host::pending_commit`, before-commit checks                                                                                       |
-| `vcs.write`              | medium | `Project::vcs_fetch` (trusted projects only), `host::set_commit_message`                                                                                                                                                               |
+| `vcs.write`              | medium | `Project::vcs_fetch`, `vcs_mark_resolved` (trusted projects only), `host::set_commit_message`                                                                                                                                          |
 | `build.read`             | low    | API 1.10 (`build_dependencies`), API 1.21 (`sdks`, `artifacts`), API 1.23 (`maven_projects`, `maven_dependencies`): Maven / Gradle dependency graph, installed SDKs/toolchains, and Project Structure artifacts; trusted projects only |
 | `project.structure`      | high   | API 1.24 (`Project::set_structure`): contribute source, test and excluded folders, libraries, module JDKs and module dependencies, merged under the user's Project Structure and kept out of the settings file; trusted projects only  |
 | `build.run`              | high   | API 1.23 (`reload_maven`, `run_maven`): reload Maven projects and run, debug, or save Maven goal configurations through the IDE's Maven runner; trusted projects only                                                                  |
@@ -455,6 +456,22 @@ are always available. Calling a gated function without its capability returns
 API 1.26.0 is in development on `main`. Use `engines.openidea = "^1.26"` and the
 matching SDK. Plugins for 1.25 and earlier keep working.
 
+Use `host::begin_detached_task("build", "Build")?` (`tasks.begin-detached`)
+in a window command to show progress across calls. Store the `Task` in the
+plugin, call `report` from a timer or event handler, and drop the handle when
+the job finishes. The task stays in its original window. It prevents idle
+reclaim, including cleanup of the plugin's child processes, without extending
+the time or CPU budget of any call.
+
+Cancel sets `is_cancelled()` and sends the plugin an `Event::Other` with kind
+`task-cancelled` and the id as a JSON string. Stop the job and drop the handle.
+Cancellation releases the idle pin immediately. Closing the window or stopping
+the plugin ends the task. No capability is needed. Up to four detached tasks
+may be open per plugin, with distinct ids of 1–128 bytes.
+
+[`host::pick_search`](#searching-beyond-a-fixed-list-api-126) keeps one native
+picker open while the plugin looks up additional pages of candidates.
+
 `WebSocket::send_text` (`net.websocket.send-text`) sends an RFC 6455 text frame,
 for servers that reject binary frames; `send` still sends binary frames.
 
@@ -480,6 +497,21 @@ let wait_ms = answer.min(budget.interrupt_ms).saturating_sub(2);
 
 Use `MockHost::set_call_budget(answer_ms, interrupt_ms)` to test this decision
 without sleeping.
+
+A [web tab can embed a native change review](#native-review-in-a-web-tab)
+with `review = true`. Existing tabs and tool windows keep their current behavior.
+
+`[[contributes.mergeEditor]]` offers the plugin's merge editor in Settings ›
+Version Control › Confirmation › Merge editor. Once the user picks it there,
+Resolve Conflicts (the Conflicts dialog's Merge…, the editor's conflict banner)
+runs its command with the conflicted file instead of opening the built-in merge
+editor. `Project::vcs_mark_resolved` (`vcs.mark-resolved`, `vcs.write`) marks
+the file resolved when the user is done. See [Merge editors](#merge-editors-api-126).
+
+`[contributes.settings]` accepts `group = "plugins" | "languages" | "tools"` to
+place a plugin's settings node under **Settings › Plugins** (default),
+**Settings › Languages & Frameworks**, or **Settings › Tools** (see
+[Settings](#settings)).
 
 ### API 1.25
 
@@ -848,6 +880,17 @@ matching SDK. Plugins for 1.15 and earlier keep working. New in 1.16:
   incomplete again, with the new text, and keeps the language server's list
   (when it was complete) and the other plugins' items. Plugins without the
   export keep one request, then filtering.
+- **Several ghost text variants (API 1.26).** The optional
+  `inline-suggestions-provider` export (world `plugin-inline-suggestions`, SDK
+  `Providers::inline_completions`, registration
+  `register_plugin!(Plugin, providers, inline_completions)`) returns a list of
+  suggestions, best first, cycled with Show Next/Previous Inline Proposal
+  (`⌥]` / `⌥[`). A plugin exporting it is called instead of
+  `providers.inline-completion` for its `inline-completion` kind; the host keeps
+  its first 8. Inline completion lists the language servers' variants first,
+  then every plugin's, without repeats. Plugins are asked alongside the servers;
+  once the servers have variants, plugins still running 500 ms later are
+  cancelled.
 - [Web views](#web-views) can embed other sites: `frames = ["https://…"]` on a
   view, custom editor or editor panel lists the origins, each covered by a
   `net:<host>` capability; the page's `frame-src` holds the ones the user
@@ -1245,10 +1288,12 @@ then run `openidea-plugin check`.
 | `Project::exists(path)`, `stat(path)`                                                                          | `workspace.project`                          | `exists` covers files and directories, hidden and ignored included, without reading content; `stat` gives kind, size and modified time (`Error::NotFound` for a missing path).                                                                                                                                                                                                                                                              |
 | `host::projects()`                                                                                             | `workspace.projects`                         | Every open project (for scheduled work without a window).                                                                                                                                                                                                                                                                                                                                                                                   |
 | `Project::vcs_status()`, `vcs_remotes()`, `vcs_fetch()`                                                        | `vcs`                                        | `vcs_remotes` returns `(name, url)` pairs; fetch runs git, so only in trusted projects (call it inside a task).                                                                                                                                                                                                                                                                                                                             |
+| `Project::vcs_mark_resolved(path)`                                                                             | `vcs.mark-resolved`                          | API 1.26: marks a conflicted file of the project resolved with its content on disk, as the built-in merge editor's Apply does, and refreshes the window. Requires `vcs.write` and trust; see _Merge editors_.                                                                                                                                                                                                                               |
 | `host::pending_commit()`, `host::set_commit_message(revision, text)`                                           | `commit`                                     | The commit being prepared in the calling window and its message; see _Commits_.                                                                                                                                                                                                                                                                                                                                                             |
 | `host::subscribe(kind)`                                                                                        | `events.subscribe`                           | For the session, across idle reclaim (an event activates the plugin). Or declare `on-event:<kind>`.                                                                                                                                                                                                                                                                                                                                         |
 | `host::call_budget()` → `CallBudget`                                                                           | `call-budget.remaining`                      | API 1.26. Whole milliseconds left for the answer and for execution. Reading the clock never extends a deadline. No capability required.                                                                                                                                                                                                                                                                                                     |
 | `host::begin_task(title, cancellable)` → `Task`                                                                | `tasks.begin`                                | Shown with the background tasks; `report`, `is_cancelled`; the call may run 60 s instead of 5 s while it is open; dropping it ends it.                                                                                                                                                                                                                                                                                                      |
+| `host::begin_detached_task(id, title)` → `Result<Task, Error>`                                                 | `tasks.begin-detached`                       | API 1.26. Cancellable progress across calls in the original window.                                                                                                                                                                                                                                                                                                                                                                         |
 | `host::storage::{get, set, delete, keys}`                                                                      | `storage`                                    | Survives restarts; the instance's memory does not. Deleted on uninstall.                                                                                                                                                                                                                                                                                                                                                                    |
 | `host::set_status_item(id, item)`, `remove_status_item`                                                        | `ui`                                         | `text`, `tooltip`, `command` (one of yours, run on click); at most 8; kept while the plugin is idle.                                                                                                                                                                                                                                                                                                                                        |
 | `host::set_window_status_item(id, item)`, `remove_window_status_item(id)`                                      | `ui.{set,remove}-window-status-item`         | API 1.4: window-only override; removed on window close or plugin stop; removing falls back to the global item. Click runs its command in that window.                                                                                                                                                                                                                                                                                       |
@@ -1266,6 +1311,7 @@ then run `openidea-plugin check`.
 | `host::read_clipboard()` → `ClipboardContent`                                                                  | `ui.read-clipboard`                          | API 1.11: the clipboard's `text` and `image` (PNG bytes), `None` for what it doesn't hold. Needs `clipboard.read`; only in a command the user ran or a view action, else `denied`. See _Reading the clipboard_.                                                                                                                                                                                                                             |
 | `host::open_url(url)`                                                                                          | `ui.open-url`                                | Opens an `http://` or `https://` URL in the user's default browser.                                                                                                                                                                                                                                                                                                                                                                         |
 | `host::pick(title, items)`, `pick_many`                                                                        | `ui.pick`, `ui.pick-many`                    | Picks key(s) from `PickItem`s, or `None` when dismissed. From a command/event or code-action resolution in its editor window (else `invalid`); waiting is excluded from the budget.                                                                                                                                                                                                                                                         |
+| `host::pick_search(title, initial, multiple, search)`                                                          | `ui.pick-search`, `ui.pick-reply`            | API 1.26. Search and page through remote choices in a window command or event. Returns all chosen keys, or `None` on dismissal.                                                                                                                                                                                                                                                                                                             |
 | `host::input(prompt, value)`                                                                                   | `ui.input`                                   | A one-line text box pre-filled with `value`; `None` when dismissed. Same rules as `pick`.                                                                                                                                                                                                                                                                                                                                                   |
 | `host::input_multiline(prompt, value)`                                                                         | `ui.input-multiline`                         | A multi-line text box pre-filled with `value`; `None` when dismissed; Cmd/Ctrl+Enter confirms. Only from a command or event of a window.                                                                                                                                                                                                                                                                                                    |
 | `host::confirm(title, body)`                                                                                   | `ui.confirm`                                 | OK / Cancel; `true` on OK. Same rules as `pick`.                                                                                                                                                                                                                                                                                                                                                                                            |
@@ -1340,6 +1386,38 @@ plugin ends its children, as does closing the window that started them.
 
 `run-command` receives an optional string argument: `executeAction("plugin.<plugin id>.<command id>", "arg")`
 from another feature. `ctx.selected_paths()` lists the files and folders a Project view or editor tab menu ran the command on (the argument is the first of them). A shortcut for a `projectView.context` resource command also receives the selected paths while the Project view has focus. Without a supplied selection, the list is empty. No capability is needed.
+
+### Searching beyond a fixed list (API 1.26)
+
+Use `host::pick_search` in a window command or event when only the plugin can
+look up more candidates. For a fixed list, keep using `pick` or `pick_many`.
+
+```rust
+let chosen = host::pick_search("Reviewers", &recent, true, |text, cursor| {
+    let page = directory.search(text, cursor)?;
+    Ok(PickPage {
+        items: page.people.iter().map(|p| PickItem::new(&p.id, &p.name)).collect(),
+        next: page.next_cursor,
+    })
+})?;
+if let Some(keys) = chosen {
+    set_reviewers(keys)?;
+}
+```
+
+The initial list contains candidates, not preselected answers. The host
+filters loaded items immediately and requests a page after a pause in typing
+a non-empty query. Return stable keys across queries (up to 5,000 distinct
+keys per session). A continuation is passed back on **Load more**. Errors
+are shown for retry, so use user-facing messages without secrets. In a
+multi-select picker, Enter toggles the active row and Ctrl/Cmd+Enter confirms
+all checked keys, even hidden ones. Escape returns `None`.
+
+The SDK drives `ui.pick-search` and `ui.pick-reply` on the same plugin call.
+Only time waiting for the user is excluded from its budget. Lookups use the
+plugin's existing permissions. Superseding a query cancels its HTTP request
+and discards late results. In SDK tests, queue lookups with `queue_pick_query`
+before `answer_next_prompt`. See the `pick-at` fixture's `pick-search` command.
 
 ### Reading a file's bytes
 
@@ -2106,6 +2184,65 @@ with the check's id and the draft. Problems (`message`, `location?`) stop the
 commit and show beside the message with the check's title, until the user
 changes it or chooses Commit Anyway. A check that fails, times out or lacks
 `vcs.read` is reported as a problem too.
+
+### Merge editors (API 1.26)
+
+A plugin can provide the editor that resolves merge conflicts
+(`engines.openidea = "^1.26"`):
+
+```toml
+[capabilities]
+required = ["vcs.write"]
+
+[[contributes.commands]]
+id = "open-merge-editor"
+title = "Resolve in Merge Editor"
+
+[[contributes.mergeEditor]]
+command = "open-merge-editor"         # one of the plugin's commands
+when = "resourceExtname != .lock"      # optional
+```
+
+A plugin declares at most one merge editor, and needs `wasm`. Installing or
+updating the plugin changes nothing: the built-in merge editor stays until the
+user picks the plugin in Settings › Version Control › Confirmation › Merge
+editor, where every enabled plugin with a merge editor is listed. From then on,
+everything that resolves a conflict in a file (Merge… in the Conflicts dialog,
+Resolve conflicts… above a conflicted file in the editor) runs `command`. It
+gets the conflicted file's absolute path both as its argument and as
+`Invocation::selected_paths()`. `when` is evaluated with that file as the
+resource (`resourcePath`, `resourceFilename`, `resourceExtname`); when it is
+false, or the chosen plugin is disabled, uninstalled or no longer declares a
+merge editor, the built-in merge editor opens.
+
+The command usually opens a web tab (_Web tabs_) with the versions it reads
+itself (`host::process`, `Project::read`). When the user applies the result,
+write the file, then call `Project::vcs_mark_resolved(path)`: it does what the
+built-in editor's Apply does. Git stages the file, Subversion runs
+`svn resolve --accept working`; the Conflicts dialog and the Commit window
+refresh, and the Conflicts dialog comes back while the repository has other
+conflicted files. `path` (absolute or project-relative) must be inside the
+project and in conflict, otherwise the call fails with `Error::Invalid` and
+nothing is staged. It needs `vcs.write` and a trusted project.
+
+```rust
+fn run_command(&mut self, id: &str, _ctx: &Invocation, arg: Option<&str>) -> Result<Option<String>, Error> {
+    if id == "open-merge-editor" {
+        let path = arg.ok_or("no conflicted file")?;
+        open_my_merge_tab(path)?;
+    }
+    Ok(None)
+}
+
+// When the user clicks Apply in the tab:
+fn apply(project: &Project, path: &str, result: &str) -> Result<(), Error> {
+    project.write_file(path, result)?;
+    project.vcs_mark_resolved(path)
+}
+```
+
+In tests, `MockHost::set_conflicts` lists the files in conflict and
+`MockHost::resolved_conflicts` returns those the plugin marked resolved.
 
 ### Providers
 
@@ -3678,6 +3815,35 @@ Package SVG and `icon-data` icons are not saved with the editor session: after
 a restart, a restored tab shows the declaration's icon until the plugin opens
 or updates it again.
 
+#### Native review in a web tab
+
+With API 1.26, set `review = true` on a `[[contributes.webTabs]]` declaration
+and implement the same Wasm review provider as a native review tool window.
+Reserve an empty element with a nonzero size in the page:
+
+```js
+const slot = document.querySelector("main");
+await openidea.tab.review(slot, 1, "notes:added");
+```
+
+OpenIDEA calls the provider's `open` with `tab:<tabId>:<revision>:<key>`.
+Split at the first three colons only. The tab key can contain colons.
+The host supplies the tab identity and window and draws the native tree and
+read-only Diff over the visible part of the element. File snapshots stay
+outside the sandboxed page. The promise acknowledges placement, not completion
+of a preview.
+
+- Use one slot per tab. Change the unsigned 32-bit revision when the comparison
+  changes. This releases the previous mount and discards late replies.
+- An explicit comparison key sends a `Locate` event to expand the path and
+  preview that file, even at the same revision. Without a key, a new review
+  previews its first visible file. Reusing the revision keeps the selection.
+- Hide the element to keep the review mounted. Call `openidea.tab.review(null)`
+  to release it. Closing the tab or unloading its page also releases it.
+
+See the [change-review fixture](../crates/ide-plugin/tests/fixtures/change-review)
+for the manifest, page and provider.
+
 #### Custom run configuration forms
 
 With API 1.20 (`engines.openidea = "^1.20"`), `[[contributes.runConfigTypes]]`
@@ -4235,9 +4401,15 @@ schema = "settings.schema.json"
 
 Types are `boolean`, `string` (optionally `enum`, `multiline`), `number` and
 `integer`, each with a `default`. The IDE generates the page under
-Settings › Plugins (searchable; projects can override values) and the plugin
-reads values with `host::setting*`; a stored value of the wrong type falls
-back to the default.
+Settings › Plugins by default (searchable; projects can override values) and
+the plugin reads values with `host::setting*`; a stored value of the wrong type
+falls back to the default.
+
+With `engines.openidea = "^1.26"`, `[contributes.settings]` also accepts
+`group = "plugins" | "languages" | "tools"` to place the plugin's node under
+**Settings › Plugins** (default), **Settings › Languages & Frameworks**, or
+**Settings › Tools** while keeping its child `pages`, stored values, project
+scope, search keywords and `host::open_settings` working as before.
 
 #### Multiple pages, groups, lists and tables (API 1.3)
 

@@ -33,6 +33,11 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import javax.imageio.ImageIO;
@@ -57,16 +62,45 @@ public final class BridgeHost {
         public final int height;
         public final List<Diagnostic> diagnostics;
         public final int filteredStubCount;
+        public final List<ComposeSession.InspectViewInfo> viewInfos;
 
-        public RenderOutcome(Path pngPath, int width, int height, List<Diagnostic> diagnostics, int filteredStubCount) {
+        public RenderOutcome(
+                Path pngPath,
+                int width,
+                int height,
+                List<Diagnostic> diagnostics,
+                int filteredStubCount,
+                List<ComposeSession.InspectViewInfo> viewInfos) {
             this.pngPath = pngPath;
             this.width = width;
             this.height = height;
             this.diagnostics = diagnostics;
             this.filteredStubCount = filteredStubCount;
+            this.viewInfos = viewInfos != null ? viewInfos : List.of();
         }
     }
 
+    private static final class RenderCapture {
+        final BufferedImage image;
+        final List<ComposeSession.InspectViewInfo> viewInfos;
+
+        RenderCapture(BufferedImage image, List<ComposeSession.InspectViewInfo> viewInfos) {
+            this.image = image;
+            this.viewInfos = viewInfos;
+        }
+    }
+
+    /**
+     * Single permanent render thread for the lifetime of this BridgeHost.
+     * layoutlib, Looper.getMainLooper(), Choreographer, and Compose's AndroidUiDispatcher.Main
+     * bind to the first thread that initializes them; creating/destroying a new thread per
+     * interactive session breaks every session after the first.
+     */
+    private final ExecutorService renderExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "preview-layoutlib-render");
+        t.setDaemon(true);
+        return t;
+    });
     private final Bridge bridge = new Bridge();
     private final PreviewLayoutLog bootLog = new PreviewLayoutLog();
     private ResourceSystem resourceSystem;
@@ -80,6 +114,19 @@ public final class BridgeHost {
     private String applicationId = "com.example.preview";
     private RClassRegistry rClassRegistry;
     private ProjectClassLoader projectClassLoader;
+    private InteractiveLoop activeSession;
+
+    private <T> T runOnRenderThread(Callable<T> task) throws Exception {
+        try {
+            return renderExecutor.submit(task).get();
+        } catch (ExecutionException ee) {
+            Throwable cause = ee.getCause();
+            if (cause instanceof Exception ex) {
+                throw ex;
+            }
+            throw new RuntimeException(cause);
+        }
+    }
 
     public synchronized void configure(
             Path engineDir,
@@ -88,6 +135,7 @@ public final class BridgeHost {
             List<Path> assetDirs,
             List<Path> classpath,
             String applicationId) throws IOException {
+        stopInteractiveSession();
         boolean wasInitialized = initialized;
         if (!initialized) {
             initBridge(engineDir);
@@ -160,15 +208,22 @@ public final class BridgeHost {
                 : new String[0];
 
         Map<String, Map<String, Integer>> enumValueMap = resourceSystem.getFrameworkEnumValueMap();
-        boolean ok = bridge.init(
-                platformProperties,
-                fontsDir.toFile(),
-                nativeLibDir.toAbsolutePath().toString(),
-                icuFile.toAbsolutePath().toString(),
-                hyphenDir.toAbsolutePath().toString(),
-                keyboardPaths,
-                enumValueMap,
-                bootLog);
+        boolean ok;
+        try {
+            ok = runOnRenderThread(() -> bridge.init(
+                    platformProperties,
+                    fontsDir.toFile(),
+                    nativeLibDir.toAbsolutePath().toString(),
+                    icuFile.toAbsolutePath().toString(),
+                    hyphenDir.toAbsolutePath().toString(),
+                    keyboardPaths,
+                    enumValueMap,
+                    bootLog));
+        } catch (IOException ioe) {
+            throw ioe;
+        } catch (Exception ex) {
+            throw new IOException("Bridge.init() failed: " + ex, ex);
+        }
         if (!ok) {
             throw new IOException("Bridge.init() returned false; check stderr logs and --add-opens flags");
         }
@@ -458,7 +513,8 @@ public final class BridgeHost {
                 image.getWidth(),
                 image.getHeight(),
                 log.snapshot(),
-                renderClassLoader.getFilteredStubEntries().size());
+                renderClassLoader.getFilteredStubEntries().size(),
+                List.of());
     }
 
     @SuppressWarnings("unchecked")
@@ -590,6 +646,7 @@ public final class BridgeHost {
             boolean isCompose,
             ProjectClassLoader classLoader) throws Exception {
         Density density = ResourceSystem.closestDensity(densityDpi);
+        stopInteractiveSession();
         HardwareConfig hw = new HardwareConfig(
                 widthPx,
                 heightPx,
@@ -626,67 +683,260 @@ public final class BridgeHost {
         if (transparentBg) {
             params.setTransparentBackground();
         }
+        params.setExtendedViewInfoMode(true);
+        params.setAnimatorDurationScale(isCompose ? 1.0f : 0.0f);
         params.setFlag(RenderParamsFlags.FLAG_KEY_DISABLE_BITMAP_CACHING, Boolean.TRUE);
+        applyPublicFlag(params, "FLAG_KEY_RESULT_IMAGE_AUTO_SCALE", Boolean.TRUE);
+        applyPublicFlag(params, "FLAG_KEY_EDGE_TO_EDGE", Boolean.valueOf(sdk >= 35));
+        applyPublicFlag(params, "FLAG_KEY_USE_GESTURE_NAV", Boolean.TRUE);
+        applyPublicFlag(params, "FLAG_KEY_SHOW_CUTOUT", Boolean.TRUE);
+        if (isCompose) {
+            params.setFlag(RenderParamsFlags.FLAG_DO_NOT_RENDER_ON_CREATE, Boolean.TRUE);
+        }
 
-        ClassLoader previousTccl = Thread.currentThread().getContextClassLoader();
-        RenderSession session = null;
-        RenderWatchdog.begin(RENDER_WATCHDOG_TIMEOUT_MS);
+        RenderCapture capture = runOnRenderThread(() -> {
+            ClassLoader previousTccl = Thread.currentThread().getContextClassLoader();
+            RenderSession session = null;
+            RenderWatchdog.begin(RENDER_WATCHDOG_TIMEOUT_MS);
+            try {
+                Thread.currentThread().setContextClassLoader(classLoader);
+                session = bridge.createSession(params);
+                if (session == null) {
+                    throw new IllegalStateException("Bridge.createSession returned null");
+                }
+                if (isCompose) {
+                    RenderSessionCleaner.enableComposeHotReloadMode(classLoader);
+                }
+                Result createResult = session.getResult();
+                if (createResult != null && !createResult.isSuccess()) {
+                    System.err.println("[preview] createSession status=" + createResult.getStatus()
+                            + " msg=" + createResult.getErrorMessage());
+                    if (createResult.getException() != null) {
+                        createResult.getException().printStackTrace(System.err);
+                    }
+                }
+                Result result = isCompose ? ComposeSession.advanceAndRender(session, log) : session.render();
+                if (isCompose) {
+                    RenderSessionCleaner.collectHotReloadErrors(classLoader, log);
+                }
+                if (result == null || !result.isSuccess()) {
+                    String status = result != null ? String.valueOf(result.getStatus()) : "null";
+                    String msg = result != null ? result.getErrorMessage() : "null result";
+                    Throwable ex = result != null ? result.getException() : null;
+                    if (ex != null) {
+                        ex.printStackTrace(System.err);
+                    }
+                    throw new IllegalStateException("Render failed (status=" + status + "): " + msg, ex);
+                }
+                BufferedImage renderedImg = null;
+                try (RecyclableImage recyclable = session.getRecyclableImage()) {
+                    if (recyclable != null && recyclable.isValid()) {
+                        renderedImg = recyclable.getCopy();
+                    }
+                }
+                if (renderedImg == null) {
+                    renderedImg = session.getImage();
+                }
+                if (renderedImg == null) {
+                    throw new IllegalStateException("RenderSession returned no image (getRecyclableImage and getImage both null)");
+                }
+                List<ComposeSession.InspectViewInfo> viewInfos = isCompose
+                        ? ComposeSession.extractViewInfos(session)
+                        : ComposeSession.extractXmlViewInfos(session);
+                return new RenderCapture(renderedImg, viewInfos);
+            } finally {
+                RenderWatchdog.end();
+                if (session != null) {
+                    RenderSessionCleaner.disposeSession(session, classLoader);
+                }
+                Thread.currentThread().setContextClassLoader(previousTccl);
+            }
+        });
+
+        BufferedImage image = capture.image;
+        Path absOut = outPng.toAbsolutePath();
+        if (absOut.getParent() != null) {
+            Files.createDirectories(absOut.getParent());
+        }
+        ImageIO.write(image, "PNG", absOut.toFile());
+        return new RenderOutcome(
+                absOut,
+                image.getWidth(),
+                image.getHeight(),
+                log.snapshot(),
+                classLoader.getFilteredStubEntries().size(),
+                capture.viewInfos);
+    }
+
+    /**
+     * Starts a persistent Interactive / Animation session for a Jetpack Compose @Preview.
+     */
+    public synchronized InteractiveLoop startInteractiveSession(
+            String fqcn,
+            String method,
+            Integer widthDp,
+            Integer heightDp,
+            int densityDpi,
+            boolean night,
+            String locale,
+            float fontScale,
+            boolean showBackground,
+            String backgroundColor,
+            boolean showSystemUi,
+            String device,
+            String theme,
+            int apiLevel,
+            String previewWrapperProvider,
+            String parameterProvider,
+            int parameterProviderIndex,
+            boolean startHttpStream,
+            int requestedPort,
+            boolean startAutoPump,
+            boolean animationClock,
+            AnimationSupport.EventSink eventSink) throws Exception {
+        ensureConfigured();
+        stopInteractiveSession();
+
+        PreviewLayoutLog log = new PreviewLayoutLog();
+        // Each interactive/animation session gets a fresh private ProjectClassLoader (mirroring
+        // Android Studio's ModuleClassLoaderManager.getPrivate()) so Compose static singletons
+        // (GlobalSnapshotManager, AndroidUiDispatcher.Main) start clean on every session and
+        // release all loaded Compose classes/caches when the session closes.
+        ProjectClassLoader sessionClassLoader = createScopedClassLoader(Bridge.class.getClassLoader());
+        boolean loopOwnsLoader = false;
         try {
-            Thread.currentThread().setContextClassLoader(classLoader);
-            session = bridge.createSession(params);
-            if (session == null) {
-                throw new IllegalStateException("Bridge.createSession returned null");
+            if (!ComposeSession.isComposeViewAdapterAvailable(sessionClassLoader)) {
+                throw new IllegalStateException(
+                        "MISSING_UI_TOOLING: androidx.compose.ui:ui-tooling is required to start an interactive Compose session.");
             }
-            Result createResult = session.getResult();
-            if (createResult != null && !createResult.isSuccess()) {
-                System.err.println("[preview] createSession status=" + createResult.getStatus()
-                        + " msg=" + createResult.getErrorMessage());
-                if (createResult.getException() != null) {
-                    createResult.getException().printStackTrace(System.err);
+
+            ComposeSession.DeviceSpecOverride specOverride = ComposeSession.parseDeviceSpec(device);
+            int requestedDensity = densityDpi > 0
+                    ? densityDpi
+                    : (specOverride.densityDpi != null ? specOverride.densityDpi : 420);
+            // Cap live interactive/animation density at 240 dpi (hdpi, 1.5x) so dp/sp layout stays
+            // identical while cutting per-frame RGBA memory, Skia off-heap usage, and IPC bandwidth >3x.
+            int effectiveDensity = Math.min(requestedDensity, 240);
+            Integer effectiveWidthDp = widthDp != null ? widthDp : specOverride.widthDp;
+            Integer effectiveHeightDp = heightDp != null ? heightDp : specOverride.heightDp;
+
+            int viewportWidthDp = effectiveWidthDp != null ? effectiveWidthDp : 411;
+            int viewportHeightDp = effectiveHeightDp != null ? effectiveHeightDp : 891;
+            int effectiveWidthPx = Math.max(1, Math.round(viewportWidthDp * effectiveDensity / 160f));
+            int effectiveHeightPx = Math.max(1, Math.round(viewportHeightDp * effectiveDensity / 160f));
+            int effectiveParamIndex = ComposeSession.validateParameterProvider(
+                    sessionClassLoader, parameterProvider, parameterProviderIndex, log);
+
+            String language = extractLanguage(locale);
+            FolderConfiguration folderConfig = ResourceSystem.createFolderConfiguration(
+                    effectiveWidthPx, effectiveHeightPx, effectiveDensity, night, locale, apiLevel);
+            String effectiveTheme = (theme != null && !theme.isBlank())
+                    ? theme
+                    : (night ? "@android:style/Theme.Material.NoActionBar" : "@android:style/Theme.Material.Light.NoActionBar");
+            ResourceResolver resolver = resourceSystem.buildResolver(
+                    aarResDirs, resDirs, folderConfig, effectiveTheme, language);
+            resolver.setLogger(log);
+
+            String syntheticXml = ComposeSession.buildSyntheticXml(
+                    fqcn,
+                    method,
+                    effectiveWidthDp,
+                    effectiveHeightDp,
+                    showBackground,
+                    backgroundColor,
+                    showSystemUi,
+                    device,
+                    previewWrapperProvider,
+                    parameterProvider,
+                    effectiveParamIndex,
+                    animationClock);
+            ILayoutPullParser parser = LayoutPullParser.fromXml(
+                    syntheticXml, ResourceNamespace.RES_AUTO, "compose-interactive.xml");
+            SessionParams.RenderingMode mode =
+                    ComposeSession.renderingMode(effectiveWidthDp, effectiveHeightDp, showSystemUi);
+
+            Density density = ResourceSystem.closestDensity(effectiveDensity);
+            HardwareConfig hw = new HardwareConfig(
+                    effectiveWidthPx,
+                    effectiveHeightPx,
+                    density,
+                    effectiveDensity,
+                    effectiveDensity,
+                    ScreenSize.NORMAL,
+                    effectiveWidthPx > effectiveHeightPx ? ScreenOrientation.LANDSCAPE : ScreenOrientation.PORTRAIT,
+                    ScreenRound.NOTROUND,
+                    false);
+
+            PreviewLayoutlibCallback callback = new PreviewLayoutlibCallback(
+                    bridge, sessionClassLoader, rClassRegistry, log, applicationId);
+            int sdk = apiLevel > 0 ? apiLevel : 35;
+            SessionParams params = new SessionParams(
+                    parser, mode, this, hw, resolver, callback, 24, sdk, log);
+            params.setAssetRepository(new AssetRepositoryImpl(assetDirs));
+            if (!showSystemUi) {
+                params.setForceNoDecor();
+            }
+            params.setFontScale(fontScale > 0 ? fontScale : 1.0f);
+            params.setUiMode(uiModeForNight(night));
+            if (locale != null && !locale.isBlank()) {
+                params.setLocale(locale);
+            }
+            if (!showBackground && !showSystemUi) {
+                params.setTransparentBackground();
+            }
+            params.setExtendedViewInfoMode(true);
+            params.setAnimatorDurationScale(1.0f);
+            params.setFlag(RenderParamsFlags.FLAG_KEY_DISABLE_BITMAP_CACHING, Boolean.TRUE);
+            params.setFlag(RenderParamsFlags.FLAG_DO_NOT_RENDER_ON_CREATE, Boolean.TRUE);
+            applyPublicFlag(params, "FLAG_KEY_RESULT_IMAGE_AUTO_SCALE", Boolean.TRUE);
+            applyPublicFlag(params, "FLAG_KEY_EDGE_TO_EDGE", Boolean.valueOf(sdk >= 35));
+            applyPublicFlag(params, "FLAG_KEY_USE_GESTURE_NAV", Boolean.TRUE);
+            applyPublicFlag(params, "FLAG_KEY_SHOW_CUTOUT", Boolean.TRUE);
+
+            AnimationSupport animSupport = new AnimationSupport(eventSink);
+            FrameStreamServer frameServer = startHttpStream ? new FrameStreamServer(requestedPort) : null;
+
+            // All layoutlib sessions share BridgeHost's permanent single render thread so
+            // Looper/Choreographer/AndroidUiDispatcher.Main remain valid across sessions.
+            Callable<RenderSession> sessionFactory = () -> {
+                RenderSession created = bridge.createSession(params);
+                if (created == null) {
+                    throw new IllegalStateException("Bridge.createSession returned null");
                 }
+                return created;
+            };
+            InteractiveLoop loop = new InteractiveLoop(
+                    sessionFactory, renderExecutor, sessionClassLoader, log, animSupport, frameServer);
+            loopOwnsLoader = true;
+            try {
+                loop.start(startAutoPump, animationClock);
+            } catch (Throwable t) {
+                loop.close();
+                throw t;
             }
-            Result result = isCompose ? ComposeSession.advanceAndRender(session, log) : session.render();
-            if (result == null || !result.isSuccess()) {
-                String status = result != null ? String.valueOf(result.getStatus()) : "null";
-                String msg = result != null ? result.getErrorMessage() : "null result";
-                Throwable ex = result != null ? result.getException() : null;
-                if (ex != null) {
-                    ex.printStackTrace(System.err);
-                }
-                throw new IllegalStateException("Render failed (status=" + status + "): " + msg, ex);
-            }
-            BufferedImage image = null;
-            try (RecyclableImage recyclable = session.getRecyclableImage()) {
-                if (recyclable != null && recyclable.isValid()) {
-                    image = recyclable.getCopy();
-                }
-            }
-            if (image == null) {
-                image = session.getImage();
-            }
-            if (image == null) {
-                throw new IllegalStateException("RenderSession returned no image (getRecyclableImage and getImage both null)");
-            }
-            Path absOut = outPng.toAbsolutePath();
-            if (absOut.getParent() != null) {
-                Files.createDirectories(absOut.getParent());
-            }
-            ImageIO.write(image, "PNG", absOut.toFile());
-            return new RenderOutcome(
-                    absOut,
-                    image.getWidth(),
-                    image.getHeight(),
-                    log.snapshot(),
-                    classLoader.getFilteredStubEntries().size());
+            this.activeSession = loop;
+            return loop;
         } finally {
-            RenderWatchdog.end();
-            if (session != null) {
+            if (!loopOwnsLoader) {
                 try {
-                    session.dispose();
-                } catch (Throwable ignored) {
+                    sessionClassLoader.close();
+                } catch (IOException ignored) {
                 }
             }
-            Thread.currentThread().setContextClassLoader(previousTccl);
+        }
+    }
+
+    public synchronized InteractiveLoop getActiveSession() {
+        return activeSession;
+    }
+
+    public synchronized void stopInteractiveSession() {
+        if (activeSession != null) {
+            try {
+                activeSession.close();
+            } catch (Throwable ignored) {
+            }
+            activeSession = null;
         }
     }
 
@@ -706,6 +956,23 @@ public final class BridgeHost {
     }
 
     public synchronized void dispose() {
+        stopInteractiveSession();
+        if (initialized) {
+            try {
+                renderExecutor.submit(() -> {
+                    try {
+                        bridge.clearAllCaches(this);
+                    } catch (Throwable ignored) {
+                    }
+                    try {
+                        bridge.dispose();
+                    } catch (Throwable ignored) {
+                    }
+                }).get(2, TimeUnit.SECONDS);
+            } catch (Throwable ignored) {
+            }
+            initialized = false;
+        }
         if (projectClassLoader != null) {
             try {
                 projectClassLoader.close();
@@ -713,12 +980,6 @@ public final class BridgeHost {
             }
             projectClassLoader = null;
         }
-        if (initialized) {
-            try {
-                bridge.dispose();
-            } catch (Throwable ignored) {
-            }
-            initialized = false;
-        }
+        renderExecutor.shutdownNow();
     }
 }

@@ -10,6 +10,7 @@ import { executeAction } from "@/platform/actions";
 import { logError } from "@/platform/errorLog";
 import { tx } from "@/platform/i18n";
 import { call, callDesktop, commands, isCancelled, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
+import { ipcPath, isAbsolutePath } from "@/platform/paths";
 import { openProject, useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
 import { commandSession } from "@/platform/hostCommands";
@@ -85,8 +86,7 @@ export function validateClone(url: string, dir: string): string | null {
   if (/\s/.test(u)) return "The URL must not contain spaces";
   if (u.startsWith("-")) return "Invalid repository URL";
   if (!dir.trim()) return "Choose a directory";
-  if (!dir.trim().startsWith("/") && !/^[a-zA-Z]:[\\/]/.test(dir.trim()))
-    return "The directory must be an absolute path";
+  if (!isAbsolutePath(dir.trim())) return "The directory must be an absolute path";
   return null;
 }
 
@@ -424,7 +424,7 @@ export function CloneDialog({
     });
     const path = Array.isArray(picked) ? picked[0] : picked;
     if (!path) return;
-    setParent(path);
+    setParent(ipcPath(path));
     setCustomDir(null);
   };
 

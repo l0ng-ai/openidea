@@ -3340,6 +3340,52 @@ async fn semantic_tokens_are_updated_with_deltas() {
     assert_eq!(s.requested(FULL).len(), 4);
 }
 
+/// A server that can't send a whole file's tokens (gopls refuses files over 100 KB) but answers
+/// ranges: the document is asked by range from then on, without a whole-file request each time.
+#[tokio::test(flavor = "multi_thread")]
+async fn semantic_tokens_fall_back_to_ranges_when_the_whole_file_fails() {
+    let mut caps = incremental_caps();
+    caps["semanticTokensProvider"]["range"] = json!(true);
+    let h = harness(&[("mock", caps)]);
+    let (doc, _) = h.open("a.mk", "let x = 1\nlet y = 2\nlet z = 3");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let s = h.launcher.state("mock");
+    const FULL: &str = "textDocument/semanticTokens/full";
+    const RANGE: &str = "textDocument/semanticTokens/range";
+
+    s.errors.lock().insert(FULL.into(), (0, "semantic tokens: range a.mk too large (258839 > 100000)".into()));
+    let answer = h.mgr.semantic_tokens(doc).await.unwrap().unwrap();
+    assert!(answer.by_range && answer.data.is_empty());
+    assert_eq!(answer.token_types, ["function", "variable"]);
+
+    // Range answers are relative to the start of the file, like whole-file ones.
+    s.respond(RANGE, json!({ "data": [1, 4, 1, 1, 1, 1, 4, 1, 0, 0] }));
+    let lines = Range::new(Pos::new(1, 0), Pos::new(2, 9));
+    let tokens = h.mgr.semantic_tokens_range(doc, lines, CancellationToken::new()).await.unwrap().unwrap();
+    assert_eq!(tokens.data, [1, 4, 1, 1, 1, 2, 4, 1, 0, 0]);
+    assert_eq!(
+        s.requested(RANGE)[0]["range"],
+        json!({"start":{"line":1,"character":0},"end":{"line":2,"character":9}})
+    );
+
+    // The whole file is not asked again for this server instance.
+    assert!(h.mgr.semantic_tokens(doc).await.unwrap().unwrap().by_range);
+    assert_eq!(s.requested(FULL).len(), 1);
+}
+
+/// Without range support a failed whole-file request stays an error: there is nothing to fall back to.
+#[tokio::test(flavor = "multi_thread")]
+async fn semantic_tokens_without_range_support_report_the_failure() {
+    let h = harness(&[("mock", incremental_caps())]);
+    let (doc, _) = h.open("a.mk", "let x = 1");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let s = h.launcher.state("mock");
+    s.errors.lock().insert("textDocument/semanticTokens/full".into(), (0, "too large".into()));
+    assert!(h.mgr.semantic_tokens(doc).await.is_err());
+    let lines = Range::new(Pos::new(0, 0), Pos::new(0, 9));
+    assert!(h.mgr.semantic_tokens_range(doc, lines, CancellationToken::new()).await.unwrap().is_none());
+}
+
 /// A server disabled in settings while its crash backoff is still sleeping stays gone: the
 /// pending restart must not bring it back as a process nothing lists or stops.
 #[tokio::test(flavor = "multi_thread")]

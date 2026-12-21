@@ -4,6 +4,7 @@
  * Before launch list.
  */
 import { writeClipboardText } from "@/platform/clipboard";
+import { formatBinding } from "@/platform/keymap";
 import { isJvmApplication, parseJavaArgs } from "@/platform/javaLaunch";
 import { withRunTarget } from "@/platform/runTargetSelection";
 import { useRunTargets } from "@/platform/pluginRunTargets";
@@ -587,7 +588,7 @@ export function ConfigForm({
             >
               <T>Modify options</T> <Icon name="chevron-down" size={12} />
             </button>
-            <span className={styles.chooserMuted}>⌥M</span>
+            <span className={styles.chooserMuted}>{formatBinding("Alt+M")}</span>
             <Menu
               open={modifyOpen}
               anchor={modifyRef}

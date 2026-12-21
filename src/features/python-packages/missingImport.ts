@@ -1,0 +1,227 @@
+/**
+ * PyCharm's "Install package <name>" quick fix on an import the type checker cannot resolve:
+ * installs the package for the file's interpreter (`uv add` in a uv project, else pip) as a
+ * background task, then the type checkers restart and the error goes away.
+ */
+import { forEachDiagnostic, setDiagnosticsEffect } from "@codemirror/lint";
+import { StateEffect, StateField, type Extension } from "@codemirror/state";
+import { ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
+import { Channel } from "@tauri-apps/api/core";
+import {
+  intentionProviders,
+  intentionsChanged,
+  quickFixProviders,
+  type ContributedIntention,
+  type EditorDocContext,
+} from "@/editor/api";
+import type { EditorDiagnostic } from "@/editor/lsp/diagnostics";
+import { tx } from "@/platform/i18n";
+import { call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
+import { dirname, useProject } from "@/platform/project";
+import { notifications } from "@/workbench/contributions";
+import { queueTask, upsertTask } from "@/workbench/tasks";
+
+/** basedpyright / Pyright, ty, Pyrefly (and its former name for it). */
+const MISSING_IMPORT_CODES = new Set([
+  "reportMissingImports",
+  "reportMissingModuleSource",
+  "unresolved-import",
+  "missing-import",
+  "import-error",
+]);
+
+const MODULE = /^\.*[A-Za-z_]\w*(\.[A-Za-z_]\w*)*$/;
+
+/**
+ * The top-level module an unresolved-import diagnostic names: the text it covers (`yaml.parser`
+ * in `from yaml.parser import …`), else the first quoted name of its message. `null` for other
+ * diagnostics and relative imports.
+ */
+export function missingModule(code: string | null | undefined, text: string, message: string): string | null {
+  if (!code || !MISSING_IMPORT_CODES.has(code)) return null;
+  const covered = text.trim();
+  const name = MODULE.test(covered) ? covered : /["'`]([^"'`]+)["'`]/.exec(message)?.[1];
+  if (!name || name.startsWith(".") || !MODULE.test(name)) return null;
+  return name.split(".")[0]!;
+}
+
+/** Import names whose distribution is called something else. */
+const DISTRIBUTIONS: Record<string, string> = {
+  attr: "attrs",
+  bs4: "beautifulsoup4",
+  Crypto: "pycryptodome",
+  cv2: "opencv-python",
+  dateutil: "python-dateutil",
+  docx: "python-docx",
+  dotenv: "python-dotenv",
+  fitz: "PyMuPDF",
+  gi: "PyGObject",
+  jwt: "PyJWT",
+  magic: "python-magic",
+  MySQLdb: "mysqlclient",
+  OpenSSL: "pyOpenSSL",
+  PIL: "Pillow",
+  pptx: "python-pptx",
+  serial: "pyserial",
+  skimage: "scikit-image",
+  sklearn: "scikit-learn",
+  usb: "pyusb",
+  win32api: "pywin32",
+  yaml: "PyYAML",
+};
+
+/** `sys.stdlib_module_names` of Python 3.14, and modules removed since 3.11. */
+const STDLIB = new Set(
+  `abc aifc annotationlib antigravity argparse array ast asynchat asyncio asyncore atexit audioop base64 bdb
+  binascii bisect builtins bz2 cProfile calendar cgi cgitb chunk cmath cmd code codecs codeop collections
+  colorsys compileall compression concurrent configparser contextlib contextvars copy copyreg crypt csv ctypes
+  curses dataclasses datetime dbm decimal difflib dis distutils doctest email encodings ensurepip enum errno
+  faulthandler fcntl filecmp fileinput fnmatch fractions ftplib functools gc genericpath getopt getpass gettext
+  glob graphlib grp gzip hashlib heapq hmac html http idlelib imaplib imghdr imp importlib inspect io ipaddress
+  itertools json keyword lib2to3 linecache locale logging lzma mailbox mailcap marshal math mimetypes mmap
+  modulefinder msilib msvcrt multiprocessing netrc nis nntplib nt ntpath nturl2path numbers opcode operator
+  optparse os ossaudiodev pathlib pdb pickle pickletools pipes pkgutil platform plistlib poplib posix posixpath
+  pprint profile pstats pty pwd py_compile pyclbr pydoc pydoc_data pyexpat queue quopri random re readline
+  reprlib resource rlcompleter runpy sched secrets select selectors shelve shlex shutil signal site smtpd smtplib
+  sndhdr socket socketserver spwd sqlite3 sre_compile sre_constants sre_parse ssl stat statistics string
+  stringprep struct subprocess sunau symtable sys sysconfig syslog tabnanny tarfile telnetlib tempfile termios
+  textwrap this threading time timeit tkinter token tokenize tomllib trace traceback tracemalloc tty turtle
+  turtledemo types typing unicodedata unittest urllib uu uuid venv warnings wave weakref webbrowser winreg
+  winsound wsgiref xdrlib xml xmlrpc zipapp zipfile zipimport zlib zoneinfo`.split(/\s+/),
+);
+
+/** The PyPI project to install for top-level module `module`; `null` for the standard library. */
+export function packageFor(module: string): string | null {
+  if (STDLIB.has(module) || module.startsWith("_")) return null;
+  return DISTRIBUTIONS[module] ?? module;
+}
+
+/** Whether `module` is the project's own: next to the file, at the project root or in its `src/`. */
+async function isProjectModule(module: string, dir: string, root: string): Promise<boolean> {
+  const folders = [...new Set([dir, root, `${root}/src`])];
+  const paths = folders.flatMap((f) => [`${f}/${module}`, `${f}/${module}.py`, `${f}/${module}.pyi`]);
+  const kinds = await Promise.all(paths.map((p) => call(commands.fsEntryKind(p)).catch(() => null)));
+  return kinds.some(Boolean);
+}
+
+/** By module, the package each unresolved import of the document can be fixed by installing. */
+const setInstallable = StateEffect.define<ReadonlyMap<string, string>>();
+const installableField = StateField.define<ReadonlyMap<string, string>>({
+  create: () => new Map(),
+  update(value, tr) {
+    for (const effect of tr.effects) if (effect.is(setInstallable)) return effect.value;
+    return value;
+  },
+});
+
+/** The unresolved imports of `view` overlapping `from..to`, with their modules. */
+function missingImports(view: EditorView, from = 0, to = view.state.doc.length) {
+  const out: { from: number; to: number; module: string }[] = [];
+  forEachDiagnostic(view.state, (d, start, end) => {
+    if (end < from || start > to) return;
+    const problem = (d as EditorDiagnostic).problem;
+    const module = missingModule(problem?.code, view.state.sliceDoc(start, end), d.message);
+    if (module) out.push({ from: start, to: end, module });
+  });
+  return out;
+}
+
+const installing = new Set<string>();
+
+/** Installs `pkg` for the interpreter of the file at `path`, as a background task. */
+export async function installMissingPackage(path: string, pkg: string): Promise<void> {
+  if (installing.has(pkg)) return;
+  installing.add(pkg);
+  const id = `python-install-package:${pkg}`;
+  const title = tx`Installing package ${pkg}`;
+  try {
+    await queueTask("python-install-package", { id, title }, async () => {
+      const request = nextRequestId();
+      const cancel = () => void commands.cancelRequest(request);
+      const progress = (message: string | null) =>
+        upsertTask({ id, title, message, fraction: null, done: false, cancel });
+      progress(null);
+      const channel = new Channel<string>();
+      channel.onmessage = (line) => line.trim() && progress(line.trim());
+      try {
+        await call(commands.sdkPythonAddPackage(path, pkg, request, channel));
+      } finally {
+        upsertTask({ id, title, message: null, fraction: 1, done: true });
+      }
+    });
+    notifications().notify({ level: "info", title: tx`Package ${pkg} installed` });
+  } catch (e) {
+    if (!isCancelled(e))
+      notifications().notify({
+        level: "error",
+        title: tx`Cannot install package ${pkg}`,
+        body: e instanceof Error ? e.message : String(e),
+      });
+  } finally {
+    installing.delete(pkg);
+  }
+}
+
+function fixes(doc: EditorDocContext) {
+  return (view: EditorView, from: number, to: number): ContributedIntention[] => {
+    const installable = view.state.field(installableField, false);
+    if (!installable?.size) return [];
+    const packages = new Set(missingImports(view, from, to).flatMap(({ module }) => installable.get(module) ?? []));
+    return [...packages].map((pkg) => ({
+      id: `python.installPackage:${pkg}`,
+      label: tx`Install package ${pkg}`,
+      quickFix: true,
+      emphasis: true,
+      run: () => void installMissingPackage(doc.path, pkg),
+    }));
+  };
+}
+
+/** Finds which unresolved imports name an installable package each time the diagnostics change. */
+const checker = (doc: EditorDocContext) =>
+  ViewPlugin.fromClass(
+    class {
+      private seq = 0;
+      constructor(private readonly view: EditorView) {}
+      destroy() {
+        this.seq++;
+      }
+      update(u: ViewUpdate) {
+        if (u.transactions.some((tr) => tr.effects.some((e) => e.is(setDiagnosticsEffect)))) void this.check();
+      }
+      private async check() {
+        const seq = ++this.seq;
+        const root = useProject.getState().project?.root;
+        // A run target's interpreter (Docker, WSL) is the image's: the IDE doesn't install into it.
+        const interpreter = useProject.getState().settings?.languages?.python?.interpreter ?? "";
+        const modules = [...new Set(missingImports(this.view).map((m) => m.module))];
+        const installable = new Map<string, string>();
+        if (root && !interpreter.trim().startsWith("target:")) {
+          await Promise.all(
+            modules.map(async (module) => {
+              const pkg = packageFor(module);
+              if (pkg && !(await isProjectModule(module, dirname(doc.path), root))) installable.set(module, pkg);
+            }),
+          );
+        }
+        if (seq !== this.seq) return;
+        const current = this.view.state.field(installableField, false);
+        if (!current || (current.size === 0 && installable.size === 0)) return;
+        this.view.dispatch({ effects: [setInstallable.of(installable), intentionsChanged.of(null)] });
+      }
+    },
+  );
+
+export function missingImportFixes(doc: EditorDocContext): Extension {
+  if (doc.virtual || doc.readOnly || doc.language !== "python") return [];
+  const provide = fixes(doc);
+  return [
+    installableField,
+    checker(doc),
+    intentionProviders.of((view) => {
+      const selection = view.state.selection.main;
+      return provide(view, selection.from, selection.to);
+    }),
+    quickFixProviders.of(provide),
+  ];
+}

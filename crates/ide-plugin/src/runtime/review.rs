@@ -409,11 +409,13 @@ impl Runtime {
                     R::Activate(target) => Some(Activation { target: target.clone(), opened: None }),
                     _ => None,
                 };
+                // An embedded page can request a file without a user gesture.
+                let automatic = view.starts_with("tab:") && matches!(event, R::Locate(_));
                 let event = mount.event(event)?;
                 let (result, opened) = self.call(inv, self.limits.timeout, |e, store| {
                     let ctx = store.data_mut().new_invocation()?;
-                    store.data_mut().interactive = true;
-                    store.data_mut().user_invoked = true;
+                    store.data_mut().interactive = !automatic;
+                    store.data_mut().user_invoked = !automatic;
                     store.data_mut().review_activation = activation;
                     let result = e.review.as_ref().unwrap().review_view().call_handle(
                         &mut *store,

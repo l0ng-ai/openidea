@@ -14,6 +14,9 @@ pub struct VcsSettings {
     pub create_changelists_automatically: bool,
     /// Diffs the user opens show in an editor tab; off, in a separate window.
     pub diff_as_editor_tab: bool,
+    /// The plugin whose `[[contributes.mergeEditor]]` resolves conflicts; empty for the
+    /// built-in merge editor, which also opens while that plugin is not enabled.
+    pub merge_editor: String,
     /// Stop file history (Show History) after `history_limit` commits.
     pub limit_history: bool,
     pub history_limit: u32,
@@ -122,6 +125,7 @@ impl Default for VcsSettings {
             show_dirty_directories: false,
             create_changelists_automatically: false,
             diff_as_editor_tab: true,
+            merge_editor: String::new(),
             limit_history: true,
             history_limit: 1000,
             git: GitSettings::default(),

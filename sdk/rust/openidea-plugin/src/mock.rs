@@ -49,6 +49,7 @@ pub struct PickAtCall {
 /// A task the plugin began.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MockTask {
+    pub detached_id: Option<String>,
     pub title: String,
     /// `(done, total, message)` reports, in order.
     pub reports: Vec<(u32, Option<u32>, Option<String>)>,
@@ -179,12 +180,17 @@ struct State {
     commit: Option<CommitDraft>,
     fetches: u32,
     fetch_error: Option<Error>,
+    /// Conflicted files, by project-relative path, until `vcs_mark_resolved`.
+    conflicts: BTreeSet<String>,
+    /// Paths `vcs_mark_resolved` marked resolved, in call order.
+    resolved: Vec<String>,
     clipboard: Option<String>,
     clipboard_image: Option<Vec<u8>>,
     unattended: bool,
     opened_urls: Vec<String>,
     opened_projects: Vec<(String, bool)>,
     answers: VecDeque<Option<Vec<String>>>,
+    pick_queries: VecDeque<(String, Option<String>)>,
     revealed_views: Vec<String>,
     view_badges: BTreeMap<String, String>,
     opened_settings: Vec<Option<String>>,
@@ -791,7 +797,9 @@ impl MockHost {
     /// The user cancels every open task.
     pub fn cancel_tasks(&self) {
         for t in &mut self.state.borrow_mut().tasks {
-            t.cancelled = true;
+            if !t.ended {
+                t.cancelled = true;
+            }
         }
     }
 
@@ -840,6 +848,11 @@ impl MockHost {
     pub fn answer_next_prompt(&self, answer: Option<&[&str]>) {
         let answer = answer.map(|a| a.iter().map(|&s| s.to_owned()).collect());
         self.state.borrow_mut().answers.push_back(answer);
+    }
+
+    /// Script a lookup before the next search picker's final answer.
+    pub fn queue_pick_query(&self, text: &str, cursor: Option<&str>) {
+        self.state.borrow_mut().pick_queries.push_back((text.to_owned(), cursor.map(str::to_owned)));
     }
 
     /// Views brought forward with [`crate::host::reveal_view`], in order.
@@ -915,6 +928,16 @@ impl MockHost {
         self.state.borrow().fetches
     }
 
+    /// Files in conflict (project-relative paths): what `Project::vcs_mark_resolved` accepts.
+    pub fn set_conflicts(&self, paths: &[&str]) {
+        self.state.borrow_mut().conflicts = paths.iter().map(|p| (*p).to_owned()).collect();
+    }
+
+    /// Project-relative paths `Project::vcs_mark_resolved` marked resolved, in call order.
+    pub fn resolved_conflicts(&self) -> Vec<String> {
+        self.state.borrow().resolved.clone()
+    }
+
     /// Diagnostics the plugin published, per path.
     pub fn diagnostics(&self) -> BTreeMap<String, Vec<Diagnostic>> {
         self.state.borrow().diagnostics.clone()
@@ -969,6 +992,18 @@ impl MockHost {
     ) -> Option<crate::providers::CompletionList> {
         let document = self.provider_document()?;
         Some(provider.completion_list(&document, at, trigger))
+    }
+
+    /// Asks a provider for ghost text at `at` in the mock editor's document, as the host
+    /// does: [`Providers::inline_completions`](crate::providers::Providers::inline_completions),
+    /// keeping the first 8. `None` without an editor.
+    pub fn inline_completions(
+        &self,
+        provider: &mut impl crate::providers::Providers,
+        at: crate::Position,
+    ) -> Option<Vec<crate::providers::InlineSuggestion>> {
+        let document = self.provider_document()?;
+        Some(provider.inline_completions(&document, at).into_iter().take(8).collect())
     }
 
     /// Runs a diagnostics provider against the current mock editor snapshot.
@@ -1763,6 +1798,21 @@ pub mod current {
             Some(keys) if keys.len() > 1 => Err(Error::Invalid("more than one item chosen".into())),
             keys => Ok(keys.and_then(|keys| keys.into_iter().next())),
         }
+    }
+
+    pub fn pick_search(
+        title: &str,
+        initial: &[PickItem],
+        multiple: bool,
+        mut search: impl FnMut(&str, Option<&str>) -> Result<crate::PickPage, Error>,
+    ) -> Result<Option<Vec<String>>, Error> {
+        let mut items = initial.to_vec();
+        while let Some((text, cursor)) = with(|s| s.pick_queries.pop_front()) {
+            if let Ok(page) = search(&text, cursor.as_deref()) {
+                items.extend(page.items);
+            }
+        }
+        if multiple { pick_many(title, &items) } else { Ok(pick(title, &items)?.map(|key| vec![key])) }
     }
 
     pub fn pick_many(_title: &str, items: &[PickItem]) -> Result<Option<Vec<String>>, Error> {
@@ -2757,6 +2807,21 @@ pub mod current {
                 return Err(e);
             }
             s.fetches += 1;
+            Ok(())
+        })
+    }
+
+    pub fn vcs_mark_resolved(p: &ProjectRes, path: &str) -> Result<(), Error> {
+        with(|s| {
+            require(s, "vcs.write")?;
+            if s.restricted {
+                return Err(Error::Failed("project is in Restricted Mode".into()));
+            }
+            let rel = rel_in_root(p, path)?.to_owned();
+            if !s.conflicts.remove(&rel) {
+                return Err(Error::Invalid(format!("{path} is not in conflict")));
+            }
+            s.resolved.push(rel);
             Ok(())
         })
     }
@@ -4688,6 +4753,17 @@ pub mod current {
         })
     }
 
+    pub fn begin_detached_task(id: &str, title: &str) -> Result<TaskRes, Error> {
+        with(|s| {
+            let open = s.tasks.iter().filter(|t| !t.ended).filter_map(|t| t.detached_id.as_deref());
+            if !(1..=128).contains(&id.len()) || open.clone().any(|key| key == id) || open.count() >= 4 {
+                return Err(Error::Invalid("invalid or unavailable detached task id".into()));
+            }
+            s.tasks.push(MockTask { detached_id: Some(id.into()), title: title.into(), ..MockTask::default() });
+            Ok(MockTaskRes { index: s.tasks.len() - 1 })
+        })
+    }
+
     pub fn task_report(t: &TaskRes, done: u32, total: Option<u32>, message: Option<&str>) {
         with(|s| s.tasks[t.index].reports.push((done, total, message.map(str::to_owned))))
     }
@@ -4885,6 +4961,14 @@ mod tests {
         assert_eq!(host::pick("Pick", &items).unwrap().as_deref(), Some("b"));
         mock.answer_next_prompt(Some(&["a", "b"]));
         assert_eq!(host::pick_many("Pick", &items).unwrap(), Some(vec!["a".to_owned(), "b".to_owned()]));
+        mock.queue_pick_query("other", None);
+        mock.answer_next_prompt(Some(&["a", "other"]));
+        let picked = host::pick_search("Find", &items, true, |text, cursor| {
+            assert!(cursor.is_none());
+            Ok(crate::PickPage { items: vec![PickItem::new(text, text)], next: None })
+        })
+        .unwrap();
+        assert_eq!(picked.unwrap(), ["a", "other"]);
         mock.answer_next_prompt(Some(&["zzz"]));
         assert!(matches!(host::pick_many("Pick", &items), Err(Error::Invalid(_))));
         mock.answer_next_prompt(Some(&["x.txt"]));
@@ -4912,6 +4996,20 @@ mod tests {
             assert!(task.is_cancelled());
         }
         assert!(mock.tasks()[0].ended);
+    }
+
+    #[test]
+    fn detached_tasks_hold_their_ids_until_dropped() {
+        let mock = MockHost::install().with_capabilities(&[]);
+        let task = host::begin_detached_task("build", "Build").unwrap();
+        task.report(1, Some(2), None);
+        mock.cancel_tasks();
+        assert!(task.is_cancelled());
+        assert_eq!(mock.tasks()[0].reports, [(1, Some(2), None)]);
+        assert!(matches!(host::begin_detached_task("build", "Again"), Err(Error::Invalid(_))));
+        drop(task);
+        assert!(mock.tasks()[0].ended);
+        assert!(host::begin_detached_task("build", "Again").is_ok());
     }
 
     #[test]

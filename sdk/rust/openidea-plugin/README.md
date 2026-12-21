@@ -32,6 +32,16 @@ active theme's appearance, the same value HTML views get in `data-theme`
 changes, so read it when choosing colours. `MockHost::set_appearance` sets it
 in tests.
 
+## Merge editors (API 1.26)
+
+A plugin that declares `[[contributes.mergeEditor]]` and is chosen in Settings ›
+Version Control gets each conflicted file's absolute path as its command's
+argument and `Invocation::selected_paths()`. `Project::vcs_mark_resolved(path)`
+(`vcs.write`, trusted projects) then marks the file resolved as the built-in
+merge editor's Apply does; it fails with `Error::Invalid` for a file outside
+the project or not in conflict. `MockHost::set_conflicts` and
+`MockHost::resolved_conflicts` cover it in tests.
+
 ## Background document edits
 
 `host::subscribe_paths("document-changed", &["src/**/*.md"])` delivers each

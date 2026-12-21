@@ -986,20 +986,22 @@ impl PluginHost {
         !self.provider_plugins(ProviderKind::InlineCompletion, language).is_empty()
     }
 
-    /// Ghost text from the first plugin that has some. Not bound by the
-    /// edit-path soft deadline (it may need the network) but by `cancel`:
-    /// the editor cancels a request as soon as the user types on.
+    /// Ghost text variants of every plugin offering some, in provider order,
+    /// each tagged with its plugin's id. The plugins are asked at once. Not
+    /// bound by the edit-path soft deadline (they may need the network) but by
+    /// `cancel`: the editor cancels a request as soon as the user types on.
     pub fn provide_inline_completion(
         &self,
         doc: &ProviderDocument,
         at: ide_core::Pos,
         cancel: &CancellationToken,
-    ) -> Option<(String, InlineSuggestion)> {
-        for p in self.provider_plugins(ProviderKind::InlineCompletion, &doc.language) {
+    ) -> Vec<(String, InlineSuggestion)> {
+        let plugins = self.provider_plugins(ProviderKind::InlineCompletion, &doc.language);
+        let ask = |p: &Arc<LoadedPlugin>| -> Vec<InlineSuggestion> {
             if cancel.is_cancelled() {
-                return None;
+                return Vec::new();
             }
-            let Ok((actor, activated)) = self.ensure_active(&p, None) else { continue };
+            let Ok((actor, activated)) = self.ensure_active(p, None) else { return Vec::new() };
             if activated {
                 self.changed();
             }
@@ -1007,11 +1009,17 @@ impl PluginHost {
             let started = Instant::now();
             let result =
                 actor.call_cancellable(cancel, CANCEL_GRACE, move |rt| rt.provide_inline_completion(&d, at, timeout));
-            if let Some(Some(s)) = self.finish_provider_call(&p, &actor, started, result) {
-                return Some((p.id().to_owned(), s));
-            }
-        }
-        None
+            self.finish_provider_call(p, &actor, started, result).unwrap_or_default()
+        };
+        let answers: Vec<Vec<InlineSuggestion>> = match plugins.as_slice() {
+            [] => Vec::new(),
+            [only] => vec![ask(only)],
+            many => std::thread::scope(|scope| {
+                let asked: Vec<_> = many.iter().map(|p| scope.spawn(|| ask(p))).collect();
+                asked.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+            }),
+        };
+        plugins.iter().zip(answers).flat_map(|(p, items)| items.into_iter().map(|s| (p.id().to_owned(), s))).collect()
     }
 
     /// Alternate HTML for one rendered doc comment: the first enabled plugin declaring
