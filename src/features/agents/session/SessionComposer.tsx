@@ -951,12 +951,8 @@ export function SessionComposer({
                   : whileRunning === "steer"
                     ? "Queue a message for when the agent is done"
                     : canSteer
-                      ? sendWith === "enter"
-                        ? "Queue a message for when the agent is done (⌘↵ sends it into the turn)"
-                        : "Queue a message for when the agent is done (⌘⇧↵ sends it into the turn)"
-                      : sendWith === "enter"
-                        ? "Queue a message for when the agent is done (⌘↵ sends it now)"
-                        : "Queue a message for when the agent is done (⌘⇧↵ sends it now)"
+                      ? t`Queue a message for when the agent is done (${alternateKey} sends it into the turn)`
+                      : t`Queue a message for when the agent is done (${alternateKey} sends it now)`
         }
         root={task.cwd}
         projectRoot={task.projectRoot ?? project?.root ?? task.cwd}

@@ -9,6 +9,7 @@ import { useWorkflowSettings, workflowSettings } from "@/platform/workflowSettin
 import {
   bindingsFor,
   formatBinding,
+  hostBinding,
   isMacHost,
   macStroke,
   normalizeBinding,
@@ -2151,7 +2152,12 @@ function CommitPanel({ included }: { included: number }) {
         </div>
       )}
       <div className={styles.commitActions}>
-        <Button variant="primary" disabled={!canCommit} onClick={() => void runner.run(false)} title="⌘↩">
+        <Button
+          variant="primary"
+          disabled={!canCommit}
+          onClick={() => void runner.run(false)}
+          title={formatBinding(hostBinding("Meta+Enter"))}
+        >
           <T>{commitLabel(amend, blocked, commitAll, perforce)}</T>
         </Button>
         {fixup ? (
@@ -2172,7 +2178,7 @@ function CommitPanel({ included }: { included: number }) {
               className={styles.pushButton}
               disabled={!canCommit || !!remoteBusy}
               onClick={() => void runner.run(true)}
-              title={`${tx(commitAndPushLabel(amend))} (⌥⌘↩)`}
+              title={`${tx(commitAndPushLabel(amend))} (${formatBinding(hostBinding("Alt+Meta+Enter"))})`}
             >
               <span>
                 <T>{commitAndPushLabel(amend)}</T>
