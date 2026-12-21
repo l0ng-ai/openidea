@@ -640,6 +640,15 @@ const EXTRA_PROPS: Record<string, NonNullable<Parameters<LRLanguage["configure"]
           : bracedIndent(cx),
     }),
   ],
+  // The stock grammar indents nothing inside `[ … ]`, `array( … )` and call arguments, so a
+  // multi-line array falls back to its statement's continuation indent.
+  PHP: [
+    indentNodeProp.add({
+      ArrayExpression: delimitedIndent({ closing: "]" }),
+      ValueList: delimitedIndent({ closing: ")" }),
+      ArgList: delimitedIndent({ closing: ")" }),
+    }),
+  ],
 };
 
 /** An annotation usage (`@Ann`, `@a.b.Ann(…)`, with an optional trailing comment), not `@interface`. */
