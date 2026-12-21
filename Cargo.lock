@@ -4886,6 +4886,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ide-ime"
+version = "0.1.62"
+dependencies = [
+ "windows",
+ "windows-core 0.62.2",
+]
+
+[[package]]
 name = "ide-index"
 version = "0.1.62"
 dependencies = [
@@ -7754,6 +7762,7 @@ dependencies = [
  "ide-fonts",
  "ide-host",
  "ide-http",
+ "ide-ime",
  "ide-jsonrpc",
  "ide-language",
  "ide-mcp",

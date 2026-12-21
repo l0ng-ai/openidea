@@ -17,6 +17,8 @@ mod dictation;
 #[cfg(target_os = "macos")]
 mod dock_menu;
 mod events;
+#[cfg(windows)]
+pub mod host_ime;
 mod jump_list;
 #[cfg(any(target_os = "linux", test))]
 mod linux_webkit;

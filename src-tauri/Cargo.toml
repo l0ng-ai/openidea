@@ -101,6 +101,7 @@ webkit2gtk = "3"
 webkit2gtk-sys = "3"
 
 [target.'cfg(windows)'.dependencies]
+ide-ime.workspace = true
 webview2-com = "0.39"
 windows-registry = "0.6"
 windows = { version = "0.62", features = [
