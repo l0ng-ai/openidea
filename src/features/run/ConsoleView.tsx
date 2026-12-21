@@ -30,7 +30,7 @@ import {
 } from "@/ui/consoleRules";
 import { notifications, useConsoleLinks, useConsoleRules, useOccurrenceNavigator } from "@/workbench/contributions";
 import type { ConsoleLine, ConsoleModel } from "./console";
-import { findOutputLinks, type OutputLink } from "./links";
+import { findOutputLinks, type FileTarget, type OutputLink } from "./links";
 import { debugConsoleUrl, findByName, openTarget, openUrl } from "./navigate";
 import { mergeSegmentLinks, segmentLine, type SegmentLink, type SegmentMark } from "./segments";
 import styles from "./Run.module.css";
@@ -60,12 +60,25 @@ const CURRENT_MARK_COLOR = "var(--bg-search-match-current)";
 /** A wheel gesture's events arrive closer together than this; a pause starts a new one. */
 const WHEEL_GESTURE_MS = 150;
 
+// Open lines mutate as output arrives. Reuse parsing across viewport scans and row renders.
+const parsed = new WeakMap<ConsoleLine, { text: string; links: OutputLink[]; frame?: FileTarget }>();
+function lineLinks(line: ConsoleLine) {
+  const cached = parsed.get(line);
+  if (cached?.text === line.text) return cached;
+  const links = line.kind === "system" ? [] : findOutputLinks(line.text);
+  const frame = links.find((l) => l.kind === "file" && l.target.resolve === "name" && l.target.className);
+  const result = { text: line.text, links, frame: frame?.kind === "file" ? frame.target : undefined };
+  parsed.set(line, result);
+  return result;
+}
+
 const Line = memo(
   function Line({
     line,
     marks,
     rules,
     pluginLinks,
+    library,
     cwd,
     module,
     container,
@@ -75,6 +88,7 @@ const Line = memo(
     marks?: readonly SegmentMark[];
     rules?: ConsoleRuleMatch;
     pluginLinks: readonly PluginConsoleLinkMatch[];
+    library: boolean;
     length: number;
     cwd: string;
     /** The run's owning module, which picks between same-named files of a multi-module build. */
@@ -86,21 +100,8 @@ const Line = memo(
   }) {
     // Not memoised: the open (last) line mutates in place; `memo` below re-renders on length changes only.
     const spans = rules ? styleSpans(line.spans, rules) : line.spans;
-    const outputLinks = useMemo(() => findOutputLinks(line.text), [line.text]);
+    const { links: outputLinks, frame } = lineLinks(line);
     const links = line.kind === "system" ? [] : mergeSegmentLinks(outputLinks, pluginLinks);
-    const frame = links.find((link) => link.kind === "file" && link.target.resolve === "name" && link.target.className);
-    const target = frame?.kind === "file" ? frame.target : undefined;
-    const [library, setLibrary] = useState<typeof target>();
-    useEffect(() => {
-      if (!target) return;
-      let active = true;
-      void findByName(target, module).then((path) => {
-        if (active) setLibrary(path ? undefined : target);
-      });
-      return () => {
-        active = false;
-      };
-    }, [target, module]);
     const segments = segmentLine(spans, links, marks);
     const activate = (e: MouseEvent, link: SegmentLink) => {
       e.preventDefault();
@@ -137,10 +138,10 @@ const Line = memo(
               title={seg.link.kind === "plugin" ? (seg.link.tooltip ?? undefined) : undefined}
               className={clsx(styles.link, seg.link.start === currentLink && styles.currentLink)}
               style={
-                seg.link === frame && !seg.mark
+                seg.link.kind === "file" && seg.link.target === frame && !seg.mark
                   ? {
                       ...style,
-                      color: library === target ? "var(--fg-muted)" : "var(--link)",
+                      color: library ? "var(--fg-muted)" : "var(--link)",
                       textDecorationColor: "currentColor",
                     }
                   : style
@@ -172,6 +173,7 @@ const Line = memo(
     a.length === b.length &&
     a.cwd === b.cwd &&
     a.module === b.module &&
+    a.library === b.library &&
     a.container === b.container &&
     a.marks === b.marks &&
     a.rules === b.rules &&
@@ -441,24 +443,6 @@ export interface ConsoleInput {
 /** Each Compare with Clipboard opens a diff tab of its own. */
 let clipboardDiffs = 0;
 
-// A multiline paste can also be a sequence of answers to an interactive program.
-function isConsoleLog(text: string): boolean {
-  if (
-    /==>[ \t]*(?:Preparing|Parameters):|\bPreparing:[ \t]*(?:select|insert|update|delete|with|call|merge)\b|\bParameters:[^\r\n]{0,256}(?:\(\w{1,64}\)|\bnull\b)/i.test(
-      text,
-    )
-  )
-    return true;
-  if (!text.includes("(") || !text.includes(":")) return false;
-  return text
-    .split(/\r\n?|\n/)
-    .some((line) =>
-      findOutputLinks(line).some(
-        (link) => link.kind === "file" && link.target.resolve === "name" && link.target.className,
-      ),
-    );
-}
-
 export interface ConsoleViewProps {
   model: ConsoleModel;
   version: number;
@@ -471,7 +455,6 @@ export interface ConsoleViewProps {
   module?: string | null;
   /** The Docker / Compose run target the run is in (`containerTarget`). */
   container?: string | null;
-  onPasteOutput?: (text: string) => void;
   onClear?: () => void;
   /** Set while the process accepts input. */
   input?: ConsoleInput;
@@ -495,7 +478,6 @@ export function ConsoleView({
   module,
   container,
   onClear,
-  onPasteOutput,
   input,
   findOpen: controlledFindOpen,
   onFindOpenChange,
@@ -948,17 +930,6 @@ export function ConsoleView({
         disabled: !selection,
         run: () => void writeClipboardText(selection).catch(() => undefined),
       },
-      ...(onPasteOutput
-        ? [
-            {
-              label: "Paste as Log",
-              run: () =>
-                void readClipboardPlainText().then(onPasteOutput, () => {
-                  notifications().notify({ group: "run", level: "info", title: "The clipboard could not be read" });
-                }),
-            },
-          ]
-        : []),
       { label: "Select All", shortcut: formatBinding(hostBinding("Meta+A")), run: selectAll },
       { label: "Copy All", run: () => void writeClipboardText(model.text()).catch(() => undefined) },
       { label: "Compare with Clipboard", icon: "diff", run: () => void compareWithClipboard(selection) },
@@ -1101,14 +1072,9 @@ export function ConsoleView({
   };
 
   const onPaste = (e: ClipboardEvent) => {
+    if (!input) return;
     const text = e.clipboardData.getData("text/plain");
     if (!text) return;
-    if (onPasteOutput && (!input || isConsoleLog(text))) {
-      e.preventDefault();
-      onPasteOutput(text);
-      return;
-    }
-    if (!input) return;
     e.preventDefault();
     const parts = (input.pending + text).replace(/\r\n?/g, "\n").split("\n");
     const rest = parts.pop() ?? "";
@@ -1162,6 +1128,32 @@ export function ConsoleView({
     );
 
   const items = virtualizer.getVirtualItems();
+  // One bounded batch for the viewport, shared by repeated frames and subsequent scrolls.
+  const cache = useMemo(() => ({ classes: new Map<string, boolean>(), busy: false }), [model, module]);
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    if (cache.busy) return;
+    const missing = new Map<string, FileTarget>();
+    for (const item of items) {
+      const row = rows[item.index];
+      const line = row?.kind === "line" && lines[row.index];
+      const target = line && lineLinks(line).frame;
+      if (target && target.className && !cache.classes.has(target.className)) missing.set(target.className, target);
+      if (missing.size === 8) break;
+    }
+    if (!missing.size) return;
+    cache.busy = true;
+    void Promise.all(
+      [...missing].map(async ([name, target]) => {
+        const path = await findByName(target, module);
+        return [name, !path] as const;
+      }),
+    ).then((results) => {
+      cache.busy = false;
+      for (const [name, library] of results) cache.classes.set(name, library);
+      setRevision((n) => n + 1);
+    });
+  }, [items, rows, lines, cache, module, version, revision]);
   return (
     <div className={styles.consoleWrap}>
       {/* A console whose find bar is not driven by a toolbar (a stack-trace tab, say) still
@@ -1341,6 +1333,7 @@ export function ConsoleView({
                   marks={marksByLine.get(row.index)}
                   rules={ruled}
                   pluginLinks={pluginLinks}
+                  library={cache.classes.get(lineLinks(line).frame?.className ?? "") === true}
                   length={line.text.length}
                   cwd={cwd}
                   module={module}

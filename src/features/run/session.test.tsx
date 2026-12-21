@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { setContext } from "@/platform/context";
-import type { RunConfig } from "@/platform/ipc";
+import { commands, type RunConfig } from "@/platform/ipc";
 import {
+  setConsoleLinks,
   useDebugRunSessions,
   providePluginTestSelector,
   provideNotificationService,
@@ -21,9 +22,10 @@ import { launchProduced } from "./contextRun";
 import {
   onRunExited,
   closeSessionTab,
-  resetRuns,
   clearConsole,
-  pasteConsoleOutput,
+  sendStdin,
+  setPendingInput,
+  resetRuns,
   runtime,
   startRun,
   debugSingleInstance,
@@ -362,7 +364,7 @@ describe("configuration chooser", () => {
 });
 
 describe("console input", () => {
-  function setup(pending = "", onPasteOutput?: (text: string) => void) {
+  function setup(pending = "") {
     const model = new ConsoleModel();
     model.append({ kind: "stdout", text: "Name: " });
     const input: ConsoleInput = { pending, onChange: vi.fn(), onSubmit: vi.fn(), onEof: vi.fn() };
@@ -375,7 +377,6 @@ describe("console input", () => {
         onFollowChange={() => undefined}
         cwd="/p"
         input={input}
-        onPasteOutput={onPasteOutput}
       />,
     );
     return { input, log: screen.getByRole("log") };
@@ -438,55 +439,111 @@ describe("console input", () => {
     expect(sink.value).toBe("");
   });
 
-  it("appends pasted JVM logs to output without submitting stdin", async () => {
-    const session = (await startRun(config("app", { kind: "spring-boot" })))!;
-    const model = runtime(session.id)!.console;
-    const input = { pending: "draft", onChange: vi.fn(), onSubmit: vi.fn(), onEof: vi.fn() };
-    const props = {
-      model,
-      input,
-      softWrap: false,
-      follow: true,
-      onFollowChange: vi.fn(),
-      cwd: "/p",
-      onPasteOutput: (text: string) => pasteConsoleOutput(session.id, text),
-    };
-    const { rerender } = render(<ConsoleView {...props} version={1} />);
+  it("sends pasted logs to stdin and applies stdout filters to the echo", async () => {
+    const app = config("app");
+    const session = (await startRun(app))!;
+    useRun.setState({ sessions: [running(session.id, app, 12)] });
+    const rt = runtime(session.id)!;
+    const stdin = vi.spyOn(commands, "runStdin").mockResolvedValue({ status: "ok", data: null });
     const lookup = vi
       .spyOn(navigate, "findByName")
-      .mockImplementation(async (target) => (target.path.endsWith("Foo.java") ? "/p/com/example/Foo.java" : null));
-    const text =
-      "Preparing: SELECT ?\r\nParameters: 1(Integer)\r\n at com.example.Foo.run(Foo.java:42)\r\n at org.lib.Bar.call(Bar.java:9)";
-    fireEvent.paste(screen.getByLabelText("Console input"), { clipboardData: { getData: () => text } });
-    rerender(<ConsoleView {...props} version={2} />);
-    expect(input.onSubmit).not.toHaveBeenCalled();
-    expect(input.onChange).not.toHaveBeenCalled();
-    expect(model.text()).toContain(text.replaceAll("\r", ""));
-    await waitFor(() => expect(screen.getByRole("link", { name: /Bar.java:9/ }).style.color).toBe("var(--fg-muted)"));
-    expect(screen.getByRole("link", { name: /Foo.java:42/ }).style.color).toBe("var(--link)");
-    lookup.mockRestore();
-    clearConsole(session.id);
-    expect(model.text()).toBe("");
+      .mockImplementation(async (target) =>
+        target.className === "com.example.Foo" ? "/p/com/example/Foo.java" : null,
+      );
+    setConsoleLinks("mybatis", [
+      {
+        pattern: "Preparing: SELECT",
+        command: "sql",
+        enabled: true,
+        ignoreCase: false,
+        argument: null,
+        tooltip: "Open SQL",
+        foreground: null,
+        styles: [],
+      },
+    ]);
+    try {
+      const props = {
+        model: rt.console,
+        softWrap: false,
+        follow: true,
+        onFollowChange: vi.fn(),
+        cwd: "/p",
+        module: "app",
+        input: {
+          pending: "",
+          onChange: (s: string) => setPendingInput(session.id, s),
+          onSubmit: (s: string) => void sendStdin(session.id, s),
+          onEof: vi.fn(),
+        },
+      };
+      const { rerender, unmount } = render(<ConsoleView {...props} version={1} />);
+      const lines = [
+        "Preparing: SELECT ?",
+        "Parameters: 1(Integer)",
+        " at com.example.Foo.run(Foo.java:42)",
+        " at org.lib.Bar.call(Bar.java:9)",
+        " at org.lib.Bar.run(Bar.java:10)",
+        "https://example.com/docs",
+      ];
+      fireEvent.paste(screen.getByLabelText("Console input"), {
+        clipboardData: { getData: () => [...lines, "draft"].join("\r\n") },
+      });
+      expect(stdin.mock.calls).toEqual(lines.map((line) => [12, line + "\n"]));
+      expect(rt.input).toBe("draft");
+      await waitFor(() => expect(rt.console.text()).toContain(lines.join("\n")));
+      rerender(<ConsoleView {...props} version={2} />);
+      expect(screen.getByTitle("Open SQL")).toHaveTextContent("Preparing: SELECT");
+      expect(screen.getByRole("link", { name: /example.com\/docs/ })).toHaveAttribute(
+        "href",
+        "https://example.com/docs",
+      );
+      await waitFor(() => expect(screen.getByRole("link", { name: /Bar.java:9/ }).style.color).toBe("var(--fg-muted)"));
+      expect(screen.getByRole("link", { name: /Foo.java:42/ }).style.color).toBe("var(--link)");
+      rt.console.append({ kind: "stderr", text: " at org.lib.Bar.run(Bar.java:11)\n" });
+      rerender(<ConsoleView {...props} version={3} />);
+      expect(screen.getByRole("link", { name: /Bar.java:11/ }).style.color).toBe("var(--fg-muted)");
+      expect(lookup).toHaveBeenCalledTimes(2);
+      rerender(<ConsoleView {...props} module="other" version={4} />);
+      await waitFor(() => expect(lookup).toHaveBeenCalledTimes(4));
+      expect(lookup).toHaveBeenLastCalledWith(expect.anything(), "other");
+      unmount();
+      await sendStdin(session.id, "queued");
+      clearConsole(session.id);
+      expect(rt.input).toBe("");
+      expect(rt.console.text()).toBe("");
+      expect(rt.queue).toHaveLength(0);
+    } finally {
+      stdin.mockRestore();
+      lookup.mockRestore();
+      setConsoleLinks("mybatis", []);
+    }
   });
 
-  it.each(["at com.example.Foo.run(Foo.java:42)", "==> Preparing: SELECT ?", "Parameters: 42(Integer)"])(
-    "routes %s to the log even from stdin",
-    (text) => {
-      const paste = vi.fn();
-      const { input } = setup("", paste);
-      fireEvent.paste(screen.getByLabelText("Console input"), { clipboardData: { getData: () => text } });
-      expect(paste).toHaveBeenCalledWith(text);
-      expect(input.onChange).not.toHaveBeenCalled();
-    },
-  );
-
-  it("keeps ordinary multiline input on stdin with log paste enabled", () => {
-    const paste = vi.fn();
-    const { input, log } = setup("x", paste);
-    fireEvent.paste(log, { clipboardData: { getData: () => "1\r\n2\nParameters: example" } });
-    expect(paste).not.toHaveBeenCalled();
-    expect(vi.mocked(input.onSubmit).mock.calls).toEqual([["x1"], ["2"]]);
-    expect(input.onChange).toHaveBeenLastCalledWith("Parameters: example");
+  it("limits project lookups to one batch while a stack trace streams in", async () => {
+    const model = new ConsoleModel();
+    for (let i = 0; i < 10; i++) model.append({ kind: "stdout", text: ` at example.Type${i}.run(Type${i}.java:1)\n` });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const lookup = vi.spyOn(navigate, "findByName").mockImplementation(async () => {
+      await gate;
+      return null;
+    });
+    try {
+      const props = { model, softWrap: false, follow: true, onFollowChange: vi.fn(), cwd: "/p" };
+      const { rerender } = render(<ConsoleView {...props} version={1} />);
+      await waitFor(() => expect(lookup).toHaveBeenCalledTimes(8));
+      model.append({ kind: "stdout", text: " at example.Type0.again(Type0.java:2)\n" });
+      rerender(<ConsoleView {...props} version={2} />);
+      expect(lookup).toHaveBeenCalledTimes(8);
+      release();
+      await waitFor(() => expect(lookup).toHaveBeenCalledTimes(10));
+    } finally {
+      release();
+      lookup.mockRestore();
+    }
   });
 
   it("sends the complete lines of a paste and keeps the rest pending", () => {

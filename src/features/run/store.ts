@@ -2410,25 +2410,16 @@ export async function closeStdin(sessionId: string): Promise<void> {
   }
 }
 
-export function pasteConsoleOutput(sessionId: string, text: string) {
-  const rt = runtimes.get(sessionId);
-  if (!rt || !text) return;
-  flush(sessionId);
-  // Keep pasted logs out of stdin and process-specific protocol decoders.
-  const normalized = text.replace(/\r\n?/g, "\n");
-  const prefix = rt.console.openLine && !normalized.startsWith("\n") ? "\n" : "";
-  const chunk = prefix + normalized + (normalized.endsWith("\n") ? "" : "\n");
-  rt.console.append({ kind: "stdout", text: chunk });
-  for (const listener of rt.outputListeners) listener("stdout", chunk);
-  bump(sessionId);
-}
-
 export function clearConsole(sessionId: string) {
   const rt = runtimes.get(sessionId);
-  rt?.console.clear();
-  rt?.terminal?.clear();
+  if (!rt) return;
+  // Drain queued echoes before clearing so the next animation frame cannot restore them.
+  flush(sessionId);
+  rt.input = "";
+  rt.console.clear();
+  rt.terminal?.clear();
   // A selected test shows its own captured output, so that goes too (as in IDEA).
-  rt?.tests?.clearOutput();
+  rt.tests?.clearOutput();
   bump(sessionId);
 }
 
