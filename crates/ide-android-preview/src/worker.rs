@@ -496,7 +496,7 @@ impl PreviewWorker {
             Ok(RoundTrip::WorkerError(msg)) => {
                 let _ = std::fs::remove_file(tmp_png);
                 self.state.lock().running = Some(running);
-                return Err(IdeError::internal(msg));
+                return Err(IdeError::internal(enrich_preview_error(&msg)));
             }
             Err(err) => {
                 let _ = std::fs::remove_file(tmp_png);
@@ -775,6 +775,68 @@ fn path_strings(paths: &[PathBuf]) -> Vec<String> {
     paths.iter().map(|p| p.to_string_lossy().into_owned()).collect()
 }
 
+/// Prepends a concise, actionable hint for common Compose/layoutlib preview failures while
+/// preserving the full original error message for the expandable error banner.
+pub fn enrich_preview_error(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains("MISSING_UI_TOOLING") {
+        return trimmed.to_owned();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let hint = if lower.contains("renderinterruptedexception") || lower.contains("possible infinite loop") {
+        Some(
+            "Preview timed out due to a possible infinite loop or unbounded recomposition. Check loops, recursion, or state writes during composition.",
+        )
+    } else if lower.contains("activityresultregistryowner") || lower.contains("rememberlauncherforactivityresult") {
+        Some(
+            "`rememberLauncherForActivityResult` is unavailable in Preview. Guard it with `LocalInspectionMode.current` or pass a callback parameter.",
+        )
+    } else if lower.contains("viewmodelstoreowner")
+        || lower.contains("hiltviewmodel")
+        || lower.contains("koinviewmodel")
+        || lower.contains("cannot create an instance of class")
+    {
+        Some(
+            "ViewModel / DI creation is not supported directly in Preview. Pass plain UI state and event lambdas into a stateless composable instead.",
+        )
+    } else if lower.contains("compositionlocal")
+        || lower.contains("no local")
+        || (lower.contains("not present") && lower.contains("local"))
+    {
+        Some(
+            "A required `CompositionLocal` is missing in Preview. Provide it via `CompositionLocalProvider(...)` or guard with `LocalInspectionMode.current`.",
+        )
+    } else if lower.contains("getsystemservice")
+        || lower.contains("sqlite")
+        || lower.contains("roomdatabase")
+        || lower.contains("datastore")
+        || lower.contains("sharedpreferences")
+        || lower.contains("contentresolver")
+    {
+        Some(
+            "Preview sandbox cannot access Android system services or local storage. Guard with `LocalInspectionMode.current` or pass fake preview data.",
+        )
+    } else if lower.contains("nosuchmethoderror")
+        || lower.contains("nosuchfielderror")
+        || lower.contains("noclassdeffounderror")
+        || lower.contains("classnotfoundexception")
+    {
+        Some(
+            "Classpath or library version mismatch while loading preview classes. Trigger a full preview rebuild or check Compose/Kotlin dependency versions.",
+        )
+    } else if lower.contains("inflateexception") {
+        Some(
+            "Failed to inflate XML layout or custom view. Check custom view constructors and guard runtime-only logic with `isInEditMode`.",
+        )
+    } else {
+        None
+    };
+    match hint {
+        Some(h) => format!("{h}\n{trimmed}"),
+        None => trimmed.to_owned(),
+    }
+}
+
 fn format_worker_err(prefix: &str, detail: &str, stderr_tail: &str) -> String {
     if stderr_tail.trim().is_empty() {
         format!("{prefix}: {detail}")
@@ -827,6 +889,23 @@ fn process_rss_mb(pid: u32) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enriches_common_preview_errors_with_actionable_hints() {
+        let loop_err = enrich_preview_error("RenderInterruptedException: Preview render timed out");
+        assert!(loop_err.contains("infinite loop"));
+        assert!(loop_err.contains("RenderInterruptedException"));
+
+        let vm_err = enrich_preview_error("java.lang.IllegalStateException: No ViewModelStoreOwner was provided");
+        assert!(vm_err.contains("stateless composable"));
+
+        let launcher_err =
+            enrich_preview_error("No ActivityResultRegistryOwner was provided via LocalActivityResultRegistryOwner");
+        assert!(launcher_err.contains("rememberLauncherForActivityResult"));
+
+        let plain = enrich_preview_error("Something completely custom");
+        assert_eq!(plain, "Something completely custom");
+    }
 
     #[test]
     fn restart_limiter_allows_three_failures_per_five_minutes_then_blocks() {

@@ -58,6 +58,14 @@ pub enum LogLevel {
     Error,
 }
 
+/// Whether the IDE window is light or dark, from [`crate::host::appearance`] (API 1.26).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Appearance {
+    #[default]
+    Light,
+    Dark,
+}
+
 /// Severity of [`crate::host::notify`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotificationLevel {

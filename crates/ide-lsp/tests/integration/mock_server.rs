@@ -1751,6 +1751,41 @@ async fn full_sync_and_desync_recovery() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn java_static_methods_supplement_only_missing_method_proposals() {
+    let mut caps = incremental_caps();
+    caps["completionProvider"] = json!({});
+    caps["executeCommandProvider"] = json!({"commands": ["openidea.java.staticMethods"]});
+    let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
+    let (doc, _) = h.open("A.java", "Collectors.to");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let server = h.launcher.state("jdtls");
+    server.respond("textDocument/completion", json!([{"label":"var","kind":15}]));
+    server.respond(
+        "workspace/executeCommand",
+        json!([{
+            "label":"toList", "kind":2,
+            "additionalTextEdits":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},
+                                    "newText":"import java.util.stream.Collectors;\n"}]
+        }]),
+    );
+    let list = h.mgr.completion(doc, Pos::new(0, 13), None, Default::default()).await.unwrap();
+    assert!(list.items.iter().any(|i| i.label == "var"));
+    assert!(list.items.iter().any(|i| i.label == "toList" && i.additional_edits.len() == 1));
+    server.respond("textDocument/completion", json!([{"label":"toSet","kind":2}]));
+    let list = h.mgr.completion(doc, Pos::new(0, 11), None, Default::default()).await.unwrap();
+    assert_eq!(list.items.len(), 1);
+    assert_eq!(list.items[0].label, "toSet");
+    assert_eq!(
+        server
+            .requested("workspace/executeCommand")
+            .iter()
+            .filter(|p| p["command"] == "openidea.java.staticMethods")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn completion_mapping_merge_and_resolve() {
     let h = harness(&[("a", incremental_caps()), ("b", json!({ "textDocumentSync": 2, "completionProvider": {} }))]);
     let (doc, _) = h.open("a.mk", "let x = foo.ba");

@@ -889,6 +889,8 @@ pub trait HostApi: Send + Sync {
     -> Result<(), HostError>;
     /// The IDE's UI language as a BCP 47 tag.
     fn locale(&self) -> String;
+    /// The active window theme's light/dark appearance (API 1.26).
+    fn appearance(&self) -> crate::Appearance;
     /// HTTP Client environment selected in `client`'s window for `path`, or selected there last.
     fn http_environment(&self, _client: Option<&str>, _path: Option<&str>) -> Option<String> {
         None

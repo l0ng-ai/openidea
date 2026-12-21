@@ -109,6 +109,7 @@
   flex: 1;
   min-height: 0;
   min-width: 0;
+  container-type: size;
   overflow: auto;
   display: flex;
   flex-direction: column;
@@ -169,7 +170,7 @@
 .previewImage {
   display: block;
   max-width: 100%;
-  max-height: calc(100vh - 220px);
+  max-height: max(120px, calc(100cqh - 44px));
   width: auto;
   height: auto;
   border-radius: var(--radius-small);
@@ -278,6 +279,26 @@
   min-width: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.errorBannerTextCollapsed {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.errorBannerTextExpanded {
+  max-height: 240px;
+  overflow: auto;
+}
+
+.errorBannerActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  flex-shrink: 0;
 }
 
 .diagnostics {

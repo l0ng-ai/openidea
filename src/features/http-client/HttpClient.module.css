@@ -38,6 +38,7 @@
   align-items: center;
   gap: var(--space-1);
   height: var(--h-header);
+  min-width: 0;
   padding: 0 8px;
   background: var(--bg-editor);
   border-bottom: 1px solid var(--border);
@@ -47,6 +48,18 @@
 }
 .toolbarLabel {
   margin-left: 8px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.sourceSelect {
+  max-width: 280px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.envSelect {
+  max-width: 180px;
+  min-width: 0;
+  flex: 0 1 auto;
 }
 
 /* Tool window. */
