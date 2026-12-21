@@ -1,6 +1,6 @@
-//! Settings › Appearance › App icon: a custom icon for the running app (Dock, windows, tray). On macOS
-//! nothing the OS reads from disk changes, so the installed icon is back while the app is closed. On
-//! Windows this user's shortcuts and Explorer menu entries show it too (see `shortcuts`).
+//! Settings › Appearance › App icon: a custom icon for the app (Dock, taskbar, windows, tray). The
+//! installed app never changes. While the app is closed, a Dock tile plug-in (`dock-tile/`) shows it on
+//! macOS, and this user's shortcuts and Explorer menu entries do on Windows (see `shortcuts`).
 //!
 //! The settings page renders the chosen SVG once; the images are stored here, so a launch shows the
 //! icon before any page loads.
@@ -155,6 +155,8 @@ pub fn set(app: &AppHandle, images: Option<&[String]>) -> IdeResult<()> {
         #[cfg(windows)]
         update_shortcuts(&state.file, icon.as_deref());
     }
+    #[cfg(target_os = "macos")]
+    native::show_in_dock_tile(&app.config().identifier);
     let handle = app.clone();
     app.run_on_main_thread(move || {
         let icon = current(&handle);
@@ -188,6 +190,15 @@ mod native {
     }
 
     pub fn show_in_window(_window: &tauri::Window, _icon: Option<&Icon>) {}
+
+    /// Tells the Dock tile plug-in to read the stored icon again.
+    pub fn show_in_dock_tile(identifier: &str) {
+        let name = objc2_foundation::NSString::from_str(&format!("{identifier}.app-icon"));
+        // SAFETY: a notification without object or user info.
+        unsafe {
+            objc2_foundation::NSDistributedNotificationCenter::defaultCenter().postNotificationName_object(&name, None)
+        };
+    }
 }
 
 #[cfg(windows)]
