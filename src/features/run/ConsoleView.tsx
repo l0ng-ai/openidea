@@ -31,7 +31,7 @@ import {
 import { notifications, useConsoleLinks, useConsoleRules, useOccurrenceNavigator } from "@/workbench/contributions";
 import type { ConsoleLine, ConsoleModel } from "./console";
 import { findOutputLinks, type OutputLink } from "./links";
-import { debugConsoleUrl, openTarget, openUrl } from "./navigate";
+import { debugConsoleUrl, findByName, openTarget, openUrl } from "./navigate";
 import { mergeSegmentLinks, segmentLine, type SegmentLink, type SegmentMark } from "./segments";
 import styles from "./Run.module.css";
 import { useConsoleSelection } from "@/ui/useConsoleSelection";
@@ -86,7 +86,21 @@ const Line = memo(
   }) {
     // Not memoised: the open (last) line mutates in place; `memo` below re-renders on length changes only.
     const spans = rules ? styleSpans(line.spans, rules) : line.spans;
-    const links = line.kind === "system" ? [] : mergeSegmentLinks(findOutputLinks(line.text), pluginLinks);
+    const outputLinks = useMemo(() => findOutputLinks(line.text), [line.text]);
+    const links = line.kind === "system" ? [] : mergeSegmentLinks(outputLinks, pluginLinks);
+    const frame = links.find((link) => link.kind === "file" && link.target.resolve === "name" && link.target.className);
+    const target = frame?.kind === "file" ? frame.target : undefined;
+    const [library, setLibrary] = useState<typeof target>();
+    useEffect(() => {
+      if (!target) return;
+      let active = true;
+      void findByName(target, module).then((path) => {
+        if (active) setLibrary(path ? undefined : target);
+      });
+      return () => {
+        active = false;
+      };
+    }, [target, module]);
     const segments = segmentLine(spans, links, marks);
     const activate = (e: MouseEvent, link: SegmentLink) => {
       e.preventDefault();
@@ -122,7 +136,15 @@ const Line = memo(
               href={seg.link.kind === "url" ? seg.link.url : undefined}
               title={seg.link.kind === "plugin" ? (seg.link.tooltip ?? undefined) : undefined}
               className={clsx(styles.link, seg.link.start === currentLink && styles.currentLink)}
-              style={style}
+              style={
+                seg.link === frame && !seg.mark
+                  ? {
+                      ...style,
+                      color: library === target ? "var(--fg-muted)" : "var(--link)",
+                      textDecorationColor: "currentColor",
+                    }
+                  : style
+              }
               onClick={(e) => activate(e, seg.link!)}
               role="link"
               tabIndex={-1}
@@ -431,6 +453,7 @@ export interface ConsoleViewProps {
   module?: string | null;
   /** The Docker / Compose run target the run is in (`containerTarget`). */
   container?: string | null;
+  onPasteOutput?: (text: string) => void;
   onClear?: () => void;
   /** Set while the process accepts input. */
   input?: ConsoleInput;
@@ -454,6 +477,7 @@ export function ConsoleView({
   module,
   container,
   onClear,
+  onPasteOutput,
   input,
   findOpen: controlledFindOpen,
   onFindOpenChange,
@@ -906,6 +930,18 @@ export function ConsoleView({
         disabled: !selection,
         run: () => void writeClipboardText(selection).catch(() => undefined),
       },
+      ...(onPasteOutput
+        ? [
+            {
+              label: "Paste",
+              shortcut: formatBinding(hostBinding("Meta+V")),
+              run: () =>
+                void readClipboardPlainText().then(onPasteOutput, () => {
+                  notifications().notify({ group: "run", level: "info", title: "The clipboard could not be read" });
+                }),
+            },
+          ]
+        : []),
       { label: "Select All", shortcut: formatBinding(hostBinding("Meta+A")), run: selectAll },
       { label: "Copy All", run: () => void writeClipboardText(model.text()).catch(() => undefined) },
       { label: "Compare with Clipboard", icon: "diff", run: () => void compareWithClipboard(selection) },
@@ -1048,9 +1084,17 @@ export function ConsoleView({
   };
 
   const onPaste = (e: ClipboardEvent) => {
-    if (!input) return;
     const text = e.clipboardData.getData("text/plain");
     if (!text) return;
+    if (
+      onPasteOutput &&
+      (e.target !== sinkRef.current || /[\r\n]/.test(text) || /\.java:\d+\)|Preparing:|Parameters:/.test(text))
+    ) {
+      e.preventDefault();
+      onPasteOutput(text);
+      return;
+    }
+    if (!input) return;
     e.preventDefault();
     const parts = (input.pending + text).replace(/\r\n?/g, "\n").split("\n");
     const rest = parts.pop() ?? "";

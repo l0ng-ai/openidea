@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import type { RunConfig } from "@/platform/ipc";
@@ -22,6 +22,8 @@ import {
   onRunExited,
   closeSessionTab,
   resetRuns,
+  clearConsole,
+  pasteConsoleOutput,
   runtime,
   startRun,
   debugSingleInstance,
@@ -433,6 +435,37 @@ describe("console input", () => {
     fireEvent.input(sink);
     expect(input.onChange).toHaveBeenLastCalledWith("好");
     expect(sink.value).toBe("");
+  });
+
+  it("appends pasted JVM logs to output without submitting stdin", async () => {
+    const session = (await startRun(config("app", { kind: "spring-boot" })))!;
+    const model = runtime(session.id)!.console;
+    const input = { pending: "draft", onChange: vi.fn(), onSubmit: vi.fn(), onEof: vi.fn() };
+    const props = {
+      model,
+      input,
+      softWrap: false,
+      follow: true,
+      onFollowChange: vi.fn(),
+      cwd: "/p",
+      onPasteOutput: (text: string) => pasteConsoleOutput(session.id, text),
+    };
+    const { rerender } = render(<ConsoleView {...props} version={1} />);
+    const lookup = vi
+      .spyOn(navigate, "findByName")
+      .mockImplementation(async (target) => (target.path.endsWith("Foo.java") ? "/p/com/example/Foo.java" : null));
+    const text =
+      "Preparing: SELECT ?\r\nParameters: 1(Integer)\r\n at com.example.Foo.run(Foo.java:42)\r\n at org.lib.Bar.call(Bar.java:9)";
+    fireEvent.paste(screen.getByLabelText("Console input"), { clipboardData: { getData: () => text } });
+    rerender(<ConsoleView {...props} version={2} />);
+    expect(input.onSubmit).not.toHaveBeenCalled();
+    expect(input.onChange).not.toHaveBeenCalled();
+    expect(model.text()).toContain(text.replaceAll("\r", ""));
+    await waitFor(() => expect(screen.getByRole("link", { name: /Bar.java:9/ }).style.color).toBe("var(--fg-muted)"));
+    expect(screen.getByRole("link", { name: /Foo.java:42/ }).style.color).toBe("var(--link)");
+    lookup.mockRestore();
+    clearConsole(session.id);
+    expect(model.text()).toBe("");
   });
 
   it("sends the complete lines of a paste and keeps the rest pending", () => {

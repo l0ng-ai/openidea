@@ -31,6 +31,7 @@ import {
   canRunSelectedTests,
   canUpdateSnapshots,
   clearConsole,
+  pasteConsoleOutput,
   closeStdin,
   debugSession,
   failedTests,
@@ -340,6 +341,7 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
               module={session.config.module}
               container={container}
               onClear={() => clearConsole(session.id)}
+              onPasteOutput={testModel ? undefined : (text) => pasteConsoleOutput(session.id, text)}
               // A test run's Previous / Next Occurrence go through its failed tests.
               occurrences={rt.tests ? undefined : showLifecycle ? "run" : SERVICES_WINDOW}
               levels={levels}

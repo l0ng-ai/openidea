@@ -2410,6 +2410,19 @@ export async function closeStdin(sessionId: string): Promise<void> {
   }
 }
 
+export function pasteConsoleOutput(sessionId: string, text: string) {
+  const rt = runtimes.get(sessionId);
+  if (!rt || !text) return;
+  flush(sessionId);
+  // Keep pasted logs out of stdin and process-specific protocol decoders.
+  const normalized = text.replace(/\r\n?/g, "\n");
+  const prefix = rt.console.openLine && !normalized.startsWith("\n") ? "\n" : "";
+  const chunk = prefix + normalized + (normalized.endsWith("\n") ? "" : "\n");
+  rt.console.append({ kind: "stdout", text: chunk });
+  for (const listener of rt.outputListeners) listener("stdout", chunk);
+  bump(sessionId);
+}
+
 export function clearConsole(sessionId: string) {
   const rt = runtimes.get(sessionId);
   rt?.console.clear();
