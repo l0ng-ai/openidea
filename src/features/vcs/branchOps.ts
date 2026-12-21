@@ -379,6 +379,33 @@ export async function newBranch(from?: BranchSource, repo = currentRepo(), prese
 
 const ALL_BRANCH_REPOS = "*";
 
+async function suggestedBranchName(
+  from: BranchSource | undefined,
+  repo: string | null,
+  branches: readonly Branch[],
+  current: string | null | undefined,
+): Promise<string> {
+  if (!from) return current ?? "";
+  if (typeof from !== "string") {
+    if ("tag" in from) return `${from.tag}-copy`;
+    if (from.remote) return splitTracked(from.name, await configuredRemoteNames(repo)).branch;
+    return `${from.name}-copy`;
+  }
+
+  // Git Log passes a commit id. Use a unique branch at that tip, falling back to
+  // the repository's current branch for older commits or ambiguous names.
+  const tips = branches.filter((b) => b.commit === from && !(b.remote && b.name.endsWith("/HEAD")));
+  const local = tips.filter((b) => !b.remote);
+  let name = current;
+  if (local.length === 1) name = local[0]!.name;
+  else if (!local.length && tips.length) {
+    const remotes = await configuredRemoteNames(repo);
+    const names = new Set(tips.map((b) => splitTracked(b.name, remotes).branch));
+    if (names.size === 1) [name] = names;
+  }
+  return name ? `${name}-copy` : "";
+}
+
 async function createBranch(
   roots: readonly (string | null)[],
   from?: BranchSource,
@@ -412,19 +439,10 @@ async function createBranch(
   if (!scopes || useProject.getState().project !== project) return;
   const multipleRoots = roots.length > 1;
   const seedRepo = initialRepo ?? (roots.includes(state.repo) ? state.repo : roots[0]!);
+  const seedBranches = scopes.find(({ repo }) => repo === seedRepo)?.branches ?? [];
   const knownHead = head(seedRepo);
-  const currentBranch =
-    knownHead === undefined
-      ? scopes.find(({ repo }) => repo === seedRepo)?.branches.find((branch) => branch.current)?.name
-      : knownHead;
-  const suggestion =
-    typeof from === "object" && "remote" in from
-      ? from.remote
-        ? splitTracked(from.name, await configuredRemoteNames(seedRepo)).branch
-        : from.name
-      : sourceName
-        ? `${sourceName}-copy`
-        : (currentBranch ?? "");
+  const currentBranch = knownHead === undefined ? seedBranches.find((branch) => branch.current)?.name : knownHead;
+  const suggestion = preset?.suggestedName ?? (await suggestedBranchName(from, seedRepo, seedBranches, currentBranch));
   if (useProject.getState().project !== project) return;
   const inScope = (scope?: string) =>
     scopes.filter(({ repo }) => !scope || scope === ALL_BRANCH_REPOS || repo === scope);
@@ -435,7 +453,7 @@ async function createBranch(
     label: "New branch name:",
     labelPlacement: "inline",
     // Kept even when that branch exists (the current one always does): the user edits it.
-    initial: preset?.suggestedName ?? suggestion,
+    initial: suggestion,
     prefixes: (scope) => (scope && scope !== ALL_BRANCH_REPOS ? (repoPrefixes.get(scope) ?? []) : allPrefixes),
     scope: multipleRoots
       ? {

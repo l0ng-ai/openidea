@@ -95,6 +95,21 @@ test("opens a commit's branch menu and acts in its linked repository", async ({ 
     .toMatchObject([{ repo: "/dev/acme-web", name: "test-branch", start: "refs/remotes/origin/dev", checkout: true }]);
 });
 
+test("New Branch on a commit suggests the linked repository's branch and keeps the selected commit", async ({
+  workbench: page,
+}) => {
+  await openGitLog(page);
+  await page.getByRole("option", { name: /Linked repository commit/ }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: /^New Branch…/ }).click();
+  const dialog = page.getByRole("dialog", { name: /Create New Branch from/ });
+  const input = dialog.getByRole("textbox", { name: "New branch name:" });
+  expect(await input.inputValue()).toBe("release-copy");
+  await dialog.getByRole("button", { name: "Create", exact: true }).click();
+  await expect
+    .poll(() => ipcCalls(page, "vcs_create_branch"))
+    .toMatchObject([{ repo: "/dev/acme-web", name: "release-copy", start: "1".repeat(40) }]);
+});
+
 test("checks out either a local branch or the detached revision from a commit", async ({ workbench: page }) => {
   await openGitLog(page);
   const linked = page.getByRole("option", { name: /Linked repository commit/ });
