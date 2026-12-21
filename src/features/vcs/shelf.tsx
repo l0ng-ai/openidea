@@ -21,6 +21,7 @@ import { setContext } from "@/platform/context";
 import { shortcutLabel } from "@/platform/keymap";
 import { diffInput, openDiff, openVcsDiff, withChain, workingDiffData, type DiffData } from "./diffInput";
 import { useDiffSource } from "./diffSource";
+import { deleteShortcut, isDeleteStroke } from "./deleteKey";
 import { showCreatePatchForShelf } from "./patches";
 import { executeAction } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
@@ -773,7 +774,14 @@ function shelfMenu(node: ShelfNode, canCompare: boolean) {
       disabled: !!node.file || !!node.directory,
       run: action("vcs.shelf.rename"),
     },
-    { label: "Delete…", icon: "trash", danger: true, disabled: !available, run: action("vcs.shelf.delete") },
+    {
+      label: "Delete…",
+      icon: "trash",
+      danger: true,
+      shortcut: deleteShortcut(),
+      disabled: !available,
+      run: action("vcs.shelf.delete"),
+    },
   ];
 }
 
@@ -986,8 +994,10 @@ export function ShelfPanel() {
       ref={panelRef}
       data-shelf-panel
       onKeyDown={(e) => {
-        if (e.defaultPrevented || e.altKey || e.ctrlKey || !current) return;
-        if (e.key !== "Delete" && !(e.key === "Backspace" && e.metaKey)) return;
+        // The keys it always took stay for keymaps whose project.delete lacks them (VS Code, Eclipse on macOS).
+        const own =
+          !e.altKey && !e.ctrlKey && !e.repeat && (e.key === "Delete" || (e.key === "Backspace" && e.metaKey));
+        if (e.defaultPrevented || !current || !(own || isDeleteStroke(e.nativeEvent))) return;
         // Only the tree's selection; the diff preview and toolbar keep their own keys.
         if (!(e.target instanceof Element) || !e.target.closest('[role="tree"]')) return;
         e.preventDefault();
