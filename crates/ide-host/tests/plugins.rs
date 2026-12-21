@@ -877,6 +877,162 @@ fn plugin_processes_end_with_their_owner() {
     }
 }
 
+fn begin_detached(f: &Fixture, key: &str) -> String {
+    let result = f.run("timers", "begin-task", Some(key)).unwrap().unwrap();
+    let budget: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert!(budget["interrupt_ms"].as_u64().unwrap() <= 5000, "{result}");
+    let events = f.take_events();
+    assert!(!events.iter().any(|(_, e)| matches!(e, PluginEvent::TaskEnded { .. })));
+    events
+        .into_iter()
+        .find_map(|(window, event)| match event {
+            PluginEvent::TaskStarted { task_id, title, cancellable, .. } => {
+                assert_eq!(window.as_deref(), Some("main"));
+                assert!(cancellable);
+                assert_eq!(title, "Build");
+                Some(task_id)
+            }
+            _ => None,
+        })
+        .expect("the task stays visible after the command returns")
+}
+
+#[test]
+fn detached_task_reports_from_a_timer_and_ends_in_its_original_window() {
+    let f = fixture(Limits::default());
+    f.install(&sample("timers"));
+    let id = begin_detached(&f, "build");
+    f.run("timers", "schedule", Some("build 300")).unwrap();
+    f.host.flush_events_at(Instant::now() + Duration::from_secs(1));
+    assert!(f.host.wait_events(Duration::from_secs(5)));
+    assert!(f.take_events().iter().any(|(window, e)| window.as_deref() == Some("main")
+        && matches!(e, PluginEvent::TaskProgress { task_id, done: 1, total: Some(2), message: Some(m), .. }
+            if task_id == &id && m == "Building")));
+
+    let other = Invocation { client: Some("other".into()), ..f.inv() };
+    let result = f.host.run_command("timers", "check-task", Some("build"), other.clone()).unwrap().unwrap();
+    let state: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(state["cancelled"], false);
+    assert!(state["budget"]["interrupt_ms"].as_u64().unwrap() <= 5000, "{result}");
+    f.host.run_command("timers", "end-task", Some("build"), other).unwrap();
+    let events = f.take_events();
+    assert!(events.iter().any(|(window, e)| window.as_deref() == Some("main")
+        && matches!(e, PluginEvent::TaskProgress { task_id, done: 2, .. } if task_id == &id)));
+    assert!(events.iter().any(|(window, e)| window.as_deref() == Some("main")
+        && matches!(e, PluginEvent::TaskEnded { task_id, .. } if task_id == &id)));
+    assert!(!f.host.cancel_task("main", &id));
+}
+
+#[test]
+fn detached_task_pins_the_instance_until_cancelled_even_if_the_plugin_keeps_the_handle() {
+    let f = fixture(Limits { idle_timeout: Some(Duration::ZERO), ..Limits::default() });
+    f.install(&sample("timers"));
+    #[cfg(unix)]
+    {
+        f.host.set_capability("timers", "process:cat", true).unwrap();
+        f.run("timers", "start-child", None).unwrap();
+    }
+    let id = begin_detached(&f, "build");
+    assert!(!f.host.cancel_task("other", &id));
+    f.host.tick();
+    assert_eq!(f.status("timers"), PluginStatus::Active);
+    #[cfg(unix)]
+    f.run("timers", "check-child", None).unwrap();
+    assert!(f.host.cancel_task("main", &id));
+    assert!(f.host.cancel_task("main", &id));
+    assert_eq!(f.run("timers", "fired", None).unwrap().as_deref(), Some(r#"["build"]"#));
+    let result = f.run("timers", "check-task", Some("build")).unwrap().unwrap();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&result).unwrap()["cancelled"], true);
+    assert!(eventually(|| {
+        f.host.tick();
+        f.status("timers") == PluginStatus::Inactive
+    }));
+    assert!(eventually(|| f
+        .events
+        .lock()
+        .iter()
+        .any(|(_, e)| matches!(e, PluginEvent::TaskEnded { task_id, .. } if task_id == &id))));
+}
+
+#[test]
+fn detached_task_ids_and_cancellation_are_private_to_each_plugin() {
+    let f = fixture(Limits::default());
+    f.install(&sample("timers"));
+    let id = begin_detached(&f, "build");
+    let copy = f._tmp.path().join("other");
+    copy_dir(&sample("timers"), &copy);
+    let manifest = copy.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap().replacen("timers", "other", 1);
+    std::fs::write(&manifest, &text).unwrap();
+    f.install(&copy);
+    f.run("other", "begin-task", Some("build")).unwrap();
+    assert!(f.host.cancel_task("main", &id));
+    assert_eq!(f.run("timers", "fired", None).unwrap().as_deref(), Some(r#"["build"]"#));
+    assert_eq!(f.run("other", "fired", None).unwrap(), None);
+    let result = f.run("other", "check-task", Some("build")).unwrap().unwrap();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&result).unwrap()["cancelled"], false);
+}
+
+#[test]
+fn detached_task_ids_are_bounded_per_plugin_and_reusable_after_drop() {
+    let f = fixture(Limits::default());
+    f.install(&sample("timers"));
+    assert!(f.host.run_command("timers", "begin-task", Some("a"), Invocation::default()).is_err());
+    for key in ["", &"界".repeat(43)] {
+        assert!(f.run("timers", "begin-task", Some(key)).unwrap_err().contains("128"));
+    }
+    let id = begin_detached(&f, "build");
+    assert!(f.host.cancel_task("main", &id));
+    assert!(f.run("timers", "begin-task", Some("build")).unwrap_err().contains("already"));
+    for key in ["b", "c", &"d".repeat(128)] {
+        begin_detached(&f, key);
+    }
+    assert!(f.run("timers", "begin-task", Some("fifth")).unwrap_err().contains("four"));
+    f.run("timers", "end-task", Some("build")).unwrap();
+    f.take_events();
+    assert_ne!(begin_detached(&f, "build"), id);
+}
+
+#[test]
+fn detached_tasks_end_on_window_close_reload_disable_and_traps() {
+    for reason in ["close", "reload", "disable", "trap"] {
+        let f = fixture(Limits { fuel: 250_000, ..Limits::default() });
+        f.install(&sample("timers"));
+        let id = begin_detached(&f, "build");
+        match reason {
+            "close" => {
+                f.host.forget_client("other");
+                assert!(!f.events.lock().iter().any(|(_, e)| matches!(e, PluginEvent::TaskEnded { .. })));
+                f.host.forget_client("main");
+                f.host.reopen_client("main");
+                let result = f.run("timers", "check-task", Some("build")).unwrap().unwrap();
+                assert_eq!(serde_json::from_str::<serde_json::Value>(&result).unwrap()["cancelled"], true);
+            }
+            "reload" => {
+                f.host.reload("timers").unwrap();
+            }
+            "disable" => {
+                f.host.set_enabled("timers", false).unwrap();
+                f.host.set_enabled("timers", true).unwrap();
+            }
+            _ => {
+                // Neither reporting nor polling a detached task can refill CPU fuel.
+                let error = f.run("timers", "spin-task", Some("build")).unwrap_err();
+                assert!(error.contains("exceeded its CPU budget (250000 fuel per call)"), "{error}");
+            }
+        }
+        assert!(
+            eventually(|| f
+                .events
+                .lock()
+                .iter()
+                .any(|(_, e)| matches!(e, PluginEvent::TaskEnded { task_id, .. } if task_id == &id))),
+            "{reason}"
+        );
+        assert!(!f.host.cancel_task("main", &id));
+    }
+}
+
 /// A task that keeps reporting progress is still working: each report renews
 /// the background budget, so the call outlives the 400 ms it began with. A task
 /// that goes quiet is still cut off (see `tasks_that_stop_reporting_are_cut_off`).
@@ -4154,6 +4310,76 @@ fn pick_at_fixture_anchors_the_prompt_and_returns_the_chosen_key() {
         }
     );
     assert_eq!(result.unwrap().as_deref(), Some("C:/work/a.txt:b"));
+}
+
+#[test]
+fn search_picker_uses_one_component_call_and_only_its_own_window() {
+    let f = fixture(Limits::default());
+    f.install(&sample("pick-at"));
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    for dismiss in [false, true] {
+        std::thread::scope(|scope| {
+            let running = scope.spawn(|| f.run("test.pick-at", "pick-search", None));
+            let (id, prompt) = prompt_in_window(&f, "main");
+            assert!(matches!(prompt, Prompt::SearchPick { items, multiple: true, .. } if items[0].key == "a"));
+            let send = |window: &str, action| rt.block_on(f.host.picker_action(window, &id, action));
+            let finish = || PickerAction::Finish { keys: None };
+            assert!(send("other", finish()).is_err());
+            assert!(send("main", PickerAction::Finish { keys: Some(vec!["unknown".into()]) }).is_err());
+            assert!(!f.host.answer_prompt(&id, None));
+            let search = |request, text: &str, cursor| PickerAction::Search { request, text: text.into(), cursor };
+            if !dismiss {
+                send("main", PickerAction::Cancel { request: 1 }).unwrap();
+                assert!(send("main", search(1, "stale", None)).is_err());
+                let failure = send("main", search(2, "fail", None)).unwrap_err();
+                assert!(failure.message.contains("Try again"));
+                let retry = send("main", search(3, "fail", None)).unwrap().unwrap();
+                assert_eq!(retry.items[0].label, "fail");
+                let page = send("main", search(4, "beta", None)).unwrap().unwrap();
+                assert_eq!(page.items[0].key, "beta");
+                assert_eq!(page.next.as_deref(), Some("beta-2"));
+                let page = send("main", search(5, "beta", page.next)).unwrap().unwrap();
+                assert_eq!(page.items[0].key, "beta-2");
+                assert!(page.next.is_none());
+            }
+            let keys = (!dismiss).then(|| vec!["a".into(), "beta-2".into()]);
+            send("main", PickerAction::Finish { keys }).unwrap();
+            assert_eq!(running.join().unwrap().unwrap().as_deref(), Some(if dismiss { "none" } else { "a,beta-2" }));
+            assert!(send("main", finish()).is_err());
+        });
+    }
+}
+
+#[test]
+fn search_picker_releases_the_actor_when_its_window_closes() {
+    let f = fixture(Limits::default());
+    f.install(&sample("pick-at"));
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| f.run("test.pick-at", "pick-search", None));
+        let _ = prompt_in_window(&f, "main");
+        f.host.forget_client("main");
+        f.host.reopen_client("main");
+        assert!(running.join().unwrap().is_err());
+    });
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| f.run("test.pick-at", "pick-at", None));
+        let (id, _) = prompt_in_window(&f, "main");
+        assert!(f.host.answer_prompt(&id, Some(vec!["a".into()])));
+        assert!(running.join().unwrap().unwrap().unwrap().ends_with(":a"));
+    });
+}
+
+#[test]
+fn search_picker_requires_api_1_26() {
+    let f = fixture(Limits::default());
+    let copy = f._tmp.path().join("old-picker");
+    copy_dir(&sample("pick-at"), &copy);
+    let manifest = copy.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap().replace("^1.26", "^1.22");
+    std::fs::write(manifest, text).unwrap();
+    f.install(&copy);
+    let error = f.run("test.pick-at", "pick-search", None).unwrap_err();
+    assert!(error.contains("ui.pick-search") && error.contains("1.26"), "{error}");
 }
 
 #[test]

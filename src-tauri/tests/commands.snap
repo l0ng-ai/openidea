@@ -736,6 +736,7 @@ plugin_navigation_invalidate                 trusted            project_host bin
 plugin_navigation_markers                    trusted            project_host bindings async
 plugin_net_setting_host                      always             desktop      bindings async
 plugin_parse_test_results                    trusted            project_host bindings async
+plugin_picker_action                         trusted            project_host bindings async
 plugin_post_events                           trusted            project_host bindings async
 plugin_prepare_debug_run                     trusted            project_host bindings async
 plugin_preview_install                       always             desktop      bindings async

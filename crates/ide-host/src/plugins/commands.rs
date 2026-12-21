@@ -256,8 +256,19 @@ pub fn plugin_context_keys(plugins: &Arc<PluginHost>, window: &str) -> Vec<Plugi
 
 /// Cancels a plugin task (`taskStarted` with `cancellable`).
 #[command(trust = trusted)]
-pub fn plugin_cancel_task(plugins: &Arc<PluginHost>, task_id: String) -> bool {
-    plugins.cancel_task(&task_id)
+pub fn plugin_cancel_task(plugins: &Arc<PluginHost>, window: &str, task_id: String) -> bool {
+    plugins.cancel_task(window, &task_id)
+}
+
+/// Search within an open picker, cancel a superseded query, or finish the session.
+#[command(trust = trusted)]
+pub async fn plugin_picker_action(
+    plugins: &Arc<PluginHost>,
+    window: &str,
+    prompt_id: String,
+    action: crate::plugins::PickerAction,
+) -> IdeResult<Option<ide_plugin::PickerPage>> {
+    plugins.picker_action(window, &prompt_id, action).await
 }
 
 /// Reports the user's answer to a plugin's `promptRequested`: the chosen keys
@@ -614,6 +625,7 @@ ide_command::domain!(
     plugin_answer_command,
     plugin_answer_commit,
     plugin_answer_prompt,
+    plugin_picker_action,
     plugin_cancel_task,
     plugin_choose_program,
     plugin_console_links,

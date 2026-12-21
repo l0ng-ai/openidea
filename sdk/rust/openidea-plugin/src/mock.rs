@@ -49,6 +49,7 @@ pub struct PickAtCall {
 /// A task the plugin began.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MockTask {
+    pub detached_id: Option<String>,
     pub title: String,
     /// `(done, total, message)` reports, in order.
     pub reports: Vec<(u32, Option<u32>, Option<String>)>,
@@ -189,6 +190,7 @@ struct State {
     opened_urls: Vec<String>,
     opened_projects: Vec<(String, bool)>,
     answers: VecDeque<Option<Vec<String>>>,
+    pick_queries: VecDeque<(String, Option<String>)>,
     revealed_views: Vec<String>,
     view_badges: BTreeMap<String, String>,
     opened_settings: Vec<Option<String>>,
@@ -795,7 +797,9 @@ impl MockHost {
     /// The user cancels every open task.
     pub fn cancel_tasks(&self) {
         for t in &mut self.state.borrow_mut().tasks {
-            t.cancelled = true;
+            if !t.ended {
+                t.cancelled = true;
+            }
         }
     }
 
@@ -844,6 +848,11 @@ impl MockHost {
     pub fn answer_next_prompt(&self, answer: Option<&[&str]>) {
         let answer = answer.map(|a| a.iter().map(|&s| s.to_owned()).collect());
         self.state.borrow_mut().answers.push_back(answer);
+    }
+
+    /// Script a lookup before the next search picker's final answer.
+    pub fn queue_pick_query(&self, text: &str, cursor: Option<&str>) {
+        self.state.borrow_mut().pick_queries.push_back((text.to_owned(), cursor.map(str::to_owned)));
     }
 
     /// Views brought forward with [`crate::host::reveal_view`], in order.
@@ -1789,6 +1798,21 @@ pub mod current {
             Some(keys) if keys.len() > 1 => Err(Error::Invalid("more than one item chosen".into())),
             keys => Ok(keys.and_then(|keys| keys.into_iter().next())),
         }
+    }
+
+    pub fn pick_search(
+        title: &str,
+        initial: &[PickItem],
+        multiple: bool,
+        mut search: impl FnMut(&str, Option<&str>) -> Result<crate::PickPage, Error>,
+    ) -> Result<Option<Vec<String>>, Error> {
+        let mut items = initial.to_vec();
+        while let Some((text, cursor)) = with(|s| s.pick_queries.pop_front()) {
+            if let Ok(page) = search(&text, cursor.as_deref()) {
+                items.extend(page.items);
+            }
+        }
+        if multiple { pick_many(title, &items) } else { Ok(pick(title, &items)?.map(|key| vec![key])) }
     }
 
     pub fn pick_many(_title: &str, items: &[PickItem]) -> Result<Option<Vec<String>>, Error> {
@@ -4729,6 +4753,17 @@ pub mod current {
         })
     }
 
+    pub fn begin_detached_task(id: &str, title: &str) -> Result<TaskRes, Error> {
+        with(|s| {
+            let open = s.tasks.iter().filter(|t| !t.ended).filter_map(|t| t.detached_id.as_deref());
+            if !(1..=128).contains(&id.len()) || open.clone().any(|key| key == id) || open.count() >= 4 {
+                return Err(Error::Invalid("invalid or unavailable detached task id".into()));
+            }
+            s.tasks.push(MockTask { detached_id: Some(id.into()), title: title.into(), ..MockTask::default() });
+            Ok(MockTaskRes { index: s.tasks.len() - 1 })
+        })
+    }
+
     pub fn task_report(t: &TaskRes, done: u32, total: Option<u32>, message: Option<&str>) {
         with(|s| s.tasks[t.index].reports.push((done, total, message.map(str::to_owned))))
     }
@@ -4926,6 +4961,14 @@ mod tests {
         assert_eq!(host::pick("Pick", &items).unwrap().as_deref(), Some("b"));
         mock.answer_next_prompt(Some(&["a", "b"]));
         assert_eq!(host::pick_many("Pick", &items).unwrap(), Some(vec!["a".to_owned(), "b".to_owned()]));
+        mock.queue_pick_query("other", None);
+        mock.answer_next_prompt(Some(&["a", "other"]));
+        let picked = host::pick_search("Find", &items, true, |text, cursor| {
+            assert!(cursor.is_none());
+            Ok(crate::PickPage { items: vec![PickItem::new(text, text)], next: None })
+        })
+        .unwrap();
+        assert_eq!(picked.unwrap(), ["a", "other"]);
         mock.answer_next_prompt(Some(&["zzz"]));
         assert!(matches!(host::pick_many("Pick", &items), Err(Error::Invalid(_))));
         mock.answer_next_prompt(Some(&["x.txt"]));
@@ -4953,6 +4996,20 @@ mod tests {
             assert!(task.is_cancelled());
         }
         assert!(mock.tasks()[0].ended);
+    }
+
+    #[test]
+    fn detached_tasks_hold_their_ids_until_dropped() {
+        let mock = MockHost::install().with_capabilities(&[]);
+        let task = host::begin_detached_task("build", "Build").unwrap();
+        task.report(1, Some(2), None);
+        mock.cancel_tasks();
+        assert!(task.is_cancelled());
+        assert_eq!(mock.tasks()[0].reports, [(1, Some(2), None)]);
+        assert!(matches!(host::begin_detached_task("build", "Again"), Err(Error::Invalid(_))));
+        drop(task);
+        assert!(mock.tasks()[0].ended);
+        assert!(host::begin_detached_task("build", "Again").is_ok());
     }
 
     #[test]

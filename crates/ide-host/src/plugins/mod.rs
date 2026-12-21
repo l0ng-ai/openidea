@@ -2645,8 +2645,57 @@ impl PluginHost {
     }
 
     /// The user cancelled a plugin task (`task_id` from `TaskStarted`).
-    pub fn cancel_task(&self, task_id: &str) -> bool {
-        task_id.parse().is_ok_and(|id| self.shared.cancel_task(id))
+    pub fn cancel_task(&self, window: &str, task_id: &str) -> bool {
+        let Ok(id) = task_id.parse::<u64>() else { return false };
+        let (plugin_id, key) = {
+            let mut tasks = self.shared.tasks.lock();
+            let Some(task) = tasks.get_mut(&id) else { return false };
+            match &task.owner {
+                api::TaskOwner::Call(cancel) => {
+                    task.cancelled = true;
+                    cancel.cancel();
+                    return true;
+                }
+                api::TaskOwner::Detached { client, key } if client == window => (task.plugin.clone(), key.clone()),
+                _ => return false,
+            }
+        };
+        // Keep the actor pinned until the notification is queued. Never activate
+        // a replacement instance to deliver an old task's cancellation.
+        let Ok(plugin) = self.get(&plugin_id) else { return false };
+        let runtime = plugin.runtime.lock();
+        let Some(actor) = runtime.as_ref() else { return false };
+        {
+            let mut tasks = self.shared.tasks.lock();
+            let Some(task) = tasks.get_mut(&id) else { return false };
+            if task.cancelled {
+                return true;
+            }
+            task.cancelled = true;
+        }
+        let shared = self.shared.clone();
+        let client = window.to_owned();
+        let started = Instant::now();
+        let done = plugin.clone();
+        actor.post(
+            move |rt| {
+                // A prior queued command may have dropped or replaced the handle.
+                if !shared.tasks.lock().contains_key(&id) {
+                    return Ok(());
+                }
+                let invocation = Invocation {
+                    workspace_root: shared.project_of(&client),
+                    client: Some(client),
+                    ..Default::default()
+                };
+                rt.task_cancelled(&key, invocation)
+            },
+            move |result| {
+                let crashed = matches!(result, Err(ActorError::Call(CallError::Trap(_))));
+                done.record_call(started.elapsed(), result.is_ok(), !crashed);
+            },
+        );
+        true
     }
 
     /// The user answered (`Some`) or dismissed (`None`) a prompt
@@ -4100,8 +4149,14 @@ impl PluginHost {
             // A standalone review can still need its guest's revision state without a tree mount.
             // Hold the registry through idle admission so an opening session cannot slip between checks.
             let reviews = self.shared.diff_reviews.lock();
+            let tasks = self.shared.tasks.lock();
             if !runtime.as_ref().is_some_and(|r| Arc::ptr_eq(r, actor))
                 || reviews.values().any(|session| session.plugin == plugin.id())
+                || tasks.values().any(|task| {
+                    task.plugin == plugin.id()
+                        && !task.cancelled
+                        && matches!(task.owner, api::TaskOwner::Detached { .. })
+                })
                 || !actor.try_stop_idle()
             {
                 return false;

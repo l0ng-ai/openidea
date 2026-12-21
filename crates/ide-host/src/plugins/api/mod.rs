@@ -24,6 +24,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+mod picker;
 mod secrets;
 #[cfg(test)]
 mod tests;
@@ -444,10 +445,24 @@ fn fill_secrets_with(
 }
 
 /// A plugin task shown in the UI.
-struct TaskEntry {
-    plugin: String,
-    cancel: CancellationToken,
-    cancelled: bool,
+pub(super) struct TaskEntry {
+    pub(super) plugin: String,
+    pub(super) owner: TaskOwner,
+    pub(super) cancelled: bool,
+}
+
+pub(super) enum TaskOwner {
+    Call(CancellationToken),
+    Detached { client: String, key: String },
+}
+
+impl TaskOwner {
+    fn window(&self) -> Option<&str> {
+        match self {
+            Self::Call(_) => None,
+            Self::Detached { client, .. } => Some(client),
+        }
+    }
 }
 
 /// A question a plugin's call waits on: the user's (a prompt) or a window's.
@@ -458,6 +473,7 @@ pub(super) struct PromptEntry {
 }
 
 pub(super) enum Waiter {
+    Picker(picker::Handle),
     Prompt(std::sync::mpsc::SyncSender<Option<Vec<String>>>),
     Commit(std::sync::mpsc::SyncSender<CommitAnswer>),
     Command(std::sync::mpsc::SyncSender<super::CommandAnswer>),
@@ -1088,7 +1104,7 @@ pub(super) struct Shared {
     pub workspace: RwLock<Option<Arc<dyn PluginWorkspace>>>,
     /// `<plugins>/.data`: one directory per plugin id.
     pub data_dir: PathBuf,
-    tasks: Mutex<HashMap<u64, TaskEntry>>,
+    pub(super) tasks: Mutex<HashMap<u64, TaskEntry>>,
     next_task: AtomicU64,
     /// (plugin, handle id) → the processes it started and has not released.
     processes: Mutex<HashMap<(String, u64), Arc<Proc>>>,
@@ -1403,6 +1419,7 @@ impl Shared {
     pub fn forget_client(&self, client: &str) {
         let mut closed = self.closed_clients.lock();
         closed.insert(client.to_owned());
+        self.end_tasks_matching(|task| task.owner.window() == Some(client));
         self.prompts.lock().retain(|_, entry| entry.client != client);
         drop(closed);
         self.contexts.lock().retain(|(scope, ..), _| scope.as_deref() != Some(client));
@@ -1577,10 +1594,7 @@ impl Shared {
             self.sink
                 .emit(scope.as_deref(), PluginEvent::ContextChanged { plugin_id: plugin.to_owned(), key, value: None });
         }
-        let tasks: Vec<u64> = self.tasks.lock().iter().filter(|(_, t)| t.plugin == plugin).map(|(id, _)| *id).collect();
-        for id in tasks {
-            self.end_task(id);
-        }
+        self.end_tasks_matching(|task| task.plugin == plugin);
         // Its problems go with it (an idle reclaim keeps them: it isn't cleared then).
         let paths = self.diagnostics.lock().remove(plugin).unwrap_or_default();
         if let Some(workspace) = self.workspace() {
@@ -1608,15 +1622,6 @@ impl Shared {
         for proc in mine {
             proc.kill();
         }
-    }
-
-    /// The user cancelled a task in the UI.
-    pub fn cancel_task(&self, id: u64) -> bool {
-        let mut tasks = self.tasks.lock();
-        let Some(t) = tasks.get_mut(&id) else { return false };
-        t.cancelled = true;
-        t.cancel.cancel();
-        true
     }
 
     /// Closes the prompts `plugin` waits on: the calls waiting for the user
@@ -1695,9 +1700,17 @@ impl Shared {
         tx.send(answer).is_ok()
     }
 
+    fn end_tasks_matching(&self, matches: impl Fn(&TaskEntry) -> bool) {
+        let ids: Vec<_> = self.tasks.lock().iter().filter(|(_, t)| matches(t)).map(|(&id, _)| id).collect();
+        for id in ids {
+            self.end_task(id);
+        }
+    }
+
     fn end_task(&self, id: u64) {
-        if let Some(t) = self.tasks.lock().remove(&id) {
-            self.sink.emit(None, PluginEvent::TaskEnded { plugin_id: t.plugin, task_id: id.to_string() });
+        let task = self.tasks.lock().remove(&id);
+        if let Some(t) = task {
+            self.sink.emit(t.owner.window(), PluginEvent::TaskEnded { plugin_id: t.plugin, task_id: id.to_string() });
         }
     }
 
@@ -1771,6 +1784,29 @@ pub(super) struct PluginApi {
 }
 
 impl PluginApi {
+    fn register_prompt(&self, client: &str, prompt: Prompt, answer: Waiter) -> Result<u64, HostError> {
+        let id = self.shared.next_prompt.fetch_add(1, Ordering::Relaxed);
+        {
+            let closed = self.shared.closed_clients.lock();
+            if closed.contains(client) {
+                return Err(HostError::Cancelled);
+            }
+            let blocked = self.shared.prompts_blocked.lock();
+            if blocked.contains(self.id()) {
+                return Err(HostError::Cancelled);
+            }
+            self.shared
+                .prompts
+                .lock()
+                .insert(id, PromptEntry { plugin: self.id().to_owned(), client: client.to_owned(), answer });
+        }
+        let prompt_id = id.to_string();
+        self.shared
+            .sink
+            .emit(Some(client), PluginEvent::PromptRequested { plugin_id: self.id().to_owned(), prompt_id, prompt });
+        Ok(id)
+    }
+
     fn id(&self) -> &str {
         self.pkg.id()
     }
@@ -3401,6 +3437,18 @@ impl HostApi for PluginApi {
         Ok(())
     }
 
+    fn open_picker(
+        &self,
+        client: Option<&str>,
+        title: String,
+        items: Vec<ide_plugin::PickItem>,
+        multiple: bool,
+        cancel: CancellationToken,
+    ) -> Result<Box<dyn ide_plugin::PickerSession>, HostError> {
+        let client = from_window(client, "open a search picker")?;
+        picker::open(self, client, title, items, multiple, cancel)
+    }
+
     fn ask(
         &self,
         client: Option<&str>,
@@ -3408,27 +3456,9 @@ impl HostApi for PluginApi {
         cancel: &CancellationToken,
     ) -> Result<Option<Vec<String>>, HostError> {
         let client = from_window(client, "ask the user")?;
-        let id = self.shared.next_prompt.fetch_add(1, Ordering::Relaxed);
         let (answer, answers) = std::sync::mpsc::sync_channel(1);
-        {
-            let closed = self.shared.closed_clients.lock();
-            if closed.contains(client) {
-                return Err(HostError::Cancelled);
-            }
-            let blocked = self.shared.prompts_blocked.lock();
-            if blocked.contains(self.id()) {
-                return Err(HostError::Cancelled);
-            }
-            self.shared.prompts.lock().insert(
-                id,
-                PromptEntry { plugin: self.id().to_owned(), client: client.to_owned(), answer: Waiter::Prompt(answer) },
-            );
-        }
+        let id = self.register_prompt(client, prompt, Waiter::Prompt(answer))?;
         let prompt_id = id.to_string();
-        self.shared.sink.emit(
-            Some(client),
-            PluginEvent::PromptRequested { plugin_id: self.id().to_owned(), prompt_id: prompt_id.clone(), prompt },
-        );
         loop {
             match answers.recv_timeout(Duration::from_millis(100)) {
                 Ok(answer) => return Ok(answer),
@@ -4887,7 +4917,10 @@ impl HostApi for PluginApi {
 
     fn task_begin(&self, client: Option<&str>, title: String, cancellable: bool, cancel: CancellationToken) -> u64 {
         let id = self.shared.next_task.fetch_add(1, Ordering::Relaxed);
-        self.shared.tasks.lock().insert(id, TaskEntry { plugin: self.id().to_owned(), cancel, cancelled: false });
+        self.shared
+            .tasks
+            .lock()
+            .insert(id, TaskEntry { plugin: self.id().to_owned(), owner: TaskOwner::Call(cancel), cancelled: false });
         self.shared.sink.emit(
             client,
             PluginEvent::TaskStarted { plugin_id: self.id().to_owned(), task_id: id.to_string(), title, cancellable },
@@ -4895,12 +4928,49 @@ impl HostApi for PluginApi {
         id
     }
 
+    fn task_begin_detached(&self, client: &str, key: String, title: String) -> Result<u64, HostError> {
+        if !(1..=128).contains(&key.len()) {
+            return Err(HostError::Invalid("detached task id must be 1–128 bytes".into()));
+        }
+        // Serialize publication with window close, including TaskStarted before TaskEnded.
+        let closed = self.shared.closed_clients.lock();
+        if closed.contains(client) {
+            return Err(HostError::Cancelled);
+        }
+        let mut tasks = self.shared.tasks.lock();
+        let mut count = 0;
+        for t in tasks.values().filter(|t| t.plugin == self.id()) {
+            if let TaskOwner::Detached { key: open, .. } = &t.owner {
+                if open == &key {
+                    return Err(HostError::Invalid("detached task id already in use".into()));
+                }
+                count += 1;
+            }
+        }
+        if count >= 4 {
+            return Err(HostError::Invalid("at most four detached tasks may be open".into()));
+        }
+        let id = self.shared.next_task.fetch_add(1, Ordering::Relaxed);
+        let owner = TaskOwner::Detached { client: client.into(), key };
+        tasks.insert(id, TaskEntry { plugin: self.id().into(), owner, cancelled: false });
+        drop(tasks);
+        self.shared.sink.emit(
+            Some(client),
+            PluginEvent::TaskStarted { plugin_id: self.id().into(), task_id: id.to_string(), title, cancellable: true },
+        );
+        Ok(id)
+    }
+
     fn task_report(&self, id: u64, done: u32, total: Option<u32>, message: Option<String>) {
-        if !self.shared.tasks.lock().contains_key(&id) {
+        let tasks = self.shared.tasks.lock();
+        let Some(task) = tasks.get(&id) else { return };
+        let window = task.owner.window().map(str::to_owned);
+        if window.is_some() && task.cancelled {
             return;
         }
+        drop(tasks);
         self.shared.sink.emit(
-            None,
+            window.as_deref(),
             PluginEvent::TaskProgress {
                 plugin_id: self.id().to_owned(),
                 task_id: id.to_string(),
@@ -4911,8 +4981,8 @@ impl HostApi for PluginApi {
         );
     }
 
-    fn task_cancelled(&self, id: u64) -> bool {
-        self.shared.tasks.lock().get(&id).is_some_and(|t| t.cancelled)
+    fn task_cancelled(&self, id: u64) -> Option<bool> {
+        self.shared.tasks.lock().get(&id).map(|t| t.cancelled)
     }
 
     fn task_end(&self, id: u64) {

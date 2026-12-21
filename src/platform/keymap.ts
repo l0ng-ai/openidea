@@ -868,6 +868,16 @@ function isTextTarget(target: EventTarget | null): boolean {
 }
 
 /**
+ * Whether the key reports a character other than the one its stroke names: Ctrl+Alt+L on a
+ * layout with no AltGr character there still reports `l`, so that is a shortcut.
+ */
+function typesCharacter(
+  event: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">,
+): boolean {
+  return event.key.length === 1 && event.key.toUpperCase() !== strokeOf(event)?.split("+").pop();
+}
+
+/**
  * AltGr (reported as Ctrl+Alt on Windows) typing a character into a text field
  * or editor, e.g. `}` on a German or `ł` on a Polish layout: the character wins
  * over a Ctrl+Alt shortcut on the same key, as in IDEA.
@@ -881,9 +891,23 @@ export function isAltGrTyping(
   if (isMacHost() || !e.getModifierState?.("AltGraph")) return false;
   if (e.key !== "Dead" && e.key.length !== 1) return false;
   if (!isTextTarget(e.composedPath?.()[0] ?? e.target)) return false;
-  // Ctrl+Alt+L on a layout with no AltGr character there still reports `l`: that is a shortcut.
-  const key = strokeOf(e)?.split("+").pop();
-  return e.key === "Dead" || e.key.toUpperCase() !== key;
+  return e.key === "Dead" || typesCharacter(e);
+}
+
+/**
+ * A character typed with ⌥ on macOS or AltGr elsewhere, e.g. `ą` on a Polish layout, wherever
+ * focus is (a speed search on a list row). Not a shortcut on that key, which types nothing.
+ */
+export function isModifiedCharacter(
+  event: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey"> & {
+    getModifierState?: (key: string) => boolean;
+  },
+): boolean {
+  if (event.metaKey) {
+    return false;
+  }
+  const modifier = isMacHost() ? event.altKey && !event.ctrlKey : !!event.getModifierState?.("AltGraph");
+  return modifier && typesCharacter(event);
 }
 
 function runIfEnabled(id: string, binding: string): boolean {
