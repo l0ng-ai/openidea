@@ -539,6 +539,32 @@ export function fenceBlockDeleteAt(
       if (FENCE_CLOSE.test(after)) return { from: start, to: afterStart + after.length, insert: "", caret: start };
     }
   }
+  // Protect established fenced blocks from being broken when deleting lines outside them.
+  const lines = text.split("\n");
+  for (const fence of fencedBlocks(lines)) {
+    let openStart = 0;
+    for (let i = 0; i < fence.open; i++) openStart += (lines[i]?.length ?? 0) + 1;
+    const firstCodeStart = openStart + (lines[fence.open]?.length ?? 0) + 1;
+    let closeStart = firstCodeStart;
+    for (let i = fence.open + 1; i < fence.close; i++) closeStart += (lines[i]?.length ?? 0) + 1;
+    const closeEnd = closeStart + (lines[fence.close]?.length ?? 0);
+    const afterCloseStart = closeEnd + 1;
+    // Backspace at the start of the first code line of a non-empty block: keep opening fence intact.
+    if (pos === firstCodeStart && fence.close > fence.open + 1) {
+      return { from: pos, to: pos, insert: "", caret: pos };
+    }
+    // Backspace at the start of the line immediately after the closing fence.
+    if (fence.close < lines.length - 1 && pos === afterCloseStart) {
+      const afterLine = lines[fence.close + 1] ?? "";
+      if (afterLine === "") {
+        // Delete just this empty line after the block and move caret to the end of the last code line.
+        const lastCodeEnd = closeStart - 1;
+        return { from: closeEnd, to: afterCloseStart, insert: "", caret: Math.max(firstCodeStart, lastCodeEnd) };
+      }
+      // Non-empty line: never merge its text onto the closing fence.
+      return { from: pos, to: pos, insert: "", caret: pos };
+    }
+  }
   return null;
 }
 

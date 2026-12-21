@@ -148,6 +148,12 @@ describe("composerModel markdown & code-block ergonomics", () => {
     // Elsewhere, Backspace deletes one character as usual.
     expect(fenceBlockDeleteAt("``\n", 2)).toBeNull();
     expect(fenceBlockDeleteAt("plain", 5)).toBeNull();
+    // Removing an empty line right after a fenced block deletes only that newline, keeping the block intact.
+    expect(fenceBlockDeleteAt("```\ncode\n```\n", 13)).toEqual({ from: 12, to: 13, insert: "", caret: 8 });
+    // Backspace at the start of a non-empty line after the block does not merge into the closing fence.
+    expect(fenceBlockDeleteAt("```\ncode\n```\nafter", 13)).toEqual({ from: 13, to: 13, insert: "", caret: 13 });
+    // Backspace at the start of a non-empty block's first code line does not break the opening fence.
+    expect(fenceBlockDeleteAt("```\ncode\n```", 4)).toEqual({ from: 4, to: 4, insert: "", caret: 4 });
   });
 
   it("exits before a fenced code block on ArrowLeft at the start of its first code line", () => {
