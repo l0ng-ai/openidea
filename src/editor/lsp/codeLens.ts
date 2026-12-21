@@ -147,6 +147,20 @@ export function usagesLabel(n: number): string {
   return n === 1 ? tx("1 usage") : tx`${n} usages`;
 }
 
+/** Go invokes package main's func main() without a source-level reference. */
+function isGoEntryPoint(state: EditorState, offset: number): boolean {
+  const tree = syntaxTree(state);
+  const pkg = tree.topNode.getChild("PackageClause")?.getChild("DefName");
+  if (!pkg || state.sliceDoc(pkg.from, pkg.to) !== "main") return false;
+  const fn = tree.resolveInner(offset, 1).parent;
+  if (fn?.name !== "FunctionDecl" || fn.getChild("TypeParams")) return false;
+  const params = fn.getChild("Parameters");
+  if (!params || params.getChild("Parameter")) return false;
+  let next = params.nextSibling;
+  while (next?.name === "BlockComment") next = next.nextSibling;
+  return next?.name === "Block";
+}
+
 /**
  * Flutter / Dart `@override` lifecycle and Object methods. A references query
  * for any of them walks the framework (and the project) from the superclass.
@@ -571,6 +585,15 @@ class UsagesLensPlugin {
         const n = usages ? this.cache.get(key(t)) : undefined;
         if (n !== undefined) {
           if (n === 0 && !allowNoUsages) continue;
+          // An entry point is used by the runtime, not the source: no usages hint, as for Java's main.
+          if (
+            n === 0 &&
+            doc.language === "go" &&
+            t.name === "main" &&
+            !doc.path.endsWith("_test.go") &&
+            isGoEntryPoint(view.state, offset)
+          )
+            continue;
           const run: NonNullable<CodeLens["run"]> = (v) => {
             const current = v.state.facet(codeLenses).find((l) => l.run === run);
             if (current) openUsages(v, Math.min(current.pos, v.state.doc.length));

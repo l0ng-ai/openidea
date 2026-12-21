@@ -12641,6 +12641,8 @@ export type GeneralSettings = {
 	powerSaveMode?: boolean,
 	/**  File › Rename Project… (project layer): the name shown for the project; empty = its folder name. */
 	projectName?: string,
+	/**  Keep at most this many recent projects (grouped ones stay); 0 uses the default of 30. */
+	recentProjectsLimit?: number,
 	/**  Where updates come from: `auto` (the CNB mirror for the Chinese UI, else GitHub) | `github` | `cnb`. */
 	updateSource?: string,
 	/**  `stable` | `nightly`; defaults to the running build's channel. */

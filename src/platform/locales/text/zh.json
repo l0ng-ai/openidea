@@ -1187,7 +1187,7 @@
   "Background & Reboot Survival": "后台运行与重启自启",
   "App icon": "应用图标",
   "Choose SVG…": "选择 SVG…",
-  "Shown in the Dock or taskbar while OpenIDEA is running": "OpenIDEA 运行时显示在程序坞或任务栏中",
+  "Shown in the Dock or taskbar instead of the installed icon, also while OpenIDEA is closed": "代替安装时的图标显示在程序坞或任务栏中，OpenIDEA 关闭后也是如此",
   "On Wayland the desktop shows the launcher's icon, which this setting does not change": "在 Wayland 上，桌面显示启动器的图标，此设置无法更改它",
   "The agent cannot read a path with both spaces and double quotes.": "智能体无法读取同时包含空格和双引号的路径。",
   "This agent does not accept image attachments": "此 agent 不接受图片附件",
@@ -15053,5 +15053,8 @@
   "Sessions to list": "要列出的会话",
   "Sort sessions": "将会话排序",
   "revision {revision}": "修订 {revision}",
-  "revisions {list}": "修订 {list}"
+  "revisions {list}": "修订 {list}",
+  "0 = the default of 30": "0 = 默认的 30 个",
+  "Keep recent projects": "保留最近项目",
+  "Recent projects limit": "最近项目数量上限"
 }
