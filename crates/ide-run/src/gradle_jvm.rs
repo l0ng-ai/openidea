@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 /// Groovy string literal (single-quoted, `\` and `'` escaped).
-fn groovy_string(s: &str) -> String {
+pub fn groovy_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('\'');
     for c in s.chars() {
@@ -52,6 +52,13 @@ pub fn init_script(jvm_args: &[String]) -> String {
              each(p.tasks.withType(Test)) {{ t -> t.jvmArgs([{list}]) }}\n\
          }}\n"
     )
+}
+
+/// An init script running `action` (Groovy, with the task as `t`) on every `JavaExec` task of
+/// the build, with the same Gradle-version and Isolated Projects handling as [`init_script`].
+pub fn java_exec_script(comment: &str, action: &str) -> String {
+    let header = HEADER.replacen("VM options of the run configuration.", comment, 1);
+    format!("{header}eachProject {{ p ->\n    each(p.tasks.withType(JavaExec)) {{ t -> {action} }}\n}}\n")
 }
 
 /// Where the scripts are written: a folder of this user, as Gradle runs what it finds there.

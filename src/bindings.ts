@@ -495,7 +495,8 @@ export const commands = {
 	androidPreviewInstallEngine: (reinstall: boolean, request: RequestId, onEvent: Channel<InstallEvent>) => typedError<AndroidPreviewStatus, IdeError>(__TAURI_INVOKE("android_preview_install_engine", { reinstall, request, onEvent })),
 	/**
 	 *  Discovers Jetpack Compose `@Preview` functions (including Multipreview expansions and `@file:JvmName`)
-	 *  in a Kotlin file by compiling on demand via Gradle and scanning compiled `.class` bytecode with ASM.
+	 *  in a Kotlin file in pure Rust without spawning a JVM worker: falls back to source scanning before
+	 *  the first compile and scans compiled `.class` bytecode directly once class outputs exist.
 	 */
 	androidPreviewListPreviews: (request: RequestId, req: AndroidPreviewListRequest) => typedError<AndroidPreviewListResult, IdeError>(__TAURI_INVOKE("android_preview_list_previews", { request, req })),
 	/**
@@ -2371,8 +2372,8 @@ export const commands = {
 	 */
 	profilerGcBeforeStop: (run: RunId) => typedError<number, IdeError>(__TAURI_INVOKE("profiler_gc_before_stop", { run })),
 	/**
-	 *  Asks the JVM of `run` that records into the JFR `spec`'s file to write the recording now.
-	 *  Stop on Windows ends the process tree at once, before the JVM writes it on exit; elsewhere
+	 *  Asks the JVMs of `run` that record into the JFR `spec`'s directory to write their recordings
+	 *  now. Stop on Windows ends the process tree at once, before a JVM writes it on exit; elsewhere
 	 *  Stop lets the JVM exit and this does nothing. Returns whether the recording was written.
 	 */
 	profilerJfrDumpBeforeStop: (run: RunId, spec: ProfileSpec) => typedError<boolean, IdeError>(__TAURI_INVOKE("profiler_jfr_dump_before_stop", { run, spec })),
@@ -18631,10 +18632,12 @@ export type ProfileSpec =
  */
 { kind: "folded"; profiler: string; dir: IpcPath; ext: string; base: IpcPath; jvmRoot: IpcPath | null; mode: ProfileMode } | 
 /**
- *  The Java Flight Recorder recording the JVM wrote when it exited: CPU samples, or
- *  allocation samples for [`ProfileMode::Allocations`]. Class frames map to sources below `root`.
+ *  The Java Flight Recorder recordings (`*.jfr`) the JVMs wrote into `dir` when they exited:
+ *  the program's, or one per `JavaExec` task of a Gradle build, merged into one profile.
+ *  CPU samples, or allocation samples for [`ProfileMode::Allocations`]. Class frames map to
+ *  sources below `root`.
  */
-{ kind: "jfr"; file: IpcPath; root: IpcPath; mode: ProfileMode } | 
+{ kind: "jfr"; dir: IpcPath; root: IpcPath; mode: ProfileMode } | 
 /**
  *  The speedscope JSON `dotnet-trace` wrote: CPU samples of every thread. When the tracer
  *  was ended before it converted (Stop on Windows ends the process tree at once), `tracer`
