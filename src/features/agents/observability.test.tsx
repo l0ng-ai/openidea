@@ -404,6 +404,59 @@ describe("SessionUsageInspector & WorkspaceObservabilityEditor", () => {
     expect(onJumpToEntry).toHaveBeenCalledWith(4);
   });
 
+  it("credits a file to both agents and the subagent, and shows whichever changed it last", async () => {
+    const base = deriveLocalSessionReport(sampleTask, sampleEntries, { kind: "session" });
+    const row = {
+      added: 2,
+      removed: 0,
+      edits: 2,
+      turns: [1, 2],
+      providers: ["claude", "codex"],
+      subagentIds: ["sub_claude"],
+      outsideEdit: false,
+    };
+    const report: SessionObservabilityReport = {
+      ...base,
+      subagents: [
+        { id: "sub_claude", title: "probe", status: "done", toolCalls: 1, failures: 0, durationMs: 200, turnIndex: 1 },
+      ],
+      changes: [
+        // Codex edited the file after Claude's subagent: Show goes to Codex's entry.
+        { ...row, path: "/repo/src/probe.rs", displayPath: "src/probe.rs", lastEntryIndex: 3 },
+        // The subagent made the latest change: Show opens the subagent.
+        { ...row, path: "/repo/src/timeout.rs", displayPath: "src/timeout.rs", lastSubagentId: "sub_claude" },
+      ],
+    };
+    const onJumpToEntry = vi.fn();
+    const onOpenSubagent = vi.fn();
+    const backend: ObservabilityBackend = {
+      sessionReport: vi.fn().mockResolvedValue(report),
+      workspaceReport: vi.fn(),
+      exportOtel: vi.fn(),
+      saveProvenance: vi.fn(),
+    };
+    render(
+      <SessionUsageInspector
+        task={sampleTask}
+        entries={sampleEntries}
+        entriesRevision={1}
+        backend={backend}
+        onJumpToEntry={onJumpToEntry}
+        onOpenSubagent={onOpenSubagent}
+      />,
+    );
+    await waitFor(() => expect(screen.getByTestId("usage-mcp-table")).toBeTruthy());
+    fireEvent.click(screen.getByRole("tab", { name: /Changes/i }));
+    const rows = within(screen.getByTestId("usage-changes-table")).getAllByRole("row");
+    const rowOf = (path: string) => rows.find((r) => r.textContent?.includes(path))!;
+    expect(rowOf("src/probe.rs").textContent).toContain("Claude Code, Codex, Subagent: probe");
+    fireEvent.click(within(rowOf("src/probe.rs")).getByRole("button", { name: "Show" }));
+    expect(onJumpToEntry).toHaveBeenCalledWith(3);
+    expect(onOpenSubagent).not.toHaveBeenCalled();
+    fireEvent.click(within(rowOf("src/timeout.rs")).getByRole("button", { name: "Show" }));
+    expect(onOpenSubagent).toHaveBeenCalledWith("sub_claude");
+  });
+
   it("saves the session's AI provenance to the chosen folder", async () => {
     const report = deriveLocalSessionReport(sampleTask, sampleEntries, { kind: "session" });
     const backend: ObservabilityBackend = {

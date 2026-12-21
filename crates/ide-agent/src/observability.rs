@@ -4226,4 +4226,91 @@ pub(crate) mod tests {
         assert_eq!(sub.changes.len(), 2);
         assert!(sub.changes.iter().all(|c| c.providers == ["codex"] && c.turns == [2]));
     }
+
+    #[test]
+    fn a_file_edited_by_a_subagent_and_after_a_handoff_by_the_parent_credits_both() {
+        let edit = |id: &str, at: f64, added: u32| AgentEntry::Tool {
+            id: id.into(),
+            title: format!("Edit {id}"),
+            kind: "edit".into(),
+            status: AgentToolStatus::Completed,
+            locations: Vec::new(),
+            images: Vec::new(),
+            output: None,
+            diffs: vec![crate::model::AgentToolDiff {
+                path: IpcPath(PathBuf::from("/repo/src/probe.rs")),
+                added,
+                removed: 0,
+                preview: None,
+                after_tool_id: None,
+            }],
+            started_ms: Some(at),
+            ended_ms: Some(at + 10.0),
+            command: None,
+            description: None,
+            attribution: None,
+        };
+        let user = |text: &str| AgentEntry::User {
+            text: text.into(),
+            attachments: Vec::new(),
+            images: Vec::new(),
+            sent_ms: None,
+            done_ms: None,
+            steered: false,
+            recovery: None,
+            retry_attempt: None,
+            turn_tokens: None,
+            turn_diffs: Vec::new(),
+        };
+        let mut task = sample_task("t_handoff", "codex");
+        // Claude ran turn one (entries 0..2) and delegated the edit; Codex took over for turn two.
+        task.previous_agents = Box::new(vec![crate::model::AgentSegment { provider: "claude".into(), end_entry: 2 }]);
+        let snap = TaskObservabilitySnapshot {
+            task,
+            entries: vec![
+                user("Harden the probe"),
+                AgentEntry::Subagent {
+                    id: "sub_claude".into(),
+                    title: Some("probe".into()),
+                    description: None,
+                    status: AgentSubagentStatus::Done,
+                    error: None,
+                    prompt: None,
+                    reply: None,
+                    tools: 1,
+                    activity: None,
+                    started_ms: 100.0,
+                    ended_ms: Some(300.0),
+                    cancellable: false,
+                },
+                user("Add a timeout"),
+                edit("parent", 1_000.0, 2),
+            ],
+            subagents: vec![("sub_claude".into(), None, vec![edit("child", 200.0, 7)])],
+            ide_mcp_invocations: Vec::new(),
+            startup_memory_ids: None,
+        };
+        let catalog = sample_catalog();
+
+        let session = build_session_report(&snap, &catalog, ObservabilityScope::Session);
+        let [probe] = session.changes.as_slice() else { panic!("one file: {:?}", session.changes) };
+        assert_eq!((probe.added, probe.edits, probe.turns.as_slice()), (9, 2, &[1, 2][..]));
+        assert_eq!(probe.providers, ["claude", "codex"], "the subagent counts for the agent that started it");
+        assert_eq!(probe.subagent_ids, ["sub_claude"]);
+        assert_eq!(
+            (probe.last_entry_index, probe.last_subagent_id.as_deref()),
+            (Some(3), None),
+            "Show goes to the parent's later edit, not the subagent"
+        );
+
+        let sub = build_session_report(&snap, &catalog, ObservabilityScope::Subagent { id: "sub_claude".into() });
+        let [only_sub] = sub.changes.as_slice() else { panic!("{:?}", sub.changes) };
+        assert_eq!((only_sub.added, only_sub.providers.as_slice()), (7, &["claude".to_owned()][..]));
+        assert_eq!(only_sub.last_subagent_id.as_deref(), Some("sub_claude"));
+
+        let turn_two = build_session_report(&snap, &catalog, ObservabilityScope::Turn { turn: 2 });
+        let [only_parent] = turn_two.changes.as_slice() else { panic!("{:?}", turn_two.changes) };
+        assert_eq!((only_parent.added, only_parent.providers.as_slice()), (2, &["codex".to_owned()][..]));
+        assert!(only_parent.subagent_ids.is_empty());
+    }
 }
