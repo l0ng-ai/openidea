@@ -420,3 +420,17 @@ const unfoldOnBackspace = keymap.of([
 export function referenceExtensions(): Extension {
   return [references, commandsField, unfolded, painted, unfoldOnBackspace];
 }
+
+const autoDirectionLine = Decoration.line({ attributes: { dir: "auto" } });
+
+/** Each line takes the direction of its first strong character: Persian, Arabic or Hebrew lines run right to left. */
+export function lineDirectionExtensions(): Extension {
+  return [
+    EditorView.perLineTextDirection.of(true),
+    EditorView.decorations.compute(["doc"], (state) => {
+      const lines: Range<Decoration>[] = [];
+      for (let n = 1; n <= state.doc.lines; n++) lines.push(autoDirectionLine.range(state.doc.line(n).from));
+      return Decoration.set(lines);
+    }),
+  ];
+}

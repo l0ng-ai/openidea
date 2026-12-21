@@ -714,6 +714,9 @@
   line-height: var(--agent-chat-line-height);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  /* Each line takes the direction of its first strong character (Persian, Arabic, Hebrew). */
+  unicode-bidi: plaintext;
+  text-align: start;
 }
 
 /* In-place bubble editor wrapper: preserves the replaced bubble's width on open. */
@@ -917,7 +920,7 @@
 .markdown :global(ol) {
   --md-list-indent: 1.55em;
   margin: 0 0 var(--agent-chat-block-gap);
-  padding-left: var(--md-list-indent);
+  padding-inline-start: var(--md-list-indent);
   list-style: none;
 }
 .markdown :global(ol) {
@@ -936,7 +939,7 @@
 }
 .markdown :global(li)::before {
   position: absolute;
-  right: calc(100% + 0.45em);
+  inset-inline-end: calc(100% + 0.45em);
   white-space: nowrap;
   -webkit-user-select: none;
   user-select: none;
@@ -989,7 +992,7 @@
 .markdown :global(blockquote) {
   margin: 0 0 var(--agent-chat-block-gap);
   padding: 0 10px;
-  border-left: 3px solid var(--border-strong);
+  border-inline-start: 3px solid var(--border-strong);
   color: var(--fg-secondary);
 }
 .markdown :global(hr) {
