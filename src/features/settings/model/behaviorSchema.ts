@@ -212,6 +212,7 @@ export interface NotificationsValid {
   /** Mode `longRunning`: the run time a command must reach, in seconds. */
   terminalThresholdSeconds: number;
   groups: Record<string, NotificationGroupValid>;
+  muted: string[];
 }
 
 export const IDLE_LIMITS = { min: 1, max: 3600 } as const;
@@ -306,6 +307,7 @@ export const DEFAULT_NOTIFICATIONS: NotificationsValid = {
   terminalCompletion: "longRunning",
   terminalThresholdSeconds: 10,
   groups: {},
+  muted: [],
 };
 
 type Obj = Record<string, unknown>;
@@ -486,5 +488,6 @@ export function validateNotifications(raw: unknown): NotificationsValid {
       max: 86_400,
     }),
     groups,
+    muted: Array.isArray(n.muted) ? n.muted.filter((x): x is string => typeof x === "string" && !!x.trim()) : [],
   };
 }

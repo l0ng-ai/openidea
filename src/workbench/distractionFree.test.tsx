@@ -186,6 +186,19 @@ describe("distraction free mode", () => {
         useProject.setState({ settings });
       }
     });
+
+    it("stays off once its notification is muted", () => {
+      const settings = useProject.getState().settings;
+      useProject.setState({
+        settings: { ...settings, notifications: { muted: [DISTRACTION_FREE_HINT_KEY] } } as never,
+      });
+      try {
+        setDistractionFree(true);
+        expect(hint()).toBeUndefined();
+      } finally {
+        useProject.setState({ settings });
+      }
+    });
   });
 
   it("clamps the text width setting", () => {

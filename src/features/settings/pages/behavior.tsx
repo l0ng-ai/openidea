@@ -1203,6 +1203,7 @@ const DISPLAY_OPTIONS: SelectOption<NotificationDisplay>[] = [
 
 function NotificationGroups() {
   const [groups, setGroups] = useSetting<Record<string, NotificationGroupValid>>("notifications.groups");
+  const [muted, setMuted] = useSetting<string[]>("notifications.muted");
   const query = useSearchQuery();
   const [selection, setSelection] = useState({ query: "", index: 0 });
   const matched = NOTIFICATION_GROUPS.findIndex((group) => labelMatches(group.title, query));
@@ -1218,40 +1219,59 @@ function NotificationGroups() {
   };
 
   return (
-    <div className={styles.notificationGroups}>
-      <List
-        className={styles.notificationList}
-        aria-label={tx("Notification groups")}
-        items={NOTIFICATION_GROUPS}
-        getKey={(group) => group.id}
-        activeIndex={index}
-        onActiveChange={(index) => setSelection({ query, index })}
-        renderItem={(group) => (
-          <span title={tx(group.title)} className={styles.notificationGroupLabel}>
-            <SearchLabel text={group.title} />
-          </span>
-        )}
-      />
-      <section className={styles.notificationDetails} aria-label={tx(title)}>
-        <h3 className={styles.notificationTitle}>
-          <SearchLabel text={title} />
-        </h3>
-        <Row label="Popup type" className={styles.notificationPopupRow}>
-          <Select<NotificationDisplay>
-            value={value.display}
-            options={DISPLAY_OPTIONS}
-            onChange={(display) => update({ display })}
-            aria-label={tx`${txPart(title)} popup type`}
-          />
-        </Row>
-        <Checkbox
-          checked={value.log}
-          onChange={(log) => update({ log })}
-          label={<SearchLabel text="Show in tool window" />}
-          aria-label={tx`Show ${txPart(title)} in tool window`}
+    <>
+      <div className={styles.notificationGroups}>
+        <List
+          className={styles.notificationList}
+          aria-label={tx("Notification groups")}
+          items={NOTIFICATION_GROUPS}
+          getKey={(group) => group.id}
+          activeIndex={index}
+          onActiveChange={(index) => setSelection({ query, index })}
+          renderItem={(group) => (
+            <span title={tx(group.title)} className={styles.notificationGroupLabel}>
+              <SearchLabel text={group.title} />
+            </span>
+          )}
         />
-      </section>
-    </div>
+        <section className={styles.notificationDetails} aria-label={tx(title)}>
+          <h3 className={styles.notificationTitle}>
+            <SearchLabel text={title} />
+          </h3>
+          <Row label="Popup type" className={styles.notificationPopupRow}>
+            <Select<NotificationDisplay>
+              value={value.display}
+              options={DISPLAY_OPTIONS}
+              onChange={(display) => update({ display })}
+              aria-label={tx`${txPart(title)} popup type`}
+            />
+          </Row>
+          <Checkbox
+            checked={value.log}
+            onChange={(log) => update({ log })}
+            label={<SearchLabel text="Show in tool window" />}
+            aria-label={tx`Show ${txPart(title)} in tool window`}
+          />
+        </section>
+      </div>
+      {muted.length > 0 && (
+        <section className={styles.mutedNotifications} aria-label={tx("Muted notifications")}>
+          <h4 className={styles.notificationTitle}>
+            <T>Muted notifications</T>
+          </h4>
+          <ul className={styles.mutedNotificationList}>
+            {muted.map((mutedId) => (
+              <li key={mutedId} className={styles.mutedNotificationRow}>
+                <span className={styles.mutedNotificationId}>{mutedId}</span>
+                <Button size="small" onClick={() => setMuted(muted.filter((x) => x !== mutedId))}>
+                  <T>Restore</T>
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </>
   );
 }
 

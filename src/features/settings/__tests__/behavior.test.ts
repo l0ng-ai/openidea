@@ -295,7 +295,9 @@ describe("appearance & behavior settings", () => {
       terminalCompletion: "longRunning",
       terminalThresholdSeconds: 10,
       groups: { vcs: { display: "balloon", log: false } },
+      muted: [],
     });
+    expect(validateNotifications({ muted: ["k1", "", "   ", 42, "Some Title"] }).muted).toEqual(["k1", "Some Title"]);
     expect(validateNotifications({ systemNotifications: false }).systemNotifications).toBe(false);
     expect(
       validateNotifications({

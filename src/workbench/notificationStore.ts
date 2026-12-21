@@ -63,22 +63,48 @@ export function notificationPrefs(group: string): NotificationPrefs {
   return { balloons: n?.balloons !== false, sound: n?.sound === true, display, log: g?.log !== false };
 }
 
-/** Errors always show; other notifications offer "Don't Show Again" for their group. */
-export function canSuppress(n: Pick<IdeNotification, "level" | "group" | "suppressGroupAction">): boolean {
-  return n.suppressGroupAction !== false && n.level !== "error" && notificationPrefs(n.group).display !== "none";
+/** Stable identifier used when muting a single notification with "Don't Show Again". */
+export function notificationSuppressionId(n: { key?: string; title?: string }): string {
+  return n.key ?? n.title ?? "";
+}
+
+/** Notification ids muted via "Don't Show Again" (Settings › Notifications). */
+export function mutedNotifications(): string[] {
+  const n = useProject.getState().settings?.notifications as { muted?: string[] } | undefined;
+  return Array.isArray(n?.muted) ? [...n.muted] : [];
+}
+
+export function isMuted(n: { key?: string; title?: string }): boolean {
+  const id = notificationSuppressionId(n);
+  return !!id && mutedNotifications().includes(id);
+}
+
+/** Errors always show; other notifications offer Don't Show Again, which mutes this notification only (Settings › Notifications lists muted ones). */
+export function canSuppress(
+  n: Pick<IdeNotification, "level" | "group" | "key" | "suppressGroupAction"> & Partial<Pick<IdeNotification, "title">>,
+): boolean {
+  return (
+    n.suppressGroupAction !== false &&
+    n.level !== "error" &&
+    notificationPrefs(n.group).display !== "none" &&
+    !isMuted(n)
+  );
 }
 
 /**
- * "Don't Show Again": the group's balloons are turned off (Settings ›
- * Notifications › "No popup"); its notifications are still logged.
+ * "Don't Show Again": mutes this notification by key (or title when it has no
+ * key) without changing its group setting (Settings › Notifications lists muted ones).
  */
-export async function suppressGroup(group: string): Promise<void> {
-  const groups = { ...(useProject.getState().settings?.notifications?.groups ?? {}) };
-  groups[group] = { ...(groups[group] ?? {}), display: "none", log: groups[group]?.log ?? true };
-  const settings = await call(commands.settingsSet("global", "notifications.groups", JSON.stringify(groups)));
+export async function suppressKey(n: { key?: string; title?: string }): Promise<void> {
+  const id = notificationSuppressionId(n);
+  if (!id) return;
+  const muted = [...new Set([...mutedNotifications(), id])].sort();
+  const settings = await call(commands.settingsSet("global", "notifications.muted", JSON.stringify(muted)));
   useProject.setState({ settings });
   useNotifications.setState((s) => ({
-    items: s.items.flatMap((x) => (x.group !== group || !x.balloon ? [x] : x.logged ? [{ ...x, balloon: false }] : [])),
+    items: s.items.flatMap((x) =>
+      notificationSuppressionId(x) !== id || !x.balloon ? [x] : x.logged ? [{ ...x, balloon: false }] : [],
+    ),
   }));
 }
 
@@ -167,9 +193,10 @@ export function notify(n: Parameters<NotificationService["notify"]>[0]): number 
   const id = ++seq;
   const group = groupOf(n);
   const prefs = notificationPrefs(group);
-  // The answer to a command the user ran is not a notification they opted out of,
-  // and a muted group never silences errors (IDEA keeps error balloons popping).
-  const balloon = n.userInitiated === true || n.level === "error" || (prefs.balloons && prefs.display !== "none");
+  // Don't Show Again muted this notification; the answer to a command the user ran still pops up.
+  if (isMuted(n) && n.userInitiated !== true) return id;
+  // The answer to a command the user ran is not a notification they opted out of.
+  const balloon = n.userInitiated === true || (prefs.balloons && prefs.display !== "none");
   const sticky = prefs.display === "sticky" || (n.sticky ?? BALLOON_TIMEOUT[n.level] === null);
   // Neither shown nor listed: dropped, as IDEA's "No popup" + no log.
   if (!balloon && !prefs.log) return id;
