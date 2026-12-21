@@ -338,7 +338,7 @@ class DocWidget extends WidgetType {
     return Math.max(1, this.style === "block" ? lines - 2 : lines) * ESTIMATED_LINE_HEIGHT;
   }
 
-  override toDOM(): HTMLElement {
+  override toDOM(view: EditorView): HTMLElement {
     const doc = renderCached(this.style, this.text) ?? { description: "", sections: [] };
     const titles = doc.sections.map(sectionTitle);
     const dom = document.createElement("div");
@@ -421,7 +421,11 @@ class DocWidget extends WidgetType {
         dom,
         watchRenderedDoc(query, (next) => {
           menu.translated = next !== null;
-          dom.innerHTML = next ?? html;
+          const show = next ?? html;
+          if (dom.innerHTML === show) return;
+          dom.innerHTML = show;
+          // The exchanged content can be taller or shorter: let the editor measure it.
+          view.requestMeasure();
         }),
       );
     }

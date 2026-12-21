@@ -216,3 +216,13 @@ fn additions_need_a_newer_version() {
         );
     }
 }
+
+#[test]
+fn detached_task_api_snapshot() {
+    let current = surface(&root().join("wit"));
+    assert_eq!(current["tasks/type error"], "= types.error");
+    assert_eq!(
+        current["tasks/func begin-detached"],
+        "(id: string, title: string) -> result<own<tasks.task>, tasks.error>"
+    );
+}

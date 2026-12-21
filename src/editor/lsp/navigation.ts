@@ -118,6 +118,7 @@ import { editorPrefs } from "@/platform/editorSettings";
 import { isVirtualUri, virtualContainer } from "@/platform/virtualDocs";
 import { isAddCaretGesture, isRectangularSelectionGesture } from "@/editor/core/cm/multiCaret";
 import { dispatchMouseShortcut, shortcutLabel } from "@/platform/keymap";
+import { usePlatform } from "@/platform/platformInfo";
 import {
   isNavigationGesture,
   isNavigationHoverGesture,
@@ -1771,8 +1772,9 @@ const linkPlugin = ViewPlugin.fromClass(
         }
         if (e.button === 1) {
           if (middleDeclaration || (!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey)) this.startMiddleClick(e);
-          // Do not preventDefault here: CodeMirror still needs the press to start a rectangle.
-          return false;
+          // A rectangle press goes on to CodeMirror, which cancels it once the selection starts. Any other
+          // press is cancelled here: otherwise WebView2 on Windows starts middle-click autoscroll (IDEA has none).
+          return !rectangle && usePlatform.getState().os === "windows";
         }
         if (rectangle || !isNavigationGesture(e)) return false;
         if (!navigateFromPointer(view, e)) return false;
