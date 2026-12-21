@@ -18363,6 +18363,11 @@ export type ProfileSpec =
  */
 { kind: "folded"; profiler: string; dir: IpcPath; ext: string; base: IpcPath; jvmRoot: IpcPath | null; mode: ProfileMode } | 
 /**
+ *  The Java Flight Recorder recording the JVM wrote when it exited: CPU samples, or
+ *  allocation samples for [`ProfileMode::Allocations`]. Class frames map to sources below `root`.
+ */
+{ kind: "jfr"; file: IpcPath; root: IpcPath; mode: ProfileMode } | 
+/**
  *  The speedscope JSON `dotnet-trace` wrote: CPU samples of every thread. When the tracer
  *  was ended before it converted (Stop on Windows ends the process tree at once), `tracer`
  *  converts the `.nettrace` beside `file` first.
