@@ -1198,7 +1198,55 @@ fn run_streaming_command(
     if silent {
         suppress_credential_prompts(&mut cmd);
     }
-    add_args(&mut cmd, args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    add_args(&mut cmd, args);
+    stream_command(cmd, args, should_cancel, on_output, (capture_stream, capture))
+}
+
+/// The distro's own git through `wsl.exe`, started in `cwd` (a Linux path): a folder inside a WSL
+/// distro gets that machine's git, SSH keys and configuration, not the Windows ones.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn wsl_git_command(distro: &str, cwd: &str) -> Command {
+    let mut cmd = Command::new(ide_core::wsl::EXE);
+    cmd.args(["-d", distro, "--cd", cwd, "--exec", "git", "-c", "core.quotepath=off", "-c", "color.ui=false"]);
+    // `WSL_UTF8`: wsl.exe's own messages (an unknown distro) in UTF-8 rather than UTF-16.
+    cmd.env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C").env("LANG", "C").env("WSL_UTF8", "1");
+    // Windows variables reach the Linux process only when WSLENV names them.
+    let mut shared = std::env::var("WSLENV").unwrap_or_default();
+    for name in ["GIT_TERMINAL_PROMPT", "LC_ALL", "LANG"] {
+        if !shared.split(':').any(|entry| entry.split('/').next() == Some(name)) {
+            if !shared.is_empty() {
+                shared.push(':');
+            }
+            shared.push_str(name);
+        }
+    }
+    cmd.env("WSLENV", shared);
+    ide_core::process::prepare(&mut cmd);
+    cmd
+}
+
+/// Streams a prepared git command (`args` are its git arguments, already added) like [`run_streaming`].
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn run_streaming_prepared(
+    cmd: Command,
+    args: &[&str],
+    cancel: &CancellationToken,
+    on_output: &dyn Fn(String),
+) -> IdeResult<()> {
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    stream_command(cmd, args, &|| cancel.is_cancelled(), on_output, (Stream::Stdout, &mut |_| {}))
+}
+
+fn stream_command(
+    mut cmd: Command,
+    args: &[&str],
+    should_cancel: &dyn Fn() -> bool,
+    on_output: &dyn Fn(String),
+    (capture_stream, capture): (Stream, &mut dyn FnMut(&str)),
+) -> IdeResult<()> {
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     own_group(&mut cmd);
     tracing::debug!(?args, "git (streaming)");
     let mut session = CommandSession::start(&mut cmd);
@@ -1898,5 +1946,25 @@ mod untrusted_tests {
         let out =
             run_raw_env(root, &["diff", "--no-ext-diff", "--no-index", "--", "f", "g"], None, &other_owner).unwrap();
         assert_eq!(out.code, Some(1), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+#[cfg(test)]
+mod wsl_git_tests {
+    #[test]
+    fn wsl_git_runs_the_distros_git_with_the_prompt_and_locale_shared() {
+        let cmd = super::wsl_git_command("Ubuntu", "/home/me");
+        assert_eq!(cmd.get_program(), ide_core::wsl::EXE);
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(&args[..7], ["-d", "Ubuntu", "--cd", "/home/me", "--exec", "git", "-c"]);
+        let wslenv = cmd
+            .get_envs()
+            .find(|(k, _)| *k == "WSLENV")
+            .and_then(|(_, v)| v)
+            .map(|v| v.to_string_lossy().into_owned())
+            .unwrap();
+        for name in ["GIT_TERMINAL_PROMPT", "LC_ALL", "LANG"] {
+            assert!(wslenv.split(':').any(|e| e == name), "{wslenv}");
+        }
     }
 }

@@ -4635,8 +4635,16 @@ images?: AgentImage[];
 output: string | null; diffs: AgentToolDiff[]; 
 /**  When the call started and ended (ms since the epoch); `None` in tasks saved before. */
 startedMs?: number | null; endedMs?: number | null; 
-/**  The command an `execute` call runs, from its structured input; `None` when the agent gave none. */
+/**
+ *  The command an `execute` call runs, from its structured input with a shell wrapper
+ *  (`sh -c`, `pwsh -Command`) unwrapped; `None` when the agent gave none.
+ */
 command?: string | null; 
+/**
+ *  The command line from the structured input before that unwrapping, for Copy Command
+ *  and the tooltip; `None` when the agent gave no command or it was saved before this was kept.
+ */
+rawCommand?: string | null; 
 /**  The purpose the agent supplied for this command. */
 description?: string | null; 
 /**  Structured provenance (MCP server/tool, skill, memory, plugin, confidence, permission wait). */
@@ -17055,6 +17063,16 @@ export type MoveInfo = {
 export type MoveKind = "type" | "staticMember" | "instanceMethod";
 
 /**
+ *  A notification muted with "Don't Show Again": matched by `id` (its key, else its title), listed
+ *  by `title` (a catalog key unless `verbatim`).
+ */
+export type MutedNotification = {
+	id?: string,
+	title?: string,
+	verbatim?: boolean,
+};
+
+/**
  *  A named set of files: `file:src//*.ts && !file:*.test.ts` (project-relative path patterns
  *  joined with `||`, `&&`, `!` and parentheses).
  */
@@ -17352,6 +17370,8 @@ export type NotificationSettings = {
 	terminalThresholdSeconds?: number,
 	/**  Group id → display; groups not listed use their default. */
 	groups?: { [key in string]: NotificationGroupSettings },
+	/**  Notifications muted via "Don't Show Again" (Settings › Notifications). */
+	muted?: MutedNotification[],
 };
 
 export type NotifyLevel = "info" | "warning" | "error";

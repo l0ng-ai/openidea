@@ -1095,6 +1095,13 @@ export async function finishDogfoodRemoteRestart(root: string, parsed: DogfoodRe
   await handleRunningRemoteServers(sshArgs, remoteContext, buildId, parsed.restart);
 }
 
+export function remoteDogfoodBuildCommand(baseEnv: NodeJS.ProcessEnv = process.env): string {
+  const lto = baseEnv.CARGO_PROFILE_RELEASE_LTO ?? "off";
+  const codegenUnits = baseEnv.CARGO_PROFILE_RELEASE_CODEGEN_UNITS ?? "16";
+  const incremental = baseEnv.CARGO_PROFILE_RELEASE_INCREMENTAL ?? "true";
+  return `${REMOTE_PATH_SETUP}; cd "$HOME/.cache/openidea-dogfood/workspace" && CARGO_PROFILE_RELEASE_LTO=${shellQuote(lto)} CARGO_PROFILE_RELEASE_CODEGEN_UNITS=${shellQuote(codegenUnits)} CARGO_PROFILE_RELEASE_INCREMENTAL=${shellQuote(incremental)} cargo build --release --locked -p ide-host --bin openidea-server`;
+}
+
 export async function runDogfoodRemote(root: string, cliArgs: readonly string[]) {
   const parsed = parseDogfoodRemoteArgs(cliArgs);
   const { version } = readWorkspaceMetadata(root);
@@ -1141,14 +1148,8 @@ export async function runDogfoodRemote(root: string, cliArgs: readonly string[])
   console.log(`Syncing backend workspace to '${remoteConfig.name}' (${platformKey})...`);
   await syncWorkspaceOverSsh(root, sshArgs, remoteCacheRoot);
 
-  const lto = process.env.CARGO_PROFILE_RELEASE_LTO ?? "off";
-  const codegenUnits = process.env.CARGO_PROFILE_RELEASE_CODEGEN_UNITS ?? "16";
   console.log(`Building openidea-server v${version} on '${remoteConfig.name}'...`);
-  runSshInteractive(
-    sshArgs,
-    `${REMOTE_PATH_SETUP}; cd "$HOME/.cache/openidea-dogfood/workspace" && CARGO_PROFILE_RELEASE_LTO=${shellQuote(lto)} CARGO_PROFILE_RELEASE_CODEGEN_UNITS=${shellQuote(codegenUnits)} cargo build --release --locked -p ide-host --bin openidea-server`,
-    remoteContext,
-  );
+  runSshInteractive(sshArgs, remoteDogfoodBuildCommand(), remoteContext);
 
   console.log(`Fetching built openidea-server from '${remoteConfig.name}'...`);
   const rawStream = runSshCapture(

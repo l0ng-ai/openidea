@@ -1343,6 +1343,24 @@ mod tests {
     }
 
     #[test]
+    fn mutes_a_notification_and_persists_it() {
+        let config = tempfile::tempdir().unwrap();
+        let store = SettingsStore::load(config.path(), None);
+        assert!(Settings::default().notifications.muted.is_empty());
+        let muted = json!([{ "id": "app.update.available", "title": "Update available", "verbatim": false }]);
+        store.set(SettingsScope::Global, "notifications.muted", muted).unwrap();
+        let reloaded = store.reload();
+        assert_eq!(
+            reloaded.notifications.muted,
+            vec![ide_core::settings::MutedNotification {
+                id: "app.update.available".into(),
+                title: "Update available".into(),
+                verbatim: false,
+            }]
+        );
+    }
+
+    #[test]
     fn applies_several_global_changes_keeping_comments() {
         let config = tempfile::tempdir().unwrap();
         let file = config.path().join("settings.toml");
