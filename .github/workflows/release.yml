@@ -162,10 +162,176 @@ jobs:
           gzip -9 -c "$tool" > "$out/openidea-plugin-linux-x86_64.gz"
           gh release upload "$TAG" "$out/plugins-index.json" "$out/openidea-plugin-linux-x86_64.gz" --clobber
 
+  # Non-Linux openidea-plugin CLI tools attached to the draft release: a macOS Universal binary
+  # and a Windows x64 build. They are unsigned code/CI artifacts built without signing keys or
+  # repository secrets (only the automatic GITHUB_TOKEN uploads them to the draft release), so
+  # forks and upstream publish them independently of PLUGIN_SIGNING_KEY and the signed plugin
+  # index. Each archive has a .sha256 sidecar that is verified before upload; nightlies skip
+  # them, as the plugins job skips the index. `publish` waits for this job, so a missing or bad
+  # artifact keeps the release a draft.
+  plugin-cli:
+    permissions:
+      contents: write
+    needs: create-release
+    name: Plugin CLI (${{ matrix.name }}) — unsigned code/CI artifact
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS Universal
+            os: macos-latest
+            asset: openidea-plugin-macos-universal.gz
+            targets: "aarch64-apple-darwin,x86_64-apple-darwin"
+            cache: macos-universal
+          - name: Windows x64
+            os: windows-latest
+            asset: openidea-plugin-windows-x86_64.exe.gz
+            targets: x86_64-pc-windows-msvc
+            cache: windows-x64
+    env:
+      NIGHTLY: ${{ inputs.nightly == true }}
+    steps:
+      - id: gate
+        run: |
+          if [ "$NIGHTLY" = true ]; then
+            echo "a nightly does not publish the openidea-plugin CLI tools"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.gate.outputs.skip != 'true'
+        with: { ref: "${{ env.TAG }}", persist-credentials: false }
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        if: steps.gate.outputs.skip != 'true'
+        with: { targets: "${{ matrix.targets }}" }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.gate.outputs.skip != 'true'
+        with: { key: "plugin-cli-${{ matrix.cache }}", cache-on-failure: true }
+      - name: Build macOS Universal
+        if: steps.gate.outputs.skip != 'true' && runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          echo "::notice::Unsigned code/CI artifact only: building openidea-plugin for macOS Universal (no signing/notarization; not device-verified)."
+          cargo build --release --locked -p ide-host --bin openidea-plugin --target aarch64-apple-darwin
+          cargo build --release --locked -p ide-host --bin openidea-plugin --target x86_64-apple-darwin
+          arm_slice="target/aarch64-apple-darwin/release/openidea-plugin"
+          x86_slice="target/x86_64-apple-darwin/release/openidea-plugin"
+          for slice in "$arm_slice" "$x86_slice"; do
+            if [ ! -s "$slice" ]; then
+              echo "::error::missing openidea-plugin build artifact: $slice"
+              exit 1
+            fi
+          done
+          arm_archs="$(lipo -archs "$arm_slice")"
+          x86_archs="$(lipo -archs "$x86_slice")"
+          if [ "$arm_archs" != "arm64" ]; then
+            echo "::error::unexpected architecture in $arm_slice: $arm_archs"
+            exit 1
+          fi
+          if [ "$x86_archs" != "x86_64" ]; then
+            echo "::error::unexpected architecture in $x86_slice: $x86_archs"
+            exit 1
+          fi
+          out="$RUNNER_TEMP/plugin-cli"
+          mkdir -p "$out"
+          tool="$out/openidea-plugin"
+          lipo -create "$arm_slice" "$x86_slice" -output "$tool"
+          archs="$(lipo -archs "$tool" | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ *$//')"
+          if [ "$archs" != "arm64 x86_64" ]; then
+            echo "::error::expected a Universal binary with arm64 and x86_64, got: $archs"
+            exit 1
+          fi
+          chmod +x "$tool"
+          version="$("$tool" --version)"
+          if ! grep -q '^openidea-plugin ' <<<"$version"; then
+            echo "::error::unexpected openidea-plugin --version output: $version"
+            exit 1
+          fi
+          echo "Built unsigned Universal openidea-plugin: $version"
+      - name: Build Windows x64
+        if: steps.gate.outputs.skip != 'true' && runner.os == 'Windows'
+        run: |
+          set -euo pipefail
+          echo "::notice::Unsigned code/CI artifact only: building openidea-plugin for Windows x64 (no code signing; not device-verified)."
+          target="x86_64-pc-windows-msvc"
+          cargo build --release --locked -p ide-host --bin openidea-plugin --target "$target"
+          built="target/$target/release/openidea-plugin.exe"
+          if [ ! -s "$built" ]; then
+            echo "::error::missing openidea-plugin build artifact: $built"
+            exit 1
+          fi
+          out="$RUNNER_TEMP/plugin-cli"
+          mkdir -p "$out"
+          tool="$out/openidea-plugin.exe"
+          cp "$built" "$tool"
+          if [ ! -s "$tool" ]; then
+            echo "::error::staged openidea-plugin.exe is missing or empty: $tool"
+            exit 1
+          fi
+          version="$("$tool" --version)"
+          if ! grep -q '^openidea-plugin ' <<<"$version"; then
+            echo "::error::unexpected openidea-plugin --version output: $version"
+            exit 1
+          fi
+          echo "Built unsigned Windows x64 openidea-plugin: $version"
+      - name: Package, verify and upload
+        if: steps.gate.outputs.skip != 'true'
+        env:
+          ASSET: ${{ matrix.asset }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/plugin-cli"
+          if [ "$RUNNER_OS" = Windows ]; then
+            tool="$out/openidea-plugin.exe"
+          else
+            tool="$out/openidea-plugin"
+            if ! lipo -archs "$tool" >/dev/null 2>&1; then
+              echo "::error::missing Universal openidea-plugin artifact: $tool"
+              exit 1
+            fi
+          fi
+          if [ ! -s "$tool" ]; then
+            echo "::error::missing openidea-plugin binary to package: $tool"
+            exit 1
+          fi
+          for cmd in gzip gh; do
+            if ! command -v "$cmd" >/dev/null 2>&1; then
+              echo "::error::$cmd is required to package and upload $ASSET"
+              exit 1
+            fi
+          done
+          cd "$out"
+          rm -f "$ASSET" "$ASSET.sha256"
+          gzip -9 -c "$tool" > "$ASSET"
+          if [ ! -s "$ASSET" ]; then
+            echo "::error::packaged archive is missing or empty: $ASSET"
+            exit 1
+          fi
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$ASSET" > "$ASSET.sha256"
+            sha256sum -c "$ASSET.sha256"
+          elif command -v shasum >/dev/null 2>&1; then
+            shasum -a 256 "$ASSET" > "$ASSET.sha256"
+            shasum -a 256 -c "$ASSET.sha256"
+          else
+            echo "::error::neither sha256sum nor shasum is available to verify $ASSET"
+            exit 1
+          fi
+          if [ ! -s "$ASSET.sha256" ]; then
+            echo "::error::missing checksum file: $ASSET.sha256"
+            exit 1
+          fi
+          echo "Uploading unsigned code/CI artifact $ASSET and $ASSET.sha256 (no code signing or signature attached)."
+          gh release upload "$TAG" "$ASSET" "$ASSET.sha256" --clobber
+
   publish:
     permissions:
       contents: write
-    needs: [create-release, binaries, plugins]
+    needs: [create-release, binaries, plugins, plugin-cli]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
