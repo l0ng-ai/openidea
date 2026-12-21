@@ -232,6 +232,8 @@ async fn remote_projects_run_the_desktops_code_plugins_on_the_server() {
 
     invoke(&peer, "plugin_set_ui_locale", json!({ "tag": "fr" })).await.unwrap();
     assert_eq!(plugins.host().ui_locale(), "fr");
+    invoke(&peer, "plugin_set_ui_appearance", json!({ "appearance": "dark" })).await.unwrap();
+    assert_eq!(plugins.host().ui_appearance(), ide_plugin::Appearance::Dark);
 
     // Saving a file that exists only on the server: Checkstyle reads that file.
     let java = project.join("src/A.java");

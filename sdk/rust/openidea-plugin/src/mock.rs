@@ -299,6 +299,7 @@ struct State {
     locations: Vec<(String, u32, u32)>,
     settings: BTreeMap<String, String>,
     locale: Option<String>,
+    appearance: Appearance,
     http_environments: BTreeMap<String, String>,
 }
 
@@ -1228,6 +1229,11 @@ impl MockHost {
         self.state.borrow_mut().locale = Some(tag.into());
     }
 
+    /// The appearance [`crate::host::appearance`] reports ([`Appearance::Light`] by default).
+    pub fn set_appearance(&self, appearance: Appearance) {
+        self.state.borrow_mut().appearance = appearance;
+    }
+
     /// Registers the result of a stable action or plugin command.
     pub fn on_command(&self, id: &str, handler: impl Fn(Option<&str>) -> Result<Option<String>, Error> + 'static) {
         let mut state = self.state.borrow_mut();
@@ -1668,6 +1674,10 @@ pub mod current {
 
     pub fn locale() -> String {
         with(|s| s.locale.clone().unwrap_or_else(|| "en".into()))
+    }
+
+    pub fn appearance() -> Appearance {
+        with(|s| s.appearance)
     }
 
     pub fn http_environment(path: Option<&str>) -> Option<String> {
@@ -4870,6 +4880,9 @@ mod tests {
         assert_eq!(host::locale(), "en");
         mock.set_locale("zh-CN");
         assert_eq!(host::locale(), "zh-CN");
+        assert_eq!(host::appearance(), Appearance::Light);
+        mock.set_appearance(Appearance::Dark);
+        assert_eq!(host::appearance(), Appearance::Dark);
         {
             let task = host::begin_task("Work", true);
             task.report(1, Some(2), None);

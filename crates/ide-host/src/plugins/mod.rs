@@ -1237,6 +1237,15 @@ impl PluginHost {
         self.shared.locale.read().clone()
     }
 
+    /// The light/dark appearance of the windows' theme, as `appearance()` reports it to plugin code.
+    pub fn set_ui_appearance(&self, appearance: ide_plugin::Appearance) {
+        *self.shared.appearance.write() = appearance;
+    }
+
+    pub fn ui_appearance(&self) -> ide_plugin::Appearance {
+        *self.shared.appearance.read()
+    }
+
     pub fn set_enabled(&self, id: &str, enabled: bool) -> IdeResult<()> {
         self.set_enabled_in_scope(id, enabled, None)
     }

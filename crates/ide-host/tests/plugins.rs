@@ -7119,6 +7119,31 @@ fn websocket_text_and_binary_frames_reach_the_server() {
     );
 }
 
+/// `ui.appearance()` reports what the windows last set, without a capability;
+/// a plugin declaring an API older than 1.26 gets the default, light.
+#[test]
+fn appearance_follows_the_windows_theme() {
+    let old = fixture(Limits::default());
+    old.host.install_from_dir(&sample("api14"), &Consent::default()).unwrap();
+    old.host.set_ui_appearance(ide_plugin::Appearance::Dark);
+    assert_eq!(old.run("api14", "appearance", None).unwrap().as_deref(), Some("Light"));
+    drop(old);
+
+    let f = fixture(Limits::default());
+    let copy = f._tmp.path().join("api14-126");
+    copy_dir(&sample("api14"), &copy);
+    let manifest_path = copy.join("plugin.toml");
+    let manifest = std::fs::read_to_string(&manifest_path).unwrap().replace("^1.5", "^1.26");
+    std::fs::write(&manifest_path, manifest).unwrap();
+    f.host.install_from_dir(&copy, &Consent::default()).unwrap();
+    assert_eq!(f.run("api14", "appearance", None).unwrap().as_deref(), Some("Light"));
+    f.host.set_ui_appearance(ide_plugin::Appearance::Dark);
+    assert_eq!(f.host.ui_appearance(), ide_plugin::Appearance::Dark);
+    assert_eq!(f.run("api14", "appearance", None).unwrap().as_deref(), Some("Dark"));
+    f.host.set_ui_appearance(ide_plugin::Appearance::Light);
+    assert_eq!(f.run("api14", "appearance", None).unwrap().as_deref(), Some("Light"));
+}
+
 /// `net:ask`: a first request to a host outside the manifest asks the user
 /// from an invoking window ("once" allows this request, "always" remembers
 /// the host, refusal and dismissal deny). Background calls are denied without
