@@ -1049,6 +1049,12 @@ pub async fn build_sync(
                             gradle_command: Some(g.command.clone()),
                             ..options.clone()
                         };
+                        // The build as the published model names it, so the Sync tab can find its node.
+                        let build = if *root == p.root { g.dir.clone() } else { workspace::absolute(root, &g.dir) };
+                        let progress = |mut p: SyncProgress| {
+                            p.build = Some(build.clone());
+                            progress(p);
+                        };
                         ide_build::sync_gradle_model(root, cache, g, &options, &token, &progress)?;
                     }
                 }

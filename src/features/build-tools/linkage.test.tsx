@@ -3,7 +3,8 @@ import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-li
 import { _emitEditorEvent } from "@/editor/api";
 import { executeAction, registerAction, allActions, isActionEnabled } from "@/platform/actions";
 import { setContext } from "@/platform/context";
-import type { BuildModel, GradleModel, ProjectInfo, RunConfig } from "@/platform/ipc";
+import type { BuildModel, GradleModel, ProjectInfo, RunConfig, SyncProgress } from "@/platform/ipc";
+import type { Channel } from "@tauri-apps/api/core";
 import { emitLocalIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { usePlatform } from "@/platform/platformInfo";
@@ -1179,4 +1180,90 @@ it("checks the same linked POM when opening the file menu through an alias", asy
   mocks.canonical.mockResolvedValueOnce("/p/a/pom.xml");
   await prepareMenuGroups("projectView", ctx);
   expect(mavenItems(ctx)).toEqual([]);
+});
+
+it("leads a failed sync's banner with the root cause and offers the Gradle JVM when the build needs a newer one", async () => {
+  const syncError =
+    "Gradle runs on Java 17, but this build needs JDK 25 or newer.\n" +
+    "Dependency requires at least JVM runtime version 25. This build uses a Java 17 JVM.\n\n" +
+    "A problem occurred configuring root project 'mod'.\n> Could not resolve all artifacts for configuration 'classpath'.";
+  act(() => useBuild.setState({ model: { maven: null, gradle: [{ ...gradleBuild("mod"), syncError }] } }));
+  const opened: unknown[] = [];
+  const off = registerAction({
+    id: "file.settings",
+    title: "Settings",
+    hidden: true,
+    run: ({ arg }) => void opened.push(arg),
+  });
+  render(<GradleView />);
+  expect(screen.getByText("Gradle runs on Java 17, but this build needs JDK 25 or newer.")).toBeTruthy();
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Choose Gradle JVM" })));
+  expect(opened).toEqual(["build.gradle"]);
+  off();
+});
+
+it("feeds each build's sync to the Build tool window's Sync tab and offers it when the sync fails", async () => {
+  const { useBuildSync } = await import("@/platform/buildSync");
+  const cause = "Dependency requires at least JVM runtime version 25. This build uses a Java 17 JVM.";
+  const failed: BuildModel = {
+    maven: null,
+    gradle: [gradleBuild("first"), { ...gradleBuild("second"), syncError: cause }],
+  };
+  mocks.sync.mockImplementation(
+    async (
+      _tool: unknown,
+      _request: unknown,
+      _offline: unknown,
+      _profiles: unknown,
+      _dir: unknown,
+      channel: Channel<SyncProgress>,
+    ) => {
+      const send = (p: Partial<SyncProgress>) =>
+        (channel.onmessage as (p: SyncProgress) => void)({
+          message: "",
+          fraction: null,
+          line: null,
+          build: null,
+          event: null,
+          ...p,
+        });
+      send({ build: "first", event: { kind: "started", name: "first", startedAtMs: 1 } });
+      send({ build: "first", event: { kind: "finished", durationMs: 10, outcome: { status: "succeeded" } } });
+      send({ build: "second", event: { kind: "started", name: "second", startedAtMs: 2 } });
+      send({ build: "second", line: "FAILURE: Build failed with an exception." });
+      const failure = { cause, detail: cause, hint: null };
+      send({
+        build: "second",
+        event: { kind: "finished", durationMs: 20, outcome: { status: "failed", failures: [failure] } },
+      });
+      return failed;
+    },
+  );
+  act(() => useBuild.setState({ model: { maven: null, gradle: [gradleBuild("first"), gradleBuild("second")] } }));
+  await act(async () => syncTool("gradle"));
+  const run = useBuildSync.getState().run!;
+  expect(run.status).toBe("failed");
+  expect(run.builds.map((b) => [b.dir, b.status])).toEqual([
+    ["first", "success"],
+    ["second", "failed"],
+  ]);
+  expect(run.builds[1]!.failures[0]!.cause).toBe(cause);
+  const shown: unknown[] = [];
+  const off = registerAction({
+    id: "build.showSync",
+    title: "Show Sync in Build",
+    hidden: true,
+    run: () => void shown.push(1),
+  });
+  const notification = mocks.notify.mock.calls.at(-1)![0] as {
+    title: string;
+    actions: { label: string; run: () => void }[];
+  };
+  expect(notification.title).toBe("Gradle sync failed");
+  notification.actions.find((a) => a.label === "Show in Build")!.run();
+  render(<GradleView />);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Show in Build" })));
+  expect(shown).toHaveLength(2);
+  off();
+  act(() => useBuildSync.setState({ run: null }));
 });

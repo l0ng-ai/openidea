@@ -49,6 +49,15 @@ import {
 } from "./behaviorSchema";
 import { isThemeChoiceId, type ThemeChoiceId } from "@/platform/themes";
 import { DEFAULT_REMOTE_IDLE_MINUTES, validRemoteIdleMinutes } from "@/platform/remoteIdle";
+import {
+  COLOR_MAPPINGS,
+  COLOR_MAPPING_SCOPES,
+  DEFAULT_COLOR_BOOLEAN_COLUMNS,
+  DEFAULT_COLOR_MAPPING,
+  DEFAULT_COLOR_MAPPING_SCOPE,
+  type ColorMapping,
+  type ColorMappingScope,
+} from "@/platform/tableColorMapping";
 import { validateSqlDialectSettings } from "@/platform/sqlDialectSettings";
 
 /** Agents › IDE MCP Server › Port: its default (`ide-core::settings::DEFAULT_MCP_PORT`) and range. */
@@ -102,6 +111,12 @@ export interface ValidSettings extends WorkflowSettings {
   database: ReturnType<typeof validateSqlDialectSettings> & {
     /** Data grids shade every second row (IDEA's Data Editor and Viewer › Alternate row colors). */
     alternateRowColors: boolean;
+    /** Data grids shade numeric cells by value (IDEA's Table Color Mapping). */
+    tableColorMapping: ColorMapping;
+    /** The range a value is placed in for Table Color Mapping. */
+    tableColorMappingScope: ColorMappingScope;
+    /** Table Color Mapping also shades the cells of boolean columns (IDEA's Color Boolean Columns). */
+    colorBooleanColumns: boolean;
     inEditorResults: boolean;
     outputDestination: "databaseOutput" | "services";
     resolutionScopes: Array<{ path: string; dataSource: string; schema: string }>;
@@ -269,6 +284,9 @@ export const DEFAULT_SETTINGS: ValidSettings = {
   fileColors: DEFAULT_FILE_COLORS,
   database: {
     alternateRowColors: false,
+    tableColorMapping: DEFAULT_COLOR_MAPPING,
+    tableColorMappingScope: DEFAULT_COLOR_MAPPING_SCOPE,
+    colorBooleanColumns: DEFAULT_COLOR_BOOLEAN_COLUMNS,
     inEditorResults: false,
     outputDestination: "databaseOutput",
     resolutionScopes: [],
@@ -563,6 +581,13 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
     database: {
       ...validateSqlDialectSettings(root.database),
       alternateRowColors: bool(obj(root.database).alternateRowColors, d.database.alternateRowColors),
+      tableColorMapping: oneOf(obj(root.database).tableColorMapping, COLOR_MAPPINGS, d.database.tableColorMapping),
+      tableColorMappingScope: oneOf(
+        obj(root.database).tableColorMappingScope,
+        COLOR_MAPPING_SCOPES,
+        d.database.tableColorMappingScope,
+      ),
+      colorBooleanColumns: bool(obj(root.database).colorBooleanColumns, d.database.colorBooleanColumns),
       inEditorResults: bool(obj(root.database).inEditorResults, d.database.inEditorResults),
       outputDestination:
         obj(root.database).outputDestination === "services" ? "services" : d.database.outputDestination,

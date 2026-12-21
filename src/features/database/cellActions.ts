@@ -19,7 +19,7 @@ export interface CellActions {
   editCell(): void;
   hasSelection(): boolean;
   copy(kind: CellCopy): void;
-  /** Rows of the selection, top to bottom. */
+  /** Rows of the selection, top to bottom, as the loaded rows the editor's row actions take. */
   selectedRows(): number[];
   /** The Aggregates panel's figures for the selected cells; null without a selection. */
   aggregates(): Aggregates | null;

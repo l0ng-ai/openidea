@@ -386,7 +386,7 @@ a token.
 
 <!-- BEGIN GENERATED TOKEN REFERENCE: pnpm gen:theme-docs -->
 
-316 themeable tokens: 149 in the UI theme file, 167 in the editor colour scheme file.
+319 themeable tokens: 152 in the UI theme file, 167 in the editor colour scheme file.
 
 ### Surfaces (UI theme)
 
@@ -400,6 +400,7 @@ a token.
 | `--bg-selected` | `#2a4371` | `#d0dffe` |
 | `--bg-selected-strong` | `#2e4d89` | `#bdd3ff` |
 | `--bg-current-line` | `#1f2024` | `#f5f8fe` |
+| `--bg-grid-row-hover` | `#464a4d` | `#edf5fc` |
 | `--bg-injected-fragment` | `#332c29` | `#edfced` |
 | `--bg-debug-line` | `#2a5091` | `#d4e2ff` |
 | `--bg-backdrop` | `#26282c` | `#e9eaee` |
@@ -443,6 +444,13 @@ a token.
 |---|---|---|
 | `--chart-series` | `#e07a7c` | `#d9686a` |
 | `--chart-series-secondary` | `#d59637` | `#b55e12` |
+
+### Table heatmap (UI theme)
+
+| Token | Islands Dark | Islands Light |
+|---|---|---|
+| `--db-heatmap-low` | `#57965c70` | `#36965099` |
+| `--db-heatmap-high` | `#bd575770` | `#e46c7899` |
 
 ### Status (UI theme)
 

@@ -832,9 +832,9 @@ describe("agents model", () => {
 
   it("gives the text of a list item with a nested list its own block", () => {
     const html = markdownHtml("- **parent** text:\n  - child\n- plain");
-    expect(html).toContain("<li><div><strong>parent</strong> text:</div><ul>");
-    expect(html).toContain("<li>child</li>");
-    expect(html).toContain("<li>plain</li>");
+    expect(html).toContain('<li dir="ltr"><div><strong>parent</strong> text:</div><ul dir="ltr">');
+    expect(html).toContain('<li dir="ltr">child</li>');
+    expect(html).toContain('<li dir="ltr">plain</li>');
   });
 });
 

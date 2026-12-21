@@ -82,8 +82,13 @@ export function useConsoleSelection(host: RefObject<HTMLDivElement | null>, paus
       const index = indexOf(event.target as Node);
       if (index === null) return;
       dragging = true;
+      // Shift+click extends the selection from its anchor, which may be far off screen: keep its
+      // row and every row up to the click mounted, or the browser's selection loses its start.
+      const anchor = event.shiftKey ? indexOf(doc.getSelection()?.anchorNode ?? null) : null;
+      const start = anchor === null ? index : Math.min(anchor, index);
+      const end = anchor === null ? index : Math.max(anchor, index);
       // Pin the anchor before a scroll can recycle it, even before selectionchange fires.
-      setSelected({ start: index, end: index, dragging: true, ends: false, collapsed: false, mount });
+      setSelected({ start, end, dragging: true, ends: false, collapsed: false, mount });
       pause();
     };
     const up = () => {

@@ -23,16 +23,63 @@ pub struct SyncProgress {
     pub fraction: Option<f32>,
     /// One line of the build tool's output; `message` and `fraction` then carry nothing.
     pub line: Option<String>,
+    /// The Gradle build this progress is about, as `GradleModel::dir` names it in the published
+    /// model; `None` for Maven and sbt.
+    pub build: Option<String>,
+    /// A change in the state of that build's sync: started, a step, finished.
+    pub event: Option<BuildSyncEvent>,
 }
 
 impl SyncProgress {
     pub fn step(message: impl Into<String>, fraction: Option<f32>) -> Self {
-        Self { message: message.into(), fraction, line: None }
+        Self { message: message.into(), fraction, line: None, build: None, event: None }
     }
 
     pub fn line(line: impl Into<String>) -> Self {
-        Self { message: String::new(), fraction: None, line: Some(line.into()) }
+        Self { message: String::new(), fraction: None, line: Some(line.into()), build: None, event: None }
     }
+
+    pub fn event(event: BuildSyncEvent) -> Self {
+        Self { message: String::new(), fraction: None, line: None, build: None, event: Some(event) }
+    }
+}
+
+/// The sync of one Gradle build, as the Build tool window's Sync tab shows it: when it started,
+/// its steps, and how it ended.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum BuildSyncEvent {
+    /// The build's sync began. `name` is its root project's name.
+    #[serde(rename_all = "camelCase")]
+    Started { name: String, started_at_ms: u64 },
+    /// A step began: waiting for another build, loading the tasks, configuring a project.
+    Step { title: String },
+    #[serde(rename_all = "camelCase")]
+    Finished { duration_ms: u64, outcome: BuildSyncOutcome },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", tag = "status")]
+pub enum BuildSyncOutcome {
+    Succeeded,
+    /// At least one failure, in the order the build tool reported them.
+    Failed {
+        failures: Vec<BuildSyncFailure>,
+    },
+    Cancelled,
+}
+
+/// One failure of a sync: Gradle's `* What went wrong:` section, with its stack trace when Gradle
+/// printed one (`--stacktrace`, `org.gradle.logging.stacktrace`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildSyncFailure {
+    /// The innermost cause, one line: "Dependency requires at least JVM runtime version 25. …".
+    pub cause: String,
+    /// The whole section, then the stack trace.
+    pub detail: String,
+    /// "Gradle runs on Java 17, but this build needs JDK 25 or newer.", when the failure says so.
+    pub hint: Option<String>,
 }
 
 /// `program arg arg`, the first line of a sync's output.
@@ -538,6 +585,12 @@ pub(crate) fn error_summary(output: &Output) -> String {
         }
         return summary;
     }
+    if let Some(mut summary) = gradle_failure(text) {
+        if output.truncated {
+            summary.push_str("\n[the build printed more than the retained output; this summary may miss lines]");
+        }
+        return summary;
+    }
     let lines: Vec<&str> = text
         .lines()
         .filter(|l| {
@@ -571,6 +624,142 @@ pub(crate) fn error_summary(output: &Output) -> String {
         summary.push_str("\n[the build printed more than the retained output; this summary may miss lines]");
     }
     summary
+}
+
+/// Lines of one `* What went wrong:` section kept in a summary; the rest is in the sync log.
+const FAILURE_LINES: usize = 12;
+
+/// A `* What went wrong:` section of Gradle's report, and the `* Exception is:` stack trace that
+/// follows it, if any.
+struct GradleSection<'a> {
+    lines: Vec<&'a str>,
+    trace: Vec<&'a str>,
+}
+
+impl GradleSection<'_> {
+    /// Gradle nests each cause under the one it explains (`> Could not resolve all artifacts …` /
+    /// `   > Could not resolve x` / `      > Dependency requires …`), so the last `> ` line is the
+    /// root cause.
+    fn cause(&self) -> &str {
+        self.lines.iter().rev().find_map(|l| l.trim_start().strip_prefix("> ")).unwrap_or_else(|| self.lines[0].trim())
+    }
+}
+
+fn gradle_sections(text: &str) -> Vec<GradleSection<'_>> {
+    let mut sections: Vec<GradleSection> = Vec::new();
+    // Into the last section's lines, or its stack trace.
+    let mut into: Option<bool> = None;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed == "* What went wrong:" {
+            sections.push(GradleSection { lines: Vec::new(), trace: Vec::new() });
+            into = Some(false);
+            continue;
+        }
+        if trimmed == "* Exception is:" && !sections.is_empty() {
+            into = Some(true);
+            continue;
+        }
+        let (Some(trace), Some(section)) = (into, sections.last_mut()) else { continue };
+        // `* Try:`, `BUILD FAILED`, and with several failures `2: Task failed …` after a row of `=`.
+        let numbered =
+            trimmed.split_once(": ").is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        if trimmed.starts_with("* ") || trimmed.starts_with("BUILD FAILED") || trimmed.starts_with("====") || numbered {
+            into = None;
+        } else if !trimmed.is_empty() {
+            if trace { &mut section.trace } else { &mut section.lines }.push(line.trim_end());
+        }
+    }
+    sections.retain(|s| !s.lines.is_empty());
+    sections
+}
+
+/// The failures of a Gradle run, one per `* What went wrong:` section; a JVM that is too old is
+/// told on the first one, or on the one that names the versions.
+pub(crate) fn gradle_failures(text: &str) -> Vec<BuildSyncFailure> {
+    let sections = gradle_sections(text);
+    let mut hint_given = false;
+    let mut failures: Vec<BuildSyncFailure> = sections
+        .iter()
+        .map(|section| {
+            let mut detail = section.lines.join("\n");
+            if !section.trace.is_empty() {
+                detail.push_str("\n\n");
+                detail.push_str(&section.trace.join("\n"));
+            }
+            let hint = gradle_jvm_hint(&detail);
+            hint_given |= hint.is_some();
+            BuildSyncFailure { cause: section.cause().to_owned(), detail, hint }
+        })
+        .collect();
+    // Gradle's own advice (`Run this build using a Java 25 or newer JVM.`) is under `* Try:`.
+    if !hint_given && let Some(first) = failures.first_mut() {
+        first.hint = gradle_jvm_hint(text);
+    }
+    failures
+}
+
+/// The failures of a sync whose build tool failed: Gradle's sections, else the summary as one.
+fn sync_failures(output: &Output) -> Vec<BuildSyncFailure> {
+    let failures = gradle_failures(&output.text);
+    if !failures.is_empty() {
+        return failures;
+    }
+    let detail = error_summary(output);
+    let cause = detail.lines().next().unwrap_or_default().to_owned();
+    vec![BuildSyncFailure { cause, detail, hint: None }]
+}
+
+/// Gradle's `* What went wrong:` sections, root cause first; the section follows it for context.
+/// A build that needs a newer JVM than Gradle runs on says so first, in the words the IDE's JDK
+/// actions read ("needs JDK 25 or newer").
+fn gradle_failure(text: &str) -> Option<String> {
+    let sections = gradle_sections(text);
+    let failures = gradle_failures(text);
+    let first = failures.first()?;
+    let mut summary = String::new();
+    if let Some(hint) = failures.iter().find_map(|f| f.hint.as_deref()) {
+        summary.push_str(hint);
+        summary.push('\n');
+    }
+    summary.push_str(&first.cause);
+    for section in &sections {
+        if section.lines.len() == 1 && section.lines[0].trim().trim_start_matches("> ") == first.cause {
+            continue;
+        }
+        summary.push_str("\n\n");
+        summary.push_str(&section.lines.iter().take(FAILURE_LINES).copied().collect::<Vec<_>>().join("\n"));
+        if section.lines.len() > FAILURE_LINES {
+            summary.push_str("\n…");
+        }
+    }
+    Some(summary)
+}
+
+/// "Gradle runs on Java 17, but this build needs JDK 25 or newer", when Gradle reports that the
+/// build, a plugin or Gradle itself needs a newer JVM than the Gradle JVM.
+fn gradle_jvm_hint(text: &str) -> Option<String> {
+    // `Dependency requires at least JVM runtime version 25. This build uses a Java 17 JVM.` (a
+    // plugin built for a newer Java, such as Fabric Loom), `Gradle requires JVM 17 or later to run.
+    // Your build is currently configured to use JVM 11.`, `Run this build using a Java 25 or newer
+    // JVM.` (Gradle's own advice), `Unsupported class file major version 69` (Java 25 classes).
+    let need = number_after(text, "requires at least JVM runtime version ")
+        .or_else(|| number_after(text, "Gradle requires JVM "))
+        .or_else(|| number_after(text, "Run this build using a Java "))
+        .or_else(|| number_after(text, "Unsupported class file major version ").and_then(|v| v.checked_sub(44)))?;
+    let have = number_after(text, "This build uses a Java ")
+        .or_else(|| number_after(text, "Your build is currently configured to use JVM "));
+    Some(match have {
+        Some(have) => format!("Gradle runs on Java {have}, but this build needs JDK {need} or newer."),
+        None => format!("Gradle runs on an older Java, but this build needs JDK {need} or newer."),
+    })
+}
+
+/// The number right after the first `prefix` in `text`.
+fn number_after(text: &str, prefix: &str) -> Option<u32> {
+    let rest = &text[text.find(prefix)? + prefix.len()..];
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    rest[..digits].parse().ok()
 }
 
 /// `[INFO] Building core 1.0-SNAPSHOT   [2/3]` → ("core 1.0-SNAPSHOT", 2, 3).
@@ -703,12 +892,42 @@ pub fn sync_gradle_model(
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
-    crate::compile::with_build_slot(
+    let name = model.projects.iter().find(|p| p.path == ":").map_or_else(
+        || Path::new(&model.dir).file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+        |p| p.name.clone(),
+    );
+    progress(SyncProgress::event(BuildSyncEvent::Started { name, started_at_ms: now_ms() as u64 }));
+    let started = std::time::Instant::now();
+    // Each step is also a step of this build's sync; so is each project Gradle configures.
+    let progress = |mut p: SyncProgress| {
+        if p.line.is_none() && p.event.is_none() {
+            p.event = Some(BuildSyncEvent::Step { title: p.message.clone() });
+        } else if let Some(project) = p.line.as_deref().and_then(|l| l.strip_prefix("> Configure ")) {
+            p.event = Some(BuildSyncEvent::Step { title: format!("Configure {}", project.trim_end()) });
+        }
+        progress(p);
+    };
+    let result = crate::compile::with_build_slot(
         root,
         cancel,
         || progress(SyncProgress::step("Waiting for the running build of this project", None)),
-        || sync_gradle_model_locked(root, cache_dir, model, options, cancel, progress),
-    )
+        || sync_gradle_model_locked(root, cache_dir, model, options, cancel, &progress),
+    );
+    let outcome = match &result {
+        Ok(failures) if failures.is_empty() => BuildSyncOutcome::Succeeded,
+        Ok(failures) => BuildSyncOutcome::Failed { failures: failures.clone() },
+        Err(_) if cancel.is_cancelled() => BuildSyncOutcome::Cancelled,
+        Err(error) => BuildSyncOutcome::Failed {
+            failures: vec![BuildSyncFailure {
+                cause: error.message.clone(),
+                detail: error.message.clone(),
+                hint: None,
+            }],
+        },
+    };
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    progress(SyncProgress::event(BuildSyncEvent::Finished { duration_ms, outcome }));
+    result.map(drop)
 }
 
 fn sync_gradle_model_locked(
@@ -718,7 +937,7 @@ fn sync_gradle_model_locked(
     options: &SyncOptions,
     cancel: &CancellationToken,
     progress: &dyn Fn(SyncProgress),
-) -> IdeResult<()> {
+) -> IdeResult<Vec<BuildSyncFailure>> {
     let known_failing = isolated_projects_failed(root, cache_dir, model);
     let mut model = model.clone();
     let cache_dir = gradle::cache_dir(cache_dir, &model.dir);
@@ -826,10 +1045,11 @@ fn sync_gradle_model_locked(
         last_android,
     };
     write_cache(&cache_dir, GRADLE_CACHE, &cache)?;
+    let failures = if out.success { Vec::new() } else { sync_failures(&out) };
     // A fallback alone tells us nothing about isolated mode. Keep the original stamp so a
     // changed or missing project report invalidates it on the next sync or probe.
     if isolated && known_failing {
-        return Ok(());
+        return Ok(failures);
     }
     let stamp = cache_dir.join(ISOLATED_FAILED);
     // The projects as `isolated_projects_failed` reads them: a failed sync keeps the last Android modules.
@@ -840,7 +1060,7 @@ fn sync_gradle_model_locked(
             let _ = std::fs::remove_file(&stamp);
         }
     }
-    Ok(())
+    Ok(failures)
 }
 
 /// Runs this build's `openideaReport` task and caches what sbt evaluated. The report plugin is
@@ -951,8 +1171,60 @@ FAILURE: Build failed with an exception.\n* What went wrong:\n> Could not resolv
         assert!(!kept.contains("> Task") && !kept.contains("> Configure project"), "{kept}");
         assert_eq!(
             error_summary(&Output { success: false, text: kept, truncated: false }),
-            "FAILURE: Build failed with an exception.\n* What went wrong:\n> Could not resolve com.example:lib:1.0."
+            "Could not resolve com.example:lib:1.0."
         );
+    }
+
+    /// Fabric Loom 1.19 on a Java 17 Gradle JVM, as Gradle 9.8.1 prints it: the root cause is the
+    /// last `> ` line, five lines down, and the JVM it needs leads the summary.
+    #[test]
+    fn a_gradle_failure_leads_with_its_root_cause() {
+        let text = "FAILURE: Build failed with an exception.\n\n\
+* What went wrong:\n\
+A problem occurred configuring root project 'mod'.\n\
+> Could not resolve all artifacts for configuration 'classpath'.\n   \
+> Could not resolve net.fabricmc:fabric-loom:1.19.4.\n     \
+Required by:\n         \
+buildscript of root project 'mod' > net.fabricmc.fabric-loom:net.fabricmc.fabric-loom.gradle.plugin:1.19.4\n      \
+> Dependency requires at least JVM runtime version 25. This build uses a Java 17 JVM.\n\n\
+* Try:\n\
+> Run this build using a Java 25 or newer JVM.\n\
+> Run with --stacktrace option to get the stack trace.\n\n\
+BUILD FAILED in 4s\n";
+        let summary = error_summary(&Output { success: false, text: text.into(), truncated: false });
+        let lines: Vec<&str> = summary.lines().collect();
+        assert_eq!(lines[0], "Gradle runs on Java 17, but this build needs JDK 25 or newer.");
+        assert_eq!(lines[1], "Dependency requires at least JVM runtime version 25. This build uses a Java 17 JVM.");
+        assert_eq!(lines[3], "A problem occurred configuring root project 'mod'.");
+        assert!(summary.contains("   > Could not resolve net.fabricmc:fabric-loom:1.19.4."), "{summary}");
+        assert!(!summary.contains("* Try") && !summary.contains("--stacktrace") && !summary.contains("FAILURE"));
+    }
+
+    #[test]
+    fn several_gradle_failures_and_other_jvm_messages() {
+        let text = "FAILURE: Build completed with 2 failures.\n\n1: Task failed with an exception.\n-----------\n\
+* What went wrong:\nExecution failed for task ':a:compileJava'.\n> Compilation failed; see the compiler output below.\n\n\
+* Try:\n> Run with --info.\n==============================================================================\n\n\
+2: Task failed with an exception.\n-----------\n* What went wrong:\nExecution failed for task ':b:test'.\n\
+> There were failing tests.\n\n* Try:\n> Run with --scan.\n\nBUILD FAILED in 9s\n";
+        let summary = error_summary(&Output { success: false, text: text.into(), truncated: false });
+        assert_eq!(
+            summary,
+            "Compilation failed; see the compiler output below.\n\n\
+             Execution failed for task ':a:compileJava'.\n> Compilation failed; see the compiler output below.\n\n\
+             Execution failed for task ':b:test'.\n> There were failing tests."
+        );
+        assert_eq!(
+            gradle_jvm_hint(
+                "Gradle requires JVM 17 or later to run. Your build is currently configured to use JVM 11."
+            ),
+            Some("Gradle runs on Java 11, but this build needs JDK 17 or newer.".into())
+        );
+        assert_eq!(
+            gradle_jvm_hint("> Unsupported class file major version 69"),
+            Some("Gradle runs on an older Java, but this build needs JDK 25 or newer.".into())
+        );
+        assert_eq!(gradle_jvm_hint("> Could not resolve com.example:lib:1.0."), None);
     }
 
     #[test]
@@ -2666,5 +2938,131 @@ printf '@openidea-model\t%s\n' '{app}'
             assert_eq!(projects.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["core"], "{cache}");
         }
         assert!(!root.join("project").exists());
+    }
+
+    /// A Gradle launcher that prints `output` and exits with `code`.
+    fn gradle_stub(dir: &Path, output: &str, code: u8) -> String {
+        std::fs::write(dir.join("stub-output.txt"), output).unwrap();
+        #[cfg(windows)]
+        let launcher = {
+            let launcher = dir.join("gradle-stub.cmd");
+            std::fs::write(&launcher, format!("@type \"%~dp0stub-output.txt\"\r\n@exit /b {code}\r\n")).unwrap();
+            launcher
+        };
+        #[cfg(unix)]
+        let launcher = {
+            use std::os::unix::fs::PermissionsExt;
+            let launcher = dir.join("gradle-stub");
+            std::fs::write(&launcher, format!("#!/bin/sh\ncat \"$(dirname \"$0\")/stub-output.txt\"\nexit {code}\n"))
+                .unwrap();
+            std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+            launcher
+        };
+        launcher.to_string_lossy().into_owned()
+    }
+
+    /// The events of a sync of the Gradle build in `root`, launched with `launcher`.
+    fn gradle_sync_events(root: &Path, launcher: String) -> Vec<BuildSyncEvent> {
+        let options = SyncOptions {
+            gradle_command: Some(launcher),
+            env: BTreeMap::from([("GRADLE_USER_HOME".into(), root.join("gradle-home").to_string_lossy().into_owned())]),
+            ..Default::default()
+        };
+        let events = std::cell::RefCell::new(Vec::new());
+        sync_gradle(root, &root.join("cache"), &options, &CancellationToken::new(), &|p| {
+            events.borrow_mut().extend(p.event);
+        })
+        .unwrap();
+        events.into_inner()
+    }
+
+    #[test]
+    fn a_gradle_sync_reports_its_steps_and_the_failure_with_its_stack_trace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("settings.gradle"), "rootProject.name = 'mod'\n").unwrap();
+        std::fs::write(root.join("build.gradle"), "").unwrap();
+        let output = "> Configure project :\n\
+            Fabric Loom: 1.19.4\n\n\
+            FAILURE: Build failed with an exception.\n\n\
+            * What went wrong:\n\
+            A problem occurred configuring root project 'mod'.\n\
+            > Could not resolve all artifacts for configuration 'classpath'.\n   \
+            > Dependency requires at least JVM runtime version 25. This build uses a Java 17 JVM.\n\n\
+            * Try:\n\
+            > Run this build using a Java 25 or newer JVM.\n\n\
+            * Exception is:\n\
+            org.gradle.api.ProjectConfigurationException: A problem occurred configuring root project 'mod'.\n\
+            \tat org.gradle.configuration.project.LifecycleProjectEvaluator.wrapException(LifecycleProjectEvaluator.java:84)\n\n\
+            BUILD FAILED in 3s\n";
+        let events = gradle_sync_events(root, gradle_stub(root, output, 1));
+        let Some(BuildSyncEvent::Started { name, started_at_ms }) = events.first() else { panic!("{events:?}") };
+        assert_eq!(name, "mod");
+        assert!(*started_at_ms > 0);
+        let steps: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                BuildSyncEvent::Step { title } => Some(title.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(steps, ["Loading Gradle tasks", "Configure project :"]);
+        let Some(BuildSyncEvent::Finished { outcome: BuildSyncOutcome::Failed { failures }, .. }) = events.last()
+        else {
+            panic!("{events:?}")
+        };
+        let [failure] = failures.as_slice() else { panic!("{failures:?}") };
+        assert_eq!(
+            failure.cause,
+            "Dependency requires at least JVM runtime version 25. This build uses a Java 17 JVM."
+        );
+        assert_eq!(failure.hint.as_deref(), Some("Gradle runs on Java 17, but this build needs JDK 25 or newer."));
+        assert!(
+            failure.detail.starts_with("A problem occurred configuring root project 'mod'.\n"),
+            "{}",
+            failure.detail
+        );
+        assert!(
+            failure.detail.contains("\tat org.gradle.configuration.project.LifecycleProjectEvaluator"),
+            "{}",
+            failure.detail
+        );
+        assert!(!failure.detail.contains("* Try") && !failure.detail.contains("BUILD FAILED"), "{}", failure.detail);
+    }
+
+    #[test]
+    fn a_gradle_sync_that_succeeds_finishes_without_failures() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("build.gradle"), "").unwrap();
+        let events = gradle_sync_events(root, gradle_stub(root, "> Configure project :\nBUILD SUCCESSFUL in 1s\n", 0));
+        assert!(matches!(events.first(), Some(BuildSyncEvent::Started { .. })), "{events:?}");
+        assert!(
+            matches!(events.last(), Some(BuildSyncEvent::Finished { outcome: BuildSyncOutcome::Succeeded, .. })),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn each_gradle_failure_keeps_its_own_cause_and_stack_trace() {
+        let text = "FAILURE: Build completed with 2 failures.\n\n\
+            1: Task failed with an exception.\n-----------\n\
+            * What went wrong:\nExecution failed for task ':a:compileJava'.\n> Compilation failed; see the compiler output below.\n\n\
+            * Exception is:\norg.gradle.api.tasks.TaskExecutionException: Execution failed for task ':a:compileJava'.\n\tat A.run(A.java:1)\n\n\
+            ==============================================================================\n\n\
+            2: Task failed with an exception.\n-----------\n\
+            * What went wrong:\nExecution failed for task ':b:test'.\n> There were failing tests.\n\n\
+            * Try:\n> Run with --scan.\n\n\
+            BUILD FAILED in 5s\n";
+        let failures = gradle_failures(text);
+        let causes: Vec<&str> = failures.iter().map(|f| f.cause.as_str()).collect();
+        assert_eq!(causes, ["Compilation failed; see the compiler output below.", "There were failing tests."]);
+        assert!(failures[0].detail.ends_with("\tat A.run(A.java:1)"), "{}", failures[0].detail);
+        assert_eq!(failures[1].detail, "Execution failed for task ':b:test'.\n> There were failing tests.");
+        assert!(failures.iter().all(|f| f.hint.is_none()));
+        // A build that fails without Gradle's report is one failure: the summary.
+        let output = Output { success: false, text: "cannot start gradlew: not found".into(), truncated: false };
+        let [failure] = sync_failures(&output).try_into().unwrap();
+        assert_eq!(failure.cause, "cannot start gradlew: not found");
     }
 }

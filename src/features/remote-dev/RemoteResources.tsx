@@ -12,7 +12,7 @@ import {
 } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
-import { BarButton, Button, Dialog, IconButton, Popup, showContextMenu, T } from "@/ui";
+import { BarButton, Button, Dialog, IconButton, Popup, showContextMenu, T, tooltipAttrs } from "@/ui";
 import { formatBytes, formatMs, formatPercent, formatSize, formatUptime } from "@/features/perf/format";
 import { memorySections, type BreakdownRow } from "@/features/perf/memory";
 import { startPolling } from "@/features/perf/poll";
@@ -264,7 +264,7 @@ function ProcessRow({
 }) {
   const title = row.processes > 1 ? tx`PID ${row.pid} · ${row.processes} processes` : tx`PID ${row.pid}`;
   return (
-    <div className={clsx(styles.processRow, styles.indented)} title={title}>
+    <div className={clsx(styles.processRow, styles.indented)} {...tooltipAttrs(title, undefined, true)}>
       <span className={styles.rowLabel}>
         {row.label}
         {row.detail && <span className={styles.detail}>{row.detail}</span>}
@@ -277,7 +277,8 @@ function ProcessRow({
             icon="close"
             size="small"
             iconSize={14}
-            title={tx`End Process ${row.label}`}
+            aria-label={tx`End Process ${row.label}`}
+            title={tx`End Process ${row.label} (PID ${row.pid})`}
             onClick={() => onRequestEnd(row)}
           />
         )}
@@ -288,7 +289,7 @@ function ProcessRow({
 
 function ExternalProcessRow({ proc }: { proc: HostProcess }) {
   return (
-    <div className={clsx(styles.processRow, styles.indented)} title={tx`PID ${proc.pid}`}>
+    <div className={clsx(styles.processRow, styles.indented)} {...tooltipAttrs(tx`PID ${proc.pid}`, undefined, true)}>
       <span className={styles.rowLabel}>{proc.name}</span>
       <span className={clsx(styles.metricCol, styles.cpu)}>{formatPercent(proc.cpuPercent)}</span>
       <span className={clsx(styles.metricCol, styles.memory)}>{formatSize(proc.memoryBytes)}</span>

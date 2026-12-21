@@ -203,10 +203,29 @@ impl ProjectSession<'_> {
                 requests.clients.insert(self.scope.into(), name.chars().take(128).collect());
             }
         }
-        let (about, without_project) = match self.project() {
-            Ok(root) => (format!("the project OpenIDEA serves at {}", root.display()), ""),
+        let (about, workspace_guidance, without_project) = match self.project() {
+            Ok(root) if self.registry.has_attached_projects(&root) => (
+                format!("the project OpenIDEA serves at {}", root.display()),
+                " This workspace has other projects attached to it, which a session's working directory \
+                 doesn't show. Before the first project-related operation in a session, call \
+                 `get_workspace_roots`: its `projectRoot` is the project this connection serves and the \
+                 default base for paths, and its `roots` are every project in the IDE workspace. That is \
+                 the scope to search and read, not a list of projects to change; it doesn't change your \
+                 working directory or permissions. Pass another root as `projectPath` to reach that \
+                 project. Call it again when the user switches projects or attaches one.",
+                "",
+            ),
+            Ok(root) => (
+                format!("the project OpenIDEA serves at {}", root.display()),
+                " Call `get_workspace_roots` when checking for attached projects in a multi-root \
+                 workspace, when asked about workspace roots, or after the user switches or attaches a \
+                 project; pass another root as `projectPath` to reach an attached project.",
+                "",
+            ),
             Err(_) => (
                 "a project open in OpenIDEA or served in the background".to_owned(),
+                " Call `get_workspace_roots` when working across attached projects or when asked about \
+                 workspace roots.",
                 " This connection has no project of its own: pass `projectPath`, a folder inside a project \
                  OpenIDEA serves, in every call, `get_workspace_roots` included.",
             ),
@@ -216,14 +235,7 @@ impl ProjectSession<'_> {
             "OpenIDEA",
             format!(
                 "Built-in OpenIDEA tools for {about}: they see the files as the IDE has them and, \
-                 for a project open in a window, its editors. The project's workspace can include other \
-                 projects attached to it, which a session's working directory doesn't show. Before the \
-                 first project-related operation in a session, call `get_workspace_roots`: its \
-                 `projectRoot` is the project this connection serves and the default base for paths, and \
-                 its `roots` are every project in the IDE workspace. That is the scope to search and read, \
-                 not a list of projects to change; it doesn't change your working directory or \
-                 permissions. Pass another root as `projectPath` to reach that project. Call it again \
-                 when the user switches projects or attaches one.{without_project}"
+                 for a project open in a window, its editors.{workspace_guidance}{without_project}"
             ),
         )
     }
