@@ -27,13 +27,23 @@ Bytecode inspection of `layoutlib-17.1.1.jar` confirmed **553 Java 21 (`class fi
 
 ---
 
-## 2. Locked JVM Startup Arguments (`--add-opens` / `--add-exports`)
+## 2. Locked JVM Startup Arguments (`--add-opens` / `--add-exports` / heap caps)
 
 Every preview worker launch MUST pass these fixed arguments (mirrored in `crates/ide-android-preview/src/jdk.rs::PREVIEW_JVM_ARGS`):
 
 ```text
 -Dfile.encoding=UTF-8
 -Dstdout.encoding=UTF-8
+-Xms32m
+-Xmx1024m
+-XX:MaxMetaspaceSize=256m
+-XX:TieredStopAtLevel=1
+-XX:+UseG1GC
+-XX:MinHeapFreeRatio=5
+-XX:MaxHeapFreeRatio=15
+-XX:SoftRefLRUPolicyMSPerMB=0
+-XX:G1PeriodicGCInterval=5000
+-XX:-G1PeriodicGCInvokesConcurrent
 --enable-native-access=ALL-UNNAMED
 --add-opens=java.base/java.lang=ALL-UNNAMED
 --add-opens=java.base/java.lang.reflect=ALL-UNNAMED
@@ -49,6 +59,9 @@ Every preview worker launch MUST pass these fixed arguments (mirrored in `crates
 
 Rationale from `jdeps --jdk-internals` on `layoutlib-17.1.1.jar` and runtime matrix tests:
 
+- `-Xms32m -Xmx1024m -XX:MaxMetaspaceSize=256m`: a resident worker keeps layoutlib, the Compose runtime and merged project/framework resources in memory. Without a cap the JVM sizes its heap at 1/4 of physical RAM (4 GB on a 16 GB machine) and a large Compose project reached ~1.7 GB committed. The cap bounds one project's worker; renders that exceed it fail with `OutOfMemoryError` instead of starving the machine. 768 MiB was too tight for a real Compose project with interactive mode, where the render session, the frame buffers and the tooling state all stay live; `ide-android-preview` recycles the worker above 1280 MiB resident or after 50 renders.
+- `-XX:TieredStopAtLevel=1`: C1-only JIT. It skips the ~100 MiB C2 code cache and shortens cold start, which matters more than peak throughput for a preview worker.
+- `-XX:+UseG1GC -XX:MinHeapFreeRatio=5 -XX:MaxHeapFreeRatio=15 -XX:SoftRefLRUPolicyMSPerMB=0 -XX:G1PeriodicGCInterval=5000 -XX:-G1PeriodicGCInvokesConcurrent`: G1 shrinks the committed heap aggressively and runs a periodic (non-concurrent) collection when idle, so heap pages go back to the OS between renders instead of staying at their peak.
 - `--enable-native-access=ALL-UNNAMED`: required on JDK 24/25+ (accepted silently on JDK 21) so `Bridge.loadNativeLibraries` calls `System.load` for `libandroid_runtime.dll` / `layoutlib_jni.{dll,so,dylib}` with zero warnings.
 - `--add-exports=java.base/{jdk.internal.ref,sun.util.locale,sun.util.locale.provider}=ALL-UNNAMED`: covers `android.system.SystemCleaner` → `jdk.internal.ref.CleanerFactory`, `libcore.icu.LocaleData` → `sun.util.locale.provider.CalendarDataUtility`, and `libcore.icu.SimpleDateFormatData` → `sun.util.locale.LanguageTag`.
 - `--add-opens=java.base/...` and `--add-opens=java.desktop/...`: covers reflective access by layoutlib, Compose tooling, and `BufferedImage` / AWT graphics paths across JDK 21–25.
@@ -101,15 +114,41 @@ Metadata URL: `https://dl.google.com/dl/android/maven2/com/android/tools/layoutl
 5. **Compose `Dispatchers.Main` & `LocalInspectionMode`**: verified via `fixtures/android-compose-app` `RuntimeCheckPreview` rendering `inspection=true main=true` with `ComposeSession.advanceAndRender` advancing `Choreographer`/`Handler` frames and `Thread.currentThread().setContextClassLoader(projectClassLoader)`.
 6. **Animated composables**: `ComposeViewAdapter.findAndTrackAnimations` requires the tiny public `androidx.compose.animation:animation-tooling-internal:1.13.1` jar (11.5 KB) to run with zero diagnostics on composables using `animate*AsState`.
 
+### 4.1 Interactive & Animation Verification (M0b)
+
+Verified on Windows x64 (JDK 21, `fixtures/android-compose-app` `GreetingPreview` containing a stateful click `Button` and `animateColorAsState(..., label = "buttonColor")`):
+
+- **Interactive Mode (`--mode interactive-test`)**: `pixelsChanged: true` (button color shifts from `RGB(103,80,164)` → `RGB(138,99,112)` → `RGB(125,82,96)` across `interactive_before/mid/after.png`), `framesRendered: 42`, `idleEntered: true` (automatic sleep after 10 pixel-identical frames), `rssMb: 654`.
+- **Animation Preview (`--mode animation-test`)**: ASM instrumentation on `PreviewAnimationClock.notifySubscribe`/`notifyUnsubscribe` captured `buttonColor` (`ANIMATE_X_AS_STATE`, `maxDurationMs: 128`), `allFramesDistinct: true` (`RGB(103,80,164)` at 0 ms → `RGB(213,121,118)` at 64 ms → `RGB(255,122,73)` at 128 ms across `anim_start/mid/end.png`), `rssMb: 645`.
+- **Key runtime findings locked into `InteractiveLoop` / `AnimationSupport`**:
+  1. `RenderSession` creation and all subsequent `render()` / `execute()` / touch / key calls must execute on the same dedicated render thread (`Only the original thread that created a view hierarchy can touch its views`).
+  2. `getRecyclableImage()` consumes `mImage` once per frame, so `InteractiveLoop` caches a copy (`latestImage`) for on-demand snapshots and HTTP `/frame` serving.
+  3. Synthesized `<ComposeViewAdapter>` must include `tools:animationClockStartTime="0"` in animation mode so `ComposeViewAdapter` instantiates `PreviewAnimationClock` and runs `findAndTrackAnimations`.
+  4. `ComposeViewAdapter.onLayout` re-attaches fresh `ToolingState` instances on relayout; `AnimationSupport.attachTrackedToolingOverrides()` rebinds `AnimateValueAsStateToolingHandle` to the clock-driven `ToolingState` so scrubbing updates pixels reliably.
+
 ---
 
-## 5. Build & CLI PoC Usage
+## 5. Reproducible Jar Build & CLI PoC Usage
 
-Build the committed helper jar (requires JDK 21+):
+### 5.1 Reproducible build & verification of `openidea-android-preview.jar`
+
+`java/android-preview/openidea-android-preview.jar` is a thin, deterministic helper JAR built solely from the Java sources in `java/android-preview/src/` (no third-party classes are shaded or bundled; all runtime dependencies live in the user's downloaded engine directory and are verified by SHA-256).
+
+Build (or verify) from source with any JDK 21+ (`JAVA_HOME` is respected when set):
 
 ```sh
 python3 java/android-preview/build.py --engine-dir <engine-dir> --fetch
 ```
+
+What `build.py` guarantees for reproducible auditing:
+
+1. **Pinned compile classpath**: verifies all 16 jars listed in `java/android-preview/build-dependencies.sha256` against their exact SHA-256 digests before invoking `javac` (`--fetch` downloads any missing jars from Google Maven / Maven Central).
+2. **Deterministic compilation**: compiles sorted `src/**/*.java` files with `javac --release 21 -encoding UTF-8 -g -proc:none`.
+3. **Deterministic JAR packaging**: writes `META-INF/MANIFEST.MF` (`Main-Class: ai.openidea.android.preview.Main`) followed by sorted `ai/openidea/android/preview/*.class` entries with a fixed ZIP timestamp (`2026-01-01 00:00:00`), so rebuilding from the same source tree yields byte-identical `.class` entries.
+
+Runtime launch flags are mirrored line-for-line in `crates/ide-android-preview/src/jdk.rs::PREVIEW_JVM_ARGS` (see Section 2).
+
+### 5.2 CLI PoC usage
 
 Render an XML layout (`fixtures/android-app` `activity_main.xml`):
 
