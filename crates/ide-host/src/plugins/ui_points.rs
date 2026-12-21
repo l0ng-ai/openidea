@@ -26,6 +26,7 @@
 //!
 //! [contributes.settings]
 //! schema = "settings.schema.json"  # {"properties": {"key": {"type": "boolean", "default": true, …}}}
+//! # group = "languages"            # API 1.26: "plugins" (default), "languages" (Languages & Frameworks), or "tools" (Tools)
 //!
 //! [[contributes.views]]
 //! id = "jobs"
@@ -562,11 +563,17 @@ pub(super) fn status_item(pkg: &Package, decl: toml::Value) -> Result<UiDecl, St
     Ok(out)
 }
 
+/// The plugin API minor that adds `[contributes.settings].group`.
+const SETTINGS_GROUP_API: u64 = 26;
+const SETTINGS_GROUPS: [&str; 3] = ["plugins", "languages", "tools"];
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SettingsDecl {
     #[serde(default)]
     title: Option<String>,
+    #[serde(default)]
+    group: Option<String>,
     schema: Option<PathBuf>,
     #[serde(default)]
     pages: Vec<SettingsPage>,
@@ -1066,6 +1073,16 @@ fn setting_icons(pkg: &Package, settings: &[SettingSchema], out: &mut UiDecl) ->
 
 pub(super) fn settings(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     let d: SettingsDecl = decode(SETTINGS, decl)?;
+    let group = match d.group.as_deref() {
+        None => None,
+        Some(g) => {
+            pkg.manifest.needs_api("contributes.settings.group", SETTINGS_GROUP_API)?;
+            if !SETTINGS_GROUPS.contains(&g) {
+                return Err(format!("settings: unknown group {g:?} (one of {})", SETTINGS_GROUPS.join(", ")));
+            }
+            (g != "plugins").then(|| g.to_owned())
+        }
+    };
     if d.schema.is_some() == !d.pages.is_empty() {
         return Err("settings: use either `schema` or nonempty `pages`".into());
     }
@@ -1127,6 +1144,9 @@ pub(super) fn settings(pkg: &Package, decl: toml::Value) -> Result<UiDecl, Strin
             "title": title, "properties": properties, "pages": pages,
         }),
     );
+    if let Some(group) = group {
+        decl.json["group"] = Value::String(group);
+    }
     decl.files = files;
     setting_icons(pkg, &properties, &mut decl)?;
     if !decl.assets.is_empty() {
@@ -2665,6 +2685,82 @@ command='picker'"#;
                 let decl = manifest.declarations(SETTINGS).into_iter().next().unwrap();
                 assert_eq!(settings(&Package::new(manifest, dir.path().to_path_buf()), decl).is_ok(), valid);
             }
+        }
+    }
+
+    #[test]
+    fn settings_group_validates_values_and_requires_api_1_26() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("settings.json"), r#"{"properties":{"path":{"type":"string","default":""}}}"#)
+            .unwrap();
+        let check = |engine: &str, group_line: &str| {
+            let source = format!(
+                r#"
+id = "acme.perl"
+name = "Perl"
+version = "0.1.0"
+engines.openidea = "{engine}"
+
+[contributes.settings]
+title = "Perl"
+{group_line}
+schema = "settings.json"
+"#
+            );
+            let manifest = ide_extension::Manifest::parse(&source)?;
+            let decl = manifest.declarations(SETTINGS).into_iter().next().unwrap();
+            settings(&Package::new(manifest, dir.path().to_path_buf()), decl)
+        };
+
+        // Omitted group keeps the legacy shape on older and current API versions.
+        for engine in ["^1.0", "^1.25", "^1.26"] {
+            let out = check(engine, "").unwrap();
+            assert!(out.json.get("group").is_none(), "{engine}: {}", out.json);
+        }
+
+        // Valid groups on API 1.26: "languages" and "tools" project; "plugins" normalizes to default.
+        assert_eq!(check("^1.26", r#"group = "languages""#).unwrap().json["group"], "languages");
+        assert_eq!(check("^1.26", r#"group = "tools""#).unwrap().json["group"], "tools");
+        assert!(check("^1.26", r#"group = "plugins""#).unwrap().json.get("group").is_none());
+
+        // Multi-page settings carry `group` as well.
+        let multi = r#"
+id = "acme.perl"
+name = "Perl"
+version = "0.1.0"
+engines.openidea = "^1.26"
+
+[contributes.settings]
+title = "Perl"
+group = "languages"
+
+[[contributes.settings.pages]]
+id = "general"
+title = "General"
+schema = "settings.json"
+"#;
+        let manifest = ide_extension::Manifest::parse(multi).unwrap();
+        let decl = manifest.declarations(SETTINGS).into_iter().next().unwrap();
+        let out = settings(&Package::new(manifest, dir.path().to_path_buf()), decl).unwrap();
+        assert_eq!(out.json["group"], "languages");
+        assert_eq!(out.json["pages"].as_array().unwrap().len(), 1);
+
+        // Unknown group values are rejected with the allowed list.
+        for bad in [r#"group = "editor""#, r#"group = "unknown""#, r#"group = """#] {
+            let err = check("^1.26", bad).unwrap_err();
+            assert!(err.contains("unknown group"), "{bad}: {err}");
+            assert!(err.contains("plugins, languages, tools"), "{bad}: {err}");
+        }
+
+        // Any explicit `group` field requires API 1.26.
+        for (engine, group_line) in [
+            ("^1.0", r#"group = "languages""#),
+            ("^1.25", r#"group = "languages""#),
+            ("^1.25", r#"group = "tools""#),
+            ("^1.25", r#"group = "plugins""#),
+        ] {
+            let err = check(engine, group_line).unwrap_err();
+            assert!(err.contains("new in plugin API 1.26"), "{engine} {group_line}: {err}");
         }
     }
 
