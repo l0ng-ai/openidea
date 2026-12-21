@@ -368,6 +368,7 @@ impl ToolRegistry for Registry {
         };
         let args = serde_json::from_str(arguments).map_err(|e| ToolCallError::Failed(e.to_string()))?;
         let task_id_for_ledger = caller_session.as_ref().map(|c| c.task_id.clone());
+        let confirm_wait = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let call = tool::Call {
             host: self.0.clone(),
             project,
@@ -377,6 +378,7 @@ impl ToolRegistry for Registry {
             client: client.to_owned(),
             caller_session,
             tool: name.to_owned(),
+            confirm_wait_ms: confirm_wait.clone(),
         };
         if cancel.is_cancelled() {
             return Err(ToolCallError::Failed(IdeError::cancelled().message));
@@ -388,6 +390,8 @@ impl ToolRegistry for Registry {
         let started = std::time::Instant::now();
         let result = self.0.runtime.block_on((tool.handler)(call));
         let duration_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+        let confirm_wait_ms =
+            u32::try_from(confirm_wait.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(u32::MAX);
         if cancel.is_cancelled() {
             return Err(ToolCallError::Failed(IdeError::cancelled().message));
         }
@@ -411,7 +415,7 @@ impl ToolRegistry for Registry {
                     }),
                     started_ms,
                     duration_ms,
-                    confirm_wait_ms: 0,
+                    confirm_wait_ms,
                     ok,
                     error,
                     result_bytes,
@@ -443,7 +447,7 @@ impl Registry {
             .map(|d| d.as_secs_f64() * 1000.0)
             .unwrap_or(0.0);
         let started = std::time::Instant::now();
-        let mut confirm_wait_ms = 0u32;
+        let confirm_wait = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let full_tool_name = metadata.name.clone();
         let plugin_name = plugins
             .list(Some(&project.root))
@@ -463,15 +467,13 @@ impl Registry {
                 client: client.into(),
                 caller_session: caller_session.cloned(),
                 tool: metadata.name,
+                confirm_wait_ms: confirm_wait.clone(),
             };
             if cancel.is_cancelled() {
                 return Err(IdeError::cancelled());
             }
             if metadata.destructive {
-                let confirm_started = std::time::Instant::now();
-                let res = self.0.runtime.block_on(call.confirm(&metadata.description, None));
-                confirm_wait_ms = u32::try_from(confirm_started.elapsed().as_millis()).unwrap_or(u32::MAX);
-                res?;
+                self.0.runtime.block_on(call.confirm(&metadata.description, None))?;
             }
             if !metadata.read_only {
                 project.require_trust()?;
@@ -485,6 +487,8 @@ impl Registry {
         };
         let mapped = run().map_err(|e| ToolCallError::Failed(e.message));
         let duration_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+        let confirm_wait_ms =
+            u32::try_from(confirm_wait.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(u32::MAX);
         if let Some(caller) = caller_session {
             let (ok, error, result_bytes) = match &mapped {
                 Ok(out) => (true, None, u32::try_from(out.len()).unwrap_or(u32::MAX)),
