@@ -269,12 +269,15 @@ mod launcher {
         pub user: PathBuf,
         /// The entry's file name: the product name, as the deb and rpm bundles install it.
         pub name: OsString,
+        /// The running executable, the copy's `TryExec=`: once the package is removed, desktops hide
+        /// the copy left behind.
+        pub exe: PathBuf,
     }
 
     /// `None` where the installed entry is not ours to shadow: AppImage and Flatpak name their entries
     /// themselves (and Flatpak cannot write outside its sandbox), and a debug build would change the
     /// release's launcher.
-    pub fn locate(var: impl Fn(&str) -> Option<OsString>, product: &str) -> Option<Entry> {
+    pub fn locate(var: impl Fn(&str) -> Option<OsString>, product: &str, exe: &Path) -> Option<Entry> {
         if var("APPIMAGE").is_some() || var("FLATPAK_ID").is_some() {
             return None;
         }
@@ -288,6 +291,7 @@ mod launcher {
             system: std::env::split_paths(&dirs).map(|dir| dir.join("applications")).collect(),
             user: home.join("applications"),
             name: format!("{product}.desktop").into(),
+            exe: exe.to_owned(),
         })
     }
 
@@ -314,27 +318,29 @@ mod launcher {
         };
         std::fs::create_dir_all(&entry.user)?;
         let mut temporary = tempfile::NamedTempFile::new_in(&entry.user)?;
-        io::Write::write_all(&mut temporary, with_icon(&installed, icon).as_bytes())?;
+        io::Write::write_all(&mut temporary, with_icon(&installed, icon, &entry.exe).as_bytes())?;
         temporary.persist(&target).map_err(|e| e.error)?;
         Ok(())
     }
 
-    /// `text` with the `[Desktop Entry]` group's icons replaced by `icon` and the marker, right after
-    /// the group's header.
-    fn with_icon(text: &str, icon: &Path) -> String {
+    /// `text` with the `[Desktop Entry]` group's icons and `TryExec=` replaced by `icon`, `exe` and the
+    /// marker, right after the group's header.
+    fn with_icon(text: &str, icon: &Path, exe: &Path) -> String {
         let mut out = String::new();
         let mut in_entry = false;
         for line in text.lines() {
             let trimmed = line.trim();
             if trimmed.starts_with('[') {
                 in_entry = trimmed == "[Desktop Entry]";
-            } else if in_entry && (trimmed.starts_with("Icon=") || trimmed.starts_with("Icon[") || trimmed == MARKER) {
+            } else if in_entry
+                && (["Icon=", "Icon[", "TryExec="].iter().any(|key| trimmed.starts_with(key)) || trimmed == MARKER)
+            {
                 continue;
             }
             out.push_str(line);
             out.push('\n');
             if in_entry && trimmed.starts_with('[') {
-                out.push_str(&format!("Icon={}\n{MARKER}\n", icon.display()));
+                out.push_str(&format!("Icon={}\nTryExec={}\n{MARKER}\n", icon.display(), exe.display()));
             }
         }
         out
@@ -347,15 +353,32 @@ mod launcher {
         if cfg!(debug_assertions) {
             return;
         }
-        let Some(entry) = locate(|key| std::env::var_os(key), product) else { return };
-        let png = file.with_extension("png");
-        let result = match icon.and_then(|icon| icon.png(256)) {
-            Some(bytes) => std::fs::write(&png, bytes).and_then(|()| apply(&entry, Some(&png))),
-            None => apply(&entry, None).and_then(|()| match std::fs::remove_file(&png) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-                _ => Ok(()),
-            }),
+        let Ok(exe) = std::env::current_exe() else { return };
+        let Some(entry) = locate(|key| std::env::var_os(key), product, &exe) else { return };
+        // Named after its content: launchers cache icons by path.
+        let png = icon.and_then(|icon| icon.png(256)).map(|bytes| {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            bytes.hash(&mut hasher);
+            (file.with_file_name(format!("app-icon-{:016x}.png", hasher.finish())), bytes)
+        });
+        let result = match &png {
+            Some((path, bytes)) => std::fs::write(path, bytes).and_then(|()| apply(&entry, Some(path.as_path()))),
+            None => apply(&entry, None),
         };
+        // Earlier images, which the entry no longer names.
+        let keep = png.as_ref().map(|(path, _)| path.file_name());
+        if result.is_ok()
+            && let Some(dir) = file.parent()
+            && let Ok(files) = std::fs::read_dir(dir)
+        {
+            for old in files.flatten().map(|f| f.path()) {
+                let name = old.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+                if name.starts_with("app-icon-") && name.ends_with(".png") && keep != Some(old.file_name()) {
+                    let _ = std::fs::remove_file(&old);
+                }
+            }
+        }
         if let Err(error) = result {
             tracing::warn!(%error, "cannot update the launcher entry's icon");
         }
@@ -365,13 +388,14 @@ mod launcher {
     mod tests {
         use super::*;
 
-        const INSTALLED: &str = "[Desktop Entry]\nExec=openidea\nIcon=openidea\nName=OpenIDEA\nActions=new-window;\n\n[Desktop Action new-window]\nName=New Window\nExec=openidea --new-window\n";
+        const INSTALLED: &str = "[Desktop Entry]\nExec=openidea\nTryExec=openidea\nIcon=openidea\nName=OpenIDEA\nActions=new-window;\n\n[Desktop Action new-window]\nName=New Window\nExec=openidea --new-window\n";
 
         fn entry(dir: &Path) -> Entry {
             Entry {
                 system: vec![dir.join("local/applications"), dir.join("usr/applications")],
                 user: dir.join("home/applications"),
                 name: "OpenIDEA.desktop".into(),
+                exe: "/opt/openidea/openidea".into(),
             }
         }
 
@@ -392,14 +416,17 @@ mod launcher {
             let icon = Path::new("/config/app-icon.png");
             apply(&entry, Some(icon)).unwrap();
             let copy = user_copy(dir.path()).unwrap();
-            let expected = INSTALLED
-                .replace("Icon=openidea\n", "")
-                .replace("[Desktop Entry]\n", &format!("[Desktop Entry]\nIcon=/config/app-icon.png\n{MARKER}\n"));
+            let expected = INSTALLED.replace("TryExec=openidea\nIcon=openidea\n", "").replace(
+                "[Desktop Entry]\n",
+                &format!("[Desktop Entry]\nIcon=/config/app-icon.png\nTryExec=/opt/openidea/openidea\n{MARKER}\n"),
+            );
             assert_eq!(copy, expected);
             // Applying again rewrites the copy instead of stacking icons.
             apply(&entry, Some(Path::new("/config/other.png"))).unwrap();
             let copy = user_copy(dir.path()).unwrap();
-            assert_eq!(copy.lines().filter(|line| line.starts_with("Icon=")).count(), 1);
+            for key in ["Icon=", "TryExec="] {
+                assert_eq!(copy.lines().filter(|line| line.starts_with(key)).count(), 1);
+            }
             assert!(copy.contains("Icon=/config/other.png\n"));
             assert_eq!(copy.matches(MARKER).count(), 1);
             for _ in 0..2 {
@@ -415,7 +442,7 @@ mod launcher {
             apply(&entry(dir.path()), Some(Path::new("/i.png"))).unwrap();
             assert_eq!(
                 user_copy(dir.path()).unwrap(),
-                format!("[Desktop Entry]\nIcon=/i.png\n{MARKER}\nName=OpenIDEA\n")
+                format!("[Desktop Entry]\nIcon=/i.png\nTryExec=/opt/openidea/openidea\n{MARKER}\nName=OpenIDEA\n")
             );
         }
 
@@ -464,25 +491,32 @@ mod launcher {
 
         #[test]
         fn appimage_and_flatpak_installs_are_skipped() {
+            let exe = Path::new("/usr/bin/openidea");
             let env = |vars: &'static [(&'static str, &'static str)]| {
                 move |key: &str| vars.iter().find(|(k, _)| *k == key).map(|(_, v)| OsString::from(v))
             };
             let base: &[(&str, &str)] = &[("HOME", "/home/u")];
-            let found = locate(env(base), "OpenIDEA").unwrap();
+            let found = locate(env(base), "OpenIDEA", exe).unwrap();
             assert_eq!(found.name, "OpenIDEA.desktop");
+            assert_eq!(found.exe, exe);
             assert_eq!(found.user, Path::new("/home/u/.local/share/applications"));
             assert_eq!(
                 found.system,
                 [Path::new("/usr/local/share/applications"), Path::new("/usr/share/applications")]
             );
-            let xdg =
-                locate(env(&[("HOME", "/home/u"), ("XDG_DATA_HOME", "/d"), ("XDG_DATA_DIRS", "/a:/b")]), "OpenIDEA")
-                    .unwrap();
+            let xdg = locate(
+                env(&[("HOME", "/home/u"), ("XDG_DATA_HOME", "/d"), ("XDG_DATA_DIRS", "/a:/b")]),
+                "OpenIDEA",
+                exe,
+            )
+            .unwrap();
             assert_eq!(xdg.user, Path::new("/d/applications"));
             assert_eq!(xdg.system, [Path::new("/a/applications"), Path::new("/b/applications")]);
-            assert!(locate(env(&[("HOME", "/home/u"), ("APPIMAGE", "/x/OpenIDEA.AppImage")]), "OpenIDEA").is_none());
-            assert!(locate(env(&[("HOME", "/home/u"), ("FLATPAK_ID", "ai.l0ng.openidea")]), "OpenIDEA").is_none());
-            assert!(locate(env(&[]), "OpenIDEA").is_none());
+            assert!(
+                locate(env(&[("HOME", "/home/u"), ("APPIMAGE", "/x/OpenIDEA.AppImage")]), "OpenIDEA", exe).is_none()
+            );
+            assert!(locate(env(&[("HOME", "/home/u"), ("FLATPAK_ID", "ai.l0ng.openidea")]), "OpenIDEA", exe).is_none());
+            assert!(locate(env(&[]), "OpenIDEA", exe).is_none());
         }
     }
 }
