@@ -131,12 +131,12 @@ describe("notification sound lifecycle", () => {
     vi.stubGlobal("AudioContext", StubAudioContext);
     const hasFocusSpy = vi.spyOn(document, "hasFocus").mockReturnValue(true);
     const prevSettings = useProject.getState().settings;
-    const base = prevSettings ?? ({} as NonNullable<ReturnType<typeof prevSettings>>);
+    const base = prevSettings ?? ({} as NonNullable<typeof prevSettings>);
     useProject.setState({
       settings: {
         ...base,
         notifications: { ...(base.notifications ?? {}), balloons: true, sound: true },
-      } as NonNullable<ReturnType<typeof prevSettings>>,
+      } as NonNullable<typeof prevSettings>,
     });
 
     try {
