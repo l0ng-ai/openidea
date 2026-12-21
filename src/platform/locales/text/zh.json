@@ -12891,6 +12891,8 @@
   "Unsplit All": "全部取消拆分",
   "Unstage": "取消暂存",
   "Unstage Change": "取消暂存更改",
+  "Unstage Ignored Files": "取消暂存已忽略的文件",
+  "Unstage the new files matched by {rule}? Git will ignore them and keep the local copies.": "以下新增文件符合 {rule} 中的忽略规则。要取消暂存吗？Git 将忽略这些文件，本地副本会保留。",
   "Unstage {count} files": "取消暂存 {count} 个文件",
   "Unstaged Changes": "未暂存的更改",
   "Unstaged changes": "未暂存的更改",

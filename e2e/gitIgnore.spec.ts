@@ -1,6 +1,41 @@
 /** Linux browser acceptance: synthetic MemoryFs + mocked native IPC, real menu/action/refresh UI. */
 import { expect, test } from "./fixtures";
 
+test("saving .gitignore offers to unstage a matching new file and waits for confirmation", async ({
+  workbench: page,
+}) => {
+  await page.evaluate(async () => {
+    const root = "/dev/acme-api";
+    const rules = `${root}/.gitignore`;
+    const added = `${root}/.openidea/.gitignore`;
+    const ipcModule = "/src/platform/ipc.ts";
+    const vcsModule = "/src/features/vcs/store.ts";
+    const services = "/src/workbench/contributions.ts";
+    const { commands } = await import(ipcModule);
+    const { useVcs } = await import(vcsModule);
+    useVcs.setState({ available: true, root, repo: root, roots: [root] });
+    commands.vcsIgnoredAdditions = async (path: string) => ({ status: "ok", data: path === rules ? [added] : [] });
+    commands.vcsUnstageIgnoredAdditions = async (path: string, paths: string[]) => {
+      document.body.dataset.unstaged = JSON.stringify([path, ...paths]);
+      return { status: "ok", data: null };
+    };
+    await (await import(services)).editorService().openFile(rules, { focus: true });
+  });
+  const editor = page.locator(".cm-editor .cm-content").first();
+  await editor.fill(".openidea/\n");
+  await editor.press("Meta+s");
+  const dialog = page.getByRole("dialog", { name: "Unstage Ignored Files" });
+  await expect(dialog).toContainText(".openidea/.gitignore");
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await expect(page.locator("body")).not.toHaveAttribute("data-unstaged");
+  await dialog.getByRole("button", { name: "Unstage", exact: true }).click();
+  await expect(page.locator("body")).toHaveAttribute(
+    "data-unstaged",
+    JSON.stringify(["/dev/acme-api/.gitignore", "/dev/acme-api/.openidea/.gitignore"]),
+  );
+  await expect(editor).toContainText(".openidea/");
+});
+
 for (const destination of ["gitignore", "localExclude"] as const) {
   test(`ignore ${destination}: menu dispatch and immediate tree/status refresh`, async ({ workbench: page }) => {
     await page.evaluate(async (destination) => {
