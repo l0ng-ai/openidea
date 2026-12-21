@@ -161,3 +161,47 @@ describe("notification sound lifecycle", () => {
     }
   });
 });
+
+describe("muted groups", () => {
+  const prevSettings = () => useProject.getState().settings;
+
+  function muteSystem() {
+    const base = prevSettings() ?? ({} as NonNullable<typeof prevSettings>);
+    useProject.setState({
+      settings: {
+        ...base,
+        notifications: {
+          ...(base.notifications ?? {}),
+          balloons: true,
+          groups: { ...(base.notifications?.groups ?? {}), system: { display: "none" } },
+        },
+      } as NonNullable<typeof prevSettings>,
+    });
+  }
+
+  it("keeps error balloons popping when the group's popups are off (\"Don't Show Again\")", () => {
+    muteSystem();
+    const id = notify({ level: "error", title: "Cannot send the request: unresolved variable(s): token" });
+    expect(useNotifications.getState().items.find((x) => x.id === id)).toMatchObject({ balloon: true, logged: true });
+  });
+
+  it("still mutes info and warning balloons of the muted group", () => {
+    muteSystem();
+    const muted = notify({ level: "info", title: "Indexes ready" });
+    expect(useNotifications.getState().items.find((x) => x.id === muted)).toMatchObject({
+      balloon: false,
+      logged: true,
+    });
+    const warning = notify({ level: "warning", title: "Outdated plugin" });
+    expect(useNotifications.getState().items.find((x) => x.id === warning)).toMatchObject({
+      balloon: false,
+      logged: true,
+    });
+  });
+
+  it("never mutes the answer to a command the user ran", () => {
+    muteSystem();
+    const id = notify({ level: "error", title: "Cannot send the request", userInitiated: true });
+    expect(useNotifications.getState().items.find((x) => x.id === id)).toMatchObject({ balloon: true });
+  });
+});
