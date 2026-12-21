@@ -6128,6 +6128,7 @@
   "State unknown": "State unknown",
   "Statements:": "Statements:",
   "Static": "Static",
+  "Static method call": "Static method call",
   "Static Website": "Static Website",
   "Static scan passed: no hidden Unicode, out-of-root symlinks, shell tool grants, or executable scripts detected.": "Static scan passed: no hidden Unicode, out-of-root symlinks, shell tool grants, or executable scripts detected.",
   "Static security scan found {count} warnings": "Static security scan found {count} warnings",

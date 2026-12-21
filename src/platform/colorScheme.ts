@@ -613,6 +613,13 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
       ["alias", "Alias", "sql-alias", "variable"],
     ] as const
   ).map(([id, name, token, inherit]) => ({ ...syn(`sql.${id}`, name, ["SQL"], token, { inherit }), language: "SQL" })),
+  {
+    ...syn("java.staticMethodCall", "Identifiers › Static method call", ["Java"], "java-static-method-call", {
+      inherit: "function-call",
+      defaultItalic: true,
+    }),
+    language: "Java",
+  },
   // IntelliJ's Java › Class Fields: unset, each keeps the Language Defaults instance / static field style.
   ...(
     [
@@ -1469,6 +1476,8 @@ const italicFromCss = (value: string | undefined): boolean | undefined => {
 export function inheritChain(attr: AttributeDef, suffix = ""): string[] {
   // A doc comment has its own colours and effects but sits inside the block comment's font.
   if (attr.token === "doc-comment" && (suffix === "-bold" || suffix === "-italic")) return ["doc-comment", "comment"];
+  // Static calls take their colour from Function call, but their italic from Static symbol.
+  if (attr.token === "java-static-method-call" && suffix === "-italic") return [attr.token, "static"];
   const chain = attr.token ? [attr.token] : [];
   for (let parent = attr.inherit; parent && !chain.includes(parent);) {
     chain.push(parent);
