@@ -971,6 +971,18 @@ impl MockHost {
         Some(provider.completion_list(&document, at, trigger))
     }
 
+    /// Asks a provider for ghost text at `at` in the mock editor's document, as the host
+    /// does: [`Providers::inline_completions`](crate::providers::Providers::inline_completions),
+    /// keeping the first 8. `None` without an editor.
+    pub fn inline_completions(
+        &self,
+        provider: &mut impl crate::providers::Providers,
+        at: crate::Position,
+    ) -> Option<Vec<crate::providers::InlineSuggestion>> {
+        let document = self.provider_document()?;
+        Some(provider.inline_completions(&document, at).into_iter().take(8).collect())
+    }
+
     /// Runs a diagnostics provider against the current mock editor snapshot.
     /// This explicit call replaces the real host's debounce; it needs no capability.
     pub fn refresh_diagnostics(&self, provider: &mut impl crate::diagnostics::DiagnosticsProvider) {

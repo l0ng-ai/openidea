@@ -848,6 +848,17 @@ matching SDK. Plugins for 1.15 and earlier keep working. New in 1.16:
   incomplete again, with the new text, and keeps the language server's list
   (when it was complete) and the other plugins' items. Plugins without the
   export keep one request, then filtering.
+- **Several ghost text variants (API 1.26).** The optional
+  `inline-suggestions-provider` export (world `plugin-inline-suggestions`, SDK
+  `Providers::inline_completions`, registration
+  `register_plugin!(Plugin, providers, inline_completions)`) returns a list of
+  suggestions, best first, cycled with Show Next/Previous Inline Proposal
+  (`⌥]` / `⌥[`). A plugin exporting it is called instead of
+  `providers.inline-completion` for its `inline-completion` kind; the host keeps
+  its first 8. Inline completion lists the language servers' variants first,
+  then every plugin's, without repeats. Plugins are asked alongside the servers;
+  once the servers have variants, plugins still running 500 ms later are
+  cancelled.
 - [Web views](#web-views) can embed other sites: `frames = ["https://…"]` on a
   view, custom editor or editor panel lists the origins, each covered by a
   `net:<host>` capability; the page's `frame-src` holds the ones the user
