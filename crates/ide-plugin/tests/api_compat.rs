@@ -230,6 +230,21 @@ fn the_completion_list_component_exports_the_optional_completion_list_world() {
 }
 
 #[test]
+fn the_ai_completion_component_exports_the_optional_inline_suggestions_world() {
+    let engine = PluginEngine::new().unwrap();
+    let exports_of = |path: &str| -> Vec<String> {
+        let component = engine.compile(&repo().join(path)).unwrap();
+        component.component_type().exports(engine.engine()).map(|(name, _)| name.to_owned()).collect()
+    };
+    let exports = exports_of("crates/ide-plugin/tests/fixtures/ai-completion/dist/plugin.wasm");
+    let list = format!("openidea:plugin/inline-suggestions-provider@{API_VERSION}.0");
+    assert!(exports.iter().any(|name| name.starts_with(&list)), "{exports:?}");
+    assert!(exports.iter().any(|name| name.starts_with("openidea:plugin/providers@")), "{exports:?}");
+    let old = exports_of("crates/ide-plugin/tests/fixtures/checkstyle/dist/plugin.wasm");
+    assert!(!old.iter().any(|name| name.starts_with("openidea:plugin/inline-suggestions-provider")));
+}
+
+#[test]
 fn the_execution_configurations_component_exports_the_optional_execution_configurations_world() {
     let engine = PluginEngine::new().unwrap();
     let exports_of = |path: &str| -> Vec<String> {
