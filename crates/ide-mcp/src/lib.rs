@@ -112,6 +112,11 @@ pub trait ToolRegistry: Send + Sync + 'static {
     fn has_attached_projects(&self, _project: &Path) -> bool {
         false
     }
+    /// Like [`Self::tools`], scoped to the live OpenIDEA agent session identified by
+    /// `session_nonce` when the request came from one.
+    fn tools_for_session(&self, project: &Path, _session_nonce: Option<&str>) -> Result<Vec<Tool>, String> {
+        self.tools(project)
+    }
     /// The tools listed on a connection whose project doesn't resolve (a folder no project
     /// serves, or no folder and not exactly one window): those a trusted project gets. Each
     /// call still resolves its project and refuses by that project's trust.

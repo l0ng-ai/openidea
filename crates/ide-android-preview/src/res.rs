@@ -304,16 +304,67 @@ fn find_enclosing_src_dir(file: &Path) -> Option<&Path> {
     file.ancestors().skip(1).find(|p| p.file_name().and_then(|n| n.to_str()) == Some("src"))
 }
 
+fn has_gradle_build_script(dir: &Path) -> bool {
+    dir.join("build.gradle.kts").is_file() || dir.join("build.gradle").is_file()
+}
+
+fn has_gradle_settings_script(dir: &Path) -> bool {
+    dir.join("settings.gradle.kts").is_file() || dir.join("settings.gradle").is_file()
+}
+
 fn find_enclosing_module_dir(project_root: &Path, file: &Path) -> Option<PathBuf> {
+    let within_project = file.starts_with(project_root);
     for dir in file.ancestors().skip(1) {
-        if !dir.starts_with(project_root) {
+        if within_project && !dir.starts_with(project_root) {
             break;
         }
-        if dir.join("build.gradle.kts").is_file() || dir.join("build.gradle").is_file() {
+        if has_gradle_build_script(dir) {
             return Some(normalize_path(dir));
+        }
+        if has_gradle_settings_script(dir) || dir.join(".git").exists() {
+            break;
         }
     }
     None
+}
+
+/// Walks upward from `start_dir` to find the nearest Gradle build root (`settings.gradle(.kts)`),
+/// stopping at a repository boundary (`.git`) so lookups never escape into unrelated parent folders.
+pub fn find_enclosing_gradle_root(start_dir: &Path) -> Option<PathBuf> {
+    let start = if start_dir.is_file() { start_dir.parent()? } else { start_dir };
+    for dir in start.ancestors() {
+        if has_gradle_settings_script(dir) {
+            return Some(normalize_path(dir));
+        }
+        if dir.join(".git").exists() {
+            break;
+        }
+    }
+    None
+}
+
+/// Derives a conventional Gradle project path (e.g. `":feature"` or `":libs:ui"`, or `":"` for root)
+/// from `module_dir` relative to `gradle_root`.
+pub fn derive_gradle_module_path(gradle_root: &Path, module_dir: &Path) -> Option<String> {
+    let norm_root = normalize_path(gradle_root);
+    let norm_module = normalize_path(module_dir);
+    let rel = norm_module.strip_prefix(&norm_root).ok()?;
+    let mut parts = Vec::new();
+    for comp in rel.components() {
+        match comp {
+            std::path::Component::Normal(seg) => {
+                let s = seg.to_str()?;
+                if !s.is_empty() {
+                    parts.push(s);
+                }
+            }
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_) => {
+                return None;
+            }
+        }
+    }
+    if parts.is_empty() { Some(":".to_owned()) } else { Some(format!(":{}", parts.join(":"))) }
 }
 
 /// Finds the enclosing `res` folder of a layout file (e.g. `.../res/layout/activity_main.xml` -> `.../res`).
@@ -645,6 +696,7 @@ mod tests {
             merged_assets_dirs: vec![merged_assets.clone()],
             has_ui_tooling: true,
             compile_tasks: vec!["compileDebugKotlin".into()],
+            kotlin_fast_compile: None,
         });
 
         assert_eq!(ctx.module_path.as_deref(), Some(":app"));
@@ -654,5 +706,28 @@ mod tests {
         assert_eq!(ctx.class_dirs, vec![classes.clone()]);
         assert_eq!(ctx.classpath, vec![classes, ui_tooling]);
         assert_eq!(ctx.has_ui_tooling, Some(true));
+    }
+
+    #[test]
+    fn resolves_layout_in_external_multi_root_gradle_repo_and_derives_module_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
+        let primary_root = base.join("host-app");
+        let sibling_root = base.join("feature-repo");
+        let nested_mod = sibling_root.join("libs/ui-components");
+        let layout = nested_mod.join("src/main/res/layout/screen_feed.xml");
+
+        std::fs::create_dir_all(&primary_root).unwrap();
+        std::fs::create_dir_all(layout.parent().unwrap()).unwrap();
+        std::fs::write(sibling_root.join("settings.gradle.kts"), "include(\":libs:ui-components\")\n").unwrap();
+        std::fs::write(nested_mod.join("build.gradle.kts"), "").unwrap();
+        std::fs::write(&layout, "<FrameLayout/>").unwrap();
+
+        let ctx = resolve_layout_context(&primary_root, &[], &BTreeMap::new(), &layout);
+        assert_eq!(ctx.module_dir, Some(nested_mod.clone()));
+        assert_eq!(find_enclosing_gradle_root(&nested_mod), Some(sibling_root.clone()));
+        assert_eq!(derive_gradle_module_path(&sibling_root, &nested_mod).as_deref(), Some(":libs:ui-components"));
+        assert_eq!(derive_gradle_module_path(&sibling_root, &sibling_root).as_deref(), Some(":"));
+        assert_eq!(derive_gradle_module_path(&sibling_root, &sibling_root.join("../escape")), None);
     }
 }

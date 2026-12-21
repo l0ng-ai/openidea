@@ -980,37 +980,72 @@ async fn provider_edits(
     }
     let language = project.languages.get(&snap.language);
     if options.tool.is_none()
-        && let Some(id) = settings.languages.plugin_formatters.get(snap.language.as_str()).filter(|s| !s.is_empty())
+        && let Some(plugins) = crate::plugins::editor_plugin_host()
     {
-        if options.on_save && !settings.editor.format_on_save {
-            return Ok(None);
+        // Only the formatter chosen in Settings: an installed plugin doesn't take over formatting by itself.
+        let candidates: Vec<String> = settings
+            .languages
+            .plugin_formatters
+            .get(snap.language.as_str())
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .into_iter()
+            .collect();
+        if !candidates.is_empty() {
+            if options.on_save && !settings.editor.format_on_save {
+                return Ok(None);
+            }
+            if snap.read_only {
+                return Err(IdeError::invalid("The file is read-only"));
+            }
+            for id in candidates {
+                let d = ide_plugin::ProviderDocument {
+                    path: snap.path.0.clone(),
+                    language: snap.language.0.clone(),
+                    version: u64::from(snap.version),
+                    text: snap.text.clone(),
+                };
+                let plugin_id = id.clone();
+                let project_root = project.root.clone();
+                let text = snap.text.clone();
+                let plugins = plugins.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    let edits = plugins.language_format(
+                        &plugin_id,
+                        Some(&project_root),
+                        &d,
+                        range,
+                        ide_plugin::language_features::FormatOptions {
+                            tab_size: options.tab_size,
+                            insert_spaces: options.insert_spaces,
+                        },
+                    )?;
+                    let edits = minimal_edits(&text, edits);
+                    Ok::<_, IdeError>(match range {
+                        Some(range) => within_lines(&text, edits, range),
+                        None => edits,
+                    })
+                })
+                .await
+                .map_err(|e| IdeError::internal(e.to_string()))?;
+                match result {
+                    Ok(edits) => return Ok(Some(edits)),
+                    Err(e)
+                        if matches!(
+                            e.kind,
+                            ide_core::error::ErrorKind::NotFound | ide_core::error::ErrorKind::Unavailable
+                        ) =>
+                    {
+                        tracing::debug!(
+                            plugin = %id,
+                            reason = %e.message,
+                            "plugin formatter declined; falling back to next or default formatter"
+                        );
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
         }
-        if snap.read_only {
-            return Err(IdeError::invalid("The file is read-only"));
-        }
-        let plugins = crate::plugins::editor_plugin_host()
-            .ok_or_else(|| IdeError::not_found("The selected plugin formatter is unavailable"))?;
-        let d = ide_plugin::ProviderDocument {
-            path: snap.path.0,
-            language: snap.language.0,
-            version: u64::from(snap.version),
-            text: snap.text,
-        };
-        let id = id.clone();
-        return tokio::task::spawn_blocking(move || {
-            plugins.language_format(
-                &id,
-                &d,
-                range,
-                ide_plugin::language_features::FormatOptions {
-                    tab_size: options.tab_size,
-                    insert_spaces: options.insert_spaces,
-                },
-            )
-        })
-        .await
-        .map_err(|e| IdeError::internal(e.to_string()))?
-        .map(Some);
     }
     // A committed PHP-CS-Fixer or Laravel Pint configuration takes over Reformat Code for PHP
     // files, as Settings › PHP chooses.

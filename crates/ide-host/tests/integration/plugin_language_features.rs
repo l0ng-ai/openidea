@@ -248,6 +248,7 @@ fn formatting_uses_the_command_budget_while_editor_calls_can_expire() {
     assert_eq!(
         p.language_format(
             ID,
+            None,
             &doc,
             None,
             ide_plugin::language_features::FormatOptions { tab_size: 4, insert_spaces: true }

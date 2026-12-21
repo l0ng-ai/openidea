@@ -418,6 +418,55 @@ async fn multi_root_workspace_keeps_first_operation_get_workspace_roots_instruct
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn tools_list_routes_through_tools_for_session_with_session_nonce() {
+    struct SessionGated(PathBuf);
+    impl ToolRegistry for SessionGated {
+        fn projects(&self) -> Vec<PathBuf> {
+            vec![self.0.clone()]
+        }
+        fn tools(&self, _: &Path) -> Result<Vec<Tool>, String> {
+            Ok(vec![named("always"), named("session_only")])
+        }
+        fn tools_for_session(&self, project: &Path, session_nonce: Option<&str>) -> Result<Vec<Tool>, String> {
+            let mut tools = self.tools(project)?;
+            if session_nonce != Some("allow-nonce") {
+                tools.retain(|t| t.name != "session_only");
+            }
+            Ok(tools)
+        }
+        fn call(&self, _: &Path, _: &str, _: &str, _: ide_mcp::CancellationToken) -> Result<String, ToolCallError> {
+            Ok("ok".into())
+        }
+    }
+
+    let mut s = setup();
+    let project = s.project.clone();
+    restart(&mut s, SessionGated(project));
+
+    // Without session nonce, tools/list routes through tools_for_session(..., None).
+    let list_plain = rpc(&s, "tools/list", json!({})).await;
+    let names_plain: Vec<&str> =
+        list_plain["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names_plain, ["always"]);
+
+    // With matching session nonce header, tools_for_session exposes session-gated tools.
+    let proj_hdr = format!("X-OpenIDEA-Project: {}", s.project.display());
+    let nonce_hdr = format!("{}: allow-nonce", ide_mcp::SESSION_NONCE_HEADER);
+    let (status, body) = post(
+        &s,
+        "/mcp",
+        &[&bearer(&s), &proj_hdr, &nonce_hdr],
+        &json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/list", "params": {} }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let list_nonce: Value = serde_json::from_str(&body).unwrap();
+    let names_nonce: Vec<&str> =
+        list_nonce["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names_nonce, ["always", "session_only"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn serves_folder_names_the_project_that_answers_for_the_connection_folder() {
     let (mut s, inventory) = setup_with_background(&[]);
     let base = s.project.parent().unwrap().to_owned();
