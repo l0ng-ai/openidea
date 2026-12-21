@@ -58,9 +58,19 @@ pub struct GitActionBranch {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GitActionCommit {
+    pub repository: String,
+    pub hash: String,
+    pub subject: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct GitActionContext {
     pub repositories: Vec<String>,
     pub branch: Option<GitActionBranch>,
+    #[serde(default)]
+    pub commits: Vec<GitActionCommit>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

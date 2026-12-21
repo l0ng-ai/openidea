@@ -144,6 +144,7 @@ struct State {
     editor: Option<Editor>,
     selected_paths: Vec<String>,
     git_action_context: Option<GitActionContext>,
+    git_action_commits: Vec<GitActionCommit>,
     notifications: Vec<Notification>,
     action_notifications: Vec<ActionNotification>,
     project_notifications: Vec<(String, ActionNotification)>,
@@ -665,6 +666,24 @@ impl MockHost {
     /// Populates the branch-menu snapshot returned by the mock invocation.
     pub fn with_git_action_context(self, context: GitActionContext) -> Self {
         self.state.borrow_mut().git_action_context = Some(context);
+        self
+    }
+
+    /// Populates the `git.log.context` commit selection returned by the mock invocation.
+    /// Also fills `git_action_context` with the commits' deduplicated repositories if unset.
+    pub fn with_git_action_commits(self, commits: Vec<GitActionCommit>) -> Self {
+        let mut state = self.state.borrow_mut();
+        if state.git_action_context.is_none() && !commits.is_empty() {
+            let mut repositories = Vec::new();
+            for commit in &commits {
+                if !repositories.contains(&commit.repository) {
+                    repositories.push(commit.repository.clone());
+                }
+            }
+            state.git_action_context = Some(GitActionContext { repositories, branch: None });
+        }
+        state.git_action_commits = commits;
+        drop(state);
         self
     }
 
@@ -2219,6 +2238,10 @@ pub mod current {
 
     pub fn invocation_git_action_context(_: InvocationRef<'_>) -> Option<GitActionContext> {
         with(|s| require(s, "vcs.read").ok().and_then(|()| s.git_action_context.clone()))
+    }
+
+    pub fn invocation_git_action_commits(_: InvocationRef<'_>) -> Vec<GitActionCommit> {
+        with(|s| require(s, "vcs.read").ok().map(|()| s.git_action_commits.clone()).unwrap_or_default())
     }
 
     pub fn editor_path(_: &EditorRes) -> String {
