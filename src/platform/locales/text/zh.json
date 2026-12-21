@@ -3695,6 +3695,7 @@
   "Diff & Merge": "比较与合并",
   "Diff Between 'local files' and 'files on {server}'": "本地文件与“{server}”上的文件的差异",
   "Diff Preview Location": "差异预览位置",
+  "Diff font size": "差异字体大小",
   "Diff Settings": "差异设置",
   "Diff comparison mode": "差异对比模式",
   "Diff too large: a side is over {max} MiB": "差异过大：有一侧超过 {max} MiB",

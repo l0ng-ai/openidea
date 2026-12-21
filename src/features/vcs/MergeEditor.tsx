@@ -36,7 +36,12 @@ import { Button, Spinner, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
 import { editorService, type EditorInput } from "@/workbench/contributions";
 import { blameSlot, toggleAnnotations } from "./blame";
 import { documentTooltips, firstLineOf, languageFor, viewerBase } from "./cm";
-import { applyDiffFontZoom, currentDiffSurfaceFontZoom, useDiffFontZoomSurface } from "./diffFontZoom";
+import {
+  applyDiffFontZoom,
+  currentDiffSurfaceFontZoom,
+  DiffFontZoomIndicator,
+  useDiffFontZoomSurface,
+} from "./diffFontZoom";
 import { loadDiffOptions, saveDiffOptions } from "./diffOptions";
 import { codeSoftWraps, softWrapActive } from "@/editor/core/cm/prefs";
 import { editorPrefs } from "@/platform/editorSettings";
@@ -326,7 +331,11 @@ export function MergeEditor({ input }: { input: EditorInput }) {
   const loadSeq = useRef(0);
   const paneId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
-  const { surfaceKey: fontZoomKey, fontZoom } = useDiffFontZoomSurface(rootRef, {
+  const {
+    surfaceKey: fontZoomKey,
+    fontZoom,
+    indicator: zoomIndicator,
+  } = useDiffFontZoomSurface(rootRef, {
     enabled: !binary,
   });
   const paneRef = useRef<MergePane>("result");
@@ -1290,6 +1299,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
         </SplitGroup>
       </div>
       <MergeFooter run={(c) => void runAction(c)} disabled={stale} />
+      <DiffFontZoomIndicator indicator={zoomIndicator} />
     </div>
   );
 }
