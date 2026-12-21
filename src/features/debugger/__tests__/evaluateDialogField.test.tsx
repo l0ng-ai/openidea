@@ -1,7 +1,10 @@
 /** The Evaluate dialog's expression field is an editor field: Vim works in it (#11691). */
+import { StrictMode } from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
+import { undo } from "@codemirror/commands";
+import { useEditorRegistry } from "@/editor/api";
 
 const { evaluateIn, completions } = vi.hoisted(() => ({ evaluateIn: vi.fn(), completions: vi.fn() }));
 
@@ -45,7 +48,12 @@ const ok = (value: string) => ({
 
 const open = (expression = "", status: DebugSession["status"] = "paused") => {
   useDebug.setState({ sessions: { 1: { ...session, status } }, active: 1 });
-  render(<DebuggerOverlays />);
+  // The app renders in StrictMode (windowBoot), which builds the editor twice.
+  render(
+    <StrictMode>
+      <DebuggerOverlays />
+    </StrictMode>,
+  );
   act(() => openEvaluateDialog(expression));
   const field = screen.getByRole("textbox", { name: "Expression" });
   act(() => field.focus());
@@ -85,7 +93,9 @@ describe("Evaluate dialog field", () => {
     const dispose = activateVim();
     try {
       const field = open();
-      await vi.waitFor(() => expect(field.closest("[data-openidea-vim]")).toBeTruthy(), { timeout: 5000 });
+      await vi.waitFor(() => expect(useEditorRegistry.getState().contributions.has("vim")).toBe(true), {
+        timeout: 5000,
+      });
       fireEvent.keyDown(field, { key: "i" });
       fireEvent.keyDown(field, { key: "Escape" });
       expect(isOpen()).toBe(true);
@@ -107,7 +117,9 @@ describe("Evaluate dialog field", () => {
       });
       evaluateIn.mockResolvedValue(ok("1"));
       const field = open();
-      await vi.waitFor(() => expect(field.closest("[data-openidea-vim]")).toBeTruthy(), { timeout: 5000 });
+      await vi.waitFor(() => expect(useEditorRegistry.getState().contributions.has("vim")).toBe(true), {
+        timeout: 5000,
+      });
       fireEvent.keyDown(field, { key: "i" });
       vi.useFakeTimers();
       setFieldText(field, "cl");
@@ -168,5 +180,64 @@ describe("Evaluate dialog field", () => {
     expect(document.querySelector(".cm-placeholder")?.textContent).toBe("Pause the program to evaluate");
     act(() => useDebug.setState({ sessions: { 1: session } }));
     expect(document.querySelector(".cm-placeholder")?.textContent).toBe("Expression to evaluate in the selected frame");
+  });
+  const typeAtCaret = (field: HTMLElement, text: string) => {
+    const view = viewOf(field);
+    const at = view.state.selection.main.head;
+    act(() =>
+      view.dispatch({
+        changes: { from: at, insert: text },
+        selection: { anchor: at + text.length },
+        userEvent: "input.type",
+      }),
+    );
+  };
+  const clientId = () =>
+    completions.mockResolvedValue({
+      status: "ok",
+      data: [{ label: "clientId", text: null, kind: "variable", detail: null, sortText: null }],
+    });
+
+  it("accepting a completion is one undo step that keeps what was typed", async () => {
+    vi.useFakeTimers();
+    clientId();
+    const field = open("f()");
+    act(() => viewOf(field).dispatch({ selection: { anchor: 2 } }));
+    typeAtCaret(field, "cl");
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    fireEvent.keyDown(field, { key: "Tab" });
+    expect(fieldValue(field)).toBe("f(clientId)");
+    expect(viewOf(field).state.selection.main.head).toBe(10);
+    act(() => void undo(viewOf(field)));
+    expect(fieldValue(field)).toBe("f(cl)");
+  });
+
+  it("with Vim mode on, `.` repeats only the text a completion inserted", async () => {
+    useVimSettings.setState({ enabled: true, handlers: {} }, true);
+    const dispose = activateVim();
+    try {
+      clientId();
+      const field = open("f()\ng()");
+      await vi.waitFor(() => expect(useEditorRegistry.getState().contributions.has("vim")).toBe(true), {
+        timeout: 5000,
+      });
+      act(() => viewOf(field).dispatch({ selection: { anchor: 2 } }));
+      fireEvent.keyDown(field, { key: "i" });
+      vi.useFakeTimers();
+      typeAtCaret(field, "cl");
+      await act(() => vi.advanceTimersByTimeAsync(200));
+      fireEvent.keyDown(field, { key: "Tab" });
+      for (const key of ["Escape", "j", "$", "."]) fireEvent.keyDown(field, { key });
+      expect(fieldValue(field)).toBe("f(clientId)\ng(clientId)");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("a click on the Expression label focuses the field", () => {
+    const field = open("x");
+    act(() => field.blur());
+    fireEvent.click(screen.getByText("Expression"));
+    expect(document.activeElement).toBe(field);
   });
 });

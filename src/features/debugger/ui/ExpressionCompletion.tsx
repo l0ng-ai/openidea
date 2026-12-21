@@ -5,7 +5,9 @@
  * own `source` (the language server at the breakpoint's line), which needs no debug session.
  */
 import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
-import type { TextFieldHandle } from "@/editor/TextField";
+import { isolateHistory } from "@codemirror/commands";
+import { fieldEcho, type TextFieldHandle } from "@/editor/TextField";
+import { minimalChanges } from "@/editor/core/sync/diff";
 import clsx from "clsx";
 import type { DebugCompletion } from "@/bindings";
 import { useTx } from "@/platform/i18n";
@@ -27,15 +29,9 @@ const domOf = (el: Field | null) => (el && "view" in el ? (el.view()?.contentDOM
 /** The visible box: an editor's content element is as tall as its whole, scrolled text. */
 const anchorOf = (el: Field | null) => (el && "view" in el ? (el.view()?.dom ?? null) : el);
 
-function placeCaret(el: Field, at: number) {
-  if (!("view" in el)) {
-    el.focus();
-    el.setSelectionRange(at, at);
-    return;
-  }
-  const view = el.view();
-  view?.focus();
-  view?.dispatch({ selection: { anchor: Math.min(at, view.state.doc.length) } });
+function placeCaret(el: HTMLInputElement | HTMLTextAreaElement, at: number) {
+  el.focus();
+  el.setSelectionRange(at, at);
 }
 
 /** A completion; `caret` is where the caret goes within the inserted text (default: its end). */
@@ -162,6 +158,20 @@ export function useExpressionCompletion(
     const chosen = !source && session?.adapter === JAVA_ADAPTER ? importingCompletion(session.id, item) : item;
     const next = applyCompletion(textOf(el), caretOf(el), chosen);
     close();
+    if ("view" in el) {
+      const view = el.view();
+      if (!view) return;
+      // One transaction with only the inserted text, as typing it would be (Vim's `.`, undo).
+      const text = view.state.toText(next.text).toString();
+      view.dispatch({
+        changes: minimalChanges(view.state.doc.toString(), text),
+        selection: { anchor: view.state.toText(next.text.slice(0, next.caret)).length },
+        annotations: [fieldEcho.of(true), isolateHistory.of("full")],
+      });
+      view.focus();
+      setValue(text);
+      return;
+    }
     setValue(next.text);
     requestAnimationFrame(() => placeCaret(el, next.caret));
   };
