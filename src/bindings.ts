@@ -2391,8 +2391,8 @@ export const commands = {
 	 */
 	profilerGcBeforeStop: (run: RunId) => typedError<number, IdeError>(__TAURI_INVOKE("profiler_gc_before_stop", { run })),
 	/**
-	 *  Asks the JVM of `run` that records into the JFR `spec`'s file to write the recording now.
-	 *  Stop on Windows ends the process tree at once, before the JVM writes it on exit; elsewhere
+	 *  Asks the JVMs of `run` that record into the JFR `spec`'s directory to write their recordings
+	 *  now. Stop on Windows ends the process tree at once, before a JVM writes it on exit; elsewhere
 	 *  Stop lets the JVM exit and this does nothing. Returns whether the recording was written.
 	 */
 	profilerJfrDumpBeforeStop: (run: RunId, spec: ProfileSpec) => typedError<boolean, IdeError>(__TAURI_INVOKE("profiler_jfr_dump_before_stop", { run, spec })),
@@ -2951,6 +2951,12 @@ export const commands = {
 	 *  with the Maven / Gradle dependency jars of the build model.
 	 */
 	sdkProjectLibraries: (request: RequestId, onGroups: Channel<LibraryGroup[]>) => typedError<LibraryGroup[], IdeError>(__TAURI_INVOKE("sdk_project_libraries", { request, onGroups })),
+	/**
+	 *  Installs package `name`, which an unresolved import in the file `path` names, for the interpreter
+	 *  that file uses (`uv add` in a uv project, else pip); output streams through `on_output`.
+	 *  The project's Python type checkers then restart: they read installed packages when they start.
+	 */
+	sdkPythonAddPackage: (path: string, name: string, request: RequestId, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("sdk_python_add_package", { path, name, request, onOutput })),
 	/**
 	 *  Creates a Python environment and streams its output through `on_output`.
 	 *  With Pipenv, `install_packages` also installs the packages declared in the project's `Pipfile`.
@@ -3539,6 +3545,7 @@ export const commands = {
 	/**  Whether the repository has the executable Git hook `name` (Push dialog › Run Git hooks). */
 	vcsHasHook: (repo: string | null, name: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("vcs_has_hook", { repo, name })),
 	vcsIgnoreBlameRevision: (path: string, commit: string) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_ignore_blame_revision", { path, commit })),
+	vcsIgnoredAdditions: (path: string) => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("vcs_ignored_additions", { path })),
 	vcsIgnoredFiles: () => typedError<FileStatus_Serialize[], IdeError>(__TAURI_INVOKE("vcs_ignored_files")),
 	/**  An image at the selected Git revision or index stage as a data URL, absent if the path is missing. */
 	vcsImageAt: (path: string, rev: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("vcs_image_at", { path, rev })),
@@ -3715,6 +3722,7 @@ export const commands = {
 	 */
 	vcsUnshelve: (id: string, remove: boolean, path: string | null) => typedError<ApplyOutcome, IdeError>(__TAURI_INVOKE("vcs_unshelve", { id, remove, path })),
 	vcsUnstage: (paths: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_unstage", { paths })),
+	vcsUnstageIgnoredAdditions: (path: string, paths: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_unstage_ignored_additions", { path, paths })),
 	/**
 	 *  Branches › Update Selected: fast-forwards local `branches` to their upstreams, one
 	 *  fetch per remote; the result says what happened to each. Cancellable.
@@ -12679,6 +12687,8 @@ export type GeneralSettings = {
 	powerSaveMode?: boolean,
 	/**  File › Rename Project… (project layer): the name shown for the project; empty = its folder name. */
 	projectName?: string,
+	/**  Keep at most this many recent projects (grouped ones stay); 0 uses the default of 30. */
+	recentProjectsLimit?: number,
 	/**  Where updates come from: `auto` (the CNB mirror for the Chinese UI, else GitHub) | `github` | `cnb`. */
 	updateSource?: string,
 	/**  `stable` | `nightly`; defaults to the running build's channel. */
@@ -14180,7 +14190,8 @@ export type IndexEntry_Deserialize = {
 	featured?: boolean,
 	/**
 	 *  Project-relative paths whose presence makes the plugin worth suggesting
-	 *  (`pom.xml`, `config/routes.rb`).
+	 *  (`pom.xml`, `config/routes.rb`), or `*.<extension>` patterns matching files
+	 *  in any folder (`*.pio`).
 	 */
 	suggest?: string[],
 };
@@ -14225,7 +14236,8 @@ export type IndexEntry_Serialize = {
 	featured: boolean,
 	/**
 	 *  Project-relative paths whose presence makes the plugin worth suggesting
-	 *  (`pom.xml`, `config/routes.rb`).
+	 *  (`pom.xml`, `config/routes.rb`), or `*.<extension>` patterns matching files
+	 *  in any folder (`*.pio`).
 	 */
 	suggest: string[],
 };
@@ -18737,10 +18749,12 @@ export type ProfileSpec =
  */
 { kind: "folded"; profiler: string; dir: IpcPath; ext: string; base: IpcPath; jvmRoot: IpcPath | null; mode: ProfileMode } | 
 /**
- *  The Java Flight Recorder recording the JVM wrote when it exited: CPU samples, or
- *  allocation samples for [`ProfileMode::Allocations`]. Class frames map to sources below `root`.
+ *  The Java Flight Recorder recordings (`*.jfr`) the JVMs wrote into `dir` when they exited:
+ *  the program's, or one per `JavaExec` task of a Gradle build, merged into one profile.
+ *  CPU samples, or allocation samples for [`ProfileMode::Allocations`]. Class frames map to
+ *  sources below `root`.
  */
-{ kind: "jfr"; file: IpcPath; root: IpcPath; mode: ProfileMode } | 
+{ kind: "jfr"; dir: IpcPath; root: IpcPath; mode: ProfileMode } | 
 /**
  *  The speedscope JSON `dotnet-trace` wrote: CPU samples of every thread. When the tracer
  *  was ended before it converted (Stop on Windows ends the process tree at once), `tracer`

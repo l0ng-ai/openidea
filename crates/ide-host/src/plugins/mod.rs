@@ -1033,7 +1033,7 @@ impl PluginHost {
                 let generation = activations.get(c.plugin_id.as_str())?;
                 // The first Open may activate the plugin itself. Keep that mount,
                 // but replace it on either re-registration or a runtime restart.
-                if c.point == ui_points::VIEWS && c.decl["review"] == true {
+                if matches!(c.point.as_str(), ui_points::VIEWS | ui_points::WEB_TABS) && c.decl["review"] == true {
                     c.decl["reviewGeneration"] = format!("{seq}:{}", (*generation).max(1)).into();
                 }
                 Some(c)

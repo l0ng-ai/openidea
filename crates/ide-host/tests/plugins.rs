@@ -3243,9 +3243,9 @@ fn ai_completion_cancels_superseded_requests() {
     let took = started.elapsed();
     let (old, old_done) = slow.join().unwrap();
     let old_took = old_done.saturating_duration_since(cancelled);
-    assert!(old.is_none(), "the superseded request yields nothing");
+    assert!(old.is_empty(), "the superseded request yields nothing");
     assert!(old_took < Duration::from_secs(1), "cancelled, not waited out: {old_took:?}");
-    assert_eq!(second.map(|(_, s)| s.insert_text).as_deref(), Some("a + b"));
+    assert_eq!(second.into_iter().map(|(_, s)| s.insert_text).collect::<Vec<_>>(), ["a + b"]);
     eprintln!("inline completion after cancelling the previous request: {took:?}");
     let info = host.host.info_of("test.ai-completion").unwrap();
     assert_eq!((info.stats.crashes, info.stats.activations), (0, 1), "cooperative: same instance");
@@ -3255,7 +3255,7 @@ fn ai_completion_cancels_superseded_requests() {
     let mut times = Vec::new();
     for _ in 0..10 {
         let started = Instant::now();
-        assert!(host.host.provide_inline_completion(&doc, at, &ide_core::CancellationToken::new()).is_some());
+        assert!(!host.host.provide_inline_completion(&doc, at, &ide_core::CancellationToken::new()).is_empty());
         times.push(started.elapsed());
     }
     times.sort();
@@ -3279,7 +3279,7 @@ fn ai_completion_explains_a_refused_network_permission() {
         text: "let x = ".into(),
     };
     for _ in 0..2 {
-        assert!(f.host.provide_inline_completion(&doc, ide_core::Pos::new(0, 8), &Default::default()).is_none());
+        assert!(f.host.provide_inline_completion(&doc, ide_core::Pos::new(0, 8), &Default::default()).is_empty());
     }
     assert!(seen.lock().is_empty(), "denied before connecting");
     let notices: Vec<String> = f
@@ -3518,6 +3518,37 @@ fn conditional_and_grouped_views_need_api_1_3() {
     assert_eq!(view.decl["when"], "workspaceContains:pom.xml || plugin.hello.ready");
     f.host.set_enabled("hello", false).unwrap();
     assert!(f.host.ui_items("views").is_empty());
+}
+
+#[test]
+fn web_tab_reviews_are_bound_to_the_declared_tab_key_revision_and_window() {
+    use ide_plugin::review::{ReviewReply as Reply, ReviewRequest as Request};
+    let f = fixture(Limits::default());
+    let info = f.install(&sample("change-review"));
+    assert!(info.error.is_none(), "{:?}", info.error);
+    let call = |window: &str, view: &str, mount: &str, request| {
+        f.host.review("change-review", view, mount.into(), request, f.host.review_window(window)?, f.project.clone())
+    };
+    let first = "tab:comparison:1:sample:1";
+    for invalid in ["tab:changes:1:a", "tab:comparison:1:", "tab:comparison:x:a", "tab:comparison:4294967296:a"] {
+        assert!(call("main", invalid, "", Request::Open).is_err(), "{invalid}");
+    }
+    let open = |view| {
+        let Reply::Mounted(id) = call("main", view, "", Request::Open).unwrap() else { panic!("missing mount") };
+        id
+    };
+    let second = "tab:comparison:1:sample:2";
+    let a = open(first);
+    let b = open(second);
+    assert_ne!(a, b);
+    assert!(call("main", second, &a, Request::Render).is_err());
+    assert!(call("main", "tab:comparison:2:sample:1", &a, Request::Render).is_err());
+    assert!(call("other", first, &a, Request::Render).is_err());
+    call("main", first, &a, Request::Locate("notes:added".into())).unwrap();
+    call("main", first, &a, Request::Close).unwrap();
+    assert!(call("main", first, &a, Request::Render).is_err());
+    assert!(matches!(call("main", second, &b, Request::Render).unwrap(), Reply::Model(_)));
+    call("main", second, &b, Request::Close).unwrap();
 }
 
 #[test]

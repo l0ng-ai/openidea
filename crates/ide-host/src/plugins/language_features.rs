@@ -18,6 +18,7 @@ impl PluginHost {
     pub fn language_format(
         &self,
         id: &str,
+        project_root: Option<&Path>,
         doc: &ProviderDocument,
         range: Option<Range>,
         options: FormatOptions,
@@ -39,8 +40,10 @@ impl PluginHost {
             .ok_or_else(|| ide_core::IdeError::not_found("The selected plugin formatter is unavailable"))?;
         let text = ide_text::Document::new(&target.text);
         let d = Arc::new(target);
-        let edits = self.code_call(id, ide_plugin::Invocation::default(), "formatting", move |rt, _| {
-            rt.language_format(&d, range, options.clone(), std::time::Duration::from_secs(5))
+        let root = project_root.map(Path::to_path_buf);
+        let invocation = ide_plugin::Invocation { workspace_root: root.clone(), ..Default::default() };
+        let edits = self.code_call(id, invocation, "formatting", move |rt, _| {
+            rt.language_format(root.as_deref(), &d, range, options.clone(), std::time::Duration::from_secs(5))
         })?;
         if edits.iter().any(|e| !valid_range_in(&text, e.range) || !bounds.contains(e.range)) {
             return Err(ide_core::IdeError::invalid("Plugin formatter returned an invalid range"));

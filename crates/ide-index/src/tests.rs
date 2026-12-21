@@ -213,6 +213,13 @@ fn counts_file_extensions_most_common_first() {
 }
 
 #[test]
+fn file_extensions_cover_nested_folders_and_take_the_last_one() {
+    let fx = Fixture::new(&[("src/drivers/display.pio", ""), ("blink.pio.txt", ""), ("target/generated.uf2", "")]);
+    let found: Vec<String> = fx.open().file_extensions().into_iter().map(|c| c.extension).collect();
+    assert_eq!(found, ["pio", "txt"]);
+}
+
+#[test]
 fn file_ranking_is_idea_like() {
     let fx = sample();
     let idx = fx.open();
