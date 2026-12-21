@@ -1334,6 +1334,18 @@ pub struct AgentChanges {
     pub commits: Vec<AgentCommit>,
 }
 
+/// A file recorded as edited by a task from its own history, independent of Git status or checkpoint expiry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRecordedChange {
+    pub path: IpcPath,
+    pub rel_path: String,
+    pub added: u32,
+    pub removed: u32,
+    /// True when the file's pre-task content is still available to view or diff.
+    pub has_before: bool,
+}
+
 /// Authoritative choices for new tasks, independent of any running session's settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

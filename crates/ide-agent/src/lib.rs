@@ -5819,6 +5819,327 @@ impl AgentManager {
         .await
     }
 
+    /// Files recorded as edited by the task from its own history (`entries` diffs, `turn_diffs`,
+    /// edit tool locations, and `touched`), independent of current Git status or checkpoint expiry.
+    pub async fn recorded_changes(&self, id: &str) -> IdeResult<Vec<AgentRecordedChange>> {
+        let task = self.task(id)?;
+        task.touch_history();
+        if task.awaits_recorded_history() {
+            task.load_recorded_session(self.shared.shutdown_epoch());
+        }
+        let cwd = task.state.lock().task.cwd.0.clone();
+        let task_for_read = task.clone();
+        let tasks_for_evict: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
+        let protect = task.id.clone();
+        let (was_loaded, out) = recorded_checkout(&self.shared, cwd.clone(), move |wc, git_on| {
+            let base_root = match wc {
+                Some(wc) => wc.root().to_path_buf(),
+                None if git_on => worktree::baseline_root(&cwd),
+                None => cwd.clone(),
+            };
+            let (was_loaded, stats, before, baseline_unknown, saved, base_commit, first_turn_head, first_turn_heads) = {
+                let s = task_for_read.state.lock();
+                let was_loaded = s.history.is_loaded();
+                let mut stats: BTreeMap<String, (u32, u32)> = BTreeMap::new();
+                let mut read_only_locations: BTreeSet<String> = BTreeSet::new();
+                let mut turn_changed: BTreeSet<String> = BTreeSet::new();
+                let mut any_turn_recorded_changed = false;
+                for turn in s.history.turns.iter().flatten() {
+                    if let Some(changed) = &turn.changed {
+                        any_turn_recorded_changed = true;
+                        turn_changed.extend(changed.iter().cloned());
+                    }
+                }
+                let normalize = |raw: &Path| -> Option<String> {
+                    let abs = worktree::normalize_lexical(&cwd.join(raw));
+                    let rel = worktree::rel_in(&base_root, &abs).ok()?;
+                    (!rel.is_empty()).then_some(rel)
+                };
+
+                let mut subagents_by_id: HashMap<&str, &[AgentEntry]> =
+                    s.history.conversation.subagent_entries().collect();
+                let mut visited_subagents: HashSet<String> = HashSet::new();
+
+                let mut record_tool = |entry: &AgentEntry, turn_tool_diffs: &mut BTreeSet<String>| {
+                    let AgentEntry::Tool { kind, status, locations, diffs, .. } = entry else { return };
+                    if *status == AgentToolStatus::Failed {
+                        return;
+                    }
+                    for diff in diffs {
+                        if let Some(rel) = normalize(&diff.path.0) {
+                            turn_tool_diffs.insert(rel.clone());
+                            let counts = stats.entry(rel).or_default();
+                            counts.0 = counts.0.saturating_add(diff.added);
+                            counts.1 = counts.1.saturating_add(diff.removed);
+                        }
+                    }
+                    if is_edit_tool_kind(kind) {
+                        for loc in locations {
+                            if let Some(rel) = normalize(&loc.0) {
+                                stats.entry(rel).or_default();
+                            }
+                        }
+                    } else if diffs.is_empty() {
+                        for loc in locations {
+                            if let Some(rel) = normalize(&loc.0) {
+                                read_only_locations.insert(rel);
+                            }
+                        }
+                    }
+                };
+
+                // Walk main entries grouped by turn so `User.turn_diffs` skips files already counted
+                // by `Tool.diffs` in the same turn (including edits made by subagents spawned in that turn).
+                let main_entries = &s.history.conversation.main.entries;
+                let starts = turn_starts(main_entries);
+                let mut pending_turn_diffs: Vec<(&[AgentToolDiff], BTreeSet<String>)> = Vec::new();
+                let mut slice_ranges: Vec<(usize, usize)> = Vec::new();
+                if starts.is_empty() {
+                    if !main_entries.is_empty() {
+                        slice_ranges.push((0, main_entries.len()));
+                    }
+                } else {
+                    if starts[0] > 0 {
+                        slice_ranges.push((0, starts[0]));
+                    }
+                    for (idx, &start) in starts.iter().enumerate() {
+                        let end = starts.get(idx + 1).copied().unwrap_or(main_entries.len());
+                        slice_ranges.push((start, end));
+                    }
+                }
+
+                for (start, end) in slice_ranges {
+                    let mut turn_tool_diffs = BTreeSet::new();
+                    let mut turn_diffs_slices: Vec<&[AgentToolDiff]> = Vec::new();
+                    let mut stack: Vec<&[AgentEntry]> = vec![&main_entries[start..end]];
+                    while let Some(entries) = stack.pop() {
+                        for entry in entries {
+                            match entry {
+                                AgentEntry::Tool { .. } => record_tool(entry, &mut turn_tool_diffs),
+                                AgentEntry::User { turn_diffs, .. } if !turn_diffs.is_empty() => {
+                                    turn_diffs_slices.push(turn_diffs.as_slice());
+                                }
+                                AgentEntry::Subagent { id, .. } => {
+                                    if visited_subagents.insert(id.clone())
+                                        && let Some(sub_entries) = subagents_by_id.remove(id.as_str())
+                                    {
+                                        stack.push(sub_entries);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    for diffs in turn_diffs_slices {
+                        pending_turn_diffs.push((diffs, turn_tool_diffs.clone()));
+                    }
+                }
+
+                // Also walk any subagent timelines whose card was absent from main entries.
+                let mut orphan_tool_diffs = BTreeSet::new();
+                for (_, sub_entries) in subagents_by_id {
+                    for entry in sub_entries {
+                        match entry {
+                            AgentEntry::Tool { .. } => record_tool(entry, &mut orphan_tool_diffs),
+                            AgentEntry::User { turn_diffs, .. } if !turn_diffs.is_empty() => {
+                                pending_turn_diffs.push((turn_diffs.as_slice(), BTreeSet::new()));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+
+                for (turn_diffs, turn_tool_diffs) in pending_turn_diffs {
+                    for diff in turn_diffs {
+                        if let Some(rel) = normalize(&diff.path.0) {
+                            if turn_tool_diffs.contains(&rel) {
+                                continue;
+                            }
+                            let counts = stats.entry(rel).or_default();
+                            counts.0 = counts.0.saturating_add(diff.added);
+                            counts.1 = counts.1.saturating_add(diff.removed);
+                        }
+                    }
+                }
+
+                if let Some(touched) = &s.touched {
+                    for raw_rel in touched.iter() {
+                        if raw_rel.is_empty() {
+                            continue;
+                        }
+                        // Legacy tasks in a subdirectory of a Git repo may have recorded cwd-relative
+                        // paths in `touched`; conversely, when Git is disabled (`base_root == cwd`),
+                        // `touched` may still hold repo-root-relative paths from earlier turns.
+                        let rel = if base_root != cwd {
+                            let mapped = normalize(Path::new(raw_rel));
+                            if let Some(mapped) = mapped.filter(|m| {
+                                m != raw_rel
+                                    && (stats.contains_key(m)
+                                        || read_only_locations.contains(m)
+                                        || turn_changed.contains(m)
+                                        || (!base_root.join(raw_rel).exists() && cwd.join(raw_rel).exists()))
+                            }) {
+                                mapped
+                            } else {
+                                raw_rel.clone()
+                            }
+                        } else if !git_on {
+                            cwd.ancestors()
+                                .skip(1)
+                                .find_map(|anc| {
+                                    normalize(&anc.join(raw_rel)).filter(|m| {
+                                        m != raw_rel
+                                            && (stats.contains_key(m)
+                                                || read_only_locations.contains(m)
+                                                || turn_changed.contains(m)
+                                                || (!cwd.join(raw_rel).exists() && anc.join(raw_rel).exists()))
+                                    })
+                                })
+                                .unwrap_or_else(|| raw_rel.clone())
+                        } else {
+                            raw_rel.clone()
+                        };
+                        if stats.contains_key(&rel) {
+                            continue;
+                        }
+                        if any_turn_recorded_changed
+                            && !turn_changed.contains(&rel)
+                            && read_only_locations.contains(&rel)
+                        {
+                            continue;
+                        }
+                        stats.entry(rel).or_default();
+                    }
+                } else {
+                    for rel in &turn_changed {
+                        if !rel.is_empty() {
+                            stats.entry(rel.clone()).or_default();
+                        }
+                    }
+                }
+                let baseline_expired = s.task.baseline_checkpoint_expired();
+                let baseline_unknown = s.baseline_pending || s.before.contains_key("");
+                let saved = (!baseline_expired)
+                    .then(|| s.saved.as_ref().map(|name| task_for_read.shared.paths.store_dir.join(name)))
+                    .flatten();
+                let first_turn = s.history.turns.first().and_then(|t| t.as_ref());
+                let first_turn_head = first_turn.and_then(|t| t.head.clone());
+                let first_turn_heads = first_turn.filter(|t| !t.heads.is_empty()).map(|t| t.heads.clone());
+                (
+                    was_loaded,
+                    stats,
+                    s.before.clone(),
+                    baseline_unknown,
+                    saved,
+                    s.task.base_commit.clone(),
+                    first_turn_head,
+                    first_turn_heads,
+                )
+            };
+            if stats.is_empty() {
+                return Ok((was_loaded, Vec::new()));
+            }
+            let rel_paths: Vec<String> = stats.keys().cloned().collect();
+            let availability = match wc {
+                Some(_) => backend_changes::before_availability(&rel_paths, &before, saved.as_deref()),
+                None => worktree::before_availability(
+                    &cwd,
+                    git_on,
+                    &rel_paths,
+                    &before,
+                    baseline_unknown,
+                    saved.as_deref(),
+                    base_commit.as_deref(),
+                    first_turn_head.as_deref(),
+                    first_turn_heads.as_ref(),
+                ),
+            };
+            let out = stats
+                .into_iter()
+                .map(|(rel_path, (added, removed))| {
+                    let has_before = availability.get(&rel_path).copied().unwrap_or(false);
+                    AgentRecordedChange {
+                        path: IpcPath(base_root.join(&rel_path)),
+                        rel_path,
+                        added,
+                        removed,
+                        has_before,
+                    }
+                })
+                .collect();
+            Ok((was_loaded, out))
+        })
+        .await?;
+        if !was_loaded {
+            drop(self.shared.runtime.spawn_blocking(move || {
+                evict_idle_histories(tasks_for_evict, MAX_LOADED_IDLE_HISTORIES, Some(&protect));
+            }));
+        }
+        Ok(out)
+    }
+
+    /// Content of `path` as it was when the task started (from `<task>.before/` when dirty at task
+    /// start, else from the task's starting commit), independent of later commits.
+    pub async fn before_text(&self, id: &str, path: PathBuf) -> IdeResult<Option<String>> {
+        let task = self.task(id)?;
+        let cwd = task.state.lock().task.cwd.0.clone();
+        let task_for_read = task.clone();
+        let tasks_for_evict: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
+        let protect = task.id.clone();
+        let (loaded_now, text) = recorded_checkout(&self.shared, cwd.clone(), move |wc, git_on| {
+            let nested = wc.is_none() && git_on && worktree::spans_repos(&cwd);
+            let (loaded_now, before, baseline_unknown, saved, base_commit, first_turn_head, first_turn_heads) = {
+                let s = task_for_read.state.lock();
+                let baseline_expired = s.task.baseline_checkpoint_expired();
+                let baseline_unknown = s.baseline_pending || s.before.contains_key("");
+                let saved = (!baseline_expired)
+                    .then(|| s.saved.as_ref().map(|name| task_for_read.shared.paths.store_dir.join(name)))
+                    .flatten();
+                let base_commit = s.task.base_commit.clone();
+                let need_history = wc.is_none() && git_on && (base_commit.is_none() || nested);
+                let was_loaded = s.history.is_loaded();
+                let first_turn =
+                    (was_loaded || need_history).then(|| s.history.turns.first().and_then(|t| t.as_ref())).flatten();
+                let first_turn_head = first_turn.and_then(|t| t.head.clone());
+                let first_turn_heads = first_turn.filter(|t| !t.heads.is_empty()).map(|t| t.heads.clone());
+                (
+                    !was_loaded && need_history,
+                    s.before.clone(),
+                    baseline_unknown,
+                    saved,
+                    base_commit,
+                    first_turn_head,
+                    first_turn_heads,
+                )
+            };
+            if loaded_now {
+                task_for_read.touch_history();
+            }
+            let text = match wc {
+                Some(wc) => backend_changes::before_text(wc, &path, &before, saved.as_deref())?,
+                None => worktree::before_text(
+                    &cwd,
+                    git_on,
+                    &path,
+                    &before,
+                    baseline_unknown,
+                    saved.as_deref(),
+                    base_commit.as_deref(),
+                    first_turn_head.as_deref(),
+                    first_turn_heads.as_ref(),
+                )?,
+            };
+            Ok((loaded_now, text))
+        })
+        .await?;
+        if loaded_now {
+            drop(self.shared.runtime.spawn_blocking(move || {
+                evict_idle_histories(tasks_for_evict, MAX_LOADED_IDLE_HISTORIES, Some(&protect));
+            }));
+        }
+        Ok(text)
+    }
+
     /// What rolling the task's files back to the start of its turn `turn` writes.
     async fn plan_rewind(
         &self,
@@ -7086,23 +7407,31 @@ impl Task {
         claims.entry((cwd.to_path_buf(), rel.to_owned())).or_insert_with(|| self.id.clone()).as_str() == self.id
     }
 
-    /// The files the turn's own tool calls reported (diff paths and locations), relative to
-    /// the checkout at `cwd`: when an agent reports them, attribute exactly those, and fall
+    /// The files the turn's own edit tool calls reported (diff paths and edit locations), relative
+    /// to the checkout at `cwd`: when an agent reports them, attribute exactly those, and fall
     /// back to the whole-checkout diff only when the turn reported none.
-    fn reported_turn_files(&self, cwd: &Path) -> Vec<String> {
+    fn reported_turn_files(&self, cwd: &Path, base_root: &Path) -> Vec<String> {
         let s = self.state.lock();
         let entries = &s.history.conversation.main.entries;
         let Some(index) = turn_starts(entries).last().copied() else { return Vec::new() };
         let mut reported = BTreeSet::new();
         for entry in &entries[index..] {
-            let AgentEntry::Tool { locations, diffs, status, .. } = entry else { continue };
+            let AgentEntry::Tool { kind, locations, diffs, status, .. } = entry else { continue };
             if *status == AgentToolStatus::Failed {
                 continue;
             }
-            let paths = diffs.iter().map(|d| d.path.0.clone()).chain(locations.iter().map(|p| p.0.clone()));
-            for path in paths {
-                if let Ok(rel) = worktree::rel_in(cwd, &cwd.join(path)) {
+            for diff in diffs {
+                let abs = worktree::normalize_lexical(&cwd.join(&diff.path.0));
+                if let Ok(rel) = worktree::rel_in(base_root, &abs) {
                     reported.insert(rel);
+                }
+            }
+            if is_edit_tool_kind(kind) {
+                for loc in locations {
+                    let abs = worktree::normalize_lexical(&cwd.join(&loc.0));
+                    if let Ok(rel) = worktree::rel_in(base_root, &abs) {
+                        reported.insert(rel);
+                    }
                 }
             }
         }
@@ -7115,8 +7444,6 @@ impl Task {
         let (cwd, turn, dir) = self.last_turn();
         let Some(turn) = turn else { return };
         let start = turn.clone();
-        // The files this turn's tool calls reported: they attribute exactly when present.
-        let reported = self.reported_turn_files(&cwd);
         let (before, handed) = {
             let s = self.state.lock();
             (s.before.clone(), s.saved.clone())
@@ -7128,9 +7455,11 @@ impl Task {
         let forked = handed.is_some();
         let checkout_cwd = cwd.clone();
         let read = checkout(&self.shared, cwd.clone(), move |wc| {
+            let base_root =
+                wc.map(|w| w.root().to_path_buf()).unwrap_or_else(|| worktree::baseline_root(&checkout_cwd));
             let Some(wc) = wc else {
                 let (in_worktree, all) = worktree::changed_in_turn(&checkout_cwd, &start)?;
-                return Ok((in_worktree, all, Vec::new()));
+                return Ok((base_root, in_worktree, all, Vec::new()));
             };
             let (in_worktree, all) = backend_changes::changed_in_turn(wc, &start)?;
             let kept = match &handed {
@@ -7143,9 +7472,11 @@ impl Task {
                 tracing::warn!("keeping the files as an agent task found them: {e}");
                 backend_changes::unread().into_iter().collect()
             });
-            Ok((in_worktree, all, kept))
+            Ok((base_root, in_worktree, all, kept))
         });
-        let Ok((in_worktree, all, kept)) = read.await else { return };
+        let Ok((base_root, in_worktree, all, kept)) = read.await else { return };
+        // The files this turn's tool calls reported: they attribute exactly when present.
+        let reported = self.reported_turn_files(&cwd, &base_root);
         {
             let mut s = self.state.lock();
             if self.shared.shut_down_since(epoch) {
@@ -12168,6 +12499,11 @@ fn may_write_files(kind: &str) -> bool {
     matches!(kind, "execute" | "other" | "edit" | "delete" | "move")
 }
 
+/// ACP tool kinds that modify files on disk (excluding read/search/fetch tools).
+fn is_edit_tool_kind(kind: &str) -> bool {
+    matches!(kind, "edit" | "write" | "create" | "delete" | "move")
+}
+
 /// When the turn's tool calls that may write files without reporting them, and its subagents,
 /// ran: a file the turn didn't write itself (the user's save, another task's edit) is told
 /// apart by its modification time (#11694). `None` when a time is missing (tasks saved before).
@@ -12940,6 +13276,33 @@ async fn checkout<T: Send + 'static>(
             return Err(IdeError::unavailable("Git integration is disabled"));
         }
         ide_vcs::with_git_executable(git.as_deref(), || worktree::with_known_repos(known, || f(wc.as_deref())))
+    })
+    .await
+}
+
+/// Like [`checkout`], but never fails when Git integration is disabled: recorded task edits and
+/// saved `.before/` copies still work without Git.
+async fn recorded_checkout<T: Send + 'static>(
+    shared: &Shared,
+    cwd: PathBuf,
+    f: impl FnOnce(Option<&dyn ide_vcs::Backend>, bool) -> IdeResult<T> + Send + 'static,
+) -> IdeResult<T> {
+    let hook = shared.working_copy.read().clone();
+    let enabled = git_enabled(shared);
+    let git = shared.git_executable.read().as_ref().and_then(|hook| hook());
+    let known = if enabled { known_repos(shared, &cwd) } else { None };
+    blocking(move || {
+        let wc = match hook {
+            Some(hook) => backend_changes::find(&hook, enabled, &cwd).ok().flatten(),
+            None => None,
+        };
+        if enabled {
+            ide_vcs::with_git_executable(git.as_deref(), || {
+                worktree::with_known_repos(known, || f(wc.as_deref(), true))
+            })
+        } else {
+            f(wc.as_deref(), false)
+        }
     })
     .await
 }
