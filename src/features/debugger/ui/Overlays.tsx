@@ -1113,8 +1113,8 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
       view.dispatch({ selection: { anchor: view.state.doc.length }, scrollIntoView: true });
     });
   };
-  // After Vim: Enter in Insert mode (or without Vim) evaluates; keys Vim used never get here.
-  const onKeyDown = (e: globalThis.KeyboardEvent, view: EditorView): boolean => {
+  // Before Vim, as the textarea's keys were: Enter evaluates and ↑/↓ walk the history in any mode.
+  const evaluateKeys = (e: globalThis.KeyboardEvent, view: EditorView): boolean => {
     if (isImeKey(e)) return false;
     if (e.key === "Enter" && e.shiftKey && (e.metaKey || e.ctrlKey)) {
       addWatch(expression);
@@ -1124,8 +1124,6 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
       if (paused) void run();
       return true;
     }
-    // A new line starts flush left, as in the textarea (the editor's Enter copies the indent).
-    if (e.key === "Enter" && e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) return insertNewline(view);
     if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.shiftKey && !e.altKey && !e.metaKey) {
       const { state } = view;
       const up = e.key === "ArrowUp";
@@ -1139,6 +1137,9 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
     }
     return false;
   };
+  // After Vim (Insert mode, or no Vim): a new line starts flush left, as in the textarea.
+  const onKeyDown = (e: globalThis.KeyboardEvent, view: EditorView): boolean =>
+    e.key === "Enter" && e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && !isImeKey(e) && insertNewline(view);
   return (
     <Dialog
       open
@@ -1186,7 +1187,7 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
                 historyPos.current = -1;
                 completion.onInput();
               }}
-              onKeyDownFirst={(e) => completion.onKeyDown(e)}
+              onKeyDownFirst={(e, view) => completion.onKeyDown(e) || evaluateKeys(e, view)}
               onSelectionChange={completion.close}
               onKeyDown={onKeyDown}
               onBlur={completion.close}

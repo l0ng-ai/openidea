@@ -21,6 +21,7 @@ import { installImeKeyGuard } from "@/platform/ime";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { useDebug, type DebugSession } from "../state";
 import { DebuggerOverlays } from "../ui/Overlays";
+import { useProject } from "@/platform/project";
 import { openEvaluateDialog, useOverlays } from "../ui/popoverStore";
 
 const session: DebugSession = {
@@ -137,6 +138,31 @@ describe("Evaluate dialog field", () => {
       });
       expect(evaluateIn).toHaveBeenCalledWith(1, 7, "cl", "repl");
     } finally {
+      dispose();
+    }
+  });
+
+  it("with Vim mode on, Enter evaluates and ↑ recalls the history in Normal mode too, as in the textarea", async () => {
+    useVimSettings.setState({ enabled: true, handlers: {} }, true);
+    const dispose = activateVim();
+    try {
+      evaluateIn.mockResolvedValue(ok("3"));
+      useProject.setState({ project: { root: "/evaluate-history-test" } as never });
+      const field = open("count");
+      await vi.waitFor(() => expect(useEditorRegistry.getState().contributions.has("vim")).toBe(true), {
+        timeout: 5000,
+      });
+      expect(field.closest("[data-vim-mode]")?.getAttribute("data-vim-mode")).toBe("normal");
+      await act(async () => {
+        fireEvent.keyDown(field, { key: "Enter" });
+      });
+      expect(evaluateIn).toHaveBeenCalledWith(1, 7, "count", "repl");
+      setFieldText(field, "other");
+      fireEvent.keyDown(field, { key: "ArrowUp" });
+      expect(fieldValue(field)).toBe("count");
+    } finally {
+      useProject.setState({ project: null });
+      localStorage.clear();
       dispose();
     }
   });

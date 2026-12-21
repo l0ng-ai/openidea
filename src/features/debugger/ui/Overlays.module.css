@@ -565,8 +565,8 @@
   --pad: var(--space-2);
   flex: 1;
   min-width: 0;
-  /* Up to 10 lines, then it scrolls (6px is the editor field's content padding). */
-  max-height: calc(10 * var(--evaluate-line-height, var(--lh-code)) + 12px);
+  /* Up to 10 lines, then it scrolls. */
+  max-height: calc(10 * var(--evaluate-line-height, var(--lh-code)) + 2 * var(--space-1));
   color: var(--fg-strong);
   font-family: var(--evaluate-font, var(--font-mono));
   font-size: var(--evaluate-font-size, var(--fs-code));
@@ -578,6 +578,15 @@
 }
 .evalInput > :global(.cm-editor.cm-focused) {
   outline: none;
+}
+/* As the textarea was: its padding, and the placeholder in the field's font. */
+.evalInput > :global(.cm-editor) :global(.cm-content) {
+  padding-block: var(--space-1);
+}
+.evalInput > :global(.cm-editor) :global(.cm-placeholder) {
+  color: var(--fg-faint);
+  font-family: inherit;
+  font-size: inherit;
 }
 .evalHistory {
   align-self: flex-start;

@@ -14,26 +14,20 @@ import { editorHistoryKeymap } from "./core/cm/baseKeymap";
 import { caretStyles } from "./core/cm/theme";
 import { imeSyllableSpaces } from "./core/cm/imeCommit";
 import type { Action } from "@/platform/actions";
+import { FIELD_EDIT_EVENT, fieldEditChange } from "@/platform/fieldEdit";
 
 /** Marks a transaction the field itself made (an external value or a host echo): no `onChange`. */
 export const fieldEcho = Annotation.define<boolean>();
 
 /** An editor action's text-field edit (Toggle Case …) on the field, as one undoable change. */
-function runFieldEdit(view: EditorView, { edit, word }: NonNullable<Action["fieldEdit"]>): boolean {
+function runFieldEdit(view: EditorView, fieldEdit: NonNullable<Action["fieldEdit"]>): boolean {
   if (view.state.readOnly) return false;
-  const value = view.state.doc.toString();
-  let { from, to } = view.state.selection.main;
-  const isWord = (at: number) => at >= 0 && at < value.length && word.test(value[at]!);
-  if (from === to) {
-    while (isWord(from - 1)) from--;
-    while (isWord(to)) to++;
-  }
-  if (from === to) return false;
-  const text = edit(value.slice(from, to));
-  if (text === null || text === value.slice(from, to)) return false;
+  const { from, to } = view.state.selection.main;
+  const change = fieldEditChange(view.state.doc.toString(), from, to, fieldEdit);
+  if (!change) return false;
   view.dispatch({
-    changes: { from, to, insert: text },
-    selection: { anchor: from, head: from + text.length },
+    changes: { from: change.from, to: change.to, insert: change.text },
+    selection: { anchor: change.from, head: change.from + change.text.length },
     userEvent: "input.type",
   });
   return true;
@@ -224,14 +218,14 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
       }),
     });
     view.current = editor;
-    // Editor actions' text-field edits from the keyboard dispatcher (`FIELD_EDIT_EVENT` in platform/keymap).
+    // Editor actions' text-field edits from the keyboard dispatcher.
     const onFieldEdit = (event: Event) => {
       const fieldEdit = (event as CustomEvent<NonNullable<Action["fieldEdit"]>>).detail;
       if (runFieldEdit(editor, fieldEdit)) event.preventDefault();
     };
-    editor.contentDOM.addEventListener("openidea:field-edit", onFieldEdit);
+    editor.contentDOM.addEventListener(FIELD_EDIT_EVENT, onFieldEdit);
     return () => {
-      editor.contentDOM.removeEventListener("openidea:field-edit", onFieldEdit);
+      editor.contentDOM.removeEventListener(FIELD_EDIT_EVENT, onFieldEdit);
       view.current = null;
       editor.destroy();
     };
