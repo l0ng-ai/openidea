@@ -209,18 +209,26 @@ impl ProjectIndex {
         if current.same_config(&content_roots, &excludes) {
             return false;
         }
-        let prune_only = current.strictly_narrowed(&content_roots, &excludes);
-        let reopened = if prune_only { None } else { current.reopened(&content_roots, &excludes) };
-        self.shared.set_filter(filter::PathFilter::new(&self.root, &content_roots, &excludes));
+        let next = std::sync::Arc::new(filter::PathFilter::new(&self.root, &content_roots, &excludes));
+        // Compared with the filter this one actually replaces: another scope change may have
+        // landed since `current` was read, and the jobs must answer for this step.
+        let previous = self.shared.replace_filter(next.clone());
+        let reopened = if previous.strictly_narrowed(&content_roots, &excludes) {
+            Some((Vec::new(), true))
+        } else {
+            previous.reopened(&next)
+        };
         match reopened {
             // Only the folders that left the excludes can bring files back: walk those alone.
             Some((paths, narrowed)) => {
                 if narrowed {
                     self.shared.enqueue(Job::PruneExcluded);
                 }
-                self.shared.enqueue(Job::Changed(paths));
+                if !paths.is_empty() {
+                    self.shared.enqueue(Job::Changed(paths));
+                }
             }
-            None => self.shared.enqueue(if prune_only { Job::PruneExcluded } else { Job::Rescan }),
+            None => self.shared.enqueue(Job::Rescan),
         }
         true
     }

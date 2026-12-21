@@ -189,36 +189,43 @@ impl PathFilter {
         true
     }
 
-    /// When changing to `(extra_roots, excludes)` keeps the content roots and only drops
+    /// When `next` keeps the content roots (the folders actually walked) and only drops
     /// excludes that name one path (`/target`, as detected build output folders do), the
     /// paths those excludes kept out of the walk, below each root they applied to: the only
     /// places a file can come back. Also whether excludes were added. `None` when some other
     /// exclude was dropped, which only a full walk can answer for.
-    pub(crate) fn reopened(
-        &self,
-        extra_roots: &crate::IndexRoots,
-        excludes: &[String],
-    ) -> Option<(Vec<PathBuf>, bool)> {
-        if self.config.0.include_root != extra_roots.include_root || self.config.0.folders != extra_roots.folders {
+    pub(crate) fn reopened(&self, next: &PathFilter) -> Option<(Vec<PathBuf>, bool)> {
+        let (roots, excludes) = (&next.config.0, next.config.1.as_slice());
+        if self.config.0.include_root != roots.include_root
+            || self.config.0.folders != roots.folders
+            || !self.roots().eq(next.roots())
+        {
             return None;
         }
-        let mut bases: Vec<(PathBuf, &[String], &[String])> = Vec::new();
+        let mut bases: Vec<(&Path, &[String], &[String])> = Vec::new();
         if self.include_root {
-            bases.push((self.root.clone(), &self.config.1, excludes));
+            bases.push((&self.root, &self.config.1, excludes));
         }
         for folder in &self.config.0.folders {
             let old_set = self.config.0.excludes.get(folder).map(Vec::as_slice).unwrap_or(&self.config.1);
-            let new_set = extra_roots.excludes.get(folder).map(Vec::as_slice).unwrap_or(excludes);
-            bases.push((ide_core::canonicalize(folder).unwrap_or_else(|_| folder.clone()), old_set, new_set));
+            let new_set = roots.excludes.get(folder).map(Vec::as_slice).unwrap_or(excludes);
+            // A folder the filter left out (missing, nested in another root) has no walk of its own.
+            let path = ide_core::canonicalize(folder).unwrap_or_else(|_| folder.clone());
+            if let Some(e) = next.extra.iter().find(|e| e.path == path) {
+                bases.push((&e.path, old_set, new_set));
+            }
         }
         let mut paths = Vec::new();
         let mut narrowed = false;
         for (base, old_set, new_set) in bases {
             narrowed |= new_set.iter().any(|new| !old_set.contains(new));
             for old in old_set.iter().filter(|old| !new_set.contains(old)) {
-                let p = old.trim().trim_end_matches('/');
-                let rel = p.strip_prefix('/')?.trim_start_matches("./").trim_start_matches('/');
-                if rel.is_empty() || rel.contains(['*', '?', '[', ']', '{', '}', '\\']) {
+                let rel = old.trim().trim_end_matches('/').strip_prefix('/')?;
+                // Only a plain path names exactly the folder the glob kept out; a lossy name
+                // (U+FFFD) can't be turned back into it.
+                let plain = !rel.contains(['*', '?', '[', ']', '{', '}', '\\', '\u{fffd}'])
+                    && rel.split('/').all(|seg| !seg.is_empty() && seg != "." && seg != "..");
+                if !plain {
                     return None;
                 }
                 paths.push(base.join(rel));

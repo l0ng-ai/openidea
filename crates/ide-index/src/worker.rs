@@ -159,10 +159,12 @@ impl Shared {
         self.filter.read().clone()
     }
 
-    pub(crate) fn set_filter(&self, filter: PathFilter) {
-        *self.filter.write() = std::sync::Arc::new(filter);
+    /// Returns the filter it replaced.
+    pub(crate) fn replace_filter(&self, filter: std::sync::Arc<PathFilter>) -> std::sync::Arc<PathFilter> {
+        let previous = std::mem::replace(&mut *self.filter.write(), filter);
         // Folders may have left the scope; one that stays pays at most one more pass.
         self.miscounted.lock().clear();
+        previous
     }
 
     pub(crate) fn enqueue(&self, job: Job) {
@@ -2395,7 +2397,11 @@ mod metric_tests {
         let root = ide_core::canonicalize(root).unwrap();
         let mut shared = shared(&root);
         let excludes = ["**/node_modules".to_owned()];
-        shared.set_filter(PathFilter::new(&root, &crate::IndexRoots::from(Vec::new()), &excludes));
+        shared.replace_filter(std::sync::Arc::new(PathFilter::new(
+            &root,
+            &crate::IndexRoots::from(Vec::new()),
+            &excludes,
+        )));
         shared.store = Some(Store::open(&dir.path().join("cache"), &root, "stat-threads").unwrap());
         let guard = || SystemTime::now() + std::time::Duration::from_secs(2);
         shared.scan(None, &[], None, guard()).unwrap();
@@ -2567,7 +2573,11 @@ mod metric_tests {
             let mut shared = shared(&root);
             // The default files.exclude, plus the flat case's logs.
             let excludes = ["**/.git", "**/node_modules", "**/target", "**/*.log"].map(String::from);
-            shared.set_filter(PathFilter::new(&root, &crate::IndexRoots::from(Vec::new()), &excludes));
+            shared.replace_filter(std::sync::Arc::new(PathFilter::new(
+                &root,
+                &crate::IndexRoots::from(Vec::new()),
+                &excludes,
+            )));
             shared.store = Some(Store::open(&tmp.path().join("cache"), &root, "snapshot-bench").unwrap());
             let guard = || SystemTime::now() + std::time::Duration::from_secs(5);
             let t = Instant::now();

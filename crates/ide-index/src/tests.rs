@@ -1654,6 +1654,60 @@ fn reopening_and_adding_one_path_excludes_together_walks_only_the_reopened_folde
     assert!(files(&idx, "main.rs").contains(&"src/main.rs".to_owned()));
 }
 
+#[cfg(unix)]
+#[test]
+fn reopening_a_folder_walks_the_project_when_a_content_root_now_resolves_elsewhere() {
+    let fx = sample();
+    let outside = tempfile::tempdir().unwrap();
+    let outside = ide_core::canonicalize(outside.path()).unwrap();
+    for (dir, name) in [("v1", "OldShared"), ("v2", "NewShared")] {
+        std::fs::create_dir_all(outside.join(dir).join("src")).unwrap();
+        std::fs::write(outside.join(dir).join(format!("src/{name}.java")), format!("class {name} {{}}\n")).unwrap();
+    }
+    let link = outside.join("current");
+    std::os::unix::fs::symlink(outside.join("v1"), &link).unwrap();
+    let idx = fx.open();
+    let excludes = |build: bool| {
+        let mut e = vec!["**/node_modules".to_owned(), "**/target".to_owned()];
+        if build {
+            e.push("/build".to_owned());
+        }
+        e
+    };
+    assert!(idx.set_scope(vec![link.clone()], excludes(true)));
+    assert!(idx.wait_idle(WAIT));
+    assert!(!files(&idx, "OldShared").is_empty());
+
+    // Same settings, but the content root now points at another folder.
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(outside.join("v2"), &link).unwrap();
+    assert!(idx.set_scope(vec![link.clone()], excludes(false)));
+    assert!(idx.wait_idle(WAIT));
+    assert!(files(&idx, "OldShared").is_empty());
+    assert!(!files(&idx, "NewShared").is_empty());
+}
+
+/// A non-UTF-8 folder name reaches the excludes lossily (U+FFFD): reopening it walks the project.
+#[cfg(target_os = "linux")]
+#[test]
+fn reopening_a_lossy_folder_name_walks_the_project() {
+    use std::os::unix::ffi::OsStrExt;
+    let fx = sample();
+    let dir = fx.root.join(std::ffi::OsStr::from_bytes(b"bad\xff"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Lossy.java"), "class Lossy {}\n").unwrap();
+    let idx = fx.open();
+    let base = vec!["**/node_modules".to_owned(), "**/target".to_owned()];
+    let mut excluded = base.clone();
+    excluded.push("/bad\u{fffd}".to_owned());
+    assert!(idx.set_scope(Vec::new(), excluded));
+    assert!(idx.wait_idle(WAIT));
+    assert!(files(&idx, "Lossy").is_empty());
+    assert!(idx.set_scope(Vec::new(), base));
+    assert!(idx.wait_idle(WAIT));
+    assert!(!files(&idx, "Lossy").is_empty());
+}
+
 fn named(idx: &ProjectIndex, root: &Path, name: &str) -> Vec<String> {
     let mut found: Vec<String> = idx
         .files_named(name)
