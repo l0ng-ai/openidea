@@ -173,6 +173,8 @@
   "A Go module with a main package.": "A Go module with a main package.",
   "A Hono app from create-hono.": "A Hono app from create-hono.",
   "A Kotlin/JVM application built with Gradle or Maven.": "A Kotlin/JVM application built with Gradle or Maven.",
+  "Minimum SDK:": "Minimum SDK:",
+  "An Android app with an empty Jetpack Compose activity, built with Gradle.": "An Android app with an empty Jetpack Compose activity, built with Gradle.",
   "A Ktor server application built with Gradle.": "A Ktor server application built with Gradle.",
   "A Laravel application from composer create-project.": "A Laravel application from composer create-project.",
   "A Micronaut application from Micronaut Launch.": "A Micronaut application from Micronaut Launch.",

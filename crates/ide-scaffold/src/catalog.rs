@@ -20,6 +20,7 @@ pub(crate) const SOURCES: &[(&str, &str)] = generators![
     "quarkus",
     "micronaut",
     "ktor",
+    "android",
     "scala",
     // Python
     "python",
