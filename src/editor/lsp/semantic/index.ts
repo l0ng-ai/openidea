@@ -3,6 +3,8 @@
  * `cm-sem-*` classes (styled with the --syn-* tokens) layered over the Lezer
  * highlighting. The view requests tokens as soon as it opens; edits refresh
  * them after a debounce, and existing marks are mapped through the changes.
+ * A server that can't send the whole file (gopls refuses files over 100 KB)
+ * answers `byRange`: the lines on screen are asked for as they come into view.
  *
  * Semantic highlighting (Color Scheme › Language Defaults, IDEA's rainbow
  * identifiers): local variables and parameters additionally get
@@ -25,7 +27,7 @@ import {
 } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import type { EditorDocContext } from "@/editor/api";
-import { commands, type SemanticTokens } from "@/platform/ipc";
+import { commands, nextRequestId, type RequestId, type SemanticTokens } from "@/platform/ipc";
 import { editorPrefs } from "@/platform/editorSettings";
 import { debounce, docOf, isUnavailable, lspRequest } from "../lsp";
 import { featureBackoff, onLspRefresh, onServerSettled } from "../availability";
@@ -244,6 +246,46 @@ export function semanticHighlights(state: EditorState): DecorationSet {
   return state.field(semanticField, false) ?? Decoration.none;
 }
 
+/** Lines asked for above and below the visible ones when a server answers by range. */
+const RANGE_MARGIN = 100;
+
+/** The first and last of the lines `from..to` (0-based, inclusive) that `asked` doesn't cover, or null. */
+export function missingLines(
+  asked: ReadonlyArray<[number, number]>,
+  from: number,
+  to: number,
+): [number, number] | null {
+  const covered = (line: number) => asked.some(([a, b]) => a <= line && line <= b);
+  let first = from;
+  while (first <= to && covered(first)) first++;
+  if (first > to) return null;
+  let last = to;
+  while (covered(last)) last--;
+  return [first, last];
+}
+
+/** `into` with its tokens on lines `first..last` replaced by `answer`'s there, mapped onto `into`'s legend. */
+export function mergeRangeTokens(into: SemanticTokens, answer: SemanticTokens, first: number, last: number) {
+  const index = (names: string[], name: string) => {
+    const i = names.indexOf(name);
+    return i >= 0 ? i : names.push(name) - 1;
+  };
+  const types = answer.tokenTypes.map((t) => index(into.tokenTypes, t));
+  const modifiers = answer.tokenModifiers.map((m) => index(into.tokenModifiers, m));
+  const data: number[] = [];
+  for (let i = 0; i + 4 < into.data.length; i += 5)
+    if (into.data[i]! < first || into.data[i]! > last) data.push(...into.data.slice(i, i + 5));
+  const d = answer.data;
+  for (let i = 0; i + 4 < d.length; i += 5) {
+    if (d[i]! < first || d[i]! > last) continue;
+    let bits = 0;
+    for (let b = 0; b < modifiers.length; b++)
+      if (d[i + 4]! & (1 << b) && modifiers[b]! < 32) bits |= 1 << modifiers[b]!;
+    data.push(d[i]!, d[i + 1]!, d[i + 2]!, types[d[i + 3]!] ?? d[i + 3]!, bits);
+  }
+  into.data = data;
+}
+
 /** After the last edit, how long until the whole file's syntax colours are recomputed (see `rangesIn`). */
 const SETTLE_MS = 300;
 /** More separate edited places than this (Replace All, many carets) are recomputed with the whole file at once. */
@@ -292,6 +334,11 @@ const semanticPlugin = ViewPlugin.fromClass(
     private edited: Array<{ from: number; to: number }> | null = null;
     /** A whole-file `refreshSyntax` is queued; a later edit that would not need one still runs it. */
     private wholeQueued = false;
+    /** The tokens of a document the server answers by range, and the lines (0-based, inclusive) asked so far. */
+    private ranged: { doc: Text; tokens: SemanticTokens; lines: Array<[number, number]> } | null = null;
+    /** The range request in flight: one at a time, so fast scrolling doesn't pile them up. */
+    private rangeRequest: RequestId | null = null;
+    private fetchRanges = debounce(() => void this.fetchRange(), 100);
     constructor(private view: EditorView) {
       this.semantics = languageSemantics(docOf(view)?.language);
       queueMicrotask(() => {
@@ -313,6 +360,9 @@ const semanticPlugin = ViewPlugin.fromClass(
       // The parser and the document's language are reconfigured in separate transactions.
       const switched = semantics !== this.semantics;
       this.semantics = semantics;
+      // The answer in flight is for text that is gone; `run` starts over once the edits settle.
+      if (u.docChanged) this.cancelRange();
+      else if (u.viewportChanged && this.ranged) this.fetchRanges();
       if (u.docChanged || tree !== this.tree || switched) {
         this.tree = tree;
         this.refresh();
@@ -539,13 +589,59 @@ const semanticPlugin = ViewPlugin.fromClass(
       try {
         const tokens = await lspRequest(() => commands.lspSemanticTokens(doc.doc));
         if (view.state.doc !== state.doc) return this.refresh();
+        this.cancelRange();
+        if (tokens?.byRange) {
+          // Marks mapped from before stay until the first range answer replaces them.
+          this.ranged = { doc: state.doc, tokens: { ...tokens, data: [] }, lines: [] };
+          return void this.fetchRange();
+        }
+        this.ranged = null;
         this.decorate(state.doc, tokens);
       } catch (e) {
         if (isUnavailable(e)) semanticBackoff.mark(doc.doc);
       }
     }
+    /** Asks for the lines around the viewport that the server hasn't answered yet. */
+    async fetchRange() {
+      const ranged = this.ranged;
+      const doc = docOf(this.view);
+      const text = this.view.state.doc;
+      if (this.destroyed || !ranged || !doc || this.rangeRequest !== null || text !== ranged.doc) return;
+      const { from, to } = this.view.viewport;
+      const missing = missingLines(
+        ranged.lines,
+        Math.max(0, text.lineAt(from).number - 1 - RANGE_MARGIN),
+        Math.min(text.lines - 1, text.lineAt(to).number - 1 + RANGE_MARGIN),
+      );
+      if (!missing) return;
+      const [first, last] = missing;
+      const request = nextRequestId();
+      this.rangeRequest = request;
+      const range = { start: { line: first, col: 0 }, end: { line: last, col: text.line(last + 1).length } };
+      let answer: SemanticTokens | null;
+      try {
+        answer = await lspRequest(() => commands.lspSemanticTokensRange(request, doc.doc, range));
+      } catch (e) {
+        if (isUnavailable(e)) semanticBackoff.mark(doc.doc);
+        return;
+      } finally {
+        if (this.rangeRequest === request) this.rangeRequest = null;
+      }
+      if (this.destroyed || this.ranged !== ranged || this.view.state.doc !== text) return;
+      ranged.lines.push([first, last]);
+      if (answer) mergeRangeTokens(ranged.tokens, answer, first, last);
+      this.decorate(text, ranged.tokens);
+      // The view may have moved on while the answer was on its way.
+      void this.fetchRange();
+    }
+    cancelRange() {
+      this.fetchRanges.cancel();
+      if (this.rangeRequest !== null) void commands.cancelRequest(this.rangeRequest).catch(() => {});
+      this.rangeRequest = null;
+    }
     destroy() {
       this.destroyed = true;
+      this.cancelRange();
       this.refresh.cancel();
       this.settle.cancel();
       this.offReady();
