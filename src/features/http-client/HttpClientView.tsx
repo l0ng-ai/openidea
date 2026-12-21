@@ -20,7 +20,7 @@ import {
 } from "@/ui";
 import { ConsoleFindBar } from "@/ui/ConsoleFindBar";
 import { DEFAULT_FIND_OPTIONS, findInLines, type ConsoleMatch, type FindOptions } from "@/ui/consoleFind";
-import { formatBinding, hasPrimaryModifier, hostBinding, registerKeyClaim } from "@/platform/keymap";
+import { formatBinding, hasPrimaryModifier, hostBinding, registerKeyClaim, shortcutLabel } from "@/platform/keymap";
 import { bodyKind, formatMs, formatSize, prettyBody } from "./format";
 import { cancelRunning, clearHistory, refreshHistory, selectEntry, useHttpClient } from "./store";
 import styles from "./HttpClient.module.css";
@@ -377,7 +377,7 @@ export function HttpClientView() {
           )}
           {history.length === 0 && !running ? (
             <EmptyState title="No requests yet">
-              <T>Run a request from an .http file with the gutter ▶ or ⌘↩.</T>
+              {tx`Run a request from an .http file with the gutter ▶ or ${shortcutLabel("http.runRequest") ?? formatBinding(hostBinding("Meta+Enter"))}.`}
             </EmptyState>
           ) : (
             history.map((h) => <EntryRow key={h.id} entry={h} selected={h.id === selected} />)
