@@ -90,10 +90,17 @@ pub struct Launch {
     tool: Option<&'static dyn Launcher>,
     outputs: Vec<PathBuf>,
     shell: bool,
+    shim: Option<String>,
     script_shell: AtomicU32,
 }
 
 impl Launch {
+    #[cfg(any(windows, test))]
+    pub(crate) fn bypassed(mut self) -> Self {
+        self.shim = None;
+        self
+    }
+
     /// Build a launch for a configuration outside the process manager (tests and benchmarks).
     #[doc(hidden)]
     pub fn for_config(config: &RunConfig, root: &Path) -> Self {
@@ -119,7 +126,11 @@ pub(crate) fn pick_launch(inv: &Invocation, config: &RunConfig, cwd: &Path, proj
             tool.output_dirs(config, &cwd, &project).into_iter().map(normalize).collect()
         })
         .unwrap_or_default();
-    Launch { tool, outputs, shell: inv.shell, script_shell: AtomicU32::new(0) }
+    let shim = (!inv.shell
+        && (cfg!(windows) || command.as_bytes().get(1) == Some(&b':'))
+        && command.rsplit(['/', '\\']).nth(1).is_some_and(|dir| dir.eq_ignore_ascii_case("shims")))
+    .then_some(name);
+    Launch { tool, outputs, shell: inv.shell, shim, script_shell: AtomicU32::new(0) }
 }
 
 pub fn launched_target(view: &ProcessView<'_>, root: u32, launch: &Launch) -> LaunchedTarget {
@@ -129,7 +140,10 @@ pub fn launched_target(view: &ProcessView<'_>, root: u32, launch: &Launch) -> La
     match launch.tool {
         Some(tool) => tool.program(view, root, launch),
         None if launch.shell => Unsupported,
-        None => Process(root),
+        None => match &launch.shim {
+            Some(tool) => only(view.children(root).filter(|&pid| view.named(pid, &[tool]))).map_or(Pending, Process),
+            None => Process(root),
+        },
     }
 }
 
@@ -357,6 +371,20 @@ mod tests {
         }));
         let exe = |pid| rows.iter().find(|r| r.0 == pid).map(|r| PathBuf::from(r.2));
         launched_target(&ProcessView::new(&table, &exe), 1, launch)
+    }
+
+    #[test]
+    fn only_an_unresolved_windows_shim_adds_a_child() {
+        let shim = launch(r"C:\mise\shims\python.exe");
+        let rows = [(1, 0, "mise.exe"), (2, 1, "python.exe")];
+        assert_eq!(target(&shim, &rows[..1]), Pending);
+        assert_eq!(target(&shim, &rows), Process(2));
+        assert_eq!(target(&shim, &[(1, 0, "mise.exe"), (2, 1, "helper.exe")]), Pending);
+        assert_eq!(target(&shim, &[(1, 0, "mise.exe"), (2, 1, "python.exe"), (3, 1, "python.exe")]), Pending);
+        let direct = shim.bypassed();
+        assert_eq!(target(&direct, &[(1, 0, "python.exe")]), Process(1));
+        let npm = launch(r"C:\mise\shims\npm.exe").bypassed();
+        assert_eq!(target(&npm, &[(1, 0, "node.exe"), (2, 1, "cmd.exe"), (3, 2, "node.exe")]), Process(3));
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! for "Emulate terminal in output console"), stream output, stdin, stop.
 
 use crate::junit::{ReportSnapshot, TestCaseReport};
+use crate::launchers::{Launch, pick_launch};
 use crate::ruby_reporter::RecordFilter;
 use crate::utf8::OutputDecoder;
 use crate::{OutputChunk, RunAttach, RunConfig, RunInfo};
@@ -169,6 +170,17 @@ struct StopCommand {
     env: LaunchEnv,
 }
 
+struct RunningProcess {
+    pid: Option<u32>,
+    launch: Arc<Launch>,
+}
+
+impl RunningProcess {
+    fn new(pid: Option<u32>, launch: Launch) -> Self {
+        Self { pid, launch: Arc::new(launch) }
+    }
+}
+
 struct Entry {
     project_root: PathBuf,
     test_reports: Option<Arc<ReportSnapshot>>,
@@ -176,7 +188,7 @@ struct Entry {
     config: RunConfig,
     config_id: String,
     name: String,
-    pid: Mutex<Option<u32>>,
+    process: Mutex<RunningProcess>,
     stdin: Mutex<Option<ide_core::input::InputWriter>>,
     /// The PTY master of a terminal-emulated run (resize; dropped on exit).
     pty: Option<Mutex<Option<Box<dyn MasterPty + Send>>>>,
@@ -253,7 +265,7 @@ impl Entry {
             id: self.id,
             config_id: self.config_id.clone(),
             name: self.name.clone(),
-            pid: *self.pid.lock(),
+            pid: self.process.lock().pid,
             running: !self.exited.load(Ordering::Acquire),
             pty: self.pty.is_some(),
         }
@@ -765,11 +777,15 @@ impl ProcessManager {
             if extras.emulate_terminal { None } else { match_console_encoding(&mut inv, &mut env, config, options) };
         let temp = shorten_java(&mut inv, config, &cwd)?;
         sh_for_unexecutable(&mut inv);
+        let launch = pick_launch(&inv, config, &cwd, root);
+        #[cfg(windows)]
+        let mut launch = launch;
         #[cfg(windows)]
         if !env.clear && !inv.shell && !options.plugin_authorized && approved.is_none() {
             let mut command = Command::new(&inv.program);
             command.current_dir(&cwd).envs(&env.vars);
             if let Some((program, expanded)) = ide_core::process::resolve_mise_shim(&command, None) {
+                launch = launch.bypassed();
                 inv.program = program.prepend_to(&mut inv.args);
                 for (key, value) in expanded {
                     env.vars.retain(|k, _| !k.eq_ignore_ascii_case(&key));
@@ -784,11 +800,13 @@ impl ProcessManager {
             return Err(IdeError::invalid("Go build and run cannot elevate the build step"));
         }
         if extras.emulate_terminal {
-            return self.start_pty(root, config, &inv, &cwd, &env, stop, options, sink, on_output, client, temp);
+            return self
+                .start_pty(root, config, &inv, launch, &cwd, &env, stop, options, sink, on_output, client, temp);
         }
         if extras.elevated {
-            return self
-                .start_elevated(root, config, &inv, &cwd, &env, stop, options, sink, on_output, client, temp, notice);
+            return self.start_elevated(
+                root, config, &inv, launch, &cwd, &env, stop, options, sink, on_output, client, temp, notice,
+            );
         }
 
         let mut cmd = Command::new(&inv.program);
@@ -866,7 +884,7 @@ impl ProcessManager {
             config: config.clone(),
             config_id: config.id.clone(),
             name: config.name.clone(),
-            pid: Mutex::new(Some(child.id())),
+            process: Mutex::new(RunningProcess::new(Some(child.id()), launch)),
             stdin: Mutex::new(stdin),
             pty: None,
             elevated: Mutex::new(None),
@@ -949,7 +967,7 @@ impl ProcessManager {
             })
             .map_err(|e| IdeError::internal(format!("failed to start waiter thread: {e}")))?;
 
-        tracing::debug!(%id, config = %config.id, pid = ?entry.pid, "run started");
+        tracing::debug!(%id, config = %config.id, pid = ?entry.process.lock().pid, "run started");
         Ok(entry.info())
     }
 
@@ -960,6 +978,7 @@ impl ProcessManager {
         root: &Path,
         config: &RunConfig,
         inv: &Invocation,
+        launch: Launch,
         cwd: &Path,
         env: &LaunchEnv,
         stop: Option<StopCommand>,
@@ -1039,7 +1058,7 @@ impl ProcessManager {
             config: config.clone(),
             config_id: config.id.clone(),
             name: config.name.clone(),
-            pid: Mutex::new(child.process_id()),
+            process: Mutex::new(RunningProcess::new(child.process_id(), launch)),
             stdin: Mutex::new(Some(writer)),
             pty: Some(Mutex::new(Some(pair.master))),
             elevated: Mutex::new(None),
@@ -1087,7 +1106,7 @@ impl ProcessManager {
                 let _ = tx.send(Msg::Exited(Exit::Pty(status)));
             })
             .map_err(|e| IdeError::internal(format!("failed to start waiter thread: {e}")))?;
-        tracing::debug!(%id, config = %config.id, pid = ?entry.pid, "run started on a pty");
+        tracing::debug!(%id, config = %config.id, pid = ?entry.process.lock().pid, "run started on a pty");
         Ok(entry.info())
     }
 
@@ -1098,6 +1117,7 @@ impl ProcessManager {
         root: &Path,
         config: &RunConfig,
         inv: &Invocation,
+        launch: Launch,
         cwd: &Path,
         env: &LaunchEnv,
         stop: Option<StopCommand>,
@@ -1136,7 +1156,7 @@ impl ProcessManager {
             config: config.clone(),
             config_id: config.id.clone(),
             name: config.name.clone(),
-            pid: Mutex::new(Some(proc.pid())),
+            process: Mutex::new(RunningProcess::new(Some(proc.pid()), launch)),
             stdin: Mutex::new(stdin),
             pty: None,
             elevated: Mutex::new(Some(proc.clone())),
@@ -1197,7 +1217,7 @@ impl ProcessManager {
                 let _ = waiter_tx.send(Msg::Exited(Exit::Code(code)));
             })
             .map_err(|e| IdeError::internal(format!("failed to start waiter thread: {e}")))?;
-        tracing::debug!(%id, config = %config.id, pid = ?entry.pid, "elevated run started");
+        tracing::debug!(%id, config = %config.id, pid = ?entry.process.lock().pid, "elevated run started");
         Ok(entry.info())
     }
 
@@ -1289,7 +1309,7 @@ impl ProcessManager {
         if already_stopping {
             entry.stop_waiting_for_daemon_app();
         }
-        if entry.pid.lock().is_none() {
+        if entry.process.lock().pid.is_none() {
             return Ok(());
         }
         // A run that ended by itself can leave members of its group behind: a Stop must
@@ -1326,7 +1346,7 @@ impl ProcessManager {
                 {
                     // Read the pid on its own: a guard held through the chain would deadlock
                     // `exits_within`, which locks the pid again.
-                    let pid = *entry.pid.lock();
+                    let pid = entry.process.lock().pid;
                     let interrupted = if entry.pty.is_some() {
                         // Typed into the terminal, ^C reaches the program as Ctrl+C.
                         entry.stdin.lock().as_ref().is_some_and(|stdin| stdin.write(b"\x03").is_ok())
@@ -1345,7 +1365,7 @@ impl ProcessManager {
                 #[cfg(unix)]
                 {
                     // Looked up while the client still runs: the daemon ends the application with it.
-                    let client = *entry.pid.lock();
+                    let client = entry.process.lock().pid;
                     if entry.stop.is_none()
                         && let (Some(token), Some(client)) = (entry.run_token(), client)
                     {
@@ -1374,8 +1394,17 @@ impl ProcessManager {
         if entry.exited.load(Ordering::Acquire) {
             return None;
         }
-        let pid = entry.pid.lock();
-        *pid
+        entry.process.lock().pid
+    }
+
+    /// Read the PID and launch together, including after a build hands off to its program.
+    pub fn measured(&self, id: RunId) -> Option<(u32, Arc<Launch>)> {
+        let entry = self.entry(id).ok()?;
+        let process = entry.process.lock();
+        if entry.exited.load(Ordering::Acquire) {
+            return None;
+        }
+        Some((process.pid?, Arc::clone(&process.launch)))
     }
 
     /// Returns `None` while running, or the exit code once output has drained.
@@ -1437,7 +1466,7 @@ impl ProcessManager {
         let mut targets = Vec::new();
         for entry in self.runs.lock().values().filter(|e| e.project_root == root) {
             entry.stop_waiting_for_daemon_app();
-            if !entry.exited.load(Ordering::Acquire) && entry.pid.lock().is_some() {
+            if !entry.exited.load(Ordering::Acquire) && entry.process.lock().pid.is_some() {
                 entry.stopping.store(true, Ordering::Release);
                 targets.push(entry.clone());
             }
@@ -1454,7 +1483,7 @@ impl ProcessManager {
         for entry in self.runs.lock().values() {
             entry.stopping.store(true, Ordering::Release);
             entry.stop_waiting_for_daemon_app();
-            if !entry.exited.load(Ordering::Acquire) && entry.pid.lock().is_some() {
+            if !entry.exited.load(Ordering::Acquire) && entry.process.lock().pid.is_some() {
                 kill_tree(entry, true);
             }
         }
@@ -1467,7 +1496,7 @@ impl ProcessManager {
         let mut stops = tokio::task::JoinSet::new();
         for entry in entries {
             entry.stop_waiting_for_daemon_app();
-            if entry.pid.lock().is_none() {
+            if entry.process.lock().pid.is_none() {
                 continue;
             }
             if entry.exited.load(Ordering::Acquire) && !current_group_alive(&entry) {
@@ -1532,14 +1561,14 @@ fn run_followup(
             spawn_elevated(root, &inv, cwd, &env, config.extras.stdin_file.as_deref(), elevation_password)
                 .map_err(std::io::Error::other)?,
         );
-        let mut pid = entry.pid.lock();
+        let mut process = entry.process.lock();
         if entry.stopping.load(Ordering::Acquire) {
-            drop(pid);
+            drop(process);
             proc.kill();
             return Err(std::io::Error::other("run stopped after build"));
         }
         *entry.elevated.lock() = Some(proc.clone());
-        *pid = Some(proc.pid());
+        *process = RunningProcess::new(Some(proc.pid()), pick_launch(&inv, config, cwd, root));
         let redirected = config.extras.stdin_file.is_some();
         let stdin = if redirected {
             Ok(None)
@@ -1561,7 +1590,7 @@ fn run_followup(
             }
         };
         *entry.stdin.lock() = stdin;
-        drop(pid);
+        drop(process);
         let readers = (|| -> std::io::Result<()> {
             if let Some(out) = proc.stdout() {
                 spawn_reader(
@@ -1617,9 +1646,9 @@ fn run_followup(
     }
     entry.emit_output(OutputChunk::System { text: format!("{}\n", inv.display) });
     let mut child = cmd.spawn()?;
-    let mut pid = entry.pid.lock();
+    let mut process = entry.process.lock();
     if entry.stopping.load(Ordering::Acquire) {
-        drop(pid);
+        drop(process);
         let _ = child.kill();
         let _ = child.wait();
         return Err(std::io::Error::other("run stopped after build"));
@@ -1630,7 +1659,7 @@ fn run_followup(
     if let Some(job) = entry.job.as_ref() {
         job.assign_pid(child.id());
     }
-    *pid = Some(child.id());
+    *process = RunningProcess::new(Some(child.id()), pick_launch(&inv, config, cwd, root));
     *entry.stdin.lock() = (|| -> std::io::Result<_> {
         Ok(match child.stdin.take() {
             Some(pipe) => {
@@ -1653,7 +1682,7 @@ fn run_followup(
         let _ = child.kill();
         let _ = child.wait();
     })?;
-    drop(pid);
+    drop(process);
     let readers = (|| {
         if let Some(out) = child.stdout.take() {
             spawn_reader(
@@ -1961,7 +1990,7 @@ fn pty_size(cols: u16, rows: u16) -> PtySize {
 }
 
 fn current_group_alive(entry: &Entry) -> bool {
-    match *entry.pid.lock() {
+    match entry.process.lock().pid {
         Some(pid) => group_alive(pid, entry),
         None => false,
     }
@@ -2039,8 +2068,8 @@ fn kill_tree(entry: &Entry, force: bool) {
     // read and the signal. Only the process group is signaled: once it is gone the
     // bare pid may already belong to another process. `process_group(0)` makes the
     // child a group leader before exec, so a live unreaped leader still has a group.
-    let pid = entry.pid.lock();
-    let Some(pid) = *pid else { return };
+    let process = entry.process.lock();
+    let Some(pid) = process.pid else { return };
     let pid = pid as libc::pid_t;
     if pid <= 0 {
         return;
@@ -2074,7 +2103,7 @@ fn kill_tree(entry: &Entry, _force: bool) {
         return;
     }
     // Without a job the tree can only be found from the tracked root's pid.
-    let Some(pid) = *entry.pid.lock() else { return };
+    let Some(pid) = entry.process.lock().pid else { return };
     let _ = Command::new("taskkill")
         .args(["/T", "/F", "/PID", &pid.to_string()])
         .creation_flags(ide_core::process::CREATE_NO_WINDOW)
@@ -2285,7 +2314,7 @@ fn spawn_pump(
                 }
                 if entry.waits_for_daemon_app() {
                     // The group is gone, so its id may go to another process while this waits.
-                    *entry.pid.lock() = None;
+                    entry.process.lock().pid = None;
                     while entry.waits_for_daemon_app() {
                         std::thread::sleep(Duration::from_millis(50));
                     }
@@ -2437,7 +2466,48 @@ mod tests {
         std::mem::take(&mut *KILL_TRACE.lock())
     }
 
-    #[cfg(unix)]
+    #[test]
+    fn measured_follows_the_go_build_then_run_swap() {
+        let pm = ProcessManager::new();
+        let entry = test_entry(Some(7));
+        pm.register(entry.clone());
+        let launch = |command: &str| {
+            let config = crate::import::config("test", "go", command.into(), vec![], None);
+            Launch::for_config(&config, Path::new("."))
+        };
+        *entry.process.lock() = RunningProcess::new(Some(7), launch("go"));
+        let (pid, build) = pm.measured(entry.id).unwrap();
+        assert_eq!(pid, 7);
+        *entry.process.lock() = RunningProcess::new(Some(8), launch("app"));
+        let (pid, run) = pm.measured(entry.id).unwrap();
+        assert_eq!(pid, 8);
+        assert!(!Arc::ptr_eq(&build, &run));
+        assert_eq!(pm.pid(entry.id), Some(pid));
+    }
+
+    #[test]
+    fn measured_is_none_after_exit() {
+        let pm = ProcessManager::new();
+        let entry = test_entry(Some(7));
+        pm.register(entry.clone());
+        assert!(pm.measured(entry.id).is_some());
+        entry.exited.store(true, Ordering::Release);
+        assert!(pm.measured(entry.id).is_none());
+        assert!(pm.measured(RunId::next()).is_none());
+    }
+
+    #[test]
+    fn a_shell_line_records_its_first_word() {
+        use crate::launchers::{LaunchedTarget, ProcessView, launched_target};
+        use ide_workspace::memory::{ProcEntry, ProcessTable};
+        let config = crate::import::config("test", "shell", "cargo run".into(), vec![], None);
+        let root = Path::new("/work");
+        let launch = pick_launch(&invocation(&config, root), &config, root, root);
+        let table = ProcessTable::from_entries([ProcEntry { pid: 7, ppid: 1, name: "sh".into() }]);
+        let view = ProcessView::new(&table, &|_| Some("/bin/sh".into()));
+        assert_eq!(launched_target(&view, 7, &launch), LaunchedTarget::Pending);
+    }
+
     fn test_entry(pid: Option<u32>) -> Arc<Entry> {
         Arc::new(Entry {
             project_root: PathBuf::from("."),
@@ -2446,7 +2516,10 @@ mod tests {
             config: bare_config(BTreeMap::new()),
             config_id: "t".into(),
             name: "t".into(),
-            pid: Mutex::new(pid),
+            process: Mutex::new(RunningProcess::new(
+                pid,
+                Launch::for_config(&bare_config(BTreeMap::new()), Path::new(".")),
+            )),
             stdin: Mutex::new(None),
             pty: None,
             elevated: Mutex::new(None),
@@ -2851,7 +2924,10 @@ mod tests {
             config: bare_config(BTreeMap::new()),
             config_id: "t".into(),
             name: "t".into(),
-            pid: Mutex::new(None),
+            process: Mutex::new(RunningProcess::new(
+                None,
+                Launch::for_config(&bare_config(BTreeMap::new()), dir.path()),
+            )),
             stdin: Mutex::new(None),
             pty: None,
             elevated: Mutex::new(None),
@@ -2931,7 +3007,7 @@ mod tests {
         let mut live = spawn_group_leader("sleep", &["30"]);
         let current = live.id();
         let entry = test_entry(Some(stale));
-        *entry.pid.lock() = Some(current);
+        entry.process.lock().pid = Some(current);
         let _trace_guard = KILL_TRACE_LOCK.lock();
         let _ = take_kill_trace();
         kill_tree(&entry, true);
