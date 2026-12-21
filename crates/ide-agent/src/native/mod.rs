@@ -21,6 +21,7 @@ use ide_jsonrpc::{Framing, Handler, Peer};
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -328,12 +329,17 @@ pub(crate) trait Shim: Handler {
 /// shim's connection closes (`Peer::closed`); a shim closes the client's by killing its
 /// own side (`Peer::kill`) when its process exits.
 pub(crate) fn serve<S: Shim>(shim: Arc<S>, client: Arc<dyn Handler>) -> Peer {
+    serve_with_pid(shim, client, Arc::new(AtomicU32::new(0)))
+}
+
+/// [`serve`] while exposing the shim's live local child PID via [`Peer::pid`].
+pub(crate) fn serve_with_pid<S: Shim>(shim: Arc<S>, client: Arc<dyn Handler>, pid: Arc<AtomicU32>) -> Peer {
     let (ours, theirs) = tokio::io::duplex(1 << 20);
     let (or, ow) = tokio::io::split(ours);
     let (tr, tw) = tokio::io::split(theirs);
     let to_client = Peer::connect_framed(tr, tw, shim.clone(), Framing::Lines);
     shim.attach(to_client);
-    Peer::connect_framed(or, ow, client, Framing::Lines)
+    Peer::connect_framed_with_pid(or, ow, client, Framing::Lines, pid)
 }
 
 #[cfg(test)]

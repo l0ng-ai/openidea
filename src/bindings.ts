@@ -545,7 +545,7 @@ export const commands = {
 	 *  Snapshot of process memory and subsystem sizes, summed over all projects.
 	 *  Async: the process walk runs on the blocking pool, not the main thread.
 	 */
-	appMetrics: () => typedError<AppMetrics, IdeError>(__TAURI_INVOKE("app_metrics")),
+	appMetrics: () => typedError<AppMetrics_Serialize, IdeError>(__TAURI_INVOKE("app_metrics")),
 	/**  Quits: closes every window in parallel, each of which runs its own unsaved-changes check. */
 	appQuit: () => __TAURI_INVOKE<void>("app_quit"),
 	/**
@@ -1330,7 +1330,7 @@ export const commands = {
 	 *  Snapshot of host-wide resource counters (CPU, memory, network, disk) and, when
 	 *  `include_processes` is true, the process breakdown of OpenIDEA and top host processes.
 	 */
-	hostMetrics: (includeProcesses: boolean) => typedError<HostMetrics, IdeError>(__TAURI_INVOKE("host_metrics", { includeProcesses })),
+	hostMetrics: (includeProcesses: boolean) => typedError<HostMetrics_Serialize, IdeError>(__TAURI_INVOKE("host_metrics", { includeProcesses })),
 	/**
 	 *  Convert to cURL and Copy: request `index` of `text` (the editor buffer of `path`), with
 	 *  the variables of `env` substituted, as a cURL command.
@@ -6907,7 +6907,9 @@ export type AppInfo = {
 	windowButtons: WindowButtonLayout,
 };
 
-export type AppMetrics = {
+export type AppMetrics = AppMetrics_Serialize | AppMetrics_Deserialize;
+
+export type AppMetrics_Deserialize = {
 	/**  Resident memory of the backend process (the WebView runs in its own processes). */
 	rssBytes: number | null,
 	/**
@@ -6933,7 +6935,36 @@ export type AppMetrics = {
 	 *  each language server (with its child processes), debug adapters, Run
 	 *  processes and terminals.
 	 */
-	memory: ProcessMemory[],
+	memory: ProcessMemory_Deserialize[],
+};
+
+export type AppMetrics_Serialize = {
+	/**  Resident memory of the backend process (the WebView runs in its own processes). */
+	rssBytes: number | null,
+	/**
+	 *  Bytes allocated through malloc in the backend process (macOS only; there
+	 *  is no garbage-collected heap).
+	 */
+	heapBytes: number | null,
+	/**  Physical memory of the machine. */
+	totalMemoryBytes: number | null,
+	uptimeMs: number | null,
+	startup: StartupMetrics,
+	/**  Open projects (windows with a project). */
+	projects: number,
+	openDocuments: number,
+	indexFiles: number,
+	indexSymbols: number,
+	indexing: boolean,
+	/**  Language server processes that are starting or running. */
+	languageServers: number,
+	syntax: SyntaxCacheStats,
+	/**
+	 *  Footprint per process group: the backend and its WebView processes,
+	 *  each language server (with its child processes), debug adapters, Run
+	 *  processes and terminals.
+	 */
+	memory: ProcessMemory_Serialize[],
 };
 
 /**  Whether the IDE window is light or dark, as `ui.appearance()` reports it. */
@@ -13320,7 +13351,10 @@ export type HistoryTip = {
 };
 
 /**  Snapshot of host-wide CPU, memory, network, disk and process usage. */
-export type HostMetrics = {
+export type HostMetrics = HostMetrics_Serialize | HostMetrics_Deserialize;
+
+/**  Snapshot of host-wide CPU, memory, network, disk and process usage. */
+export type HostMetrics_Deserialize = {
 	/**  Overall CPU utilization across all logical cores (`0..=100`); `null` on the first sample. */
 	cpuPercent: number | null,
 	/**  Logical CPU cores available to this host or container. */
@@ -13346,7 +13380,39 @@ export type HostMetrics = {
 	/**  Uptime of the backend process in milliseconds. */
 	uptimeMs: number | null,
 	/**  OpenIDEA backend, language servers, runs, terminals, debug adapters and agents (`includeProcesses = true`). */
-	processes: ProcessMemory[],
+	processes: ProcessMemory_Deserialize[],
+	/**  Highest-usage processes on the host outside OpenIDEA's own process tree (`includeProcesses = true`). */
+	externalProcesses: HostProcess[],
+};
+
+/**  Snapshot of host-wide CPU, memory, network, disk and process usage. */
+export type HostMetrics_Serialize = {
+	/**  Overall CPU utilization across all logical cores (`0..=100`); `null` on the first sample. */
+	cpuPercent: number | null,
+	/**  Logical CPU cores available to this host or container. */
+	cpuCores: number,
+	/**  Unix 1m, 5m, 15m load averages; `null` on Windows. */
+	loadAverage: [(number | null), (number | null), (number | null)] | null,
+	/**  Host or container memory in use, in bytes. */
+	memoryUsedBytes: number | null,
+	/**  Total physical (or container limit) memory, in bytes. */
+	memoryTotalBytes: number | null,
+	/**  Bytes/s received across non-loopback network interfaces; `null` on the first sample or unsupported OS. */
+	netRxBytesPerSec: number | null,
+	/**  Bytes/s sent across non-loopback network interfaces; `null` on the first sample or unsupported OS. */
+	netTxBytesPerSec: number | null,
+	/**  Bytes/s read from block storage; `null` on the first sample or unsupported OS. */
+	diskReadBytesPerSec: number | null,
+	/**  Bytes/s written to block storage; `null` on the first sample or unsupported OS. */
+	diskWriteBytesPerSec: number | null,
+	/**  Free bytes available to the user on the project volume (or `$HOME` fallback). */
+	diskAvailableBytes: number | null,
+	/**  Total capacity in bytes of the project volume (or `$HOME` fallback). */
+	diskTotalBytes: number | null,
+	/**  Uptime of the backend process in milliseconds. */
+	uptimeMs: number | null,
+	/**  OpenIDEA backend, language servers, runs, terminals, debug adapters and agents (`includeProcesses = true`). */
+	processes: ProcessMemory_Serialize[],
 	/**  Highest-usage processes on the host outside OpenIDEA's own process tree (`includeProcesses = true`). */
 	externalProcesses: HostProcess[],
 };
@@ -16503,6 +16569,8 @@ export type MemoryBlock = {
 export type MemoryCategory = 
 /**  The backend and its WebView processes. */
 "app" | "languageServer" | 
+/**  Coding agents (Copilot, Claude Code, Codex, ACP agents…) and their tools/MCP children. */
+"agent" | 
 /**  Debug adapters, Run processes, terminal shells and other children. */
 "process";
 
@@ -18349,13 +18417,58 @@ export type ProblemSeverity = "info" | "warning" | "error" |
 /**  The refactoring can't run at all; there is no edit. */
 "fatal";
 
+/**
+ *  One process inside a multi-process [`ProcessMemory`] row: either the root
+ *  process's own footprint (`is_self = true`) or a descendant process.
+ */
+export type ProcessChild = ProcessChild_Serialize | ProcessChild_Deserialize;
+
+/**
+ *  One process inside a multi-process [`ProcessMemory`] row: either the root
+ *  process's own footprint (`is_self = true`) or a descendant process.
+ */
+export type ProcessChild_Deserialize = {
+	pid: number,
+	label: string,
+	/**  Short, secret-safe context (e.g. `"MCP"`, crate name, script or subcommand). */
+	detail?: string | null,
+	bytes: number | null,
+	cpuPercent: number | null,
+	/**
+	 *  `true` for the row's own top process (showing its self CPU/memory);
+	 *  `false` for descendant processes.
+	 */
+	isSelf?: boolean,
+};
+
+/**
+ *  One process inside a multi-process [`ProcessMemory`] row: either the root
+ *  process's own footprint (`is_self = true`) or a descendant process.
+ */
+export type ProcessChild_Serialize = {
+	pid: number,
+	label: string,
+	/**  Short, secret-safe context (e.g. `"MCP"`, crate name, script or subcommand). */
+	detail?: string | null,
+	bytes: number | null,
+	cpuPercent: number | null,
+	/**
+	 *  `true` for the row's own top process (showing its self CPU/memory);
+	 *  `false` for descendant processes.
+	 */
+	isSelf?: boolean,
+};
+
 /**  Memory of one row of the breakdown. */
-export type ProcessMemory = {
+export type ProcessMemory = ProcessMemory_Serialize | ProcessMemory_Deserialize;
+
+/**  Memory of one row of the breakdown. */
+export type ProcessMemory_Deserialize = {
 	category: MemoryCategory,
 	label: string,
-	/**  Project, run kind or similar. */
+	/**  Project, task, run kind or similar. */
 	detail: string | null,
-	/**  The row's top process (the language server, run or terminal shell). */
+	/**  The row's top process (the language server, agent, run or terminal shell). */
 	pid: number,
 	/**  Number of processes counted in this row. */
 	processes: number,
@@ -18365,6 +18478,34 @@ export type ProcessMemory = {
 	 *  Monitor's "% CPU"); `None` on the first measurement of every process.
 	 */
 	cpuPercent: number | null,
+	/**
+	 *  Per-process breakdown when `processes > 1` (the root process itself plus
+	 *  its highest-usage descendants). Empty for single-process rows.
+	 */
+	children?: ProcessChild_Deserialize[],
+};
+
+/**  Memory of one row of the breakdown. */
+export type ProcessMemory_Serialize = {
+	category: MemoryCategory,
+	label: string,
+	/**  Project, task, run kind or similar. */
+	detail: string | null,
+	/**  The row's top process (the language server, agent, run or terminal shell). */
+	pid: number,
+	/**  Number of processes counted in this row. */
+	processes: number,
+	bytes: number | null,
+	/**
+	 *  CPU use since the previous measurement, in percent of one core (Activity
+	 *  Monitor's "% CPU"); `None` on the first measurement of every process.
+	 */
+	cpuPercent: number | null,
+	/**
+	 *  Per-process breakdown when `processes > 1` (the root process itself plus
+	 *  its highest-usage descendants). Empty for single-process rows.
+	 */
+	children?: ProcessChild_Serialize[],
 };
 
 export type Profile = {
