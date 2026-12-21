@@ -175,6 +175,7 @@ mod tests {
                 projects: paths(projects),
                 locations: paths(locations),
                 restricted: paths(restricted),
+                ..Default::default()
             };
             let home = base.join("home");
             let found =

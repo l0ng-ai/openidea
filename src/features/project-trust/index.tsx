@@ -8,6 +8,8 @@ import { provideProjectTrustPrompt, type ProjectTrustScope } from "@/platform/pr
 import { askOverSplash } from "@/platform/splash";
 import { registerOverlay, registerSettingsPage, registerWorkbenchBanner } from "@/workbench/contributions";
 import { Button, Checkbox, Dialog, T } from "@/ui";
+import { activateFileTrust } from "./fileTrust";
+import { PathLine } from "./PathLine";
 import styles from "./trust.module.css";
 
 const usePrompt = create<{
@@ -24,17 +26,6 @@ const usePrompt = create<{
   folder: false,
   finish: null,
 }));
-
-/** One line; a long path loses its middle, so the final folder stays visible. */
-function PathLine({ path }: { path: string }) {
-  const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
-  return (
-    <span className={styles.pathLine} title={path}>
-      <span className={styles.pathHead}>{path.slice(0, Math.max(cut, 0))}</span>
-      <span className={styles.pathTail}>{path.slice(Math.max(cut, 0))}</span>
-    </span>
-  );
-}
 
 function TrustDialog() {
   const { path, folder, requireTrust } = usePrompt();
@@ -236,6 +227,27 @@ function TrustSettings() {
           </Button>
         </div>
       ))}
+      {decisions?.files?.length ? (
+        <>
+          <h3>
+            <T>Trusted files</T>
+          </h3>
+          <p className={styles.hint}>
+            <T>
+              Files you trusted when opening them without a project. Files in a trusted project or location need no
+              entry here.
+            </T>
+          </p>
+          {decisions.files.map((path) => (
+            <div className={styles.row} key={path}>
+              <span className={styles.path}>{path}</span>
+              <Button onClick={() => void revoke("lightEdit.revokeFileTrust", path)}>
+                <T>Revoke Trust</T>
+              </Button>
+            </div>
+          ))}
+        </>
+      ) : null}
     </div>
   );
 }
@@ -393,6 +405,7 @@ export function activate(): () => void {
         },
       },
     ]),
+    activateFileTrust(),
     onIdeEvent("projectTrustChanged", (e) => {
       const project = useProject.getState().project;
       if (project?.root === e.root) useProject.setState({ project: { ...project, trusted: e.trusted } });
