@@ -6,6 +6,7 @@ import { copyAtCaret, refreshRequests, requestsField, runAtCaret, runGutterButto
 
 const backend = vi.hoisted(() => ({
   httpCurl: vi.fn(),
+  httpEnvironmentSources: vi.fn(),
   httpEnvironments: vi.fn(),
   httpExecute: vi.fn(),
   httpRequests: vi.fn(),
@@ -64,6 +65,7 @@ function openAt(text: string, anchor: number): EditorView {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  backend.httpEnvironmentSources.mockResolvedValue(ok([]));
   backend.httpEnvironments.mockResolvedValue(ok([]));
   backend.httpExecute.mockResolvedValue(ok({}));
   backend.httpRunSteps.mockResolvedValue(ok([]));
