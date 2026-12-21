@@ -1213,6 +1213,54 @@ async fn documents_open_on_a_server_are_left_out_of_watched_file_changes() {
     h.mgr.shutdown_all().await;
 }
 
+/// While a VCS command rewrites the working tree, rust-analyzer hears of watched files only once
+/// it ends (#11730); other servers at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn rust_analyzer_hears_of_watched_files_once_the_vcs_command_ends() {
+    for (server, held_back) in [("rust-analyzer", true), ("mock", false)] {
+        let h = harness(&[(server, incremental_caps())]);
+        h.open("a.mk", "a");
+        h.wait_status(server, ServerStatus::Ready).await;
+        let s = h.launcher.state(server);
+        watch_all(&s).await;
+        let held = h.mgr.hold_watched_files();
+        let lock = h.root.join("Cargo.lock");
+        h.mgr.watched_files_changed(&[], std::slice::from_ref(&lock), &[], &[]);
+        if held_back {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(s.notified("workspace/didChangeWatchedFiles").is_empty());
+            drop(held);
+        }
+        eventually(|| !s.notified("workspace/didChangeWatchedFiles").is_empty()).await;
+        assert_eq!(
+            s.notified("workspace/didChangeWatchedFiles")[0]["changes"],
+            json!([{ "uri": uri_of(&lock), "type": 2 }])
+        );
+        h.mgr.shutdown_all().await;
+    }
+
+    // A server restarted meanwhile doesn't hear of what its previous run was to be told.
+    let h = harness(&[("rust-analyzer", incremental_caps())]);
+    h.open("a.mk", "a");
+    h.wait_status("rust-analyzer", ServerStatus::Ready).await;
+    let s = h.launcher.state("rust-analyzer");
+    watch_all(&s).await;
+    let held = h.mgr.hold_watched_files();
+    let (stale, fresh) = (h.root.join("stale.mk"), h.root.join("fresh.mk"));
+    h.mgr.watched_files_changed(&[], std::slice::from_ref(&stale), &[], &[]);
+    let id = h.mgr.servers()[0].id;
+    h.mgr.restart(id).await.unwrap();
+    drop(held);
+    watch_all(&s).await;
+    h.mgr.watched_files_changed(&[], std::slice::from_ref(&fresh), &[], &[]);
+    eventually(|| !s.notified("workspace/didChangeWatchedFiles").is_empty()).await;
+    assert_eq!(
+        s.notified("workspace/didChangeWatchedFiles"),
+        [json!({ "changes": [{ "uri": uri_of(&fresh), "type": 2 }] })]
+    );
+    h.mgr.shutdown_all().await;
+}
+
 async fn watch_all(s: &MockState) {
     s.peer()
         .request::<_, Value>(
