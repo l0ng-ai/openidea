@@ -481,3 +481,248 @@ describe("SessionAssets binary file artifacts", () => {
     );
   });
 });
+
+describe("multi-repo and shell cwd PR attribution", () => {
+  const execTool = (id: string, title: string, output: string | null = null): AgentEntry => ({
+    type: "tool",
+    id,
+    title,
+    kind: "execute",
+    status: "completed",
+    locations: [],
+    output,
+    diffs: [],
+  });
+
+  it("tracks cd, subshells, pushd/popd, env -C, and GH_REPO without misattributing bare gh pr numbers", () => {
+    const repoRemotes = new Map<string, string | null>([
+      ["/work/repos/Alpha", "git@github.com:other/alpha.git"],
+      ["/work/repos/checkout-api", "git@github-personal:acme/checkout-api.git"],
+      ["/work/repos/web-ui", "https://github.com/acme/web-ui.git"],
+      ["/work/repos/checkout-api/submod", "git@gitlab.com:acme/submod.git"],
+    ]);
+
+    const parentEntries: AgentEntry[] = [
+      execTool(
+        "t-chained-cd",
+        'cd /work/repos/checkout-api && gh pr view 410 --json title,files,body && echo "---" && gh pr view 411 --json title,files,body',
+      ),
+      execTool("t-relative-switch", "cd checkout-api && gh pr checks 412 && cd ../web-ui && gh pr view 501"),
+      execTool("t-subshell", "(cd web-ui && gh pr view 502) && gh pr view 999"),
+      execTool("t-pushd", "pushd checkout-api && gh pr view 413 && popd && gh pr view 998"),
+      execTool("t-env-chdir", "env -C /work/repos/web-ui gh pr view 503"),
+      execTool("t-gh-repo", "GH_REPO=acme/checkout-api gh pr checks 414"),
+      execTool("t-export-gh-repo", "export GH_REPO=acme/web-ui && gh pr view 504"),
+      execTool("t-dynamic-cd", 'cd "$TARGET_REPO" && gh pr view 997'),
+      execTool("t-dynamic-repo", 'cd checkout-api && gh pr view 991 --repo "$TARGET_REPO"'),
+      execTool("t-unknown-cd", "cd /tmp/untracked && gh pr view 996"),
+      execTool("t-gitlab-submod", "cd /work/repos/checkout-api/submod && gh pr view 995"),
+      execTool("t-bare-non-git", "gh pr view 994"),
+      execTool(
+        "t-quoted-subst",
+        'GH_TOKEN="$(echo "a && b")" gh pr comment 415 --repo acme/checkout-api --body "Fixes #993"',
+      ),
+      execTool("t-template-flag", "cd checkout-api && gh pr view 416 -t '{{.title}}'"),
+      execTool("t-interval-no-num", "cd checkout-api && gh pr checks --watch --interval 5"),
+      execTool("t-echo-not-gh", 'echo "gh pr view 992"'),
+    ];
+
+    const result = extractSessionAssets({
+      task: { cwd: "/work/repos", projectRoot: "/work/repos" },
+      entries: parentEntries,
+      remoteUrl: null,
+      repoRemotes,
+    });
+
+    expect(result.pullRequests.map((p) => [p.repo, p.number, p.title])).toEqual([
+      ["acme/checkout-api", 416, "acme/checkout-api"],
+      ["acme/checkout-api", 415, "acme/checkout-api"],
+      ["acme/web-ui", 504, "acme/web-ui"],
+      ["acme/checkout-api", 414, "acme/checkout-api"],
+      ["acme/web-ui", 503, "acme/web-ui"],
+      ["acme/checkout-api", 413, "acme/checkout-api"],
+      ["acme/web-ui", 502, "acme/web-ui"],
+      ["acme/web-ui", 501, "acme/web-ui"],
+      ["acme/checkout-api", 412, "acme/checkout-api"],
+      ["acme/checkout-api", 411, "acme/checkout-api"],
+      ["acme/checkout-api", 410, "acme/checkout-api"],
+    ]);
+  });
+
+  it("keeps worktree tasks scoped to their own repo while rejecting cd outside the checkout", () => {
+    const repoRemotes = new Map<string, string | null>([
+      ["/work/checkout-api", "git@github.com:acme/checkout-api.git"],
+    ]);
+    const entries: AgentEntry[] = [
+      execTool("t-here", "gh pr checks 701"),
+      execTool("t-subdir", "cd crates/api && gh pr view 702"),
+      execTool("t-escape", "cd /work/other-repo && gh pr view 703"),
+    ];
+    const result = extractSessionAssets({
+      task: { cwd: "/tmp/wt-checkout-api", projectRoot: "/work/checkout-api" },
+      entries,
+      remoteUrl: "git@github.com:acme/checkout-api.git",
+      repoRemotes,
+    });
+    expect(result.pullRequests.map((p) => [p.repo, p.number])).toEqual([
+      ["acme/checkout-api", 702],
+      ["acme/checkout-api", 701],
+    ]);
+  });
+});
+
+describe("SessionAssets multi-repo parent folder resolution", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetSessionAssetsCacheForTests();
+    clearDismissedAssets("task-parent");
+    clearDismissedAssets("task-nested");
+    useAgents.setState({
+      composers: new Map([
+        ["task-parent", emptyDraft()],
+        ["task-nested", emptyDraft()],
+      ]),
+    });
+    vi.spyOn(ipc, "isTauri").mockReturnValue(true);
+    vi.spyOn(ipc, "call").mockImplementation(async (promise) => promise);
+    vi.spyOn(openUrlMod, "openExternalUrl").mockResolvedValue();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("resolves cd <repo> && gh pr view against that repo instead of the alphabetically first sibling", async () => {
+    vi.spyOn(ipc.commands, "vcsRoots").mockResolvedValue([
+      { root: "/work/repos/Alpha", kind: "git", head: "feat/unrelated" },
+      { root: "/work/repos/checkout-api", kind: "git", head: "main" },
+    ] as never);
+    const vcsRemotes = vi.spyOn(ipc.commands, "vcsRemotes").mockImplementation(((repo: string | null) => {
+      if (repo === "/work/repos/checkout-api") {
+        return Promise.resolve([{ name: "origin", url: "git@github-personal:acme/checkout-api.git" }]);
+      }
+      return Promise.resolve([{ name: "origin", url: "git@github.com:other/alpha.git" }]);
+    }) as never);
+    const ghPrList = vi.spyOn(ipc.commands, "ghPrList").mockResolvedValue([] as never);
+    const ghApi = vi.spyOn(ipc.commands, "ghApi").mockImplementation(((
+      _repo: string | null,
+      req: { endpoint: string },
+    ) => {
+      if (req.endpoint === "repos/acme/checkout-api/pulls/410") {
+        return Promise.resolve(JSON.stringify({ title: "fix(api): guard timeout", state: "closed", merged: true }));
+      }
+      if (req.endpoint === "repos/acme/checkout-api/pulls/411") {
+        return Promise.resolve(JSON.stringify({ title: "feat(api): stream metrics", state: "open", draft: false }));
+      }
+      return Promise.resolve("{}");
+    }) as never);
+
+    const entries: AgentEntry[] = [
+      {
+        type: "tool",
+        id: "t-cd-gh",
+        title:
+          'cd /work/repos/checkout-api && gh pr view 410 --json title,files,body && echo "---" && gh pr view 411 --json title,files,body',
+        kind: "execute",
+        status: "completed",
+        locations: [],
+        output: "",
+        diffs: [],
+      },
+      {
+        type: "tool",
+        id: "t-bare",
+        title: "gh pr view 999",
+        kind: "execute",
+        status: "completed",
+        locations: [],
+        output: "",
+        diffs: [],
+      },
+    ];
+
+    render(
+      <SessionAssets
+        task={makeTask({ id: "task-parent", cwd: "/work/repos", projectRoot: "/work/repos" })}
+        entries={entries}
+        head="feat/unrelated"
+      />,
+    );
+
+    const prPill = await screen.findByRole("button", { name: "2 Pull Requests" });
+    fireEvent.click(prPill);
+    const dialog = await screen.findByRole("dialog", { name: "Pull Requests" });
+
+    await waitFor(() => {
+      expect(within(dialog).getByText("feat(api): stream metrics")).toBeInTheDocument();
+      expect(within(dialog).getByText("fix(api): guard timeout")).toBeInTheDocument();
+    });
+    expect(within(dialog).queryByText("other/alpha")).toBeNull();
+    expect(within(dialog).queryByText("#999")).toBeNull();
+
+    // Must never query `null` (which falls back to `repos.primary()` = `Alpha`) or `Alpha` directly.
+    expect(vcsRemotes).toHaveBeenCalledWith("/work/repos/checkout-api");
+    expect(vcsRemotes).not.toHaveBeenCalledWith(null);
+    expect(vcsRemotes).not.toHaveBeenCalledWith("/work/repos/Alpha");
+    expect(ghPrList).not.toHaveBeenCalled();
+    expect(ghApi).toHaveBeenCalledWith(
+      "/work/repos/checkout-api",
+      expect.objectContaining({ endpoint: "repos/acme/checkout-api/pulls/411" }),
+    );
+
+    fireEvent.click(within(dialog).getByText("feat(api): stream metrics"));
+    expect(openUrlMod.openExternalUrl).toHaveBeenCalledWith("https://github.com/acme/checkout-api/pull/411");
+  });
+
+  it("scopes local sessions running inside a nested repo to that repo's remote and branch", async () => {
+    vi.spyOn(ipc.commands, "vcsRoots").mockResolvedValue([
+      { root: "/work/repos/Alpha", kind: "git", head: "feat/alpha-branch" },
+      { root: "/work/repos/checkout-api", kind: "git", head: "feat/checkout-branch" },
+    ] as never);
+    const vcsRemotes = vi.spyOn(ipc.commands, "vcsRemotes").mockImplementation(((repo: string | null) => {
+      if (repo === "/work/repos/checkout-api") {
+        return Promise.resolve([{ name: "origin", url: "git@github.com:acme/checkout-api.git" }]);
+      }
+      return Promise.resolve([{ name: "origin", url: "git@github.com:other/alpha.git" }]);
+    }) as never);
+    const ghPrList = vi.spyOn(ipc.commands, "ghPrList").mockResolvedValue([] as never);
+    vi.spyOn(ipc.commands, "ghApi").mockResolvedValue(
+      JSON.stringify({ title: "fix(api): nested repo PR", state: "open", draft: false }) as never,
+    );
+
+    const entries: AgentEntry[] = [
+      {
+        type: "tool",
+        id: "t-nested",
+        title: "gh pr checks 512",
+        kind: "execute",
+        status: "completed",
+        locations: [],
+        output: "",
+        diffs: [],
+      },
+    ];
+
+    render(
+      <SessionAssets
+        task={makeTask({ id: "task-nested", cwd: "/work/repos/checkout-api/src", projectRoot: "/work/repos" })}
+        entries={entries}
+        head="feat/alpha-branch"
+      />,
+    );
+
+    const prPill = await screen.findByRole("button", { name: "1 Pull Request" });
+    fireEvent.click(prPill);
+    const dialog = await screen.findByRole("dialog", { name: "Pull Requests" });
+    await waitFor(() => {
+      expect(within(dialog).getByText("fix(api): nested repo PR")).toBeInTheDocument();
+    });
+
+    expect(vcsRemotes).toHaveBeenCalledWith("/work/repos/checkout-api");
+    expect(vcsRemotes).not.toHaveBeenCalledWith(null);
+    expect(ghPrList).toHaveBeenCalledWith(
+      "/work/repos/checkout-api",
+      expect.objectContaining({ search: "head:feat/checkout-branch" }),
+    );
+  });
+});

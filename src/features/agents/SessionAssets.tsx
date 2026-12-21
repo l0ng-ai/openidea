@@ -14,9 +14,17 @@ import { editorService, notifications, usePaneShown } from "@/workbench/contribu
 import { Icon, IconButton, Popup, copyText, fileIconName, type IconName } from "@/ui";
 import { mentionOf, type FileRef } from "./composerModel";
 import { useAgentsHomeDir } from "./home";
-import { originRemoteUrl } from "./originRemote";
+import {
+  knownGitVcsRoots,
+  originRemoteUrl,
+  ownerRepoRoot,
+  resetOriginRemoteCacheForTests,
+  taskOwnerRepoRoot,
+  type GitVcsRoot,
+} from "./originRemote";
 import { branchLabel, isBusy } from "./model";
 import {
+  collectGhCommandDirs,
   extractSessionAssets,
   isFeatureBranch,
   loadTaskDismissed,
@@ -66,6 +74,7 @@ interface PopupSection {
 
 export function resetSessionAssetsCacheForTests() {
   resetGithubMetaCacheForTests();
+  resetOriginRemoteCacheForTests();
 }
 
 async function openFileArtifact(artifact: Extract<SessionArtifact, { kind: "file" }>) {
@@ -125,12 +134,21 @@ export function SessionAssets({
   const tx = useTx();
   const workspace = useProject((s) => !!s.project?.workspace);
   const projectRoot = useProject((s) => s.project?.root ?? null);
-  const repoRoot = workspace ? (task.projectRoot ?? projectRoot) : null;
-  const activeBranch = task.isolation === "worktree" ? branchLabel(task.branch) || task.branch : head;
+  const legacyRepoRoot = workspace ? (task.projectRoot ?? projectRoot) : null;
+  const windowRoot = projectRoot ?? task.projectRoot ?? task.cwd;
   const busy = isBusy(task.status);
 
-  const [remoteUrl, setRemoteUrl] = useState<string | null>(null);
-  const [branchPrs, setBranchPrs] = useState<readonly PullRequestSummary[]>([]);
+  // `undefined`: loading VCS roots; `null`: `vcsRoots` unavailable (legacy fallback);
+  // `GitVcsRoot[]`: known Git roots for exact directory → repository attribution.
+  const [gitRoots, setGitRoots] = useState<readonly GitVcsRoot[] | null | undefined>(() =>
+    isTauri() ? undefined : null,
+  );
+  const [legacyRemoteUrl, setLegacyRemoteUrl] = useState<string | null>(null);
+  const [repoRemotes, setRepoRemotes] = useState<ReadonlyMap<string, string | null> | undefined>(undefined);
+  const [branchPrsState, setBranchPrsState] = useState<{
+    scopeKey: string;
+    list: readonly PullRequestSummary[];
+  }>({ scopeKey: "", list: NO_BRANCH_PRS });
   const [remoteMeta, setRemoteMeta] = useState<ReadonlyMap<string, RemoteItemMeta>>(snapshotResolvedMeta);
   const [dismissedState, setDismissedState] = useState<{ taskId: string; keys: Set<string> }>(() => ({
     taskId: task.id,
@@ -145,53 +163,7 @@ export function SessionAssets({
   const prsAnchor = useRef<HTMLButtonElement>(null);
   const resourcesAnchor = useRef<HTMLButtonElement>(null);
 
-  // Read `origin` (with any `~/.ssh/config` host alias resolved) so `gh pr checks 123` /
-  // `gh issue view 456` resolve to `<owner>/<repo>`.
-  useEffect(() => {
-    if (!isTauri()) return;
-    let alive = true;
-    void originRemoteUrl(repoRoot).then((url) => {
-      if (alive) setRemoteUrl(url);
-    });
-    return () => {
-      alive = false;
-    };
-  }, [repoRoot, task.id]);
-
-  // Discover PRs opened from the session's current feature branch (`head:<branch>`).
-  useEffect(() => {
-    if (!isTauri() || !isFeatureBranch(activeBranch)) return;
-    let alive = true;
-    const loadBranchPrs = () => {
-      void call(
-        commands.ghPrList(repoRoot, {
-          state: "all",
-          authorMe: false,
-          reviewRequested: false,
-          assigneeMe: false,
-          search: `head:${activeBranch}`,
-          limit: 5,
-        }),
-      )
-        .then((list) => {
-          if (alive) setBranchPrs(list);
-        })
-        .catch(() => {
-          if (alive) setBranchPrs([]);
-        });
-    };
-    loadBranchPrs();
-    const off = onIdeEvent("vcsChanged", () => {
-      loadBranchPrs();
-    });
-    return () => {
-      alive = false;
-      off();
-    };
-  }, [repoRoot, activeBranch, busy]);
-
   const home = useAgentsHomeDir();
-  const effectiveBranchPrs = isFeatureBranch(activeBranch) ? branchPrs : NO_BRANCH_PRS;
 
   const [settledRevision, setSettledRevision] = useState(entriesRevision);
   const latestRevision = useRef(entriesRevision);
@@ -206,6 +178,145 @@ export function SessionAssets({
   }, [pendingScan]);
   const effectiveRevision = busy ? settledRevision : entriesRevision;
 
+  // Discover the window's Git repository roots so non-git parent folders never inherit
+  // an unrelated sibling repo via `repos.primary()`.
+  useEffect(() => {
+    if (!isTauri()) return;
+    let alive = true;
+    const load = () => {
+      void knownGitVcsRoots(windowRoot).then((roots) => {
+        if (alive) setGitRoots(roots);
+      });
+    };
+    load();
+    const offRoots = typeof onIdeEvent === "function" ? onIdeEvent("projectRootsChanged", load) : () => {};
+    const offVcs = typeof onIdeEvent === "function" ? onIdeEvent("vcsChanged", load) : () => {};
+    return () => {
+      alive = false;
+      offRoots();
+      offVcs();
+    };
+  }, [windowRoot]);
+
+  const rootPaths = useMemo(() => (gitRoots ? gitRoots.map((r) => r.root) : null), [gitRoots]);
+  const taskRepoRoot = useMemo(() => {
+    if (gitRoots === undefined) return undefined;
+    if (gitRoots === null) return legacyRepoRoot;
+    return taskOwnerRepoRoot(task, rootPaths!);
+  }, [gitRoots, legacyRepoRoot, rootPaths, task]);
+
+  const canQueryTaskRepo = gitRoots === null || (gitRoots !== undefined && taskRepoRoot !== null);
+  const activeBranch = useMemo(() => {
+    if (task.isolation === "worktree") return branchLabel(task.branch) || task.branch;
+    if (gitRoots === undefined) return null;
+    if (gitRoots === null) return head;
+    if (!taskRepoRoot) return null;
+    const matched = gitRoots.find((r) => r.root === taskRepoRoot);
+    return matched && matched.head !== undefined ? matched.head : head;
+  }, [gitRoots, head, task.branch, task.isolation, taskRepoRoot]);
+
+  const ghCommandDirs = useMemo(
+    () => collectGhCommandDirs(entries, task.cwd, home),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `effectiveRevision` marks settled in-place appends
+    [entries, effectiveRevision, task.cwd, home],
+  );
+
+  const neededRoots = useMemo(() => {
+    if (!rootPaths) return null;
+    const roots = new Set<string>();
+    if (taskRepoRoot) roots.add(taskRepoRoot);
+    for (const dir of ghCommandDirs) {
+      const owner = ownerRepoRoot(dir, rootPaths);
+      if (owner) roots.add(owner);
+    }
+    return [...roots].sort();
+  }, [ghCommandDirs, rootPaths, taskRepoRoot]);
+  const neededRootsKey = neededRoots ? neededRoots.join("\0") : null;
+
+  // Read `origin` (with any `~/.ssh/config` host alias resolved) only for repositories
+  // actually owned by the task or targeted by `cd <dir> && gh ...` commands.
+  useEffect(() => {
+    if (!isTauri() || gitRoots === undefined) return;
+    let alive = true;
+    if (gitRoots === null) {
+      setRepoRemotes(undefined);
+      void originRemoteUrl(legacyRepoRoot).then((url) => {
+        if (alive) setLegacyRemoteUrl(url);
+      });
+      return () => {
+        alive = false;
+      };
+    }
+    const roots = neededRootsKey ? neededRootsKey.split("\0") : [];
+    if (!roots.length) {
+      setRepoRemotes(undefined);
+      return;
+    }
+    void Promise.all(roots.map(async (root) => [root, await originRemoteUrl(root)] as const)).then((pairs) => {
+      if (!alive) return;
+      setRepoRemotes(new Map<string, string | null>(pairs));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [gitRoots, legacyRepoRoot, neededRootsKey, task.id]);
+
+  // Keep every currently needed root present (with `null` while loading) so an enclosing repo
+  // never prematurely claims a nested repo's `cd <nested> && gh ...` command while its remote loads.
+  const effectiveRepoRemotes = useMemo(() => {
+    if (!gitRoots) return undefined;
+    const map = new Map<string, string | null>();
+    for (const root of neededRoots ?? []) {
+      map.set(root, repoRemotes?.get(root) ?? null);
+    }
+    return map;
+  }, [gitRoots, neededRoots, repoRemotes]);
+
+  const remoteUrl = useMemo(() => {
+    if (gitRoots === undefined) return null;
+    if (gitRoots === null) return legacyRemoteUrl;
+    return taskRepoRoot ? (effectiveRepoRemotes?.get(taskRepoRoot) ?? null) : null;
+  }, [effectiveRepoRemotes, gitRoots, legacyRemoteUrl, taskRepoRoot]);
+
+  const branchScopeKey = `${taskRepoRoot ?? ""}\0${activeBranch ?? ""}`;
+
+  // Discover PRs opened from the session's current feature branch (`head:<branch>`).
+  useEffect(() => {
+    if (!isTauri() || !canQueryTaskRepo || !isFeatureBranch(activeBranch)) return;
+    const repo = taskRepoRoot ?? null;
+    const scopeKey = `${repo ?? ""}\0${activeBranch}`;
+    let alive = true;
+    const loadBranchPrs = () => {
+      void call(
+        commands.ghPrList(repo, {
+          state: "all",
+          authorMe: false,
+          reviewRequested: false,
+          assigneeMe: false,
+          search: `head:${activeBranch}`,
+          limit: 5,
+        }),
+      )
+        .then((list) => {
+          if (alive) setBranchPrsState({ scopeKey, list });
+        })
+        .catch(() => {
+          if (alive) setBranchPrsState({ scopeKey, list: NO_BRANCH_PRS });
+        });
+    };
+    loadBranchPrs();
+    const off = typeof onIdeEvent === "function" ? onIdeEvent("vcsChanged", loadBranchPrs) : () => {};
+    return () => {
+      alive = false;
+      off();
+    };
+  }, [canQueryTaskRepo, taskRepoRoot, activeBranch, busy]);
+
+  const effectiveBranchPrs =
+    canQueryTaskRepo && isFeatureBranch(activeBranch) && branchPrsState.scopeKey === branchScopeKey
+      ? branchPrsState.list
+      : NO_BRANCH_PRS;
+
   const assets = useMemo(
     () =>
       extractSessionAssets({
@@ -213,17 +324,38 @@ export function SessionAssets({
         entries,
         home,
         remoteUrl,
+        repoRemotes: effectiveRepoRemotes,
         branchPullRequests: effectiveBranchPrs,
         remoteMeta,
         dismissed,
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `effectiveRevision` marks settled in-place appends
-    [task, entries, effectiveRevision, home, remoteUrl, effectiveBranchPrs, remoteMeta, dismissed],
+    [
+      task,
+      entries,
+      effectiveRevision,
+      home,
+      remoteUrl,
+      effectiveRepoRemotes,
+      effectiveBranchPrs,
+      remoteMeta,
+      dismissed,
+    ],
   );
+
+  const githubRepoToRoot = useMemo(() => {
+    const map = new Map<string, string>();
+    if (!effectiveRepoRemotes) return map;
+    for (const [root, url] of effectiveRepoRemotes) {
+      const parsed = parseRemoteCoordinates(url);
+      if (parsed?.kind === "github") map.set(parsed.repo.toLowerCase(), root);
+    }
+    return map;
+  }, [effectiveRepoRemotes]);
 
   // Enrich GitHub PRs and Issues whose title or state wasn't present in the conversation text.
   useEffect(() => {
-    if (!isTauri()) return;
+    if (!isTauri() || gitRoots === undefined) return;
     let alive = true;
     const targets: Array<{ key: string; repo: string; kind: "pr" | "issue"; number: number }> = [];
     for (const pr of assets.pullRequests) {
@@ -243,7 +375,12 @@ export function SessionAssets({
     }
     const batch = targets.slice(0, MAX_REMOTE_FETCHES);
     if (!batch.length) return;
-    void Promise.all(batch.map((t) => fetchGithubMeta(repoRoot, t.key, t.repo, t.kind, t.number))).then((results) => {
+    const fallbackApiRepo = taskRepoRoot ?? null;
+    void Promise.all(
+      batch.map((t) =>
+        fetchGithubMeta(githubRepoToRoot.get(t.repo.toLowerCase()) ?? fallbackApiRepo, t.key, t.repo, t.kind, t.number),
+      ),
+    ).then((results) => {
       if (alive && results.some((r) => r !== null)) {
         setRemoteMeta(snapshotResolvedMeta());
       }
@@ -251,7 +388,7 @@ export function SessionAssets({
     return () => {
       alive = false;
     };
-  }, [assets.pullRequests, assets.createdIssues, repoRoot]);
+  }, [assets.pullRequests, assets.createdIssues, gitRoots, githubRepoToRoot, taskRepoRoot]);
 
   const dismissItem = useCallback(
     (key: string) => {
