@@ -1489,7 +1489,20 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
             };
             b.build()
         })
-        .map_err(|e| IdeError::internal(format!("cannot create window: {e}")))?;
+        .map_err(|e| {
+            // The shared WebView2 browser disconnected (the browser process is gone: after a
+            // WebView2 Runtime update in the background, or the process was killed or exited
+            // on its own), so this and every other new window fails until the app restarts.
+            #[cfg(target_os = "windows")]
+            let disconnected = crate::windows_webview_recovery::browser_disconnected(app, &e);
+            #[cfg(not(target_os = "windows"))]
+            let disconnected = false;
+            if disconnected {
+                IdeError::internal(NEW_WINDOW_UNAVAILABLE_MESSAGE.to_owned())
+            } else {
+                IdeError::internal(format!("cannot create window: {e}"))
+            }
+        })?;
     #[cfg(target_os = "linux")]
     decorate_csd(&window);
     #[cfg(target_os = "macos")]
@@ -1739,6 +1752,13 @@ fn spawn_window_with(app: &AppHandle, project: Option<PathBuf>, files: Vec<PathB
     let title = title.map(|n| n.to_string_lossy().into_owned());
     let _ = open_launch_window(app, title, path_launch_of(project, files), false);
 }
+
+/// Readable error returned to the frontend when a new window fails because the WebView2
+/// browser disconnected: the user sees why new windows are unavailable and what recovers
+/// them, instead of the raw COM error. Lives here (not in the Windows-only recovery module)
+/// because the non-Windows build still compiles the reference site in `create_window_for`.
+pub(crate) const NEW_WINDOW_UNAVAILABLE_MESSAGE: &str = "New windows are unavailable because the Windows web engine (WebView2) has disconnected. \
+     Please restart OpenIDEA to restore it; existing windows may keep working until then.";
 
 fn open_launch_window(app: &AppHandle, title: Option<String>, launch: Launch, wait: bool) -> IdeResult<()> {
     if wait {

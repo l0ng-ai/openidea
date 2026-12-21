@@ -26,6 +26,8 @@ struct Recovery {
     announced_browsers: Mutex<HashSet<u32>>,
     /// A browser process exited: the pages can't answer close requests any more.
     failed: AtomicBool,
+    /// A restart prompt is already up, so a second failure doesn't stack prompts.
+    prompting: AtomicBool,
 }
 
 impl Recovery {
@@ -38,6 +40,53 @@ impl Recovery {
 /// Whether the web engine has failed, so a window must close without asking its page.
 pub fn browser_failed(app: &AppHandle) -> bool {
     app.try_state::<Recovery>().is_some_and(|r| r.failed.load(Ordering::SeqCst))
+}
+
+/// Whether `error` is the WebView2 browser disconnection (`RPC_E_DISCONNECTED`, HRESULT
+/// `0x80010108` = `2147549448` unsigned or `-2147417848` signed). Matches the HRESULT in any of the shapes wry's
+/// `Display` has used (hex and decimal) and the symbolic name, so a formatting change in
+/// wry doesn't silently unhook the recovery.
+pub(crate) fn is_webview_disconnected_error(error: &(impl std::fmt::Display + ?Sized)) -> bool {
+    let text = format!("{error:#}");
+    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+        .any(|code| matches!(code, "0x80010108" | "2147549448" | "-2147417848" | "RPC_E_DISCONNECTED"))
+}
+
+/// A new window could not be created because the shared WebView2 browser disconnected
+/// (`RPC_E_DISCONNECTED`, HRESULT `0x80010108`): the browser process is gone — after a
+/// WebView2 Runtime update in the background, or when the process is killed or exits on
+/// its own. Existing windows may keep working, but no new webview can attach until
+/// OpenIDEA restarts. Returns whether `error` is that disconnection, and offers the
+/// recovery restart (once) when it is.
+pub fn browser_disconnected(app: &AppHandle, error: &impl std::fmt::Display) -> bool {
+    if !is_webview_disconnected_error(error) {
+        return false;
+    }
+    tracing::error!(%error, "WebView2 browser disconnected; new webviews cannot be created");
+    spawn_restart_prompt(app);
+    true
+}
+
+/// Not through the main thread: it may be stuck in a call to the dead browser, and the
+/// prompt must not run inline inside WebView2's STA callback either.
+fn spawn_restart_prompt(app: &AppHandle) {
+    // ProcessFailed and window creation can report the same disconnect concurrently.
+    let Some(recovery) = app.try_state::<Recovery>() else { return };
+    if recovery.prompting.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let handle = app.clone();
+    let spawned = std::thread::Builder::new().name("webview-recovery".into()).spawn(move || {
+        if ask_restart() {
+            restart(&handle);
+        } else if let Some(recovery) = handle.try_state::<Recovery>() {
+            recovery.prompting.store(false, Ordering::SeqCst);
+        }
+    });
+    if let Err(error) = spawned {
+        tracing::error!(%error, "cannot show WebView2 recovery prompt");
+        recovery.prompting.store(false, Ordering::SeqCst);
+    }
 }
 
 pub fn init() -> plugin::TauriPlugin<Wry> {
@@ -102,14 +151,7 @@ fn listen(core: &ICoreWebView2, app: AppHandle, label: String) -> windows::core:
         );
         // Not through the main thread: it may be stuck in a call to the dead browser, and the
         // prompt must not run inline inside WebView2's STA callback either.
-        let app = app.clone();
-        if let Err(error) = std::thread::Builder::new().name("webview-recovery".into()).spawn(move || {
-            if ask_restart() {
-                restart(&app);
-            }
-        }) {
-            tracing::error!(%error, "cannot show WebView2 recovery prompt");
-        }
+        spawn_restart_prompt(&app);
         Ok(())
     }));
     let mut token = 0;
@@ -152,7 +194,7 @@ fn restart(app: &AppHandle) {
 
 #[cfg(test)]
 mod tests {
-    use super::Recovery;
+    use super::{Recovery, is_webview_disconnected_error};
 
     #[test]
     fn only_one_prompt_for_windows_sharing_a_failed_browser() {
@@ -162,5 +204,38 @@ mod tests {
         assert!(recovery.announce(200));
         assert!(!recovery.announce(100));
         assert!(!recovery.announce(200));
+    }
+
+    #[test]
+    fn hex_hresult_matches() {
+        assert!(is_webview_disconnected_error(
+            "Error { code: HRESULT(0x80010108), message: The object invoked has disconnected from its clients }"
+        ));
+        // Alternate hex casing/spacing a wry Display change could produce.
+        assert!(is_webview_disconnected_error("RPC_E_DISCONNECTED (0x80010108)"));
+    }
+
+    #[test]
+    fn decimal_hresult_and_symbolic_name_match() {
+        // wry has printed HRESULTs in decimal too.
+        assert!(is_webview_disconnected_error(&format!("error code {} while creating the webview", 0x80010108_u32)));
+        assert!(is_webview_disconnected_error("HRESULT(-2147417848)"));
+        assert!(!is_webview_disconnected_error("HRESULT(2147680264)"));
+        assert!(!is_webview_disconnected_error("HRESULT(21475494480)"));
+        assert!(!is_webview_disconnected_error("HRESULT(0x800101080)"));
+        assert!(is_webview_disconnected_error("RPC_E_DISCONNECTED: the object invoked has disconnected"));
+    }
+
+    #[test]
+    fn unrelated_errors_do_not_match() {
+        assert!(!is_webview_disconnected_error("cannot create window: permission denied"));
+        assert!(!is_webview_disconnected_error(""));
+    }
+
+    #[test]
+    fn hex_hresult_in_unrelated_context_does_not_match_the_error_but_is_still_detected_as_written() {
+        // The detector is deliberately a string check: a bare number elsewhere still hits.
+        // Document that behavior so a future change to structured matching is deliberate.
+        assert!(is_webview_disconnected_error("note: see 0x80010108 docs"));
     }
 }
