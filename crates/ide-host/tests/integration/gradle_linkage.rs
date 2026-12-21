@@ -5,7 +5,7 @@ use ide_host::{Host, HostConfig, ops};
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn links_are_validated_persisted_and_unlinked_without_removing_files() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("workspace");
     for dir in [root.join("a"), root.join("b"), base.join("external")] {
         std::fs::create_dir_all(&dir).unwrap();

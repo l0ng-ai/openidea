@@ -727,7 +727,7 @@ mod tests {
     #[tokio::test]
     async fn slow_classpaths_stream_known_dependencies_then_replace_the_selected_version() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let home = root.join("gradle-home");
         std::fs::write(root.join("build.gradle"), "dependencies { implementation 'g:lib:1' }").unwrap();
         let jar = |version: &str| {
@@ -768,7 +768,7 @@ mod tests {
     #[test]
     fn external_libraries_use_workspace_members_gradle_reports() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let member = root.join("member");
         let cache = root.join("cache");
         let config = root.join("config");
@@ -822,7 +822,7 @@ mod tests {
     async fn a_launch_takes_the_user_paths_of_the_interpreter_it_uses() {
         use crate::ops::python::{debug_python, with_user_paths};
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let (root, bare, own) = (base.join("project"), base.join("bare"), base.join("own"));
         let (for_main, for_own) = (base.join("for-main"), base.join("for-own"));
         for dir in [&root, &bare, &own, &for_main, &for_own] {
@@ -882,7 +882,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_hand_picked_venv_is_resolved_like_a_detected_interpreter() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir(&root).unwrap();
         let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
@@ -919,7 +919,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn registered_python_interpreters_remain_detectable_after_switch_and_reopen() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         let a = fake_venv(&root, ".venv");
         let b = fake_venv(&root, ".venv-alt");
@@ -958,7 +958,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn another_projects_interpreter_is_listed_with_its_project() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         let other = base.join("shop");
         std::fs::create_dir_all(other.join(".openidea")).unwrap();
@@ -997,7 +997,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn project_libraries_skip_excluded_folders_without_reopen() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         for dir in ["", "scratch/clone"] {
             let package = root.join(dir);
@@ -1042,7 +1042,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn project_libraries_follow_detected_roots_written_without_a_new_epoch() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         for dir in ["", "scratch/clone"] {
             std::fs::create_dir_all(root.join(dir).join("node_modules/dep")).unwrap();
@@ -1079,7 +1079,7 @@ mod tests {
     async fn excluded_folders_follow_a_pom_edit() {
         use std::time::{Duration, Instant};
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir_all(root.join("a/child/target")).unwrap();
         std::fs::write(root.join("a/pom.xml"), "<project/>").unwrap();
@@ -1120,7 +1120,7 @@ mod tests {
     async fn a_member_excluded_in_its_own_window_reloads_the_workspace_window() {
         use std::time::{Duration, Instant};
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let (root, nested) = (base.join("app"), base.join("app/mod"));
         for dir in [&root, &nested, &nested.join("scratch")] {
             std::fs::create_dir_all(dir.join("node_modules/dep")).unwrap();
@@ -1173,7 +1173,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn project_libraries_skip_folders_a_nested_workspace_project_excludes() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let (root, nested) = (base.join("app"), base.join("app/mod"));
         for dir in [&root, &nested, &nested.join("scratch")] {
             std::fs::create_dir_all(dir.join("node_modules/dep")).unwrap();
@@ -1203,7 +1203,7 @@ mod tests {
         use std::time::{Duration, Instant};
 
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir_all(root.join("src/com")).unwrap();
 

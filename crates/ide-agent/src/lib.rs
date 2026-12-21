@@ -486,7 +486,7 @@ impl Shared {
         let Some(hook) = self.workspace_roots.read().clone().filter(|_| init.session("additionalDirectories")) else {
             return Vec::new();
         };
-        let canonical = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let canonical = |p: &Path| ide_core::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         let own: Vec<PathBuf> = std::iter::once(cwd).chain(project_root).map(canonical).collect();
         let mut roots = Vec::new();
         for root in hook().iter().map(|r| canonical(r)) {
@@ -703,7 +703,7 @@ impl Shared {
 
     fn copilot_binary_key(&self, spec: &provider::ProviderSpec) -> CopilotBinaryKey {
         let resolved = spec.clone().resolve_for_launch(&self.paths.project_root);
-        let executable = dunce::canonicalize(&resolved.command).unwrap_or_else(|_| PathBuf::from(&resolved.command));
+        let executable = ide_core::canonicalize(&resolved.command).unwrap_or_else(|_| PathBuf::from(&resolved.command));
         let metadata = std::fs::metadata(&executable).ok();
         CopilotBinaryKey {
             command: executable.to_string_lossy().into_owned(),
@@ -2651,7 +2651,7 @@ impl AgentManager {
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
             .ok_or_else(|| IdeError::invalid("the recorded session has no working directory"))?;
-        let canonical = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let canonical = |p: &Path| ide_core::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         if canonical(cwd) != canonical(&recorded) {
             return Err(IdeError::invalid("the session was recorded in another directory"));
         }
@@ -2814,7 +2814,7 @@ impl AgentManager {
                         "worktrees need a git repository: run the task in the local checkout",
                     ));
                 };
-                let canon_repo = dunce::canonicalize(repo.root())?;
+                let canon_repo = ide_core::canonicalize(repo.root())?;
                 if let Some(check) = self.shared.repo_trust.read().clone()
                     && !check(&canon_repo)
                 {
@@ -3111,7 +3111,7 @@ impl AgentManager {
                         "worktrees need a git repository: run the task in the local checkout",
                     ));
                 };
-                let canon_repo = dunce::canonicalize(repo.root())?;
+                let canon_repo = ide_core::canonicalize(repo.root())?;
                 if let Some(check) = self.shared.repo_trust.read().clone()
                     && !check(&canon_repo)
                 {
@@ -3820,7 +3820,7 @@ impl AgentManager {
             let roots = source.shared.additional_directories(&live.init, &cwd, project_root.as_deref());
             let skills_delivery = source.stage_skills(stage_key(live.driver), &cwd).await;
             let memory_delivery = source.memory_delivery(live.driver, &base_id);
-            let cwd_s = dunce::canonicalize(&cwd).unwrap_or(cwd).to_string_lossy().into_owned();
+            let cwd_s = ide_core::canonicalize(&cwd).unwrap_or(cwd).to_string_lossy().into_owned();
             let reply: Value = live
                 .peer
                 .request(
@@ -4441,7 +4441,7 @@ impl AgentManager {
         let mut interrupted_local_counts: HashMap<PathBuf, usize> = HashMap::new();
         let mut candidates: Vec<ReconcileCandidate> = Vec::new();
 
-        let canon = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let canon = |p: &Path| ide_core::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         for handle in &handles {
             let s = handle.state.lock();
             if s.task.status == AgentStatus::Archived {
@@ -5154,7 +5154,7 @@ impl AgentManager {
             task.verify_worktree_cwd_confined()?
         } else {
             if let Some(repo) = Repo::discover(&raw_cwd)? {
-                let canon_repo = dunce::canonicalize(repo.root())?;
+                let canon_repo = ide_core::canonicalize(repo.root())?;
                 if let Some(check) = self.shared.repo_trust.read().clone()
                     && !check(&canon_repo)
                 {
@@ -5167,7 +5167,7 @@ impl AgentManager {
             raw_cwd
         };
         let local_repo_key = if isolation == Isolation::Local {
-            Repo::discover(&cwd)?.and_then(|r| dunce::canonicalize(r.root()).ok()).map(worktree::normalize_path_key)
+            Repo::discover(&cwd)?.and_then(|r| ide_core::canonicalize(r.root()).ok()).map(worktree::normalize_path_key)
         } else {
             None
         };
@@ -5198,7 +5198,7 @@ impl AgentManager {
                         Repo::discover(&other_cwd)
                             .ok()
                             .flatten()
-                            .and_then(|r| dunce::canonicalize(r.root()).ok())
+                            .and_then(|r| ide_core::canonicalize(r.root()).ok())
                             .map(worktree::normalize_path_key)
                             .as_ref()
                             == Some(target_repo)
@@ -5337,7 +5337,7 @@ impl AgentManager {
         let saved = task.state.lock().saved.clone();
         if let Some(saved) = saved
             && !self.tasks.read().values().any(|t| t.state.lock().saved.as_ref() == Some(&saved))
-            && let Ok(store) = dunce::canonicalize(&self.shared.paths.store_dir)
+            && let Ok(store) = ide_core::canonicalize(&self.shared.paths.store_dir)
         {
             let path = store.join(saved);
             if Self::store_contains(&store, &path) {
@@ -5387,7 +5387,7 @@ impl AgentManager {
     /// the skills farm it was given. Only the id is needed, so it also clears a task that
     /// [`Self::delete`] was handed without a task behind it.
     fn forget(&self, id: &str) {
-        if let Ok(store) = dunce::canonicalize(&self.shared.paths.store_dir) {
+        if let Ok(store) = ide_core::canonicalize(&self.shared.paths.store_dir) {
             let record = store.join(format!("{id}.json"));
             if Self::store_contains(&store, &record) {
                 let _ = std::fs::remove_file(record);
@@ -5415,7 +5415,7 @@ impl AgentManager {
     }
 
     fn store_contains(store: &Path, path: &Path) -> bool {
-        dunce::canonicalize(path).is_ok_and(|resolved| resolved != store && resolved.starts_with(store))
+        ide_core::canonicalize(path).is_ok_and(|resolved| resolved != store && resolved.starts_with(store))
     }
 
     /// Files the task changed since it started.
@@ -5857,7 +5857,7 @@ impl AgentManager {
             s.applied_files.clear();
             s.task.applied = false;
         }
-        if let Ok(store) = dunce::canonicalize(&self.shared.paths.store_dir)
+        if let Ok(store) = ide_core::canonicalize(&self.shared.paths.store_dir)
             && Self::store_contains(&store, &applied_dir)
         {
             let _ = std::fs::remove_dir_all(&applied_dir);
@@ -9349,7 +9349,7 @@ impl Task {
                 // No IDE tools, project MCP servers, skills, memory or additional workspace roots.
                 let off = disabled_servers();
                 let cwd_s =
-                    dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()).to_string_lossy().into_owned();
+                    ide_core::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()).to_string_lossy().into_owned();
                 (McpForSession { servers: Vec::new(), off }, Vec::new(), None, None, cwd_s)
             }
             None => {
@@ -9363,7 +9363,7 @@ impl Task {
                 let skills_delivery = self.stage_skills(stage_key(spec.driver), cwd).await;
                 // Agents that compare canonical paths fail in a symlinked directory (macOS `/tmp`).
                 let cwd_s =
-                    dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()).to_string_lossy().into_owned();
+                    ide_core::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()).to_string_lossy().into_owned();
                 (mcp_servers, roots, skills_delivery, memory_delivery, cwd_s)
             }
         };

@@ -70,7 +70,7 @@ fn deduplicate_repos(mut repos: Vec<Arc<Repo>>) -> Vec<Arc<Repo>> {
         .drain(..)
         .map(|repo| {
             let root = repo.root();
-            let canon = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+            let canon = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
             let rank = priority(root, &canon);
             (repo, canon, rank)
         })
@@ -259,7 +259,7 @@ impl Repos {
     /// files stay in the project) and those at `added` roots join, the primary one being the
     /// repository of `project_root` if it remains.
     pub fn mapped(&self, excluded: &[PathBuf], added: &[PathBuf], project_root: &Path) -> Self {
-        let same = |a: &Path, b: &Path| a == b || dunce::canonicalize(a).ok() == dunce::canonicalize(b).ok();
+        let same = |a: &Path, b: &Path| a == b || ide_core::canonicalize(a).ok() == ide_core::canonicalize(b).ok();
         let mut repos: Vec<Arc<Repo>> =
             self.repos.iter().filter(|r| !excluded.iter().any(|e| same(e, r.root()))).cloned().collect();
         for root in added {
@@ -382,9 +382,9 @@ impl Repos {
         let roots: Vec<&Path> = self.repos.iter().map(|r| r.root()).collect();
         let found = innermost(&roots, path, true).or_else(|| {
             // Another spelling of the same location (symlinks, /var vs /private/var).
-            let canon = dunce::canonicalize(path).ok()?;
+            let canon = ide_core::canonicalize(path).ok()?;
             let roots: Vec<PathBuf> =
-                roots.iter().map(|r| dunce::canonicalize(r).unwrap_or_else(|_| r.to_path_buf())).collect();
+                roots.iter().map(|r| ide_core::canonicalize(r).unwrap_or_else(|_| r.to_path_buf())).collect();
             innermost(&roots.iter().map(PathBuf::as_path).collect::<Vec<_>>(), &canon, true)
         });
         found.map(|i| &self.repos[i])
@@ -394,8 +394,8 @@ impl Repos {
     /// command was given).
     pub fn at_root(&self, root: &Path) -> Option<&Arc<Repo>> {
         self.repos.iter().find(|r| r.root() == root).or_else(|| {
-            let canon = dunce::canonicalize(root).ok()?;
-            self.repos.iter().find(|r| dunce::canonicalize(r.root()).is_ok_and(|r| r == canon))
+            let canon = ide_core::canonicalize(root).ok()?;
+            self.repos.iter().find(|r| ide_core::canonicalize(r.root()).is_ok_and(|r| r == canon))
         })
     }
 
@@ -551,7 +551,7 @@ mod tests {
     #[test]
     fn searched_matches_what_discover_finds() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         git_init(&root);
         let dirs = ["a", "a/b/c/d", "a/b/c/d/e", ".hidden/x", "vendor/x", "skipped/x", "a/skipped/x"];
         for dir in dirs {
@@ -569,7 +569,7 @@ mod tests {
     #[test]
     fn unignored_discovery_uses_each_enclosing_repositorys_rules() {
         let tmp = tempfile::tempdir().unwrap();
-        let workspace = dunce::canonicalize(tmp.path()).unwrap();
+        let workspace = ide_core::canonicalize(tmp.path()).unwrap();
         let root = workspace.join("project");
         let middle = root.join("middle");
         let kept = middle.join("kept");
@@ -591,7 +591,7 @@ mod tests {
     #[test]
     fn ignored_files_use_git_rules_without_listing_other_repositories_twice() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let nested = root.join("nested");
         git_init(&root);
         git_init(&nested);
@@ -634,7 +634,7 @@ mod tests {
     #[test]
     fn directory_mappings_exclude_and_add_repositories() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
         let outside = root.parent().unwrap().join("sdk");
         git_init(&root);
         git_init(&root.join("app"));
@@ -662,7 +662,7 @@ mod tests {
     #[test]
     fn finds_nested_repositories_and_routes_paths() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         git_init(&root);
         git_init(&root.join("services/api"));
         git_init(&root.join("web"));
@@ -708,7 +708,7 @@ mod tests {
     #[test]
     fn workspace_members_bring_their_repositories_once() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let (api, web, plain, mono) = (base.join("api"), base.join("web"), base.join("plain"), base.join("mono"));
         git_init(&api);
         git_init(&api.join("libs/sdk"));
@@ -741,7 +741,7 @@ mod tests {
     #[test]
     fn a_file_of_a_nested_repository_is_listed_once() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         git_init(&root);
         std::fs::create_dir_all(root.join("web")).unwrap();
         std::fs::write(root.join("web/page.html"), "v1").unwrap();
@@ -768,7 +768,7 @@ mod tests {
     #[test]
     fn a_nested_repository_root_reads_that_repository() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let (root, library) = (base.join("project"), base.join("library"));
         git_init(&library);
         std::fs::write(library.join("lib.rs"), "v1").unwrap();
@@ -848,7 +848,7 @@ mod tests {
     #[test]
     fn a_repository_root_with_nested_repositories_reads_that_repository_alone() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         git_init(&root);
         git_init(&root.join("nested"));
         let repos = Repos::discover(&root, &|_| false).unwrap();
@@ -864,7 +864,7 @@ mod tests {
     #[test]
     fn side_by_side_repositories_without_an_enclosing_one() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         git_init(&root.join("a"));
         git_init(&root.join("b"));
         let repos = Repos::discover(&root, &|_| false).unwrap();
@@ -879,7 +879,7 @@ mod tests {
         use std::os::unix::fs::symlink;
 
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let real = base.join("real");
         let (api, web, container, inside) =
             (real.join("api"), real.join("web"), real.join("container"), real.join("container/deep"));
@@ -958,7 +958,7 @@ mod tests {
     #[test]
     fn unignored_discovery_reads_sparse_skip_worktree_gitignore_from_index() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         git_init(&root);
         std::fs::write(root.join(".gitignore"), "/ignored-sub/\n").unwrap();
         git(&root, &["add", ".gitignore"]);
@@ -982,7 +982,7 @@ mod tests {
     #[test]
     fn stale_worktree_is_marked_stale_and_skipped_on_subsequent_refreshes() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         git_init(&root);
         std::fs::write(root.join("README.md"), "hello\n").unwrap();
         git(&root, &["add", "."]);
@@ -1045,7 +1045,7 @@ mod tests {
     #[test]
     fn retry_drops_only_the_worktrees_git_removed() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         git_init(&root);
         std::fs::write(root.join("a.txt"), "1\n").unwrap();
         git(&root, &["add", "."]);
@@ -1082,7 +1082,7 @@ mod tests {
     #[test]
     fn retry_removing_from_a_newer_set_keeps_what_that_set_dropped() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         git_init(&root);
         git(&root, &["commit", "-qm", "init", "--allow-empty"]);
         let (removed, other) = (root.join("removed"), root.join("other"));
@@ -1100,7 +1100,7 @@ mod tests {
     #[test]
     fn retry_replaces_a_removed_primary_as_a_workspace_scan_does() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let init = |dir: &Path| {
             std::fs::create_dir_all(dir).unwrap();
             git_init(dir);
@@ -1128,7 +1128,7 @@ mod tests {
     #[test]
     fn stale_worktree_directory_deletion_stops_reopening() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         git_init(&root);
         std::fs::write(root.join("a.txt"), "1\n").unwrap();
         git(&root, &["add", "."]);

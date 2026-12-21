@@ -7,7 +7,6 @@ license.workspace = true
 
 [dependencies]
 encoding_rs.workspace = true
-dunce.workspace = true
 ide-core.workspace = true
 ignore.workspace = true
 notify.workspace = true

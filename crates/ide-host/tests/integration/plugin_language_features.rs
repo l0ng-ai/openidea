@@ -79,7 +79,7 @@ fn every_new_kind_requires_api4_at_install() {
 async fn editor_ops_merge_the_fixture_format_selection_and_execute_owned_commands() {
     let _providers = crate::common::editor_providers_guard();
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir(&root).unwrap();
     let host =
         Arc::new(Host::new(HostConfig { local_data_dir: tmp.path().join("local"), ..common::host_config(tmp.path()) }));
@@ -458,7 +458,7 @@ impl ide_host::plugins::PluginWorkspace for Nested {
 #[test]
 fn gutter_actions_see_the_editors_window_project() {
     let tmp = tempfile::tempdir().unwrap();
-    let outer = dunce::canonicalize(tmp.path()).unwrap().join("outer");
+    let outer = ide_core::canonicalize(tmp.path()).unwrap().join("outer");
     let inner = outer.join("inner");
     std::fs::create_dir_all(&inner).unwrap();
     let p = plugins(tmp.path());

@@ -25,7 +25,7 @@ impl Harness {
 
     fn for_host(local_desktop: bool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join("src/a.txt"), "old text\nneedle needle\n").unwrap();
         std::fs::write(root.join("src/b.txt"), "needle\n").unwrap();
@@ -431,7 +431,7 @@ async fn project_path_argument_routes_to_another_open_project() {
 async fn trusted_attached_projects_are_writable_and_reach_the_window_they_are_attached_in() {
     let h = Harness::new();
     h.trust().await;
-    let base = dunce::canonicalize(h.tmp.path()).unwrap();
+    let base = ide_core::canonicalize(h.tmp.path()).unwrap();
     let (attached, untrusted, other) = (base.join("attached"), base.join("untrusted"), base.join("other"));
     for dir in [&attached, &untrusted, &other] {
         std::fs::create_dir_all(dir).unwrap();
@@ -479,7 +479,7 @@ async fn trusted_attached_projects_are_writable_and_reach_the_window_they_are_at
 async fn files_of_a_project_attached_outside_go_by_their_absolute_path_everywhere() {
     let h = Harness::new();
     h.trust().await;
-    let attached = dunce::canonicalize(h.tmp.path()).unwrap().join("attached");
+    let attached = ide_core::canonicalize(h.tmp.path()).unwrap().join("attached");
     std::fs::create_dir_all(attached.join("src")).unwrap();
     std::fs::write(attached.join("src/lib.rs"), "pub fn attached_marker() {}\n").unwrap();
     let git = std::process::Command::new("git").current_dir(&attached).args(["init", "-q"]).status().unwrap();
@@ -3249,7 +3249,7 @@ async fn agent_plugins_ipc_installs_for_a_harness_and_projects_native_children()
     .await
     .unwrap();
     assert!(preview.capabilities.requires_consent);
-    assert_eq!(preview.marketplace_source.as_deref(), dunce::canonicalize(&local_mkt).unwrap().to_str());
+    assert_eq!(preview.marketplace_source.as_deref(), ide_core::canonicalize(&local_mkt).unwrap().to_str());
 
     let untrusted_err = ide_host::ops::agent::agent_plugins_install(
         &h.host,
@@ -3352,7 +3352,7 @@ async fn agent_plugins_ipc_installs_for_a_harness_and_projects_native_children()
     assert_eq!(native_settings["extraKnownMarketplaces"]["local-mkt"]["source"]["source"], "directory");
     assert_eq!(
         native_settings["extraKnownMarketplaces"]["local-mkt"]["source"]["path"],
-        dunce::canonicalize(&local_mkt).unwrap().to_string_lossy().as_ref()
+        ide_core::canonicalize(&local_mkt).unwrap().to_string_lossy().as_ref()
     );
 
     // Projected into Skills, MCP Connections, and Memory for inspectability:
@@ -4743,7 +4743,7 @@ async fn workspace_roots_hint_is_softened_for_single_root_and_reports_attachment
     assert!(!ws.description.contains("Call this before the first project-related operation"), "{}", ws.description);
 
     assert!(!registry.has_attached_projects(&h.root));
-    let attached = dunce::canonicalize(h.tmp.path()).unwrap().join("attached_ws");
+    let attached = ide_core::canonicalize(h.tmp.path()).unwrap().join("attached_ws");
     std::fs::create_dir_all(&attached).unwrap();
     h.host.trust.decide(&attached, true, false).unwrap();
     ide_host::ops::project::attach_workspace(&h.host, "main", &attached).unwrap();

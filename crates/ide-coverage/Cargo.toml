@@ -14,5 +14,4 @@ serde_json.workspace = true
 specta.workspace = true
 
 [dev-dependencies]
-dunce.workspace = true
 tempfile.workspace = true

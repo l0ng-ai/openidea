@@ -90,7 +90,7 @@ async fn replace_all_covers_matches_past_the_limit() {
     ];
     for case in cases {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         for (path, text) in &case.files {
             let path = root.join(path);
@@ -144,7 +144,7 @@ async fn replace_all_covers_matches_past_the_limit() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn replace_all_saves_open_buffers_without_unsaved_changes() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let scope = base.join("scope");
     let root = scope.join("project");
     std::fs::create_dir_all(&root).unwrap();
@@ -202,7 +202,7 @@ async fn replace_all_saves_open_buffers_without_unsaved_changes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_replacement_with_an_unknown_group_changes_no_file() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     std::fs::create_dir_all(&root).unwrap();
     let host = Host::new(common::host_config(&base));
@@ -265,7 +265,7 @@ async fn replace_all_past_the_limit_keeps_to_the_search_context() {
     ];
     for (context, expected) in cases {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("lib.rs"), &original).unwrap();

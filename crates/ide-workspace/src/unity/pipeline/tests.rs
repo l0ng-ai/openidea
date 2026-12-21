@@ -356,7 +356,7 @@ fn reads_and_validates_the_descriptor() {
     write_descriptor(root, 7800, "token", &root.to_string_lossy());
     assert!(PipelineClient::for_project(root).is_some());
     // A canonical path still names the same project.
-    let canonical = dunce::canonicalize(root).unwrap();
+    let canonical = ide_core::canonicalize(root).unwrap();
     write_descriptor(root, 7800, "token", &canonical.to_string_lossy());
     assert!(PipelineClient::for_project(root).is_some());
 

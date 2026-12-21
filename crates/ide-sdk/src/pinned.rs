@@ -100,7 +100,7 @@ fn install_for(managers: &[Manager], tool: Tool, version: &str) -> Option<(PathB
     }
     managers.iter().find_map(|m| {
         if let Some(exact) = m.install_named(tool, version) {
-            return Some((dunce::canonicalize(&exact).unwrap_or(exact), m.name));
+            return Some((ide_core::canonicalize(&exact).unwrap_or(exact), m.name));
         }
         let installs = m.installs(tool);
         let name = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

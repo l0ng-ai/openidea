@@ -167,7 +167,7 @@ fn target(call: &Call) -> IdeResult<Target> {
             if !real.is_file() {
                 return Err(IdeError::not_found(format!("config {raw} does not exist")));
             }
-            let base = dunce::canonicalize(root)?;
+            let base = ide_core::canonicalize(root)?;
             let inside =
                 real.strip_prefix(&base).map_err(|_| IdeError::invalid("config must be inside the project"))?;
             Some(root.join(inside))

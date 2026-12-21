@@ -56,7 +56,7 @@ async fn a_task_in_a_subversion_working_copy_lists_and_rolls_back_its_changes() 
     }
     for git_enabled in [true, false] {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let wc = checkout(&base);
         let write = |rel: &str, text: &str| std::fs::write(wc.join(rel), text).unwrap();
         let read = |rel: &str| std::fs::read_to_string(wc.join(rel)).unwrap();
@@ -123,7 +123,7 @@ async fn a_subversion_task_lists_each_kind_of_change() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let wc = checkout(&base);
     let write = |rel: &str, text: &str| std::fs::write(wc.join(rel), text).unwrap();
     std::fs::create_dir_all(wc.join("old/deep")).unwrap();
@@ -303,7 +303,7 @@ async fn check_rollbacks(view: AgentChangesView) {
     let mut failed = Vec::new();
     for (name, work) in cases {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let (mgr, id, wc) = after_a_turn(&base, work).await;
         let case = name;
         let rolled = mgr.rollback_changes(&id, None, view).await;
@@ -325,7 +325,7 @@ async fn rolling_back_a_selected_move_restores_both_names() {
     }
     for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let (mgr, id, wc) = after_a_turn(&base, |wc| run(wc, "svn", &["mv", "-q", "a.txt", "b.txt"])).await;
         mgr.rollback_changes(&id, Some(vec!["b.txt".into()]), view).await.unwrap();
         assert_as_before(&wc, &format!("{view:?}"));
@@ -342,7 +342,7 @@ async fn a_task_that_could_not_read_the_changes_there_does_not_roll_back_to_its_
     for (git_enabled, lookup_fails) in [(true, true), (true, false), (false, true), (false, false)] {
         let case = format!("git {git_enabled}, lookup fails {lookup_fails}");
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let wc = checkout(&base);
         std::fs::write(wc.join("a.txt"), "base\nuser\n").unwrap();
         let data = base.join("data");
@@ -401,7 +401,7 @@ async fn the_last_turn_lists_a_copied_or_moved_folder() {
     ];
     for (work, (folder, kind)) in cases {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let (mgr, id, _wc) = after_a_turn(&base, work).await;
         let listed = rows(mgr.turn_changes(&id).await.unwrap());
         // Beside it: the file inside that already had the user's edit.
@@ -417,7 +417,7 @@ async fn rolling_back_one_file_of_a_removed_folder_changes_nothing() {
     }
     for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let (mgr, id, wc) = after_a_turn(&base, |wc| run(wc, "svn", &["rm", "-q", "--force", "lib"])).await;
         let removed = status(&wc);
         let one = Some(vec!["lib/x.txt".to_owned()]);
@@ -461,7 +461,7 @@ async fn check_gone_before(view: AgentChangesView) {
     for (state, user, left) in states {
         for (name, work) in agent {
             let tmp = tempfile::tempdir().unwrap();
-            let base = dunce::canonicalize(tmp.path()).unwrap();
+            let base = ide_core::canonicalize(tmp.path()).unwrap();
             let (mgr, id, wc) = after_a_turn_with(&base, user, work).await;
             let rolled = mgr.rollback_changes(&id, None, view).await;
             let mut wanted = vec![left.to_owned(), "M       a.txt".into(), "M       lib/x.txt".into()];
@@ -482,7 +482,7 @@ async fn the_whole_task_compares_with_the_files_as_the_task_found_them() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let original = "1\n2\n3\n4\n5\n6\n7\n";
     let lines = |wc: &Path| {
         std::fs::write(wc.join("lines.txt"), original).unwrap();
@@ -526,7 +526,7 @@ async fn a_file_too_large_to_keep_is_refused_rather_than_taken_from_a_later_comm
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let large = "x".repeat(8 * 1024 * 1024) + "\n";
     let add = |wc: &Path| {
         std::fs::write(wc.join("large.txt"), &large).unwrap();
@@ -556,7 +556,7 @@ async fn a_file_of_a_folder_copied_before_the_turn_rolls_back_to_what_it_was() {
     // Copied by the user before the task, rolled back in both views.
     for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let (mgr, id, wc) = after_a_turn_with(&base, copy, edit).await;
         mgr.rollback_changes(&id, None, view).await.unwrap();
         assert_eq!(read(&wc), "y\n", "{view:?}");
@@ -564,7 +564,7 @@ async fn a_file_of_a_folder_copied_before_the_turn_rolls_back_to_what_it_was() {
     }
     // Copied by the agent in an earlier turn.
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let (mgr, id, wc) = after_a_turn(&base, copy).await;
     one_turn(&mgr, &id, Some("more"), || edit(&wc)).await;
     mgr.rollback_changes(&id, None, AgentChangesView::LastTurn).await.unwrap();
@@ -597,7 +597,7 @@ async fn rolling_back_a_symbolic_link_never_writes_through_it() {
     for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
         for (name, work) in cases {
             let tmp = tempfile::tempdir().unwrap();
-            let base = dunce::canonicalize(tmp.path()).unwrap();
+            let base = ide_core::canonicalize(tmp.path()).unwrap();
             let (mgr, id, wc) = after_a_turn_with(&base, link, work).await;
             mgr.rollback_changes(&id, None, view).await.unwrap();
             let case = format!("{name}, {view:?}");
@@ -619,7 +619,7 @@ async fn a_link_the_user_had_retargeted_rolls_back_to_their_target() {
     }
     for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let retarget = |wc: &Path| {
             symlink("lib/y.txt", wc.join("link")).unwrap();
             run(wc, "svn", &["add", "-q", "link"]);
@@ -642,7 +642,7 @@ async fn a_fork_keeps_the_files_it_changes_first_beside_the_ones_it_was_given() 
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let (mgr, id, wc) =
         after_a_turn(&base, |wc| std::fs::write(wc.join("a.txt"), "base\nuser\nagent\n").unwrap()).await;
     let fork = mgr.fork(&id, None).await.unwrap();
@@ -666,7 +666,7 @@ async fn a_copied_folder_stays_in_the_whole_task_after_it_is_committed() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let (mgr, id, wc) = after_a_turn(&base, |wc| run(wc, "svn", &["cp", "-q", "lib", "copy"])).await;
     run(&wc, "svn", &["commit", "-q", "-m", "copy lib", "copy"]);
     // Never versioned: not one of the task's committed files.
@@ -689,7 +689,7 @@ async fn a_fork_that_cannot_copy_its_baseline_does_not_roll_back_to_a_later_base
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let (mgr, id, wc) =
         after_a_turn(&base, |wc| std::fs::write(wc.join("a.txt"), "base\nuser\nagent\n").unwrap()).await;
     let fork = mgr.fork(&id, None).await.unwrap();
@@ -719,7 +719,7 @@ async fn a_file_that_reads_like_a_link_is_still_a_file() {
         for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
             let case = format!("to {target}, {view:?}");
             let tmp = tempfile::tempdir().unwrap();
-            let base = dunce::canonicalize(tmp.path()).unwrap();
+            let base = ide_core::canonicalize(tmp.path()).unwrap();
             let (mgr, id, wc) = after_a_turn_with(&base, note, |wc| {
                 std::fs::remove_file(wc.join("note")).unwrap();
                 symlink(target, wc.join("note")).unwrap();
@@ -743,7 +743,7 @@ async fn a_large_file_the_user_edited_between_turns_is_not_rolled_back_to_base()
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let large = "x".repeat(8 * 1024 * 1024) + "\n";
     let add = |wc: &Path| {
         std::fs::write(wc.join("large.txt"), &large).unwrap();
@@ -769,7 +769,7 @@ async fn the_copy_budget_keeps_a_versioned_edit_before_unversioned_files() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let sized = |path: PathBuf| std::fs::File::create(path).unwrap().set_len(SIZE).unwrap();
     // 32 such files fill the budget; the versioned one sorts after every unversioned name.
     let user = |wc: &Path| {
@@ -800,7 +800,7 @@ async fn rolling_back_never_writes_into_or_prunes_behind_a_linked_folder() {
         .flat_map(|view| [(view, "lib"), (view, "pkg")])
     {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let outside = base.join("outside");
         std::fs::create_dir_all(outside.join("new")).unwrap();
         std::fs::write(outside.join("y.txt"), "outside\n").unwrap();
@@ -834,7 +834,7 @@ fn removing_a_file_seen_through_a_link_prunes_no_folder_there() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let wc = checkout(&base);
     std::fs::create_dir_all(base.join("outside/empty")).unwrap();
     std::os::unix::fs::symlink(base.join("outside"), wc.join("pkg")).unwrap();
@@ -886,7 +886,7 @@ async fn rolling_back_a_folder_replaced_by_a_link_puts_the_folder_back() {
         for steps in [vec![None], vec![Some(vec!["lib".to_owned()])], vec![Some(vec!["lib".to_owned()]), None]] {
             let case = format!("{view:?} {steps:?}");
             let tmp = tempfile::tempdir().unwrap();
-            let base = dunce::canonicalize(tmp.path()).unwrap();
+            let base = ide_core::canonicalize(tmp.path()).unwrap();
             let (mgr, id, wc, outside) = after_replacing_lib(&base).await;
             // The link itself is a row, to ask for.
             assert!(rows(mgr.changes(&id).await.unwrap()).iter().any(|row| row.0 == "lib"), "{case}");
@@ -911,7 +911,7 @@ async fn one_file_of_a_folder_replaced_by_a_link_is_not_rolled_back_alone() {
     }
     for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let (mgr, id, wc, outside) = after_replacing_lib(&base).await;
         let was = status(&wc);
         let one = Some(vec!["lib/x.txt".to_owned()]);
@@ -932,7 +932,7 @@ async fn a_folder_link_the_user_had_before_the_task_stays() {
     }
     for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let outside = base.join("outside");
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("x.txt"), "outside\n").unwrap();
@@ -961,7 +961,7 @@ async fn a_link_the_agent_adds_to_a_folder_is_removed_alone() {
     }
     for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let outside = base.join("outside");
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("x.txt"), "outside\n").unwrap();
@@ -985,7 +985,7 @@ async fn a_refused_revert_leaves_the_folder_link_as_it_was() {
     }
     for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let (mgr, id, wc, outside) = after_replacing_lib(&base).await;
         // svn, except that it refuses to revert.
         let wrapper = base.join("svn-wrapper");
@@ -1019,7 +1019,7 @@ async fn a_link_is_only_taken_away_by_rolling_back_what_made_it() {
     // Writing through the user's link changes what it points at, never the link.
     for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let outside = base.join("outside");
         std::fs::create_dir_all(&outside).unwrap();
         let link = |wc: &Path| {
@@ -1037,7 +1037,7 @@ async fn a_link_is_only_taken_away_by_rolling_back_what_made_it() {
 
     // The last turn did not make the link: rolling it back leaves it. The whole task did.
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let (mgr, id, wc, outside) = after_replacing_lib(&base).await;
     one_turn(&mgr, &id, Some("more"), || std::fs::write(wc.join("a.txt"), "base\nuser\nagent\n").unwrap()).await;
     mgr.rollback_changes(&id, None, AgentChangesView::LastTurn).await.unwrap();
@@ -1058,7 +1058,7 @@ async fn a_file_the_user_had_removed_stays_removed_when_its_folder_returns() {
     }
     for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let outside = base.join("outside");
         std::fs::create_dir_all(&outside).unwrap();
         let remove = |wc: &Path| std::fs::remove_file(wc.join("lib/y.txt")).unwrap();
@@ -1087,7 +1087,7 @@ async fn a_folder_link_the_agent_retargets_goes_back_to_the_users() {
     }
     for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let (mine, other) = (base.join("mine"), base.join("other"));
         for dir in [&mine, &other] {
             std::fs::create_dir_all(dir).unwrap();
@@ -1124,7 +1124,7 @@ async fn a_rollback_that_cannot_finish_leaves_the_folder_link_as_it_was() {
     }
     for view in [AgentChangesView::SinceStart, AgentChangesView::LastTurn] {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let (mgr, id, wc, outside) = after_replacing_lib(&base).await;
         let was = status(&wc);
 

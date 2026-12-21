@@ -15,7 +15,7 @@ struct Harness {
 impl Harness {
     fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
         std::fs::create_dir_all(&root).unwrap();
         let host = Arc::new(Host::new(HostConfig {
             local_data_dir: tmp.path().join("local"),
@@ -1060,7 +1060,7 @@ debugAdapter = "debugpy"
     // 2. Grant & pin `process:custom-tool`: Run and Debug resolve the pinned executable,
     //    while env/cwd escapes are still rejected.
     plugins.choose_program("run-form-test", "process:custom-tool", Some(&f.root), Some(&tool)).unwrap();
-    let canonical_tool = dunce::canonicalize(&tool).unwrap();
+    let canonical_tool = ide_core::canonicalize(&tool).unwrap();
 
     let output = Arc::new(parking_lot::Mutex::new(String::new()));
     let captured = output.clone();

@@ -30,7 +30,7 @@ impl Project {
     /// With `workspace`, the window is a workspace of the project and an empty Gradle build, `plain`.
     async fn open_with(model: &str, workspace: bool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let root = base.join("ws/notes");
         for dir in ["app", "core"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();

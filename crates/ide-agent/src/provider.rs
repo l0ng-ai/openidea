@@ -389,7 +389,7 @@ impl ProviderSpec {
         auto.command = builtin.command.clone();
         auto.managed_cli = managed.as_deref().and_then(Path::to_str).map(str::to_owned);
         let auto = auto.resolve_launch(cwd, false, true).command;
-        let real = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let real = |p: &Path| ide_core::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         let auto = real(Path::new(&auto));
         let dirs = if builtin.driver == Driver::Codex {
             codex_install_dirs(&self.env, cwd)
@@ -700,7 +700,7 @@ fn render_login_hint(spec: &ProviderSpec, program: &Path, on_path: Option<&Path>
         return spec.login_hint.clone();
     };
     let same_path = |a: &Path, b: &Path| {
-        a == b || dunce::canonicalize(a).ok().zip(dunce::canonicalize(b).ok()).is_some_and(|(a, b)| a == b)
+        a == b || ide_core::canonicalize(a).ok().zip(ide_core::canonicalize(b).ok()).is_some_and(|(a, b)| a == b)
     };
     if on_path.is_some_and(|path| same_path(path, program)) {
         return spec.login_hint.clone();

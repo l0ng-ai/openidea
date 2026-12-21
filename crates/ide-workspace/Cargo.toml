@@ -7,7 +7,6 @@ license.workspace = true
 
 [dependencies]
 base64.workspace = true
-dunce.workspace = true
 ide-core.workspace = true
 ide-text.workspace = true
 ide-vfs.workspace = true

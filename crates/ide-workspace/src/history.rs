@@ -263,7 +263,7 @@ impl LocalHistory {
         let key = blake3::hash(project_root.to_string_lossy().as_bytes()).to_hex();
         let dir = store_dir.join(&key.as_str()[..16]);
         fs::create_dir_all(dir.join("blobs"))?;
-        let canonical_store_dir = dunce::canonicalize(store_dir).unwrap_or_else(|_| store_dir.to_path_buf());
+        let canonical_store_dir = ide_core::canonicalize(store_dir).unwrap_or_else(|_| store_dir.to_path_buf());
         let root_file = dir.join("project-root");
         if !root_file.exists() {
             let _ = fs::write(&root_file, project_root.to_string_lossy().as_bytes());
@@ -1504,7 +1504,7 @@ mod tests {
 
         let index_file = h.index_path();
         let blob_file = h.blob_path(&id);
-        let canonical_index = dunce::canonicalize(&index_file).unwrap();
+        let canonical_index = ide_core::canonicalize(&index_file).unwrap();
 
         assert!(!h.record_external(&index_file).unwrap());
         assert!(!h.record_external(&canonical_index).unwrap());

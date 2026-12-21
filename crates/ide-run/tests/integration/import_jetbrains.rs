@@ -853,7 +853,7 @@ fn flags_defaults_inherited_variables_and_nested_django_tests() {
 #[test]
 fn java_applications_keep_how_they_shorten_the_command_line() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
     write(
         &root,
         ".idea/workspace.xml",
@@ -901,7 +901,7 @@ fn java_applications_keep_how_they_shorten_the_command_line() {
 #[test]
 fn java_applications_and_spring_boot_keep_their_module() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
     write(&root, "pom.xml", "<project><artifactId>shop</artifactId><packaging>pom</packaging></project>");
     write(
         &root,
@@ -990,7 +990,7 @@ fn java_applications_and_spring_boot_keep_their_module() {
 #[test]
 fn maven_module_artifact_wins_over_a_folder_of_the_same_name() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap().join("demo-service");
+    let root = ide_core::canonicalize(dir.path()).unwrap().join("demo-service");
     write(
         &root,
         "pom.xml",
@@ -1025,7 +1025,7 @@ fn maven_module_artifact_wins_over_a_folder_of_the_same_name() {
 #[test]
 fn file_url_working_directories_stay_inside_the_project() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
     write(&root, "pom.xml", "<project><artifactId>shop</artifactId><packaging>pom</packaging></project>");
     write(
         &root,
@@ -1111,7 +1111,7 @@ fn file_url_working_directories_stay_inside_the_project() {
 #[test]
 fn file_urls_work_in_all_imported_path_fields() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
     let cases = [
         (
             "Python",
@@ -1213,7 +1213,7 @@ fn file_urls_work_in_all_imported_path_fields() {
 #[test]
 fn file_urls_expand_module_and_home_macros() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
     write(
         &root,
         ".run/Home.run.xml",
@@ -1388,7 +1388,7 @@ fn flutter_flavors_entry_points_arguments_and_envs() {
 fn reads_the_idea_projects_inside_the_opened_folder() {
     // A folder of repositories without a build file of its own, each opened in IDEA by itself.
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
     write(&root, "aaa/pom.xml", "<project><artifactId>aaa</artifactId></project>");
     write(
         &root,

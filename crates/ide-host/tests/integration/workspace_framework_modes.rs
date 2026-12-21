@@ -11,7 +11,7 @@ fn host(base: &Path) -> Host {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn templates_of_an_attached_project_open_in_its_framework_mode() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let (api, web) = (base.join("api"), base.join("web"));
     for (file, text) in [
         (api.join("pom.xml"), "<project/>"),

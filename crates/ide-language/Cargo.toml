@@ -6,7 +6,6 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-dunce.workspace = true
 ide-core.workspace = true
 ide-unity.workspace = true
 ide-extension.workspace = true

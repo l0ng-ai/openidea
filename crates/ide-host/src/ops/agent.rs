@@ -2811,8 +2811,8 @@ fn validate_project_root(root: &std::path::Path, requested: Option<&std::path::P
     if !requested.is_absolute() {
         return Err(IdeError::invalid("Choose an absolute project root"));
     }
-    let requested = dunce::canonicalize(requested)?;
-    let window_root = dunce::canonicalize(root)?;
+    let requested = ide_core::canonicalize(requested)?;
+    let window_root = ide_core::canonicalize(root)?;
     if requested == window_root
         || ide_workspace::workspace::Workspace::load(root)?.is_some_and(|w| w.projects.contains(&requested))
     {
@@ -2835,10 +2835,10 @@ fn host_label_for(remote: bool) -> String {
 fn window_automation_scope(host: &Host, window: &str) -> (Option<Vec<std::path::PathBuf>>, bool) {
     if let Some(p) = host.project(window).ok().filter(|p| !p.light) {
         let trusted = host.trust.window_trusted(&p.root).unwrap_or(false);
-        let mut roots = vec![dunce::canonicalize(&p.root).unwrap_or_else(|_| p.root.clone())];
+        let mut roots = vec![ide_core::canonicalize(&p.root).unwrap_or_else(|_| p.root.clone())];
         if let Ok(Some(ws)) = ide_workspace::workspace::Workspace::load(&p.root) {
             for member in ws.projects {
-                let canon = dunce::canonicalize(&member).unwrap_or(member);
+                let canon = ide_core::canonicalize(&member).unwrap_or(member);
                 if !roots.contains(&canon) {
                     roots.push(canon);
                 }
@@ -2868,7 +2868,7 @@ fn ensure_window_owns_automation(host: &Host, window: &str, id: &str) -> IdeResu
                 return Err(IdeError::invalid("Trust the project before accessing automations"));
             }
             AutomationWorkspace::Project { root, .. } => {
-                let cand = dunce::canonicalize(&root.0).unwrap_or_else(|_| root.0.clone());
+                let cand = ide_core::canonicalize(&root.0).unwrap_or_else(|_| root.0.clone());
                 if !roots.contains(&cand) {
                     return Err(IdeError::invalid("Automation belongs to a different project"));
                 }
@@ -2934,7 +2934,7 @@ pub async fn agent_automation_save(
                 if !host.trust.window_trusted(&root.0)? {
                     return Err(IdeError::invalid("Trust the project before creating an automation in it"));
                 }
-                dunce::canonicalize(&root.0)?
+                ide_core::canonicalize(&root.0)?
             }
         };
         input.workspace =
@@ -3326,10 +3326,10 @@ mod tests {
             std::fs::create_dir_all(dir).unwrap();
         }
         assert_eq!(validate_project_root(&root, None).unwrap(), root);
-        assert_eq!(validate_project_root(&root, Some(&root)).unwrap(), dunce::canonicalize(&root).unwrap());
+        assert_eq!(validate_project_root(&root, Some(&root)).unwrap(), ide_core::canonicalize(&root).unwrap());
         assert!(validate_project_root(&root, Some(&member)).is_err());
         ide_workspace::workspace::Workspace::save(&root, "Workspace", vec![member.clone()], true).unwrap();
-        assert_eq!(validate_project_root(&root, Some(&member)).unwrap(), dunce::canonicalize(&member).unwrap());
+        assert_eq!(validate_project_root(&root, Some(&member)).unwrap(), ide_core::canonicalize(&member).unwrap());
         for rejected in [other, member.join("child"), member.join("../other"), "relative".into()] {
             assert!(validate_project_root(&root, Some(&rejected)).is_err(), "{rejected:?}");
         }
