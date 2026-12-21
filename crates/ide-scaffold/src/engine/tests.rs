@@ -101,6 +101,51 @@ fn php_namespace_is_escaped_in_json() {
     assert!(index.contains(r"new \Acme\Shop\App()"), "{index}");
 }
 
+#[test]
+fn android_empty_activity_tree() {
+    let read = |dir: &Path, path: &str| std::fs::read_to_string(dir.join(path)).unwrap();
+    let (_tmp, dir) = create_template("android", "My Application", &[("jdk", "/opt/jdk-17")]);
+    let src = "app/src/main/java/com/example/myapplication";
+    let files = tree(&dir);
+    for path in [
+        "settings.gradle.kts",
+        "build.gradle.kts",
+        "gradle.properties",
+        "gradle/libs.versions.toml",
+        "gradle/wrapper/gradle-wrapper.properties",
+        "app/build.gradle.kts",
+        "app/src/main/AndroidManifest.xml",
+        "app/src/main/res/values/strings.xml",
+        "app/src/main/res/values/themes.xml",
+        "app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml",
+        &format!("{src}/MainActivity.kt"),
+        &format!("{src}/ui/theme/Theme.kt"),
+        "app/src/test/java/com/example/myapplication/ExampleUnitTest.kt",
+        ".gitignore",
+    ] {
+        assert!(files.iter().any(|f| f == path), "{path} missing from {files:#?}");
+    }
+    let app = read(&dir, "app/build.gradle.kts");
+    assert!(app.contains("namespace = \"com.example.myapplication\""), "{app}");
+    assert!(app.contains("applicationId = \"com.example.myapplication\""), "{app}");
+    assert!(app.contains("minSdk = 24"), "{app}");
+    assert!(read(&dir, "settings.gradle.kts").contains("rootProject.name = \"My Application\""));
+    assert!(read(&dir, "app/src/main/res/values/strings.xml").contains(">My Application</string>"));
+    assert!(read(&dir, "app/src/main/AndroidManifest.xml").contains("@style/Theme.MyApplication"));
+    let main = read(&dir, &format!("{src}/MainActivity.kt"));
+    assert!(main.starts_with("package com.example.myapplication\n"), "{main}");
+    assert!(main.contains("import com.example.myapplication.ui.theme.MyApplicationTheme"), "{main}");
+    assert!(read(&dir, &format!("{src}/ui/theme/Theme.kt")).contains("fun MyApplicationTheme("));
+    assert_eq!(read(&dir, ".openidea/settings.toml").trim(), "[java]\njdk = \"/opt/jdk-17\"");
+
+    // A chosen package and minimum SDK; a name that starts with a digit still makes Kotlin names.
+    let (_tmp, dir) = create_template("android", "2048 game", &[("package", "org.acme.game"), ("min-sdk", "37")]);
+    assert!(read(&dir, "app/build.gradle.kts").contains("minSdk = 37"));
+    let main = read(&dir, "app/src/main/java/org/acme/game/MainActivity.kt");
+    assert!(main.contains("_2048GameTheme {"), "{main}");
+    assert!(read(&dir, "app/src/main/res/values/themes.xml").contains("name=\"Theme._2048Game\""));
+}
+
 /// The command lines of every command generator, with the field defaults.
 #[test]
 fn command_lines() {
