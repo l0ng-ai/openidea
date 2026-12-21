@@ -7078,6 +7078,12 @@
   "VM options:": "VM options:",
   "Vacuum pristines": "Vacuum pristines",
   "Valid escape sequence": "Valid escape sequence",
+  "Braces": "Braces",
+  "Brackets": "Brackets",
+  "Colon": "Colon",
+  "Comma": "Comma",
+  "Property key": "Property key",
+  "Invalid escape sequence": "Invalid escape sequence",
   "Validation": "Validation",
   "Values are available while the program is paused": "Values are available while the program is paused",
   "Values can no longer be expanded after the program resumed": "Values can no longer be expanded after the program resumed",
@@ -8255,5 +8261,9 @@
   "revisions {list}": "revisions {list}",
   "0 = the default of 30": "0 = the default of 30",
   "Keep recent projects": "Keep recent projects",
-  "Recent projects limit": "Recent projects limit"
+  "Recent projects limit": "Recent projects limit",
+  "Install package {pkg}": "Install package {pkg}",
+  "Installing package {pkg}": "Installing package {pkg}",
+  "Package {pkg} installed": "Package {pkg} installed",
+  "Cannot install package {pkg}": "Cannot install package {pkg}"
 }

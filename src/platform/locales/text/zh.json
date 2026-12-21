@@ -13202,6 +13202,9 @@
   "VM options:": "VM 选项:",
   "Vacuum pristines": "清理原始副本缓存",
   "Valid escape sequence": "有效转义序列",
+  "Colon": "冒号",
+  "Property key": "属性键",
+  "Invalid escape sequence": "无效转义序列",
   "Validation": "校验",
   "Value": "值",
   "Value must not be empty": "值不能为空",
@@ -15071,5 +15074,9 @@
   "revisions {list}": "修订 {list}",
   "0 = the default of 30": "0 = 默认的 30 个",
   "Keep recent projects": "保留最近项目",
-  "Recent projects limit": "最近项目数量上限"
+  "Recent projects limit": "最近项目数量上限",
+  "Install package {pkg}": "安装软件包 {pkg}",
+  "Installing package {pkg}": "正在安装软件包 {pkg}",
+  "Package {pkg} installed": "已安装软件包 {pkg}",
+  "Cannot install package {pkg}": "无法安装软件包 {pkg}"
 }
