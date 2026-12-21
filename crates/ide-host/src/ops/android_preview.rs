@@ -567,17 +567,33 @@ fn apply_sibling_ui_tooling_fallback(project: &Project, file_path: &Path, ctx: &
 
 /// Prepends a Fast Preview single-file overlay directory so `ProjectClassLoader` and
 /// `PreviewCache` prefer the freshly compiled `.class` files ahead of module outputs.
-fn apply_overlay_dir(ctx: &mut ResolvedLayoutContext, overlay_dir: Option<PathBuf>) {
+fn apply_overlay_dir(ctx: &mut ResolvedLayoutContext, overlay_dir: Option<&Path>) {
     let Some(dir) = overlay_dir else {
         return;
     };
     if !dir.is_dir() {
         return;
     }
-    ctx.class_dirs.retain(|d| d != &dir);
-    ctx.class_dirs.insert(0, dir.clone());
-    ctx.classpath.retain(|d| d != &dir);
-    ctx.classpath.insert(0, dir);
+    let dir_buf = dir.to_path_buf();
+    ctx.class_dirs.retain(|d| d != &dir_buf);
+    ctx.class_dirs.insert(0, dir_buf.clone());
+    ctx.classpath.retain(|d| d != &dir_buf);
+    ctx.classpath.insert(0, dir_buf);
+}
+
+/// Detects JVM bytecode linkage failures that can occur when a single-file Fast Preview
+/// overlay disagrees with Gradle-compiled module classes, so we can clear the overlay and
+/// seamlessly fall back to a Gradle incremental compile.
+fn is_overlay_linkage_error(err: &IdeError) -> bool {
+    let msg = err.message.as_str();
+    msg.contains("BootstrapMethodError")
+        || msg.contains("LinkageError")
+        || msg.contains("NoSuchMethodError")
+        || msg.contains("IncompatibleClassChangeError")
+        || msg.contains("IllegalAccessError")
+        || msg.contains("VerifyError")
+        || msg.contains("AbstractMethodError")
+        || msg.contains("ClassFormatError")
 }
 
 /// Resolves the Compose preview model for `file_path`, attempting a single-file Fast Preview
@@ -679,7 +695,9 @@ fn build_status(data_dir: &Path, project: Option<&Project>, file_path: Option<Pa
                     &target.module_path,
                     &target.variant,
                 )
-                .map(|m| m.has_ui_tooling)
+                .map(|m| {
+                    m.has_ui_tooling || !find_cached_ui_tooling_jars(&target.cache_dir, &target.gradle.dir).is_empty()
+                })
             });
             (
                 Some(ctx.default_theme),
@@ -872,10 +890,10 @@ pub async fn android_preview_list_previews(
         if let Some(gm) = gradle_model.as_ref() {
             ctx.apply_gradle_preview_model(gm);
             apply_sibling_ui_tooling_fallback(&project, &req.file_path, &mut ctx);
-            apply_overlay_dir(&mut ctx, overlay_dir);
+            apply_overlay_dir(&mut ctx, overlay_dir.as_deref());
         }
 
-        let has_ui_tooling = ctx.has_ui_tooling.unwrap_or(false);
+        let has_ui_tooling = ctx.has_ui_tooling != Some(false);
         if ctx.class_dirs.is_empty() {
             let source_previews = scan_compose_previews_in_source(&req.file_path);
             return Ok(AndroidPreviewListResult {
@@ -1092,7 +1110,7 @@ pub async fn android_preview_render(
                 if let Some(gm) = gradle_model.as_ref() {
                     ctx.apply_gradle_preview_model(gm);
                     apply_sibling_ui_tooling_fallback(&project, &req.file_path, &mut ctx);
-                    apply_overlay_dir(&mut ctx, overlay_dir);
+                    apply_overlay_dir(&mut ctx, overlay_dir.as_deref());
                 }
 
                 if ctx.has_ui_tooling == Some(false) {
@@ -1181,7 +1199,7 @@ pub async fn android_preview_render(
                 let elapsed = started.elapsed();
                 let remaining = COMPOSE_RENDER_TIMEOUT.saturating_sub(elapsed).max(XML_RENDER_TIMEOUT);
                 render_task.emit(Some("Rendering Compose preview…".into()), Some(0.6), false);
-                let rendered = project.android_preview.render_compose(
+                let rendered = match project.android_preview.render_compose(
                     &spec,
                     fqcn,
                     method,
@@ -1190,7 +1208,52 @@ pub async fn android_preview_render(
                     remaining,
                     req.force || req.compile,
                     &cancel,
-                )?;
+                ) {
+                    Ok(res) => res,
+                    Err(err) if overlay_dir.is_some() && !cancel.is_cancelled() && is_overlay_linkage_error(&err) => {
+                        if let Some(dir) = overlay_dir.as_deref() {
+                            let _ = std::fs::remove_dir_all(dir);
+                        }
+                        tracing::debug!(
+                            target: "ide_host::android_preview",
+                            file = %req.file_path.display(),
+                            "Fast Preview overlay linkage error ({}); falling back to Gradle compile",
+                            err.message
+                        );
+                        render_task.emit(Some("Rebuilding module with Gradle…".into()), Some(0.45), false);
+                        let mut fresh_ctx = resolve_layout_context_for_project(&project, &req.file_path);
+                        let (fresh_model, _) =
+                            resolve_gradle_preview_model(&project, &req.file_path, &fresh_ctx, true, true, &cancel)?;
+                        if let Some(gm) = fresh_model.as_ref() {
+                            fresh_ctx.apply_gradle_preview_model(gm);
+                            apply_sibling_ui_tooling_fallback(&project, &req.file_path, &mut fresh_ctx);
+                        }
+                        let fresh_fp = PreviewCache::fingerprint_classpath(&fresh_ctx.class_dirs, &fresh_ctx.classpath);
+                        let fresh_spec = WorkerLaunchSpec {
+                            java: spec.java.clone(),
+                            helper_jar: spec.helper_jar.clone(),
+                            engine_dir: spec.engine_dir.clone(),
+                            res_dirs: fresh_ctx.res_dirs,
+                            aar_res_dirs: fresh_ctx.aar_res_dirs,
+                            asset_dirs: fresh_ctx.asset_dirs,
+                            classpath: fresh_ctx.classpath,
+                            classpath_fingerprint: fresh_fp,
+                            application_id: fresh_ctx.application_id,
+                        };
+                        render_task.emit(Some("Rendering Compose preview…".into()), Some(0.75), false);
+                        project.android_preview.render_compose(
+                            &fresh_spec,
+                            fqcn,
+                            method,
+                            &out_png,
+                            &compose_cfg,
+                            COMPOSE_RENDER_TIMEOUT,
+                            true,
+                            &cancel,
+                        )?
+                    }
+                    Err(err) => return Err(err),
+                };
                 if seq > 2 {
                     let _ = std::fs::remove_file(cache.path_for(&format!("frame-{}", seq - 2)));
                 }
@@ -1264,7 +1327,7 @@ pub async fn android_preview_session_start(
         if let Some(gm) = gradle_model.as_ref() {
             ctx.apply_gradle_preview_model(gm);
             apply_sibling_ui_tooling_fallback(&project, &req.file_path, &mut ctx);
-            apply_overlay_dir(&mut ctx, overlay_dir);
+            apply_overlay_dir(&mut ctx, overlay_dir.as_deref());
         }
         if ctx.has_ui_tooling == Some(false) {
             return Err(IdeError::unavailable(
@@ -1374,7 +1437,7 @@ pub async fn android_preview_session_start(
         let elapsed = started.elapsed();
         let remaining = COMPOSE_RENDER_TIMEOUT.saturating_sub(elapsed).max(XML_RENDER_TIMEOUT);
         session_task.emit(Some("Launching live session…".into()), Some(0.65), false);
-        project.android_preview.start_interactive_session(
+        match project.android_preview.start_interactive_session(
             &spec,
             fqcn,
             method,
@@ -1384,7 +1447,53 @@ pub async fn android_preview_session_start(
             remaining,
             req.compile,
             &cancel,
-        )
+        ) {
+            Ok(info) => Ok(info),
+            Err(err) if overlay_dir.is_some() && !cancel.is_cancelled() && is_overlay_linkage_error(&err) => {
+                if let Some(dir) = overlay_dir.as_deref() {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+                tracing::debug!(
+                    target: "ide_host::android_preview",
+                    file = %req.file_path.display(),
+                    "Fast Preview overlay linkage error ({}); falling back to Gradle compile",
+                    err.message
+                );
+                session_task.emit(Some("Rebuilding module with Gradle…".into()), Some(0.45), false);
+                let mut fresh_ctx = resolve_layout_context_for_project(&project, &req.file_path);
+                let (fresh_model, _) =
+                    resolve_gradle_preview_model(&project, &req.file_path, &fresh_ctx, true, true, &cancel)?;
+                if let Some(gm) = fresh_model.as_ref() {
+                    fresh_ctx.apply_gradle_preview_model(gm);
+                    apply_sibling_ui_tooling_fallback(&project, &req.file_path, &mut fresh_ctx);
+                }
+                let fresh_fp = PreviewCache::fingerprint_classpath(&fresh_ctx.class_dirs, &fresh_ctx.classpath);
+                let fresh_spec = WorkerLaunchSpec {
+                    java: spec.java.clone(),
+                    helper_jar: spec.helper_jar.clone(),
+                    engine_dir: spec.engine_dir.clone(),
+                    res_dirs: fresh_ctx.res_dirs,
+                    aar_res_dirs: fresh_ctx.aar_res_dirs,
+                    asset_dirs: fresh_ctx.asset_dirs,
+                    classpath: fresh_ctx.classpath,
+                    classpath_fingerprint: fresh_fp,
+                    application_id: fresh_ctx.application_id,
+                };
+                session_task.emit(Some("Launching live session…".into()), Some(0.75), false);
+                project.android_preview.start_interactive_session(
+                    &fresh_spec,
+                    fqcn,
+                    method,
+                    &compose_cfg,
+                    req.animation_clock,
+                    req.auto_pump,
+                    COMPOSE_RENDER_TIMEOUT,
+                    true,
+                    &cancel,
+                )
+            }
+            Err(err) => Err(err),
+        }
     })
     .await;
 

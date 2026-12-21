@@ -414,6 +414,10 @@ export function AndroidPreviewPane({
     setSettledRender({ key: renderKeyRef.current, error: null });
   }, []);
 
+  useEffect(() => {
+    setComposeHasUiTooling(null);
+  }, [path]);
+
   const triggerRefresh = useCallback(
     (force = true, compile = false) => {
       if (debounceTimerRef.current) {
@@ -421,6 +425,7 @@ export function AndroidPreviewPane({
         debounceTimerRef.current = null;
       }
       if (isCompose) {
+        setComposeHasUiTooling(null);
         setComposeStale(false);
         setListTrigger((prev) => ({ seq: prev.seq + 1, compile: true }));
       } else {
@@ -1606,15 +1611,17 @@ export function AndroidPreviewPane({
           />
         </div>
         <div className={styles.toolbarGroup}>
-          <Select
-            className={styles.densitySelect}
-            value={density}
-            options={densityOptions}
-            onChange={setDensity}
-            disabled={!readyToRender}
-            aria-label={tx("Screen density")}
-            title={tx("Screen density")}
-          />
+          {(!isCompose || deviceId !== COMPOSE_AUTO_DEVICE_ID) && (
+            <Select
+              className={styles.densitySelect}
+              value={density}
+              options={densityOptions}
+              onChange={setDensity}
+              disabled={!readyToRender}
+              aria-label={tx("Screen density")}
+              title={tx("Screen density")}
+            />
+          )}
           <IconButton
             icon={night ? "moon" : "sun"}
             size="small"
@@ -1644,15 +1651,17 @@ export function AndroidPreviewPane({
             aria-label={tx("Preview locale")}
             title={tx("Preview locale")}
           />
-          <Select
-            className={styles.themeSelect}
-            value={theme}
-            options={themeOptions}
-            onChange={setTheme}
-            disabled={!readyToRender}
-            aria-label={tx("Preview theme")}
-            title={tx("Preview theme")}
-          />
+          {!isCompose && (
+            <Select
+              className={styles.themeSelect}
+              value={theme}
+              options={themeOptions}
+              onChange={setTheme}
+              disabled={!readyToRender}
+              aria-label={tx("Preview theme")}
+              title={tx("Preview theme")}
+            />
+          )}
         </div>
         <div className={styles.toolbarSpacer} />
         <div className={styles.toolbarGroup}>
@@ -1686,6 +1695,29 @@ export function AndroidPreviewPane({
               />
             </>
           )}
+          {!isLiveSession && rendered && (
+            <span className={styles.zoomControls}>
+              <button
+                type="button"
+                className={styles.zoomBtn}
+                title={tx("Zoom out")}
+                onClick={() => stepStaticZoom(-1)}
+              >
+                −
+              </button>
+              <button
+                type="button"
+                className={styles.zoomBtn}
+                title={tx("Toggle Fit / 100%")}
+                onClick={() => setStaticZoom((z) => (z === "fit" ? 1 : "fit"))}
+              >
+                {staticZoom === "fit" ? "Fit" : `${Math.round(staticZoom * 100)}%`}
+              </button>
+              <button type="button" className={styles.zoomBtn} title={tx("Zoom in")} onClick={() => stepStaticZoom(1)}>
+                +
+              </button>
+            </span>
+          )}
           {busy ? (
             <IconButton
               icon="stop"
@@ -1716,15 +1748,7 @@ export function AndroidPreviewPane({
         </div>
       </div>
 
-      {statusError && (
-        <div className={styles.errorBanner} role="alert">
-          <Icon name="error" size={14} className={styles.errorIcon} />
-          <div className={styles.errorBannerText}>{statusError}</div>
-          <Button size="small" onClick={() => setStatusTick((n) => n + 1)}>
-            <T>Retry</T>
-          </Button>
-        </div>
-      )}
+      {statusError && <PreviewErrorBanner message={statusError} onRetry={() => setStatusTick((n) => n + 1)} />}
 
       {!status && !statusError && (
         <div className={styles.stateWrap}>
@@ -1986,13 +2010,6 @@ export function AndroidPreviewPane({
                       }}
                     />
                   </div>
-                  <div className={styles.frameMeta}>
-                    <span className={styles.liveBadge}>
-                      {sessionMode === "animation" ? <T>Animation Preview</T> : <T>Interactive Mode</T>}
-                    </span>
-                    {selectedPreview && <span>{selectedPreview.displayName}</span>}
-                    <span>{`${densityNum} dpi`}</span>
-                  </div>
                 </div>
               ) : !isLiveSession && imageUrl ? (
                 <div className={`${styles.frameCard} ${staticZoom !== "fit" ? styles.frameCardZoomed : ""}`}>
@@ -2097,40 +2114,6 @@ export function AndroidPreviewPane({
                         })()}
                     </div>
                   </div>
-                  {rendered && (
-                    <div className={styles.frameMeta}>
-                      <span className={styles.zoomControls}>
-                        <button
-                          type="button"
-                          className={styles.zoomBtn}
-                          title={tx("Zoom out")}
-                          onClick={() => stepStaticZoom(-1)}
-                        >
-                          −
-                        </button>
-                        <button
-                          type="button"
-                          className={styles.zoomBtn}
-                          title={tx("Toggle Fit / 100%")}
-                          onClick={() => setStaticZoom((z) => (z === "fit" ? 1 : "fit"))}
-                        >
-                          {staticZoom === "fit" ? "Fit" : `${Math.round(staticZoom * 100)}%`}
-                        </button>
-                        <button
-                          type="button"
-                          className={styles.zoomBtn}
-                          title={tx("Zoom in")}
-                          onClick={() => stepStaticZoom(1)}
-                        >
-                          +
-                        </button>
-                      </span>
-                      {isCompose && selectedPreview && <span>{selectedPreview.displayName}</span>}
-                      <span>{`${rendered.width}×${rendered.height} px · ${densityNum} dpi`}</span>
-                      <span>{rendered.resolvedTheme}</span>
-                      {rendered.variant && <span>{rendered.variant}</span>}
-                    </div>
-                  )}
                 </div>
               ) : busy && !renderError ? (
                 <div className={styles.stateWrap}>
