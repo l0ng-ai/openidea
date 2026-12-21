@@ -645,6 +645,7 @@ mod tests {
             merged_assets_dirs: vec![merged_assets.clone()],
             has_ui_tooling: true,
             compile_tasks: vec!["compileDebugKotlin".into()],
+            kotlin_fast_compile: None,
         });
 
         assert_eq!(ctx.module_path.as_deref(), Some(":app"));
